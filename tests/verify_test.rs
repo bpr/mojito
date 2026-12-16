@@ -3206,7 +3206,7 @@ fn raising_call() -> Vec<MirInstr> {
 /// The label of [`try_region`]'s `try`, which [`raising_call`] raises to.
 const TRY: TryLabel = TryLabel(0);
 
-/// A `try` labelled [`TRY`] around `body`, with `handler` as its handler,
+/// A `try` labeled [`TRY`] around `body`, with `handler` as its handler,
 /// or the `unreachable` stub when nothing raises to it.
 fn try_region(body: MirBlock, handler: Option<MirBlock>) -> MirInstr {
     let error = Some(ErrorSlot::Var(1));
@@ -3885,7 +3885,7 @@ fn if_region(then: MirBlock, orelse: MirBlock) -> MirInstr {
     }
 }
 
-/// A loop labelled [`LOOP`] around `body`.
+/// A loop labeled [`LOOP`] around `body`.
 fn loop_region(body: MirBlock) -> MirInstr {
     MirInstr::Loop {
         label: LOOP,

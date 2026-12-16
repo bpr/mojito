@@ -13,7 +13,7 @@ impl Decoder {
             legacy_binders: legacy.then(HashMap::new),
             binder_metas: HashMap::new(),
             register_binders: HashMap::new(),
-            unlabelled_tries: false,
+            unlabeled_tries: false,
             legacy_raise: None,
             legacy_raises: false,
             bare_literal_rows: false,

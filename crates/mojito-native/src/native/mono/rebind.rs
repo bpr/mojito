@@ -1,4 +1,4 @@
-//! The per-instance judgement of a generator's `rebind`s.
+//! The per-instance judgment of a generator's `rebind`s.
 //!
 //! A template reads a `rebind[Dest](x)` operand at `Dest` through a value
 //! rebind, a place's [`Proj::Rebind`] step, or the `kgen.rebind` of the

@@ -1,7 +1,7 @@
 //! Upstream-contract helpers shared by the `upstream_*` integration tests.
 //!
 //! These tests pin the Pliron/`pliron-llvm` API surface this crate depends on,
-//! so a revision bump that changes upstream behaviour fails here — against a
+//! so a revision bump that changes upstream behavior fails here — against a
 //! small hand-built module — rather than deep inside MIR lowering.
 
 #![allow(

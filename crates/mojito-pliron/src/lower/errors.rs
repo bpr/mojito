@@ -199,7 +199,7 @@ impl FnLowering<'_> {
     }
 
     /// A `try.raise`: jump to the landing block of handler `handler` of
-    /// the `try` labelled `label`, carrying `values` into that handler's
+    /// the `try` labeled `label`, carrying `values` into that handler's
     /// arguments. The raise stored its error into the handler's allocation
     /// first ([`Self::stage_error`]).
     pub(super) fn lower_try_raise(

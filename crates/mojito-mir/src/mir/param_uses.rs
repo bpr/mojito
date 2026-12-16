@@ -215,7 +215,7 @@ pub struct UnreadParameters {
     pub member_callees: BTreeSet<String>,
 }
 
-/// The removals of a body the function being analysed names, by its name:
+/// The removals of a body the function being analyzed names, by its name:
 /// `None` when its analysis is not at hand.
 pub type Removals<'a> = dyn Fn(&str) -> Option<&'a [ParamId]> + 'a;
 

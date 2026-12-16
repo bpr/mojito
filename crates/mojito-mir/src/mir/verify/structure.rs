@@ -216,8 +216,8 @@ pub(super) fn verify_regions(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &
 /// op's results; a `match`'s else region's `yield` with those results too;
 /// `try.yield` in a `try` part, a body's with the `else`'s arguments (the
 /// op's results without one) and a handler's or `else`'s with the op's
-/// results; a labelled `raise` inside the body of the `try` it names, with
-/// values for its handler's arguments, and an unlabelled one with none.
+/// results; a labeled `raise` inside the body of the `try` it names, with
+/// values for its handler's arguments, and an unlabeled one with none.
 /// `unreachable`
 /// ends any region. Values are checked against each region they enter, as
 /// upstream's `verifyTerminator` checks each target, stopping at the first
@@ -314,8 +314,8 @@ pub(super) fn verify_region_terminator(
         (MirTerm::Break { label, values } | MirTerm::Continue { label, values }, _) => {
             match enclosing_loop(context, *label) {
                 None => {
-                    let named = label
-                        .map_or_else(String::new, |label| format!(" labelled loop{}", label.0));
+                    let named =
+                        label.map_or_else(String::new, |label| format!(" labeled loop{}", label.0));
                     errors.push(format!(
                         "{prefix}: `{mnemonic}` has no enclosing loop{named}"
                     ));
@@ -527,7 +527,7 @@ fn comptime_for_values(
 }
 
 /// The arguments and results of the loop a `break`/`continue` with `label`
-/// names: the nearest enclosing loop when unlabelled, else the nearest
+/// names: the nearest enclosing loop when unlabeled, else the nearest
 /// carrying the label; `None` when no enclosing loop matches.
 fn enclosing_loop<'c>(
     context: &'c RegionContext<'_>,
@@ -715,7 +715,7 @@ mod tests {
         assert_finding(&found, "`yield` yields Bool for a result of type Int");
     }
 
-    /// A loop labelled `label` with `results`, whose body breaks `inner`
+    /// A loop labeled `label` with `results`, whose body breaks `inner`
     /// with `values` from the then arm of an `if` on `r0`.
     fn valued_loop(
         label: Option<LoopLabel>,
@@ -766,7 +766,7 @@ mod tests {
             &findings(&typed),
             "`break` yields Bool for a result of type Int",
         );
-        // A labelled break is checked against the loop it names, not the
+        // A labeled break is checked against the loop it names, not the
         // nearest one.
         let outer = Some(LoopLabel(7));
         let nested = function_with(vec![MirInstr::Loop {
@@ -787,7 +787,7 @@ mod tests {
         assert_finding(&found, "`break` yields 0 values for 1 results");
     }
 
-    /// A loop labelled `label` entered with `operands` as `args`, whose
+    /// A loop labeled `label` entered with `operands` as `args`, whose
     /// body continues `inner` with `values`.
     fn carrying_loop(
         label: Option<LoopLabel>,
@@ -830,7 +830,7 @@ mod tests {
             &findings(&typed),
             "`continue` yields Bool for an argument of type Int",
         );
-        // A labelled continue is checked against the loop it names, not
+        // A labeled continue is checked against the loop it names, not
         // the nearest one.
         let outer = Some(LoopLabel(7));
         let nested = function_with(vec![MirInstr::Loop {
@@ -1327,7 +1327,7 @@ mod tests {
 
     #[test]
     fn a_break_names_an_enclosing_loop() {
-        let unlabelled = function_with(vec![MirInstr::If {
+        let unlabeled = function_with(vec![MirInstr::If {
             results: Vec::new(),
             cond: Reg(0),
             then: Box::new(one(
@@ -1341,8 +1341,8 @@ mod tests {
             elifs: Vec::new(),
             orelse: Box::new(one(Vec::new(), MirTerm::Yield(Vec::new()))),
         }]);
-        assert_finding(&findings(&unlabelled), "`break` has no enclosing loop");
-        let labelled = function_with(vec![MirInstr::Loop {
+        assert_finding(&findings(&unlabeled), "`break` has no enclosing loop");
+        let labeled = function_with(vec![MirInstr::Loop {
             label: Some(LoopLabel(1)),
             operands: Vec::new(),
             args: Vec::new(),
@@ -1356,8 +1356,8 @@ mod tests {
             )),
         }]);
         assert_finding(
-            &findings(&labelled),
-            "`continue` has no enclosing loop labelled loop2",
+            &findings(&labeled),
+            "`continue` has no enclosing loop labeled loop2",
         );
         let named = function_with(vec![MirInstr::Loop {
             label: Some(LoopLabel(1)),
@@ -1560,7 +1560,7 @@ mod tests {
         );
     }
 
-    /// A `try` labelled `try0` over [`function_with`]'s registers, plus
+    /// A `try` labeled `try0` over [`function_with`]'s registers, plus
     /// `Int` registers `%r3` to `%r5` and the `Error` `%r6`: its body raises
     /// with `raised` from an `if` on `%r0`, then yields `yielded` to
     /// its `else`, which takes `%r3` and yields `%r3` to the result `%r4`;

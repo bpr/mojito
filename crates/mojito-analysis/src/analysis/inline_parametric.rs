@@ -32,7 +32,7 @@
 //!
 //! The splice itself ([`splice`]) binds each entry register of the callee
 //! to the call's operand as the call passes its parameter, and places the
-//! body in a loop labelled [`LoopLabel::INLINED_CF_SCOPE`], whose returns,
+//! body in a loop labeled [`LoopLabel::INLINED_CF_SCOPE`], whose returns,
 //! and raises when the call has an error edge, break it, as upstream's
 //! `inlineGeneratorCall` places it. When the call's error region follows
 //! it and leaves by its own raise alone, each raise of the body takes that
@@ -453,7 +453,7 @@ fn extend_source_locations(block: &mut MirBlock, inline: InlineLevel, call: Opti
 }
 
 /// Place `blocks`, an inlined body, as upstream's `inlineGeneratorCall`
-/// places every one: in a loop labelled [`LoopLabel::INLINED_CF_SCOPE`]
+/// places every one: in a loop labeled [`LoopLabel::INLINED_CF_SCOPE`]
 /// appended to `caller`, the call's block, whose every return, and every
 /// raise when the call has a raise edge, at any depth, breaks that loop as
 /// `exit` rewrites it, or, for a raise, ends in the call's error region

@@ -535,7 +535,7 @@ mod interior_origin_tests {
         }
     }
 
-    fn labelled(body: MirBlock) -> MirInstr {
+    fn labeled(body: MirBlock) -> MirInstr {
         MirInstr::Loop {
             label: Some(LoopLabel(0)),
             operands: Vec::new(),
@@ -638,7 +638,7 @@ mod interior_origin_tests {
             block(
                 vec![
                     establish(1, 0, Some(element_origin())),
-                    labelled(region(vec![exit, invalidate(1)], CONTINUE)),
+                    labeled(region(vec![exit, invalidate(1)], CONTINUE)),
                     use_reference(1, 2),
                 ],
                 MirTerm::Return(None),
@@ -665,7 +665,7 @@ mod interior_origin_tests {
             block(
                 vec![
                     establish(1, 0, Some(element_origin())),
-                    labelled(region(vec![body], CONTINUE)),
+                    labeled(region(vec![body], CONTINUE)),
                     use_reference(1, 2),
                 ],
                 MirTerm::Return(None),
@@ -1125,7 +1125,7 @@ mod structured_move_tests {
         block(instrs, MirTerm::Yield(Vec::new()))
     }
 
-    fn labelled(body: MirBlock) -> MirInstr {
+    fn labeled(body: MirBlock) -> MirInstr {
         MirInstr::Loop {
             label: Some(LoopLabel(0)),
             operands: Vec::new(),
@@ -1174,10 +1174,7 @@ mod structured_move_tests {
     fn structured_loop_carries_its_continue_state_back() {
         let exit = if_else(yields(Vec::new()), block(Vec::new(), BREAK));
         let f = function(
-            vec![labelled(block(
-                vec![exit, read(X, 1), take(X, 2)],
-                CONTINUE,
-            ))],
+            vec![labeled(block(vec![exit, read(X, 1), take(X, 2)], CONTINUE))],
             MirTerm::Return(None),
         );
         assert!(matches!(
@@ -1190,7 +1187,7 @@ mod structured_move_tests {
     fn structured_break_from_a_try_reaches_its_loop() {
         let body = try_part(block(vec![take(X, 1)], BREAK));
         let f = function(
-            vec![labelled(block(vec![body], CONTINUE)), read(X, 2)],
+            vec![labeled(block(vec![body], CONTINUE)), read(X, 2)],
             MirTerm::Return(None),
         );
         assert!(matches!(
@@ -1211,7 +1208,7 @@ mod structured_move_tests {
             src: Reg(2),
         };
         let f = function(
-            vec![labelled(block(vec![body], CONTINUE)), store, read(X, 3)],
+            vec![labeled(block(vec![body], CONTINUE)), store, read(X, 3)],
             MirTerm::Return(None),
         );
         assert!(
@@ -1223,7 +1220,7 @@ mod structured_move_tests {
     fn structured_break_after_its_copied_finally_is_accepted() {
         let body = try_part(block(vec![take(X, 1), refill(X, 2)], BREAK));
         let f = function(
-            vec![labelled(block(vec![body], CONTINUE)), read(X, 3)],
+            vec![labeled(block(vec![body], CONTINUE)), read(X, 3)],
             MirTerm::Return(None),
         );
         assert!(

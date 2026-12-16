@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn half_precision_lane_rounding_ties_to_even() {
-        // Each rounding lands on an exact binary16 neighbour, so the encodings
+        // Each rounding lands on an exact binary16 neighbor, so the encodings
         // are what the test means: comparing them states that exactness where
         // float equality would only approximate it.
         let rounded = |value: f64| round_f16(value).to_bits();

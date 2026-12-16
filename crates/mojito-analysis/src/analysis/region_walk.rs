@@ -418,7 +418,7 @@ fn leave_to<S: ForwardScan>(
 }
 
 /// Join `state` into the raise set of handler `handler` of the nearest
-/// enclosing `try` frame labelled `label`.
+/// enclosing `try` frame labeled `label`.
 fn raise_to<S: ForwardScan>(
     scan: &S,
     frames: &mut [Frame<S::State>],

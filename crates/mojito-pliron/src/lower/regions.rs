@@ -558,7 +558,7 @@ enum CarrierBinding {
     Partial(usize),
 }
 
-/// Whether a `continue` in `blocks` resumes the loop labelled `label`:
+/// Whether a `continue` in `blocks` resumes the loop labeled `label`:
 /// `inner` holds the labels of the loops between them, the innermost of
 /// which a `continue` naming it resumes instead.
 fn blocks_resume_loop(

@@ -1,6 +1,6 @@
 //! Upstream LIT's `try` ops (`LITOps.td`): `lit.try`, `lit.try_yield`,
 //! `lit.try_raise`, and `lit.error_return`, after `LowerSemanticCF` has
-//! lowered every raise to a labelled `lit.try.raise` or to
+//! lowered every raise to a labeled `lit.try.raise` or to
 //! `lit.error_return`.
 //!
 //! `lit.try`'s regions are upstream's, in its storage order: 0 `try`, 1
@@ -82,7 +82,7 @@ pub fn try_label(name: &str) -> Result<TryLabel> {
 pub struct TryOp;
 
 impl TryOp {
-    /// A `try` labelled `label` with `results` and one empty `except`
+    /// A `try` labeled `label` with `results` and one empty `except`
     /// region per `error_slots` entry, its regions empty.
     pub fn new(
         ctx: &mut Context,
@@ -214,7 +214,7 @@ impl Verify for TryYieldOp {
 pub struct TryRaiseOp;
 
 impl TryRaiseOp {
-    /// A raise of `values` into handler `handler` of the `try` labelled
+    /// A raise of `values` into handler `handler` of the `try` labeled
     /// `label`.
     pub fn new(ctx: &mut Context, label: TryLabel, handler: u32, values: Vec<Value>) -> Self {
         let op: Self = new_op(ctx, Vec::new(), values, 0);

@@ -510,14 +510,14 @@ fn partial_operators_stay_unevaluated_until_required() {
         Ok(CtValue::Int(0))
     );
     // A cancellation does not erase the partial atom's error.
-    let cancelled = infix(&context, InfixOp::Sub, &divided, &divided);
-    assert!(cancelled.as_constant().is_none());
+    let canceled = infix(&context, InfixOp::Sub, &divided, &divided);
+    assert!(canceled.as_constant().is_none());
 }
 
 /// `rebuild` keeps what replacement and cancellation kept, where `op` folds
 /// or cancels it, and is `op` on every other canonical node.
 #[test]
-fn rebuild_keeps_unfolded_atoms_and_cancelled_partial_terms() {
+fn rebuild_keeps_unfolded_atoms_and_canceled_partial_terms() {
     let context = ParamContext::new();
     let rebuilt = |expr: &ParamExpr| match expr.kind() {
         ParamKind::Op { op, operands } => context.rebuild(*op, operands).expect("rebuilds"),
@@ -545,11 +545,11 @@ fn rebuild_keeps_unfolded_atoms_and_cancelled_partial_terms() {
     let invalid = infix(&context, InfixOp::Shl, &one, &negative);
     let m = int_param(&context, "f", 1, "m");
     let product = infix(&context, InfixOp::Mul, &m, &invalid);
-    let cancelled = infix(&context, InfixOp::Sub, &product, &product);
+    let canceled = infix(&context, InfixOp::Sub, &product, &product);
     let shifted = context
-        .rebuild(ParamOp::Add, &[cancelled.clone(), n.clone()])
+        .rebuild(ParamOp::Add, &[canceled.clone(), n.clone()])
         .expect("rebuilds");
-    for kept in [&cancelled, &shifted] {
+    for kept in [&canceled, &shifted] {
         assert!(!kept.is_total(), "{kept}");
         assert_eq!(&rebuilt(kept), kept);
     }

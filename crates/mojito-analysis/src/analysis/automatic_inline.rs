@@ -39,7 +39,7 @@ pub const AUTOMATIC_INLINE: CallGraphPass = CallGraphPass {
 
 /// `always-inline`: the mandatory inliner.
 ///
-/// It inlines every call to an `@always_inline` callee of any flavour into
+/// It inlines every call to an `@always_inline` callee of any flavor into
 /// a concrete body, callees first, and nothing else, as upstream inlines
 /// `@always_inline` whatever the optimization level. It is the one inlining the driver runs with the
 /// pre- and post-elaboration pipelines off, so a `kgen.source_loc` in an

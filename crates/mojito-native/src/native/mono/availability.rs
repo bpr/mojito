@@ -303,7 +303,7 @@ impl Specializer<'_> {
                 // A compiler-known type conforms to a declared trait only as
                 // the upstream struct it models declares.
                 mojito_types::conformance::leaf_conforms(ty, trait_name, &mut |_, _| true)?;
-                mojito_types::conformance::modelled_declares(ty, trait_name, &mut element)
+                mojito_types::conformance::modeled_declares(ty, trait_name, &mut element)
             } else {
                 mojito_types::conformance::leaf_conforms(ty, trait_name, &mut element)?
             };

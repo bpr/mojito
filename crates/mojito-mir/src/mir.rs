@@ -5727,7 +5727,7 @@ fn name_spelling(
 }
 
 /// Whether some raise in the lowered body `block`, at any depth, names the
-/// `try` labelled `label`.
+/// `try` labeled `label`.
 fn raises_to(block: &MirBlock, label: TryLabel) -> bool {
     matches!(block.term, MirTerm::TryRaise { label: found, .. } if found == label)
         || block

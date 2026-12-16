@@ -1,4 +1,4 @@
-# Neighbouring cases whose first command tests a spelled literal on the
+# Neighboring cases whose first command tests a spelled literal on the
 # same path form a cluster, as upstream's `findClusterSize` /
 # `emitCaseCluster` emit them: the subject's `__eq__` runs once per
 # distinct spelling, in spelling order (bytewise, quotes kept), and the

@@ -223,7 +223,7 @@ fn an_if_with_an_elif_and_values_round_trips() {
 }
 
 #[test]
-fn a_labelled_loop_breaking_from_a_nested_if_round_trips() {
+fn a_labeled_loop_breaking_from_a_nested_if_round_trips() {
     let arm = block(
         Vec::new(),
         MirTerm::Break {
@@ -253,10 +253,10 @@ fn a_labelled_loop_breaking_from_a_nested_if_round_trips() {
     );
 }
 
-/// An `inlined_cf_scope` break skips the unlabelled loop nearer it, as
+/// An `inlined_cf_scope` break skips the unlabeled loop nearer it, as
 /// upstream's `isMatchingLoop` lets it.
 #[test]
-fn a_labelled_break_skipping_a_nearer_loop_round_trips() {
+fn a_labeled_break_skipping_a_nearer_loop_round_trips() {
     let label = Some(LoopLabel::INLINED_CF_SCOPE);
     let inner_body = block(
         Vec::new(),
@@ -478,12 +478,12 @@ fn a_break_or_continue_without_its_loop_is_refused() {
         );
         function(&entry, &[], block(vec![test], ret(None)))
     };
-    let unlabelled = MirTerm::Break {
+    let unlabeled = MirTerm::Break {
         label: None,
         values: Vec::new(),
     };
     refused(
-        lone(unlabelled),
+        lone(unlabeled),
         "`hlcf.break` is not nested within a suitable parent operation",
     );
     let continued = MirTerm::Continue {

@@ -290,7 +290,7 @@ impl Solver<'_> {
         self.visit_region(orelse);
     }
 
-    /// Meet each register an executable `break` or `continue` labelled
+    /// Meet each register an executable `break` or `continue` labeled
     /// `label` defines with the value it carries: a result of the loop it
     /// leaves, as `SCCP`'s `resolveBreak` does, or, when it `resume`s, an
     /// argument of the loop's next iteration, as

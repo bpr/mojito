@@ -2079,7 +2079,7 @@ impl<'a> Flatten<'a> {
             .expect("a subscript argument's node is its operand")
     }
 
-    /// Lower a `try`'s parts and emit the [`MirInstr::Try`], labelled
+    /// Lower a `try`'s parts and emit the [`MirInstr::Try`], labeled
     /// with the function's next `try` number as `LowerSemanticCF` labels
     /// it, after the declaration of each handler's error slot, as
     /// `parseTryStmt` declares each `except` region's error before the

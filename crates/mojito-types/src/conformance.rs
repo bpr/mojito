@@ -229,7 +229,7 @@ pub fn leaf_conforms(
     .map(Conformance::is_proven)
 }
 
-/// How the compiler-modelled type `ty` conforms to the library trait
+/// How the compiler-modeled type `ty` conforms to the library trait
 /// `trait_name`, as the upstream struct it stands in for declares.
 ///
 /// Upstream's `Tuple`, `VariadicPack`, and `TypeList` each list `Sized`,
@@ -262,13 +262,13 @@ pub fn leaf_conforms(
 /// `TrivialRegisterPassable`, and a closure's storage `RegisterPassable`
 /// or `TrivialRegisterPassable` where each of its captures is.
 ///
-/// Every modelled leaf but a callable, an MLIR type (`None` among them),
+/// Every modeled leaf but a callable, an MLIR type (`None` among them),
 /// or a `Pointer` lists `Writable`; `Tuple` and
 /// `Variant` list it where every element conforms, which `element` answers.
 ///
 /// A struct (`NoneType` among them) or a type parameter answers by its own
 /// declaration or bounds instead.
-pub fn modelled_conformance(
+pub fn modeled_conformance(
     ty: &Ty,
     trait_name: &str,
     element: &mut dyn FnMut(&Ty, &str) -> Conformance,
@@ -309,13 +309,13 @@ pub fn modelled_conformance(
         },
         Some(LangItem::TrivialRegisterPassable) => match ty.kind() {
             TyKind::Tuple(items) => return every(items, trait_name, element),
-            _ => modelled_trivial_register_passable(ty),
+            _ => modeled_trivial_register_passable(ty),
         },
         Some(LangItem::RegisterPassable) => match ty.kind() {
             TyKind::Tuple(items) | TyKind::RuntimePack(items) => {
                 return every(items, trait_name, element);
             }
-            _ => modelled_trivial_register_passable(ty),
+            _ => modeled_trivial_register_passable(ty),
         },
         Some(LangItem::Sized) => matches!(
             ty.kind(),
@@ -329,13 +329,13 @@ pub fn modelled_conformance(
     declares.into()
 }
 
-/// [`modelled_conformance`] where only a proof counts.
-pub fn modelled_declares(
+/// [`modeled_conformance`] where only a proof counts.
+pub fn modeled_declares(
     ty: &Ty,
     trait_name: &str,
     element: &mut dyn FnMut(&Ty, &str) -> bool,
 ) -> bool {
-    modelled_conformance(ty, trait_name, &mut |item, trait_name| {
+    modeled_conformance(ty, trait_name, &mut |item, trait_name| {
         element(item, trait_name).into()
     })
     .is_proven()
@@ -370,14 +370,14 @@ pub fn thin_callable(ty: &Ty) -> bool {
         .is_some_and(|func| matches!(func.environment, crate::origin::CallableEnvironment::Thin))
 }
 
-/// Whether the compiler-modelled `ty` stands in for an upstream struct
+/// Whether the compiler-modeled `ty` stands in for an upstream struct
 /// declaring `TrivialRegisterPassable`, or is a type upstream gives that
 /// conformance: a `SIMD` value, `Bool`, a numeric literal, a `Pointer`, a
 /// thin function, or an MLIR register type (`None`, `!kgen.string`,
 /// `!kgen.deferred`, and a raw `KGENParamList` among them, which the pin
 /// counts so as a pack's elements: `Tuple[__mlir_type.`!kgen.string`]` is
 /// `RegisterPassable`, and `rebind` takes a pack's `values`).
-fn modelled_trivial_register_passable(ty: &Ty) -> bool {
+fn modeled_trivial_register_passable(ty: &Ty) -> bool {
     is_numeric_like(ty)
         || simd_valued_ty(ty)
         || thin_callable(ty)
@@ -434,7 +434,7 @@ mod tests {
             LangItem::TrivialRegisterPassable,
             LangItem::RegisterPassable,
         ] {
-            assert!(modelled_declares(&list, item.linked(), &mut |_, _| false));
+            assert!(modeled_declares(&list, item.linked(), &mut |_, _| false));
         }
     }
 
@@ -445,13 +445,13 @@ mod tests {
     fn a_literal_struct_is_trivially_register_passable_by_its_items() {
         let trp = LangItem::TrivialRegisterPassable.linked();
         let items = &mut |item: &Ty, trait_name: &str| {
-            modelled_declares(item, trait_name, &mut |_, _| false)
+            modeled_declares(item, trait_name, &mut |_, _| false)
         };
         let registers: Ty =
             TyKind::Tuple(vec![TyKind::Index.into(), TyKind::KgenString.into()]).into();
-        assert!(modelled_declares(&registers, trp, items));
+        assert!(modeled_declares(&registers, trp, items));
         let with_type: Ty =
             TyKind::Tuple(vec![TyKind::Index.into(), TyKind::TypeType.into()]).into();
-        assert!(!modelled_declares(&with_type, trp, items));
+        assert!(!modeled_declares(&with_type, trp, items));
     }
 }

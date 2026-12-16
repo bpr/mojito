@@ -4,7 +4,7 @@
 //!
 //! A declaration crosses as upstream's slots wherever one holds it:
 //!
-//! - `sym_name` (legalised) and the `mojito_symbol` string, as a
+//! - `sym_name` (legalized) and the `mojito_symbol` string, as a
 //!   generator's.
 //! - `params`, its parameter declarations as the input list of a
 //!   `!kgen.generator` over `kgen.none`, as a function declaration's region
@@ -352,11 +352,11 @@ pub enum TypeConvention {
     Unspecified,
 }
 
-/// The `lit.struct_decl` standing for `declaration`, its symbol legalised
-/// by `legaliser`. A shape export would not give back is refused by name.
+/// The `lit.struct_decl` standing for `declaration`, its symbol legalized
+/// by `legalizer`. A shape export would not give back is refused by name.
 pub fn import_struct(
     ctx: &mut Context,
-    legaliser: &mut Legaliser,
+    legalizer: &mut Legaliser,
     declaration: &StructDeclaration,
 ) -> Result<StructDeclOp> {
     let name = &declaration.name;
@@ -373,7 +373,7 @@ pub fn import_struct(
     let extra = struct_extra(ctx, declaration)?;
     let tables = conformance_tables(name, &declaration.conformances, &declaration.witness_tables)?;
     let op = crate::hlcf::ops::new_op::<StructDeclOp>(ctx, vec![], vec![], 1);
-    op.set_symbol_name(ctx, legaliser.legalise(name));
+    op.set_symbol_name(ctx, legalizer.legalise(name));
     {
         let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
         attributes.set(

@@ -213,13 +213,13 @@ pub fn import_program(
         );
     }
     let block = module.get_body(ctx, 0);
-    let mut legaliser = Legaliser::default();
+    let mut legalizer = Legaliser::default();
     for declaration in &declarations.traits {
-        let op = import_trait(ctx, &mut legaliser, declaration)?;
+        let op = import_trait(ctx, &mut legalizer, declaration)?;
         op.get_operation().insert_at_back(block, ctx);
     }
     for declaration in &declarations.structs {
-        let op = import_struct(ctx, &mut legaliser, declaration)?;
+        let op = import_struct(ctx, &mut legalizer, declaration)?;
         op.get_operation().insert_at_back(block, ctx);
     }
     let declared: HashMap<&str, &FunctionDeclaration> = declarations
@@ -240,7 +240,7 @@ pub fn import_program(
         let generator = import_function(
             ctx,
             locate,
-            &mut legaliser,
+            &mut legalizer,
             &mut callees,
             name,
             function,
@@ -253,7 +253,7 @@ pub fn import_program(
             continue;
         }
         let (signature, extra) = import_declaration(ctx, declaration)?;
-        let name = legaliser.legalise(&declaration.lowered_name);
+        let name = legalizer.legalise(&declaration.lowered_name);
         let op = ExternGeneratorOp::new(ctx, name, &signature)?;
         op.get_operation()
             .deref_mut(ctx)
@@ -265,7 +265,7 @@ pub fn import_program(
 }
 
 /// The given name of register `reg`'s value, `r<N>`, which is already an
-/// identifier, so the legaliser keeps it.
+/// identifier, so the legalizer keeps it.
 pub fn register_name(reg: u32) -> Identifier {
     Legaliser::default().legalise(&format!("r{reg}"))
 }
@@ -275,7 +275,7 @@ pub fn register_name(reg: u32) -> Identifier {
 fn import_function(
     ctx: &mut Context,
     locate: Locate<'_>,
-    legaliser: &mut Legaliser,
+    legalizer: &mut Legaliser,
     callees: &mut Callees<'_>,
     name: &str,
     function: &MirFunction,
@@ -305,7 +305,7 @@ fn import_function(
         .collect::<Result<Vec<_>>>()?;
     let results = vec![import_type(ctx, &body_signature.ret_ty())?];
     let function_type = FunctionType::get(ctx, entry_types, results).into();
-    let generator = GeneratorOp::new(ctx, legaliser.legalise(name), &signature, function_type);
+    let generator = GeneratorOp::new(ctx, legalizer.legalise(name), &signature, function_type);
     let block = generator.body(ctx);
     let mut body = BodyImport {
         name,

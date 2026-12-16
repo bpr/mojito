@@ -16,7 +16,7 @@ pub(super) struct TryParts<'p> {
 }
 
 impl Flatten<'_> {
-    /// Copy `finalbody`, the lowered `finally` of the `try` labelled
+    /// Copy `finalbody`, the lowered `finally` of the `try` labeled
     /// `label`, before every terminator in `parts` that leaves the `try`,
     /// then at each handler's and the `else`'s own `try.yield`, as
     /// `lowerTryFinally` pastes it. A terminator leaves the `try` when it
@@ -55,7 +55,7 @@ impl Flatten<'_> {
         }
     }
 
-    /// The slot handler `handler` of a `try` labelled `label` takes its
+    /// The slot handler `handler` of a `try` labeled `label` takes its
     /// error in: `binding`, the `except` clause's, or a fresh
     /// `$try_error<N>` (`$try_error<N>_<handler>` past the first),
     /// declared here, before the `try`, as `parseTryStmt` emits each

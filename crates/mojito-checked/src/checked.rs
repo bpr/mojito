@@ -4384,7 +4384,7 @@ impl CheckedCommand {
 /// How one list of a `match`'s case entries is emitted, upstream's
 /// `emitCases`.
 ///
-/// The arms are each a case tested alone or a cluster of neighbouring
+/// The arms are each a case tested alone or a cluster of neighboring
 /// cases sharing a leading test; `concluding` says whether some entry of
 /// the list concludes it, so that nothing falls through.
 ///
@@ -4417,7 +4417,7 @@ pub struct ResidualCase {
     pub commands: Vec<usize>,
 }
 
-/// Neighbouring cases whose first command tests one path for a literal or
+/// Neighboring cases whose first command tests one path for a literal or
 /// an enum case, upstream's `emitCaseCluster`.
 ///
 /// The leading value is read once, its discriminant too for an enum, then

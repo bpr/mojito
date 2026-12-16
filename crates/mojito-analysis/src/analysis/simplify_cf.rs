@@ -78,7 +78,7 @@ pub fn simplify_cf(_name: &str, function: &mut MirFunction, _: &MirDeclarations)
 /// `inlineRegion` reports single-exit, at once or, at `-O0`, in the
 /// deferred debug-info sweep after `AutomaticInline`.
 ///
-/// A loop labelled [`LoopLabel::INLINED_CF_SCOPE`] whose body ends in its
+/// A loop labeled [`LoopLabel::INLINED_CF_SCOPE`] whose body ends in its
 /// one `break`, the callee's one `return`, is replaced by its body, the
 /// loop's results by the break's values. Returns whether any was.
 pub fn fold_inlined_scopes(function: &mut MirFunction) -> bool {

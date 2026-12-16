@@ -10,7 +10,7 @@
 //! [`Cfg::build_checked_fn`]. Its [`Cfg::root`] region holds the body's
 //! blocks, entry first; every block ends in exactly one [`Terminator`]. A
 //! run-time `if` is an [`HirInstr::If`] (`hlcf.if`), a `while`/`for` a
-//! labelled [`HirInstr::Loop`] (`hlcf.loop`), a `comptime if` an
+//! labeled [`HirInstr::Loop`] (`hlcf.loop`), a `comptime if` an
 //! [`HirInstr::ComptimeIf`] (`hlcf.comptime.if`), and a `comptime for` an
 //! [`HirInstr::ComptimeFor`] (`hlcf.comptime.for`), and a `try` an
 //! [`HirInstr::Try`] (`lit.try`), each holding its own regions;
@@ -208,7 +208,7 @@ pub enum HirInstr {
         value: Option<mojito_types::param_expr::ParamExpr>,
         message: Option<mojito_types::param_expr::ParamExpr>,
     },
-    /// `hlcf.loop`, labelled `label` (unique in its function, as
+    /// `hlcf.loop`, labeled `label` (unique in its function, as
     /// `LowerSemanticCF` numbers loops): `body` runs until a
     /// [`Terminator::Break`] names it, and [`Terminator::Continue`] starts
     /// the next iteration. A `while`/`for` body opens with an [`HirInstr::If`]
@@ -281,7 +281,7 @@ pub struct HirExcept {
     pub body: HirRegion,
 }
 
-/// The loop a `break`/`continue` leaves: a labelled [`HirInstr::Loop`] or
+/// The loop a `break`/`continue` leaves: a labeled [`HirInstr::Loop`] or
 /// the innermost [`HirInstr::ComptimeFor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopTarget {
@@ -320,9 +320,9 @@ pub enum Terminator {
     ComptimeYield,
     /// `hlcf.if.elifcond.yield`: an elif condition region's `Bool`.
     ElifCond(HirExpr),
-    /// `hlcf.break`: leave the [`HirInstr::Loop`] labelled so.
+    /// `hlcf.break`: leave the [`HirInstr::Loop`] labeled so.
     Break(u32),
-    /// `hlcf.continue`: start the next iteration of the loop labelled so.
+    /// `hlcf.continue`: start the next iteration of the loop labeled so.
     Continue(u32),
     /// `hlcf.comptime.for.break`: leave the innermost
     /// [`HirInstr::ComptimeFor`].
@@ -1843,7 +1843,7 @@ impl Lower {
         })
     }
 
-    /// A `comptime for` as `hlcf.comptime.for`: the body is analysed once
+    /// A `comptime for` as `hlcf.comptime.for`: the body is analyzed once
     /// with the trip count unknown, `break` and `continue` are the loop's,
     /// and the elaborator unrolls it.
     fn comptime_for(
@@ -1879,7 +1879,7 @@ impl Lower {
         });
     }
 
-    /// `while cond: body else: orelse` as a labelled `hlcf.loop` whose body
+    /// `while cond: body else: orelse` as a labeled `hlcf.loop` whose body
     /// tests `cond` first (`lowerLITLoop`).
     fn while_loop(
         &mut self,

@@ -1,4 +1,4 @@
-# Neighbouring cases whose first command tests a sum type's case on the same
+# Neighboring cases whose first command tests a sum type's case on the same
 # path form a cluster, as upstream's `emitCaseCluster` emits them: the
 # discriminant is read once, one arm per case index runs its members in
 # case order, and a payload the members test is read once for them all. A

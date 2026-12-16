@@ -378,7 +378,7 @@ impl Checker {
     /// else the materialization target the other value converts to (the
     /// `Int` of `1 if c else 2`), ambiguous when both convert to different
     /// targets (`1 if c else 2.5`). Upstream's meta-type bound merge and
-    /// `__merge_with__` steps are not modelled: no bundled struct declares
+    /// `__merge_with__` steps are not modeled: no bundled struct declares
     /// `__merge_with__`.
     pub(super) fn common_type(
         &self,

@@ -26,7 +26,7 @@
 //! The callee's error slot is the storage the call's raise edge writes, or
 //! the caller's own when the call has none, as the callee's raises write
 //! the error argument the call passes it; the allocation the callee made
-//! for it goes. The body is placed by [`splice_region`]: in a loop labelled `INLINED_CF_SCOPE`, whose
+//! for it goes. The body is placed by [`splice_region`]: in a loop labeled `INLINED_CF_SCOPE`, whose
 //! returns, and raises when the call has an edge, break it, or whose
 //! raises each take the call's error region in place when that region
 //! follows the call and leaves by its own raise alone ([`raised_in_place`]).

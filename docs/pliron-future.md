@@ -152,7 +152,8 @@ The remaining work, in order:
    history does not cover; the case for them, a value converted in one
    per-dialect pass whose user a later pass converts, is drafted in
    `.mojito/unrealized-conversion-cast-discord.md`, with Mojito's own
-   `mojito` dialect cast as the fallback.
+   `mojito` dialect cast as the fallback. It is held until a Mojito
+   lowering hits the case, since the per-dialect passes are not written.
 4. **MLIR's builtin `index` type** (R3066), which the `dialect` track's
    `TyKind::Index` maps to. Not proposed upstream: a branch adding
    `IndexType` (`builtin.index`) beside the other fieldless builtin types

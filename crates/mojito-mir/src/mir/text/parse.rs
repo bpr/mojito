@@ -159,7 +159,7 @@ struct Decoder {
     /// Whether the function being read holds a `try` or `raise` older than
     /// MIR 1.92, which carries no label: [`infer_try_labels`] gives them
     /// the labels their old meaning implies.
-    unlabelled_tries: bool,
+    unlabeled_tries: bool,
     /// The error operand of the raise older than MIR 1.108 just read, with
     /// the placeholder slot it raises through: the block reading it stores
     /// the error there before its terminator ([`instrs::upgrade_error_slots`]

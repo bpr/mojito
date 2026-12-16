@@ -73,15 +73,15 @@ impl Decoder {
             })
             .collect();
         let spans = self.locations(self.field(fields, "locations").ok()?);
-        self.unlabelled_tries = false;
+        self.unlabeled_tries = false;
         self.legacy_raises = false;
         self.legacy_edge_errors.clear();
         let mut body = self.body(self.field(fields, "blocks").ok()?, &name)?;
-        let unlabelled = std::mem::take(&mut self.unlabelled_tries);
-        if unlabelled {
+        let unlabeled = std::mem::take(&mut self.unlabeled_tries);
+        if unlabeled {
             infer_try_labels(&mut body, &mut 0, None);
         }
-        let legacy_raises = std::mem::take(&mut self.legacy_raises) || unlabelled;
+        let legacy_raises = std::mem::take(&mut self.legacy_raises) || unlabeled;
         let removed_params = self
             .field(fields, "removed_params")
             .ok()
@@ -1239,7 +1239,7 @@ impl Decoder {
                 let label = if let Ok(label) = self.field(fields, "label") {
                     self.try_label(label)?
                 } else {
-                    self.unlabelled_tries = true;
+                    self.unlabeled_tries = true;
                     TryLabel(0)
                 };
                 Some(MirInstr::Try {
@@ -1431,7 +1431,7 @@ impl Decoder {
                         .map(|label| self.try_label(label))
                         .map_or(Some(None), |label| label.map(Some))?
                 } else {
-                    self.unlabelled_tries = true;
+                    self.unlabeled_tries = true;
                     None
                 };
                 let (slot, term) = label.map_or(
@@ -2098,7 +2098,7 @@ fn upgrade_blocks(block: &mut MirBlock, function: &mut MirFunction) {
 }
 
 /// Visit each store [`legacy_error_store`] made before a raise in `body`
-/// naming the `try` labelled `label`, resolved as
+/// naming the `try` labeled `label`, resolved as
 /// [`crate::mir::try_raises_mut`] resolves the raise.
 fn legacy_stores(
     block: &mut MirBlock,

@@ -87,7 +87,7 @@ pub const INLINED_CF_SCOPE: &str = "inlined_cf_scope";
 pub const PARAM_FOR_OUTER: &str = "param_for_outer";
 
 /// `label`'s spelling: upstream's two reserved labels, or `loop<N>` for a
-/// numbered source loop (a gap: upstream leaves source loops unlabelled).
+/// numbered source loop (a gap: upstream leaves source loops unlabeled).
 pub fn loop_label_name(label: LoopLabel) -> String {
     match label {
         LoopLabel::INLINED_CF_SCOPE => INLINED_CF_SCOPE.to_string(),
@@ -235,7 +235,7 @@ impl Verify for IfOp {
 pub struct LoopOp;
 
 impl LoopOp {
-    /// A loop over `operands` with `results`, labelled `label`, its body
+    /// A loop over `operands` with `results`, labeled `label`, its body
     /// empty.
     pub fn new(
         ctx: &mut Context,

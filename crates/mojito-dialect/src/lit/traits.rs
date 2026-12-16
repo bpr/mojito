@@ -4,7 +4,7 @@
 //!
 //! A declaration crosses as upstream's slots wherever one holds it:
 //!
-//! - `sym_name` (legalised) and the `mojito_symbol` string, as a
+//! - `sym_name` (legalized) and the `mojito_symbol` string, as a
 //!   generator's.
 //! - `params`, its parameter declarations (the one `_Self` binder) as the
 //!   input list of a `!kgen.generator` over `kgen.none`, as a struct's
@@ -276,17 +276,17 @@ impl Verify for FnOp {
     }
 }
 
-/// The `lit.trait_decl` standing for `declaration`, its symbols legalised
-/// by `legaliser`. A requirement whose signature does not cross is
+/// The `lit.trait_decl` standing for `declaration`, its symbols legalized
+/// by `legalizer`. A requirement whose signature does not cross is
 /// refused by name.
 pub fn import_trait(
     ctx: &mut Context,
-    legaliser: &mut Legaliser,
+    legalizer: &mut Legaliser,
     declaration: &TraitDeclaration,
 ) -> Result<TraitDeclOp> {
     let params = import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?;
     let op = crate::hlcf::ops::new_op::<TraitDeclOp>(ctx, vec![], vec![], 1);
-    op.set_symbol_name(ctx, legaliser.legalise(&declaration.name));
+    op.set_symbol_name(ctx, legalizer.legalise(&declaration.name));
     {
         let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
         attributes.set(
@@ -306,7 +306,7 @@ pub fn import_trait(
         let extra = TraitFnAttr {
             arity: requirement.arity as u64,
         };
-        let name = legaliser.legalise(&requirement.dispatch);
+        let name = legalizer.legalise(&requirement.dispatch);
         let function = FnOp::new(ctx, name, &signature, &requirement.name, extra)?;
         function.get_operation().insert_at_back(block, ctx);
     }

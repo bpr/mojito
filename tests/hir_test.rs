@@ -191,7 +191,7 @@ fn elif_is_a_condition_region_not_a_nested_if() {
 }
 
 #[test]
-fn while_loop_is_a_labelled_loop_that_tests_first() {
+fn while_loop_is_a_labeled_loop_that_tests_first() {
     let c = checked_function_cfg("def main(a: Bool):\n    while a:\n        pass\n", "main");
     assert_all_sealed(&c);
     let (label, body) = the_loop(&c, &c.root);

@@ -197,7 +197,7 @@ pub fn terminator_regs(term: &MirTerm) -> Vec<Reg> {
 /// A `break`/`continue` names the nearest loop carrying its label (any loop
 /// when it has none), `comptime.for.break`/`continue` the nearest `comptime
 /// for`, `match.next`/`match.complete` the nearest `match` case, and a
-/// labelled `raise` the body of the nearest `try` carrying its label.
+/// labeled `raise` the body of the nearest `try` carrying its label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionFrame {
     Loop(Option<LoopLabel>),
@@ -242,11 +242,11 @@ pub struct BreakSite {
     pub in_try_part: bool,
 }
 
-/// Visit the `values` of every `break` that leaves the loop labelled
+/// Visit the `values` of every `break` that leaves the loop labeled
 /// `label` whose body is `body`, with what lies between them.
 ///
 /// A break resolves as `RemoveUnusedLoopResults`' `getParentLoop` resolves
-/// it: an unlabelled one leaves the nearest loop, a labelled one the
+/// it: an unlabeled one leaves the nearest loop, a labeled one the
 /// nearest carrying its label.
 pub fn loop_breaks_mut(
     body: &mut MirBlock,
@@ -263,7 +263,7 @@ pub fn loop_breaks_mut(
     );
 }
 
-/// Visit the `values` of every `continue` that resumes the loop labelled
+/// Visit the `values` of every `continue` that resumes the loop labeled
 /// `label` whose body is `body`, with what lies between them.
 ///
 /// A continue resolves as [`loop_breaks_mut`]'s breaks do, as
@@ -304,7 +304,7 @@ pub fn match_completes_mut(case: &mut MirBlock, visit: &mut impl FnMut(&mut Vec<
 }
 
 /// Visit the handler index and `values` of every `raise` that enters a
-/// handler of the `try` labelled `label` whose body is `body`.
+/// handler of the `try` labeled `label` whose body is `body`.
 ///
 /// A raise resolves as `TryRaiseOp`'s label does: it names the nearest
 /// enclosing `try` carrying its label whose body holds it, so a nested
@@ -3267,7 +3267,7 @@ pub enum MirInstr {
     /// values defining `results`; [`MirTerm::Continue`] starts the next
     /// iteration. `args` are the body's arguments, one per operand: the
     /// first iteration enters with `operands`, and each `continue` defines
-    /// them for the next. `label` names the loop for a labelled
+    /// them for the next. `label` names the loop for a labeled
     /// `break`/`continue`, which targets the nearest enclosing loop carrying
     /// it.
     Loop {
@@ -4494,7 +4494,7 @@ impl MirHandler {
 }
 
 /// The label of a [`MirInstr::Loop`]: upstream's string attribute, spelled
-/// as a number. Labels need not be unique; a labelled `break`/`continue`
+/// as a number. Labels need not be unique; a labeled `break`/`continue`
 /// targets the nearest enclosing loop carrying it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct LoopLabel(pub u32);
@@ -4510,7 +4510,7 @@ impl LoopLabel {
     /// Upstream's `param_for_outer`: the label of the loop the elaborator
     /// makes of an unrolled `comptime for`, whose `comptime.for.break`s
     /// become breaks of it; the loop of each iteration inside it is
-    /// unlabelled, and each `comptime.for.continue` breaks that one. No
+    /// unlabeled, and each `comptime.for.continue` breaks that one. No
     /// source loop carries it, and the loops of nested `comptime for`s share
     /// it, each break leaving the nearest.
     pub const PARAM_FOR_OUTER: Self = Self(u32::MAX - 1);
@@ -5290,8 +5290,8 @@ pub(super) fn ct_const(value: CtValue, ty: &Ty) -> Option<Const> {
 }
 
 /// [`loop_breaks_mut`] (or, when `resume`, [`loop_continues_mut`]) over
-/// `blocks`, which sit inside the loops labelled `nested` (innermost last)
-/// between them and the loop labelled `label`.
+/// `blocks`, which sit inside the loops labeled `nested` (innermost last)
+/// between them and the loop labeled `label`.
 fn exits_in(
     block: &mut MirBlock,
     label: Option<LoopLabel>,

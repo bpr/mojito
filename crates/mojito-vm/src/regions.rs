@@ -162,7 +162,7 @@ impl RegionCursor {
         Ok(Transfer::Moved)
     }
 
-    /// `lit.try.raise`: unwind to the body of the `try` labelled `label`
+    /// `lit.try.raise`: unwind to the body of the `try` labeled `label`
     /// around the cursor and enter its `except` region `handler`, `values`
     /// defining its arguments. The raise stored the error into that
     /// handler's slot.
@@ -362,7 +362,7 @@ pub enum Transfer<V> {
     Moved,
     /// A `return` of the register it names: the driver's to run.
     Return(Option<Reg>),
-    /// A `try.raise` to handler `handler` of the `try` labelled `label`,
+    /// A `try.raise` to handler `handler` of the `try` labeled `label`,
     /// with the values it carries into that handler: the driver's to run.
     TryRaise {
         label: TryLabel,

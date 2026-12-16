@@ -90,7 +90,7 @@ pub(super) fn unify(
                 })
                 && let Some(element) = list_element(actual)
             {
-                // The checked analogue of `Span`'s `@implicit` constructor from
+                // The checked analog of `Span`'s `@implicit` constructor from
                 // a `List`: a `List[X]` argument solves a `Span[T, _]`
                 // parameter's element (`join[T](elems: Span[T, _])` called with
                 // a `List[String]`); the argument then converts as a call

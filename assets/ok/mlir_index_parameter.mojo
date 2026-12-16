@@ -1,7 +1,7 @@
 # A compile-time value of the MLIR builtin `index`: a parameter of type
 # `__mlir_type.index` binds one, `Int.__mlir_index__()` and
 # `Int(mlir_value=i)` fold between it and an `Int` (distributing over `+`
-# and `*`, a round trip cancelling), and a builtin callable over `index`
+# and `*`, a round trip canceling), and a builtin callable over `index`
 # folds, as at the pin.
 
 comptime I = Int(5).__mlir_index__()

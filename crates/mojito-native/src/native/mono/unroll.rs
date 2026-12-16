@@ -1,8 +1,8 @@
 //! Elaborating an instance's compile-time ops in order, as upstream's work
 //! list does: a `comptime if` or `comptime assert` is decided where the walk
 //! reaches it ([`super::select`]), and a `comptime for` is unrolled as
-//! upstream's `processComptimeForOp` does: the op becomes a loop labelled
-//! `param_for_outer` holding one unlabelled loop per iterator the protocol
+//! upstream's `processComptimeForOp` does: the op becomes a loop labeled
+//! `param_for_outer` holding one unlabeled loop per iterator the protocol
 //! steps to, the exhausted one included, each holding a clone of the body
 //! that keeps the arm of the body's `has_next` test its iterator takes;
 //! `simplifyParamForLoop` then folds the loops the clones leave trivial.
@@ -998,7 +998,7 @@ mod tests {
 
     #[test]
     fn a_nested_loops_break_does_not_leave_the_outer() {
-        // The inner iteration loop's unlabelled break is its own, so the
+        // The inner iteration loop's unlabeled break is its own, so the
         // outer loop's one break is its terminator's.
         let outer = Some(LoopLabel::PARAM_FOR_OUTER);
         let inner = looped(

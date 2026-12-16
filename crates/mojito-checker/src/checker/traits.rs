@@ -3060,7 +3060,7 @@ impl Checker {
                 mojito_types::conformance::leaf_conformance(ty, tr, element)
                     .unwrap_or(Conformance::Unknown)
             }
-            _ => mojito_types::conformance::modelled_conformance(ty, tr, element),
+            _ => mojito_types::conformance::modeled_conformance(ty, tr, element),
         }
     }
 

@@ -2614,7 +2614,7 @@ fn control_flow_block_count_matches_hir() {
 }
 
 #[test]
-fn structured_loops_build_labelled_region_ops() {
+fn structured_loops_build_labeled_region_ops() {
     let source = r"
 def main():
     var n = 0
@@ -4324,7 +4324,7 @@ fn partial_move_lowers_to_a_move_place() {
 }
 
 #[test]
-fn break_crossing_try_is_a_labelled_break_in_the_try_body() {
+fn break_crossing_try_is_a_labeled_break_in_the_try_body() {
     // `break` inside a `try` in a `for` loop stays a `break` naming the
     // loop's label in the try's body region, not a `MirInstr::Unsupported`.
     let src = "def main():\n    for i in range(3):\n        try:\n            break\n        finally:\n            print(i)\n";

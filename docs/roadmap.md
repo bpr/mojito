@@ -7529,7 +7529,7 @@ Track: `divergences`.
   the list (R3025).
   - Lever: the compile-time `conforms_to` query's answer for a
     non-struct type, which for a raw list follows
-    `conformance::modelled_conformance`, the rule of what a bound
+    `conformance::modeled_conformance`, the rule of what a bound
     accepts. Upstream's `#kgen.type_conforms_to_trait` answers `False`
     for a type that is not a struct.
   - Probe: `target/probes/R3025/conf6.mojo` (pin `False False False`,
@@ -7554,7 +7554,7 @@ Track: `divergences`.
   - Cause: `TyKind::Tuple` is both the pin's `!kgen.struct` and the
     compiler-private `__RuntimeTuple` storage, whose copy Mojito derives
     from its items. `conformance::leaf_conformance` (the lifecycle arm)
-    and `modelled_conformance` (the register-passable arms) ask every
+    and `modeled_conformance` (the register-passable arms) ask every
     item, and MIR's `copy_is_identity` has no `Tuple` case.
   - Lever: hold every lifecycle trait and `TrivialRegisterPassable`
     unconditionally, as `!pop.array` already does, once MIR copies the
@@ -10763,7 +10763,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `Origin` argument.
   - `member_parts` (`mir/struct_reads.rs`).
   - `copy_is_identity`'s `|| ty.is_pointer()` (`types.rs`).
-  - `modelled_trivial_register_passable` and the `Writable` row
+  - `modeled_trivial_register_passable` and the `Writable` row
     (`conformance.rs`).
   - The conformance bridges in `traits.rs` and `availability.rs`.
   - The pointer disjuncts in `type_resolution.rs` and the pointer

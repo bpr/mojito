@@ -668,7 +668,7 @@ pub enum TypeError {
     /// does not implement — flagged at check time because it can't be
     /// meaningfully type-checked (e.g. a `def` with `*args`, `**kwargs`, argument
     /// conventions, or `/`/`*` markers; a keyword-argument call to a method).
-    /// Carries a message describing the feature. The runtime analogue is
+    /// Carries a message describing the feature. The runtime analog is
     /// `RuntimeError::Unsupported`.
     Unsupported(String),
     /// A compiler phase received state that violates a contract established by

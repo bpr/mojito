@@ -661,7 +661,7 @@ mod tests {
 
     #[test]
     fn half_precision_rounding_is_direct_and_ties_to_even() {
-        // Bit patterns, as the f32 neighbour assertions above: each parse
+        // Bit patterns, as the f32 neighbor assertions above: each parse
         // lands on an exact binary16 value, and the encoding says so.
         let f16_of = |text: &str| {
             FloatLiteral::parse_decimal(text)

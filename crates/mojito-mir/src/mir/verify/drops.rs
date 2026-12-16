@@ -36,7 +36,7 @@
 //! stores nothing into is a raising instruction's error region, entered
 //! holding the slot the instruction wrote ([`Walk::error_region_slot`]). A
 //! `break`, `continue`, or `match` exit resolves to its
-//! region op through [`RegionFrame`] and [`region_exit`], and a labelled
+//! region op through [`RegionFrame`] and [`region_exit`], and a labeled
 //! `raise` to its `try`'s body frame. A function enters holding its
 //! parameters and every slot no `var.def` or `var.declare` begins that an
 //! instruction other than a slot end names: one only an

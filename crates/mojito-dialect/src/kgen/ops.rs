@@ -6,7 +6,7 @@
 //! `!kgen.func` the signature is outside the body), `functionType` (the
 //! `builtin.function` the body's entry block has), and `inlineLevel` (an
 //! `i32` holding upstream's `InlineLevel`). Pliron's symbol names are
-//! identifiers, so `sym_name` is a legalised one and the MIR symbol is the
+//! identifiers, so `sym_name` is a legalized one and the MIR symbol is the
 //! `mojito_symbol` string beside it.
 //!
 //! A generator is upstream's `KGEN::FunctionLike`

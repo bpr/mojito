@@ -1897,7 +1897,7 @@ impl RegionWalk<'_> {
     fn label(&mut self, what: &str, label: Option<mojito::mir::LoopLabel>) {
         use mojito::mir::LoopLabel;
         let kind = match label {
-            None => "unlabelled",
+            None => "unlabeled",
             Some(LoopLabel::INLINED_CF_SCOPE) => "inlined_cf_scope",
             Some(LoopLabel::PARAM_FOR_OUTER) => "param_for_outer",
             Some(_) => "numbered",

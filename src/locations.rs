@@ -23,7 +23,7 @@ pub struct SourceTexts {
 }
 
 impl SourceTexts {
-    /// The texts of a compilation whose entry, labelled `label`, is `text`.
+    /// The texts of a compilation whose entry, labeled `label`, is `text`.
     pub fn with_entry(label: String, text: &str) -> Self {
         let text = Arc::new(SourceText::new(&label, text));
         Self {

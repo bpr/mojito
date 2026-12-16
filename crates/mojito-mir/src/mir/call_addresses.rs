@@ -596,7 +596,7 @@ pub fn load_register_passable_operands(
 /// value.
 ///
 /// The elaborator answers a requirement call itself when an instance's
-/// receiver is a compiler-modelled type with no witness (`len` of a
+/// receiver is a compiler-modeled type with no witness (`len` of a
 /// `Tuple` through `Sized`), and the template passed the receiver and
 /// each memory-only `read` operand as a `ref.make` of its place, as
 /// lowering forms it. Each becomes a `ref.read` of its reference, returned
