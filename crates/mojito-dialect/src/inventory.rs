@@ -456,6 +456,53 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         ],
     },
     DialectOp {
+        name: "kgen.variant_create",
+        form: "`variant.make`",
+        entry: "R3202",
+        malformed_tests: &[
+            "kgen::variant::tests::a_create_of_no_variant_is_refused",
+            "kgen::variant::tests::a_create_without_its_index_is_refused",
+            "kgen::variant::tests::a_create_past_the_alternatives_is_refused",
+            "kgen::variant::tests::a_create_of_another_payload_is_refused",
+        ],
+    },
+    DialectOp {
+        name: "kgen.variant_is",
+        form: "`variant.is`",
+        entry: "R3202",
+        malformed_tests: &[
+            "kgen::variant::tests::a_test_of_no_variant_is_refused",
+            "kgen::variant::tests::a_test_yielding_no_condition_is_refused",
+        ],
+    },
+    DialectOp {
+        name: "kgen.variant_get",
+        form: "`variant.get`",
+        entry: "R3202",
+        malformed_tests: &[
+            "kgen::variant::tests::a_get_of_no_variant_is_refused",
+            "kgen::variant::tests::a_get_of_another_payload_is_refused",
+        ],
+    },
+    DialectOp {
+        name: "mojito.variant_take",
+        form: "`variant.take`",
+        entry: "R3202",
+        malformed_tests: &[
+            "kgen::variant::tests::a_take_of_no_variant_is_refused",
+            "kgen::variant::tests::a_take_past_the_alternatives_is_refused",
+        ],
+    },
+    DialectOp {
+        name: "mojito.variant_copy",
+        form: "`variant.copy`",
+        entry: "R3202",
+        malformed_tests: &[
+            "kgen::variant::tests::a_copy_of_no_variant_is_refused",
+            "kgen::variant::tests::a_copy_into_another_type_is_refused",
+        ],
+    },
+    DialectOp {
         name: "lit.ref_to_pointer",
         form: "`pointer.convert` from a reference to its pointer",
         entry: "R3054",
@@ -1094,6 +1141,11 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::VariantBitcast { .. }
         | MirInstr::VariantDiscrGep { .. }
         | MirInstr::VariantTag { .. }
+        | MirInstr::MakeVariant { .. }
+        | MirInstr::VariantIs { .. }
+        | MirInstr::VariantGet { .. }
+        | MirInstr::VariantTake { .. }
+        | MirInstr::VariantCopy { .. }
         | MirInstr::MakeStruct { .. }
         | MirInstr::StructExtract { .. }
         | MirInstr::GetField { .. }
@@ -1144,11 +1196,6 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::MakeTuple { .. }
         | MirInstr::MakeRefPack { .. }
         | MirInstr::ConcatRefPack { .. }
-        | MirInstr::MakeVariant { .. }
-        | MirInstr::VariantIs { .. }
-        | MirInstr::VariantGet { .. }
-        | MirInstr::VariantTake { .. }
-        | MirInstr::VariantCopy { .. }
         | MirInstr::DropVar { .. }
         | MirInstr::ConsumeVar { .. }
         | MirInstr::DropPlace { .. }

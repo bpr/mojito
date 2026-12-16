@@ -36,36 +36,20 @@ const ROUND_TRIPS: usize = 2089;
 /// The `assets/ok` fixtures whose lowered concrete program round-trips:
 /// the folder less [`NOT_CONCRETE_ROUND_TRIPPED`]. A new fixture bumps it,
 /// or lists itself there with its owner.
-const CONCRETE_ROUND_TRIPS: usize = 2064;
+const CONCRETE_ROUND_TRIPS: usize = 2080;
 
 /// The `assets/ok` fixtures whose lowered concrete program does not
 /// round-trip, or that do not elaborate, by file stem, each with the open
 /// roadmap entry that owns its cause, as [`NOT_ROUND_TRIPPED`] lists them.
 const NOT_CONCRETE_ROUND_TRIPPED: &[(&str, &str)] = &[
-    ("container_hashable", "R3202"),
-    ("implicit_conversion_own_parameters", "R3202"),
     ("initializer_value", "R3180"),
-    ("io_error_kind", "R3202"),
     ("iterator_bounds", "R3204"),
     ("list_from_iterable", "R3204"),
     ("match_sequence_star_sequence_pattern", "R3094"),
     ("os_path_functions", "R3094"),
-    ("pin_window_library_members", "R3202"),
     ("span_mutable_converts_to_immutable_view", "R3205"),
     ("string_format_declared", "R2895"),
     ("string_literal_construction_copy", "R2895"),
-    ("variadic_pack_forwarding_generic_def", "R3202"),
-    ("variadic_struct_over_variant_method", "R3202"),
-    ("variant_deinit_with_linear_payload", "R3202"),
-    ("variant_duplicate_alternatives", "R3202"),
-    ("variant_generic_def_operations", "R3202"),
-    ("variant_hash_dict_key", "R3202"),
-    ("variant_init_with_constructor", "R3202"),
-    ("variant_nominal_string_payload", "R3202"),
-    ("variant_owning_api", "R3202"),
-    ("variant_payload_moved_in", "R3202"),
-    ("variant_string_literal_payload", "R3202"),
-    ("variant_unsafe_get_static_supported", "R3202"),
     ("writable_trait_library", "R2895"),
 ];
 

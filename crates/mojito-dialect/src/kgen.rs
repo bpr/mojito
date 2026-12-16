@@ -15,7 +15,9 @@
 //! field's address is `kgen.struct_gep` ([`memory`]), and a literal
 //! struct's values are built and read by `kgen.struct_create`,
 //! `kgen.struct_extract`, `kgen.struct_concat`, and
-//! `kgen.struct_load_indirect` ([`aggregate`]). A value is rebound to
+//! `kgen.struct_load_indirect` ([`aggregate`]). A variant's values are
+//! built, tested, and read by `kgen.variant_create`, `kgen.variant_is`, and
+//! `kgen.variant_get` ([`variant`]). A value is rebound to
 //! another type by `kgen.rebind`, and a compile-time assertion is
 //! `kgen.param_assert` ([`comptime`]).
 
@@ -32,3 +34,4 @@ pub mod ops;
 pub mod param;
 pub mod pog;
 pub mod types;
+pub mod variant;

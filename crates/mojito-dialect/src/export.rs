@@ -79,7 +79,7 @@ use mojito_mir::mir::{
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::{ParamContext, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind, kgen_simd_slots};
+use mojito_types::types::{FieldIndex, Ty, TyKind, kgen_simd_slots};
 
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
@@ -102,7 +102,7 @@ use crate::kgen::constant::{
 };
 use crate::kgen::decl::{export_declaration, export_undeclared_contract};
 use crate::kgen::func::export_generator;
-use crate::kgen::memory::StructGepOp;
+use crate::kgen::memory::{StructGepOp, gep_index};
 use crate::kgen::module::linked_package;
 use crate::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, body_function_type, concrete_signature,
@@ -110,6 +110,7 @@ use crate::kgen::ops::{
 use crate::kgen::param::export_param;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{GeneratorType, PointerType};
+use crate::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
 use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp, try_label,
@@ -124,7 +125,9 @@ use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
-use crate::mojito::variant::VariantTagOp;
+use crate::mojito::variant::{
+    VariantCopyOp, VariantTagOp, VariantTakeOp, constructor as variant_constructor,
+};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
     FnDeclAttr, PayloadParamId,
@@ -961,37 +964,84 @@ impl BodyExport<'_> {
     }
 
     /// The variant-family instruction `op` stands for, with `results`;
-    /// `None` when `op` is no variant op.
+    /// `None` when `op` is no variant op. A `kgen.variant_create`'s
+    /// alternatives are its result's.
     fn variant_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
         let ctx = self.ctx;
-        let bitcast = Operation::get_op::<VariantBitcastOp>(op, ctx);
-        let discr = Operation::is_op::<VariantDiscrGepOp>(op, ctx);
-        let tag = Operation::is_op::<VariantTagOp>(op, ctx);
-        if bitcast.is_none() && !discr && !tag {
+        let Some(kind) = VariantKind::of(ctx, op) else {
             return Ok(None);
-        }
+        };
         let operands = self.operands(op)?;
-        let ([variant], [dest]) = (operands.as_slice(), results) else {
+        let ([operand], [dest]) = (operands.as_slice(), results) else {
             return input_err_noloc!(
                 "a `{}` of `{}` holds the operands and results its op names",
                 Operation::get_opid(op, ctx),
                 self.name
             );
         };
-        let (dest, variant) = (*dest, *variant);
-        Ok(Some(match bitcast {
-            Some(bitcast) => {
-                let Some(index) = bitcast.index(ctx) else {
-                    return input_err_noloc!("a `pop.variant_bitcast` carries its `index`");
+        let (dest, operand) = (*dest, *operand);
+        let index = || -> Result<FieldIndex> {
+            let Some(index) = gep_index(ctx, op) else {
+                return input_err_noloc!(
+                    "a `{}` carries its `index`",
+                    Operation::get_opid(op, ctx)
+                );
+            };
+            index.export(ctx, self.params)
+        };
+        let member = || variant_constructor(ctx, op).map(|member| SymbolRef::new(member.symbol));
+        Ok(Some(match kind {
+            VariantKind::Bitcast => MirInstr::VariantBitcast {
+                dest,
+                variant: operand,
+                index: index()?,
+            },
+            VariantKind::DiscrGep => MirInstr::VariantDiscrGep {
+                dest,
+                variant: operand,
+            },
+            VariantKind::Tag => MirInstr::VariantTag {
+                dest,
+                variant: operand,
+            },
+            VariantKind::Create => {
+                let result = op.deref(ctx).get_result(0).get_type(ctx);
+                let built = export_type(ctx, self.params, result)?;
+                let TyKind::Variant(alternatives) = built.kind() else {
+                    return input_err_noloc!(
+                        "a `kgen.variant_create` of `{}` yields a variant, not {built}",
+                        self.name
+                    );
                 };
-                MirInstr::VariantBitcast {
+                MirInstr::MakeVariant {
                     dest,
-                    variant,
-                    index: index.export(ctx, self.params)?,
+                    alternatives: alternatives.clone(),
+                    index: index()?,
+                    value: operand,
+                    constructor: member(),
                 }
             }
-            None if discr => MirInstr::VariantDiscrGep { dest, variant },
-            None => MirInstr::VariantTag { dest, variant },
+            VariantKind::Is => MirInstr::VariantIs {
+                dest,
+                variant: operand,
+                index: index()?,
+            },
+            VariantKind::Get => MirInstr::VariantGet {
+                dest,
+                variant: operand,
+                index: index()?,
+            },
+            VariantKind::Take => MirInstr::VariantTake {
+                dest,
+                variant: operand,
+                index: index()?,
+            },
+            VariantKind::Copy => MirInstr::VariantCopy {
+                dest,
+                variant: operand,
+                index: index()?,
+                constructor: member(),
+            },
         }))
     }
 
@@ -1838,5 +1888,39 @@ const fn compare_form(predicate: CmpPredicate) -> ScalarForm {
         CmpPredicate::Ule => ScalarForm::Pop(PopOp::Ule),
         CmpPredicate::Ugt => ScalarForm::Pop(PopOp::Ugt),
         CmpPredicate::Uge => ScalarForm::Pop(PopOp::Uge),
+    }
+}
+
+/// Which variant-family op an op is.
+#[derive(Clone, Copy)]
+enum VariantKind {
+    Bitcast,
+    DiscrGep,
+    Tag,
+    Create,
+    Is,
+    Get,
+    Take,
+    Copy,
+}
+
+impl VariantKind {
+    /// The variant-family op `op` is; `None` when it is none.
+    fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
+        [
+            (Operation::is_op::<VariantBitcastOp>(op, ctx), Self::Bitcast),
+            (
+                Operation::is_op::<VariantDiscrGepOp>(op, ctx),
+                Self::DiscrGep,
+            ),
+            (Operation::is_op::<VariantTagOp>(op, ctx), Self::Tag),
+            (Operation::is_op::<VariantCreateOp>(op, ctx), Self::Create),
+            (Operation::is_op::<VariantIsOp>(op, ctx), Self::Is),
+            (Operation::is_op::<VariantGetOp>(op, ctx), Self::Get),
+            (Operation::is_op::<VariantTakeOp>(op, ctx), Self::Take),
+            (Operation::is_op::<VariantCopyOp>(op, ctx), Self::Copy),
+        ]
+        .into_iter()
+        .find_map(|(is, kind)| is.then_some(kind))
     }
 }

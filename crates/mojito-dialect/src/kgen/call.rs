@@ -799,7 +799,9 @@ fn verify_spread(op: &dyn RaiseEdgeInterface, ctx: &Context, spread: Option<usiz
     Ok(())
 }
 
-/// Every `kgen.call` beneath `op`, in order.
+/// Every callee symbol beneath `op`, in order: a `kgen.call`'s, a
+/// `mojito.closure_make`'s, and the `mojito_constructor` a variant op
+/// names.
 fn collect_symbol_uses(
     ctx: &Context,
     op: Ptr<Operation>,
@@ -809,7 +811,8 @@ fn collect_symbol_uses(
         .and_then(|call| call.callee(ctx))
         .or_else(|| {
             Operation::get_op::<ClosureMakeOp>(op, ctx).and_then(|closure| closure.callee(ctx))
-        });
+        })
+        .or_else(|| crate::mojito::variant::constructor(ctx, op));
     if let Some(callee) = callee {
         out.push((op, callee));
     }

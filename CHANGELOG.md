@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The dialects had no `kgen` variant ops, so a concrete body's
+  tagged-union values did not cross. A `Variant` register's construction,
+  test, and checked read are now upstream's `kgen.variant.create`,
+  `kgen.variant.is`, and `kgen.variant.get`, each verifying upstream's
+  index and payload rules. A take from consumed storage and a copy are
+  the `mojito.variant_take` and `mojito.variant_copy` gaps, and a named
+  member the `mojito_constructor` gap, since upstream's
+  `_DefaultVariantStorage` does them in memory (R3206). The 16 fixtures
+  holding them now round-trip concrete (R3202).
+
 - The dialects had no `pop` variant ops, so a concrete body's lowered
   `Variant` accesses did not cross. A payload's address is now upstream's
   `pop.variant.bitcast` and the discriminant's `pop.variant.discr_gep`,

@@ -123,6 +123,7 @@ use mojito_mir::mir::{
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::origin::CallableEnvironment;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, SimdDtype, SimdWidth, TransferSet, Ty, TyKind, kgen_simd_slots};
 
 use crate::hlcf::ops::{
@@ -151,6 +152,7 @@ use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concre
 use crate::kgen::param::{ParamDeclAttr, import_param};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{DeferredType, NoneType, PointerType};
+use crate::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
 use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp,
@@ -168,7 +170,7 @@ use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
-use crate::mojito::variant::VariantTagOp;
+use crate::mojito::variant::{VariantCopyOp, VariantTagOp, VariantTakeOp};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
     CalleeArgs, CalleeParams, PayloadParamId, TryErrorSlotsAttr,
@@ -888,7 +890,12 @@ fn import_instruction(
         }
         MirInstr::VariantBitcast { .. }
         | MirInstr::VariantDiscrGep { .. }
-        | MirInstr::VariantTag { .. } => {
+        | MirInstr::VariantTag { .. }
+        | MirInstr::MakeVariant { .. }
+        | MirInstr::VariantIs { .. }
+        | MirInstr::VariantGet { .. }
+        | MirInstr::VariantTake { .. }
+        | MirInstr::VariantCopy { .. } => {
             return import_variant_instruction(ctx, body, instruction);
         }
         MirInstr::MakeStruct { .. }
@@ -1758,8 +1765,13 @@ fn import_memory_instruction(
 }
 
 /// The op standing for the variant-family `instruction`, its one result
-/// typed by its register: upstream's `pop.variant.bitcast` and
-/// `pop.variant.discr_gep`, and the `mojito.variant_tag` gap.
+/// typed by its register: upstream's `pop.variant.bitcast`,
+/// `pop.variant.discr_gep`, `kgen.variant.create`, `kgen.variant.is`, and
+/// `kgen.variant.get`, and the `mojito.variant_tag`,
+/// `mojito.variant_take`, and `mojito.variant_copy` gaps
+/// ([`crate::mojito::variant`]). A `variant.make` whose register is not
+/// the variant of its alternatives is refused, as its op's result type is
+/// its alternatives.
 fn import_variant_instruction(
     ctx: &mut Context,
     body: &mut BodyImport<'_, '_>,
@@ -1793,9 +1805,106 @@ fn import_variant_instruction(
             let variant = body.operand(*variant)?;
             (VariantTagOp::new(ctx, variant, ty).get_operation(), dest)
         }
+        MirInstr::MakeVariant {
+            dest,
+            alternatives,
+            index,
+            value,
+            constructor,
+        } => {
+            let built: Ty = TyKind::Variant(alternatives.clone()).into();
+            if body.function.reg_types.get(&dest.0) != Some(&built) {
+                return input_err_noloc!(
+                    "`{}`'s `variant.make` into %r{} is not typed {built}, the variant of its alternatives",
+                    body.name,
+                    dest.0
+                );
+            }
+            let ty = typed(ctx, dest)?;
+            let payload = body.operand(*value)?;
+            let index = GepIndex::import(ctx, index)?;
+            let moved_by = member_symbol(ctx, body, constructor.as_ref())?;
+            (
+                VariantCreateOp::new(ctx, payload, index, moved_by, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::VariantIs {
+            dest,
+            variant,
+            index,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let variant = body.operand(*variant)?;
+            let index = GepIndex::import(ctx, index)?;
+            (
+                VariantIsOp::new(ctx, variant, index, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::VariantGet {
+            dest,
+            variant,
+            index,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let variant = body.operand(*variant)?;
+            let index = GepIndex::import(ctx, index)?;
+            (
+                VariantGetOp::new(ctx, variant, index, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::VariantTake {
+            dest,
+            variant,
+            index,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let variant = body.operand(*variant)?;
+            let index = GepIndex::import(ctx, index)?;
+            (
+                VariantTakeOp::new(ctx, variant, index, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::VariantCopy {
+            dest,
+            variant,
+            index,
+            constructor,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let variant = body.operand(*variant)?;
+            let index = GepIndex::import(ctx, index)?;
+            let copied_by = member_symbol(ctx, body, constructor.as_ref())?;
+            (
+                VariantCopyOp::new(ctx, variant, index, copied_by, ty).get_operation(),
+                dest,
+            )
+        }
         other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, std::slice::from_ref(dest))
+}
+
+/// The `mojito_constructor` standing for the lifecycle `member` a variant
+/// op runs, typed by its declaration as a call's callee is; `None` when
+/// the op names none.
+fn member_symbol(
+    ctx: &Context,
+    body: &mut BodyImport<'_, '_>,
+    member: Option<&SymbolRef>,
+) -> Result<Option<FuncSymbolAttr>> {
+    member
+        .map(|member| {
+            Ok(FuncSymbolAttr {
+                symbol: member.as_str().to_string(),
+                arguments: Vec::new(),
+                signature: body.callees.signature(ctx, body.name, member.as_str())?,
+            })
+        })
+        .transpose()
 }
 
 /// The op standing for the constant-family `instruction`, its one result

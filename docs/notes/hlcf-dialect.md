@@ -125,6 +125,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Calls | R3052 (landed 2026-12-11), R3087 (landed 2026-12-14), R3117 (landed 2026-12-14) | `kgen.call`, `kgen.call_indirect`, `kgen.call_param` over a `#kgen.get_witness` (an initializer's with no receiver), and the `mojito.call_method` gap, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
 | Constants | R3053 (landed 2026-12-11) | `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`, and the `mojito.store_to_mem` and `mojito.literal_materialize` gaps, with `#interp.uninitmem` and the constant-form gap (§Constants). |
 | Memory | R3054 (landed 2026-12-11), R3119 (landed 2026-12-14), R3200 (landed 2026-12-16), R3201 (landed 2026-12-16) | `pop.stack_allocation`, its `pop.stack_alloc.lifetime.start` and `.end` markers, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `pop.global_constant`, `pop.variant.bitcast`, `pop.variant.discr_gep`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` and `mojito.variant_tag` gaps, each declaring its core row's effects (§Memory). |
+| Variant values | R3202 (landed 2026-12-16) | `kgen.variant.create`, `kgen.variant.is`, and `kgen.variant.get`, and the `mojito.variant_take` and `mojito.variant_copy` gaps and the `mojito_constructor` key, so a concrete body's tagged-union values cross (§Variant values). |
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
 | Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
 | Lifecycle | R3057 (landed 2026-12-12), R3115 (landed 2026-12-13) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each a site whose member only an instance decides, naming none (§Lifecycle). |
@@ -356,8 +357,9 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
   `ownership.mark_initialized`, `place.load`,
   `place.move`, `place.store`, `place.store_ref`, `pointer.take`,
   `ref.make`, `ref.read`, `ref.write`, `scalar.cast`, `tuple.make`,
-  `unsupported`, `var.declare`, `var.store`, `var.use`, and the five
-  `variant.*` ops other than `variant.tag`.
+  `unsupported`, `var.declare`, `var.store`, and `var.use`. The five
+  `variant.*` value ops were absent too, and have ops since R3202 for the
+  concrete bodies that hold them (§Variant values).
 
 ### SSA precondition
 
@@ -406,6 +408,10 @@ MIR form.
 | `mojito.field_get` | `kgen.struct.extract` of the lowered `!kgen.struct` at the field's index | `field.get` by name: `lower_expr/expr_access.rs::member_expr`, `expr_call.rs::field_invocation`, `scalar_truth.rs`, `by_type_drops.rs`, `lower_memory.rs`, `canonicalize.rs::hoist_wrapper_fields`. 141,803 in 2,093. `std`: 13,058 | R3096 |
 | `mojito.closure_make` | `kgen.param_constant` of the function's symbol | `closure.make`: `lower_expr/calls.rs::emit_nested_closure`, the elaborator's `specializer.rs::instantiate_nested_bodies`. 19 in 8, none capturing. `std`: 0 | R1947, after R1946 |
 | `mojito.variant_tag` | `kgen.struct.gep` of the storage's `tag` field and `pop.load`: upstream's `enum` storage is `__UnionStorage` beside an explicit `__EnumTag[n]` | `variant.tag`, an `enum` storage's `get_discriminant()`: `lower_expr/variant_op.rs`. 0 in own bodies; in concrete bodies, 21 in 1 (`io_error_kind.mojo`, `std.io`'s `IOErrorKind`) | R1408 |
+| `mojito.variant_take` | a `pop.load` through `pop.variant.bitcast` of the storage's memory, `_DefaultVariantStorage`'s payload read | `variant.take`, `Variant.unwrap`'s storage take: `lower_expr/variant_op.rs`, `by_type_drops.rs`. In concrete bodies, 5 in 2 (`variant_owning_api.mojo`, `variant_deinit_with_linear_payload.mojo`) | R3206 |
+| `mojito.variant_copy` | the discriminant's store and the payload's `__copyinit__` in place through `pop.variant.bitcast` (`_DefaultVariantStorage.__init__(copy=)`) | `variant.copy`: the elaborator's `by_type_copies.rs`. In concrete bodies, 2 in 1 | R3206 |
+| `mojito_constructor` on `kgen.variant_create` and `mojito.variant_copy` | the member's `kgen.call` on the storage's memory (`init_pointee_move`, `unsafe_write(copy=)`); `kgen.variant.create` moves by bits | a `variant.make` or `variant.copy` naming its member: `constructor_calls.rs`, the elaborator's `specializer.rs`. 22 imported in the 16 fixtures holding variant values, 16 of them `String.__moveinit__` | R3206 |
+| A trapping `kgen.variant_get` | `unsafe_get`'s `debug_assert` and `pop.variant.bitcast`; upstream's `kgen.variant.get` is poison on a wrong tag | `variant.get`, the storage's `unsafe_get`: `lower_expr/variant_op.rs`. In concrete bodies, 14 in 3 | R3206 |
 | `mojito.not` | `Bool.__invert__`, `pop.simd.xor` with `true` | `unary not` of a `Bool`: `lower_expr/expr.rs::prefix_op`. 7,092 in 1,044. `std`: 726 | R3097, after R3079 |
 | `mojito.operator_call`, its `mojito_operator_call` | `kgen.call_param` of the requirement's witness | a resolved `binary`: `lower_expr/expr.rs::emit_comparison`. 9 in 5. `std`: 0 | R3140 |
 | `mojito.value_copy` | the value, or a call of `__copyinit__` through the bound's witness | `value.copy` naming no member, left by drop elaboration (`copy_calls.rs`) and named per instance (`by_type_copies.rs`). 298 in 168. `std`: 21 | R3123; tuple and `Variant` storage R3124 |
@@ -434,7 +440,7 @@ MIR form.
 | `mojito_message_form` | a `!kgen.string` message | `kgen.param_assert`: 15,436 `Const::Str` messages, 28 parameters, 37 absent | R3098 |
 | `mojito_index_form`, `mojito_fastmath_form`, `mojito_ordering_form`, `mojito_failure_ordering_form`, `mojito_syncscope_form`, `mojito_intrin_form`, `mojito_has_side_effects_form` | the attribute alone | a `Const` form: 110 `kgen.struct_extract` indices and 11 array indices spelled as a parameter or value, 23 fast-math flags, the orderings and scope of 13,936 atomics in 1,023, the names of 69 and the effects of 73 intrinsic calls | R3093 |
 | `mojito_next_value` on `hlcf.comptime_for` | `hasNext` and `getNextIter` as `!kgen.generator` symbols | `comptime.for`: 1,283 in 382. `std`: 125 | R3154 |
-| A `Bool` condition (`is_condition`) | `!kgen.scalar<bool>` | 44,383 `if`s, 51 `if.elifcond.yield`s, every raise flag, every `is_run_in_comptime_interpreter`, and every compare into a `Bool` | R3079 |
+| A `Bool` condition (`is_condition`) | `!kgen.scalar<bool>` | 44,383 `if`s, 51 `if.elifcond.yield`s, every raise flag, every `is_run_in_comptime_interpreter`, every compare into a `Bool`, and every `kgen.variant_is` | R3079 |
 | A numbered loop label | no label on a source loop | 555 loops, 574 `break`s, 565 `continue`s | R3080 |
 | `lit.error_return` without its flag | `lit.error_return %true` | 666 in 211 | R3081 |
 | A requirement's `lit.fn` without `throws` or `defaultedTraitFn` | both | 6 raising and about 48 defaulted requirements | R3083 |
@@ -1192,7 +1198,7 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   the block's arguments are the values' inputs, one by one, and the
   conventions number them. The concrete program imports no package and
   declares no bodiless function, so import refuses either by name, and a
-  form no op holds is refused as `` `variant.make` has no dialect op in
+  form no op holds is refused as `` `unsupported` has no dialect op in
   a concrete body``. Export recomputes the signature from the exported
   declaration and the entry and refuses a `kgen.func` whose signature
   differs. A module holds generators or `kgen.func`s, never both;
@@ -1747,6 +1753,52 @@ gaps carry:
 
 `tests/dialect_test.rs` round-trips two fixtures' memory ops through
 `Compiler`.
+
+## Variant values
+
+R3202 landed the tagged-union value ops (`kgen::variant`, the variant
+gaps of `mojito::variant`, and the variant arms of `import` and
+`export`). Each reads or builds a `!kgen.variant` register, the value
+MIR's intrinsic `Variant` storage is, where upstream's
+`_DefaultVariantStorage` keeps its `!kgen.variant` in memory (R3206).
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `kgen.variant_create` | `KGEN_VariantCreateOp` | `variant.make` | `index`, as `pop.variant_bitcast`'s; `mojito_constructor`, the `__moveinit__` MIR names, a `kgen.func` symbol checked as a call's callee is. The alternatives are the result's |
+| `kgen.variant_is` | `KGEN_VariantIsOp` | `variant.is` | `index` |
+| `kgen.variant_get` | `KGEN_VariantGetOp` | `variant.get`, which traps on a wrong tag (R3206) | `index` |
+| `mojito.variant_take` | none: upstream takes a payload from the storage's memory | `variant.take` | `index` |
+| `mojito.variant_copy` | none: upstream copies the payload in place | `variant.copy` | `index`; `mojito_constructor`, the `__copyinit__` MIR names |
+
+- **Effects.** Each op declares its core row's effects: `kgen.variant_is`
+  none, `kgen.variant_get` `MAY_TRAP`, and `mojito.variant_take` `READS`
+  and `WRITES`. A construction is pure and a copy `READS`, and each
+  `CALLS` when it names a constructor, as the rows' `Constructor` rule
+  reads MIR's.
+- **Payload types** compare as MIR's `verify::accessible_as` does, as
+  the memory ops' element types do.
+
+Each rule has a malformed-op test in `kgen/variant/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| VC1 | `kgen.variant_create` | the result is a `!kgen.variant` |
+| VC2 | `kgen.variant_create` | the op carries its `index` |
+| VC3 | `kgen.variant_create` | a known index is in bounds of the alternatives |
+| VC4 | `kgen.variant_create` | and selects the operand's type, unless the alternative is parametric |
+| VI1 | `kgen.variant_is` | the operand is a `!kgen.variant` |
+| VI2 | `kgen.variant_is` | the op carries an `index` in bounds |
+| VI3 | `kgen.variant_is` | the result is a condition (§Gaps, R3079) |
+| VG1 | `kgen.variant_get` | the operand is a `!kgen.variant` |
+| VG2, VG3 | `kgen.variant_get` | the op carries an `index` in bounds |
+| VG4 | `kgen.variant_get` | which selects the result's type, unless the alternative is parametric |
+| VK1 to VK4 | `mojito.variant_take` | as VG1 to VG4 |
+| VY1 | `mojito.variant_copy` | the operand is a `!kgen.variant` |
+| VY2 | `mojito.variant_copy` | the op carries an `index` in bounds |
+| VY3 | `mojito.variant_copy` | the result is the operand's type |
+
+The concrete sweep's 16 fixtures holding these forms round-trip since
+R3202, `CONCRETE_ROUND_TRIPS` 2080.
 
 ## Aggregates
 

@@ -2855,9 +2855,16 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   that row's effects through `effects::MemoryEffectsInterface`.
   A body's variant ops are `pop::variant::{VariantBitcastOp,
   VariantDiscrGepOp}` (`pop.variant_bitcast`, its index a `GepIndex`, and
-  `pop.variant_discr_gep`) and the `mojito::variant::VariantTagOp` gap
-  (`variant.tag`, R1408), each declaring its core row's effects, crossing
-  through `import_variant_instruction` and `BodyExport::variant_instruction`.
+  `pop.variant_discr_gep`), `kgen::variant::{VariantCreateOp,
+  VariantIsOp, VariantGetOp}` (`kgen.variant_create`, `kgen.variant_is`,
+  `kgen.variant_get`, checked by `verify_selected` and `selected`), and the
+  `mojito::variant::{VariantTagOp, VariantTakeOp, VariantCopyOp}` gaps
+  (`variant.tag`, R1408; `variant.take` and `variant.copy`, R3206), a
+  construction's or a copy's member the `mojito_constructor` key
+  (`mojito::variant::{constructor, set_constructor,
+  constructor_effects}`), a symbol use `kgen::call::verify_symbol_uses`
+  checks. Each declares its core row's effects, crossing through
+  `import_variant_instruction` and `BodyExport::variant_instruction`.
   A body's array ops are `pop::array::{ArrayCreateOp, ArrayRepeatOp,
   ArrayGetOp, ArrayReplaceOp}` (`pop.array_create`, `pop.array_repeat`,
   `pop.array_get`, `pop.array_replace`), each declaring its core row's

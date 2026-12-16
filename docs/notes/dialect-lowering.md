@@ -93,6 +93,12 @@ production path. Retiring that lowering is step 5's decision.
      `pop.variant.discr_gep`, and the `mojito.variant_tag` gap. Each of
      its fixtures also holds R3202's `kgen` variant forms, so the count
      stays at 2,074 and R3202 owns all 16.
+   - R3202 (landed 2026-12-16) registers `kgen.variant.create`,
+     `kgen.variant.is`, `kgen.variant.get`, and the
+     `mojito.variant_take`, `mojito.variant_copy`, and
+     `mojito_constructor` gaps (R3206). The 16 fixtures round-trip, so the
+     heavy sweep's `CONCRETE_ROUND_TRIPS` is 2,080 of the 2,089 `assets/ok`
+     fixtures.
 3. **Passes and pass names follow upstream's pipeline**, one Pliron
    `DialectConversion` per upstream pass, in upstream's order. A pass
    Mojito does not need yet (`legalize-pop-operations`, say) is left out

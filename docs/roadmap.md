@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3206**.
+Next free ID: **R3207**.
 
 ## Ordered Work
 
@@ -1147,33 +1147,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 (pliron#337, merged 2026-12-14), a `DialectLegality` walk of ops, types,
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
-
-- [ ] **R3202 The dialects have no `kgen` variant ops, so a concrete
-  body's tagged-union values do not cross**
-
-  The concrete import refuses `variant.make`, `variant.is`,
-  `variant.get`, `variant.take`, and `variant.copy` as having no dialect
-  op in a concrete body.
-  - Upstream's forms are `kgen.variant.create`, `kgen.variant.is`, and
-    `kgen.variant.get` (`KGENOps.td:1433-1497`).
-  - `variant.take` is upstream's `pop.variant.bitcast` and `pop.load`, and
-    `variant.copy` the discriminant store and `__copyinit__`. Each becomes
-    those ops or a `mojito` gap listed in `docs/notes/hlcf-dialect.md`
-    §Gaps.
-  - Probe: `variant.make` 16 fixtures and 46 sites, `variant.is` 16 and
-    98, `variant.get` 3 and 14, `variant.take` 2 and 5, `variant.copy` 1
-    and 2. `assets/ok/variant_owning_api.mojo` round-trips with
-    `round_trip_concrete`.
-  - `pop.variant.bitcast`, `pop.variant.discr_gep`, and the
-    `mojito.variant_tag` gap are registered (R3201), so these forms are
-    all that keeps the 16 fixtures from round-tripping:
-    `assets/ok/variant_payload_moved_in.mojo` and
-    `assets/ok/io_error_kind.mojo` hold R3201's forms too.
-  - Sweep: 16 `NOT_CONCRETE_ROUND_TRIPPED` rows of
-    `tests/heavy/round_trip.rs` name this entry. Delete them and
-    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3186 The dialects have no `unrealized_conversion_cast`, which
   upstream's split lowering passes need**
@@ -12198,6 +12171,43 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing `enum` (2026-10-25).
   - Depends on R1392 (`pop` ops in `__mlir_op`), R221
     (`Pointer.unsafe_bitcast`), and R1316 (`!kgen.pointer` values).
+  - Model: Fable, Planned.
+
+- [ ] **R3206 `Variant`'s storage is the compiler intrinsic
+  `__VariantStorage`, where upstream's is the library
+  `_DefaultVariantStorage`**
+
+  The bundled `Variant` holds `__VariantStorage[*Ts]`, a `TyKind::Variant`
+  register value that MIR's `variant.make`, `variant.is`, `variant.get`,
+  `variant.take`, and `variant.copy` build and read. At the pin,
+  `std/utils/variant.mojo`'s `_DefaultVariantStorage` is a library struct
+  over a `!kgen.variant` field.
+  - Upstream's storage works in memory: `get_discriminant` is a `UInt8`
+    through `pop.variant.discr_gep`, and `unsafe_ptr[T]` is
+    `pop.variant.bitcast`.
+  - Its constructors write the payload in place (`unsafe_write`,
+    `unsafe_write(copy=)`, `unsafe_write_move_from`), and `__deinit__`
+    destroys it through the pointer.
+  - Two-type storage of a nicheable type and an empty one is
+    `_NichedOptionalStorage` at the pin, which Mojito does not port.
+  - Probe: `variant.take` is the `mojito.variant_take` gap and
+    `variant.copy` the `mojito.variant_copy` gap
+    (`docs/notes/hlcf-dialect.md` §Gaps). Upstream's are a `pop.load`
+    through `pop.variant.bitcast` and an in-place `__copyinit__`.
+    `assets/ok/variant_owning_api.mojo` holds `variant.take`.
+  - Probe: a `variant.make` or `variant.copy` naming its member carries it
+    as the `mojito_constructor` gap, where upstream's
+    `kgen.variant.create` moves by bits. 22 sites import in the 16
+    fixtures holding the variant value forms, 16 of them
+    `String.__moveinit__`.
+  - Probe: `variant.get` traps on a wrong tag, where upstream's
+    `unsafe_get` is a `debug_assert` and a `pop.variant.bitcast`. The
+    dialects carry it as `kgen.variant_get`, which upstream defines as
+    poison on a wrong tag.
+  - The `enum` storage's own intrinsic is R1408, which ports
+    `__UnionStorage`.
+  - Found landing R3202 (2026-12-16).
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 - [ ] **R1409 An enum's default `Writable` text is generated per enum, where
