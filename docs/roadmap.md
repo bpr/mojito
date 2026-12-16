@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3182**.
+Next free ID: **R3184**.
 
 ## Ordered Work
 
@@ -1017,20 +1017,36 @@ is the maintainer's `check_dialect_legality` (pliron#337, merged 2026-12-14), a
 conversion or as a `LegalityCheckPass`. It replaces the owner's branch
 `conversion-target`.
 
-- [ ] **R3181 An op the dialects register without a `DIALECT_OPS` entry
-  goes unnoticed**
+- [ ] **R3183 Step 2's exit criterion 2, a malformed-op test per op, is
+  claimed per family and checked nowhere**
 
-  `every_entry_is_a_registered_op` (`crates/mojito-dialect/src/inventory.rs`)
-  holds each entry to an op a registered context parses. Nothing checks the
-  other way, because Pliron 0.20.0 keeps a dialect's op table
+  Each op family's note in `docs/notes/hlcf-dialect.md` says its rules have
+  malformed-op tests, but nothing ties a test to the op it refuses, so an
+  op added without one passes.
+  - `DIALECT_OPS` (`crates/mojito-dialect/src/inventory.rs`) is now held to
+    the registered ops both ways, so it is the list to check against.
+  - The lever: each `DialectOp` names the tests that refuse its malformed
+    shapes, and a test holds every named test to a `#[test] fn` in the
+    crate.
+  - An op with no such test gets one. Pliron's own `builtin.module` is the
+    one entry with no Mojito rule to refuse.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3182 The inventory's reverse check reads op names from source,
+  since Pliron 0.20.0 lists no dialect's ops**
+
+  `every_registered_op_has_an_entry` (`crates/mojito-dialect/src/inventory.rs`)
+  collects the crate's whole string literals that parse as a registered op
+  of a Mojito dialect, because Pliron 0.20.0 keeps a dialect's op table
   crate-private.
-  - `Dialect::get` and `Dialect::op_ids` (#331) are on Pliron master, not
-    in a release.
+  - An op whose name the source does not spell as one literal (built by
+    `concat!`, say) would escape it. None does today.
+  - `Dialect::get` and `Dialect::op_ids` (pliron#331) are on Pliron master,
+    not in a release.
   - Done when Mojito moves to a release carrying #331: the test compares
-    `DIALECT_OPS` with the `op_ids` of every Mojito dialect, both ways,
-    and drops its parser probe.
-  - The same enumeration lets a test check exit criterion 2, a
-    malformed-op test per op, which each family claims today.
+    `DIALECT_OPS` with the `op_ids` of every dialect in `DIALECTS`, and
+    drops the source scan and the parser probe.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

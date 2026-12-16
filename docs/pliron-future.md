@@ -135,7 +135,8 @@ The remaining work, in order:
    `Dialect::ops` is crate-private). Merged upstream as pliron#331
    (2026-12-12), not yet in a release: `Dialect::get`,
    `Dialect::sorted_all`, and `Dialect::op_ids`, `type_ids`, and
-   `attr_ids`.
+   `attr_ids`. Until a release carries it, the inventory test reads the
+   registered op names from the crate's source (R3182).
 2. **The DCE crash on a block argument queued twice** (roadmap R1265).
    Fixed upstream by the maintainer as pliron#332 (2026-12-12), not yet in a
    release.

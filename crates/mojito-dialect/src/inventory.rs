@@ -901,30 +901,55 @@ mod tests {
         }
     }
 
-    /// Each entry names an op a registered context holds, once. Pliron
-    /// 0.20.0 lists no dialect's ops, so the parser is the probe: a name
-    /// with no op fails as unregistered before any op's own parser runs.
+    /// Each entry names an op a registered context holds, once.
     #[test]
     fn every_entry_is_a_registered_op() {
-        use pliron::context::Context;
-        use pliron::operation::Operation;
-        use pliron::parsable::parse_from_str;
-
-        let mut ctx = Context::new();
-        crate::register(&mut ctx).unwrap();
+        let mut ctx = registered_context();
         let mut seen = HashSet::new();
         for op in DIALECT_OPS {
             assert!(seen.insert(op.name), "{} has two entries", op.name);
-            let outcome = parse_from_str(Operation::top_level_parser(), &mut ctx, op.name);
-            if let Err(error) = outcome {
-                let message = error.to_string();
-                assert!(
-                    !message.contains("Unregistered"),
-                    "{} names no registered op: {message}",
-                    op.name
-                );
+            assert!(
+                is_registered_op(&mut ctx, op.name),
+                "{} names no registered op",
+                op.name
+            );
+        }
+    }
+
+    /// Each op a Mojito dialect registers has an entry, and each entry in
+    /// a Mojito dialect is an op this crate declares. Pliron 0.20.0 lists
+    /// no dialect's ops, so the candidates are the whole string literals of
+    /// this crate's source, `DIALECT_OPS`'s own file left out, that name a
+    /// registered op of a dialect in `DIALECTS`: every `#[pliron_op]`, and
+    /// every macro that declares one, spells its name as such a literal.
+    #[test]
+    fn every_registered_op_has_an_entry() {
+        let mut ctx = registered_context();
+        let mut declared = BTreeSet::new();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for source in crate_sources(&src, &src.join("inventory.rs")) {
+            for piece in source.split('"') {
+                if in_mojito_dialect(piece) && is_registered_op(&mut ctx, piece) {
+                    declared.insert(piece.to_string());
+                }
             }
         }
+        let entries: BTreeSet<_> = DIALECT_OPS
+            .iter()
+            .map(|op| op.name)
+            .filter(|name| in_mojito_dialect(name))
+            .map(str::to_string)
+            .collect();
+        let unlisted: Vec<_> = declared.difference(&entries).collect();
+        assert!(
+            unlisted.is_empty(),
+            "registered without an entry: {unlisted:?}"
+        );
+        let unseen: Vec<_> = entries.difference(&declared).collect();
+        assert!(
+            unseen.is_empty(),
+            "entries no op of this crate names: {unseen:?}"
+        );
     }
 
     /// Each terminator mnemonic has exactly one family, and every one is
@@ -983,5 +1008,48 @@ mod tests {
         );
         let unsupported = MirInstr::Unsupported("probe".into());
         assert_eq!(instruction_family(&unsupported), Family::Absent);
+    }
+
+    fn registered_context() -> pliron::context::Context {
+        let mut ctx = pliron::context::Context::new();
+        crate::register(&mut ctx).unwrap();
+        ctx
+    }
+
+    /// Whether `name` is a registered op: a name with no op fails as
+    /// unregistered before any op's own parser runs.
+    fn is_registered_op(ctx: &mut pliron::context::Context, name: &str) -> bool {
+        use pliron::operation::Operation;
+        use pliron::parsable::parse_from_str;
+
+        parse_from_str(Operation::top_level_parser(), ctx, name).map_or_else(
+            |error| !error.to_string().contains("Unregistered"),
+            |_| true,
+        )
+    }
+
+    /// Whether `name` is `dialect.mnemonic` for a dialect in `DIALECTS`.
+    fn in_mojito_dialect(name: &str) -> bool {
+        name.split_once('.').is_some_and(|(dialect, mnemonic)| {
+            crate::DIALECTS.contains(&dialect)
+                && !mnemonic.is_empty()
+                && mnemonic
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        })
+    }
+
+    /// The text of every `.rs` file under `dir` but `skip`.
+    fn crate_sources(dir: &std::path::Path, skip: &std::path::Path) -> Vec<String> {
+        let mut sources = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources.extend(crate_sources(&path, skip));
+            } else if path.extension().is_some_and(|ext| ext == "rs") && path != skip {
+                sources.push(std::fs::read_to_string(&path).unwrap());
+            }
+        }
+        sources
     }
 }
