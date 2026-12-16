@@ -1029,6 +1029,11 @@ conversion or as a `LegalityCheckPass`. It replaces the owner's branch
     `concat!`, say) would escape it. None does today.
   - `Dialect::get` and `Dialect::op_ids` (pliron#331) are on Pliron master,
     not in a release.
+  - Nothing can land before that release. On 2026-12-15 crates.io's newest
+    Pliron was still 0.20.0. In 0.20.0 a `Dialect`'s `ops` is `pub(crate)`,
+    and the public link-time slices (`CONTEXT_REGISTRATIONS`,
+    `OP_INTERFACE_VERIFIERS`) hold registration functions and Rust type
+    ids, not op names. No public route replaces the source scan.
   - Done when Mojito moves to a release carrying #331: the test compares
     `DIALECT_OPS` with the `op_ids` of every dialect in `DIALECTS`, and
     drops the source scan and the parser probe.
