@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `lower-kgen-to-llvm` refused every return through an out-pointer, so
+  the lowering through the dialects refused every function that returns
+  a `String` or raises. An aggregate result is now copied into the sret
+  pointer, a raising function's return writes its ok payload and ok tag
+  into its outcome, and `lit.error_return` copies the function's error
+  slot, which `mojito.body` names, into the outcome under the error tag,
+  as the MIR lowering returns each. An error return from a typed error's
+  slot is refused naming R3209 (R3207).
+
 - `lower-kgen-to-llvm` converted no call, so the lowering through the
   dialects refused every program that calls a function. `kgen.call` and
   `kgen.call_indirect` now become `llvm.call` by the callee's native

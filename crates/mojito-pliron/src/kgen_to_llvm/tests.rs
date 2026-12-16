@@ -1,8 +1,8 @@
 //! The lowering through the dialects on concrete programs built in code:
 //! each function, its returns, and its calls convert, the casts at a
-//! function's boundary reconcile, and an op no pass converts, a return
-//! through an out-pointer, or a call that leaves a default, is refused by
-//! name.
+//! function's boundary reconcile, and an op no pass converts, an error
+//! return from a typed error's slot, or a call that leaves a default, is
+//! refused by name.
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
@@ -10,9 +10,12 @@ use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::pass::{AnalysisManager, Pass};
 use pliron::printable::Printable;
 
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ResultConvention;
+use mojito_dialect::import::import_concrete_program;
 use std::collections::HashMap;
 
 use mojito_checked::declaration::{
@@ -23,8 +26,9 @@ use mojito_mir::mir::{
     Reg,
 };
 use mojito_native::native::target::{NativeTarget, Triple};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, nominal_type};
 
+use super::lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use super::lower_program_to_llvm;
 use crate::{PlironError, PlironErrorKind};
 
@@ -201,38 +205,40 @@ fn a_leftover_op_is_refused_by_name() {
     );
 }
 
-#[test]
-fn a_raising_return_is_refused_by_its_owner() {
-    let mut declaration = declaration(0, Ty::none());
-    declaration.raises = true;
-    declaration.error_ty = Some(Ty::int());
-    let mut program = program(declaration, MirTerm::Return(None));
-    let function = &mut program.functions[0].1;
-    function.body.instrs.push(
-        MirInstr::StackAllocation {
-            dest: Reg(0),
-            name: None,
-        }
-        .into(),
-    );
-    function
-        .reg_types
-        .insert(0, Ty::kgen_pointer(Ty::int(), AddressSpaceSlot::Known(0)));
-    function.error_slot = Some(ErrorSlot::Address(Reg(0)));
-    function.n_regs = 1;
-    assert_eq!(
-        refusal(program),
-        "`hlcf.return` of the raising function `f`, which `lower-kgen-to-llvm` returns through no out-pointer yet (R3207)"
-    );
+/// `program` with `lower-kgen-to-llvm` alone run on it, printed: the ops
+/// later passes convert stay.
+fn convert(program: MirProgram) -> Result<String, PlironError> {
+    let lowered = LoweredMir::verified(program).unwrap();
+    let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
+    let mut ctx = Context::new();
+    mojito_dialect::register(&mut ctx).unwrap();
+    let module = import_concrete_program(&mut ctx, &lowered, &|_| None).unwrap();
+    LowerKgenToLlvmPass::new(target, Vec::new())
+        .run(
+            module.get_operation(),
+            &mut ctx,
+            &mut AnalysisManager::default(),
+        )
+        .map_err(|error| super::refusal(&ctx, error))?;
+    Ok(module.get_operation().disp(&ctx).to_string())
 }
 
-#[test]
-fn type_symbols_are_erased() {
-    let mut program = program(declaration(0, Ty::none()), MirTerm::Return(None));
-    program.declarations.structs.push(StructDeclaration {
-        name: "S".to_string(),
+/// The construct the pass alone refuses in `program`.
+fn conversion_refusal(program: MirProgram) -> String {
+    match convert(program).unwrap_err().kind {
+        PlironErrorKind::Unsupported { construct } => construct,
+        other => panic!("refused other than by name: {other}"),
+    }
+}
+
+/// A struct declaration `name` of `fields` `index` fields.
+fn struct_declaration(name: &str, fields: usize) -> StructDeclaration {
+    StructDeclaration {
+        name: name.to_string(),
         module: "probe".to_string(),
-        fields: vec![("x".to_string(), index())],
+        fields: (0..fields)
+            .map(|field| (format!("x{field}"), index()))
+            .collect(),
         param_decls: Vec::new(),
         explicit_destructors: HashMap::new(),
         provided_defaults: Vec::new(),
@@ -247,7 +253,124 @@ fn type_symbols_are_erased() {
         parameterized_associated_values: Vec::new(),
         members: Vec::new(),
         witness_tables: Vec::new(),
-    });
+    }
+}
+
+/// The program of `f(x0: index) raises error -> index`, whose body ends in
+/// `term`, its error slot `r1` a stack allocation of `error`. An `Error`
+/// is declared as the library's is laid out, three words.
+fn raising(error: Ty, term: MirTerm) -> MirProgram {
+    let mut declaration = declaration(1, index());
+    declaration.raises = true;
+    declaration.error_ty = Some(error.clone());
+    let mut program = program(declaration, term);
+    let function = &mut program.functions[0].1;
+    function.body.instrs.push(
+        MirInstr::StackAllocation {
+            dest: Reg(1),
+            name: None,
+        }
+        .into(),
+    );
+    function
+        .reg_types
+        .insert(1, Ty::kgen_pointer(error, AddressSpaceSlot::Known(0)));
+    function.error_slot = Some(ErrorSlot::Address(Reg(1)));
+    function.n_regs = 2;
+    program
+        .declarations
+        .structs
+        .push(struct_declaration(LangItem::Error.linked(), 3));
+    program
+}
+
+/// `R3207`'s probe: a raising function's return stores its ok payload
+/// and the ok tag into its outcome, and returns nothing.
+#[test]
+fn a_raising_return_writes_its_outcome() {
+    let module = convert(raising(Ty::error(), MirTerm::Return(Some(Reg(0))))).unwrap();
+    assert!(
+        module
+            .contains("llvm.func <llvm.void (llvm.ptr (0), builtin.integer i64) variadic = false>"),
+        "{module}"
+    );
+    assert!(
+        module.contains("llvm.store") && module.contains("llvm.return \n"),
+        "{module}"
+    );
+    assert!(
+        module.contains("llvm.constant <builtin.integer <0: i32>>"),
+        "{module}"
+    );
+    assert!(!module.contains("hlcf.return"), "{module}");
+}
+
+/// `lit.error_return` copies the error slot into the outcome's error area
+/// under the error tag.
+#[test]
+fn an_error_return_copies_the_error_slot_into_the_outcome() {
+    let module = convert(raising(Ty::error(), MirTerm::ErrorReturn)).unwrap();
+    assert!(
+        module.contains("llvm.call_intrinsic @\"llvm.memcpy.p0.p0.i64\""),
+        "{module}"
+    );
+    assert!(
+        module.contains("llvm.constant <builtin.integer <24: i64>>"),
+        "{module}"
+    );
+    assert!(
+        module.contains("llvm.constant <builtin.integer <1: i32>>"),
+        "{module}"
+    );
+    assert!(!module.contains("lit.error_return"), "{module}");
+}
+
+/// A typed error's slot holds no `MjError`, which the outcome carries, so
+/// its error return is refused naming its owner.
+#[test]
+fn an_error_return_from_a_typed_error_slot_is_refused_by_its_owner() {
+    assert_eq!(
+        conversion_refusal(raising(Ty::int(), MirTerm::ErrorReturn)),
+        "`lit.error_return` of `f` from the slot of a typed error `Int`, which the outcome carries no value of (R3209)"
+    );
+}
+
+/// An aggregate result is copied into the prepended sret pointer, and the
+/// function returns nothing.
+#[test]
+fn an_aggregate_return_copies_into_the_sret_pointer() {
+    let pair = nominal_type("S", Vec::new());
+    let mut declaration = declaration(1, pair.clone());
+    declaration.param_types = vec![pair.clone()];
+    let mut program = program(declaration, MirTerm::Return(Some(Reg(0))));
+    program.functions[0].1.reg_types.insert(0, pair);
+    program
+        .declarations
+        .structs
+        .push(struct_declaration("S", 2));
+    let module = lower(program).unwrap();
+    assert!(
+        module.contains("llvm.func <llvm.void (llvm.ptr (0), llvm.ptr (0)) variadic = false>"),
+        "{module}"
+    );
+    assert!(
+        module.contains("llvm.call_intrinsic @\"llvm.memcpy.p0.p0.i64\""),
+        "{module}"
+    );
+    assert!(
+        module.contains("llvm.constant <builtin.integer <16: i64>>"),
+        "{module}"
+    );
+    assert!(module.contains("llvm.return \n"), "{module}");
+}
+
+#[test]
+fn type_symbols_are_erased() {
+    let mut program = program(declaration(0, Ty::none()), MirTerm::Return(None));
+    program
+        .declarations
+        .structs
+        .push(struct_declaration("S", 1));
     let module = lower(program).unwrap();
     assert!(!module.contains("lit.struct_decl"), "{module}");
 }

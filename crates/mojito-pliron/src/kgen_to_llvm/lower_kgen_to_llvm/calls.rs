@@ -31,7 +31,7 @@
 //! owner (R3209).
 
 use pliron::basic_block::BasicBlock;
-use pliron::builtin::attributes::{IntegerAttr, StringAttr};
+use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::{CallOpCallable, OneResultInterface};
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
@@ -49,11 +49,8 @@ use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron_llvm::attributes::ICmpPredicateAttr;
 use pliron_llvm::op_interfaces::AlignableOpInterface;
-use pliron_llvm::ops::{
-    AllocaOp, CallIntrinsicOp, CallOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, ICmpOp,
-    LoadOp, UndefOp,
-};
-use pliron_llvm::types::{FuncType, PointerType, VoidType};
+use pliron_llvm::ops::{AllocaOp, CallOp, ConstantOp, FuncOp, ICmpOp, LoadOp, UndefOp};
+use pliron_llvm::types::FuncType;
 
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
 use mojito_dialect::kgen::call::{
@@ -64,18 +61,17 @@ use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::mojito::call::CallMethodOp;
-use mojito_dialect::mojito::cast::UnrealizedConversionCastOp;
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::MJ_TAG_ERR;
 use mojito_types::types::TyKind;
 
-use super::{KgenToLlvm, enclosing_function, insert};
+use super::{
+    HeldError, KgenToLlvm, TYPED_ERROR_LANDING, byte_offset, cast, enclosing_function, insert,
+    integer, mem_copy, pointer,
+};
 use crate::kgen_to_llvm::carried;
 use crate::lower::{LowerTy, OutcomeAbi, ScalarTy, contract_abi};
 use crate::{PlironError, PlironErrorKind};
-
-/// The roadmap entry that owns a raise edge into a typed error's slot.
-const TYPED_ERROR_LANDING: &str = "R3209";
 
 /// Whether `op` is a call the pass converts, or one it refuses by name.
 pub(super) fn is_call(ctx: &Context, op: Ptr<Operation>) -> bool {
@@ -454,41 +450,20 @@ impl KgenToLlvm<'_> {
         Ok(())
     }
 
-    /// The size of the error the call's error slot holds: an `Error`'s, or
-    /// a `String`'s, which a raise converts to one, as the outcome carries
-    /// it. A slot of a typed error is refused.
+    /// The size of the error the call's error slot holds, an owned
+    /// `MjError` ([`KgenToLlvm::held_error`]). A slot of a typed error is
+    /// refused.
     fn error_size(&self, ctx: &Context, site: &Site) -> Result<u64> {
         let Some(slot) = site.operands.error_slot else {
             return input_err!(site.loc.clone(), "a raising call passes its error slot");
         };
-        let slot_ty = self.converter.ty(ctx, slot.get_type(ctx))?;
-        let Some((element, _)) = slot_ty.kind().address_parts() else {
-            return input_err!(
-                site.loc.clone(),
-                "a raising call's error slot is an address"
-            );
-        };
-        let holds_message = element.kind().is_error()
-            || element
-                .kind()
-                .as_non_simd_struct()
-                .is_some_and(|(name, _)| mojito_symbol::symbol::is_stdlib_string_struct(name));
-        if !holds_message {
-            return Err(site.refuse(format!(
+        match self.held_error(ctx, &site.caller, slot, &site.loc)? {
+            HeldError::Message(size) => Ok(size),
+            HeldError::Typed(element) => Err(site.refuse(format!(
                 "a raise edge in `{}` into the slot of a typed error `{element}`, which the outcome carries no value of ({TYPED_ERROR_LANDING})",
                 site.caller
-            )));
+            ))),
         }
-        self.converter
-            .layout()
-            .layout_of(element)
-            .map(|layout| layout.size)
-            .map_err(|error| {
-                site.refuse(format!(
-                    "the error slot of a call in `{}` ({error})",
-                    site.caller
-                ))
-            })
     }
 }
 
@@ -539,24 +514,6 @@ impl Site {
             },
         )
     }
-}
-
-/// `value` cast to `ty`, inserted at the rewriter's insertion point.
-fn cast(
-    ctx: &mut Context,
-    rewriter: &mut DialectConversionRewriter,
-    loc: &Location,
-    value: Value,
-    ty: TypeHandle,
-) -> Value {
-    let cast = UnrealizedConversionCastOp::new(ctx, vec![value], vec![ty]);
-    insert(ctx, rewriter, cast.get_operation(), loc);
-    cast.get_operation().deref(ctx).get_result(0)
-}
-
-/// The generic `ptr`.
-fn pointer(ctx: &Context) -> TypeHandle {
-    PointerType::get(ctx, 0).into()
 }
 
 /// The flag of the outcome at `out`, which is true when the call raised,
@@ -632,39 +589,6 @@ fn is_reference(ctx: &Context, value: Value) -> bool {
         .is_some()
 }
 
-/// The `llvm.constant` `value` of a `width`-bit integer.
-fn integer(
-    ctx: &mut Context,
-    rewriter: &mut DialectConversionRewriter,
-    loc: &Location,
-    width: u32,
-    value: u64,
-) -> Value {
-    let ty = IntegerType::get(ctx, width, Signedness::Signless);
-    let attr = IntegerAttr::new(ty, APInt::from_u64(value, bw(width as usize)));
-    let constant = ConstantOp::new(ctx, Box::new(attr));
-    insert(ctx, rewriter, constant.get_operation(), loc);
-    constant.get_result(ctx)
-}
-
-/// The address `offset` bytes past `base`.
-fn byte_offset(
-    ctx: &mut Context,
-    rewriter: &mut DialectConversionRewriter,
-    loc: &Location,
-    base: Value,
-    offset: u64,
-) -> Value {
-    if offset == 0 {
-        return base;
-    }
-    let index = integer(ctx, rewriter, loc, 64, offset);
-    let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
-    let gep = GetElementPtrOp::new(ctx, base, vec![GepIndex::Value(index)], i8_ty);
-    insert(ctx, rewriter, gep.get_operation(), loc);
-    gep.get_result(ctx)
-}
-
 /// Fresh storage of `layout` for the call at `site`, an `llvm.alloca` of
 /// bytes at the start of its function's entry block, as the MIR
 /// lowering's `entry_alloca` hoists it.
@@ -716,20 +640,7 @@ fn land_error(
     yielding_block(ctx, landing, 1, &site.loc);
     insert(ctx, rewriter, landing, &site.loc);
     rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(then_yield));
-    let length = integer(ctx, rewriter, &site.loc, 64, size);
-    let volatile = integer(ctx, rewriter, &site.loc, 1, 0);
-    let void = VoidType::get(ctx).into();
-    let ptr = pointer(ctx);
-    let i64_ty = IntegerType::get(ctx, 64, Signedness::Signless).into();
-    let i1_ty = IntegerType::get(ctx, 1, Signedness::Signless).into();
-    let memcpy_ty = FuncType::get(ctx, void, vec![ptr, ptr, i64_ty, i1_ty], false);
-    let memcpy = CallIntrinsicOp::new(
-        ctx,
-        StringAttr::new("llvm.memcpy.p0.p0.i64".to_string()),
-        memcpy_ty,
-        vec![slot, error, length, volatile],
-    );
-    insert(ctx, rewriter, memcpy.get_operation(), &site.loc);
+    mem_copy(ctx, rewriter, &site.loc, slot, error, size);
     rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(site.op));
 }
 

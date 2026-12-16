@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3210**.
+Next free ID: **R3211**.
 
 ## Ordered Work
 
@@ -1148,48 +1148,63 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3207 `lower-kgen-to-llvm` returns through no out-pointer**
-
-  A return of an aggregate result, a raising function's return, and
-  `lit.error_return` are refused by name, so every program that returns a
-  `String` or raises is refused.
-  - Copy an aggregate result into the prepended sret pointer, as
-    `FnLowering::lower_return` (`lower/term.rs`) does.
-  - Write a raising function's ok payload and its ok tag into the
-    outcome, as `lower_raising_return` does.
-  - Copy the error slot into the outcome under the error tag for
-    `lit.error_return`, as `lower_error_return` does. The error slot is the
-    `mojito.body` `error_slot` register, which the `kgen.func` conversion
-    must record before it erases the attribute with the op.
-  - Probe: `kgen_to_llvm::tests::a_raising_return_is_refused_by_its_owner`.
-  - Probe: `lit.error_return` is in 132 of 2,073 concrete programs (census
-    planning R3187).
-  - Depends on R3187.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3209 `lower-kgen-to-llvm` lands no raised error in a typed
   error's slot**
 
   The native outcome carries every raised error as an `MjError`, where
   upstream's callee writes its declared error type into its `__error__`
   slot. A raise edge into the slot of a typed error (`StopIteration`)
-  must convert the `MjError`, so the call conversion refuses it naming
+  must convert the `MjError`, and a `lit.error_return` out of one must
+  build it, so the call and error-return conversions refuse both naming
   R3209.
   - Drop the outcome's `MjError` on the raise path into a fieldless
     typed error's slot, as the MIR lowering's `land_edge_error` does
     through `emit_drop_value`: type-directed drop glue the dialect path
     lacks, calling the error struct's compiled `__deinit__` or dropping
     its fields.
+  - Write the `MjError` a `lit.error_return` from a fieldless typed
+    error's slot hands out, its static message `Name()`, as the MIR
+    lowering's `store_raised` stages it before the propagate block.
   - A typed error with fields stays refused, as the MIR lowering
     refuses it.
-  - Probe: `assets/ok/for_destructuring_lifetimes.mojo`,
-    `assets/ok/string_iterators_upstream.mojo`, and
-    `assets/ok/string_literal_slice_members.mojo` are refused at `main`'s
-    raise edge into a `StopIteration` slot, a `for` over an iterator
-    whose `__next__` raises. They were the only call refusals of the 396
-    fixtures R3188's census ran the pass alone on, its out-pointer
-    returns stubbed.
+  - Probe: run alone over 2,083 of the 2,085 `assets/ok` fixtures that
+    elaborate (R3207's sweep), the pass refused only these 11 and
+    `io_error_kind.mojo` (R3210).
+  - Probe: raise edges in `main` into a `StopIteration` slot, a `for`
+    over an iterator whose `__next__` raises:
+    `assets/ok/free_iter_function.mojo`,
+    `assets/ok/nominal_string_codepoint_iter.mojo`,
+    `assets/ok/string_iterators_upstream.mojo`,
+    `assets/ok/string_literal_slice_members.mojo`,
+    `assets/ok/temporary_field_receiver_borrows_temporary.mojo`, and
+    `assets/ok/temporary_receiver_view.mojo`.
+  - Probe: `lit.error_return`s from a user iterator's `__next__` out of
+    its `StopIteration` slot:
+    `assets/ok/construction_unread_struct_parameter_instances.mojo`,
+    `assets/ok/for_destructuring_lifetimes.mojo`,
+    `assets/ok/generic_iterable_explicit_iter.mojo`,
+    `assets/ok/member_call_unread_struct_parameter_instances.mojo`, and
+    `assets/ok/raising_iter_call_edge.mojo`.
   - Depends on R3207.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3210 `lower-kgen-to-llvm` binds no entry argument by its
+  parameter binding**
+
+  `convert_entry` takes each entry argument at the physical type its
+  slot passes, so a parameter MIR binds at an address its signature does
+  not pass, or passes by value, is refused by name. The MIR lowering's
+  `bind_entry_registers` (`lower/instr.rs`) follows
+  `mir::parameter_bindings` for each.
+  - Give an address-bound parameter that passes no slot (zero-sized)
+    one-byte entry storage, as `entry_alloca(0, 1)` does.
+  - Spill an address-bound scalar passed by value to an alloca of its
+    own, and load a value-bound scalar passed by reference.
+  - Probe: `assets/ok/io_error_kind.mojo`, whose
+    `Tuple$mono.__moveinit__` takes its zero-sized `take` at a
+    `kgen.pointer` the signature passes nothing for: the only such
+    refusal in R3207's sweep of 2,083 fixtures.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3189 No native compile can take the dialect path, so nothing

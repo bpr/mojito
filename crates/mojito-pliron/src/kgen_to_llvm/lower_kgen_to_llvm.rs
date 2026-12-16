@@ -16,29 +16,37 @@
 //!   of its physical one, and a zero-sized argument, which no physical one
 //!   carries, a cast of an `llvm.undef` empty struct, as
 //!   `dropEmptyStructArguments` materializes it.
-//! - `hlcf.return` becomes `llvm.return` of its operand cast to the
-//!   function's result type, or `llvm.unreachable` for a value-less return
-//!   from a function returning a value, as the MIR lowering emits.
+//! - `hlcf.return` becomes `llvm.return`, as the MIR lowering's
+//!   `lower_return` emits it: of its operand cast to the function's result
+//!   type, or of nothing once it copies an aggregate result into the
+//!   prepended sret pointer, or writes a raising function's ok payload and
+//!   ok tag into its prepended outcome. A value-less return from a function
+//!   returning a value is `llvm.unreachable`.
+//! - `lit.error_return` copies the function's error slot, the register
+//!   `mojito.body`'s `error_slot` names, into its outcome under the error
+//!   tag and returns, as the MIR lowering's propagate block does. The slot
+//!   holds the raised error as an owned `MjError`, which the outcome
+//!   carries; a typed error's slot holds none, and is refused naming its
+//!   owner (R3209). A `raises Never` function, of the nonraising ABI, has
+//!   no outcome, and its error return is `llvm.unreachable`.
 //! - `hlcf.unreachable` becomes a call of `llvm.trap` then
 //!   `llvm.unreachable`, as upstream's `ConvertKGENUnreachable` does.
 //! - `kgen.call` and `kgen.call_indirect` become `llvm.call` by the
 //!   callee's native signature, with the raise edge the MIR lowering's
 //!   raising call builds ([`calls`]).
-//!
-//! A return through an out-pointer, an aggregate result or a raising
-//! function's outcome, and `lit.error_return` are refused by name (R3207).
 
 mod calls;
 
 use std::collections::HashMap;
 
 use pliron::basic_block::BasicBlock;
-use pliron::builtin::attributes::StringAttr;
+use pliron::builtin::attributes::{IntegerAttr, StringAttr};
 use pliron::builtin::op_interfaces::{
     OneRegionInterface, OneResultInterface, SingleBlockRegionInterface,
 };
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
+use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
 use pliron::identifier::Identifier;
 use pliron::input_err;
@@ -53,28 +61,37 @@ use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
+use pliron::region::Region;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
+use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron_llvm::attributes::LinkageAttr;
 use pliron_llvm::llvm_attrs::{LlvmAttrValue, LlvmAttributesAttr};
-use pliron_llvm::ops::{CallIntrinsicOp, FuncOp, ReturnOp, UndefOp, UnreachableOp};
-use pliron_llvm::types::{FuncType, VoidType};
+use pliron_llvm::ops::{
+    CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, ReturnOp, StoreOp, UndefOp,
+    UnreachableOp,
+};
+use pliron_llvm::types::{FuncType, PointerType, VoidType};
 
 use mojito_checked::declaration::InlineLevel;
+use mojito_dialect::export::value_register;
 use mojito_dialect::hlcf::ops::{ReturnOp as HlcfReturnOp, UnreachableOp as HlcfUnreachableOp};
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
+use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::lit::ops::ErrorReturnOp;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::traits::TraitDeclOp;
 use mojito_dialect::mojito::cast::UnrealizedConversionCastOp;
+use mojito_dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use mojito_mir::mir::entry_parameter_ty;
+use mojito_native::native::rt_abi::{MJ_TAG_ERR, MJ_TAG_OK};
 use mojito_native::native::target::NativeTarget;
 use mojito_types::types::{Ty, TyKind};
 
 use super::carried;
 use super::type_converter::{TypeConverter, is_empty};
-use crate::lower::{FnSignature, LowerTy, ScalarTy, lower_ty, native_signature};
+use crate::lower::{FnSignature, LowerTy, OutcomeAbi, ScalarTy, lower_ty, native_signature};
 use crate::{PlironError, PlironErrorKind};
 
 /// The pass's name, upstream's.
@@ -130,6 +147,7 @@ impl Pass for LowerKgenToLlvmPass {
             exported: &self.exported,
             abis,
             symbols,
+            error_slots: HashMap::new(),
         };
         let converted = apply_dialect_conversion(ctx, &mut conversion, op)?;
         let erased = erase_type_symbols(ctx, module);
@@ -139,8 +157,8 @@ impl Pass for LowerKgenToLlvmPass {
     }
 }
 
-/// The roadmap entry that owns a return through an out-pointer.
-const OUT_POINTER_RETURNS: &str = "R3207";
+/// The roadmap entry that owns a raised error in a typed error's slot.
+const TYPED_ERROR_LANDING: &str = "R3209";
 
 /// What a function's conversion needs of its signature: its MIR symbol,
 /// its native signature, how its result lowers, and its inline level.
@@ -208,6 +226,10 @@ struct KgenToLlvm<'a> {
     /// The MIR symbol of each `kgen.func`, until it converts, and of each
     /// `llvm.func` one converted to.
     symbols: HashMap<Ptr<Operation>, String>,
+    /// The error slot of each converted function holding one, by its MIR
+    /// symbol: the value `mojito.body`'s `error_slot` names, recorded
+    /// before the conversion erases the attribute with its `kgen.func`.
+    error_slots: HashMap<String, Value>,
 }
 
 impl DialectConversion for KgenToLlvm<'_> {
@@ -250,10 +272,7 @@ impl DialectConversion for KgenToLlvm<'_> {
             );
         };
         if Operation::is_op::<ErrorReturnOp>(op, ctx) {
-            return Err(out_pointer_return(
-                loc,
-                &format!("`lit.error_return` of `{}`", abi.symbol),
-            ));
+            return self.convert_error_return(ctx, rewriter, op, abi);
         }
         self.convert_return(ctx, rewriter, op, abi)
     }
@@ -292,6 +311,9 @@ impl KgenToLlvm<'_> {
         rewriter.insert_operation(ctx, func.get_operation());
         let region = Operation::add_region(func.get_operation(), ctx);
         let source = Operation::get_op::<KgenFuncOp>(op, ctx).map(|source| source.get_region(ctx));
+        if let Some(slot) = source.and_then(|source| error_slot(ctx, op, source)) {
+            self.error_slots.insert(abi.symbol.clone(), slot);
+        }
         if let Some(source) = source {
             rewriter.inline_region(ctx, source, BlockInsertionPoint::AtRegionStart(region));
         }
@@ -395,7 +417,9 @@ impl KgenToLlvm<'_> {
     }
 
     /// `hlcf.return` to `llvm.return`, upstream's `ConvertKGENReturn`,
-    /// following the MIR lowering's `lower_return` for each result kind.
+    /// following the MIR lowering's `lower_return` for each result kind:
+    /// an aggregate result is copied into the sret pointer, and a raising
+    /// function's return writes its outcome.
     fn convert_return(
         &self,
         ctx: &mut Context,
@@ -404,43 +428,21 @@ impl KgenToLlvm<'_> {
         abi: &FunctionAbi,
     ) -> Result<()> {
         let loc = op.deref(ctx).loc().clone();
-        if abi.signature.outcome.is_some() {
-            return Err(out_pointer_return(
-                loc,
-                &format!("`hlcf.return` of the raising function `{}`", abi.symbol),
-            ));
-        }
         let operand = op.deref(ctx).operands().next();
+        rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(op));
+        if let Some(outcome) = &abi.signature.outcome {
+            return self.convert_raising_return(ctx, rewriter, op, abi, outcome, operand);
+        }
         let value = match (operand, &abi.ret) {
-            (Some(_), Some(LowerTy::Aggregate { ty, .. })) => {
-                return Err(out_pointer_return(
-                    loc,
-                    &format!("`hlcf.return` of `{}`'s `{ty}` result", abi.symbol),
-                ));
+            (Some(value), Some(LowerTy::Aggregate { layout, .. })) => {
+                let address = self.returned(ctx, rewriter, abi, &loc, value, pointer(ctx))?;
+                let sret = out_pointer(ctx, op, &loc)?;
+                mem_copy(ctx, rewriter, &loc, sret, address, layout.size);
+                None
             }
             (Some(value), Some(LowerTy::Scalar(scalar))) => {
                 let result = scalar.handle(ctx);
-                let converted = self
-                    .converter
-                    .convert(ctx, &abi.symbol, value.get_type(ctx))?;
-                if converted != result {
-                    return Err(carried(
-                        loc,
-                        PlironError {
-                            function: Some(abi.symbol.clone()),
-                            kind: PlironErrorKind::Unsupported {
-                                construct: format!(
-                                    "`hlcf.return` of `{}`, whose operand converts to other than its result",
-                                    abi.symbol
-                                ),
-                            },
-                            location: None,
-                        },
-                    ));
-                }
-                let cast = UnrealizedConversionCastOp::new(ctx, vec![value], vec![result]);
-                insert(ctx, rewriter, cast.get_operation(), &loc);
-                Some(cast.get_operation().deref(ctx).get_result(0))
+                Some(self.returned(ctx, rewriter, abi, &loc, value, result)?)
             }
             (None, Some(_)) => {
                 let unreachable = UnreachableOp::new(ctx);
@@ -455,6 +457,168 @@ impl KgenToLlvm<'_> {
         rewriter.erase_operation(ctx, op);
         Ok(())
     }
+
+    /// The return `op` of the raising function `abi`, as the MIR
+    /// lowering's `lower_raising_return` writes it: the ok payload
+    /// `operand` into `outcome`, a scalar stored and an aggregate copied,
+    /// then the ok tag, and a return of nothing.
+    fn convert_raising_return(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut DialectConversionRewriter,
+        op: Ptr<Operation>,
+        abi: &FunctionAbi,
+        outcome: &OutcomeAbi,
+        operand: Option<Value>,
+    ) -> Result<()> {
+        let loc = op.deref(ctx).loc().clone();
+        let out = out_pointer(ctx, op, &loc)?;
+        match (&outcome.ok, operand) {
+            (LowerTy::ZeroSized, _) => {}
+            (_, None) => {
+                let unreachable = UnreachableOp::new(ctx);
+                insert(ctx, rewriter, unreachable.get_operation(), &loc);
+                rewriter.erase_operation(ctx, op);
+                return Ok(());
+            }
+            (LowerTy::Scalar(scalar), Some(value)) => {
+                let handle = scalar.handle(ctx);
+                let value = self.returned(ctx, rewriter, abi, &loc, value, handle)?;
+                let address = byte_offset(ctx, rewriter, &loc, out, outcome.ok_offset);
+                let store = StoreOp::new(ctx, value, address);
+                insert(ctx, rewriter, store.get_operation(), &loc);
+            }
+            (LowerTy::Aggregate { layout, .. }, Some(value)) => {
+                let address = self.returned(ctx, rewriter, abi, &loc, value, pointer(ctx))?;
+                let payload = byte_offset(ctx, rewriter, &loc, out, outcome.ok_offset);
+                mem_copy(ctx, rewriter, &loc, payload, address, layout.size);
+            }
+        }
+        tag_and_return(ctx, rewriter, &loc, out, MJ_TAG_OK);
+        rewriter.erase_operation(ctx, op);
+        Ok(())
+    }
+
+    /// `lit.error_return` of the function `abi`: its error slot copied into
+    /// its outcome's error area under the error tag, and a return of
+    /// nothing, as the MIR lowering's propagate block hands the staged
+    /// error out.
+    fn convert_error_return(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut DialectConversionRewriter,
+        op: Ptr<Operation>,
+        abi: &FunctionAbi,
+    ) -> Result<()> {
+        let loc = op.deref(ctx).loc().clone();
+        rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(op));
+        let Some(outcome) = &abi.signature.outcome else {
+            let unreachable = UnreachableOp::new(ctx);
+            insert(ctx, rewriter, unreachable.get_operation(), &loc);
+            rewriter.erase_operation(ctx, op);
+            return Ok(());
+        };
+        let Some(slot) = self.error_slots.get(&abi.symbol).copied() else {
+            return input_err!(
+                loc,
+                "`lit.error_return` of `{}` hands out an error slot its body defines",
+                abi.symbol
+            );
+        };
+        let size = match self.held_error(ctx, &abi.symbol, slot, &loc)? {
+            HeldError::Message(size) => size,
+            HeldError::Typed(element) => {
+                return Err(refusal(
+                    &loc,
+                    &abi.symbol,
+                    format!(
+                        "`lit.error_return` of `{}` from the slot of a typed error `{element}`, which the outcome carries no value of ({TYPED_ERROR_LANDING})",
+                        abi.symbol
+                    ),
+                ));
+            }
+        };
+        let slot = self.returned(ctx, rewriter, abi, &loc, slot, pointer(ctx))?;
+        let out = out_pointer(ctx, op, &loc)?;
+        let error = byte_offset(ctx, rewriter, &loc, out, outcome.err_offset);
+        mem_copy(ctx, rewriter, &loc, error, slot, size);
+        tag_and_return(ctx, rewriter, &loc, out, MJ_TAG_ERR);
+        rewriter.erase_operation(ctx, op);
+        Ok(())
+    }
+
+    /// `value`, which a return of the function `abi` hands out, cast to
+    /// `expected`, the physical type it returns at, which its `kgen` type
+    /// must convert to.
+    fn returned(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut DialectConversionRewriter,
+        abi: &FunctionAbi,
+        loc: &Location,
+        value: Value,
+        expected: TypeHandle,
+    ) -> Result<Value> {
+        let converted = self
+            .converter
+            .convert(ctx, &abi.symbol, value.get_type(ctx))?;
+        if converted != expected {
+            return Err(refusal(
+                loc,
+                &abi.symbol,
+                format!(
+                    "a return of `{}`, whose operand converts to other than its result",
+                    abi.symbol
+                ),
+            ));
+        }
+        Ok(cast(ctx, rewriter, loc, value, expected))
+    }
+
+    /// What the error slot `slot` of a function or a call in `function`
+    /// holds: the raised error as an owned `MjError`, of its size, when
+    /// the slot's element is an `Error`, or a `String`, which a raise
+    /// converts to one, as the outcome carries it; otherwise a typed
+    /// error, which the outcome carries no value of.
+    fn held_error(
+        &self,
+        ctx: &Context,
+        function: &str,
+        slot: Value,
+        loc: &Location,
+    ) -> Result<HeldError> {
+        let slot_ty = self.converter.ty(ctx, slot.get_type(ctx))?;
+        let Some((element, _)) = slot_ty.kind().address_parts() else {
+            return input_err!(loc.clone(), "an error slot is an address");
+        };
+        let holds_message = element.kind().is_error()
+            || element
+                .kind()
+                .as_non_simd_struct()
+                .is_some_and(|(name, _)| mojito_symbol::symbol::is_stdlib_string_struct(name));
+        if !holds_message {
+            return Ok(HeldError::Typed(element.clone()));
+        }
+        self.converter
+            .layout()
+            .layout_of(element)
+            .map(|layout| HeldError::Message(layout.size))
+            .map_err(|error| {
+                refusal(
+                    loc,
+                    function,
+                    format!("an error slot in `{function}` ({error})"),
+                )
+            })
+    }
+}
+
+/// What an error slot holds ([`KgenToLlvm::held_error`]).
+enum HeldError {
+    /// An owned `MjError` of this size, which the outcome carries.
+    Message(u64),
+    /// A typed error of this type, which the outcome carries no value of.
+    Typed(Ty),
 }
 
 /// The `kgen.func` or `llvm.func` enclosing `op`, if any.
@@ -478,20 +642,169 @@ fn insert(
     rewriter.insert_operation(ctx, op);
 }
 
-/// The refusal of `construct`, a return through an out-pointer.
-fn out_pointer_return(loc: Location, construct: &str) -> pliron::result::Error {
+/// `value` cast to `ty`, inserted at the rewriter's insertion point.
+fn cast(
+    ctx: &mut Context,
+    rewriter: &mut DialectConversionRewriter,
+    loc: &Location,
+    value: Value,
+    ty: TypeHandle,
+) -> Value {
+    let cast = UnrealizedConversionCastOp::new(ctx, vec![value], vec![ty]);
+    insert(ctx, rewriter, cast.get_operation(), loc);
+    cast.get_operation().deref(ctx).get_result(0)
+}
+
+/// The generic `ptr`.
+fn pointer(ctx: &Context) -> TypeHandle {
+    PointerType::get(ctx, 0).into()
+}
+
+/// The `llvm.constant` `value` of a `width`-bit integer.
+fn integer(
+    ctx: &mut Context,
+    rewriter: &mut DialectConversionRewriter,
+    loc: &Location,
+    width: u32,
+    value: u64,
+) -> Value {
+    let ty = IntegerType::get(ctx, width, Signedness::Signless);
+    let attr = IntegerAttr::new(ty, APInt::from_u64(value, bw(width as usize)));
+    let constant = ConstantOp::new(ctx, Box::new(attr));
+    insert(ctx, rewriter, constant.get_operation(), loc);
+    constant.get_result(ctx)
+}
+
+/// The address `offset` bytes past `base`.
+fn byte_offset(
+    ctx: &mut Context,
+    rewriter: &mut DialectConversionRewriter,
+    loc: &Location,
+    base: Value,
+    offset: u64,
+) -> Value {
+    if offset == 0 {
+        return base;
+    }
+    let index = integer(ctx, rewriter, loc, 64, offset);
+    let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
+    let gep = GetElementPtrOp::new(ctx, base, vec![GepIndex::Value(index)], i8_ty);
+    insert(ctx, rewriter, gep.get_operation(), loc);
+    gep.get_result(ctx)
+}
+
+/// `size` bytes copied from `src` to `dest` by `llvm.memcpy`, as the MIR
+/// lowering's `mem_copy` copies them; nothing for none.
+fn mem_copy(
+    ctx: &mut Context,
+    rewriter: &mut DialectConversionRewriter,
+    loc: &Location,
+    dest: Value,
+    src: Value,
+    size: u64,
+) {
+    if size == 0 {
+        return;
+    }
+    let length = integer(ctx, rewriter, loc, 64, size);
+    let volatile = integer(ctx, rewriter, loc, 1, 0);
+    let void = VoidType::get(ctx).into();
+    let ptr = pointer(ctx);
+    let i64_ty = IntegerType::get(ctx, 64, Signedness::Signless).into();
+    let i1_ty = IntegerType::get(ctx, 1, Signedness::Signless).into();
+    let memcpy_ty = FuncType::get(ctx, void, vec![ptr, ptr, i64_ty, i1_ty], false);
+    let memcpy = CallIntrinsicOp::new(
+        ctx,
+        StringAttr::new("llvm.memcpy.p0.p0.i64".to_string()),
+        memcpy_ty,
+        vec![dest, src, length, volatile],
+    );
+    insert(ctx, rewriter, memcpy.get_operation(), loc);
+}
+
+/// The refusal of `construct` in the function `function`, at `loc`.
+fn refusal(loc: &Location, function: &str, construct: String) -> pliron::result::Error {
     carried(
-        loc,
+        loc.clone(),
         PlironError {
-            function: None,
-            kind: PlironErrorKind::Unsupported {
-                construct: format!(
-                    "{construct}, which `{PASS_NAME}` returns through no out-pointer yet ({OUT_POINTER_RETURNS})"
-                ),
-            },
+            function: Some(function.to_string()),
+            kind: PlironErrorKind::Unsupported { construct },
             location: None,
         },
     )
+}
+
+/// The out-pointer of the converted function enclosing `op`, the first
+/// argument of its entry block: an aggregate result's sret pointer, or a
+/// raising function's outcome.
+fn out_pointer(ctx: &Context, op: Ptr<Operation>, loc: &Location) -> Result<Value> {
+    enclosing_function(ctx, op)
+        .and_then(|func| Operation::get_op::<FuncOp>(func, ctx))
+        .and_then(|func| func.get_entry_block(ctx))
+        .filter(|entry| entry.deref(ctx).get_num_arguments() > 0)
+        .map(|entry| entry.deref(ctx).get_argument(0))
+        .map_or_else(
+            || {
+                input_err!(
+                    loc.clone(),
+                    "a function returning through an out-pointer takes it first"
+                )
+            },
+            Ok,
+        )
+}
+
+/// Store `tag` into the outcome `out` and return nothing, as a raising
+/// function's return ends.
+fn tag_and_return(
+    ctx: &mut Context,
+    rewriter: &mut DialectConversionRewriter,
+    loc: &Location,
+    out: Value,
+    tag: u32,
+) {
+    let tag = integer(ctx, rewriter, loc, 32, u64::from(tag));
+    let store = StoreOp::new(ctx, tag, out);
+    insert(ctx, rewriter, store.get_operation(), loc);
+    let ret = ReturnOp::new(ctx, None);
+    insert(ctx, rewriter, ret.get_operation(), loc);
+}
+
+/// The error slot of the `kgen.func` `func`, whose body is `body`: the
+/// value its `mojito.body`'s `error_slot` names, if it names one the body
+/// defines. A body no raise leaves, its raises all caught, defines none.
+fn error_slot(ctx: &Context, func: Ptr<Operation>, body: Ptr<Region>) -> Option<Value> {
+    let named = func
+        .deref(ctx)
+        .attributes
+        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+        .map(|body| body.error_slot.clone());
+    let Some(OptionalNumber::Some(reg)) = named else {
+        return None;
+    };
+    register_value(ctx, body, reg)
+}
+
+/// The value named after the register `reg` in `region`, a block's
+/// argument or an op's result, at any depth.
+fn register_value(ctx: &Context, region: Ptr<Region>, reg: u32) -> Option<Value> {
+    let named = |value: &Value| value_register(ctx, *value).ok() == Some(reg);
+    let blocks: Vec<Ptr<BasicBlock>> = region.deref(ctx).iter(ctx).collect();
+    blocks.into_iter().find_map(|block| {
+        let argument = block.deref(ctx).arguments().find(named);
+        argument.or_else(|| {
+            let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
+            ops.into_iter().find_map(|op| {
+                let result = op.deref(ctx).results().find(named);
+                let regions: Vec<Ptr<Region>> = op.deref(ctx).regions().collect();
+                result.or_else(|| {
+                    regions
+                        .into_iter()
+                        .find_map(|inner| register_value(ctx, inner, reg))
+                })
+            })
+        })
+    })
 }
 
 /// `hlcf.unreachable` to a call of `llvm.trap` and `llvm.unreachable`,

@@ -2969,7 +2969,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   convert `kgen.call` by the callee's signature and `kgen.call_indirect`
   by `lower::contract_abi`, the callable-value ABI the MIR lowering's
   `FnLowering::contract_abi` wraps; `tests/dialect_lowering_test.rs` pins
-  it on whole programs.
+  it on whole programs. Its returns follow `FnLowering::lower_return`,
+  `lower_raising_return`, and the propagate block: an aggregate result
+  copied into the sret pointer, a raising function's ok payload and tag
+  written into its outcome, and `lit.error_return` copying the error
+  slot, the value `mojito.body` names (found by
+  `export::value_register`), into the outcome under the error tag.
   `measure::{shadow, ShadowRun, summarize, summary_tsv, Sample, Spread,
   Row, Verdict, TIME_LIMIT, MEMORY_LIMIT}` times what the shadow adds per
   compile (import, verify, `operation_hash`, and `export::export_items`,
