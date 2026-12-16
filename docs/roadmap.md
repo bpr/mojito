@@ -1152,25 +1152,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3210 `lower-kgen-to-llvm` binds no entry argument by its
-  parameter binding**
-
-  `convert_entry` takes each entry argument at the physical type its
-  slot passes, so a parameter MIR binds at an address its signature does
-  not pass, or passes by value, is refused by name. The MIR lowering's
-  `bind_entry_registers` (`lower/instr.rs`) follows
-  `mir::parameter_bindings` for each.
-  - Give an address-bound parameter that passes no slot (zero-sized)
-    one-byte entry storage, as `entry_alloca(0, 1)` does.
-  - Spill an address-bound scalar passed by value to an alloca of its
-    own, and load a value-bound scalar passed by reference.
-  - Probe: `assets/ok/io_error_kind.mojo`, whose
-    `Tuple$mono.__moveinit__` takes its zero-sized `take` at a
-    `kgen.pointer` the signature passes nothing for: the only such
-    refusal in R3207's sweep of 2,083 fixtures.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3189 No native compile can take the dialect path, so nothing
   checks it against the parity manifest**
 

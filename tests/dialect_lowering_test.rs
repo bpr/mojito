@@ -148,3 +148,23 @@ fn an_error_return_from_a_fieldless_typed_error_slot_converts() {
     assert!(!module.contains("lit.error_return"), "{module}");
     assert!(module.contains("llvm.global @mjstr_0"), "{module}");
 }
+
+/// `R3210`'s probe: `Tuple$mono.__moveinit__` binds its zero-sized `take`
+/// at an address its signature passes nothing for, so its entry gives the
+/// parameter one-byte storage, as the MIR lowering's
+/// `bind_entry_registers` does.
+#[test]
+fn an_address_bound_parameter_of_no_slot_converts() {
+    let module = convert("assets/ok/io_error_kind.mojo").unwrap();
+    let symbol = mojito::native::mangle::mangle("Tuple$mono.__moveinit__");
+    let header = format!("llvm.func @{symbol}: llvm.func <llvm.void () variadic = false>");
+    let body = module
+        .split_once(&header)
+        .and_then(|(_, rest)| rest.split_once("llvm.return"))
+        .map(|(body, _)| body)
+        .unwrap_or_else(|| panic!("`{symbol}` converts: {module}"));
+    assert!(
+        body.contains("llvm.alloca [builtin.integer i8 x") && body.contains("[align : 1]"),
+        "{body}"
+    );
+}

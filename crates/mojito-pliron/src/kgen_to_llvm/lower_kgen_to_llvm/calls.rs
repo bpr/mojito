@@ -34,7 +34,6 @@
 //! refused naming its owner (R2093).
 
 use pliron::basic_block::BasicBlock;
-use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::{CallOpCallable, OneResultInterface};
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
@@ -48,11 +47,9 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed, TypedHandle};
-use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron_llvm::attributes::ICmpPredicateAttr;
-use pliron_llvm::op_interfaces::AlignableOpInterface;
-use pliron_llvm::ops::{AllocaOp, CallOp, ConstantOp, FuncOp, ICmpOp, LoadOp, UndefOp};
+use pliron_llvm::ops::{CallOp, FuncOp, ICmpOp, LoadOp, UndefOp};
 use pliron_llvm::types::FuncType;
 
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
@@ -69,8 +66,8 @@ use mojito_native::native::rt_abi::MJ_TAG_ERR;
 use mojito_types::types::{Ty, TyKind};
 
 use super::{
-    HeldError, KgenToLlvm, byte_offset, cast, enclosing_function, insert, integer, mem_copy,
-    pointer,
+    HeldError, KgenToLlvm, byte_offset, cast, enclosing_function, entry_storage, insert, integer,
+    mem_copy, pointer,
 };
 use crate::kgen_to_llvm::carried;
 use crate::lower::{LowerTy, OutcomeAbi, ScalarTy, contract_abi};
@@ -616,9 +613,8 @@ fn is_reference(ctx: &Context, value: Value) -> bool {
         .is_some()
 }
 
-/// Fresh storage of `layout` for the call at `site`, an `llvm.alloca` of
-/// bytes at the start of its function's entry block, as the MIR
-/// lowering's `entry_alloca` hoists it.
+/// Fresh storage of `layout` for the call at `site`, at the start of its
+/// function's entry block ([`entry_storage`]).
 fn entry_alloca(
     ctx: &mut Context,
     rewriter: &mut DialectConversionRewriter,
@@ -631,23 +627,7 @@ fn entry_alloca(
     else {
         return input_err!(site.loc.clone(), "a call's function has its entry block");
     };
-    let point = rewriter.get_insertion_point();
-    rewriter.set_insertion_point(OpInsertionPoint::AtBlockStart(entry));
-    let i64_ty = IntegerType::get(ctx, 64, Signedness::Signless);
-    let count = ConstantOp::new(
-        ctx,
-        Box::new(IntegerAttr::new(
-            i64_ty,
-            APInt::from_u64(layout.size.max(1), bw(64)),
-        )),
-    );
-    let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
-    let alloca = AllocaOp::new(ctx, i8_ty, count.get_result(ctx), 0);
-    alloca.set_alignment(ctx, layout.align as u32);
-    insert(ctx, rewriter, alloca.get_operation(), &site.loc);
-    insert(ctx, rewriter, count.get_operation(), &site.loc);
-    rewriter.set_insertion_point(point);
-    Ok(alloca.get_result(ctx))
+    Ok(entry_storage(ctx, rewriter, entry, &site.loc, layout))
 }
 
 /// Give region `index` of `op` one block ending in `hlcf.yield`, and

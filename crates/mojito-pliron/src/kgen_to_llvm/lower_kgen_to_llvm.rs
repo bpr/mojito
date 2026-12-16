@@ -13,9 +13,13 @@
 //!   or `noinline` as upstream's `convertInlineLevel` sets it. Its body
 //!   moves into the new function, whose entry block takes the physical
 //!   arguments: each old argument is a `mojito.unrealized_conversion_cast`
-//!   of its physical one, and a zero-sized argument, which no physical one
-//!   carries, a cast of an `llvm.undef` empty struct, as
-//!   `dropEmptyStructArguments` materializes it.
+//!   of the value its parameter binding (`mir::parameter_bindings`) gives,
+//!   as the MIR lowering's `bind_entry_registers` binds it. A value-bound
+//!   one is its physical argument (loaded when a scalar passes by
+//!   reference), or an `llvm.undef` empty struct when it is zero-sized and
+//!   none carries it, as `dropEmptyStructArguments` materializes it; an
+//!   address-bound one is its incoming pointer, a by-value scalar spilled
+//!   to an alloca, or one-byte entry storage when none carries it.
 //! - `hlcf.return` becomes `llvm.return`, as the MIR lowering's
 //!   `lower_return` emits it: of its operand cast to the function's result
 //!   type, or of nothing once it copies an aggregate result into the
@@ -78,9 +82,10 @@ use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron_llvm::attributes::LinkageAttr;
 use pliron_llvm::llvm_attrs::{LlvmAttrValue, LlvmAttributesAttr};
+use pliron_llvm::op_interfaces::AlignableOpInterface;
 use pliron_llvm::ops::{
-    AddressOfOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, ReturnOp, StoreOp,
-    UndefOp, UnreachableOp,
+    AddressOfOp, AllocaOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp,
+    ReturnOp, StoreOp, UndefOp, UnreachableOp,
 };
 use pliron_llvm::types::{FuncType, PointerType, VoidType};
 
@@ -94,7 +99,8 @@ use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::traits::TraitDeclOp;
 use mojito_dialect::mojito::cast::UnrealizedConversionCastOp;
 use mojito_dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
-use mojito_mir::mir::entry_parameter_ty;
+use mojito_mir::mir::{ParameterBinding, entry_parameter_ty, parameter_bindings_of};
+use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::{MJ_TAG_ERR, MJ_TAG_OK};
 use mojito_native::native::target::NativeTarget;
 use mojito_types::types::{Ty, TyKind};
@@ -180,10 +186,14 @@ impl Pass for LowerKgenToLlvmPass {
 const TYPED_ERROR_FIELDS: &str = "R2093";
 
 /// What a function's conversion needs of its signature: its MIR symbol,
-/// its native signature, how its result lowers, and its inline level.
+/// its native signature, how its body binds each parameter, how its
+/// result lowers, and its inline level.
 struct FunctionAbi {
     symbol: String,
     signature: FnSignature,
+    /// How the body binds each parameter slot, as
+    /// [`mojito_mir::mir::parameter_bindings`] gives it.
+    bindings: Vec<ParameterBinding>,
     /// The lowering of the value a return hands back, as the MIR
     /// lowering's `return_value_lower` gives it: `None` for a `None` or
     /// `Never` result.
@@ -227,9 +237,11 @@ impl FunctionAbi {
                 .transpose()
                 .map_err(|error| carried(loc, error))?
         };
+        let bindings = parameter_bindings_of(signature, &slot_tys, declarations);
         Ok(Self {
             symbol,
             signature: native,
+            bindings,
             ret,
             inline,
         })
@@ -357,11 +369,20 @@ impl KgenToLlvm<'_> {
             .and_then(|symbol| self.abis.get(symbol))
     }
 
-    /// Give `entry` the physical arguments of `abi`'s signature, each old
-    /// argument a cast of the physical one its slot passes, or of an
-    /// `llvm.undef` empty struct for a zero-sized slot, which passes none.
-    /// An argument whose converted type is not its slot's physical type is
-    /// refused by name.
+    /// Give `entry` the physical arguments of `abi`'s signature, and bind
+    /// each old argument, by its parameter's binding, to a cast of the
+    /// value the MIR lowering's `bind_entry_registers` binds its entry
+    /// register to.
+    ///
+    /// A value-bound parameter is its incoming argument, loaded when its
+    /// signature passes a scalar by reference, or an `llvm.undef` empty
+    /// struct when no argument passes it (a zero-sized one), as
+    /// `dropEmptyStructArguments` materializes it. An address-bound one is
+    /// its incoming pointer, a scalar its signature passes by value spilled
+    /// to an alloca of its own, or one-byte entry storage when no argument
+    /// passes it, never a null pointer a dereference guard would classify
+    /// as dangling. An argument whose converted type is not the value its
+    /// binding gives is refused by name.
     fn convert_entry(
         &self,
         ctx: &mut Context,
@@ -405,21 +426,57 @@ impl KgenToLlvm<'_> {
                 ));
             };
             let by_reference = abi.signature.ref_params.get(slot).copied().unwrap_or(false);
-            let ty = argument.get_type(ctx);
-            let converted = self.converter.convert(ctx, &abi.symbol, ty)?;
-            let input = if is_empty(ctx, converted) && !lowered.has_slot(by_reference) {
-                let undef = UndefOp::new(ctx, converted);
-                insert(ctx, rewriter, undef.get_operation(), &loc);
-                undef.get_result(ctx)
-            } else if physical.get(next) == Some(&converted) {
+            let incoming = lowered.has_slot(by_reference).then(|| {
                 next += 1;
                 entry.deref(ctx).get_argument(next - 1)
-            } else {
+            });
+            let binding = abi
+                .bindings
+                .get(slot)
+                .copied()
+                .unwrap_or(ParameterBinding::Value);
+            let ty = argument.get_type(ctx);
+            let converted = self.converter.convert(ctx, &abi.symbol, ty)?;
+            let by_pointer = by_reference || matches!(lowered, LowerTy::Aggregate { .. });
+            let input = match (binding, lowered, incoming) {
+                (ParameterBinding::Value, _, None) => {
+                    let undef = UndefOp::new(ctx, converted);
+                    insert(ctx, rewriter, undef.get_operation(), &loc);
+                    undef.get_result(ctx)
+                }
+                (ParameterBinding::Value, LowerTy::Scalar(scalar), Some(value)) if by_reference => {
+                    let load = LoadOp::new(ctx, value, scalar.handle(ctx));
+                    insert(ctx, rewriter, load.get_operation(), &loc);
+                    load.get_result(ctx)
+                }
+                (ParameterBinding::Value, _, Some(value)) => value,
+                (_, _, None) => {
+                    let one_byte = Layout { size: 0, align: 1 };
+                    entry_storage(ctx, rewriter, entry, &loc, one_byte)
+                }
+                (_, _, Some(value)) if by_pointer => value,
+                (_, LowerTy::Scalar(scalar), Some(value)) => {
+                    let one = integer(ctx, rewriter, &loc, 64, 1);
+                    let alloca = AllocaOp::new(ctx, scalar.handle(ctx), one, 0);
+                    insert(ctx, rewriter, alloca.get_operation(), &loc);
+                    let spilled = alloca.get_result(ctx);
+                    let store = StoreOp::new(ctx, value, spilled);
+                    insert(ctx, rewriter, store.get_operation(), &loc);
+                    spilled
+                }
+                (_, _, Some(_)) => {
+                    return refuse(format!(
+                        "the address-bound entry argument {slot} of `{}`, which its signature passes by value",
+                        abi.symbol
+                    ));
+                }
+            };
+            if input.get_type(ctx) != converted {
                 return refuse(format!(
-                    "entry argument {slot} of `{}`, whose type converts to other than the argument its signature passes",
+                    "entry argument {slot} of `{}`, whose type converts to other than the value its binding gives",
                     abi.symbol
                 ));
-            };
+            }
             let cast = UnrealizedConversionCastOp::new(ctx, vec![input], vec![ty]);
             insert(ctx, rewriter, cast.get_operation(), &loc);
             let output = cast.get_operation().deref(ctx).get_result(0);
@@ -748,6 +805,31 @@ fn integer(
     let constant = ConstantOp::new(ctx, Box::new(attr));
     insert(ctx, rewriter, constant.get_operation(), loc);
     constant.get_result(ctx)
+}
+
+/// Fresh byte storage of `layout` at the start of the entry block
+/// `entry`, as the MIR lowering's `entry_alloca` hoists it, so a block
+/// that runs repeatedly reuses one slot; zero-sized storage still takes
+/// one byte for a stable address.
+fn entry_storage(
+    ctx: &mut Context,
+    rewriter: &mut DialectConversionRewriter,
+    entry: Ptr<BasicBlock>,
+    loc: &Location,
+    layout: Layout,
+) -> Value {
+    let point = rewriter.get_insertion_point();
+    rewriter.set_insertion_point(OpInsertionPoint::AtBlockStart(entry));
+    let i64_ty = IntegerType::get(ctx, 64, Signedness::Signless);
+    let size = APInt::from_u64(layout.size.max(1), bw(64));
+    let count = ConstantOp::new(ctx, Box::new(IntegerAttr::new(i64_ty, size)));
+    let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
+    let alloca = AllocaOp::new(ctx, i8_ty, count.get_result(ctx), 0);
+    alloca.set_alignment(ctx, layout.align as u32);
+    insert(ctx, rewriter, alloca.get_operation(), loc);
+    insert(ctx, rewriter, count.get_operation(), loc);
+    rewriter.set_insertion_point(point);
+    alloca.get_result(ctx)
 }
 
 /// The address `offset` bytes past `base`.

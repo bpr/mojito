@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `lower-kgen-to-llvm` took each entry argument at the physical type its
+  slot passes, so a parameter bound at an address its signature passes
+  nothing for, or passes by value, was refused (`Tuple.__moveinit__`'s
+  zero-sized `take` in `assets/ok/io_error_kind.mojo`). Each entry
+  argument is now bound by its parameter binding, as the MIR lowering's
+  `bind_entry_registers` binds it: one-byte entry storage for a
+  zero-sized address-bound parameter, an alloca spill for an
+  address-bound scalar passed by value, and a load for a value-bound
+  scalar passed by reference (R3210).
+
 - `lower-kgen-to-llvm` refused every raise edge into and error return
   out of a typed error's slot, so the lowering through the dialects
   refused every `for` over an iterator whose `__next__` raises

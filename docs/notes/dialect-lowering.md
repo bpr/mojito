@@ -129,6 +129,13 @@ production path. Retiring that lowering is step 5's decision.
      do: each physical argument to its entry argument's `kgen` type
      (a zero-sized one from an `llvm.undef` empty struct), and each
      returned value to the result's LLVM type.
+   - Landed 2026-12-16 (R3210): each entry argument is bound by its
+     parameter binding (`mir::parameter_bindings`), as the MIR
+     lowering's `bind_entry_registers` binds it: an address-bound
+     parameter no argument carries (a zero-sized one) gets one-byte entry
+     storage, an address-bound scalar passed by value is spilled to an
+     alloca of its own, and a value-bound scalar passed by reference is
+     loaded.
    - Linkage follows upstream's `getLinkageKind`: internal unless the
      compile exports the function. The MIR path still gives every
      function external linkage.
