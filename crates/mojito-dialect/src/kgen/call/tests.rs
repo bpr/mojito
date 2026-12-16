@@ -203,7 +203,7 @@ pub fn first<T: Op>(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>>
 /// The verifier's finding on `module`, which must hold `expected`.
 pub fn invalid(ctx: &Context, module: ModuleOp, expected: &str) {
     let error = verify_operation(module.get_operation(), ctx)
-        .and_then(|()| verify_symbol_uses(ctx, module))
+        .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
         .unwrap_err();
     let message = error.disp(ctx).to_string();
     assert!(message.contains(expected), "`{expected}` not in {message}");
@@ -998,7 +998,11 @@ fn a_callee_the_module_neither_defines_nor_links_is_refused() {
         })
         .unwrap();
     g.unlink(&ctx);
-    invalid(&ctx, module, "which the module neither defines nor links");
+    invalid(
+        &ctx,
+        module,
+        "which neither the module nor a package it links defines",
+    );
 }
 
 #[test]

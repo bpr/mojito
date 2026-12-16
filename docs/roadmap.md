@@ -1017,27 +1017,6 @@ is the maintainer's `check_dialect_legality` (pliron#337, merged 2026-12-14), a
 conversion or as a `LegalityCheckPass`. It replaces the owner's branch
 `conversion-target`.
 
-- [ ] **R3122 The dialect verifier resolves no symbol a linked package
-  defines**
-
-  `verify_symbol_uses` (`crates/mojito-dialect/src/kgen/call.rs`) resolves
-  a symbol only among the module's own ops. A symbol from a link
-  dependency is accepted unchecked. A program linking `std` names most of
-  its callees and structs there, so its uses of them go unverified, where
-  MIR's verifier reads them through `MirDeclarations::imported`.
-  - Probe: a `kgen.call` of a `std` function, its `FuncSymbolAttr`
-    signature edited to another type, verifies.
-  - Probe: a `kgen.struct_create` of `!lit.struct<@Int []>` passing two
-    operands, or a `Bool` operand, verifies
-    (`verify_struct_creations` in `kgen/aggregate.rs` takes the `links`
-    skip).
-  - Lever: pass the round trip's `Packages` resolver to
-    `verify_symbol_uses`. Look a symbol the module does not define up in
-    the linked package's declarations, as MLIR resolves a symbol through
-    the symbol table that defines it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3114 `DIALECT_OPS` is never compared with the ops the dialects
   register**
 
@@ -13391,6 +13370,10 @@ follow-ups the landed producer stages filed come last.
     saying whether operand 0 is the receiver
     (`docs/notes/hlcf-dialect.md` §Gaps).
   - Probe: `call.indirect` of an initializer value.
+  - Probe: `cargo run -- run assets/ok/initializer_value.mojo` fails in
+    a debug build. `canonicalize` turns its indirect calls of a
+    memory-only initializer into direct calls that pass no result slot,
+    which the per-pass verifier refuses.
   - Probe: `value.copy` and `variant.make` naming a constructor (the VM's
     `constructor_call`, `crates/mojito-vm/src/machine/load.rs`), and
     Pliron's converting-constructor default argument (`entry_alloca` in

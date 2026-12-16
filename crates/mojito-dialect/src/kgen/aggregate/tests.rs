@@ -301,7 +301,8 @@ fn applied() -> Ty {
 /// module's symbol uses.
 fn verified(program: &MirProgram) -> pliron::result::Result<()> {
     let (ctx, module) = module(program);
-    verify_operation(module.get_operation(), &ctx).and_then(|()| verify_symbol_uses(&ctx, module))
+    verify_operation(module.get_operation(), &ctx)
+        .and_then(|()| verify_symbol_uses(&ctx, module, &|_| None))
 }
 
 #[test]
@@ -341,7 +342,7 @@ fn a_create_of_an_undeclared_struct_is_refused() {
     invalid(
         &ctx,
         module,
-        "`kgen.struct_create` builds `S`, which the module neither declares nor links",
+        "`kgen.struct_create` builds `S`, which neither the module nor a package it links declares",
     );
 }
 
@@ -550,7 +551,7 @@ fn a_closure_of_an_unknown_function_is_refused() {
     invalid(
         &ctx,
         module,
-        "`mojito.closure_make` names `h`, which the module neither defines nor links",
+        "`mojito.closure_make` names `h`, which neither the module nor a package it links defines",
     );
 }
 

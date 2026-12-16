@@ -102,7 +102,7 @@ use crate::kgen::constant::{
 use crate::kgen::decl::{export_declaration, export_undeclared_contract};
 use crate::kgen::func::export_generator;
 use crate::kgen::memory::StructGepOp;
-use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
+use crate::kgen::module::linked_package;
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature, function_type};
 use crate::kgen::param::export_param;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
@@ -158,7 +158,7 @@ pub fn export_program(
     packages: Packages<'_>,
 ) -> Result<MirProgram> {
     let mut declarations = MirDeclarations {
-        imported: imported_package(ctx, module, packages)?,
+        imported: linked_package(ctx, module, packages)?,
         ..MirDeclarations::default()
     };
     let mut functions = Vec::new();
@@ -253,29 +253,6 @@ pub fn value_register(ctx: &Context, value: Value) -> Result<u32> {
         || input_err_noloc!("a value is named after its register, `r<N>`"),
         Ok,
     )
-}
-
-/// The package `module` names, resolved; `None` when it names none.
-fn imported_package(
-    ctx: &Context,
-    module: ModuleOp,
-    packages: Packages<'_>,
-) -> Result<Option<ImportedDeclarations>> {
-    let module = module.get_operation().deref(ctx);
-    let Some(LinkDependenciesAttr(dependencies)) = module
-        .attributes
-        .get::<LinkDependenciesAttr>(&ATTR_KEY_DEPENDENCIES)
-    else {
-        return Ok(None);
-    };
-    match dependencies.as_slice() {
-        [] => Ok(None),
-        [package] => packages(package).map_or_else(
-            || input_err_noloc!("package `{package}` does not resolve"),
-            |imported| Ok(Some(imported)),
-        ),
-        _ => input_err_noloc!("a program imports one package"),
-    }
 }
 
 /// The `mojito.fn_decl` an op carries, if any.

@@ -27,9 +27,9 @@
 //! raising call, which upstream's `emitCallControlFlow` builds.
 //! [`verify_symbol_uses`] checks each `kgen.call`'s callee and each
 //! `mojito.closure_make`'s function against the generator the module
-//! defines for it, and each
-//! nominal `kgen.struct_create` against the struct the module declares
-//! for it, as MLIR's symbol-use verification does.
+//! defines for it or the declaration its linked package holds, and each
+//! nominal `kgen.struct_create` against the struct the module or that
+//! package declares for it, as MLIR's symbol-use verification does.
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::op_interfaces::{NRegionsInterface, SingleBlockRegionInterface};
@@ -49,10 +49,12 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use super::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
+use super::decl::import_declaration;
+use super::module::linked_package;
 use super::ops::{ExternGeneratorOp, GeneratorOp, Signature};
 use super::pog::OptionalType;
 use super::types::{FuncType, GeneratorType, NoneType, PointerType};
+use crate::export::Packages;
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
 use crate::lit::origin::OriginPayload;
@@ -602,15 +604,19 @@ impl Verify for CallParamOp {
 }
 
 /// Check every `kgen.call` and `mojito.closure_make` beneath `module`
-/// against the symbols it defines, as MLIR's symbol-use verification
-/// does.
+/// against the symbols it defines or links, as MLIR's symbol-use
+/// verification resolves a symbol through the table that defines it.
 ///
 /// A callee the module defines (a generator or extern generator whose MIR
-/// symbol it is) has that op's `funcTypeGenerator` as its type, and a
-/// callee it does not define needs a link dependency to come from. A
-/// nominal struct creation is judged against its struct's declaration
+/// symbol it is) has that op's `funcTypeGenerator` as its type. A callee
+/// it does not define is looked up in the package its link dependencies
+/// name, resolved through `packages`, and has the generator type that
+/// package's declaration signs ([`crate::kgen::decl::import_declaration`]),
+/// as MIR's verifier reads it through `MirDeclarations::imported`. A
+/// nominal struct creation is judged against its struct's declaration, the
+/// module's or the package's
 /// ([`crate::kgen::aggregate::verify_struct_creations`]).
-pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp) -> Result<()> {
+pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_>) -> Result<()> {
     let block = module.get_body(ctx, 0);
     let mut defined = std::collections::HashMap::new();
     for op in block.deref(ctx).iter(ctx) {
@@ -621,39 +627,40 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp) -> Result<()> {
             defined.insert(signature.symbol, signature.func_type_generator);
         }
     }
-    let links = module
-        .get_operation()
-        .deref(ctx)
-        .attributes
-        .get::<LinkDependenciesAttr>(&ATTR_KEY_DEPENDENCIES)
-        .is_some_and(|LinkDependenciesAttr(packages)| !packages.is_empty());
+    let package = linked_package(ctx, module, packages)?;
     let mut uses = Vec::new();
     collect_symbol_uses(ctx, module.get_operation(), &mut uses);
     for (user, callee) in uses {
         let name = op_name(ctx, user);
         let loc = user.deref(ctx).loc().clone();
-        match defined.get(&callee.symbol) {
-            Some(signature) if *signature != callee.signature => {
+        let signature = if let Some(signature) = defined.get(&callee.symbol) {
+            *signature
+        } else {
+            let Some(declaration) = package
+                .as_ref()
+                .and_then(|package| package.function(&callee.symbol))
+            else {
                 return verify_err!(
                     loc,
-                    "`{name}`'s callee `{}` is typed {}, but its generator's `funcTypeGenerator` is {}",
-                    callee.symbol,
-                    callee.signature.disp(ctx),
-                    signature.disp(ctx)
-                );
-            }
-            Some(_) => {}
-            None if links => {}
-            None => {
-                return verify_err!(
-                    loc,
-                    "`{name}` names `{}`, which the module neither defines nor links",
+                    "`{name}` names `{}`, which neither the module nor a package it links defines",
                     callee.symbol
                 );
-            }
+            };
+            let signature = import_declaration(ctx, declaration)?.0.func_type_generator;
+            defined.insert(callee.symbol.clone(), signature);
+            signature
+        };
+        if signature != callee.signature {
+            return verify_err!(
+                loc,
+                "`{name}`'s callee `{}` is typed {}, but its generator's `funcTypeGenerator` is {}",
+                callee.symbol,
+                callee.signature.disp(ctx),
+                signature.disp(ctx)
+            );
         }
     }
-    crate::kgen::aggregate::verify_struct_creations(ctx, module, links)
+    crate::kgen::aggregate::verify_struct_creations(ctx, module, package.as_ref())
 }
 
 /// How many of `param_args` hold a run-time register.

@@ -2825,7 +2825,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   call's operands (`CallOperands`) and ports MIR's `verify_error_region`,
   and `kgen::call::verify_symbol_uses`, which `round_trip` runs after the
   op verifiers, checks each `kgen.call`'s callee against the module's
-  generators. `mojito::call::{CallAttr, CallIndirectAttr, CallParamAttr, MethodCallAttr,
+  generators or, for a symbol the module does not define, the declaration
+  of the package `kgen::module::linked_package` resolves through the
+  round trip's `Packages`. `mojito::call::{CallAttr, CallIndirectAttr, CallParamAttr, MethodCallAttr,
   PayloadParamArg, import_param_args, export_param_args}` hold what a call
   keeps beyond upstream's slots.
   A body's memory ops are `pop::memory::{StackAllocationOp,
@@ -2877,7 +2879,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `mojito::aggregate::{FieldGetOp, ClosureMakeOp}` gaps
   (`mojito.field_get`, `mojito.closure_make`); a closure's function is a
   symbol use `kgen::call::verify_symbol_uses` checks, and a nominal
-  creation's fields are checked against its `lit.struct_decl` by
+  creation's fields are checked against its `lit.struct_decl`, or else
+  its linked package's struct declaration, by
   `kgen::aggregate::verify_struct_creations`, which it runs, resolving
   the declaration through MIR's `struct_instance_in`.
   A body's scalar ops are `pop::scalar` (the lane ops `AddOp` through

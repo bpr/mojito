@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The dialect verifier accepted any use of a symbol from a linked
+  package unchecked, so a program linking `std` had most of its callees
+  and structs unverified. `verify_symbol_uses` now resolves a symbol the
+  module does not define in the package its link dependencies name, as
+  MIR's verifier reads `MirDeclarations::imported`: a `std` callee is
+  typed by its declaration's generator, and a creation of a `std` struct
+  is judged by its declaration (R3122).
 - The dialect's lifecycle round-trip test again covers a register drop
   naming no destructor: none of its fixtures' own bodies held one any
   more, so it failed. It now also round-trips

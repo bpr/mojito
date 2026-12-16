@@ -15,7 +15,7 @@ use pliron::printable::Printable;
 use mojito_mir::mir::MirProgram;
 
 use crate::location::Locate;
-use crate::round_trip::{RoundTripError, context, import, verify};
+use crate::round_trip::{RoundTripError, context, import, own_package, verify};
 
 /// The canonical text of `program`'s verified module, its locations placed
 /// by `locate`. A form no op holds yet refuses; a module a verifier rejects
@@ -23,7 +23,7 @@ use crate::round_trip::{RoundTripError, context, import, verify};
 pub fn module_text(program: &MirProgram, locate: Locate<'_>) -> Result<String, RoundTripError> {
     let mut ctx = context()?;
     let module = import(&mut ctx, program, locate)?;
-    verify(&ctx, module)?;
+    verify(&ctx, module, &own_package(program))?;
     erase_given_names(&ctx, module.get_operation());
     let mut fresh = context()?;
     let copy = clone_operation_into_context(

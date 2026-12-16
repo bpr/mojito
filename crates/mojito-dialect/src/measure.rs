@@ -21,7 +21,7 @@ use mojito_types::param_expr::ParamContext;
 
 use crate::export::{ExportedItem, export_items};
 use crate::location::Locate;
-use crate::round_trip::{RoundTripError, context, hash, import, refused, verify};
+use crate::round_trip::{RoundTripError, context, hash, import, own_package, refused, verify};
 
 /// The compile-time budget: the shadow's paired ratio stays strictly below.
 pub const TIME_LIMIT: f64 = 1.20;
@@ -54,7 +54,7 @@ pub fn shadow(program: &MirProgram, locate: Locate<'_>) -> Result<ShadowRun, Rou
     timed("import", started);
 
     let started = Instant::now();
-    verify(&ctx, module)?;
+    verify(&ctx, module, &own_package(program))?;
     timed("verify", started);
 
     let started = Instant::now();

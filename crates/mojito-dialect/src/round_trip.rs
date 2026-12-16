@@ -19,11 +19,12 @@ use pliron::operation::{Operation, verify_operation};
 use pliron::printable::Printable;
 
 use mojito_mir::mir::MirProgram;
+use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::text::disassemble;
 use mojito_types::param_expr::ParamContext;
 
 use crate::export::{Packages, export_program};
-use crate::import::import_program;
+use crate::import::{STD_PACKAGE, import_program};
 use crate::kgen::call::verify_symbol_uses;
 use crate::location::Locate;
 
@@ -89,7 +90,7 @@ pub fn round_trip(
     let mut ctx = context()?;
     let module = import(&mut ctx, program, locate)?;
     let operation = module.get_operation();
-    verify(&ctx, module)?;
+    verify(&ctx, module, packages)?;
     let exported = export(&ctx, module, packages)?;
     let input = disassemble(program).map_err(|error| RoundTripError::Input(error.to_string()))?;
     let output =
@@ -154,11 +155,28 @@ pub(crate) fn import(
 }
 
 /// Verify each op of `module`, then each call's callee against the
-/// module's symbols.
-pub(crate) fn verify(ctx: &Context, module: ModuleOp) -> Result<(), RoundTripError> {
+/// module's symbols and those of the package it links, resolved through
+/// `packages`.
+pub(crate) fn verify(
+    ctx: &Context,
+    module: ModuleOp,
+    packages: Packages<'_>,
+) -> Result<(), RoundTripError> {
     verify_operation(module.get_operation(), ctx)
-        .and_then(|()| verify_symbol_uses(ctx, module))
+        .and_then(|()| verify_symbol_uses(ctx, module, packages))
         .map_err(|error| RoundTripError::Invalid(error.disp(ctx).to_string()))
+}
+
+/// The package `program` imports, by the name its module's link
+/// dependencies give it ([`STD_PACKAGE`]).
+pub(crate) fn own_package(program: &MirProgram) -> impl Fn(&str) -> Option<ImportedDeclarations> {
+    move |name| {
+        program
+            .declarations
+            .imported
+            .clone()
+            .filter(|_| name == STD_PACKAGE)
+    }
 }
 
 /// The program `module` stands for.

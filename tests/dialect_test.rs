@@ -751,3 +751,167 @@ fn programs_that_materialize_a_field_name_list_round_trip_whole() {
     round_trip_path("assets/ok/bracket_capitalized_display_element.mojo").unwrap();
     round_trip_path("assets/ok/reflection_field_name_materialize.mojo").unwrap();
 }
+
+/// `path`'s elaborated MIR imported into a fresh context, unverified, with
+/// the package it links.
+fn imported_module(
+    path: &str,
+) -> (
+    mojito::dialect::pliron::context::Context,
+    mojito::dialect::pliron::builtin::ops::ModuleOp,
+    Option<mojito::mir::link::ImportedDeclarations>,
+) {
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+    let program = compiled.elaborated_mir();
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut ctx).unwrap();
+    let module = mojito::dialect::import::import_program(&mut ctx, program, &|span| {
+        compiled.source_point(span)
+    })
+    .unwrap_or_else(|error| panic!("{path} imports: {}", error.err));
+    (ctx, module, program.declarations.imported.clone())
+}
+
+/// Every op beneath `op`, itself included, in order.
+fn every_op(
+    ctx: &mojito::dialect::pliron::context::Context,
+    op: mojito::dialect::pliron::context::Ptr<mojito::dialect::pliron::operation::Operation>,
+) -> Vec<mojito::dialect::pliron::context::Ptr<mojito::dialect::pliron::operation::Operation>> {
+    use mojito::dialect::pliron::linked_list::ContainsLinkedList;
+
+    let mut ops = vec![op];
+    for region in op.deref(ctx).regions() {
+        for block in region.deref(ctx).iter(ctx) {
+            for inner in block.deref(ctx).iter(ctx) {
+                ops.extend(every_op(ctx, inner));
+            }
+        }
+    }
+    ops
+}
+
+/// The symbol-use verifier's verdict on `module`, its package `package`.
+fn symbol_uses(
+    ctx: &mojito::dialect::pliron::context::Context,
+    module: mojito::dialect::pliron::builtin::ops::ModuleOp,
+    package: Option<&mojito::mir::link::ImportedDeclarations>,
+) -> Result<(), String> {
+    use mojito::dialect::pliron::printable::Printable;
+
+    mojito::dialect::kgen::call::verify_symbol_uses(ctx, module, &|name| {
+        package.filter(|_| name == STD_PACKAGE).cloned()
+    })
+    .map_err(|error| error.disp(ctx).to_string())
+}
+
+/// A callee the program's linked package defines is typed by the
+/// generator that package's declaration signs, as MIR's verifier reads it
+/// through `MirDeclarations::imported`: a `kgen.call` of a `std` function
+/// whose signature names another type is refused.
+#[test]
+fn a_linked_callee_unlike_its_package_declaration_is_refused() {
+    use mojito::dialect::kgen::call::{ATTR_KEY_CALLEE, CallOp, FuncSymbolAttr};
+    use mojito::dialect::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
+    use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+    use mojito::dialect::pliron::linked_list::ContainsLinkedList;
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::operation::{Operation, verify_operation};
+
+    let (ctx, module, package) = imported_module("assets/ok/hello_world.mojo");
+    assert!(package.is_some());
+    verify_operation(module.get_operation(), &ctx).unwrap();
+    symbol_uses(&ctx, module, package.as_ref()).unwrap();
+    let defined: Vec<String> = module
+        .get_body(&ctx, 0)
+        .deref(&ctx)
+        .iter(&ctx)
+        .filter(|op| {
+            Operation::is_op::<GeneratorOp>(*op, &ctx)
+                || Operation::is_op::<ExternGeneratorOp>(*op, &ctx)
+        })
+        .map(|op| Signature::of(&ctx, op).unwrap().symbol)
+        .collect();
+    let calls: Vec<_> = every_op(&ctx, module.get_operation())
+        .into_iter()
+        .filter(|op| Operation::is_op::<CallOp>(*op, &ctx))
+        .map(|op| {
+            let callee = op
+                .deref(&ctx)
+                .attributes
+                .get::<FuncSymbolAttr>(&ATTR_KEY_CALLEE)
+                .cloned()
+                .unwrap();
+            (op, callee)
+        })
+        .collect();
+    let (call, linked) = calls
+        .iter()
+        .find(|(_, callee)| !defined.contains(&callee.symbol))
+        .expect("a call of a `std` function");
+    let other = calls
+        .iter()
+        .map(|(_, callee)| callee.signature)
+        .find(|signature| *signature != linked.signature)
+        .expect("a callee of another signature");
+    call.deref_mut(&ctx).attributes.set(
+        ATTR_KEY_CALLEE.clone(),
+        FuncSymbolAttr {
+            signature: other,
+            ..linked.clone()
+        },
+    );
+    let error = symbol_uses(&ctx, module, package.as_ref()).unwrap_err();
+    assert!(
+        error.contains("but its generator's `funcTypeGenerator` is"),
+        "{error}"
+    );
+}
+
+/// A struct the program's linked package declares is judged by that
+/// declaration, as MIR's `verify_struct_creation` judges it: a
+/// `kgen.struct_create` of `std`'s `Error` passing two operands, or an
+/// operand of another type, is refused.
+#[test]
+fn a_linked_struct_creation_unlike_its_package_declaration_is_refused() {
+    use mojito::dialect::kgen::aggregate::StructCreateOp;
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::operation::{Operation, verify_operation};
+    use mojito::dialect::pliron::printable::Printable;
+    use mojito::dialect::pliron::r#type::Typed;
+
+    for (operands, expected) in [
+        (2, "passes 2 operands for the 1 fields of `Error`"),
+        (1, "`kgen.struct_create`'s operand 0 is a"),
+    ] {
+        let (mut ctx, module, package) =
+            imported_module("assets/ok/explicit_destroy_raise_edges.mojo");
+        verify_operation(module.get_operation(), &ctx).unwrap();
+        symbol_uses(&ctx, module, package.as_ref()).unwrap();
+        let create = every_op(&ctx, module.get_operation())
+            .into_iter()
+            .find(|op| {
+                Operation::is_op::<StructCreateOp>(*op, &ctx)
+                    && op.deref(&ctx).get_num_operands() == 1
+                    && op
+                        .deref(&ctx)
+                        .get_result(0)
+                        .get_type(&ctx)
+                        .disp(&ctx)
+                        .to_string()
+                        .ends_with("<\"Error\" []>")
+            })
+            .expect("a creation of `std`'s `Error`");
+        let error = create.deref(&ctx).get_result(0);
+        let ty = error.get_type(&ctx);
+        let elements = match operands {
+            2 => vec![create.deref(&ctx).get_operand(0); 2],
+            _ => vec![error],
+        };
+        let edited = StructCreateOp::new(&mut ctx, elements, ty);
+        edited.get_operation().insert_after(&ctx, create);
+        let message = symbol_uses(&ctx, module, package.as_ref()).unwrap_err();
+        assert!(message.contains(expected), "`{expected}` not in {message}");
+    }
+}

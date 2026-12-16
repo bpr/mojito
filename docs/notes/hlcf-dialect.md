@@ -441,7 +441,6 @@ MIR form.
 | Untyped origin nodes | `!lit.origin<m>` on each | most origin nodes | R3068 |
 | `origin_of(o)` and the identity-free index step | no attribute | §Origin attributes | R3157 |
 | Function and generator type metadata (`#lit.fn_origin_metadata` contracts, unspelled conventions, `DeclExtra`, `ConstraintPayload`) | `!lit.ref` arguments, resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3171, R3174, R3176, R3177, R3071, R3072 |
-| A symbol from a linked package | resolved through its symbol table | most callees and structs of a program linking `std` | R3122 |
 
 Two forms differ from upstream's only as a subset and own no entry:
 `#pop.bin_op` holds MIR's five combinations of upstream's nine, and
@@ -1420,7 +1419,7 @@ requires its gap attribute. Each rule has a malformed-op test in
 | K1 | `kgen.call` | the callee is a `kgen.func_symbol` typed by a `!kgen.generator` over a `!kgen.func` |
 | K2 | `kgen.call` | the callee carries every compile-time argument its generator declares |
 | K3 | `kgen.call` | no compile-time argument is the `origin_unbound` placeholder |
-| K4 | module | each callee is a generator the module defines or links, typed by that generator's `funcTypeGenerator` (`verify_symbol_uses`, MLIR's symbol-use check) |
+| K4 | module | each callee is a generator the module defines, typed by that generator's `funcTypeGenerator`, or a function its linked package declares, typed by the generator that declaration signs (`verify_symbol_uses`, MLIR's symbol-use check through the defining symbol table) |
 | K5 | `kgen.call` | a nongeneric call carries no compile-time value argument |
 | R1 | each | the raise flag is typed as a condition, the error slot a `!kgen.pointer`, and the results the flag and value |
 | R2 | each | a raising call's flag reaches an error region (an `hlcf.if` on it, or the block's last op), and nothing between reads a result before it |
@@ -1732,8 +1731,9 @@ R3055 landed MIR's aggregate family (`crates/mojito-dialect`:
 - **Symbols.** A closure's function is a symbol use: the module verifier
   (`verify_symbol_uses`) checks it as it checks a `kgen.call`'s callee.
   A nominal creation's struct is one too: the module verifier resolves
-  its `lit.struct_decl` as MIR's `struct_instance` resolves the
-  declaration (the shared `struct_instance_in`) and checks its fields.
+  its `lit.struct_decl`, or else the linked package's declaration, as
+  MIR's `struct_instance` resolves the declaration (the shared
+  `struct_instance_in`) and checks its fields.
   A closure still holding its captured places, `lower-memory`'s input, is
   refused on import.
 
@@ -1752,7 +1752,7 @@ malformed-op test in `kgen/aggregate/tests.rs`:
 | SC4 | `kgen.struct_create` | a nominal `!lit.struct` gets one operand per `lit.struct_field` of the declaration it names (module verifier, `verify_struct_creations`) |
 | SC5 | `kgen.struct_create` | and, for a concrete instance, each operand is its field's type (`types_compatible`) |
 | SC6 | `kgen.struct_create` | an application's operands are counted alone, as MIR's are |
-| SC7 | `kgen.struct_create` | the struct is one the module declares or a link dependency brings (R3122: a linked struct is not resolved) |
+| SC7 | `kgen.struct_create` | the struct is one the module declares or else one its linked package declares, judged by SC4 and SC5 against that declaration |
 | SE1 | `kgen.struct_extract` | the operand is a `!kgen.struct` or a `!lit.ref_pack` |
 | SE2 | `kgen.struct_extract` | the op carries a `kgen.param_expr` `index` |
 | SE3 | `kgen.struct_extract` | the index is an `index` (or MIR's `Int`) (`AttrOfType<Index>`) |

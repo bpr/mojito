@@ -37,6 +37,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::struct_instance_in;
 use mojito_mir::mir::verify::types_compatible;
 use mojito_types::param_expr::ParamContext;
@@ -454,16 +455,20 @@ pub(crate) fn index_value(
 }
 
 /// Check each `kgen.struct_create` of a nominal `!lit.struct` beneath
-/// `module` against the `lit.struct_decl` its type names.
+/// `module` against the declaration its type names.
 ///
 /// MLIR's symbol-use verification resolves the symbol, and MIR's
-/// `verify_struct_creation` judges the creation: one operand per
-/// `lit.struct_field`, and, for a concrete instance, each operand of its
-/// field's type (`types_compatible`). The declaration is a closed
-/// instance's own or else its template's ([`struct_instance_in`]). A
-/// struct the module does not declare needs a link dependency (`links`)
-/// to come from, and a linked package's struct goes unresolved (R3122).
-pub fn verify_struct_creations(ctx: &Context, module: ModuleOp, links: bool) -> Result<()> {
+/// `verify_struct_creation` judges the creation: one operand per field,
+/// and, for a concrete instance, each operand of its field's type
+/// (`types_compatible`). The declaration is a closed instance's own or
+/// else its template's ([`struct_instance_in`]): a `lit.struct_decl` of
+/// the module, or else a struct of the `package` it links, read as MIR's
+/// verifier reads it through `MirDeclarations::imported`.
+pub fn verify_struct_creations(
+    ctx: &Context,
+    module: ModuleOp,
+    package: Option<&ImportedDeclarations>,
+) -> Result<()> {
     let mut declared = HashMap::new();
     for structure in module
         .get_body(ctx, 0)
@@ -481,7 +486,7 @@ pub fn verify_struct_creations(ctx: &Context, module: ModuleOp, links: bool) -> 
     nominal_creations(ctx, module.get_operation(), &mut creations);
     creations
         .into_iter()
-        .try_for_each(|create| verify_nominal_creation(ctx, create, &declared, links))
+        .try_for_each(|create| verify_nominal_creation(ctx, create, &declared, package))
 }
 
 /// Whether `elements` is a list still open: one pack spread, or one list
@@ -540,45 +545,60 @@ fn nominal_creations(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<StructCrea
 }
 
 /// The port of MIR's `verify_struct_creation` for the nominal `create`,
-/// its declarations' fields `declared` by MIR symbol.
+/// its module's declarations' fields `declared` by MIR symbol, and its
+/// linked `package`'s read when the module declares none.
 fn verify_nominal_creation(
     ctx: &Context,
     create: StructCreateOp,
     declared: &HashMap<String, Vec<TypeHandle>>,
-    links: bool,
+    package: Option<&ImportedDeclarations>,
 ) -> Result<()> {
     let params = ParamContext::detached();
-    let result = create.result_type(ctx);
-    let ty = export_type(ctx, &params, result)?;
-    let Some((fields, arguments)) = struct_instance_in(&ty, |name| declared.get(name)) else {
-        if links {
-            return Ok(());
-        }
+    let ty = export_type(ctx, &params, create.result_type(ctx))?;
+    let (count, concrete) = if let Some((fields, arguments)) =
+        struct_instance_in(&ty, |name| declared.get(name))
+    {
+        let concrete = arguments
+            .is_empty()
+            .then(|| {
+                fields
+                    .iter()
+                    .map(|field| export_type(ctx, &params, *field))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
+        (fields.len(), concrete)
+    } else if let Some((declaration, arguments)) =
+        package.and_then(|package| struct_instance_in(&ty, |name| package.structure(name)))
+    {
+        let concrete = arguments.is_empty().then(|| {
+            declaration
+                .fields
+                .iter()
+                .map(|(_, field)| field.clone())
+                .collect()
+        });
+        (declaration.fields.len(), concrete)
+    } else {
         return verify_err!(
             create.loc(ctx),
-            "`kgen.struct_create` builds `{ty}`, which the module neither declares nor links"
+            "`kgen.struct_create` builds `{ty}`, which neither the module nor a package it links declares"
         );
     };
     let operands: Vec<_> = create.get_operation().deref(ctx).operands().collect();
-    if operands.len() != fields.len() {
+    if operands.len() != count {
         return verify_err!(
             create.loc(ctx),
-            "`kgen.struct_create` passes {} operands for the {} fields of `{ty}`",
-            operands.len(),
-            fields.len()
+            "`kgen.struct_create` passes {} operands for the {count} fields of `{ty}`",
+            operands.len()
         );
     }
-    if !arguments.is_empty() {
+    let Some(fields) = concrete else {
         return Ok(());
-    }
-    for (index, (operand, field)) in operands.iter().zip(fields).enumerate() {
+    };
+    for (index, (operand, field)) in operands.iter().zip(&fields).enumerate() {
         let found = operand.get_type(ctx);
-        if found != *field
-            && !types_compatible(
-                &export_type(ctx, &params, found)?,
-                &export_type(ctx, &params, *field)?,
-            )
-        {
+        if !types_compatible(&export_type(ctx, &params, found)?, field) {
             return verify_err!(
                 create.loc(ctx),
                 "`kgen.struct_create`'s operand {index} is a {}, not field {index} of `{ty}`",
