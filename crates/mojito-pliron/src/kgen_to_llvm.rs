@@ -9,7 +9,7 @@
 //! content, and leaves each other out until the entry that gives it some:
 //!
 //! 1. `lower-kgen-to-llvm` ([`lower_kgen_to_llvm`]): functions, their
-//!    signatures, and their returns; calls are R3188's.
+//!    signatures, their returns, and their calls.
 //! 2. `legalize-pop-operations`: left out (R3191, R3194).
 //! 3. `lower-global-pop-to-llvm`: left out (R3192).
 //! 4. `lower-pop-to-llvm`: left out (R3191).

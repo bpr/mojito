@@ -2,8 +2,8 @@
 //! (`Mojo/lib/KGENToLLVM/LowerKGENToLLVM.cpp`).
 //!
 //! As upstream's `runOnOperation` does, the pass builds its type converter
-//! ([`TypeConverter`]), converts each `kgen.func` and the terminators that
-//! end it, and then erases the module's type symbols, its `lit.struct_decl`
+//! ([`TypeConverter`]), converts each `kgen.func` with the terminators and
+//! the calls in it, and then erases the module's type symbols, its `lit.struct_decl`
 //! and `lit.trait_decl` ops, whose declarations the converter already holds.
 //!
 //! - A `kgen.func` becomes an `llvm.func` of the native ABI's signature
@@ -21,10 +21,14 @@
 //!   from a function returning a value, as the MIR lowering emits.
 //! - `hlcf.unreachable` becomes a call of `llvm.trap` then
 //!   `llvm.unreachable`, as upstream's `ConvertKGENUnreachable` does.
+//! - `kgen.call` and `kgen.call_indirect` become `llvm.call` by the
+//!   callee's native signature, with the raise edge the MIR lowering's
+//!   raising call builds ([`calls`]).
 //!
 //! A return through an out-pointer, an aggregate result or a raising
 //! function's outcome, and `lit.error_return` are refused by name (R3207).
-//! Calls are R3188's.
+
+mod calls;
 
 use std::collections::HashMap;
 
@@ -114,16 +118,18 @@ impl Pass for LowerKgenToLlvmPass {
             .iter(ctx)
             .filter_map(|op| Operation::get_op::<KgenFuncOp>(op, ctx))
             .collect();
-        let mut signatures = HashMap::new();
+        let mut abis = HashMap::new();
+        let mut symbols = HashMap::new();
         for func in functions {
             let abi = FunctionAbi::of(ctx, &converter, func)?;
-            signatures.insert(func.get_operation(), abi);
+            symbols.insert(func.get_operation(), abi.symbol.clone());
+            abis.insert(abi.symbol.clone(), abi);
         }
         let mut conversion = KgenToLlvm {
             converter: &converter,
             exported: &self.exported,
-            signatures,
-            converted: HashMap::new(),
+            abis,
+            symbols,
         };
         let converted = apply_dialect_conversion(ctx, &mut conversion, op)?;
         let erased = erase_type_symbols(ctx, module);
@@ -193,27 +199,29 @@ impl FunctionAbi {
     }
 }
 
-/// The conversion of `kgen.func` and its terminators.
+/// The conversion of `kgen.func`, its terminators, and its calls.
 struct KgenToLlvm<'a> {
     converter: &'a TypeConverter,
     exported: &'a [String],
-    /// Each `kgen.func`'s ABI, until it converts.
-    signatures: HashMap<Ptr<Operation>, FunctionAbi>,
-    /// Each converted function's ABI, by its `llvm.func`.
-    converted: HashMap<Ptr<Operation>, FunctionAbi>,
+    /// Each function's ABI, by its MIR symbol.
+    abis: HashMap<String, FunctionAbi>,
+    /// The MIR symbol of each `kgen.func`, until it converts, and of each
+    /// `llvm.func` one converted to.
+    symbols: HashMap<Ptr<Operation>, String>,
 }
 
 impl DialectConversion for KgenToLlvm<'_> {
-    /// A `kgen.func`, and a terminator ending one, whether or not it has
-    /// converted yet: a trait requirement's `lit.fn` body is erased with
-    /// its trait, not converted.
+    /// A `kgen.func`, and a terminator or a call in one, whether or not it
+    /// has converted yet: a trait requirement's `lit.fn` body is erased
+    /// with its trait, not converted.
     fn can_convert_op(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
         if Operation::is_op::<KgenFuncOp>(op, ctx) {
             return true;
         }
         (Operation::is_op::<HlcfReturnOp>(op, ctx)
             || Operation::is_op::<HlcfUnreachableOp>(op, ctx)
-            || Operation::is_op::<ErrorReturnOp>(op, ctx))
+            || Operation::is_op::<ErrorReturnOp>(op, ctx)
+            || calls::is_call(ctx, op))
             && enclosing_function(ctx, op).is_some()
     }
 
@@ -231,9 +239,11 @@ impl DialectConversion for KgenToLlvm<'_> {
             convert_unreachable(ctx, rewriter, op);
             return Ok(());
         }
+        if calls::is_call(ctx, op) {
+            return self.convert_call(ctx, rewriter, op);
+        }
         let loc = op.deref(ctx).loc().clone();
-        let Some(abi) = enclosing_function(ctx, op).and_then(|func| self.converted.get(&func))
-        else {
+        let Some(abi) = self.caller(ctx, op) else {
             return input_err!(
                 loc,
                 "`{PASS_NAME}` converts a function before its terminators"
@@ -258,7 +268,11 @@ impl KgenToLlvm<'_> {
         op: Ptr<Operation>,
     ) -> Result<()> {
         let loc = op.deref(ctx).loc().clone();
-        let Some(abi) = self.signatures.remove(&op) else {
+        let Some(abi) = self
+            .symbols
+            .remove(&op)
+            .and_then(|symbol| self.abis.get(&symbol))
+        else {
             return input_err!(loc, "`{PASS_NAME}` converts each `kgen.func` once");
         };
         let name = Identifier::try_from(abi.signature.mangled.as_str())?;
@@ -284,10 +298,19 @@ impl KgenToLlvm<'_> {
         let Some(entry) = func.get_entry_block(ctx) else {
             return input_err!(loc, "a `kgen.func`'s body has its one block");
         };
-        self.convert_entry(ctx, rewriter, &abi, entry)?;
+        self.convert_entry(ctx, rewriter, abi, entry)?;
         rewriter.erase_operation(ctx, op);
-        self.converted.insert(func.get_operation(), abi);
+        let symbol = abi.symbol.clone();
+        self.symbols.insert(func.get_operation(), symbol);
         Ok(())
+    }
+
+    /// The ABI of the converted function enclosing `op`, if one does.
+    fn caller(&self, ctx: &Context, op: Ptr<Operation>) -> Option<&FunctionAbi> {
+        enclosing_function(ctx, op)
+            .filter(|func| Operation::is_op::<FuncOp>(*func, ctx))
+            .and_then(|func| self.symbols.get(&func))
+            .and_then(|symbol| self.abis.get(symbol))
     }
 
     /// Give `entry` the physical arguments of `abi`'s signature, each old

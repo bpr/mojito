@@ -1,7 +1,8 @@
 //! The lowering through the dialects on concrete programs built in code:
-//! each function and its returns convert, the casts at a function's
-//! boundary reconcile, and an op no pass converts, or a return through an
-//! out-pointer, is refused by name.
+//! each function, its returns, and its calls convert, the casts at a
+//! function's boundary reconcile, and an op no pass converts, a return
+//! through an out-pointer, or a call that leaves a default, is refused by
+//! name.
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
@@ -249,4 +250,65 @@ fn type_symbols_are_erased() {
     });
     let module = lower(program).unwrap();
     assert!(!module.contains("lit.struct_decl"), "{module}");
+}
+
+/// The program of `f(x0) -> index`, returning `g(x0)`, a call of `g`,
+/// whose declaration is `callee`.
+fn calling(callee: FunctionDeclaration) -> MirProgram {
+    let callee_body = program(callee.clone(), MirTerm::Return(Some(Reg(0))))
+        .functions
+        .remove(0)
+        .1;
+    let mut program = program(declaration(1, index()), MirTerm::Return(Some(Reg(1))));
+    let caller = &mut program.functions[0].1;
+    caller.body.instrs.push(
+        MirInstr::Call {
+            dest: Reg(1),
+            func: mojito_mir::mir::FuncRef::named("g"),
+            raises: None,
+            args: vec![Reg(0)],
+            capture_accesses: Vec::new(),
+            param_arg_regs: Vec::new(),
+            receiver: None,
+            instantiated_args: Vec::new(),
+            spread: None,
+            result: None,
+        }
+        .into(),
+    );
+    caller.reg_types.insert(1, index());
+    caller.n_regs = 2;
+    program.functions.push(("g".into(), callee_body));
+    program.declarations.functions.push(FunctionDeclaration {
+        lowered_name: "g".to_string(),
+        ..callee
+    });
+    program
+}
+
+#[test]
+fn a_direct_call_lowers_to_an_llvm_call() {
+    let module = lower(calling(declaration(1, index()))).unwrap();
+    assert!(
+        module.contains(
+            "llvm.call @mj_g (v3) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false>"
+        ) && module.contains("^block2v1(v3: builtin.integer i64)"),
+        "{module}"
+    );
+    assert!(!module.contains("kgen.call"), "{module}");
+    assert!(!module.contains("unrealized_conversion_cast"), "{module}");
+}
+
+#[test]
+fn a_call_leaving_a_default_is_refused_by_name() {
+    let mut callee = declaration(2, index());
+    callee.required = vec![true, false];
+    callee.defaults = vec![
+        None,
+        Some(mojito_checked::checked::CheckedConst::Int(1.into())),
+    ];
+    assert_eq!(
+        refusal(calling(callee)),
+        "the call of `g`, which passes 1 of its 2 arguments, where MIR writes every omitted one into the call"
+    );
 }

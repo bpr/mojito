@@ -2965,8 +2965,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   reconciliation. Its signatures come from `lower::native_signature`,
   which `declare_function` shares, fed by
   `mir::{Signature::param_ty_with, parameter_bindings_of,
-  address_parameters_of}`; `tests/dialect_lowering_test.rs` pins it on
-  whole programs.
+  address_parameters_of}`. Its calls (`lower_kgen_to_llvm/calls.rs`)
+  convert `kgen.call` by the callee's signature and `kgen.call_indirect`
+  by `lower::contract_abi`, the callable-value ABI the MIR lowering's
+  `FnLowering::contract_abi` wraps; `tests/dialect_lowering_test.rs` pins
+  it on whole programs.
   `measure::{shadow, ShadowRun, summarize, summary_tsv, Sample, Spread,
   Row, Verdict, TIME_LIMIT, MEMORY_LIMIT}` times what the shadow adds per
   compile (import, verify, `operation_hash`, and `export::export_items`,

@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `lower-kgen-to-llvm` converted no call, so the lowering through the
+  dialects refused every program that calls a function. `kgen.call` and
+  `kgen.call_indirect` now become `llvm.call` by the callee's native
+  signature or the callable value's contract, which both lowerings now
+  take from one `contract_abi`, passing each argument and returning each
+  result as the MIR lowering does. A raising call reads its flag from
+  its outcome's tag and copies the error into its error slot under an
+  `hlcf.if` on the flag. A call through a trait bound left in a concrete
+  body is refused as an elaboration bug, and a raise edge into a typed
+  error's slot naming R3209 (R3188).
+
 - No pass lowered a `kgen.func` to an `llvm.func`, so the dialects had no
   path to LLVM. With both `backend-pliron` and `pliron-dialect` on,
   `mojito_pliron::kgen_to_llvm` now runs upstream's `lower-kgen-to-llvm`,

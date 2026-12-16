@@ -132,6 +132,16 @@ production path. Retiring that lowering is step 5's decision.
    - Linkage follows upstream's `getLinkageKind`: internal unless the
      compile exports the function. The MIR path still gives every
      function external linkage.
+   - Landed 2026-12-16 (R3188): a call passes each argument at its
+     parameter's physical type and returns through the out-pointer its
+     callee's signature prepends, as the MIR lowering's `lower_call`
+     does, and a call through a callable value takes its contract's ABI
+     from one `lower::contract_abi`, which the MIR lowering's
+     `lower_call_indirect` shares. A raising call's flag is its outcome's
+     tag compared with the error tag, and an `hlcf.if` on it, inserted
+     before the call's own error region, copies the outcome's error into
+     the call's error slot, as the MIR lowering lands it on the raise
+     path; `lower-control-flow` (R3190) lowers that `if` with the rest.
 5. **The cast is a `mojito` gap until Pliron has one.**
    - `mojito.unrealized_conversion_cast` and a `reconcile-unrealized-casts`
      pass, shaped like MLIR's. Pliron's driver converts definitions before
@@ -197,7 +207,7 @@ Depends.
 | Concrete corpus sweep | R3185 (landed 2026-12-16) | `tests/heavy/round_trip.rs` round-trips each `assets/ok` fixture's lowered concrete program beside its `elaborated_mir`, under its own ratchet `CONCRETE_ROUND_TRIPS` (2,041 of 2,087) and `NOT_CONCRETE_ROUND_TRIPPED` list naming each failure's owner (R3200, R3201, R3202, R2895, R3094, and R3180, R3204, and R3205 for the four that do not elaborate); `scripts/check-parity-manifest` checks each list and its ratchet sum to the folder. |
 | Cast | R3186 (landed 2026-12-16) | `mojito.unrealized_conversion_cast` (`mojito/cast.rs`) and `reconcile-unrealized-casts` (`reconcile_unrealized_casts.rs`), MLIR's algorithm, refusing a surviving cast by name. |
 | Scaffold | R3187 (landed 2026-12-16) | The crate edge and feature (`mojito-pliron`'s `dialect`); the pass pipeline (`kgen_to_llvm.rs`); `lower-kgen-to-llvm` for functions, signatures, and returns, refusing a return through an out-pointer (R3207); the legality check, a port of pliron#337 (`mojito_dialect::dialect_legality`). |
-| Calls | R3188 | `kgen.call` and `kgen.call_indirect` in `lower-kgen-to-llvm`. |
+| Calls | R3188 (landed 2026-12-16) | `kgen.call` and `kgen.call_indirect` in `lower-kgen-to-llvm` (`lower_kgen_to_llvm/calls.rs`), by the callee's native signature or the value's contract (`lower::contract_abi`), with the raise edge; a `kgen.call_param` or `mojito.call_method` left in a concrete body refused as an elaboration bug, and a raise edge into a typed error's slot naming R3209. Run alone over 396 fixtures (the focused list and every eighth `assets/ok` one, out-pointer returns stubbed), it converted every call but the three fixtures' raise edges into a `StopIteration` slot. |
 | Differential path | R3189 | The option that lowers through the dialects, its CLI flag, and the heavy-lane sweep against the parity manifest. |
 | Control flow | R3190 | `lower-control-flow`: the `hlcf` region ops and `lit.try` to LLVM CFGs. |
 | Scalars | R3191 | `lower-pop-to-llvm` for the `pop` lane, compare, select, cast, and string ops, and the `index` ops. |

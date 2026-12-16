@@ -6,7 +6,6 @@
 
 use std::path::Path;
 
-use mojito::Compiler;
 use mojito::backend::pliron::kgen_to_llvm::lower_program_to_llvm;
 use mojito::backend::pliron::{NativeTarget, PlironError, PlironErrorKind};
 use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
@@ -14,6 +13,7 @@ use mojito::dialect::pliron::linked_list::ContainsLinkedList;
 use mojito::dialect::pliron::op::Op;
 use mojito::dialect::pliron::operation::Operation;
 use mojito::dialect::pliron::printable::Printable;
+use mojito::{CompiledProgram, Compiler};
 
 /// Lower the program at `path` through the dialects, and print the module
 /// it lowers to.
@@ -21,6 +21,21 @@ fn lower(path: &str) -> Result<String, PlironError> {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .expect("the program compiles");
+    lower_compiled(&compiled)
+}
+
+/// Lower the program `source` through the dialects, and print the module
+/// it lowers to.
+fn lower_source(source: &str) -> Result<String, PlironError> {
+    let compiled = Compiler::default()
+        .compile_source(source, Path::new("probe.mojo"))
+        .expect("the program compiles");
+    lower_compiled(&compiled)
+}
+
+/// Lower `compiled` through the dialects, and print the module it lowers
+/// to.
+fn lower_compiled(compiled: &CompiledProgram) -> Result<String, PlironError> {
     let concrete = compiled.concrete_mir().expect("the program elaborates");
     let lowered =
         mojito::mir::lower_memory(concrete.program.clone()).expect("the program lowers its memory");
@@ -68,4 +83,20 @@ fn a_program_that_prints_is_refused_by_name() {
             && construct.ends_with("`, which no pass of the lowering to LLVM converts"),
         "{error}"
     );
+}
+
+/// `R3188`'s probe: a call of a function the program defines lowers to an
+/// `llvm.call` of its `llvm.func`, and the casts at both ends reconcile.
+#[test]
+fn a_program_that_calls_a_function_lowers_to_llvm() {
+    let module = lower_source("@no_inline\ndef f():\n    pass\n\ndef main():\n    f()\n").unwrap();
+    let callee = mojito::native::mangle::mangle("f");
+    assert!(
+        module.contains(&format!(
+            "llvm.call @{callee} () : llvm.func <llvm.void () variadic = false>"
+        )),
+        "{module}"
+    );
+    assert!(!module.contains("kgen.call"), "{module}");
+    assert!(!module.contains("unrealized_conversion_cast"), "{module}");
 }

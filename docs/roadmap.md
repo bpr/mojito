@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3209**.
+Next free ID: **R3210**.
 
 ## Ordered Work
 
@@ -1148,18 +1148,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3188 `lower-kgen-to-llvm` converts no call**
-
-  `kgen.call` and `kgen.call_indirect` stay in the body, so the walker
-  refuses every program that calls a function.
-  - Convert both to `llvm.call` with the callee's ABI signature, including
-    the raise edge upstream's call emission builds
-    (`docs/notes/hlcf-dialect.md`, §Calls).
-  - A `kgen.call_param` or `mojito.call_method` left in a concrete body is
-    an elaboration bug, refused by name.
-  - Depends on R3187.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3207 `lower-kgen-to-llvm` returns through no out-pointer**
 
   A return of an aggregate result, a raising function's return, and
@@ -1177,6 +1165,31 @@ release carries it.
   - Probe: `lit.error_return` is in 132 of 2,073 concrete programs (census
     planning R3187).
   - Depends on R3187.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3209 `lower-kgen-to-llvm` lands no raised error in a typed
+  error's slot**
+
+  The native outcome carries every raised error as an `MjError`, where
+  upstream's callee writes its declared error type into its `__error__`
+  slot. A raise edge into the slot of a typed error (`StopIteration`)
+  must convert the `MjError`, so the call conversion refuses it naming
+  R3209.
+  - Drop the outcome's `MjError` on the raise path into a fieldless
+    typed error's slot, as the MIR lowering's `land_edge_error` does
+    through `emit_drop_value`: type-directed drop glue the dialect path
+    lacks, calling the error struct's compiled `__deinit__` or dropping
+    its fields.
+  - A typed error with fields stays refused, as the MIR lowering
+    refuses it.
+  - Probe: `assets/ok/for_destructuring_lifetimes.mojo`,
+    `assets/ok/string_iterators_upstream.mojo`, and
+    `assets/ok/string_literal_slice_members.mojo` are refused at `main`'s
+    raise edge into a `StopIteration` slot, a `for` over an iterator
+    whose `__next__` raises. They were the only call refusals of the 396
+    fixtures R3188's census ran the pass alone on, its out-pointer
+    returns stubbed.
+  - Depends on R3207.
   - Model: Opus, Not Planned.
 
 - [ ] **R3189 No native compile can take the dialect path, so nothing

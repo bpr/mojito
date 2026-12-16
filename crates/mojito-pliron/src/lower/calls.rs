@@ -2,10 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::lang_items::LangItem;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::FuncTy;
-use mojito_types::types::TyKind;
 
 impl FnLowering<'_> {
     /// Lower a direct call of a program function: its operands, passed in
@@ -371,184 +367,24 @@ impl FnLowering<'_> {
         storage
     }
 
-    /// Derive the physical indirect-call ABI from a checked `TyKind::Func`
-    /// contract, by the same classification rules `declare_function` applies
-    /// to a compiled callee (a raising contract returns through a prepended
-    /// outcome out-pointer, an aggregate return through prepended sret
-    /// storage, never both). Contract shapes the thunk cannot bind reject
-    /// contextually.
-    #[allow(
-        clippy::needless_pass_by_ref_mut,
-        reason = "Op construction mutates the context"
-    )]
+    /// The physical indirect-call ABI of a checked `TyKind::Func`
+    /// contract ([`contract_abi`]), refused at `dest`'s span.
     pub(super) fn contract_abi(
-        &mut self,
+        &self,
         ctx: &Context,
         contract: &Ty,
         dest: Reg,
     ) -> Result<ContractAbi, PlironError> {
-        let Some(FuncTy {
-            params,
-            ret,
-            variadic,
-            kw_variadic,
-            raises,
-            error,
-            conventions,
-            ref_params,
-            ref_return,
-            ..
-        }) = contract.as_func()
-        else {
-            let construct = match contract.kind() {
-                TyKind::GenericFunc(_) => "generic callable value invocation".to_string(),
-                other => format!("indirect call through `{other}`"),
-            };
-            return Err(self.unsupported_reg(construct, dest));
-        };
-        if variadic.is_some() {
-            return Err(self.unsupported_reg("variadic indirect-call contract".into(), dest));
-        }
-        if let Some(space) = ref_params
-            .iter()
-            .flatten()
-            .chain(ref_return.as_deref())
-            .map(|sig| &sig.address_space)
-            .find(|space| !space.is_generic())
-        {
-            return Err(self.unsupported_reg(
-                format!(
-                    "a `ref` in {space} in an indirect-call contract, whose native ABI records \
-                     no address space (R2432)"
-                ),
-                dest,
-            ));
-        }
-        // A `raises Never` contract has the nonraising ABI, as a function
-        // whose error type elaborates to `Never` does.
-        let raises = &(*raises && error.as_ref().is_none_or(|error| *error != TyKind::Never));
-        let returns_reference = ref_return.is_some();
-        let (result, returns_value, sret, outcome) = if returns_reference && *raises {
-            let outcome =
-                super::module_env::reference_outcome(&self.layout, ret).map_err(|error| {
-                    self.unsupported_reg(format!("raising reference return ({error})"), dest)
-                })?;
-            (VoidType::get(ctx).to_handle(), false, None, Some(outcome))
-        } else if returns_reference {
-            (PointerType::get(ctx, 0).into(), true, None, None)
-        } else if *raises {
-            let ok = lower_ty(
-                self.name,
-                ret,
-                &self.layout,
-                self.mir_declarations,
-                self.reg_span(dest),
-            )?;
-            let composed = self.layout.outcome_layout(ret).map_err(|error| {
-                self.unsupported_reg(
-                    format!("raising indirect return of `{ret}` ({error})"),
-                    dest,
-                )
-            })?;
-            let outcome = OutcomeAbi {
-                layout: composed.layout,
-                ok_offset: composed.offsets[1],
-                err_offset: composed.offsets[2],
-                ok,
-                ok_is_reference: false,
-            };
-            (VoidType::get(ctx).to_handle(), false, None, Some(outcome))
-        } else {
-            match lower_ty(
-                self.name,
-                ret,
-                &self.layout,
-                self.mir_declarations,
-                self.reg_span(dest),
-            )? {
-                LowerTy::ZeroSized => (VoidType::get(ctx).to_handle(), false, None, None),
-                LowerTy::Scalar(scalar) => (scalar.handle(ctx), true, None, None),
-                LowerTy::Aggregate { layout, .. } => {
-                    (VoidType::get(ctx).to_handle(), false, Some(layout), None)
-                }
-            }
-        };
-        let ptr_ty: TypeHandle = PointerType::get(ctx, 0).into();
-        let mut param_handles: Vec<TypeHandle> = Vec::new();
-        if sret.is_some() || outcome.is_some() {
-            param_handles.push(ptr_ty);
-        }
-        // The environment pointer rides every indirect call (null for a
-        // bare function value); the thunk unpacks it.
-        param_handles.push(ptr_ty);
-        let mut lowered_params = Vec::with_capacity(params.len());
-        let mut owned_params = Vec::with_capacity(params.len());
-        let mut by_reference = Vec::with_capacity(params.len());
-        for (index, ty) in params.iter().enumerate() {
-            let lowered = lower_ty(
-                self.name,
-                ty,
-                &self.layout,
-                self.mir_declarations,
-                self.reg_span(dest),
-            )?;
-            let convention = conventions.get(index).copied().flatten();
-            // An owned parameter `lower-arg-conventions` keeps in memory
-            // passes the pointer to the caller's temporary.
-            let by_ref = matches!(
-                convention,
-                Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out)
-            ) || ref_params.get(index).is_some_and(Option::is_some)
-                || convention == Some(ArgConvention::Var)
-                    && mojito_mir::mir::owned_in_memory(ty, self.mir_declarations);
-            let owned = matches!(convention, Some(ArgConvention::Var | ArgConvention::Deinit));
-            match &lowered {
-                _ if by_ref => param_handles.push(ptr_ty),
-                LowerTy::Scalar(scalar) => param_handles.push(scalar.handle(ctx)),
-                LowerTy::Aggregate { .. } => param_handles.push(ptr_ty),
-                LowerTy::ZeroSized => {}
-            }
-            lowered_params.push(lowered);
-            owned_params.push(owned);
-            by_reference.push(by_ref);
-        }
-        let kw_pack_index = if let Some(element) = kw_variadic {
-            let index = lowered_params.len();
-            let arguments = vec![mojito_symbol::symbol::InstanceArg::Ty(element.clone())];
-            let instance =
-                mojito_symbol::symbol::instance_symbol(LangItem::StringDict.linked(), &arguments);
-            let ty = Ty::new(TyKind::Struct(
-                SymbolRef::new(instance),
-                vec![mojito_types::types::TyArg::Ty(element.clone())],
-            ));
-            let lowered = lower_ty(
-                self.name,
-                &ty,
-                &self.layout,
-                self.mir_declarations,
-                self.reg_span(dest),
-            )?;
-            param_handles.push(ptr_ty);
-            lowered_params.push(lowered);
-            owned_params.push(true);
-            // The owned collector `lower-arg-conventions` keeps in memory
-            // passes the pointer to the caller's temporary.
-            by_reference.push(mojito_mir::mir::owned_in_memory(&ty, self.mir_declarations));
-            Some(index)
-        } else {
-            None
-        };
-        let func_ty = FuncType::get(ctx, result, param_handles, false);
-        Ok(ContractAbi {
-            func_ty,
-            returns_value,
-            returns_reference,
-            params: lowered_params,
-            sret,
-            outcome,
-            owned_params,
-            ref_params: by_reference,
-            kw_pack_index,
+        contract_abi(
+            ctx,
+            self.name,
+            contract,
+            &self.layout,
+            self.mir_declarations,
+        )
+        .map_err(|error| PlironError {
+            location: error.location.or_else(|| self.reg_span(dest)),
+            ..error
         })
     }
 
