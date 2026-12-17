@@ -376,6 +376,7 @@ Depends.
 | Small programs | R3225 (landed 2026-12-17) | One `types::ExportContext` holds each type and expression the lowering exports, so each exports once. The type converter reads the part of a struct declaration a value needs (`lit::structs::export_struct_type`), and `lower-kgen-to-llvm` a function's at its op (`export::export_function_declaration`). `guard-pointer-offsets` reads an op's effects only where a root or a check is in play. Less the import, the sampled fixtures sum to 1.13 times the MIR lowering's time rather than 1.26 (§Measurement, "What R3225 saved"). Over 328 programs at `O0` the object files are byte-identical. |
 | The seam | R3226 (landed 2026-12-17) | The program is imported before its final passes, which run over the `kgen.func` ops: `resolve-source-locations`, `eliminate-dead-symbols`, and the translation check (§Passes before the lowering). Over the 2,124 `assets/ok` and `assets/runtime_error` programs at `O0` the object files are byte-identical and each refusal reads the same, as over 304 of them with the pre-elaboration passes off (§Measurement, "What R3226 moved"). |
 | Dead arguments | R3292 (landed 2026-12-17) | `dead-argument-elimination` runs over `kgen.func`, so the import sits above every final pass of the concrete pipeline. Both copies make upstream's one survey of the call graph. Over 53 programs at `O0` the object files are byte-identical (§Measurement, "What R3292 moved"). |
+| Common subexpressions | R3227 (landed 2026-12-17) | `cse` runs over `kgen.func`, so the import sits above the last body pass of the optimizing pipeline. It runs over `kgen.generator` too, whose cases it passes, and nothing calls it there until W2. The move alone leaves the object files of 522 programs byte-identical at `O0`. The effects it made the ops declare also drop pointer checks in 6 of them that the MIR lowering never made (§Measurement, "What R3227 moved"). |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -387,7 +388,24 @@ the concrete pipeline, the optimizing one or `MANDATORY_PIPELINE`. What is
 left of it runs over the module's `kgen.func` ops
 (`kgen_to_llvm::import_staged`), in order:
 
-1. `resolve-source-locations`
+1. `cse` (`transforms::cse`), on the optimizing pipeline alone. The
+   pipeline names its last body passes (`ConcretePipeline::final_body_passes`),
+   and the import builds each by name (`transforms::pass_named`).
+   - It is nested on each `kgen.generator` and `kgen.func`
+     (`transforms::on_each_function`), as upstream nests it on both. The
+     module initializer is left as it is, as no MIR pass rewrites one.
+   - Two ops match by Pliron's `operation_eq`, which ignores locations. A
+     `kgen.source_loc`'s call sites are an attribute, so two at different
+     sites stay apart.
+   - What an op does is its declared effects (`effects::op_effects`). The
+     dialects' round-trip tests check that each op declares exactly its MIR
+     instruction's.
+   - It merges only a register-passable trivial value or a `!lit.ref`
+     (`transforms::trivial_types`), since MIR's registers also hold what
+     upstream keeps in memory.
+   - MLIR's pass also erases an op nothing reads. Neither copy does:
+     `canonicalize` runs before each.
+2. `resolve-source-locations`
    (`mojito_dialect::transforms::resolve_source_locations`) folds each
    `kgen.source_loc` to its line, column, and file.
    - Upstream's fold reads the op's `callsite` location, whose locations
@@ -398,17 +416,14 @@ left of it runs over the module's `kgen.func` ops
      the file's absolute path. An op's debug location is placed by the
      compile's own sources, so the import takes two locators.
    - Upstream folds it in the canonicalizer, where R3228 moves it.
-2. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
+3. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
    the optimizing pipeline alone.
    - It changes each function and its calls in place, where upstream builds
      new calls.
-   - Whether an op uses what it reads is its declared effects
-     (`effects::op_effects`). The dialects' round-trip tests check that each
-     op answers as its MIR instruction does, so the two copies drop the same
-     arguments.
+   - Whether an op uses what it reads is its declared effects, as for `cse`.
    - It exports, reduces, and imports a function's declaration with MIR's
      `declaration_without_arguments`.
-3. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
+4. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
    - Upstream follows symbol uses with an `AttrTypeWalker` over every
      attribute and type. Pliron has no walker into a type's or attribute's
      fields, so the pass exports each type, constant, and declaration to the
@@ -416,7 +431,7 @@ left of it runs over the module's `kgen.func` ops
      `SymbolTable`.
    - It runs over the program after elaboration only. R3259 runs it over
      generators.
-4. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
+5. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
    optimizing pipeline alone, as the driver runs
    `SpecializedProgram::translated`.
    - Upstream has no such pass: its conversion to LLVM and LLVM's verifier
@@ -426,7 +441,8 @@ left of it runs over the module's `kgen.func` ops
      its op, as upstream does, where MIR names a register.
 
 Each ported pass runs the MIR pass's cases under `tests/mir_passes`
-(`tests/mir_pass_test.rs`, `dialect_pass::*`).
+(`tests/mir_pass_test.rs`, `dialect_pass::*`), over generators too when
+upstream nests it on them.
 
 ## Measurement
 
@@ -839,6 +855,32 @@ longer pruned before the import. Measured as R3226 was, in ms:
   differs by under 1% between the two sets of runs.
 - A caller now keeps the pure ops that computed an operand it no longer
   passes, as upstream's does. LLVM removes them above `O0`.
+
+### What R3227 moved
+
+The last `cse` now runs over the ops. Measured as R3226 was, in ms:
+
+| Phase | `hello_world` before | After | `collections_many` before | After |
+|---|---|---|---|---|
+| `mir-concrete` | 60.7 | 58.8 | 2,273 | 2,243 |
+| its last `cse` | 0.7 | | 46 | |
+| `pliron-compile` | 4.8 | 5.1 | 260 | 282 |
+| its `import` | 1.1 | 1.1 | 56 | 56 |
+| its `cse` | | 0.6 | | 22 |
+| The whole compile | 196.4 | 190.4 | 3,282 | 3,279 |
+
+- The whole compile differs by no more than its runs do.
+- A hash of each op's handles in place of Pliron's `operation_hash`, which
+  walks its types, took the 22 ms to 13. It is not worth a second copy of
+  what `operation_eq` compares.
+- **Constants declared no effects**, so `op_effects` took one for an op that
+  may do anything, a call included, and `guard-pointer-offsets` checked an
+  offset pointer again after each constant. So did
+  `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`,
+  `mojito.store_to_mem`, and `mojito.value_copy`. Each now declares its MIR
+  row's. Of the 522 programs, 6 lose between 1 and 4 checks, and each then
+  makes as many as through the MIR lowering. With the old answers put back
+  in that pass alone, every object file is byte-identical.
 
 ### Where the rest goes
 

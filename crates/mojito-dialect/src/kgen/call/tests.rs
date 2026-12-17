@@ -33,7 +33,7 @@ use super::{
     ATTR_KEY_CALLEE, CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr,
     GetWitnessAttr, RaiseEdgeInterface, verify_symbol_uses,
 };
-use crate::effects::op_effects;
+use crate::effects::{op_effects, would_be_trivially_dead};
 use crate::import::import_program;
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp};
 use crate::kgen::pog::OptionalNumber;
@@ -187,9 +187,11 @@ pub fn module(program: &MirProgram) -> (Context, ModuleOp) {
     (ctx, module)
 }
 
-/// Each op of `program`'s body that reads an operand is pure exactly when
-/// the MIR instruction it stands for is, by its core row's effects.
-pub fn purity_crosses(program: &MirProgram) {
+/// Each op of `program`'s body declares the effects of the MIR instruction
+/// it stands for, by its core row, and one that has some is dead when its
+/// results are exactly when the instruction is. A copy's answer differs: MIR
+/// keeps one an instance may run a constructor for.
+pub fn effects_cross(program: &MirProgram) {
     let (ctx, imported) = module(program);
     let (name, function) = &program.functions[0];
     let body = imported
@@ -202,15 +204,24 @@ pub fn purity_crosses(program: &MirProgram) {
     let ops: Vec<_> = body.deref(&ctx).iter(&ctx).collect();
     assert_eq!(ops.len(), function.body.instrs.len() + 1, "`{name}`");
     for (op, instruction) in ops.into_iter().zip(&function.body.instrs) {
-        if op.deref(&ctx).get_num_operands() == 0 {
-            continue;
-        }
+        let declared = op_effects(&ctx, op);
+        let what = format!("`{}` for {instruction:?}", Operation::get_opid(op, &ctx));
         assert_eq!(
-            op_effects(&ctx, op).speculatable(),
-            effects(instruction, &function.reg_types).speculatable(),
-            "`{}` for {instruction:?}",
-            Operation::get_opid(op, &ctx)
+            declared,
+            effects(instruction, &function.reg_types),
+            "{what}"
         );
+        let copy = matches!(
+            instruction.instr,
+            MirInstr::CopyValue { .. } | MirInstr::VariantCopy { .. }
+        );
+        if !copy && !declared.free_of_effects() {
+            assert_eq!(
+                would_be_trivially_dead(&ctx, op),
+                instruction.would_be_trivially_dead(&function.reg_types),
+                "{what}"
+            );
+        }
     }
 }
 

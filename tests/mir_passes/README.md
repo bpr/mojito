@@ -15,8 +15,13 @@ Built with `pliron-dialect`, the same target runs each case again through
 the pass over `kgen.func` ops that stands for the directory's
 (`mojito::dialect::transforms::pass_named`), as
 `dialect_pass::<pass>::<case>`: the case is imported, verified, run, verified,
-and exported, its `functions:` section must match the same `.expected`, and
-its whole text the MIR pass's output. A directory no such pass answers is
+and exported, and its whole text must be the MIR pass's output, whose
+`functions:` section the MIR trial compares with `.expected`. A module counts
+no registers, so the MIR pass's bodies are trimmed to the registers they name
+first. A pass upstream nests on generators as well
+(`RegisteredPass::generators`) runs over the case's `kgen.generator` ops too,
+and over those alone when the case holds a generic function or a declaration
+without a body, which no concrete program does. A directory no such pass answers is
 named in `NOT_PORTED` (`tests/mir_pass_test.rs`). An unlisted one fails, as
 does a listed one whose pass has been ported.
 

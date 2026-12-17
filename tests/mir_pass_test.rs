@@ -9,11 +9,12 @@
 //!
 //! With the `pliron-dialect` feature each case of a pass the dialects hold
 //! (`mojito::dialect::transforms`) runs again over the program's `kgen.func`
-//! ops, as `dialect_pass::<pass>::<case>`, against the same `.expected`. See
-//! `tests/mir_passes/README.md`.
+//! ops, and over its `kgen.generator` ops when upstream nests the pass on
+//! those too, as `dialect_pass::<pass>::<case>`, against the same
+//! `.expected`. See `tests/mir_passes/README.md`.
 
 use libtest_mimic::{Arguments, Failed, Trial};
-use mojito::analysis::{opt, pass_named};
+use mojito::analysis::{Pass, opt, pass_named};
 use mojito::mir::text::disassemble_functions;
 use std::path::{Path, PathBuf};
 
@@ -86,17 +87,7 @@ fn run_case(pass_name: &str, path: &Path) -> Result<(), Failed> {
             "input is not canonical: pass it through `mojito opt` first",
         ));
     }
-    let lower_lit = pass_named("lower-lit").ok_or("`lower-lit` is not registered")?;
-    let passes = if runs_after_lower_lit(pass_name)
-        && loaded
-            .functions
-            .iter()
-            .any(|(_, function)| !function.is_lowered())
-    {
-        vec![lower_lit, pass]
-    } else {
-        vec![pass]
-    };
+    let passes = case_passes(pass_name, &input, pass)?;
     let program = opt(&input, &label, &passes).map_err(|error| error.to_string())?;
     if let Some((name, _)) = program
         .functions
@@ -110,6 +101,27 @@ fn run_case(pass_name: &str, path: &Path) -> Result<(), Failed> {
     let printed = disassemble_functions(&program).map_err(|error| error.to_string())?;
     expect_test::expect_file![path.with_extension("expected")].assert_eq(&printed);
     Ok(())
+}
+
+/// The passes the case `input` of the pass `pass`, named `name`, runs
+/// through: `pass` last, behind `lower-lit` when a body holds slots the pass
+/// does not read.
+fn case_passes(
+    name: &str,
+    input: &[u8],
+    pass: &'static Pass,
+) -> Result<Vec<&'static Pass>, Failed> {
+    let loaded = opt(input, name, &[]).map_err(|error| error.to_string())?;
+    let lower_lit = pass_named("lower-lit").ok_or("`lower-lit` is not registered")?;
+    let slots = loaded
+        .functions
+        .iter()
+        .any(|(_, function)| !function.is_lowered());
+    Ok(if slots && runs_after_lower_lit(name) {
+        vec![lower_lit, pass]
+    } else {
+        vec![pass]
+    })
 }
 
 /// Whether the pass `name` reads MIR past `lower-lit`, as every pass but
@@ -135,18 +147,18 @@ mod dialect {
     use mojito::analysis::{opt, pass_named};
     use mojito::dialect;
     use mojito::dialect::export::export_program;
-    use mojito::dialect::import::import_concrete_program;
+    use mojito::dialect::import::{import_concrete_program, import_program};
     use mojito::dialect::kgen::call::verify_symbol_uses;
-    use mojito::dialect::pliron::builtin::ops::ModuleOp;
     use mojito::dialect::pliron::context::Context;
     use mojito::dialect::pliron::op::Op;
     use mojito::dialect::pliron::operation::verify_operation;
     use mojito::dialect::pliron::pass::AnalysisManager;
     use mojito::dialect::pliron::result::Error;
-    use mojito::dialect::transforms;
+    use mojito::dialect::pliron::{self, builtin::ops::ModuleOp};
+    use mojito::dialect::transforms::{self, RegisteredPass};
     use mojito::dialect::types::ExportContext;
-    use mojito::mir::LoweredMir;
-    use mojito::mir::text::{disassemble, disassemble_functions};
+    use mojito::mir::text::disassemble;
+    use mojito::mir::{LoweredMir, MirProgram, trim_registers};
     use std::path::{Path, PathBuf};
 
     /// The pass directories no pass over `kgen.func` answers. A pass that
@@ -154,7 +166,6 @@ mod dialect {
     const NOT_PORTED: &[&str] = &[
         "automatic-inline",
         "canonicalize",
-        "cse",
         "elaborate-drops",
         "eliminate-dead-symbols",
         "eliminate-duplicate-functions",
@@ -211,18 +222,64 @@ mod dialect {
         trials
     }
 
-    /// Run the pass `name` over the module importing the case at `path`:
-    /// the program it exports prints the case's `.expected` functions, and
-    /// the whole artifact the MIR pass leaves.
+    /// Run the pass `name` over the case at `path` as the module of the
+    /// `kgen.func`s it stands for, when it is a concrete program, and as the
+    /// module of its `kgen.generator`s, when the pass runs over those too.
     fn run_case(name: &str, path: &Path) -> Result<(), Failed> {
         let pass = transforms::pass_named(name).ok_or("the pass is registered")?;
         let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
         let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
-        let program = opt(&input, name, &[]).map_err(|error| error.to_string())?;
+        let passes = super::case_passes(name, &input, mir_pass)?;
+        let program =
+            opt(&input, name, &passes[..passes.len() - 1]).map_err(|error| error.to_string())?;
         let lowered = LoweredMir::verified(program).map_err(|findings| findings.join("\n"))?;
+        let mut expected = opt(&input, name, &passes).map_err(|error| error.to_string())?;
+        // A module counts no registers, so an exported body is a finished one.
+        for (_, function) in &mut expected.functions {
+            trim_registers(function);
+        }
+        let concrete = is_concrete(&lowered);
+        if !concrete && !pass.generators {
+            return Err(Failed::from(
+                "the case is no concrete program, and the pass runs over `kgen.func` alone",
+            ));
+        }
+        if concrete {
+            run_over(pass, &expected, |ctx| {
+                import_concrete_program(ctx, &lowered, &|_| None)
+            })?;
+        }
+        if pass.generators {
+            run_over(pass, &expected, |ctx| {
+                import_program(ctx, &lowered, &|_| None)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Whether the elaborator could have left `program`: no function has a
+    /// compile-time parameter, and each has a body.
+    fn is_concrete(program: &MirProgram) -> bool {
+        program.declarations.functions.iter().all(|declaration| {
+            declaration.param_decls.is_empty()
+                && program
+                    .functions
+                    .iter()
+                    .any(|(name, _)| *name == declaration.lowered_name)
+        })
+    }
+
+    /// Run `pass` over the module `import` makes of a case: the program it
+    /// exports is `expected`, what the MIR pass leaves, whose functions the
+    /// case's MIR trial compares with its `.expected`.
+    fn run_over(
+        pass: &RegisteredPass,
+        expected: &MirProgram,
+        import: impl FnOnce(&mut Context) -> pliron::result::Result<ModuleOp>,
+    ) -> Result<(), Failed> {
         let ctx = &mut Context::new();
         dialect::register(ctx).map_err(report)?;
-        let module = import_concrete_program(ctx, &lowered, &|_| None).map_err(report)?;
+        let module = import(ctx).map_err(report)?;
         verify(ctx, module)?;
         (pass.build)(&[])
             .run(module.get_operation(), ctx, &mut AnalysisManager::default())
@@ -230,14 +287,17 @@ mod dialect {
         verify(ctx, module)?;
         let exported =
             export_program(ctx, &ExportContext::default(), module, &|_| None).map_err(report)?;
-        let printed = disassemble_functions(&exported).map_err(|error| error.to_string())?;
-        expect_test::expect_file![path.with_extension("expected")].assert_eq(&printed);
-        let expected = opt(&input, name, &[mir_pass]).map_err(|error| error.to_string())?;
         let text = |program| disassemble(program).map_err(|error| error.to_string());
-        if text(&exported)? != text(&expected)? {
-            return Err(Failed::from(
-                "the declarations left differ from those the MIR pass leaves",
-            ));
+        let (exported, expected) = (text(&exported)?, text(expected)?);
+        let mut lines = expected.lines().zip(exported.lines());
+        if let Some((expected, exported)) = lines.find(|(expected, exported)| expected != exported)
+        {
+            return Err(Failed::from(format!(
+                "the MIR pass leaves\n{expected}\nand the dialects' pass\n{exported}"
+            )));
+        }
+        if exported.len() != expected.len() {
+            return Err(Failed::from("the two passes' programs differ in length"));
         }
         Ok(())
     }

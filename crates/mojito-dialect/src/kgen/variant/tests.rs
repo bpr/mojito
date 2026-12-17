@@ -17,7 +17,7 @@ use mojito_types::types::{Ty, TyKind, VariantIndex};
 use super::{VariantCreateOp, VariantGetOp, VariantIsOp};
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{
-    body, crosses, declaration, first, invalid, module, program, purity_crosses,
+    body, crosses, declaration, effects_cross, first, invalid, module, program,
 };
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::variant::{VariantCopyOp, VariantTakeOp};
@@ -26,14 +26,14 @@ use crate::types::import_type;
 #[test]
 fn every_variant_value_form_round_trips() {
     crosses(&every_form(None));
-    purity_crosses(&every_form(None));
+    effects_cross(&every_form(None));
 }
 
 /// A construction and a copy naming their constructor keep it.
 #[test]
 fn a_named_constructor_round_trips() {
     crosses(&every_form(Some("member")));
-    purity_crosses(&every_form(Some("member")));
+    effects_cross(&every_form(Some("member")));
 }
 
 /// Each op declares its core row's effects: the test and the take

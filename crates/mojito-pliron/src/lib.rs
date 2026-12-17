@@ -59,7 +59,8 @@ mod toolchain;
 /// answers.
 pub struct StagedProgram<'a> {
     pub program: &'a SpecializedProgram,
-    /// The pipeline whose body passes have run over `program`.
+    /// The pipeline whose body passes have run over `program`, but the final
+    /// ones ([`ConcretePipeline::final_body_passes`]).
     pub pipeline: ConcretePipeline,
     /// The symbols the compilation exports beside `program`'s entries.
     pub exports: &'a [String],
@@ -185,13 +186,17 @@ pub fn compile_mir(
                 concrete.pruned(&[], mojito_analysis::analysis::eliminate_elaborated_symbols)
             })
             .and_then(|concrete| {
-                concrete.rewritten(|functions, declarations| pipeline.run(functions, declarations))
+                concrete.rewritten(|functions, declarations| {
+                    pipeline.run_before_final(functions, declarations)
+                })
             })?;
     match options.lowering {
         NativeLowering::Mir => {
-            let specialized = staged.pruned(&[], |program, roots| {
-                pipeline.eliminate_symbols(program, roots);
-            })?;
+            let specialized = staged
+                .rewritten(|functions, declarations| pipeline.run_final(functions, declarations))?
+                .pruned(&[], |program, roots| {
+                    pipeline.eliminate_symbols(program, roots);
+                })?;
             compile(&specialized, options)
         }
         NativeLowering::Dialects => {

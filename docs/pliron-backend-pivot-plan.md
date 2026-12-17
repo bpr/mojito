@@ -352,7 +352,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.1 | R3225 (landed 2026-12-17) | Small programs' fixed cost: export each type once and of a declaration what the lowering reads, then the next costs a profile named. | The sampled fixtures sum to 1.13 less the import, of at most 1.15. | none |
 | W1.2 | R3226 (landed 2026-12-17) | The seam: split `concrete_mir`, add the `transforms` registry and golden harness, and port `eliminate-dead-symbols`, the source-location resolution, and the translation check. | Import above the last `eliminate-dead-symbols`. The two source-location fixtures round-trip. | none |
 | W1.2b | R3292 (landed 2026-12-17) | `dead-argument-elimination`, with upstream's one survey of the call graph. | New goldens after upstream's. Import above it. | W1.2 |
-| W1.3 | R3227 | `cse`. | 9 goldens. Import above the last `cse`. | W1.2b |
+| W1.3 | R3227 (landed 2026-12-17) | `cse`. | 9 goldens. Import above the last `cse`. | W1.2b |
 | W1.4 | R3228 | `canonicalize`'s folds of single ops. | Each golden that needs no region fold. The rest are listed by name. | W1.3 |
 | W1.5 | R3229 | `canonicalize`'s folds of regions. | All 71 goldens. Import above the last `canonicalize`. | W1.4 |
 | W1.6 | R3230 | `sccp`. | 21 goldens. Import above `sccp`. | W1.5 |

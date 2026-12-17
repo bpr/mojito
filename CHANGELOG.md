@@ -24,6 +24,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects took a constant, and four rarer ops,
+  for one that may call, so it checked a moved pointer again after each.
+  Each op now declares the effects its MIR instruction has. A program may
+  make a few pointer checks fewer, as many as through the MIR-to-LLVM
+  lowering, and traps as before (R3227).
+
 - The lowering through the dialects rebuilt each type and parameter
   expression every time a declaration or an op named it, and exported parts
   of each struct declaration no lowering reads. Each now exports once, a
@@ -3064,6 +3070,10 @@ to evolve under the `0.x` compatibility rules.
   operand it no longer passes. The lowering through the dialects runs the
   pass over its `kgen.func` ops, so it imports the concrete program before
   all of its final passes (R3292).
+
+- The lowering through the dialects runs the last `cse` over its `kgen.func`
+  ops, so it imports the concrete program before that pass too. The move
+  leaves the object code unchanged (R3227).
 
 - `cse`, `hoist-trivial-invariants`, and the other passes that read an op's
   effects take a built-in operator over `Bool` (`not`, `==`) as pure, as

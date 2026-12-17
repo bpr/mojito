@@ -51,6 +51,7 @@ use super::pog::OptionalType;
 use super::types::{
     GeneratorType, ParamListType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
 };
+use crate::effects::MemoryEffectsInterface;
 use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
 use crate::interp::UninitMemAttr;
 use crate::lit::types::StructType;
@@ -257,6 +258,13 @@ impl ParamConstantOp {
     }
 }
 
+#[op_interface_impl]
+impl MemoryEffectsInterface for ParamConstantOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "const"
+    }
+}
+
 /// Upstream's op is `Pure`.
 #[op_interface_impl]
 impl SideEffects for ParamConstantOp {
@@ -335,6 +343,13 @@ impl IsRunInComptimeInterpreterOp {
     /// The test, typed `result`.
     pub fn new(ctx: &mut Context, result: TypeHandle) -> Self {
         new_op(ctx, vec![result], Vec::new(), 0)
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for IsRunInComptimeInterpreterOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "is_run_in_comptime_interpreter"
     }
 }
 
@@ -417,6 +432,13 @@ impl SourceLocOp {
             .attributes
             .get::<SourceSitesAttr>(&ATTR_KEY_MOJITO_SOURCE_SITES)
             .cloned()
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for SourceLocOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "kgen.source_loc"
     }
 }
 

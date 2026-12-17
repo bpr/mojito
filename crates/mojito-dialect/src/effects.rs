@@ -3,15 +3,17 @@
 //! `MemoryEffectOpInterface` and `Pure`.
 //!
 //! [`MemoryEffectsInterface`] names an op's row and answers its
-//! [`Effects`], and [`op_effects`] answers any op's; [`side_effects`] is the answer Pliron's dead-code pass
-//! asks (`pliron::opts::dce::SideEffects`): an op that writes nothing is
-//! dead when its results are, as MLIR's `wouldOpBeTriviallyDead` reads a
-//! read or an allocation.
+//! [`Effects`], and [`op_effects`] answers any op's. [`side_effects`] is the
+//! answer Pliron's dead-code pass asks (`pliron::opts::dce::SideEffects`): an
+//! op that writes nothing is dead when its results are, as MLIR's
+//! `wouldOpBeTriviallyDead` reads a read or an allocation.
+//! [`would_be_trivially_dead`] asks it of any op.
 
 use pliron::context::{Context, Ptr};
 use pliron::derive::op_interface;
 use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
+use pliron::opts::dce::SideEffects;
 use pliron::result::Result;
 use pliron::verify_err;
 
@@ -20,7 +22,10 @@ use mojito_mir::mir::core::{EffectRule, Effects, core_op};
 use crate::hlcf::interfaces::op_name;
 use crate::kgen::variant::VariantCreateOp;
 use crate::mojito::aggregate::FieldGetOp;
+use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::variant::VariantCopyOp;
+use crate::pop::call::CallLlvmIntrinsicOp;
+use crate::pop::memory::{LoadOp, StoreOp, access_effects};
 use crate::pop::scalar::ScalarEffects;
 
 /// An op whose effects are its core row's fixed effects.
@@ -56,7 +61,13 @@ pub trait MemoryEffectsInterface {
 /// What `op` may do besides computing its results, as the core row of the
 /// MIR form it stands for says: [`Effects::ANY`] for an op that declares
 /// none, a call or a region op among them.
+///
+/// An op whose effects follow from its operands or attributes answers by
+/// them: an access carrying an ordering is an atomic one.
 pub fn op_effects(ctx: &Context, op: Ptr<Operation>) -> Effects {
+    if Operation::is_op::<LoadOp>(op, ctx) || Operation::is_op::<StoreOp>(op, ctx) {
+        return access_effects(ctx, op);
+    }
     if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) {
         return get.effects(ctx);
     }
@@ -66,11 +77,25 @@ pub fn op_effects(ctx: &Context, op: Ptr<Operation>) -> Effects {
     if let Some(copy) = Operation::get_op::<VariantCopyOp>(op, ctx) {
         return copy.effects(ctx);
     }
+    if let Some(call) = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx) {
+        return call.effects(ctx);
+    }
+    if let Some(copy) = Operation::get_op::<ValueCopyOp>(op, ctx) {
+        return copy.effects(ctx);
+    }
     let dynamic = Operation::get_op_dyn(op, ctx);
     op_cast::<dyn MemoryEffectsInterface>(dynamic.as_ref())
         .map(MemoryEffectsInterface::effects)
         .or_else(|| op_cast::<dyn ScalarEffects>(dynamic.as_ref()).map(ScalarEffects::effects))
         .unwrap_or(Effects::ANY)
+}
+
+/// Whether `op` only computes its results, or reads memory to, so it is
+/// dead when they are: MLIR's `wouldOpBeTriviallyDead`, as Pliron's
+/// dead-code pass asks it. An op that does not say so has side effects.
+pub fn would_be_trivially_dead(ctx: &Context, op: Ptr<Operation>) -> bool {
+    let dynamic = Operation::get_op_dyn(op, ctx);
+    op_cast::<dyn SideEffects>(dynamic.as_ref()).is_some_and(|op| !op.has_side_effects(ctx))
 }
 
 /// The fixed effects of the core row of `mnemonic`, or [`Effects::ANY`]

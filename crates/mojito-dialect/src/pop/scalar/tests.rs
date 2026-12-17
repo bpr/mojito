@@ -31,7 +31,7 @@ use crate::index::{
     MulOp as IndexMulOp, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
 };
 use crate::kgen::call::tests::{
-    body, crosses, first, invalid, module, program, purity_crosses, refused,
+    body, crosses, effects_cross, first, invalid, module, program, refused,
 };
 use crate::mojito::call::OptionalBound;
 use crate::mojito::scalar::{
@@ -317,7 +317,7 @@ fn edited<T: Op>(
 #[test]
 fn every_scalar_form_round_trips() {
     crosses(&every_form());
-    purity_crosses(&every_form());
+    effects_cross(&every_form());
 }
 
 /// A division or remainder may trap, a resolved operator may do anything,

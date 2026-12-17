@@ -17,7 +17,7 @@ use mojito_types::types::{ArraySize, Ty, TyKind};
 use super::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::effects::MemoryEffectsInterface;
 use crate::export::export_program;
-use crate::kgen::call::tests::{body, crosses, first, invalid, module, program, purity_crosses};
+use crate::kgen::call::tests::{body, crosses, effects_cross, first, invalid, module, program};
 use crate::kgen::constant::{ConstantAttr, bool_scalar, import_constant};
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::types::{ExportContext, import_type};
@@ -123,7 +123,7 @@ fn open_array(ctx: &Context) -> pliron::r#type::TypeHandle {
 #[test]
 fn every_array_form_round_trips() {
     crosses(&every_form());
-    purity_crosses(&every_form());
+    effects_cross(&every_form());
 }
 
 /// Each op declares its core row's effects, and none is kept when nothing

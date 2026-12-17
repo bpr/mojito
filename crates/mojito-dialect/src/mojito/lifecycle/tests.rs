@@ -16,7 +16,9 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind, ref_pack_pointers};
 
 use super::{DropRegOp, ValueCopyOp, ValueMoveOp};
-use crate::kgen::call::tests::{body, crosses, declaration, first, invalid, module, program};
+use crate::kgen::call::tests::{
+    body, crosses, declaration, effects_cross, first, invalid, module, program,
+};
 use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
 use crate::types::{PayloadTyArg, import_type};
 
@@ -139,6 +141,7 @@ fn member(ctx: &Context, symbol: &str, arguments: Vec<PayloadTyArg>) -> FuncSymb
 #[test]
 fn every_lifecycle_form_round_trips() {
     crosses(&every_form());
+    effects_cross(&every_form());
 }
 
 /// A copy reads, by `value.copy`'s core row, so one unread is dead; a

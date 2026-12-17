@@ -111,6 +111,10 @@ pub const MANDATORY_SYMBOL_PASSES: &[ProgramPass] = &[ELIMINATE_DEAD_CONCRETE_SY
 ///
 /// Between the two the driver resolves each `kgen.source_loc`, which
 /// upstream folds once inlining has built its call-site chain.
+///
+/// The body passes come in two parts: [`Self::final_body_passes`], which the
+/// lowering through the dialects runs over its `kgen.func` ops, and the ones
+/// before them, which run over MIR alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConcretePipeline {
     /// [`POST_ELABORATION_PIPELINE`], then [`FINAL_SYMBOL_PASSES`].
@@ -127,6 +131,13 @@ impl ConcretePipeline {
             Self::Optimizing => POST_ELABORATION_PIPELINE,
             Self::Mandatory => MANDATORY_PIPELINE,
         }
+    }
+
+    /// The last of [`Self::body_passes`], in order: those the dialects also
+    /// hold, with none after them MIR alone has.
+    pub const fn final_body_passes(self) -> &'static [Pass] {
+        let (_, last) = self.body_passes().split_at(self.first_final_pass());
+        last
     }
 
     /// The symbol passes the pipeline ends with, in order.
@@ -151,10 +162,38 @@ impl ConcretePipeline {
         run_concrete_pipeline(self.body_passes(), functions, declarations)
     }
 
+    /// [`Self::run`] without [`Self::final_body_passes`].
+    pub fn run_before_final(
+        self,
+        functions: &mut [(String, MirFunction)],
+        declarations: &MirDeclarations,
+    ) -> Vec<usize> {
+        let (first, _) = self.body_passes().split_at(self.first_final_pass());
+        run_concrete_pipeline(first, functions, declarations)
+    }
+
+    /// [`Self::run`] of [`Self::final_body_passes`] alone, over bodies
+    /// [`Self::run_before_final`] has left.
+    pub fn run_final(
+        self,
+        functions: &mut [(String, MirFunction)],
+        declarations: &MirDeclarations,
+    ) -> Vec<usize> {
+        run_concrete_pipeline(self.final_body_passes(), functions, declarations)
+    }
+
     /// Run [`Self::symbol_passes`] over the concrete program `program`
     /// ([`run_symbol_passes`]).
     pub fn eliminate_symbols(self, program: &mut MirProgram, exports: &[String]) {
         run_symbol_passes(self.symbol_passes(), program, exports);
+    }
+
+    /// The position of the first of [`Self::final_body_passes`].
+    const fn first_final_pass(self) -> usize {
+        match self {
+            Self::Optimizing => POST_ELABORATION_PIPELINE.len() - 1,
+            Self::Mandatory => MANDATORY_PIPELINE.len(),
+        }
     }
 }
 

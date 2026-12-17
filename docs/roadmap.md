@@ -1315,21 +1315,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3227 `cse` runs on MIR alone, so the dialect path cannot import its
-  module above it**
-
-  Slice W1.3 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `cse.rs` (`crates/mojito-analysis/src/analysis`) to
-    `crates/mojito-dialect/src/transforms/`, for `kgen.generator` and
-    `kgen.func` alike, as upstream nests it on both.
-  - Its effect queries read the effects each dialect op declares
-    (`crates/mojito-dialect/src/effects.rs`).
-  - Done when its 9 cases under `tests/mir_passes/cse` match through the
-    dialects and the import sits above the last `cse`, with the object files
-    unchanged.
-  - Depends on R3292 (W1.2b).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3228 `canonicalize`'s folds of single ops run on MIR alone**
 
   Slice W1.4 of `docs/pliron-backend-pivot-plan.md`.

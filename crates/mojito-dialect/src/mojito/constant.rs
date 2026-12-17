@@ -221,6 +221,13 @@ impl StoreToMemOp {
     }
 }
 
+#[op_interface_impl]
+impl MemoryEffectsInterface for StoreToMemOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "store_to_mem"
+    }
+}
+
 /// Compile-time memory is written, so the op is not dead when its result
 /// is.
 #[op_interface_impl]

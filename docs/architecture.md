@@ -106,7 +106,7 @@ each named by its accessor and each computed once:
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`SpecializedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
 | Concrete MIR | `concrete_mir()` | The elaborator's entry-rooted output, a `SpecializedProgram` whose `mir::ConcreteMir` passed `verify_concrete`, lowered by `lower-memory` at the head of the post-elaboration (or mandatory) pipeline, so its bodies hold stack allocations, GEPs, loads, and stores, never a slot | The VM and the native backend |
-| Concrete MIR before its final passes | `concrete_before_final_passes()` | The same program as its pipeline's body passes leave it (`concrete_pipeline()`), its `kgen.source_loc` ops unresolved and its final symbol passes not run; `concrete_mir()` starts from it once computed | The lowering through the dialects, which runs the rest over `kgen.func` (`pliron::compile_staged`) |
+| Concrete MIR before its final passes | `concrete_before_final_passes()` | The same program before its pipeline's final passes (`concrete_pipeline()`): its last body passes (`ConcretePipeline::final_body_passes`) and final symbol passes not run, and its `kgen.source_loc` ops unresolved; `concrete_mir()` starts from it once computed | The lowering through the dialects, which runs the rest over `kgen.func` (`pliron::compile_staged`) |
 
 ### The Bundled Library Is An Imported Package
 
@@ -10398,6 +10398,10 @@ concrete verifier rejects a reference slot read as its handle.
   `SIMD[dtype, width]` result merges whatever its parameters, since every
   instance is register-passable trivial; a register of a parameter type
   (`T`) is never merged, since an instance may own memory.
+  The lowering through the dialects runs the last `cse` of the pipeline
+  over its `kgen.func` ops instead (`mojito_dialect::transforms::cse`,
+  R3227), by the same rules over the effects each op declares
+  (`mojito_dialect::effects::op_effects`).
 - **The seam.** `analysis::ConcretePipeline` is the pipeline the concrete
   program runs through, `Optimizing` or `Mandatory`, and its `run` runs
   each body pass over every concrete function but `__toplevel__`, on the driver thread after
@@ -10425,6 +10429,13 @@ concrete verifier rejects a reference slot read as its handle.
   The VM evaluates an op a compile-time application meets to the pin's
   `<unknown location in parameter context>:0:0`, and `translated` refuses
   one left for Pliron.
+- **Final passes.** The pipeline runs in two parts
+  (`ConcretePipeline::{run_before_final, run_final}`). The driver caches the
+  program between them (`concrete_before_final_passes`), which the lowering
+  through the dialects imports to run the rest itself.
+  `final_body_passes` names the body passes in the second part, the last
+  `cse` of the optimizing pipeline and none of the mandatory one's, and
+  grows upward as more of them are ported.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed
   the body, `false` being MLIR's `markAllAnalysesPreserved`, and
   `ConcretePipeline::run` returns the indices of the functions some pass

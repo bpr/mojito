@@ -262,7 +262,7 @@ impl MemoryEffectsInterface for LoadOp {
 #[op_interface_impl]
 impl SideEffects for LoadOp {
     fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(access_effects(ctx, self.get_operation(), self.effects()))
+        side_effects(access_effects(ctx, self.get_operation()))
     }
 }
 
@@ -303,7 +303,7 @@ impl MemoryEffectsInterface for StoreOp {
 #[op_interface_impl]
 impl SideEffects for StoreOp {
     fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(access_effects(ctx, self.get_operation(), self.effects()))
+        side_effects(access_effects(ctx, self.get_operation()))
     }
 }
 
@@ -612,22 +612,24 @@ pub fn atomically_held(ctx: &Context, found: TypeHandle, element: TypeHandle) ->
             .is_some_and(|(found, element)| mojito_mir::mir::verify::atomic_holds(&found, &element))
 }
 
+/// What the `pop.load` or `pop.store` `op` may do: MIR's `atomic` row's
+/// effects when it carries an ordering, its own row's otherwise.
+pub fn access_effects(ctx: &Context, op: Ptr<Operation>) -> Effects {
+    core_effects(if is_atomic_access(ctx, op) {
+        "atomic"
+    } else if Operation::is_op::<StoreOp>(op, ctx) {
+        "pop.store"
+    } else {
+        "pop.load"
+    })
+}
+
 /// `value` as upstream's `index`-typed integer attribute, 64 bits wide.
 pub(crate) fn index_attr(ctx: &Context, value: u64) -> IntegerAttr {
     IntegerAttr::new(
         IntegerType::get(ctx, 64, Signedness::Signless),
         APInt::from_u64(value, std::num::NonZero::new(64).expect("64 is no zero")),
     )
-}
-
-/// The effects of the `pop.load` or `pop.store` `op`, whose own row's are
-/// `plain`: MIR's `atomic` row's when it carries an ordering.
-fn access_effects(ctx: &Context, op: Ptr<Operation>, plain: Effects) -> Effects {
-    if is_atomic_access(ctx, op) {
-        core_effects("atomic")
-    } else {
-        plain
-    }
 }
 
 /// A load's result or a store's value, `accessed`, is typed as the

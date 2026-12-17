@@ -20,7 +20,7 @@ use super::{
     CallLlvmIntrinsicOp, ExternalCallOp,
 };
 use crate::effects::MemoryEffectsInterface;
-use crate::kgen::call::tests::{body, crosses, first, invalid, module, program, purity_crosses};
+use crate::kgen::call::tests::{body, crosses, effects_cross, first, invalid, module, program};
 use crate::pop::memory::index_attr;
 
 fn pair() -> Ty {
@@ -104,7 +104,7 @@ fn edited<T: Op>(
 #[test]
 fn every_foreign_call_form_round_trips() {
     crosses(&every_form());
-    purity_crosses(&every_form());
+    effects_cross(&every_form());
 }
 
 /// A call that yields nothing has no destination in MIR and no result

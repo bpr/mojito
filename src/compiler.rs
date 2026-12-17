@@ -193,9 +193,10 @@ impl CompiledProgram {
             .map_err(|error| CompilerError::Elaborate(error.clone()))
     }
 
-    /// The concrete program as its pipeline's body passes leave it
-    /// ([`Self::concrete_pipeline`]), before its `kgen.source_loc` ops
-    /// resolve and the pipeline's symbol passes run.
+    /// The concrete program before the final passes of its pipeline
+    /// ([`Self::concrete_pipeline`]): its last body passes
+    /// ([`ConcretePipeline::final_body_passes`]), the resolution of its
+    /// `kgen.source_loc` ops, and its symbol passes.
     ///
     /// It is where the lowering through the dialects imports the program,
     /// and runs the rest of the pipeline over the `kgen.func` ops itself.
@@ -289,7 +290,8 @@ impl CompiledProgram {
     }
 
     /// Elaborate the program from its entry roots, run the symbol passes
-    /// over the elaborator's output, and run the pipeline's body passes.
+    /// over the elaborator's output, and run the pipeline's body passes but
+    /// the final ones.
     fn body_optimized(&self) -> Result<SpecializedProgram, MonoError> {
         let mir = self.elaborated_mir();
         let _elaborate = timing::span("elaborate");
@@ -306,13 +308,15 @@ impl CompiledProgram {
             .pre_elaboration
             .then(|| timing::span("post_elaboration"));
         concrete.rewritten(|functions, declarations| {
-            self.concrete_pipeline().run(functions, declarations)
+            self.concrete_pipeline()
+                .run_before_final(functions, declarations)
         })
     }
 
-    /// Resolve the `kgen.source_loc` ops of `concrete`, whose body passes
-    /// have run, and run the pipeline's symbol passes; the optimizing one
-    /// then refuses what LLVM translation rejects.
+    /// Run the final passes over `concrete`, as [`Self::body_optimized`]
+    /// leaves it: the pipeline's final body passes, the resolution of its
+    /// `kgen.source_loc` ops, and the pipeline's symbol passes; the
+    /// optimizing one then refuses what LLVM translation rejects.
     fn finished(&self, concrete: SpecializedProgram) -> Result<SpecializedProgram, MonoError> {
         let _elaborate = timing::span("elaborate");
         let _passes = self
@@ -320,7 +324,11 @@ impl CompiledProgram {
             .then(|| timing::span("post_elaboration"));
         let pipeline = self.concrete_pipeline();
         let concrete = concrete
-            .rewritten(|functions, _| self.sources.resolve(functions))?
+            .rewritten(|functions, declarations| {
+                let mut changed = pipeline.run_final(functions, declarations);
+                changed.extend(self.sources.resolve(functions));
+                changed
+            })?
             .pruned(&self.exports, |program, roots| {
                 pipeline.eliminate_symbols(program, roots);
             })?;

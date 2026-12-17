@@ -112,6 +112,7 @@ use mojito_dialect::location::{Locate, location_span};
 use mojito_dialect::reconcile_unrealized_casts::{self, ReconcileUnrealizedCastsPass};
 use mojito_dialect::transforms::dead_argument_elimination::{self, DeadArgumentEliminationPass};
 use mojito_dialect::transforms::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
+use mojito_dialect::transforms::pass_named;
 use mojito_dialect::transforms::resolve_source_locations::{self, ResolveSourceLocationsPass};
 use mojito_mir::mir::{LoweredMir, MirProgram, Signature, struct_field_index};
 use mojito_native::native::layout::LayoutCx;
@@ -120,7 +121,7 @@ use mojito_native::native::target::NativeTarget;
 use crate::pipeline::timing;
 use crate::{
     CompileOptions, FnMeta, LoweredModule, PlironError, PlironErrorKind, SourceLines,
-    StagedProgram, lowered_memory, verify_module,
+    StagedProgram, lowered_memory, unsupported, verify_module,
 };
 use debug_info_to_llvm::DebugInfoToLlvmPass;
 use guard_pointer_offsets::GuardPointerOffsetsPass;
@@ -158,11 +159,11 @@ pub fn lower_to_llvm(
         .map_err(|error| refusal(ctx, error))?;
     let thunks = Rc::new(RefCell::new(Thunks::default()));
     let mut passes = Passes::default();
-    passes.add_pass(Timed(
+    passes.add_pass(timed(
         guard_pointer_offsets::PASS_NAME,
         GuardPointerOffsetsPass::new(Rc::clone(&converter)),
     ));
-    passes.add_pass(Timed(
+    passes.add_pass(timed(
         lower_kgen_to_llvm::PASS_NAME,
         LowerKgenToLlvmPass::new(
             Rc::clone(&converter),
@@ -170,29 +171,29 @@ pub fn lower_to_llvm(
             Rc::clone(&thunks),
         ),
     ));
-    passes.add_pass(Timed(
+    passes.add_pass(timed(
         lower_global_pop_to_llvm::PASS_NAME,
         LowerGlobalPopToLlvmPass::new(Rc::clone(&converter), thunks),
     ));
     let mut function_passes = Passes::default();
-    function_passes.add_pass(Timed(
+    function_passes.add_pass(timed(
         lower_pop_to_llvm::PASS_NAME,
         LowerPopToLlvmPass::new(Rc::clone(&converter)),
     ));
-    function_passes.add_pass(Timed(
+    function_passes.add_pass(timed(
         lower_control_flow::PASS_NAME,
         LowerControlFlowPass::new(converter),
     ));
-    function_passes.add_pass(Timed(
+    function_passes.add_pass(timed(
         reconcile_unrealized_casts::PASS_NAME,
         LeftoverOpFirst(ReconcileUnrealizedCastsPass),
     ));
     passes.add_pass(on_each_function(function_passes));
-    passes.add_pass(Timed(
+    passes.add_pass(timed(
         legality::PASS_NAME,
         LeftoverOpFirst(LegalityCheckPass::new(legality::PASS_NAME, LlvmLegality)),
     ));
-    passes.add_pass(Timed(debug_info_to_llvm::PASS_NAME, DebugInfoToLlvmPass));
+    passes.add_pass(timed(debug_info_to_llvm::PASS_NAME, DebugInfoToLlvmPass));
     passes
         .run(module.get_operation(), ctx, &mut AnalysisManager::default())
         .map_err(|error| refusal(ctx, error))?;
@@ -232,7 +233,9 @@ pub fn lower_program_to_llvm(
 /// locations placed by `locate`, and run the final passes of its pipeline
 /// over the `kgen.func` ops.
 ///
-/// They are `resolve-source-locations`, which reads the call sites
+/// They are the pipeline's last body passes
+/// ([`ConcretePipeline::final_body_passes`]), each as the dialects hold it
+/// ([`pass_named`]), `resolve-source-locations`, which reads the call sites
 /// `staged.locate` places, the symbol passes of
 /// [`ConcretePipeline::symbol_passes`], and, as the driver ends the
 /// optimizing pipeline, `check-llvm-translation` ([`translation_check`]).
@@ -262,23 +265,32 @@ pub fn import_staged(
     })
     .map_err(|error| refusal(ctx, error))?;
     let mut passes = Passes::default();
-    passes.add_pass(Timed(
+    for pass in staged.pipeline.final_body_passes() {
+        let Some(registered) = pass_named(pass.name()) else {
+            return Err(unsupported(&format!(
+                "`{}`, a final pass the dialects do not hold",
+                pass.name()
+            )));
+        };
+        passes.add_pass(Timed(registered.name, (registered.build)(&roots)));
+    }
+    passes.add_pass(timed(
         resolve_source_locations::PASS_NAME,
         ResolveSourceLocationsPass,
     ));
     let optimizing = staged.pipeline == ConcretePipeline::Optimizing;
     if optimizing {
-        passes.add_pass(Timed(
+        passes.add_pass(timed(
             dead_argument_elimination::PASS_NAME,
             DeadArgumentEliminationPass::new(&roots),
         ));
     }
-    passes.add_pass(Timed(
+    passes.add_pass(timed(
         eliminate_dead_symbols::PASS_NAME,
         EliminateDeadSymbolsPass::new(&roots),
     ));
     if optimizing {
-        passes.add_pass(Timed(translation_check::PASS_NAME, TranslationCheckPass));
+        passes.add_pass(timed(translation_check::PASS_NAME, TranslationCheckPass));
     }
     passes
         .run(module.get_operation(), ctx, &mut AnalysisManager::default())
@@ -333,9 +345,14 @@ const WRAPPED_ENTRIES: [&str; 2] = ["main", "__toplevel__"];
 
 /// A pass run as one phase of the `--timings` report, named as the pass: a
 /// nested pass's runs sum to one line.
-struct Timed<P>(&'static str, P);
+struct Timed(&'static str, Box<dyn Pass>);
 
-impl<P: Pass> Pass for Timed<P> {
+/// `pass` as the phase `name` of the `--timings` report.
+fn timed(name: &'static str, pass: impl Pass + 'static) -> Timed {
+    Timed(name, Box::new(pass))
+}
+
+impl Pass for Timed {
     fn name(&self) -> &str {
         self.0
     }
@@ -347,7 +364,7 @@ impl<P: Pass> Pass for Timed<P> {
         analyses: &mut AnalysisManager,
     ) -> pliron::result::Result<PassResult> {
         timing(self.0, || {
-            <Self as PassManager>::run_pass(&mut self.1, op, ctx, analyses)
+            <Self as PassManager>::run_pass(&mut *self.1, op, ctx, analyses)
         })
     }
 
@@ -356,7 +373,7 @@ impl<P: Pass> Pass for Timed<P> {
     }
 }
 
-impl<P: Pass> PassManager for Timed<P> {}
+impl PassManager for Timed {}
 
 /// A [`PlironError`] carried through a Pliron pass at `loc`, which
 /// [`refusal`] takes back out.

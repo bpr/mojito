@@ -26,7 +26,7 @@ use super::{
 };
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{
-    body, crosses, first, invalid, module, program, purity_crosses, refused,
+    body, crosses, effects_cross, first, invalid, module, program, refused,
 };
 use crate::pop::memory::{LoadOp, StoreOp};
 use crate::types::{ExportContext, import_type};
@@ -209,7 +209,7 @@ fn handle(ctx: &Context, ty: &Ty) -> TypeHandle {
 #[test]
 fn every_atomic_form_round_trips() {
     crosses(&every_form());
-    purity_crosses(&every_form());
+    effects_cross(&every_form());
 }
 
 /// A store and a fence yield nothing, as upstream's ops have no result.
