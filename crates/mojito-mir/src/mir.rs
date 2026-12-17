@@ -56,6 +56,7 @@ pub mod core;
 pub mod fold;
 mod ir;
 pub use ir::*;
+pub mod read_only_memory;
 pub mod text;
 pub mod verify;
 pub mod visit;

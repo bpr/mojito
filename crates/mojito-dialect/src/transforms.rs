@@ -24,6 +24,7 @@ pub mod pointer_uses;
 pub mod sccp;
 pub mod simplify_cf;
 pub mod sroa;
+pub mod stack_reuse;
 pub mod trivial_types;
 
 mod symbol_uses;
@@ -50,6 +51,7 @@ use mem_2_reg::Mem2RegPass;
 use sccp::SccpPass;
 use simplify_cf::SimplifyCfPass;
 use sroa::SroaPass;
+use stack_reuse::StackReusePass;
 use trivial_types::TrivialTypes;
 
 /// A pass over a program's module, under the name `mojito opt --pass` gives
@@ -171,5 +173,10 @@ const REGISTERED: &[RegisteredPass] = &[
         name: sroa::PASS_NAME,
         build: |_| Box::new(on_each_function(SroaPass)),
         generators: true,
+    },
+    RegisteredPass {
+        name: stack_reuse::PASS_NAME,
+        build: |_| Box::new(on_each_function(StackReusePass)),
+        generators: false,
     },
 ];

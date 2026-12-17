@@ -24,6 +24,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `stack-reuse` has a copy over the dialects' ops that leaves each of its
+  pass goldens as MIR's does, sharing with it which array constants become
+  globals, for the lowering through the dialects to run once the inliner
+  moves there (R3234).
+
 - `simplify-cf` and `hoist-trivial-invariants` have copies over the
   dialects' ops that leave each of their pass goldens as MIR's do, for the
   lowering through the dialects to run once the inliner moves there

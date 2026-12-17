@@ -1315,20 +1315,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3234 `stack-reuse` runs on MIR alone, so the inliner's nested
-  pipeline cannot run on the dialects**
-
-  Slice W1.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `stack_reuse.rs` (`crates/mojito-analysis/src/analysis`) to
-    `crates/mojito-dialect/src/transforms/`, on the use lists R3231 (W1.7)
-    ported.
-  - It runs only inside `AUTOMATIC_INLINE_PIPELINE`, so the import does not
-    move yet.
-  - Done when its 12 cases under `tests/mir_passes/stack-reuse` match
-    through the dialects.
-  - Depends on R3232 (W1.8).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3235 The inliner prices and splices a callee on MIR alone**
 
   Slice W1.11 of `docs/pliron-backend-pivot-plan.md`.

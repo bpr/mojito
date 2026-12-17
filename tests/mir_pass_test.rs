@@ -172,7 +172,6 @@ mod dialect {
         "lower-arg-conventions",
         "lower-lit",
         "remove-unused-params",
-        "stack-reuse",
     ];
 
     /// One trial for each of `cases` a pass over `kgen.func` answers, and a

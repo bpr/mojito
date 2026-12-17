@@ -10147,9 +10147,10 @@ inlined anything or not, as upstream's `completeFunctionProcessing` does:
 `simplify-cf`, `sroa`, `mem-2-reg`, `canonicalize`, `cse`,
 `hoist-trivial-invariants`, `canonicalize`, `simplify-cf`, `sroa`,
 `mem-2-reg`, `stack-reuse`, `cse`, then `canonicalize`, which is
-upstream's nested pipeline. `simplify-cf` and `hoist-trivial-invariants`
-have copies over `kgen.func` ops (`mojito_dialect::transforms::{simplify_cf,
-hoist_trivial_invariants}`, R3233) that leave each pass golden as these do;
+upstream's nested pipeline. `simplify-cf`, `hoist-trivial-invariants`,
+and `stack-reuse` have copies over `kgen.func` ops
+(`mojito_dialect::transforms::{simplify_cf, hoist_trivial_invariants,
+stack_reuse}`, R3233 and R3234) that leave each pass golden as these do;
 the lowering through the dialects runs them once the inliner moves to the
 ops.
 - **Hoisting invariants.** `hoist-trivial-invariants`
@@ -10181,7 +10182,9 @@ ops.
   allocation through a copy of its view chain, cloned before the load,
   and its views and stores go. `optimizeReadOnlyMemory` follows: a
   `#pop.array` constant of at least `PROMOTE_TO_GLOBAL_THRESHOLD` (1024)
-  bytes, its elements scalars or structs of them, stored through the own
+  bytes, its elements scalars or structs of them
+  (`mir::read_only_memory::promotable`, which the dialects' copy asks
+  too), stored through the own
   address of a tracked allocation nothing else stores through, makes the
   allocation a `pop.global_constant` of it (`MirInstr::GlobalConstant`,
   MIR text 1.269), and the store goes, so the allocation's loads and

@@ -359,7 +359,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.7 | R3231 (landed 2026-12-17) | `mem-2-reg`. | 36 goldens. Import above the last `mem-2-reg`. | W1.6 |
 | W1.8 | R3232 (landed 2026-12-17) | `sroa`. | 25 goldens. Import directly behind `automatic-inline`. | W1.7 |
 | W1.9 | R3233 (landed 2026-12-17) | `simplify-cf` and `hoist-trivial-invariants`. | 13 and 4 goldens. | W1.8 |
-| W1.10 | R3234 | `stack-reuse`. | 12 goldens. | W1.8 |
+| W1.10 | R3234 (landed 2026-12-17) | `stack-reuse`. | 12 goldens. | W1.8 |
 | W1.11 | R3235 | The inliner's cost, and its splice of a straight-line callee on `clone_region_into`. | Each callee's cost equals MIR's. Goldens with a straight-line splice. | W1.2 |
 | W1.12 | R3236 | Its splice of regions, early returns, and raising callees. | Every `automatic-inline` golden is spliced alike. | W1.11 |
 | W1.13 | R3237 | `automatic-inline` with its nested pipeline, and `always-inline`. | 13 goldens. Import above it. The ×16 heap is recorded. | W1.9, W1.10, W1.12 |
