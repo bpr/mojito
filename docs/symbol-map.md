@@ -3062,7 +3062,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`lower_pop_to_llvm/memory.rs`) follows `FnLowering::lower_gep`.
   `llvm_lowering_utils::trap_if` is the trap the passes share;
   `llvm_lowering_utils::cast` finds the value an operand was cast from, as
-  MLIR's `ConversionValueMapping` does, before it casts; and
+  MLIR's `ConversionValueMapping` does, before it casts;
+  `llvm_lowering_utils::{replace_converted, replace_uses}` give a converted
+  value to its readers, cast back only for those yet to convert, and
+  `erase_converted` erases a converted op with each cast it read last; and
   `type_converter::TypeConverter` caches each type it converts.
   `measure::{shadow, ShadowRun, summarize, summary_tsv, Comparison, SHADOW,
   LOWERING, Sample, Spread, Row, Verdict, TIME_LIMIT, MEMORY_LIMIT}` times what the shadow adds per

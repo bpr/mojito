@@ -12,14 +12,14 @@ use pliron::context::{Context, Ptr};
 use pliron::identifier::Identifier;
 use pliron::irbuild::inserter::OpInsertionPoint;
 use pliron::irbuild::rewriter::Rewriter;
-use pliron::linked_list::ContainsLinkedList;
+use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed, TypedHandle};
 use pliron::utils::apint::{APInt, bw};
-use pliron::value::Value;
+use pliron::value::{Use, Value};
 use pliron_llvm::op_interfaces::AlignableOpInterface;
 use pliron_llvm::ops::{
     AllocaOp, CallIntrinsicOp, CallOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp,
@@ -70,12 +70,70 @@ pub fn cast(
     cast.get_operation().deref(ctx).get_result(0)
 }
 
-/// The one value `value` is a cast of, if a cast of one value defines it.
-fn cast_input(ctx: &Context, value: Value) -> Option<Value> {
-    let cast = Operation::get_op::<UnrealizedConversionCastOp>(value.defining_op()?, ctx)?;
-    match cast.inputs(ctx).as_slice() {
-        [input] if cast.outputs(ctx).len() == 1 => Some(*input),
-        _ => None,
+/// Give every reader of `old`, a converted op's result or a converted
+/// block's argument, the value `value` it converts to
+/// ([`replace_uses`]).
+pub fn replace_converted(
+    ctx: &mut Context,
+    rewriter: &mut impl Rewriter,
+    loc: &Location,
+    old: Value,
+    value: Value,
+) {
+    let (uses, ty) = (old.uses(ctx), old.get_type(ctx));
+    replace_uses(ctx, rewriter, loc, (old, uses, ty), value);
+}
+
+/// Give `uses`, readers of `old` at its type `ty`, the value `value` it
+/// converts to.
+///
+/// A cast to `value`'s type, which a reader that converted first left,
+/// folds away. Any other reader has yet to convert, so it reads one cast
+/// of `value` back to `ty`, inserted at the rewriter's insertion point, as
+/// MLIR's conversion materializes one for a reader it leaves.
+/// [`erase_converted`] erases that cast with its last reader.
+pub fn replace_uses(
+    ctx: &mut Context,
+    rewriter: &mut impl Rewriter,
+    loc: &Location,
+    (old, uses, ty): (Value, Vec<Use<Value>>, TypeHandle),
+    value: Value,
+) {
+    let converted = value.get_type(ctx);
+    let mut left = Vec::new();
+    for used in uses {
+        let reader = used.user_op();
+        match one_to_one_cast(ctx, reader) {
+            Some((_, output)) if output.get_type(ctx) == converted => {
+                output.replace_all_uses_with(ctx, &value);
+                step_past(ctx, rewriter, reader);
+                rewriter.erase_operation(ctx, reader);
+            }
+            _ => left.push(used),
+        }
+    }
+    if left.is_empty() {
+        return;
+    }
+    let defined = cast(ctx, rewriter, loc, value, ty);
+    for used in left {
+        old.replace_use_with(ctx, used, &defined);
+    }
+    rewriter.mark_modified();
+}
+
+/// Erase `op`, which has converted, and each cast it was the last to read,
+/// with the casts up that cast's chain.
+pub fn erase_converted(ctx: &mut Context, rewriter: &mut impl Rewriter, op: Ptr<Operation>) {
+    let mut unread = Vec::new();
+    queue_input_casts(ctx, op, &mut unread);
+    rewriter.erase_operation(ctx, op);
+    while let Some(cast) = unread.pop() {
+        if cast.deref(ctx).has_use() {
+            continue;
+        }
+        queue_input_casts(ctx, cast, &mut unread);
+        rewriter.erase_operation(ctx, cast);
     }
 }
 
@@ -382,4 +440,44 @@ pub fn declare_function(
 pub fn symbol_name(ctx: &Context, func: Ptr<Operation>) -> String {
     Operation::get_op::<FuncOp>(func, ctx)
         .map_or_default(|func| func.get_symbol_name(ctx).to_string())
+}
+
+/// Move the rewriter's insertion point off `op`, about to be erased, to
+/// the op after it.
+fn step_past(ctx: &Context, rewriter: &mut impl Rewriter, op: Ptr<Operation>) {
+    if !matches!(rewriter.get_insertion_point(), OpInsertionPoint::BeforeOperation(at) if at == op)
+    {
+        return;
+    }
+    let (next, block) = (op.deref(ctx).get_next(), op.deref(ctx).get_parent_block());
+    let point = next
+        .map(OpInsertionPoint::BeforeOperation)
+        .or_else(|| block.map(OpInsertionPoint::AtBlockEnd));
+    rewriter.set_insertion_point(point.unwrap_or(OpInsertionPoint::Unset));
+}
+
+/// Add each cast that defines an operand of `op` to `queue`, once.
+fn queue_input_casts(ctx: &Context, op: Ptr<Operation>, queue: &mut Vec<Ptr<Operation>>) {
+    for operand in op.deref(ctx).operands() {
+        if let Some(defining) = operand.defining_op()
+            && Operation::is_op::<UnrealizedConversionCastOp>(defining, ctx)
+            && !queue.contains(&defining)
+        {
+            queue.push(defining);
+        }
+    }
+}
+
+/// The one value `value` is a cast of, if a cast of one value defines it.
+fn cast_input(ctx: &Context, value: Value) -> Option<Value> {
+    one_to_one_cast(ctx, value.defining_op()?).map(|(input, _)| input)
+}
+
+/// The input and the output of `op`, if it is a cast of one value to one.
+fn one_to_one_cast(ctx: &Context, op: Ptr<Operation>) -> Option<(Value, Value)> {
+    let cast = Operation::get_op::<UnrealizedConversionCastOp>(op, ctx)?;
+    match (cast.inputs(ctx).as_slice(), cast.outputs(ctx).as_slice()) {
+        ([input], [output]) => Some((*input, *output)),
+        _ => None,
+    }
 }

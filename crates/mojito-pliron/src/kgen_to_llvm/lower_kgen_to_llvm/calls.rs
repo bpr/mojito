@@ -40,7 +40,6 @@ use pliron::identifier::Identifier;
 use pliron::input_err;
 use pliron::irbuild::dialect_conversion::DialectConversionRewriter;
 use pliron::irbuild::inserter::{Inserter, OpInsertionPoint};
-use pliron::irbuild::rewriter::Rewriter;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -67,7 +66,8 @@ use mojito_types::types::{Ty, TyKind};
 use super::{HeldError, KgenToLlvm, enclosing_function};
 use crate::kgen_to_llvm::carried;
 use crate::kgen_to_llvm::llvm_lowering_utils::{
-    byte_offset, cast, entry_storage, insert, integer, mem_copy, pointer, yielding_block,
+    byte_offset, cast, entry_storage, erase_converted, insert, integer, mem_copy, pointer,
+    replace_converted, yielding_block,
 };
 use crate::lower::{LowerTy, OutcomeAbi, ScalarTy, contract_abi};
 use crate::{PlironError, PlironErrorKind};
@@ -311,7 +311,7 @@ impl KgenToLlvm<'_> {
             let error = byte_offset(ctx, rewriter, &site.loc, out, outcome.err_offset);
             self.land_error(ctx, rewriter, site, raised, error, landing)?;
         }
-        rewriter.erase_operation(ctx, site.op);
+        erase_converted(ctx, rewriter, site.op);
         Ok(())
     }
 
@@ -408,10 +408,10 @@ impl KgenToLlvm<'_> {
         Ok(cast(ctx, rewriter, &site.loc, value, expected))
     }
 
-    /// Give the call's result `result` the value `value` stands for: a
-    /// cast of it to `result`'s type, or of an `llvm.undef` when the
-    /// call hands back nothing, which only a zero-sized result may be.
-    /// A result nothing reads needs neither.
+    /// Give the readers of the call's result `result` the value `value`
+    /// ([`replace_converted`]), or an `llvm.undef` when the call hands
+    /// back nothing, which only a zero-sized result may be. A result
+    /// nothing reads needs neither.
     fn define(
         &self,
         ctx: &mut Context,
@@ -439,8 +439,7 @@ impl KgenToLlvm<'_> {
                 )));
             }
         };
-        let defined = cast(ctx, rewriter, &site.loc, value, ty);
-        rewriter.replace_value_uses_with(ctx, result, defined);
+        replace_converted(ctx, rewriter, &site.loc, result, value);
         Ok(())
     }
 

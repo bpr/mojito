@@ -15,9 +15,9 @@
 //!   (upstream's `getLinkageKind`), and its inline level is `alwaysinline`
 //!   or `noinline` as upstream's `convertInlineLevel` sets it. Its body
 //!   moves into the new function, whose entry block takes the physical
-//!   arguments: each old argument is a `mojito.unrealized_conversion_cast`
-//!   of the value its parameter binding (`mir::parameter_bindings`) gives,
-//!   as the MIR lowering's `bind_entry_registers` binds it. A value-bound
+//!   arguments: the readers of each old argument take the value its
+//!   parameter binding (`mir::parameter_bindings`) gives, as the MIR
+//!   lowering's `bind_entry_registers` binds it. A value-bound
 //!   one is its physical argument (loaded when a scalar passes by
 //!   reference), or an `llvm.undef` empty struct when it is zero-sized and
 //!   none carries it, as `dropEmptyStructArguments` materializes it; an
@@ -113,7 +113,6 @@ use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::lit::ops::ErrorReturnOp;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::traits::TraitDeclOp;
-use mojito_dialect::mojito::cast::UnrealizedConversionCastOp;
 use mojito_dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use mojito_mir::mir::{ParameterBinding, entry_parameter_ty, parameter_bindings_of};
 use mojito_native::native::layout::Layout;
@@ -122,7 +121,8 @@ use mojito_types::types::{Ty, TyKind};
 
 use super::carried;
 use super::llvm_lowering_utils::{
-    TRAP, byte_offset, cast, declare_runtime, entry_storage, insert, integer, mem_copy, pointer,
+    TRAP, byte_offset, cast, declare_runtime, entry_storage, erase_converted, insert, integer,
+    mem_copy, pointer, replace_converted,
 };
 use super::thunks::Thunks;
 use super::type_converter::{TypeConverter, is_empty};
@@ -415,8 +415,8 @@ impl KgenToLlvm<'_> {
     }
 
     /// Give `entry` the physical arguments of `abi`'s signature, and bind
-    /// each old argument, by its parameter's binding, to a cast of the
-    /// value the MIR lowering's `bind_entry_registers` binds its entry
+    /// each old argument, by its parameter's binding, to the value the MIR
+    /// lowering's `bind_entry_registers` binds its entry
     /// register to.
     ///
     /// A value-bound parameter is its incoming argument, loaded when its
@@ -522,10 +522,7 @@ impl KgenToLlvm<'_> {
                     abi.symbol
                 ));
             }
-            let cast = UnrealizedConversionCastOp::new(ctx, vec![input], vec![ty]);
-            insert(ctx, rewriter, cast.get_operation(), &loc);
-            let output = cast.get_operation().deref(ctx).get_result(0);
-            rewriter.replace_value_uses_with(ctx, *argument, output);
+            replace_converted(ctx, rewriter, &loc, *argument, input);
         }
         if next != physical.len() {
             return refuse(format!(
@@ -571,14 +568,14 @@ impl KgenToLlvm<'_> {
             (None, Some(_)) => {
                 let unreachable = UnreachableOp::new(ctx);
                 insert(ctx, rewriter, unreachable.get_operation(), &loc);
-                rewriter.erase_operation(ctx, op);
+                erase_converted(ctx, rewriter, op);
                 return Ok(());
             }
             (Some(_), Some(LowerTy::ZeroSized)) | (_, None) => None,
         };
         let ret = ReturnOp::new(ctx, value);
         insert(ctx, rewriter, ret.get_operation(), &loc);
-        rewriter.erase_operation(ctx, op);
+        erase_converted(ctx, rewriter, op);
         Ok(())
     }
 
@@ -602,7 +599,7 @@ impl KgenToLlvm<'_> {
             (_, None) => {
                 let unreachable = UnreachableOp::new(ctx);
                 insert(ctx, rewriter, unreachable.get_operation(), &loc);
-                rewriter.erase_operation(ctx, op);
+                erase_converted(ctx, rewriter, op);
                 return Ok(());
             }
             (LowerTy::Scalar(scalar), Some(value)) => {
@@ -619,7 +616,7 @@ impl KgenToLlvm<'_> {
             }
         }
         tag_and_return(ctx, rewriter, &loc, out, MJ_TAG_OK);
-        rewriter.erase_operation(ctx, op);
+        erase_converted(ctx, rewriter, op);
         Ok(())
     }
 
@@ -639,7 +636,7 @@ impl KgenToLlvm<'_> {
         let Some(outcome) = &abi.signature.outcome else {
             let unreachable = UnreachableOp::new(ctx);
             insert(ctx, rewriter, unreachable.get_operation(), &loc);
-            rewriter.erase_operation(ctx, op);
+            erase_converted(ctx, rewriter, op);
             return Ok(());
         };
         let Some(slot) = self.error_slots.get(&abi.symbol).copied() else {
@@ -663,7 +660,7 @@ impl KgenToLlvm<'_> {
             }
         }
         tag_and_return(ctx, rewriter, &loc, out, MJ_TAG_ERR);
-        rewriter.erase_operation(ctx, op);
+        erase_converted(ctx, rewriter, op);
         Ok(())
     }
 
@@ -912,7 +909,7 @@ fn convert_unreachable(
     insert(ctx, rewriter, trap.get_operation(), &loc);
     let unreachable = UnreachableOp::new(ctx);
     insert(ctx, rewriter, unreachable.get_operation(), &loc);
-    rewriter.erase_operation(ctx, op);
+    erase_converted(ctx, rewriter, op);
 }
 
 /// The LLVM function attribute upstream's `convertInlineLevel` gives

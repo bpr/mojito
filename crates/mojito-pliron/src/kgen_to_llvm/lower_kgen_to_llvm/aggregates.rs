@@ -28,7 +28,6 @@ use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
 use pliron::irbuild::dialect_conversion::DialectConversionRewriter;
 use pliron::irbuild::inserter::{Inserter, OpInsertionPoint};
-use pliron::irbuild::rewriter::Rewriter;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -47,7 +46,8 @@ use mojito_native::native::layout::{Layout, StructLayout};
 use mojito_types::types::{Ty, TyKind, literal_struct_elements};
 
 use super::super::llvm_lowering_utils::{
-    byte_offset, cast, entry_block, entry_storage, insert, load_value, pointer, store_value,
+    byte_offset, cast, entry_block, entry_storage, erase_converted, insert, load_value, pointer,
+    replace_converted, store_value,
 };
 use super::{KgenToLlvm, enclosing_function, refusal, variants};
 use crate::lower::{LowerTy, contract_abi, contract_target_disagreement, lower_ty};
@@ -65,7 +65,7 @@ pub(super) fn is_aggregate(ctx: &Context, op: Ptr<Operation>) -> bool {
 
 impl KgenToLlvm<'_> {
     /// Convert the struct or variant op or gap `op`, its result the value
-    /// its form computes, cast back for the ops that read it.
+    /// its form computes.
     pub(super) fn convert_aggregate(
         &self,
         ctx: &mut Context,
@@ -105,7 +105,7 @@ impl KgenToLlvm<'_> {
             site.closure_make(ctx, &operands)?
         };
         site.define(ctx, value)?;
-        site.rewriter.erase_operation(ctx, op);
+        erase_converted(ctx, site.rewriter, op);
         Ok(())
     }
 }
@@ -398,8 +398,8 @@ impl AggregateSite<'_, '_> {
         ))
     }
 
-    /// Give the op's result the value `value` computes, cast to the
-    /// result's type for the ops that read it.
+    /// Give the readers of the op's result the value `value` it computes
+    /// ([`replace_converted`]).
     fn define(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
         let result = self.op.deref(ctx).get_result(0);
         let ty = result.get_type(ctx);
@@ -409,8 +409,7 @@ impl AggregateSite<'_, '_> {
                 "whose result converts to other than the value it computes",
             ));
         }
-        let defined = cast(ctx, self.rewriter, &self.loc, value, ty);
-        self.rewriter.replace_value_uses_with(ctx, result, defined);
+        replace_converted(ctx, self.rewriter, &self.loc, result, value);
         Ok(())
     }
 

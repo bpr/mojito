@@ -1191,32 +1191,13 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3215 Each conversion of the lowering through the dialects casts
-  every result back to its old type, read or not**
-
-  MLIR's driver keeps an op's converted values in a mapping, and
-  materializes a cast only for a reader the conversion leaves. Pliron's
-  driver keeps none, so each pattern casts its result for whatever reads
-  it (`Site::define` in `lower_pop_to_llvm.rs`, `AggregateSite::define`
-  in `lower_kgen_to_llvm/aggregates.rs`, and their siblings).
-  - Probe: on `trait_defaults` ×16, 190,778 of the 427,250 ops before
-    `reconcile-unrealized-casts` are casts. Since R3214 that pass takes
-    204 ms of the 1,718, and the heap peaks among the casts, at 355 MB.
-  - Lever: erase a result's cast when its last reader is rewritten, or map
-    results in the conversion and cast only for the readers it leaves.
-  - Reconciling after each conversion is not enough: it saved 12 MB and no
-    time.
-  - Found while landing R3197 (2026-12-17).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3216 The lowering through the dialects costs 4.4 times the
   MIR-to-LLVM lowering's time and 2.9 times its heap, where step 3's exit
   criterion 3 allows 1.20 and 1.30**
 
-  R3214 (landed 2026-12-17) took one of the two largest causes, and
-  R3215 owns the other. This entry reruns the measurement after them and
-  finds what is left.
+  R3214 and R3215 (landed 2026-12-17) took the two largest causes, which
+  brought `trait_defaults` ×16 to 2.96 and 2.36. This entry reruns the
+  measurement after them and finds what is left.
   - Rerun both lanes by the commands in `docs/notes/dialect-lowering.md`
     §Measurement and update its tables.
   - Probe: the import and the final `verify-module` alone take 552 ms on

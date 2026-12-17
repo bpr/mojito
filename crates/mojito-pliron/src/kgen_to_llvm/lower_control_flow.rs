@@ -71,7 +71,10 @@ use mojito_dialect::hlcf::ops::{
 use mojito_native::native::layout::Layout;
 
 use super::carried;
-use super::llvm_lowering_utils::{cast, entry_storage, insert, mem_copy, pointer};
+use super::llvm_lowering_utils::{
+    cast, entry_storage, erase_converted, insert, mem_copy, pointer, replace_converted,
+    replace_uses,
+};
 use super::type_converter::{TypeConverter, is_llvm_type};
 use crate::lower::LowerTy;
 use crate::{PlironError, PlironErrorKind};
@@ -237,8 +240,8 @@ impl ControlFlowConverter<'_> {
             let argument = after.deref(ctx).get_argument(index);
             self.rewriter
                 .set_insertion_point(OpInsertionPoint::BeforeOperation(node));
-            let value = self.bind(ctx, &loc, argument, ty, carrier);
-            self.rewriter.replace_value_uses_with(ctx, result, value);
+            let value = self.bind(ctx, &loc, argument, carrier);
+            replace_converted(ctx, &mut self.rewriter, &loc, result, value);
         }
         self.rewriter
             .set_insertion_point(OpInsertionPoint::AtBlockEnd(before));
@@ -276,7 +279,7 @@ impl ControlFlowConverter<'_> {
             BrOp::new(ctx, dest, operands).get_operation()
         };
         insert(ctx, &mut self.rewriter, branch, &loc);
-        self.rewriter.erase_operation(ctx, node);
+        erase_converted(ctx, &mut self.rewriter, node);
         for node in nested {
             self.lower_node(ctx, node)?;
         }
@@ -347,12 +350,12 @@ impl ControlFlowConverter<'_> {
             BrOp::new(ctx, dest, operands).get_operation()
         };
         insert(ctx, &mut self.rewriter, branch, &loc);
-        self.rewriter.erase_operation(ctx, terminator);
+        erase_converted(ctx, &mut self.rewriter, terminator);
         Ok(())
     }
 
     /// Retype each argument of `block` to how its value arrives, and bind
-    /// its uses to the value cast back ([`Self::bind`]).
+    /// its readers to the value it stands for ([`Self::bind`]).
     fn convert_arguments(
         &mut self,
         ctx: &mut Context,
@@ -363,41 +366,38 @@ impl ControlFlowConverter<'_> {
         let Some(first) = block.deref(ctx).get_head() else {
             return input_err!(loc.clone(), "a control-flow region's block is not empty");
         };
+        self.rewriter
+            .set_insertion_point(OpInsertionPoint::BeforeOperation(first));
         for argument in arguments {
             let ty = argument.get_type(ctx);
             let carrier = self.carrier(ctx, ty)?;
             let uses = argument.uses(ctx);
             self.rewriter.set_value_type(ctx, argument, carrier.ty(ctx));
-            self.rewriter
-                .set_insertion_point(OpInsertionPoint::BeforeOperation(first));
-            let value = self.bind(ctx, loc, argument, ty, carrier);
-            for used in uses {
-                argument.replace_use_with(ctx, used, &value);
-            }
+            let value = self.bind(ctx, loc, argument, carrier);
+            let readers = (argument, uses, ty);
+            replace_uses(ctx, &mut self.rewriter, loc, readers, value);
         }
         Ok(())
     }
 
-    /// The value of type `ty` the block argument `argument`, of
-    /// `carrier`'s type, stands for, at the insertion point: an aggregate
-    /// copied into fresh storage first, so the block owns its copy.
+    /// The converted value the block argument `argument`, of `carrier`'s
+    /// type, stands for: itself, or the fresh storage an aggregate is
+    /// copied into at the insertion point, so the block owns its copy.
     fn bind(
         &mut self,
         ctx: &mut Context,
         loc: &Location,
         argument: Value,
-        ty: TypeHandle,
         carrier: Carrier,
     ) -> Value {
-        let held = match carrier {
+        match carrier {
             Carrier::Value(_) => argument,
             Carrier::Aggregate(layout) => {
                 let fresh = entry_storage(ctx, &mut self.rewriter, self.entry, layout);
                 mem_copy(ctx, &mut self.rewriter, loc, fresh, argument, layout.size);
                 fresh
             }
-        };
-        self.cast_to(ctx, loc, held, ty)
+        }
     }
 
     /// The operands of an edge into `dest` carrying `values`, at the

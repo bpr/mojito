@@ -5,8 +5,8 @@
 //! It runs on the module after `lower-kgen-to-llvm`, before
 //! `lower-control-flow`, as upstream's pipeline orders them. Each op's
 //! operands are cast to the types the module's type converter gives them,
-//! and its result is the `llvm` value it computes, cast back for the ops
-//! that read it, so `reconcile-unrealized-casts` folds every pair. A value
+//! and its result is the `llvm` value it computes, cast back only for a
+//! reader yet to convert. A value
 //! lowers as the MIR lowering lowers the MIR form the op stands for, by
 //! the [`ScalarTy`] of its operands, so both lowerings compute the same
 //! lanes ([`arith`]):
@@ -72,7 +72,6 @@ use pliron::irbuild::IRStatus;
 use pliron::irbuild::dialect_conversion::{
     DialectConversion, DialectConversionRewriter, OperandsInfo, apply_dialect_conversion,
 };
-use pliron::irbuild::rewriter::Rewriter;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -126,7 +125,8 @@ use super::carried;
 use super::constants::{ConstantData, lowers_to_data, materialized, scalar_constant};
 use super::llvm_lowering_utils::{
     TRAP, byte_offset, cast, declare_function, declare_runtime, enclosing_function, entry_block,
-    entry_storage, insert, mem_copy, pointer, symbol_name, trap_if,
+    entry_storage, erase_converted, insert, mem_copy, pointer, replace_converted, symbol_name,
+    trap_if,
 };
 use super::type_converter::TypeConverter;
 use crate::lower::{LowerTy, ScalarTy, fastmath_attr};
@@ -240,7 +240,7 @@ impl DialectConversion for PopToLlvm<'_> {
         if let Some(value) = value {
             site.define(ctx, value)?;
         }
-        site.rewriter.erase_operation(ctx, op);
+        erase_converted(ctx, site.rewriter, op);
         Ok(())
     }
 }
@@ -619,8 +619,8 @@ impl Site<'_, '_> {
         }
     }
 
-    /// Give the op's result the value `value` computes, cast to the
-    /// result's type for the ops that read it.
+    /// Give the readers of the op's result the value `value` it computes
+    /// ([`replace_converted`]).
     fn define(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
         let result = self.op.deref(ctx).get_result(0);
         let ty = result.get_type(ctx);
@@ -630,8 +630,7 @@ impl Site<'_, '_> {
                 "whose result converts to other than the value it computes",
             ));
         }
-        let defined = cast(ctx, self.rewriter, &self.loc, value, ty);
-        self.rewriter.replace_value_uses_with(ctx, result, defined);
+        replace_converted(ctx, self.rewriter, &self.loc, result, value);
         Ok(())
     }
 

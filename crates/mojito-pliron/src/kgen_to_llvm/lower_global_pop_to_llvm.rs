@@ -44,7 +44,6 @@ use pliron::irbuild::IRStatus;
 use pliron::irbuild::dialect_conversion::{
     DialectConversion, DialectConversionRewriter, OperandsInfo, apply_dialect_conversion,
 };
-use pliron::irbuild::rewriter::Rewriter;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::location::Location;
 use pliron::op::Op;
@@ -69,8 +68,8 @@ use mojito_types::types::Ty;
 use super::carried;
 use super::constants::{ConstantData, is_constant, lowers_to_data, materialized};
 use super::llvm_lowering_utils::{
-    byte_offset, cast, declare_runtime, enclosing_function, entry_storage, insert, integer,
-    mem_copy, pointer, runtime_type, symbol_name,
+    byte_offset, declare_runtime, enclosing_function, entry_storage, erase_converted, insert,
+    integer, mem_copy, pointer, replace_converted, runtime_type, symbol_name,
 };
 use super::thunks::Thunks;
 use super::type_converter::TypeConverter;
@@ -170,9 +169,8 @@ impl DialectConversion for GlobalPopToLlvm<'_> {
         };
         let value = site.lower(ctx)?;
         let result = op.deref(ctx).get_result(0);
-        let defined = cast(ctx, site.rewriter, &site.loc, value, result.get_type(ctx));
-        site.rewriter.replace_value_uses_with(ctx, result, defined);
-        site.rewriter.erase_operation(ctx, op);
+        replace_converted(ctx, site.rewriter, &site.loc, result, value);
+        erase_converted(ctx, site.rewriter, op);
         Ok(())
     }
 }

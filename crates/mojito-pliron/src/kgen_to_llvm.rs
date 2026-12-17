@@ -38,6 +38,14 @@
 //! 7. `convert-debuginfo-to-llvm` ([`debug_info_to_llvm`]): each op's
 //!    location, to the one its debug information comes from.
 //!
+//! A value a conversion gives an op's result reaches its readers through
+//! [`llvm_lowering_utils::replace_converted`]: one yet to convert reads a
+//! cast of it, as MLIR's driver materializes one for a reader the
+//! conversion leaves, and [`llvm_lowering_utils::erase_converted`] erases
+//! that cast with its last reader. So a cast stands only between two
+//! passes, and `reconcile-unrealized-casts` finds none unless a pass left
+//! a reader.
+//!
 //! Before them, `guard-pointer-offsets` ([`guard_pointer_offsets`])
 //! checks each address a `pop.offset` derives before its first use, as the
 //! MIR lowering's pointer guards do; upstream has no such check.

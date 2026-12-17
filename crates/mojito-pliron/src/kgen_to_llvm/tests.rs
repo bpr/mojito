@@ -35,7 +35,9 @@ use mojito_native::native::target::{NativeTarget, Triple};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, nominal_type};
 
+use super::lower_control_flow::LowerControlFlowPass;
 use super::lower_kgen_to_llvm::LowerKgenToLlvmPass;
+use super::lower_pop_to_llvm::LowerPopToLlvmPass;
 use super::type_converter::TypeConverter;
 use super::{lower_program_to_llvm, lower_to_llvm};
 use crate::{PlironError, PlironErrorKind};
@@ -338,6 +340,33 @@ fn convert(program: MirProgram) -> Result<String, PlironError> {
         )
         .map_err(|error| super::refusal(&ctx, error))?;
     Ok(module.get_operation().disp(&ctx).to_string())
+}
+
+/// The casts `program` holds after each of `lower-kgen-to-llvm`,
+/// `lower-pop-to-llvm`, and `lower-control-flow`.
+fn casts_left(program: MirProgram) -> [usize; 3] {
+    let lowered = LoweredMir::verified(program).unwrap();
+    let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
+    let mut ctx = Context::new();
+    mojito_dialect::register(&mut ctx).unwrap();
+    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
+    let converter = Rc::new(TypeConverter::from_module(&ctx, module, &target).unwrap());
+    let passes: [Box<dyn Pass>; 3] = [
+        Box::new(LowerKgenToLlvmPass::new(
+            Rc::clone(&converter),
+            Vec::new(),
+            Rc::default(),
+        )),
+        Box::new(LowerPopToLlvmPass::new(Rc::clone(&converter))),
+        Box::new(LowerControlFlowPass::nested(converter)),
+    ];
+    passes.map(|mut pass| {
+        let mut analyses = AnalysisManager::default();
+        pass.run(module.get_operation(), &mut ctx, &mut analyses)
+            .unwrap_or_else(|error| panic!("{}", super::refusal(&ctx, error)));
+        let module = module.get_operation().disp(&ctx).to_string();
+        module.matches("unrealized_conversion_cast").count()
+    })
 }
 
 /// The construct the pass alone refuses in `program`.
@@ -713,6 +742,63 @@ fn lower_structured(program: MirProgram) -> String {
         assert!(!module.contains(leftover), "`{leftover}` is left: {module}");
     }
     module
+}
+
+/// The sum of registers 0 and 0 into register `dest`.
+fn doubled(dest: u32) -> MirInstr {
+    MirInstr::BinOp {
+        op: mojito_ast::ast::InfixOp::Add,
+        dest: Reg(dest),
+        a: Reg(0),
+        b: Reg(0),
+        resolved: None,
+        raises: None,
+        refined_bound: None,
+        fastmath: None,
+    }
+}
+
+/// R3215's probe: a conversion casts a value back only for a reader it
+/// leaves. The first leaves the sum, which reads the argument and which the
+/// call reads; nothing casts the call's result, which the return reads, or
+/// the sum nothing reads.
+#[test]
+fn a_conversion_casts_only_for_the_readers_it_leaves() {
+    let mut program = calling(declaration(1, index()));
+    let caller = &mut program.functions[0].1;
+    let MirInstr::Call { args, .. } = &mut caller.body.instrs[0].instr else {
+        panic!("the caller's body is its call");
+    };
+    *args = vec![Reg(2)];
+    caller.body.instrs.splice(
+        0..0,
+        mojito_mir::mir::unlocated(vec![doubled(2), doubled(3)]),
+    );
+    caller.reg_types.insert(2, index());
+    caller.reg_types.insert(3, index());
+    caller.n_regs = 4;
+    assert_eq!(casts_left(program), [2, 0, 0]);
+}
+
+/// A value an edge carries folds its casts where the edge lowers, so none
+/// is left for `reconcile-unrealized-casts`.
+#[test]
+fn lowering_an_edge_leaves_no_cast() {
+    let program = structured(
+        vec![index(), i1()],
+        index(),
+        &[(2, index()), (3, index())],
+        vec![choice(
+            2,
+            1,
+            block(vec![doubled(3)], MirTerm::Yield(vec![Reg(3)])),
+            block(Vec::new(), MirTerm::Yield(vec![Reg(0)])),
+        )],
+        MirTerm::Return(Some(Reg(2))),
+    );
+    let [_, after_pop, after_control_flow] = casts_left(program);
+    assert!(after_pop > 0);
+    assert_eq!(after_control_flow, 0);
 }
 
 /// `R3190`'s probe: an `if` branches on its condition into its two arms,

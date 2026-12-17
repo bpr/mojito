@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects cast every converted result back to its
+  old type, read or not, and kept the casts until
+  `reconcile-unrealized-casts`. A conversion now casts a value only for a
+  reader it leaves, as MLIR's does, and erases the cast with its last
+  reader. A 16-fold `trait_defaults` lowers in 1,455 ms rather than 1,701
+  and 305 MB of heap rather than 355, and the object code it emits is
+  unchanged (R3215).
+
 - The lowering through the dialects imported the module the round trip
   exports, so each op owned one span per result and each value a name the
   lowering never read, and a first pass, `locate-ops`, then rewrote every

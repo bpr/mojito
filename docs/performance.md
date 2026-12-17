@@ -2215,4 +2215,5 @@ met. Method, phases, and causes are in
 
 R3214 then imported each op at one location without names: the 16-fold
 `trait_defaults` alone went from 4.41 to 3.51 in time and from 2.88 to
-2.75 in heap. R3216 reruns the lanes.
+2.75 in heap. R3215 then cast a converted value only for a reader its
+conversion leaves: 2.96 in time and 2.36 in heap. R3216 reruns the lanes.
