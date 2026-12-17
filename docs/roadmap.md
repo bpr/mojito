@@ -1562,8 +1562,8 @@ track.
     (W1.25) from it.
   - Done when the instances of fixtures with no parameters export to the
     text `mono` prints and the census is written.
-  - Waits on the owner's approval of the crate edge from `mojito-native` to
-    `mojito-dialect`.
+  - The owner approved the crate edge from `mojito-native` to
+    `mojito-dialect` (2026-12-17).
   - Depends on R3240 (W1.16).
   - Model: Fable, Planned.
 
@@ -1708,8 +1708,8 @@ track.
     not change.
   - Done when each such body of the chosen fixtures loads to the `Op`s the
     MIR loader gives.
-  - Waits on the owner's approval of the crate edge from `mojito-vm` to
-    `mojito-dialect`.
+  - The owner approved the crate edge from `mojito-vm` to `mojito-dialect`
+    (2026-12-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

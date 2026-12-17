@@ -330,10 +330,10 @@ the back of the pipeline to the front.
    - What `mono` decides without reading a body is shared by both.
 5. **Exit criterion 3 is carried to R3251 (W1.27)** at its limits, 1.20 in time
    and 1.30 in heap. Step 3 closes on its other criteria.
-6. **Two crate edges need the owner's word first**, as `AGENTS.md` asks of a
-   new one: `mojito-native` to `mojito-dialect` (R3241, W1.17) and `mojito-vm` to
-   `mojito-dialect` (R3252, W1.28). Both point up the crate list, so the DAG
-   allows them. Both are optional, behind a `dialect` feature, until
+6. **Two new crate edges, approved by the owner on 2026-12-17**, as `AGENTS.md`
+   asks of a new one: `mojito-native` to `mojito-dialect` (R3241, W1.17) and
+   `mojito-vm` to `mojito-dialect` (R3252, W1.28). Both point up the crate list,
+   so the DAG allows them. Both are optional, behind a `dialect` feature, until
    R3256 (W1.32).
 7. **R3256 (W1.32) is the commitment point**, where A4 was. It makes `pliron` a
    required dependency, and never LLVM. Until then MIR is the waist.
@@ -365,7 +365,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.14 | R3238 | `lower-arg-conventions` and the symbol passes before it. `lower-memory` is shown to change nothing there. | 13, 2, and 1 goldens. Import directly behind the elaborator. | W1.13 |
 | W1.15 | R3239 | An op for `ScalarCast`, upstream's `pop.cast`, which a symbolic `Scalar` test keeps in 4 library bodies. | The 4 bodies round-trip. | none |
 | W1.16 | R3240 | Import a package body into a built module on demand. | The 15 bodies that fail alone import beside their callees, or each is explained. | W1.15 |
-| W1.17 | R3241 | The elaborator's scaffold: worklist, instance keys, region clone, direct calls. Every other construct is refused by name. Adds the edge `mojito-native -> mojito-dialect`. | Programs with no parameters match `mono`. A census of refusals corrects W1.18 to W1.25. | W1.16; waits on the owner's approval of the crate edge from `mojito-native` to `mojito-dialect` |
+| W1.17 | R3241 | The elaborator's scaffold: worklist, instance keys, region clone, direct calls. Every other construct is refused by name. Adds the edge `mojito-native -> mojito-dialect`. | Programs with no parameters match `mono`. A census of refusals corrects W1.18 to W1.25. | W1.16 |
 | W1.18 | R3242 | Parameter uses in types, attributes, and constants. | Generic functions over scalars match. | W1.17 |
 | W1.19 | R3243 | Struct instances and their lifecycle members. | `collections_many` has no such refusal. | W1.18 |
 | W1.20 | R3244 | Compile-time control flow. | `comptime if` and `comptime for` fixtures match. | W1.18 |
@@ -376,7 +376,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.25 | R3249 | Removed arguments, and a failed instance's notes. | Errors have the same text and location. | W1.20, W1.21, W1.22, W1.23, W1.24 |
 | W1.26 | R3250 | Switch `--native-lowering dialects` to the new elaborator. **The concrete import ends.** | No new refusal over the corpus. `import_concrete_for_lowering` is deleted. | W1.14, W1.25 |
 | W1.27 | R3251 | Judge criterion 3 at 1.20 and 1.30, and record the whole paths beside it. | Both lanes recorded. Met, or each cause left is a Depends of W1.31. | W1.1, W1.26 |
-| W1.28 | R3252 | The VM loads a `kgen.func` with no region, as upstream's `FunctionIRBytecode::compile` does. Adds the edge `mojito-vm -> mojito-dialect`. | `Op` streams equal the MIR loader's. | none; waits on the owner's approval of the crate edge from `mojito-vm` to `mojito-dialect` |
+| W1.28 | R3252 | The VM loads a `kgen.func` with no region, as upstream's `FunctionIRBytecode::compile` does. Adds the edge `mojito-vm -> mojito-dialect`. | `Op` streams equal the MIR loader's. | none |
 | W1.29 | R3253 | Its regions and vectors. | `Op` streams equal over the chosen fixtures. | W1.28 |
 | W1.30 | R3254 | `run` and compile-time fragments load dialect bodies, behind the feature. | Same output and traps. `run` within 1.10 of today's time. | W1.26, W1.29 |
 | W1.31 | R3255 | The dialect path becomes native production. | Parity through it, with criterion 3 met. | W1.27 |
