@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3291**.
+Next free ID: **R3292**.
 
 ## Ordered Work
 
@@ -1236,23 +1236,6 @@ release carries it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3198 Nobody has measured whether the hand-written dialect
-  definitions repeat enough to generate**
-
-  `docs/pliron-future.md` ("Recommendation for dialect definitions") says to
-  build a definition generator once accessors, builders, and verifiers
-  repeat. `crates/mojito-dialect` now holds 82 ops, 34 types, and 27
-  attributes in about 32,000 lines.
-  - Count, per op, the code that follows one pattern: operand and result
-    accessors, builders, operand-segment handling, type constraints, and
-    verifiers.
-  - Record the counts and the decision in `docs/notes/dialect-lowering.md`
-    §Definition generator: a Mojito build-time generator now, or not yet,
-    with the count that would change it.
-  - File the generator's slices if the decision is to build it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3199 The legality check is Mojito's own walker, where upstream's
   is Pliron's `check_dialect_legality`**
 
@@ -1264,6 +1247,22 @@ release carries it.
     `legality.rs`.
   - Waits on a Pliron release carrying #337.
   - Depends on R3187.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3291 The dialect ops are defined by hand, where upstream's are
+  generated from ODS definitions**
+
+  R3198 counted 90 hand-written ops and decided against a generator for now.
+  It pays for itself at about 150
+  (`docs/notes/dialect-lowering.md` §Definition generator).
+  - Count the hand-written ops again with the command in that section.
+  - At 150 or more, plan the generator and file its slices. It belongs in
+    Pliron if the maintainer takes it
+    (`docs/pliron-future.md`, "Recommendation for dialect definitions").
+  - Below 150, record the count there. If no stage R3287 plans adds more
+    ops, move the question to `docs/non-goals.md`.
+  - Depends on R3266 (the last of W3's new ops), R3287 (what is left above
+    `lit` once W4 has landed).
   - Model: Opus, Not Planned.
 
 ### Move The Waist To The Dialects

@@ -336,7 +336,8 @@ to start. The criteria:
    corpus aggregate (measured 2026-12-17, met for memory and not for time:
    §Measurement);
 4. the default build is unchanged;
-5. the definition-generator decision is recorded below.
+5. the definition-generator decision is recorded below (recorded
+   2026-12-17: not yet, §Definition generator).
 
 ## Slices
 
@@ -372,7 +373,7 @@ Depends.
 | Step 5's stages | R3218 (landed 2026-12-17) | The stages that end the import from MIR, W1 to W5 of `docs/pliron-backend-pivot-plan.md`, filed on the roadmap's `waist` track. The concrete import ends at R3250 (W1.26). |
 | Small programs | R3225 (landed 2026-12-17) | One `types::ExportContext` holds each type and expression the lowering exports, so each exports once. The type converter reads the part of a struct declaration a value needs (`lit::structs::export_struct_type`), and `lower-kgen-to-llvm` a function's at its op (`export::export_function_declaration`). `guard-pointer-offsets` reads an op's effects only where a root or a check is in play. Less the import, the sampled fixtures sum to 1.13 times the MIR lowering's time rather than 1.26 (§Measurement, "What R3225 saved"). Over 328 programs at `O0` the object files are byte-identical. |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
-| Definition generator | R3198 | Measure how uniform the hand-written definitions are; decide. |
+| Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
 
 ## Measurement
@@ -825,7 +826,99 @@ temporary probes, not the harness.
 
 ## Definition generator
 
-Not yet measured (R3198).
+**Not yet** (R3198, 2026-12-17). Count again at 150 hand-written ops; there
+are 90.
+
+### What was counted
+
+`crates/mojito-dialect` holds 22,136 code lines outside its tests, comments
+and blank lines left out. It defines 128 ops, 34 types, and 27 attributes,
+and registers `builtin.module` beside them. Four macros define 38 of the ops
+(`lane_op!` 20, `scalar_op!` 10, `index_op!` 6, `reduce_op!` 2). The other 90
+are written out, in 5,055 code lines:
+
+| Part of a definition | Ops or items | Code lines | What could write it |
+|---|---|---|---|
+| `#[pliron_op]` and its interface list | 90 ops, 19 distinct lists | 806 | A definition file would hold the same facts |
+| Builder that passes its arguments to `new_op` | 33 | 111 | A generator |
+| Builder that also sets attributes | 31 | 367 | A generator |
+| Builder that computes something | 12 | 195 | Hand |
+| Attribute accessor, one read | 36 | 252 | Pliron's derive, today |
+| Attribute accessor that decodes or refuses | 7 | 78 | Hand |
+| Other accessors and helpers | 38 | 159 | Mostly hand |
+| Effects (`SideEffects`, `MemoryEffectsInterface`, `ScalarEffects`) | 73 impls on 45 ops | 438 | One macro, today |
+| Other interfaces (control flow, calls, functions) | 28 impls | 346 | Hand |
+| Verifier | 79 | 2,143 | See below |
+| `impl` lines around the functions | 80 | 160 | Goes with its contents |
+
+- **Accessors.** Pliron 0.20 already generates operand, result, and attribute
+  accessors from `#[pliron_op]`'s `operands`, `results`, and `attributes`
+  fields. No definition uses them. The definitions read an operand by its
+  number in 30 places.
+- **Operand segments.** No op uses `OperandSegmentInterface`. The four call
+  ops split their operands through the one `RaiseEdgeInterface`. Upstream
+  declares `AttrSizedOperandSegments` on one op of its 186 in these four
+  dialects, so segments are no reason for a generator.
+- **Types and attributes.** Every one is a derive with no verifier of its
+  own, in 536 code lines. Five hold a closed enum whose Rust mirror is
+  written twice more, to import and to export it (182 code lines).
+
+### What the verifiers check
+
+The definitions refuse a malformed op at 264 places. 180 of them state what
+an ODS constraint states:
+
+| Refusal | Places |
+|---|---|
+| An operand, result, or attribute is of a type class | 77 |
+| An attribute is present and of its kind | 48 |
+| Two types match, or one is the other's element | 28 |
+| The parent or the body's ops are of a kind | 15 |
+| A count of operands, results, or regions | 12 |
+| Anything else: bounds, symbols, control flow, values | 84 |
+
+By op, 67 of the 128 have a verifier made of such constraints alone: the 38
+the macros define and 29 of the hand-written ones, in 666 code lines. 11 more
+have no verifier. The other 50 need code with or without a generator. ODS
+leaves upstream in the same place: 75 of its 186 ops set `hasVerifier` or
+`hasRegionVerifier`, and 48 declare a builder by hand.
+
+### The decision
+
+- A generator alone would remove the 64 uniform builders (478 lines) and the
+  29 declarable verifiers (666), 1,144 in all. Its definition files would
+  name about 190 operands, results, and attributes to do it, which leaves
+  about 950, or 10.6 per hand-written op.
+- The files of `pliron-derive` that write accessors and interface impls alone
+  (`derive_op.rs` and `derive_entity.rs`) are 800 code lines. A generator adds
+  a schema, builders, a vocabulary of type constraints, and a build step. Put
+  at twice that, 1,600 lines, it pays for itself at 150 hand-written ops.
+  The factor of two is an estimate, the other numbers are counts.
+- The other uniform lines, 690 of accessors and effects, need no generator.
+  Pliron's fields and one shared macro in `effects.rs`, in place of
+  `simd_effects!` and `atomic_effects!`, would take them.
+- The count can get there. Upstream has about 80 ops in these dialects that
+  Mojito lacks, some 50 of them in `lit`, where stage W3 of
+  `docs/pliron-backend-pivot-plan.md` adds its slots, references, and
+  ownership ops. R3291 counts again once W3 and W4 have landed.
+- Upstream's definitions are generated, so hand-written ones stay a
+  difference from its structure until then. A generator would still best live
+  in Pliron (`docs/pliron-future.md`, "Recommendation for dialect
+  definitions").
+
+### Counting again
+
+This prints the hand-written ops, the number to hold against 150. An op a
+macro defines is indented, so it is not counted:
+
+```sh
+rg -c '^#\[pliron_op\(' crates/mojito-dialect/src | awk -F: '{ n += $2 } END { print n }'
+```
+
+The line counts and the sorting of the refusals came from temporary probes.
+A refusal a helper makes counts once, and toward each op whose verifier
+reaches the helper. The whole-module symbol checks and the control-flow edge
+checks are no op's verifier and are left out of the sorting by op.
 
 ## Verification per slice
 

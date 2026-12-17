@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The Pliron dialects' ops stay defined by hand for now. Of 128 ops, 90 are
+  written out, and a generator would remove fewer lines than it takes to
+  write until there are about 150. `docs/notes/dialect-lowering.md`
+  §Definition generator holds the counts, and R3291 counts again once the
+  later stages have added their ops. No program compiles differently
+  (R3198).
+
 - The move of the compiler's internal representation from MIR to the Pliron
   dialects is staged in `docs/pliron-backend-pivot-plan.md` and filed on the
   roadmap's `waist` track, one entry per session. The lowering through the

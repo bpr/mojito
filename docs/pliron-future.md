@@ -73,7 +73,8 @@ cite them.
    ops to Pliron's `llvm` dialect, beside the MIR-to-LLVM lowering and
    checked against it. Its decisions, exit criteria, and slices are in
    [`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), its
-   slices in the roadmap's `lowering` track.
+   slices in the roadmap's `lowering` track. The generator was measured on
+   2026-12-17 and is not worth building yet (R3291 counts again).
 4. A Pliron bytecode, so packages can hold dialect IR. Stage W5 of step 5 is
    its only reader, so it comes after the other stages. R3288 (W5.1) waits on a
    Pliron release that carries one.
@@ -695,6 +696,9 @@ onto code Mojito already has:
    several dialects, as Mojo does. Until then, keep hand-written definitions
    uniform (one `#[pliron_op]` style, operand segments and verifiers done
    the same way everywhere), so a later generator replaces them mechanically.
+   Counted on 2026-12-17 (R3198), Mojito's 90 hand-written ops are too few:
+   a generator pays for itself at about 150
+   (`docs/notes/dialect-lowering.md` §Definition generator).
 2. **Let the front-end work order the dialects, not the framework.** The note
    suggests `hlcf`, then `pop`, then `kgen`, then `lit`, to exercise Pliron
    feature by feature. For Mojito, the first Pliron-shaped artifact is the
