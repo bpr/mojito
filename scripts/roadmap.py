@@ -139,7 +139,9 @@ class Roadmap:
         leaving out every entry `waiting` holds.
 
         `roots` defaults to every open entry in file order; a track or a task
-        list narrows it, and prerequisites still come from anywhere.
+        list narrows it, and prerequisites still come from anywhere. A held
+        root is skipped whole, so a track whose entries all wait pulls in no
+        other track's work.
         """
         order: list[Entry] = []
         state: dict[str, str] = {}
@@ -153,9 +155,10 @@ class Roadmap:
             state[e.id] = "done"
             order.append(e)
 
-        for root in self.open() if roots is None else roots:
-            visit(root)
         held = self.waiting()
+        for root in self.open() if roots is None else roots:
+            if root.id not in held:
+                visit(root)
         return [e for e in order if not e.standing and e.id not in held]
 
     def track_roots(self, track: str | None) -> list[Entry] | None:
@@ -311,8 +314,8 @@ def main() -> int:
         entries = rm.by_id()
         for ident, by in rm.waiting().items():
             e = entries[ident]
-            why = e.waits_on if e.waits_on else "depends on " + ", ".join(by)
-            print(f"{e.describe()}\n         waits on {why}")
+            why = f"waits on {e.waits_on}" if e.waits_on else "held by " + ", ".join(by)
+            print(f"{e.describe()}\n         {why}")
         return 0
     if args.cmd in ("show", "deps"):
         entry = rm.find(args.id)
