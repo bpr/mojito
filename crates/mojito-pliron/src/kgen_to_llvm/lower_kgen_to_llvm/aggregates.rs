@@ -50,7 +50,7 @@ use super::super::llvm_lowering_utils::{
     replace_converted, store_value,
 };
 use super::{KgenToLlvm, enclosing_function, refusal, variants};
-use crate::lower::{LowerTy, contract_abi, contract_target_disagreement, lower_ty};
+use crate::lower::{LowerTy, contract_abi, contract_target_disagreement};
 
 /// Whether `op` is one of the struct or variant ops or gaps the pass
 /// converts.
@@ -133,18 +133,11 @@ impl AggregateSite<'_, '_> {
             let composed = self.struct_layout(ctx, &elements)?;
             return self.store_fields(ctx, &composed, &elements, fields);
         }
-        let declarations = self.pass.converter.declarations();
-        let Some((declaration, _)) = declarations.struct_instance(&ty) else {
+        let Some(declared) = self.pass.converter.struct_fields(&ty) else {
             return Err(self.refuse(ctx, &format!("of `{ty}`, which declares no struct")));
         };
-        let field_tys: Vec<Ty> = declaration
-            .fields
-            .iter()
-            .map(|(_, ty)| ty.clone())
-            .collect();
-        let held = declarations.register_field(&declaration.name).is_some();
         match self.lowered(&ty)? {
-            LowerTy::Scalar(scalar) if held => match fields {
+            LowerTy::Scalar(scalar) if declared.held => match fields {
                 [field] => {
                     let handle = scalar.handle(ctx);
                     Ok(cast(ctx, self.rewriter, &self.loc, *field, handle))
@@ -153,8 +146,8 @@ impl AggregateSite<'_, '_> {
             },
             LowerTy::ZeroSized => self.undef(ctx, result),
             LowerTy::Aggregate { .. } => {
-                let composed = self.struct_layout(ctx, &field_tys)?;
-                self.store_fields(ctx, &composed, &field_tys, fields)
+                let composed = self.struct_layout(ctx, &declared.tys)?;
+                self.store_fields(ctx, &composed, &declared.tys, fields)
             }
             LowerTy::Scalar(_) => Err(self.refuse(ctx, &format!("of `{ty}`, held as a scalar"))),
         }
@@ -237,12 +230,11 @@ impl AggregateSite<'_, '_> {
         };
         let result = self.result_type(ctx);
         let mut base_ty = self.pass.converter.ty(ctx, base.get_type(ctx))?;
-        let declarations = self.pass.converter.declarations();
-        let held = declarations
-            .struct_instance(&base_ty)
-            .is_some_and(|(declaration, _)| {
-                declarations.register_field(&declaration.name).is_some()
-            });
+        let held = self
+            .pass
+            .converter
+            .struct_fields(&base_ty)
+            .is_some_and(|declared| declared.held);
         match self.lowered(&base_ty)? {
             LowerTy::Scalar(scalar) if held => {
                 let handle = scalar.handle(ctx);
@@ -254,23 +246,14 @@ impl AggregateSite<'_, '_> {
         while let TyKind::Ref(reference) = base_ty.kind() {
             base_ty = reference.referent.clone();
         }
-        let Some((declaration, _)) = declarations.struct_instance(&base_ty) else {
+        let Some(declared) = self.pass.converter.struct_fields(&base_ty) else {
             return Err(self.refuse(ctx, &format!("of `{base_ty}`, which declares no struct")));
         };
-        let Some(position) = declaration
-            .fields
-            .iter()
-            .position(|(name, _)| *name == field)
-        else {
+        let Some(position) = declared.names.iter().position(|name| *name == field) else {
             return Err(self.refuse(ctx, &format!("of `{base_ty}`, which has no `{field}`")));
         };
-        let field_tys: Vec<Ty> = declaration
-            .fields
-            .iter()
-            .map(|(_, ty)| ty.clone())
-            .collect();
-        let offset = self.struct_layout(ctx, &field_tys)?.offsets[position];
-        self.read_at(ctx, *base, offset, &field_tys[position])
+        let offset = self.struct_layout(ctx, &declared.tys)?.offsets[position];
+        self.read_at(ctx, *base, offset, &declared.tys[position])
     }
 
     /// `mojito.closure_make`: the `{ invoke, env }` callable of its callee
@@ -429,14 +412,10 @@ impl AggregateSite<'_, '_> {
 
     /// How the native ABI holds a value of the MIR type `ty`.
     pub(super) fn lowered(&self, ty: &Ty) -> Result<LowerTy> {
-        lower_ty(
-            &self.function,
-            ty,
-            &self.pass.converter.layout(),
-            self.pass.converter.declarations(),
-            None,
-        )
-        .map_err(|error| super::carried(self.loc.clone(), error))
+        self.pass
+            .converter
+            .lower_mir(&self.function, ty)
+            .map_err(|error| super::carried(self.loc.clone(), error))
     }
 
     /// The composed layout of fields of the types `fields`.

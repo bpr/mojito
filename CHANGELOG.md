@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects gave every op a copy of its source
+  location, call chain included, and worked out types, struct layouts, and
+  each op's form again at every op. Each location is now held once in the
+  context, as MLIR's are, and the types and layouts are cached. The path
+  costs 1.67 times the MIR-to-LLVM lowering's time rather than 4.37, and
+  1.73 times its heap rather than 2.88, counting the two changes below.
+  Step 3's budget is still not met, and
+  `docs/notes/dialect-lowering.md` names each cause left. The object code
+  is unchanged (R3216).
+
 - The lowering through the dialects cast every converted result back to its
   old type, read or not, and kept the casts until
   `reconcile-unrealized-casts`. A conversion now casts a value only for a

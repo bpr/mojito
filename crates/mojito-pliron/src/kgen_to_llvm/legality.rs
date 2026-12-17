@@ -70,5 +70,5 @@ impl DialectLegality for LlvmLegality {
 
 /// Whether `dialect` may remain after the lowering: `llvm` or `builtin`.
 fn is_legal_dialect(dialect: &DialectName) -> bool {
-    matches!(dialect.to_string().as_str(), "llvm" | "builtin")
+    matches!(dialect.as_ref(), "llvm" | "builtin")
 }

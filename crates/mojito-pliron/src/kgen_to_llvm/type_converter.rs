@@ -7,12 +7,13 @@
 //! (`docs/notes/dialect-lowering.md`, decision 4).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::rc::Rc;
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
 use pliron::location::Location;
 use pliron::r#type::TypeHandle;
+use pliron::utils::table::HMap;
 use pliron_llvm::types::{PointerType, StructLayout, StructType};
 
 use mojito_dialect::export::export_declarations;
@@ -23,6 +24,7 @@ use mojito_native::native::target::NativeTarget;
 use mojito_types::param_expr::ParamContext;
 use mojito_types::types::Ty;
 
+use crate::PlironError;
 use crate::lower::{LowerTy, lower_ty};
 
 /// The type converter of one module: its declarations, which the layout
@@ -35,8 +37,12 @@ pub struct TypeConverter {
     params: ParamContext,
     structs: StructFieldIndex,
     target: NativeTarget,
-    exported: RefCell<HashMap<TypeHandle, Ty>>,
-    lowered: RefCell<HashMap<TypeHandle, LowerTy>>,
+    exported: RefCell<HMap<TypeHandle, Ty>>,
+    lowered: RefCell<HMap<TypeHandle, LowerTy>>,
+    /// The same, by the MIR type a field or a lane has.
+    lowered_mir: RefCell<HMap<Ty, LowerTy>>,
+    /// The fields of each struct type, `None` for a type no struct declares.
+    fields: RefCell<HMap<Ty, Option<Rc<StructFields>>>>,
 }
 
 impl TypeConverter {
@@ -58,6 +64,8 @@ impl TypeConverter {
             target: target.clone(),
             exported: RefCell::default(),
             lowered: RefCell::default(),
+            lowered_mir: RefCell::default(),
+            fields: RefCell::default(),
         })
     }
 
@@ -101,17 +109,47 @@ impl TypeConverter {
         if let Some(lowered) = self.lowered.borrow().get(&ty) {
             return Ok(lowered.clone());
         }
-        let exported = self.ty(ctx, ty)?;
-        let lowered = lower_ty(
-            function,
-            &exported,
-            &self.layout(),
-            &self.declarations,
-            None,
-        )
-        .map_err(|error| super::carried(Location::Unknown, error))?;
+        let lowered = self
+            .lower_mir(function, &self.ty(ctx, ty)?)
+            .map_err(|error| super::carried(Location::Unknown, error))?;
         self.lowered.borrow_mut().insert(ty, lowered.clone());
         Ok(lowered)
+    }
+
+    /// How the native ABI represents a value of the MIR type `ty` in the
+    /// function `function` ([`lower_ty`]).
+    pub fn lower_mir(&self, function: &str, ty: &Ty) -> Result<LowerTy, PlironError> {
+        if let Some(lowered) = self.lowered_mir.borrow().get(ty) {
+            return Ok(lowered.clone());
+        }
+        let lowered = lower_ty(function, ty, &self.layout(), &self.declarations, None)?;
+        self.lowered_mir
+            .borrow_mut()
+            .insert(ty.clone(), lowered.clone());
+        Ok(lowered)
+    }
+
+    /// The fields of the struct the MIR type `ty` is an instance of.
+    pub fn struct_fields(&self, ty: &Ty) -> Option<Rc<StructFields>> {
+        if let Some(fields) = self.fields.borrow().get(ty) {
+            return fields.clone();
+        }
+        let fields = self
+            .declarations
+            .struct_instance(ty)
+            .map(|(declaration, _)| {
+                let (names, tys) = declaration.fields.iter().cloned().unzip();
+                Rc::new(StructFields {
+                    names,
+                    tys,
+                    held: self
+                        .declarations
+                        .register_field(&declaration.name)
+                        .is_some(),
+                })
+            });
+        self.fields.borrow_mut().insert(ty.clone(), fields.clone());
+        fields
     }
 
     /// The LLVM type of a value of the dialect type `ty` in the function
@@ -137,6 +175,16 @@ impl TypeConverter {
     }
 }
 
+/// The fields of a declared struct, which upstream's `!kgen.struct` type
+/// holds itself.
+pub struct StructFields {
+    pub names: Vec<String>,
+    pub tys: Vec<Ty>,
+    /// Whether a value of the struct is its one field
+    /// ([`MirDeclarations::register_field`]).
+    pub held: bool,
+}
+
 /// Whether `ty` is the empty struct a zero-sized value converts to:
 /// upstream's `isEmptyType`, which `dropEmptyStructArguments` drops from a
 /// signature.
@@ -146,7 +194,7 @@ pub fn is_empty(ctx: &Context, ty: TypeHandle) -> bool {
 
 /// Whether `ty` is an `llvm` dialect type, which converts to itself.
 pub fn is_llvm_type(ctx: &Context, ty: TypeHandle) -> bool {
-    ty.deref(ctx).get_type_id().dialect.to_string() == "llvm"
+    ty.deref(ctx).get_type_id().dialect.as_ref() == "llvm"
 }
 
 /// `!llvm.struct<()>`.

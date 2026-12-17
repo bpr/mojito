@@ -210,11 +210,14 @@ impl Guards<'_> {
                 Vec::new()
             };
             derived.extend(own);
+            if derived.is_empty() {
+                continue;
+            }
             let holds_address = self
                 .converter
                 .ty(ctx, result.get_type(ctx))
                 .map_or(true, |ty| !lane_type(&ty));
-            if !derived.is_empty() && holds_address {
+            if holds_address {
                 self.roots.insert(result, derived);
             }
         }

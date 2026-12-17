@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3218**.
+Next free ID: **R3224**.
 
 ## Ordered Work
 
@@ -1191,26 +1191,132 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3216 The lowering through the dialects costs 4.4 times the
-  MIR-to-LLVM lowering's time and 2.9 times its heap, where step 3's exit
-  criterion 3 allows 1.20 and 1.30**
+- [ ] **R3219 Each pointer check the lowering through the dialects writes
+  has a trap region of its own, where the MIR-to-LLVM lowering shares one
+  trap block per function**
 
-  R3214 and R3215 (landed 2026-12-17) took the two largest causes, which
-  brought `trait_defaults` ×16 to 2.96 and 2.36. This entry reruns the
-  measurement after them and finds what is left.
-  - Rerun both lanes by the commands in `docs/notes/dialect-lowering.md`
-    §Measurement and update its tables.
-  - Probe: the import and the final `verify-module` alone take 552 ms on
-    `trait_defaults` ×16, 1.13 times the whole MIR lowering.
-  - Probe: the imported module alone holds 152 MB there, 1.17 times the
-    MIR lowering's peak, 49 MB of it locations: a Pliron op owns its
-    call-site chain, which MLIR uniques (`docs/pliron-future.md`,
-    "Pliron-side work", item 8).
-  - Probe: that final verification takes 334 ms, where the MIR path's
-    takes 109 ms over 12% fewer ops; nobody has explained the difference.
-  - Done when the criterion is met, or the note names each cause left with
-    its share and the entry that owns it.
-  - Depends on R3214 and R3215.
+  `guard-pointer-offsets` traps through an `hlcf.if` for each of a check's
+  two statuses, and `lower-control-flow` gives each its own blocks,
+  constant, call, and branches. The MIR lowering's `trap_block`
+  (`crates/mojito-pliron/src/lower/arith.rs`) writes one block per trap
+  category in each function.
+  - Probe: on `trait_defaults` ×16 the pass adds 45,058 ops for 2,816
+    checks, and the final module holds about 22,500 ops the MIR path's
+    does not: 10% more to convert and verify, about 25 ms of 490.
+  - Those regions are also a seventh of the ops alive at the heap's peak
+    (R3220).
+  - Lever: write a check as one op that names its trap category, which
+    `lower-control-flow` lowers to a branch into the function's one block
+    for that category. `llvm_lowering_utils::trap_if`, the division and
+    variant traps, can use the same op.
+  - The trap's source location must stay the access's, as both paths give
+    it today.
+  - Done when both paths' final modules hold about as many `llvm.br` and
+    `llvm.call` ops on that input, and the note's focused table is rerun.
+  - Found while landing R3216 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3220 A quarter of the module's ops are casts between two of the
+  lowering's passes, so it peaks at 1.6 times the MIR-to-LLVM lowering's
+  size**
+
+  `lower-kgen-to-llvm` casts a converted value for each reader a later pass
+  converts. On `trait_defaults` ×16 the module holds 333,972 ops after
+  `lower-global-pop-to-llvm`, 81,913 of them casts, where the MIR path
+  builds its 210,037 and no more.
+  - Pliron keeps ops in one arena that doubles, so passing 262,144 ops
+    costs 64 MiB at once: 0.52 of the heap ratio's 1.73 there. Below that
+    count the ratio would be about 1.21, under the 1.30 limit.
+  - The ops must fall by about 72,000 for that. The regions R3219 removes
+    are up to 45,000 of them.
+  - First count the casts by the op that reads each and by type. A cast
+    between two spellings of one LLVM type, or one a pass could read
+    through, need not be written.
+  - Smaller programs pay it too: `hello` is at 2.65 and `add` at 2.43.
+  - Found while landing R3216 (2026-12-17).
+  - Depends on R3219 (which removes part of the same peak).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3221 `lower-pop-to-llvm` and `reconcile-unrealized-casts` run over
+  the whole module, where upstream nests them on each `llvm.func`**
+
+  Upstream's `buildLowerToLLVMPipeline`
+  (`Mojo/lib/Compiler/ObjectCompiler/KGENToLLVMPipeline.cpp`) adds
+  `lower-pop-to-llvm`, `lower-control-flow`, and
+  `reconcile-unrealized-casts` as one run of passes nested on
+  `LLVMFuncOp`, so each function goes through all three before the next
+  starts. Mojito nests `lower-control-flow` alone.
+  - Nest all three as one group in `kgen_to_llvm::lower_to_llvm`.
+    `lower-pop-to-llvm` declares the runtime and libc functions it calls
+    in the module, which a pass nested on a function may not: read where
+    upstream declares them first.
+  - Probe: the final `verify-module` of `trait_defaults` ×16 takes 168 ms,
+    and 113 ms after the module is cloned into a fresh context, as the
+    passes leave a function's ops scattered over the arena's reused slots.
+    The MIR path's takes 108 and 88. About 45 ms is that scatter.
+  - Whether nesting gathers the ops is not measured. If it does not, record
+    that in the note with what is left.
+  - Found while landing R3216 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3222 The lowering through the dialects walks the finished module
+  for legality twice**
+
+  `llvm-legality-ops` runs before `reconcile-unrealized-casts` only so a
+  leftover op is refused by its own name rather than as a surviving cast,
+  and `llvm-legality` then checks every op again with its types and
+  attributes.
+  - Probe: the two take 19 and 29 ms on `trait_defaults` ×16, 0.10 of the
+    MIR lowering.
+  - Lever: ask for the leftover op only when the reconciliation refuses,
+    and keep the one full check.
+  - A refusal must keep the words it has today
+    (`crates/mojito-pliron/src/kgen_to_llvm/legality.rs`).
+  - Found while landing R3216 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3218 The lowering through the dialects imports its module from MIR,
+  where upstream's reads the IR its elaborator built, and no entry owns the
+  stages that would end the import**
+
+  The import is work only a path beside MIR does. On `trait_defaults` ×16
+  it takes 138 ms, 0.28 of the whole MIR-to-LLVM lowering, where exit
+  criterion 3 of `docs/notes/dialect-lowering.md` allows the dialect path
+  0.20 over it in all. The criterion cannot be met while the import stays.
+  - `docs/pliron-future.md` makes moving the waist its step 5, in the
+    stages of `docs/pliron-backend-pivot-plan.md`, "extended with the
+    parametric layer that plan lacks". Neither has roadmap entries.
+  - This entry is the planning alone: write that extension, beginning with
+    the stage that has the elaborator hand the lowering `kgen.func` ops,
+    and file each stage as entries of one session each.
+  - The plan says which stage ends the import, and whether criterion 3 is
+    judged before it.
+  - Step 4, a Pliron bytecode for packages, comes first in that document.
+    The plan says which stages need it.
+  - Found while landing R3216 (2026-12-17).
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3223 Pliron does not unique locations, so the lowering's ops hold
+  `#mojito.uniqued_loc`**
+
+  MLIR uniques every location in its context. A Pliron 0.20.0 op owns its
+  `Location`, call-site chain included, so the import for the lowering
+  gives each op a fused location whose one attribute is a key into the
+  context (`mojito_dialect::location::uniqued`), and
+  `convert-debuginfo-to-llvm` gives each op the owned location pliron-llvm
+  reads.
+  - `docs/pliron-future.md`, "Pliron-side work", item 8, has the request.
+  - Probe: `convert-debuginfo-to-llvm` takes 27 ms on `trait_defaults`
+    ×16, 0.05 of the MIR lowering, most of it copying locations out.
+  - Done when a release uniques them: delete `UniquedLocAttr`,
+    `LocationUniquer`, `uniqued`, and `uniqued_copy`, and its row in
+    `docs/notes/hlcf-dialect.md` §Gaps.
+  - Waits on a Pliron release with uniqued locations.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3198 Nobody has measured whether the hand-written dialect
@@ -1218,7 +1324,7 @@ release carries it.
 
   `docs/pliron-future.md` ("Recommendation for dialect definitions") says to
   build a definition generator once accessors, builders, and verifiers
-  repeat. `crates/mojito-dialect` now holds 82 ops, 34 types, and 26
+  repeat. `crates/mojito-dialect` now holds 82 ops, 34 types, and 27
   attributes in about 32,000 lines.
   - Count, per op, the code that follows one pattern: operand and result
     accessors, builders, operand-segment handling, type constraints, and

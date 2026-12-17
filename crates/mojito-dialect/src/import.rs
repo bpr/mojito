@@ -99,6 +99,7 @@
 //! holds yet, worded for the shadow it is in ([`Shadow`]), and import
 //! refuses every shape export would not give back.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
@@ -116,6 +117,7 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
+use pliron::utils::table::HMap;
 use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
@@ -164,7 +166,7 @@ use crate::lit::ops::{
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::import_struct;
 use crate::lit::traits::{import_trait, requirement_declaration};
-use crate::location::{Locate, arguments_location, op_location, own_location, span_location};
+use crate::location::{Locate, LocationUniquer, arguments_location, op_location, own_location};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
@@ -258,13 +260,18 @@ pub fn import_concrete_program(
 ///
 /// # Errors
 ///
-/// Every refusal of [`import_concrete_program`].
+/// Every refusal of [`import_concrete_program`], but that of a register
+/// count export would not give back.
 pub fn import_concrete_for_lowering(
     ctx: &mut Context,
     program: &LoweredMir,
     locate: Locate<'_>,
 ) -> Result<ModuleOp> {
-    import_concrete(ctx, program, locate, Detail::Lowering)
+    let built = Built {
+        locations: LocationUniquer::new(locate),
+        types: RefCell::default(),
+    };
+    import_concrete(ctx, program, locate, Detail::Lowering(&built))
 }
 
 /// The given name of register `reg`'s value, `r<N>`, which is already an
@@ -274,12 +281,21 @@ pub fn register_name(reg: u32) -> Identifier {
 }
 
 /// What an imported module keeps of MIR's spans and register numbers.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Detail {
+#[derive(Clone, Copy)]
+enum Detail<'a> {
     /// All of them, which export gives back.
     RoundTrip,
     /// What the lowering to LLVM reads ([`import_concrete_for_lowering`]).
-    Lowering,
+    Lowering(&'a Built<'a>),
+}
+
+/// What an import for the lowering builds once for a program.
+struct Built<'a> {
+    locations: LocationUniquer<'a>,
+    /// Each register type, as MLIR's parser builds a type it has seen by a
+    /// lookup. Equal types may spell a metadata the round trip keeps
+    /// differently, which no lowering reads.
+    types: RefCell<HMap<Ty, TypeHandle>>,
 }
 
 /// How a program crosses: where `locate` places its spans, the program it
@@ -288,7 +304,7 @@ enum Detail {
 struct Crossing<'a> {
     locate: Locate<'a>,
     shadow: Shadow,
-    detail: Detail,
+    detail: Detail<'a>,
 }
 
 /// The module standing for the lowered concrete `program`, in `detail`.
@@ -296,7 +312,7 @@ fn import_concrete(
     ctx: &mut Context,
     program: &LoweredMir,
     locate: Locate<'_>,
-    detail: Detail,
+    detail: Detail<'_>,
 ) -> Result<ModuleOp> {
     if program.declarations.imported.is_some() {
         return input_err_noloc!("a concrete program imports no package");
@@ -406,6 +422,9 @@ fn import_function(
 ) -> Result<Ptr<Operation>> {
     let name = name.as_str();
     refuse_unlowered(name, function)?;
+    if matches!(crossing.detail, Detail::RoundTrip) {
+        refuse_miscounted_registers(name, function)?;
+    }
     let body_signature = mojito_mir::mir::Signature::of(declaration);
     refuse_unsigned_slots(name, function, body_signature)?;
     let error_slot = match function.error_slot {
@@ -425,7 +444,7 @@ fn import_function(
     let entry_types = function
         .entry_regs
         .iter()
-        .map(|reg| register_type(ctx, name, function, *reg))
+        .map(|reg| register_type(ctx, name, function, crossing, *reg))
         .collect::<Result<Vec<_>>>()?;
     let results = vec![import_type(ctx, &body_signature.ret_ty())?];
     let function_type = FunctionType::get(ctx, entry_types, results).into();
@@ -523,6 +542,12 @@ fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
             "`{name}` keeps unbound calls or uncleaned splices, which a finished body has not"
         );
     }
+    Ok(())
+}
+
+/// Refuse a body whose register count export, which counts the registers
+/// its values name, would not give back.
+fn refuse_miscounted_registers(name: &str, function: &MirFunction) -> Result<()> {
     let bound = mojito_mir::mir::register_bound(function);
     if function.n_regs != bound {
         return input_err_noloc!(
@@ -619,7 +644,7 @@ impl BodyImport<'_, '_> {
     /// Record `value` as `reg`'s, which no other value defines, and name
     /// it after `reg` where a reader finds it by its name.
     fn define(&mut self, ctx: &Context, reg: Reg, value: Value) -> Result<()> {
-        if self.crossing.detail == Detail::RoundTrip
+        if matches!(self.crossing.detail, Detail::RoundTrip)
             || self.function.error_slot == Some(ErrorSlot::Address(reg))
         {
             value.set_name(ctx, Some(register_name(reg.0)));
@@ -651,7 +676,7 @@ impl BodyImport<'_, '_> {
     /// The types registers `regs` hold, each of which must record one.
     fn types(&self, ctx: &Context, regs: &[Reg]) -> Result<Vec<TypeHandle>> {
         regs.iter()
-            .map(|reg| register_type(ctx, self.name, self.function, *reg))
+            .map(|reg| register_type(ctx, self.name, self.function, self.crossing, *reg))
             .collect()
     }
 
@@ -719,7 +744,7 @@ impl BodyImport<'_, '_> {
     fn block_location(&self, ctx: &Context, regs: &[Reg]) -> Location {
         match self.crossing.detail {
             Detail::RoundTrip => self.fused_spans(ctx, regs),
-            Detail::Lowering => Location::Unknown,
+            Detail::Lowering(_) => Location::Unknown,
         }
     }
 
@@ -729,29 +754,28 @@ impl BodyImport<'_, '_> {
     fn defining_location(&self, ctx: &Context, results: &[Reg]) -> Location {
         match self.crossing.detail {
             Detail::RoundTrip => self.fused_spans(ctx, results),
-            Detail::Lowering => self.one_location(ctx, results),
+            Detail::Lowering(built) => self.one_location(ctx, built, results),
         }
     }
 
     /// Give `terminator`, which returns `returned`, if anything, its one
     /// location for the lowering; the round trip's has none.
     fn locate_terminator(&self, ctx: &Context, terminator: Ptr<Operation>, returned: Option<Reg>) {
-        if self.crossing.detail == Detail::Lowering {
-            let location = self.one_location(ctx, returned.as_slice());
+        if let Detail::Lowering(built) = self.crossing.detail {
+            let location = self.one_location(ctx, built, returned.as_slice());
             terminator.deref_mut(ctx).set_loc(location);
         }
     }
 
     /// The location the instruction being imported is at, else the first
     /// span `regs` have, else `?`.
-    fn one_location(&self, ctx: &Context, regs: &[Reg]) -> Location {
-        let locate = self.crossing.locate;
+    fn one_location(&self, ctx: &Context, built: &Built<'_>, regs: &[Reg]) -> Location {
         match self.at {
-            Some(loc) => own_location(ctx, locate, loc),
+            Some(loc) => built.locations.own(ctx, loc),
             None => regs
                 .iter()
                 .find_map(|reg| self.function.spans.0.get(&reg.0))
-                .map_or(Location::Unknown, |span| span_location(ctx, locate, span)),
+                .map_or(Location::Unknown, |span| built.locations.span(ctx, span)),
         }
     }
 
@@ -777,7 +801,7 @@ fn import_block<'a>(
     for instruction in &block.instrs {
         body.at = instruction.loc.as_ref().or(enclosing);
         let op = import_instruction(ctx, body, instruction)?;
-        if body.crossing.detail == Detail::RoundTrip {
+        if matches!(body.crossing.detail, Detail::RoundTrip) {
             locate_op(ctx, body, op, instruction.loc.as_ref());
         }
         op.insert_at_back(into, ctx);
@@ -1109,7 +1133,7 @@ fn import_atomic(
         (false, Some(_)) => return refuse("defines a value its op does not yield"),
     };
     let typed = |ctx: &Context| match dest {
-        Some(dest) => register_type(ctx, name, body.function, dest),
+        Some(dest) => register_type(ctx, name, body.function, body.crossing, dest),
         None => input_err_noloc!("`{name}`'s `atomic {mnemonic}` yields no value its op defines"),
     };
     let operation = match (op, address, values.as_slice(), failure) {
@@ -1156,7 +1180,7 @@ fn import_foreign_call(
         other => return input_err_noloc!("{}", body.refusal(other)),
     };
     let results = dest
-        .map(|dest| register_type(ctx, body.name, body.function, dest))
+        .map(|dest| register_type(ctx, body.name, body.function, body.crossing, dest))
         .into_iter()
         .collect::<Result<Vec<_>>>()?;
     let operation = match instruction {
@@ -1187,7 +1211,8 @@ fn import_simd_instruction(
 ) -> Result<Ptr<Operation>> {
     let name = body.name;
     let mnemonic = instruction_mnemonic(instruction);
-    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, name, body.function, *dest);
+    let typed =
+        |ctx: &Context, dest: &Reg| register_type(ctx, name, body.function, body.crossing, *dest);
     let refuse = |what: &str| input_err_noloc!("`{name}`'s `{mnemonic}` {what}");
     let at_result_slots = |dest: &Reg, dtype: &SimdDtype, width: &SimdWidth| {
         body.function
@@ -1323,7 +1348,9 @@ fn import_comptime_instruction(
     body: &mut BodyImport<'_, '_>,
     instruction: &MirInstr,
 ) -> Result<Ptr<Operation>> {
-    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let typed = |ctx: &Context, dest: &Reg| {
+        register_type(ctx, body.name, body.function, body.crossing, *dest)
+    };
     let (op, dest) = match instruction {
         MirInstr::Rebind { dest, value } => {
             let ty = typed(ctx, dest)?;
@@ -1374,13 +1401,13 @@ fn import_lifecycle_instruction(
             );
         }
         MirInstr::CopyValue { dest, value, .. } => {
-            let ty = register_type(ctx, name, body.function, *dest)?;
+            let ty = register_type(ctx, name, body.function, body.crossing, *dest)?;
             let value = body.operand(*value)?;
             let op = ValueCopyOp::new(ctx, value, ty).get_operation();
             (op, std::slice::from_ref(dest))
         }
         MirInstr::MoveValue { dest, value, .. } => {
-            let ty = register_type(ctx, name, body.function, *dest)?;
+            let ty = register_type(ctx, name, body.function, body.crossing, *dest)?;
             let value = body.operand(*value)?;
             let op = ValueMoveOp::new(ctx, value, ty).get_operation();
             (op, std::slice::from_ref(dest))
@@ -1403,7 +1430,9 @@ fn import_aggregate_instruction(
     body: &mut BodyImport<'_, '_>,
     instruction: &MirInstr,
 ) -> Result<Ptr<Operation>> {
-    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let typed = |ctx: &Context, dest: &Reg| {
+        register_type(ctx, body.name, body.function, body.crossing, *dest)
+    };
     let (op, dest) = match instruction {
         MirInstr::MakeStruct { dest, fields } => {
             let ty = typed(ctx, dest)?;
@@ -1475,7 +1504,9 @@ fn import_array_instruction(
     body: &mut BodyImport<'_, '_>,
     instruction: &MirInstr,
 ) -> Result<Ptr<Operation>> {
-    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let typed = |ctx: &Context, dest: &Reg| {
+        register_type(ctx, body.name, body.function, body.crossing, *dest)
+    };
     let (op, dest) = match instruction {
         MirInstr::MakeArray { dest, elems } => {
             let ty = typed(ctx, dest)?;
@@ -1527,7 +1558,8 @@ fn import_scalar_instruction(
     instruction: &MirInstr,
 ) -> Result<Ptr<Operation>> {
     let name = body.name;
-    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, name, body.function, *dest);
+    let typed =
+        |ctx: &Context, dest: &Reg| register_type(ctx, name, body.function, body.crossing, *dest);
     let over_index = |reg: &Reg| {
         body.function
             .reg_types
@@ -1791,7 +1823,9 @@ fn import_memory_instruction(
     body: &mut BodyImport<'_, '_>,
     instruction: &MirInstr,
 ) -> Result<Ptr<Operation>> {
-    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let typed = |ctx: &Context, dest: &Reg| {
+        register_type(ctx, body.name, body.function, body.crossing, *dest)
+    };
     let (op, dest) = match instruction {
         // A named variable's allocation is located at a `NameLoc` of its
         // name around its span's location, which only export reads.
@@ -1800,7 +1834,7 @@ fn import_memory_instruction(
             let op = StackAllocationOp::new(ctx, ty).get_operation();
             let op = define_results(ctx, body, op, std::slice::from_ref(dest))?;
             if let Some(name) = name
-                && body.crossing.detail == Detail::RoundTrip
+                && matches!(body.crossing.detail, Detail::RoundTrip)
             {
                 let child_loc = Box::new(op.deref(ctx).loc().clone());
                 op.deref_mut(ctx).set_loc(Location::Named {
@@ -1897,7 +1931,9 @@ fn import_variant_instruction(
     body: &mut BodyImport<'_, '_>,
     instruction: &MirInstr,
 ) -> Result<Ptr<Operation>> {
-    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let typed = |ctx: &Context, dest: &Reg| {
+        register_type(ctx, body.name, body.function, body.crossing, *dest)
+    };
     let (op, dest) = match instruction {
         MirInstr::VariantBitcast {
             dest,
@@ -2036,7 +2072,7 @@ fn import_constant_instruction(
 ) -> Result<Ptr<Operation>> {
     let (op, dest) = match instruction {
         MirInstr::Const { dest, k } => {
-            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            let ty = register_type(ctx, body.name, body.function, body.crossing, *dest)?;
             let constant = import_constant(ctx, k, ty)?;
             (
                 ParamConstantOp::new(ctx, constant, ty).get_operation(),
@@ -2048,7 +2084,7 @@ fn import_constant_instruction(
             value,
             target,
         } => {
-            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            let ty = register_type(ctx, body.name, body.function, body.crossing, *dest)?;
             if import_type(ctx, target)? != ty {
                 return input_err_noloc!(
                     "`{}` materializes a literal at {target} into %r{}, typed otherwise (R1958)",
@@ -2063,12 +2099,12 @@ fn import_constant_instruction(
             )
         }
         MirInstr::StoreToMem { dest, src } => {
-            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            let ty = register_type(ctx, body.name, body.function, body.crossing, *dest)?;
             let value = body.operand(*src)?;
             (StoreToMemOp::new(ctx, value, ty).get_operation(), dest)
         }
         MirInstr::IsRunInComptimeInterpreter { dest } => {
-            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            let ty = register_type(ctx, body.name, body.function, body.crossing, *dest)?;
             (
                 IsRunInComptimeInterpreterOp::new(ctx, ty).get_operation(),
                 dest,
@@ -2079,7 +2115,7 @@ fn import_constant_instruction(
             inline_count,
             location,
         } => {
-            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            let ty = register_type(ctx, body.name, body.function, body.crossing, *dest)?;
             let count = import_constant(ctx, inline_count, IndexType::get(ctx).into())?;
             (
                 SourceLocOp::new(ctx, count, location, ty).get_operation(),
@@ -2408,12 +2444,21 @@ fn register_type(
     ctx: &Context,
     name: &str,
     function: &MirFunction,
+    crossing: Crossing<'_>,
     reg: Reg,
 ) -> Result<TypeHandle> {
-    function.reg_types.get(&reg.0).map_or_else(
-        || input_err_noloc!("`{name}`'s entry register %r{} has no type", reg.0),
-        |ty| import_type(ctx, ty),
-    )
+    let Some(ty) = function.reg_types.get(&reg.0) else {
+        return input_err_noloc!("`{name}`'s entry register %r{} has no type", reg.0);
+    };
+    let Detail::Lowering(built) = crossing.detail else {
+        return import_type(ctx, ty);
+    };
+    if let Some(handle) = built.types.borrow().get(ty) {
+        return Ok(*handle);
+    }
+    let handle = import_type(ctx, ty)?;
+    built.types.borrow_mut().insert(ty.clone(), handle);
+    Ok(handle)
 }
 
 /// The signature of a body MIR declares no function for (the module

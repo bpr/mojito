@@ -424,6 +424,7 @@ MIR form.
 | `mojito.comptime_list` | the `List` struct | `TyKind::ComptimeList`: 0. `std`: 0 registers | R3074 |
 | `mojito.meta_tuple`, `meta_list`, `meta_set`, `meta_dict` | the `Tuple`, `List`, `Set`, or `Dict` struct | a compile-time aggregate's meta-type, one per element (`ParamContext::value_list`) | R3074 |
 | `#mojito.span` | a `FileLineColLoc` | every location: a span's byte offsets and origin variable | R3152 |
+| `#mojito.uniqued_loc` | nothing: MLIR uniques every location | no MIR form: the import for the lowering to LLVM gives each op a fused location that holds a key to the context's one copy (R3216); the round trip builds none | R3223 (a Pliron release) |
 | `mojito_symbol`; a block's fused argument locations | a string `sym_name`; one location per block argument | every generator; every block with arguments | R3158 (a Pliron release) |
 | `mojito.body` (`mojito_body`) | the `byref_error` argument (and the `byref_error` input a concrete `kgen.func` drops), `RemoveUnusedParams`' clone | every body: 19,307, of which 2,096 module initializers. `std`: 2,450 | `error_slot` R3148; `removed_args` R3149; `callee_removed_args` R3103; `removed_params`, `callee_removed_params` R912 |
 | `mojito_declaration` | nothing: upstream's `kgen.func` keeps its concrete signature alone | every declared concrete body | R3203 |
@@ -509,6 +510,9 @@ generators hold more (§Module and functions):
   where upstream's pog holds the folded default's typed attribute (R3176).
 - **`#mojito.span`.** A location's byte offsets and origin variable,
   beside upstream's file, line, and column.
+- **`#mojito.uniqued_loc`.** A key to a location the context holds once,
+  on each op the lowering to LLVM reads, where an MLIR op points to its
+  uniqued location. A Pliron-side item.
 - **Block argument locations.** Pliron gives a block one location and
   MLIR each argument its own, so a block's location fuses one per
   argument. A Pliron-side item.

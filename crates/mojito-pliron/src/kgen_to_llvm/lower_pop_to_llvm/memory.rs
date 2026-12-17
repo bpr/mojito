@@ -289,14 +289,9 @@ impl Site<'_, '_> {
 
     /// How the native ABI holds a value of the MIR type `ty`.
     fn lowered_ty(&self, ty: &Ty) -> Result<LowerTy> {
-        crate::lower::lower_ty(
-            &self.function,
-            ty,
-            &self.converter.layout(),
-            self.converter.declarations(),
-            None,
-        )
-        .map_err(|error| carried(self.loc.clone(), error))
+        self.converter
+            .lower_mir(&self.function, ty)
+            .map_err(|error| carried(self.loc.clone(), error))
     }
 
     /// The layout of the MIR type `ty`.

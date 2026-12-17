@@ -21,6 +21,13 @@
 //! upstream's `callsite(callee at caller)`: the inner span named by the
 //! inlined function (`"callee"(span)`, a `NameLoc`) at the call's own
 //! location, itself such a chain when the call was inlined too.
+//!
+//! MLIR uniques each location, so a conversion copies a pointer. The ops
+//! the lowering to LLVM reads stand in for that: each holds a
+//! `#mojito.uniqued_loc` ([`uniqued`]), and a call's location is one to
+//! every op inlined at it ([`LocationUniquer`]).
+
+use std::cell::RefCell;
 
 use pliron::attribute::AttrObj;
 use pliron::combine::stream::position::SourcePosition;
@@ -28,13 +35,14 @@ use pliron::context::Context;
 use pliron::input_err_noloc;
 use pliron::location::{Location, Source};
 use pliron::result::Result;
-use pliron::uniqued_any;
+use pliron::uniqued_any::{self, Uniqued};
+use pliron::utils::table::HMap;
 
-use mojito_common::token::SourceSpan;
+use mojito_common::token::{SourceSpan, Span};
 use mojito_mir::mir::{InlinedAt, MirLoc, SourcePoint};
 
 use crate::kgen::pog::OptionalNumber;
-use crate::mojito::SpanAttr;
+use crate::mojito::{SpanAttr, UniquedLocAttr};
 
 /// Where a caller places a span's start: its line and column, `None` when
 /// no text holds it.
@@ -67,8 +75,83 @@ pub fn span_location(ctx: &Context, locate: Locate<'_>, (span, origin): &RegSpan
     }
 }
 
-/// The span `location` carries, `None` for `?`.
+/// The own locations of a program's ops ([`own_location`]), each held once
+/// by the context ([`uniqued`]).
+pub struct LocationUniquer<'a> {
+    locate: Locate<'a>,
+    built: RefCell<BuiltLocations>,
+}
+
+impl<'a> LocationUniquer<'a> {
+    pub fn new(locate: Locate<'a>) -> Self {
+        Self {
+            locate,
+            built: RefCell::default(),
+        }
+    }
+
+    /// The location of code at `loc`, its caller's one the context holds
+    /// too.
+    pub fn own(&self, ctx: &Context, loc: &MirLoc) -> Location {
+        let offsets: Vec<Span> = loc.spans().map(|span| span.span).collect();
+        if let Some((_, built)) = self
+            .built
+            .borrow()
+            .get(&offsets)
+            .and_then(|at| at.iter().find(|(built, _)| built == loc))
+        {
+            return built.clone();
+        }
+        let span = span_location(ctx, self.locate, &(loc.span.clone(), None));
+        let location = uniqued(
+            ctx,
+            match &loc.inlined_at {
+                None => span,
+                Some(frame) => inlined_at(frame, span, self.own(ctx, &frame.call)),
+            },
+        );
+        self.built
+            .borrow_mut()
+            .entry(offsets)
+            .or_default()
+            .push((loc.clone(), location.clone()));
+        location
+    }
+
+    /// The location of one register's span ([`span_location`]).
+    pub fn span(&self, ctx: &Context, span: &RegSpan) -> Location {
+        uniqued(ctx, span_location(ctx, self.locate, span))
+    }
+}
+
+/// `location` as the one copy of it `ctx` holds, which clones as a key:
+/// `fused<#mojito.uniqued_loc<location>>[]`.
+pub fn uniqued(ctx: &Context, location: Location) -> Location {
+    Location::Fused {
+        metadata: Some(UniquedLocAttr(Uniqued::new(ctx, location)).into()),
+        locations: Vec::new(),
+    }
+}
+
+/// The copy `ctx` holds of `location`, if it is a [`uniqued`] one.
+pub fn uniqued_copy(location: &Location) -> Option<Uniqued<Location>> {
+    match location {
+        Location::Fused {
+            metadata: Some(metadata),
+            ..
+        } => metadata
+            .downcast_ref::<UniquedLocAttr>()
+            .map(|location| location.0),
+        _ => None,
+    }
+}
+
+/// The span `location` carries, itself or the copy of it `ctx` holds,
+/// `None` for `?`.
 pub fn location_span(ctx: &Context, location: &Location) -> Result<Option<RegSpan>> {
+    if let Some(copy) = uniqued_copy(location) {
+        return location_span(ctx, copy.get(ctx));
+    }
     let Location::Fused {
         metadata: Some(metadata),
         locations,
@@ -153,13 +236,7 @@ pub fn own_location(ctx: &Context, locate: Locate<'_>, loc: &MirLoc) -> Location
     let Some(frame) = &loc.inlined_at else {
         return span;
     };
-    Location::CallSite {
-        callee: Box::new(Location::Named {
-            name: frame.callee.clone(),
-            child_loc: Box::new(span),
-        }),
-        caller: Box::new(own_location(ctx, locate, &frame.call)),
-    }
+    inlined_at(frame, span, own_location(ctx, locate, &frame.call))
 }
 
 /// An op's own location and the spans of its `count` results, from its
@@ -204,6 +281,22 @@ pub fn argument_spans(
             .map(|location| location_span(ctx, location))
             .collect(),
         _ => input_err_noloc!("a block's location fuses one location per argument, of {count}"),
+    }
+}
+
+/// Each location a [`LocationUniquer`] built, by the offsets of its frames'
+/// spans: most ops share theirs with another.
+type BuiltLocations = HMap<Vec<Span>, Vec<(MirLoc, Location)>>;
+
+/// `callsite("callee"(span) at call)`: code at `span` in the function
+/// `frame` names, inlined at a call located at `call`.
+fn inlined_at(frame: &InlinedAt, span: Location, call: Location) -> Location {
+    Location::CallSite {
+        callee: Box::new(Location::Named {
+            name: frame.callee.clone(),
+            child_loc: Box::new(span),
+        }),
+        caller: Box::new(call),
     }
 }
 
@@ -301,6 +394,39 @@ mod tests {
         assert!(argument_spans(&ctx, &location, 3).is_err());
         let none = arguments_location(&ctx, &PLACED, &[]);
         assert_eq!(argument_spans(&ctx, &none, 0).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_context_holds_each_location_once() {
+        let mut ctx = Context::new();
+        crate::register(&mut ctx).unwrap();
+        let span = |start, end| SourceSpan::new(Some("a.mojo".into()), (start, end));
+        let call = MirLoc::from(span(10, 12));
+        let uniquer = LocationUniquer::new(&PLACED);
+        let copy = |location: &Location| uniqued_copy(location).expect("one copy");
+
+        let plain = uniquer.own(&ctx, &MirLoc::from(span(1, 2)));
+        assert_eq!(
+            location_span(&ctx, &plain).unwrap(),
+            Some((span(1, 2), None))
+        );
+        assert_eq!(copy(&plain), copy(&uniquer.span(&ctx, &(span(1, 2), None))));
+
+        let first = uniquer.own(&ctx, &MirLoc::from(span(1, 2)).inlined("inner", &call));
+        let again = uniquer.own(&ctx, &MirLoc::from(span(1, 2)).inlined("inner", &call));
+        let other = uniquer.own(&ctx, &MirLoc::from(span(1, 2)).inlined("outer", &call));
+        assert_eq!(copy(&first), copy(&again));
+        assert_ne!(
+            copy(&first),
+            copy(&other),
+            "the inlined function names the frame"
+        );
+        for location in [&first, &other] {
+            let Location::CallSite { caller, .. } = copy(location).get(&ctx) else {
+                panic!("inlined code is at a call site");
+            };
+            assert_eq!(copy(caller), copy(&uniquer.own(&ctx, &call)));
+        }
     }
 
     #[test]

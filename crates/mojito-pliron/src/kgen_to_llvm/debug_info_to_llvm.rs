@@ -25,7 +25,10 @@ use pliron::location::{Location, Source};
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
-use pliron::uniqued_any;
+use pliron::uniqued_any::{self, UniquedKey};
+use pliron::utils::table::HMap;
+
+use mojito_dialect::location::uniqued_copy;
 
 use crate::debug::{dwarf_file_label, inlined_location};
 
@@ -48,18 +51,18 @@ impl Pass for DebugInfoToLlvmPass {
         ctx: &mut Context,
         _analyses: &mut AnalysisManager,
     ) -> Result<PassResult> {
-        let mut changed = false;
+        let mut state = (false, Converted::default());
         walk_op(
             ctx,
-            &mut changed,
+            &mut state,
             &WALKCONFIG_PREORDER_FORWARD,
             op,
-            |ctx, changed, node| match node {
+            |ctx, (changed, converted), node| match node {
                 IRNode::Operation(op) => {
-                    let location = op.deref(ctx).loc().clone();
-                    if !location.is_unknown() {
-                        let converted = convert(ctx, &location).unwrap_or(Location::Unknown);
-                        op.deref_mut(ctx).set_loc(converted);
+                    if !op.deref(ctx).loc().is_unknown() {
+                        let location = convert(ctx, converted, op.deref(ctx).loc());
+                        op.deref_mut(ctx)
+                            .set_loc(location.unwrap_or(Location::Unknown));
                         *changed = true;
                     }
                 }
@@ -71,27 +74,39 @@ impl Pass for DebugInfoToLlvmPass {
             },
         );
         let mut result = PassResult::default();
-        result.ir_changed = IRStatus::from(changed);
+        result.ir_changed = IRStatus::from(state.0);
         Ok(result)
     }
 }
 
+/// The conversion of each location the context holds once, which every op
+/// at it shares.
+type Converted = HMap<UniquedKey<Location>, Option<Location>>;
+
 /// `location` as the LLVM conversion reads it, `None` where nothing places
 /// it.
-fn convert(ctx: &Context, location: &Location) -> Option<Location> {
+fn convert(ctx: &Context, converted: &mut Converted, location: &Location) -> Option<Location> {
+    if let Some(copy) = uniqued_copy(location) {
+        if let Some(converted) = converted.get(&copy.key()) {
+            return converted.clone();
+        }
+        let location = convert(ctx, converted, copy.get(ctx));
+        converted.insert(copy.key(), location.clone());
+        return location;
+    }
     match location {
         Location::Unknown => None,
         Location::SrcPos { src, pos } => (pos.line > 0).then(|| Location::SrcPos {
             src: labeled(ctx, *src),
             pos: *pos,
         }),
-        Location::Fused { locations, .. } => {
-            locations.iter().find_map(|location| convert(ctx, location))
-        }
-        Location::Named { child_loc, .. } => convert(ctx, child_loc),
+        Location::Fused { locations, .. } => locations
+            .iter()
+            .find_map(|location| convert(ctx, converted, location)),
+        Location::Named { child_loc, .. } => convert(ctx, converted, child_loc),
         Location::CallSite { callee, caller } => {
-            let own = convert(ctx, callee);
-            let caller = convert(ctx, caller);
+            let own = convert(ctx, converted, callee);
+            let caller = convert(ctx, converted, caller);
             match callee.as_ref() {
                 Location::Named { name, .. } => inlined_location(name, own, caller),
                 _ => caller.or(own),

@@ -2937,10 +2937,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   The `mojito` module holds the body, declaration, struct, trait, and
   region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `TraitFnAttr`,
-  `SpanAttr`, `TryErrorSlotsAttr`, `ATTR_KEY_MOJITO_NEXT_VALUE`),
-  `location::{span_location, location_span,
+  `SpanAttr`, `UniquedLocAttr`, `TryErrorSlotsAttr`,
+  `ATTR_KEY_MOJITO_NEXT_VALUE`), `location::{span_location, location_span,
   arguments_location, argument_spans}` maps MIR spans to and from
-  locations, `inventory::{instruction_family, terminator_family, Family,
+  locations, `location::{LocationUniquer, uniqued, uniqued_copy}` holds
+  each location of the lowering's import once in the context,
+  `inventory::{instruction_family, terminator_family, Family,
   DIALECT_OPS, instruction_refusal, terminator_refusal}` is the closed
   registry, every form `elaborated_mir`'s own bodies hold registered and
   the rest refused by name, `inventory::registered_part` cuts a body to
@@ -3066,7 +3068,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `llvm_lowering_utils::{replace_converted, replace_uses}` give a converted
   value to its readers, cast back only for those yet to convert, and
   `erase_converted` erases a converted op with each cast it read last; and
-  `type_converter::TypeConverter` caches each type it converts.
+  `type_converter::TypeConverter` caches each type it converts, each MIR
+  type it lowers (`lower_mir`), and each struct's fields
+  (`struct_fields`, a `StructFields`).
   `measure::{shadow, ShadowRun, summarize, summary_tsv, Comparison, SHADOW,
   LOWERING, Sample, Spread, Row, Verdict, TIME_LIMIT, MEMORY_LIMIT}` times what the shadow adds per
   compile (import, verify, `operation_hash`, and `export::export_items`,

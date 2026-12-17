@@ -61,8 +61,10 @@ mod externs;
 mod memory;
 mod simd;
 
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::{IntegerType, Signedness};
@@ -78,6 +80,7 @@ use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed, TypedHandle};
+use pliron::utils::table::HMap;
 use pliron::value::Value;
 use pliron_llvm::attributes::FastmathFlagsAttr;
 use pliron_llvm::op_interfaces::BinArithOp;
@@ -195,10 +198,10 @@ impl DialectConversion for PopToLlvm<'_> {
     /// A scalar, vector, memory, atomic, or foreign op in an `llvm.func`,
     /// but a constant whose data is a global.
     fn can_convert_op(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        let Some(func) = enclosing_function(ctx, op) else {
+        let Some(form) = Form::of(ctx, op) else {
             return false;
         };
-        Form::of(ctx, op).is_some_and(|form| match form {
+        enclosing_function(ctx, op).is_some_and(|func| match form {
             Form::Constant => !lowers_to_data(ctx, self.converter, &symbol_name(ctx, func), op),
             _ => true,
         })
@@ -309,109 +312,95 @@ enum Form {
     LlvmIntrinsic,
 }
 
-/// Whether an operation is of one op.
-type IsOp = fn(Ptr<Operation>, &Context) -> bool;
+/// The form of each op the pass converts, found by the op, as MLIR's
+/// pattern applicator finds the patterns of an op by its name.
+static FORM_OF: LazyLock<HMap<TypeId, Form>> = LazyLock::new(|| FORMS.iter().copied().collect());
 
 /// Each op the pass converts, with its form.
-const FORMS: &[(IsOp, Form)] = &[
-    (Operation::is_op::<AddOp>, Form::Binary(InfixOp::Add)),
-    (Operation::is_op::<SubOp>, Form::Binary(InfixOp::Sub)),
-    (Operation::is_op::<MulOp>, Form::Binary(InfixOp::Mul)),
-    (Operation::is_op::<DivOp>, Form::Binary(InfixOp::Div)),
+const FORMS: &[(TypeId, Form)] = &[
+    (TypeId::of::<AddOp>(), Form::Binary(InfixOp::Add)),
+    (TypeId::of::<SubOp>(), Form::Binary(InfixOp::Sub)),
+    (TypeId::of::<MulOp>(), Form::Binary(InfixOp::Mul)),
+    (TypeId::of::<DivOp>(), Form::Binary(InfixOp::Div)),
+    (TypeId::of::<FloorDivOp>(), Form::Binary(InfixOp::FloorDiv)),
+    (TypeId::of::<ShlOp>(), Form::Binary(InfixOp::Shl)),
+    (TypeId::of::<ShrOp>(), Form::Binary(InfixOp::Shr)),
+    (TypeId::of::<SimdAndOp>(), Form::Binary(InfixOp::BitAnd)),
+    (TypeId::of::<SimdOrOp>(), Form::Binary(InfixOp::BitOr)),
+    (TypeId::of::<SimdXorOp>(), Form::Binary(InfixOp::BitXor)),
+    (TypeId::of::<IndexAddOp>(), Form::Binary(InfixOp::Add)),
+    (TypeId::of::<IndexSubOp>(), Form::Binary(InfixOp::Sub)),
+    (TypeId::of::<IndexMulOp>(), Form::Binary(InfixOp::Mul)),
+    (TypeId::of::<IndexDivSOp>(), Form::Binary(InfixOp::Div)),
+    (TypeId::of::<IndexAndOp>(), Form::Binary(InfixOp::BitAnd)),
+    (TypeId::of::<IndexShrSOp>(), Form::Binary(InfixOp::Shr)),
+    (TypeId::of::<CmpOp>(), Form::Compare),
+    (TypeId::of::<IndexCmpOp>(), Form::Compare),
+    (TypeId::of::<RemOp>(), Form::Lane(PopOp::Rem)),
+    (TypeId::of::<AbsOp>(), Form::Lane(PopOp::Abs)),
+    (TypeId::of::<RoundOp>(), Form::Lane(PopOp::Round)),
+    (TypeId::of::<FloorOp>(), Form::Lane(PopOp::Floor)),
+    (TypeId::of::<CeilOp>(), Form::Lane(PopOp::Ceil)),
+    (TypeId::of::<TruncOp>(), Form::Lane(PopOp::Trunc)),
+    (TypeId::of::<FmaOp>(), Form::Lane(PopOp::Fma)),
+    (TypeId::of::<MaxOp>(), Form::Lane(PopOp::Max)),
+    (TypeId::of::<MinOp>(), Form::Lane(PopOp::Min)),
+    (TypeId::of::<NegOp>(), Form::Neg),
+    (TypeId::of::<NotOp>(), Form::Not),
+    (TypeId::of::<CastOp>(), Form::Cast),
+    (TypeId::of::<SplatOp>(), Form::Splat),
+    (TypeId::of::<BitcastOp>(), Form::Bitcast),
+    (TypeId::of::<ShuffleOp>(), Form::Shuffle),
+    (TypeId::of::<SimdSelectOp>(), Form::SimdSelect),
+    (TypeId::of::<ExtractElementOp>(), Form::Extract),
+    (TypeId::of::<InsertElementOp>(), Form::Insert),
+    (TypeId::of::<ReduceAndOp>(), Form::Reduce(InfixOp::BitAnd)),
+    (TypeId::of::<ReduceOrOp>(), Form::Reduce(InfixOp::BitOr)),
+    (TypeId::of::<PopSelectOp>(), Form::Select),
+    (TypeId::of::<CastToBuiltinOp>(), Form::Identity),
+    (TypeId::of::<CastFromBuiltinOp>(), Form::Identity),
+    (TypeId::of::<DTypeToUi8Op>(), Form::Identity),
+    (TypeId::of::<DTypeFromUi8Op>(), Form::Identity),
+    (TypeId::of::<StringSizeOp>(), Form::StringSize),
+    (TypeId::of::<StringAddressOp>(), Form::StringAddress),
+    (TypeId::of::<OperatorCallOp>(), Form::OperatorCall),
+    (TypeId::of::<ParamConstantOp>(), Form::Constant),
+    (TypeId::of::<IsRunInComptimeInterpreterOp>(), Form::Constant),
+    (TypeId::of::<StackAllocationOp>(), Form::StackAllocation),
     (
-        Operation::is_op::<FloorDivOp>,
-        Form::Binary(InfixOp::FloorDiv),
-    ),
-    (Operation::is_op::<ShlOp>, Form::Binary(InfixOp::Shl)),
-    (Operation::is_op::<ShrOp>, Form::Binary(InfixOp::Shr)),
-    (Operation::is_op::<SimdAndOp>, Form::Binary(InfixOp::BitAnd)),
-    (Operation::is_op::<SimdOrOp>, Form::Binary(InfixOp::BitOr)),
-    (Operation::is_op::<SimdXorOp>, Form::Binary(InfixOp::BitXor)),
-    (Operation::is_op::<IndexAddOp>, Form::Binary(InfixOp::Add)),
-    (Operation::is_op::<IndexSubOp>, Form::Binary(InfixOp::Sub)),
-    (Operation::is_op::<IndexMulOp>, Form::Binary(InfixOp::Mul)),
-    (Operation::is_op::<IndexDivSOp>, Form::Binary(InfixOp::Div)),
-    (
-        Operation::is_op::<IndexAndOp>,
-        Form::Binary(InfixOp::BitAnd),
-    ),
-    (Operation::is_op::<IndexShrSOp>, Form::Binary(InfixOp::Shr)),
-    (Operation::is_op::<CmpOp>, Form::Compare),
-    (Operation::is_op::<IndexCmpOp>, Form::Compare),
-    (Operation::is_op::<RemOp>, Form::Lane(PopOp::Rem)),
-    (Operation::is_op::<AbsOp>, Form::Lane(PopOp::Abs)),
-    (Operation::is_op::<RoundOp>, Form::Lane(PopOp::Round)),
-    (Operation::is_op::<FloorOp>, Form::Lane(PopOp::Floor)),
-    (Operation::is_op::<CeilOp>, Form::Lane(PopOp::Ceil)),
-    (Operation::is_op::<TruncOp>, Form::Lane(PopOp::Trunc)),
-    (Operation::is_op::<FmaOp>, Form::Lane(PopOp::Fma)),
-    (Operation::is_op::<MaxOp>, Form::Lane(PopOp::Max)),
-    (Operation::is_op::<MinOp>, Form::Lane(PopOp::Min)),
-    (Operation::is_op::<NegOp>, Form::Neg),
-    (Operation::is_op::<NotOp>, Form::Not),
-    (Operation::is_op::<CastOp>, Form::Cast),
-    (Operation::is_op::<SplatOp>, Form::Splat),
-    (Operation::is_op::<BitcastOp>, Form::Bitcast),
-    (Operation::is_op::<ShuffleOp>, Form::Shuffle),
-    (Operation::is_op::<SimdSelectOp>, Form::SimdSelect),
-    (Operation::is_op::<ExtractElementOp>, Form::Extract),
-    (Operation::is_op::<InsertElementOp>, Form::Insert),
-    (
-        Operation::is_op::<ReduceAndOp>,
-        Form::Reduce(InfixOp::BitAnd),
-    ),
-    (Operation::is_op::<ReduceOrOp>, Form::Reduce(InfixOp::BitOr)),
-    (Operation::is_op::<PopSelectOp>, Form::Select),
-    (Operation::is_op::<CastToBuiltinOp>, Form::Identity),
-    (Operation::is_op::<CastFromBuiltinOp>, Form::Identity),
-    (Operation::is_op::<DTypeToUi8Op>, Form::Identity),
-    (Operation::is_op::<DTypeFromUi8Op>, Form::Identity),
-    (Operation::is_op::<StringSizeOp>, Form::StringSize),
-    (Operation::is_op::<StringAddressOp>, Form::StringAddress),
-    (Operation::is_op::<OperatorCallOp>, Form::OperatorCall),
-    (Operation::is_op::<ParamConstantOp>, Form::Constant),
-    (
-        Operation::is_op::<IsRunInComptimeInterpreterOp>,
-        Form::Constant,
-    ),
-    (Operation::is_op::<StackAllocationOp>, Form::StackAllocation),
-    (
-        Operation::is_op::<StackAllocLifetimeStartOp>,
+        TypeId::of::<StackAllocLifetimeStartOp>(),
         Form::LifetimeMarker,
     ),
     (
-        Operation::is_op::<StackAllocLifetimeEndOp>,
+        TypeId::of::<StackAllocLifetimeEndOp>(),
         Form::LifetimeMarker,
     ),
-    (Operation::is_op::<PopLoadOp>, Form::Load),
-    (Operation::is_op::<PopStoreOp>, Form::Store),
-    (Operation::is_op::<ArrayGepOp>, Form::ArrayGep),
-    (Operation::is_op::<VariantBitcastOp>, Form::VariantBitcast),
-    (Operation::is_op::<OffsetOp>, Form::Offset),
-    (Operation::is_op::<PointerToIndexOp>, Form::PointerToIndex),
-    (Operation::is_op::<PointerBitcastOp>, Form::Retype),
-    (Operation::is_op::<RefToPointerOp>, Form::Retype),
-    (Operation::is_op::<PointerConvertOp>, Form::Retype),
-    (Operation::is_op::<ArrayCreateOp>, Form::ArrayCreate),
-    (Operation::is_op::<ArrayRepeatOp>, Form::ArrayRepeat),
-    (Operation::is_op::<ArrayGetOp>, Form::ArrayGet),
-    (Operation::is_op::<ArrayReplaceOp>, Form::ArrayReplace),
-    (Operation::is_op::<PopAtomicRmwOp>, Form::Atomic),
-    (Operation::is_op::<PopAtomicCmpxchgOp>, Form::Atomic),
-    (Operation::is_op::<PopFenceOp>, Form::Atomic),
-    (Operation::is_op::<ExternalCallOp>, Form::ExternalCall),
-    (Operation::is_op::<CallLlvmIntrinsicOp>, Form::LlvmIntrinsic),
+    (TypeId::of::<PopLoadOp>(), Form::Load),
+    (TypeId::of::<PopStoreOp>(), Form::Store),
+    (TypeId::of::<ArrayGepOp>(), Form::ArrayGep),
+    (TypeId::of::<VariantBitcastOp>(), Form::VariantBitcast),
+    (TypeId::of::<OffsetOp>(), Form::Offset),
+    (TypeId::of::<PointerToIndexOp>(), Form::PointerToIndex),
+    (TypeId::of::<PointerBitcastOp>(), Form::Retype),
+    (TypeId::of::<RefToPointerOp>(), Form::Retype),
+    (TypeId::of::<PointerConvertOp>(), Form::Retype),
+    (TypeId::of::<ArrayCreateOp>(), Form::ArrayCreate),
+    (TypeId::of::<ArrayRepeatOp>(), Form::ArrayRepeat),
+    (TypeId::of::<ArrayGetOp>(), Form::ArrayGet),
+    (TypeId::of::<ArrayReplaceOp>(), Form::ArrayReplace),
+    (TypeId::of::<PopAtomicRmwOp>(), Form::Atomic),
+    (TypeId::of::<PopAtomicCmpxchgOp>(), Form::Atomic),
+    (TypeId::of::<PopFenceOp>(), Form::Atomic),
+    (TypeId::of::<ExternalCallOp>(), Form::ExternalCall),
+    (TypeId::of::<CallLlvmIntrinsicOp>(), Form::LlvmIntrinsic),
 ];
 
 impl Form {
     /// The form of `op`, if the pass converts it: a `pop.load` or
     /// `pop.store` carrying an ordering is an atomic one.
     fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
-        let form = FORMS
-            .iter()
-            .find(|(is, _)| is(op, ctx))
-            .map(|(_, form)| *form);
-        match form {
+        let op_type = Operation::get_op_dyn(op, ctx).as_ref().as_any().type_id();
+        match FORM_OF.get(&op_type).copied() {
             Some(Self::Load | Self::Store) if is_atomic_access(ctx, op) => Some(Self::Atomic),
             form => form,
         }

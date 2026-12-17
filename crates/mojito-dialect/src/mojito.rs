@@ -20,7 +20,9 @@ use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
     pliron_attr, pliron_type,
 };
+use pliron::location::Location;
 use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
 
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::pog::{ConstraintKey, OptionalNumber};
@@ -210,6 +212,18 @@ pub struct SpanAttr {
     pub end: u64,
     pub origin: OptionalNumber,
 }
+
+/// `mojito.uniqued_loc<L>`: the location `L`, which its context holds once.
+///
+/// MLIR uniques every location in its context, so an op's is one pointer.
+/// A Pliron op owns its location, so an op the lowering to LLVM reads
+/// carries this as the metadata of a fused location of nothing else
+/// ([`crate::location::uniqued`]).
+#[pliron_attr(name = "mojito.uniqued_loc", format = "`<` $0 `>`", verifier = "succ")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct UniquedLocAttr(pub Uniqued<Location>);
 
 /// `mojito.try_error_slots<[…]>`: per `except` region of a `lit.try`, the
 /// register holding the address of the error slot its raises fill.

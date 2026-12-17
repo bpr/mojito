@@ -112,7 +112,9 @@ production path. Retiring that lowering is step 5's decision.
      counterpart for, runs first (decision 4). After R3196
      `convert-debuginfo-to-llvm` runs last, as upstream's does. Since
      R3214 the import gives each op the one location an MLIR op has, which
-     a Mojito pass, `locate-ops`, did first from R3196 on.
+     a Mojito pass, `locate-ops`, did first from R3196 on, and since R3216
+     it holds that location once in the context, as MLIR does
+     (`#mojito.uniqued_loc`, R3223).
      `legalize-pop-operations` is left out: after R3194 no fixture needs
      a `pop` op rewritten through another type, as the lane lowering
      computes a `Float16` lane at `f64` itself, and the module doc of
@@ -328,15 +330,23 @@ Depends.
 | Foreign | R3195 (landed 2026-12-16) | In `lower-pop-to-llvm`, as upstream's POP lowering converts them: the atomic ops (`lower_pop_to_llvm/atomics.rs`), an atomic `pop.load` or `pop.store`, `pop.atomic_rmw`, `pop.atomic_cmpxchg`, and `pop.fence`, to LLVM's atomics at the orderings, scopes, kinds, and alignments `lower/atomics.rs` gives them (one set of helpers, `lower::{closed_ordering, sync_scope, llvm_ordering, rmw_kind, scalar_bytes}`), a `not_atomic` access the plain one; `pop.external_call` (`lower_pop_to_llvm/externs.rs`) to an `llvm.call` of its libc callee, declared once in the module by its C prototype or runtime row, each integer resized to its C kind as `lower/externs.rs` resizes it; and `pop.call_llvm_intrinsic` (`lower_pop_to_llvm/simd.rs`) to an `llvm.call_intrinsic` mangled by its overloaded vectors or lanes, as `lower_llvm_intrinsic` calls it. A value loaded or stored through an address moves as `copy_value` moves it, a `bool` vector's packed bytes alone. Over the 2,178 parity fixtures 2,146 run as their rows pin, 27 are refused for a `Variant` op (R3208), four do not elaborate, and one diverges as the MIR path does (R2896). |
 | Variants | R3208 (landed 2026-12-17) | Each as `lower/variants.rs` lowers its MIR form: `kgen.variant_create`, `kgen.variant_is`, `kgen.variant_get`, and the `mojito.variant_tag`, `mojito.variant_take`, and `mojito.variant_copy` gaps in `lower-kgen-to-llvm` (`lower_kgen_to_llvm/variants.rs`), over storage holding the `i32` tag and the payload at the native ABI's offset, a payload constructed in place by the `__moveinit__` or `__copyinit__` the op names and a `kgen.variant_get` of another tag trapping through `mjrt_trap`; `pop.variant_bitcast` in `lower-pop-to-llvm`, the payload's address. `pop.variant_discr_gep`, in no concrete program, is left for the legality check. Over the 2,178 parity fixtures 2,173 run as their rows pin, four do not elaborate (R3180, R3204, R3205), and one diverges as the MIR path does (R2896). |
 | Debug info | R3196 (landed 2026-12-17) | `locate-ops` (`kgen_to_llvm/locate_ops.rs`), first, gives each op the one location an MLIR op has: its own, its nearest located region op's, or that of the register it defines or returns. Every conversion gives it to the ops it writes, entry storage excepted, and `convert-debuginfo-to-llvm` (`kgen_to_llvm/debug_info_to_llvm.rs`), upstream's last pass, makes it the location pliron-llvm builds subprograms, line tables, and inlined frames from (R3214 moved `locate-ops` into the import): an unplaced span is none, and an absolute path is its file name. Over 334 fixtures compiled on both paths at `O0`, every function both define has the same subprogram, and each source line and inlined frame the MIR path emits is in the dialect path's; the dialect path adds the line of a constant the MIR path builds where it is read. The heavy debug-information sweep (`tests/heavy/main.rs`) converts the corpus on both paths. |
-| Measurement | R3197 (landed 2026-12-17) | `scripts/bench-pliron-dialect run --comparison lowering` times `lower/` and the dialect path from one lowered concrete program to a verified module, with each one's heap. Criterion 3 is not met: 4.37 time and 2.88 heap on the focused lane (§Measurement). The type converter's cache, an operand's converted value found before it is cast, and indexed source lines landed with it; R3214 and R3215 (both landed) took the two largest causes left, and R3216 reruns it. |
+| Measurement | R3197 (landed 2026-12-17) | `scripts/bench-pliron-dialect run --comparison lowering` times `lower/` and the dialect path from one lowered concrete program to a verified module, with each one's heap. Criterion 3 is not met: 4.37 time and 2.88 heap on the focused lane (§Measurement). The type converter's cache, an operand's converted value found before it is cast, and indexed source lines landed with it; R3214, R3215, and R3216 (all landed) took the causes it found. |
 | Import for the lowering | R3214 (landed 2026-12-17) | `import::import_concrete_for_lowering` builds the module the pipeline reads: each op at the one location `locate-ops` gave it, no block located, and no value named but the function's error slot, which `lit.error_return` finds by the name `mojito.body` holds. `locate-ops` is gone, and the round trip's import is unchanged. Over 41 programs at `O0` the LLVM IR is the same but for its arena-numbered labels, and the machine code and DWARF are identical (§Measurement, "What R3214 saved"). |
 | Casts for the readers left | R3215 (landed 2026-12-17) | `llvm_lowering_utils::replace_converted` gives an op's converted value to its readers: a cast to that value's type, which a reader that converted first left, folds away, and one cast back to the old type serves the readers yet to convert. `erase_converted` erases each cast with its last reader. `reconcile-unrealized-casts` now finds no cast on `trait_defaults` ×16. Over 414 programs at `O0` the object files are byte-identical (§Measurement, "What R3215 saved"). |
+| Measurement rerun | R3216 (landed 2026-12-17) | Both lanes again, at 1.67 time and 1.73 heap on the focused one, so criterion 3 is still not met. Each op of the lowering's import holds its location by a key into the context (`#mojito.uniqued_loc`), as MLIR's ops hold a uniqued one; `TypeConverter` caches a MIR type's lowering and a struct's field layouts, and the import a register's type; and `lower-pop-to-llvm` finds an op's form by its type. Over 435 programs at `O0` the object files are byte-identical. §Measurement names each cause left with its share and its entry (R3218 to R3223). |
+| Trap blocks | R3219 | One trap block per category in a function, as the MIR lowering shares. |
+| Casts between passes | R3220 | Count the casts by reader and type; write fewer. |
+| Nested passes | R3221 | `lower-pop-to-llvm`, `lower-control-flow`, and `reconcile-unrealized-casts` as one group nested on each `llvm.func`. |
+| One legality walk | R3222 | Ask for a leftover op only when the reconciliation refuses. |
+| Step 5's stages | R3218 | Plan the stages that end the import from MIR, and file them. |
+| Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 | Measure how uniform the hand-written definitions are; decide. |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
 
 ## Measurement
 
-R3197 measured exit criterion 3 on 2026-12-17 with step 2's harness
+R3197 measured exit criterion 3 on 2026-12-17, and R3216 again the same
+day after R3214, R3215, and its own changes, with step 2's harness
 (`hlcf-dialect.md` §Measurement), extended by a second comparison:
 `examples/pliron_dialect.rs`'s `mir` and `dialects` modes and
 `scripts/bench-pliron-dialect run --comparison lowering`.
@@ -375,20 +385,20 @@ time strictly below 1.20, memory strictly below 1.30.
 
 | Input | MIR ms | Dialects ms | Time ratio (lower to upper) | Heap KiB, MIR / dialects | Heap ratio | Verdict |
 |---|---|---|---|---|---|---|
-| `add` | 2.3 | 7.8 | 3.46 (3.39 to 3.52) | 716 / 2,277 | 3.18 | fail |
-| `collections_many` | 104.0 | 442.1 | 4.26 (4.19 to 4.34) | 33,378 / 107,360 | 3.22 | fail |
-| `empty` | 0.3 | 0.4 | 1.22 (0.77 to 1.66) | 187 / 189 | 1.01 | time inconclusive, heap pass |
-| `generic` | 2.2 | 7.3 | 3.36 (3.26 to 3.46) | 702 / 2,345 | 3.34 | fail |
-| `hello` | 1.3 | 4.3 | 3.23 (3.02 to 3.44) | 441 / 1,425 | 3.23 | fail |
-| `keyed` | 15.1 | 50.3 | 3.34 (3.33 to 3.35) | 6,772 / 14,056 | 2.08 | fail |
-| `nested_generics` | 16.3 | 56.8 | 3.50 (3.39 to 3.60) | 6,936 / 20,453 | 2.95 | fail |
-| `stdlib_heavy` | 16.8 | 59.8 | 3.57 (3.56 to 3.59) | 7,031 / 20,965 | 2.98 | fail |
-| `trait_defaults` | 28.0 | 95.6 | 3.41 (3.36 to 3.47) | 8,567 / 25,775 | 3.01 | fail |
-| `tstring` | 3.0 | 10.3 | 3.41 (3.38 to 3.44) | 1,071 / 3,326 | 3.11 | fail |
-| `tuple` | 3.8 | 12.7 | 3.35 (3.33 to 3.38) | 1,208 / 3,809 | 3.15 | fail |
-| `trait_defaults` ×16 | 487.8 | 2,159.5 | 4.43 (4.27 to 4.58) | 126,136 / 363,633 | 2.88 | fail |
-| `trait_defaults` ×32 | 1,033.2 | 4,597.3 | 4.47 (4.39 to 4.55) | 251,545 / 723,990 | 2.88 | fail |
-| All thirteen, summed per run | 1,713.8 | 7,523.5 | 4.37 (4.37 to 4.37) | 251,545 / 723,990 | 2.88 | fail |
+| `add` | 2.3 | 4.6 | 2.02 (1.91 to 2.14) | 717 / 1,743 | 2.43 | fail |
+| `collections_many` | 108.8 | 176.0 | 1.62 (1.61 to 1.63) | 33,379 / 63,147 | 1.89 | fail |
+| `empty` | 0.3 | 0.4 | 1.16 (1.01 to 1.30) | 188 / 190 | 1.01 | time inconclusive, heap pass |
+| `generic` | 2.2 | 4.1 | 1.96 (1.86 to 2.06) | 703 / 1,755 | 2.50 | fail |
+| `hello` | 1.4 | 2.8 | 2.02 (1.98 to 2.06) | 442 / 1,170 | 2.65 | fail |
+| `keyed` | 14.9 | 24.0 | 1.61 (1.56 to 1.66) | 6,773 / 8,909 | 1.32 | fail |
+| `nested_generics` | 16.2 | 28.8 | 1.78 (1.77 to 1.80) | 6,936 / 10,686 | 1.54 | fail |
+| `stdlib_heavy` | 16.7 | 29.5 | 1.76 (1.72 to 1.80) | 7,031 / 10,570 | 1.50 | fail |
+| `trait_defaults` | 28.0 | 41.0 | 1.47 (1.46 to 1.48) | 8,567 / 15,489 | 1.81 | fail |
+| `tstring` | 3.0 | 5.8 | 1.87 (1.82 to 1.92) | 1,072 / 2,493 | 2.33 | fail |
+| `tuple` | 3.7 | 7.0 | 1.88 (1.86 to 1.90) | 1,209 / 2,736 | 2.26 | fail |
+| `trait_defaults` ×16 | 490.1 | 798.3 | 1.63 (1.51 to 1.74) | 126,137 / 218,207 | 1.73 | fail |
+| `trait_defaults` ×32 | 1,033.6 | 1,753.8 | 1.69 (1.67 to 1.71) | 251,546 / 434,558 | 1.73 | fail |
+| All thirteen, summed per run | 1,721.2 | 2,878.0 | 1.67 (1.63 to 1.71) | 251,546 / 434,558 | 1.73 | fail |
 
 Median phase times on ×16, in milliseconds (430 functions; 187,063
 imported ops; final modules of 210,037 ops from MIR and 236,472 through
@@ -396,37 +406,34 @@ the dialects):
 
 | Phase | Dialects | MIR |
 |---|---|---|
-| `import` | 339 | |
-| `locate-ops` | 96 | |
-| `guard-pointer-offsets` | 134 | |
-| `lower-kgen-to-llvm` | 279 | |
-| `lower-global-pop-to-llvm` | 24 | |
-| `lower-pop-to-llvm` | 358 | |
-| `lower-control-flow` | 105 | |
-| `llvm-legality-ops` | 48 | |
-| `reconcile-unrealized-casts` | 269 | |
-| `convert-debuginfo-to-llvm` | 114 | |
-| `llvm-legality` | 61 | |
-| `verify-module` | 334 | 109 |
-| Everything | 2,159 | 488 |
+| `import` | 138 | |
+| `guard-pointer-offsets` | 37 | |
+| `lower-kgen-to-llvm` | 111 | |
+| `lower-global-pop-to-llvm` | 17 | |
+| `lower-pop-to-llvm` | 169 | |
+| `lower-control-flow` | 72 | |
+| `llvm-legality-ops` | 19 | |
+| `reconcile-unrealized-casts` | 6 | |
+| `convert-debuginfo-to-llvm` | 27 | |
+| `llvm-legality` | 29 | |
+| `verify-module` | 168 | 107 |
+| Everything | 798 | 490 |
 
 ### Corpus lane
 
 Two alternating pairs, six inputs at a time, each input's pairs serial.
-A low-priority debug build and a few fixture runs shared the machine for
-part of it.
 
 | Aggregate | MIR s | Dialects s | Time ratio | Heap KiB, MIR / dialects | Heap ratio | Verdict |
 |---|---|---|---|---|---|---|
-| All 2,093 inputs | 15.5 | 54.9 | 3.55 (3.53 to 3.58) | 251,545 / 723,990 | 2.88 | fail |
-| Without the two stress inputs | 13.9 | 48.1 | 3.46 (3.43 to 3.49) | 33,378 / 107,360 | 3.22 | fail |
+| All 2,093 inputs | 14.9 | 26.4 | 1.77 (1.75 to 1.79) | 251,546 / 434,558 | 1.73 | fail |
+| Without the two stress inputs | 13.4 | 23.8 | 1.77 (1.76 to 1.79) | 33,379 / 63,147 | 1.89 | fail |
 
-- Per input, time: median 3.30, p90 3.58, largest 5.61
-  (`list_display_nested_contextual_elements`). 2,006 inputs fail and 87
-  are inconclusive, their two pairs too far apart; none passes.
-- Per input, heap: median 2.95, p90 3.18, largest 4.60
-  (`collection_display_default`). All fail but `empty` and
-  `origin_delegated_call_with_arguments`, at 1.01.
+- Per input, time: median 1.84, p90 1.99, largest 2.61
+  (`pack_overload_variadic_position`). 2,060 inputs fail and 33 are
+  inconclusive; none passes.
+- Per input, heap: median 2.06, p90 2.42, largest 2.72
+  (`int_literal_bool_lane`). Eight pass, among them `empty`, `math_exp`,
+  and `simd_pow_dunders`.
 
 ### The whole compile
 
@@ -435,9 +442,9 @@ pairs compared as processes stay below both limits:
 
 | Aggregate | MIR s | Dialects s | Time ratio | Peak KiB, MIR / dialects | Memory ratio |
 |---|---|---|---|---|---|
-| Focused lane | 44.4 | 50.4 | 1.134 | 2,379,656 / 2,931,576 | 1.232 |
-| Corpus lane | 1284.1 | 1327.0 | 1.033 | 2,379,884 / 2,930,888 | 1.232 |
-| Corpus lane without the two stress inputs | 1247.6 | 1284.9 | 1.030 | 609,112 / 630,932 | 1.036 |
+| Focused lane | 44.3 | 45.6 | 1.031 | 2,380,936 / 2,514,968 | 1.056 |
+| Corpus lane | 1247.4 | 1261.4 | 1.011 | 2,380,724 / 2,515,688 | 1.056 |
+| Corpus lane without the two stress inputs | 1211.1 | 1224.0 | 1.011 | 609,228 / 609,356 | 1.000 |
 
 This is not what criterion 3 bounds, and the process stops before the
 cleanup passes and LLVM, which both paths share.
@@ -463,7 +470,8 @@ with it:
 
 ### What R3214 saved
 
-The tables above predate R3214. On ×16 alone, three runs of each build in
+R3197 measured 4.37 time and 2.88 heap on the focused lane, and 3.55 and
+2.88 on the corpus lane. On ×16 alone, three runs of each build in
 turn, medians, with the MIR lowering at 489 ms and 126,136 KiB:
 
 | ×16 | Before | After |
@@ -501,22 +509,89 @@ The casts each pass leaves for the next, all read: 81,508 after
 after `lower-pop-to-llvm`, and none after `lower-control-flow`, where
 190,778 were left before. The final module is the same 236,472 ops.
 
+### What R3216 saved
+
+On ×16 alone, medians, with the MIR lowering at 490 ms and 126,137 KiB:
+
+| ×16 | Before | After |
+|---|---|---|
+| Lowering, ms | 1,455 | 798 |
+| Time ratio | 2.96 | 1.63 |
+| Heap peak, KiB | 297,837 | 218,207 |
+| Heap ratio | 2.36 | 1.73 |
+| `import`, ms | 249 | 138 |
+| `guard-pointer-offsets`, ms | 61 | 37 |
+| `lower-kgen-to-llvm`, ms | 240 | 111 |
+| `lower-pop-to-llvm`, ms | 320 | 169 |
+| `lower-control-flow`, ms | 107 | 72 |
+| `convert-debuginfo-to-llvm`, ms | 91 | 27 |
+| `llvm-legality`, ms | 52 | 29 |
+| `verify-module`, ms | 279 | 168 |
+| Imported module, MB | 152 | 121 |
+
+The causes a sampling profile named:
+
+- **Each op owned its location.** The 184,209 located ops of the import
+  share 7,458 locations, yet each was built for its op, call-site chain
+  included, and copied in full for every op a conversion wrote. That was
+  41% of the import and most of `convert-debuginfo-to-llvm`. An op now
+  holds a key to the context's one copy, as an MLIR op does.
+- **The same facts were computed at every op.** The import built a type
+  for each register (39% of it), `lower-kgen-to-llvm` laid a struct out
+  again at each of its ops (30%), and `lower-pop-to-llvm` searched a list
+  of about 60 forms for each op (24%) and the module for each struct
+  declaration (15%).
+- **Most of the unexplained verification time was the allocator's.** The
+  passes freed the locations' small blocks one at a time, and glibc
+  joined them at the first large allocation after, which was the
+  verifier's: 118 ms of it went when its fast bins were turned off, while
+  the MIR path's did not move. With the locations shared there is nothing
+  to join.
+
 ### Where the rest goes
 
-- **The imported module is larger than the MIR path's peak.** On ×16 it
-  holds 152 MB, where the MIR path peaks at 129 MB. 49 MB of it is
-  locations, 264 bytes per op: each op owns its one location, call-site
-  chain included, where an MLIR op points to a uniqued one. Uniquing is
-  Pliron's (`docs/pliron-future.md`, "Pliron-side work", item 8).
-- **The floor is near the budget today.** The import and the final
-  verification alone take 552 ms on ×16, 1.13 times the whole MIR
-  lowering, where the budget is 1.20. The final verification takes three times the MIR path's over
-  12% more ops, not explained. R3216 reruns the measurement.
+On ×16 the dialect path takes 308 ms more than the MIR path's 490, 0.63
+of it, where the budget is 0.20:
+
+| Cause | ms | Share of the MIR lowering | Entry |
+|---|---|---|---|
+| The import from MIR, which upstream's pipeline has no counterpart for | 138 | 0.28 | R3218 |
+| The final verification, beyond the MIR path's 107 ms | 61 | 0.12 | R3219, R3221 |
+| The two legality walks | 47 | 0.10 | R3222 |
+| `convert-debuginfo-to-llvm` | 27 | 0.06 | R3223 |
+| The conversions, 412 ms with the reconciliation, beyond the 383 ms the MIR path lowers in | 29 | 0.06 | R3219, R3220 |
+
+- **The verification** splits in two. The final module has 236,472 ops,
+  where the MIR path's has 210,037: about 22,500 of the difference are
+  trap regions, one per status of each pointer check, where the MIR path
+  shares one block per function (R3219). A copy of each module in a fresh
+  context verifies in 113 and 88 ms, so that costs about 25 ms. The other
+  45 ms or so is the passes' reuse of erased ops' arena slots, which
+  scatters a function's ops (R3221).
+- **The import alone is over the budget**, so criterion 3 cannot be met
+  while the path builds its module from MIR.
+
+The rows sum to 302 ms; the rest is between the phases.
+
+The heap is 1.73 times the MIR path's, where the budget is 1.30:
+
+- The module holds 187,063 ops imported, 232,121 after
+  `guard-pointer-offsets`, 323,693 after `lower-kgen-to-llvm` (81,508 of
+  them casts), 333,972 after `lower-global-pop-to-llvm`, 259,420 after
+  `lower-pop-to-llvm`, and 236,472 at the end.
+- Pliron's op arena doubles as it passes 262,144 slots of 256 bytes, and
+  never shrinks. That is 64 MiB, 0.52 of the ratio, which the MIR path
+  does not pay: without it the ratio would be about 1.21. The casts
+  (R3220) and the pointer checks' regions (R3219) are what pass it.
 
 ### The step 3 decision
 
-Exit criterion 3 is **not met**, on either lane or on any input. The criterion stands as written: the passing whole-compile ratio
-is recorded beside it, not in its place.
+Exit criterion 3 is **not met**, on either lane. It stands as written: the
+passing whole-compile ratio is recorded beside it, not in its place. The
+heap half is within reach on ×16 if R3219 and R3220 bring the module
+under the arena's doubling. The smaller programs, whose median is 2.06,
+need the same two and are not projected. The time half is out of reach
+until R3218's stages end the import.
 
 ### Reproducing
 
@@ -530,7 +605,8 @@ scripts/bench-pliron-dialect run --comparison lowering --bin target/release/exam
 
 The machine: AMD Ryzen 7 9800X3D, Linux 7.2.15, governor `powersave`,
 Rust 1.100.1, a desktop session idle beside it. The heap and op counts by
-pass came from a temporary probe, not the harness.
+pass, the profile, and the verification of a copied module came from
+temporary probes, not the harness.
 
 ## Definition generator
 

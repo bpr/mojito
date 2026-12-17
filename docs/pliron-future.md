@@ -194,11 +194,14 @@ The remaining work, in order:
    Pliron op owns its `Location`, which for the dialect is a fused
    location with a boxed metadata attribute per op: about 67 of the
    module's 774 bytes per op, so uniquing would save at most about 60.
-   Step 2's memory budget passes without it. Step 3 costs more: in the
-   module its lowering reads, where each op holds its one location, call
-   chain included (R3214), locations are still 264 of about 811 bytes per
-   op, and each conversion clones one for every op it writes
-   (`docs/notes/dialect-lowering.md` §Measurement). Not taken up.
+   Step 2's memory budget passes without it. Step 3 needed it: in the
+   module its lowering reads, locations were 264 of about 811 bytes per
+   op, 184,209 ops sharing 7,458 of them, and each conversion copied one
+   for every op it wrote. Mojito now carries a stand-in,
+   `#mojito.uniqued_loc`, a fused location's attribute that holds a key to
+   the context's one copy (R3216, `docs/notes/dialect-lowering.md`
+   §Measurement), until a release uniques locations (roadmap R3223). Not
+   taken up.
 9. **An inlined subprogram's line and linkage name.** pliron-llvm's
    location-driven debug conversion (0.20.0), which native debug
    information has used since R1074, makes the `DISubprogram` of a
