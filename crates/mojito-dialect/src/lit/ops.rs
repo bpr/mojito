@@ -19,6 +19,7 @@ use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
 use pliron::input_err_noloc;
+use pliron::linked_list::ContainsLinkedList;
 use pliron::op::{Op, op_impls};
 use pliron::operation::Operation;
 use pliron::result::Result;
@@ -106,6 +107,20 @@ impl TryOp {
             .deref(ctx)
             .num_regions()
             .saturating_sub(FIRST_HANDLER_REGION)
+    }
+
+    /// Whether the `else` region is upstream's stub, one `lit.try_yield`
+    /// passing its arguments on, which stands for no `else`.
+    pub fn has_stub_else(&self, ctx: &Context) -> bool {
+        let region = self.get_operation().deref(ctx).get_region(ELSE_REGION);
+        let Some(block) = region.deref(ctx).get_head() else {
+            return false;
+        };
+        let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
+        let arguments: Vec<Value> = block.deref(ctx).arguments().collect();
+        matches!(ops.as_slice(), [only]
+            if Operation::is_op::<TryYieldOp>(*only, ctx)
+                && only.deref(ctx).operands().collect::<Vec<_>>() == arguments)
     }
 
     /// Each handler's error slot.

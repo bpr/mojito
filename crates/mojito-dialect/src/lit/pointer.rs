@@ -26,6 +26,7 @@ use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::new_op;
 use crate::kgen::types::PointerType;
 use crate::mojito::memory::fold_conversion;
+use crate::pop::memory::accessible_as;
 use crate::types::read;
 
 /// `lit.ref.to_pointer`: the `!kgen.pointer` its `!lit.ref` operand is.
@@ -71,7 +72,9 @@ impl FoldInterface for RefToPointerOp {
 }
 
 /// Upstream's `RefPointerType` constraint: the result is the operand's
-/// `getAsPointerType()`.
+/// `getAsPointerType()`, origins aside ([`accessible_as`]). Upstream's
+/// lowered types hold no origins, so a promoted value of the reference's
+/// type with other origins (`mem-2-reg`) is the same pointer.
 impl Verify for RefToPointerOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let reference = self.get_operand(ctx).get_type(ctx);
@@ -83,7 +86,10 @@ impl Verify for RefToPointerOp {
                 reference.disp(ctx)
             );
         }
-        if !is_reference_pointer(ctx, reference, pointer) {
+        let as_pointer = read::<RefType>(ctx, reference).map(|reference| {
+            PointerType::get(ctx, reference.referent, reference.address_space).to_handle()
+        });
+        if !as_pointer.is_some_and(|as_pointer| accessible_as(ctx, pointer, as_pointer)) {
             return verify_err!(
                 self.loc(ctx),
                 "`lit.ref_to_pointer` of {} yields its `!kgen.pointer`, not {}",

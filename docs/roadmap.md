@@ -1315,20 +1315,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3231 `mem-2-reg` runs on MIR alone, so the dialect path cannot
-  import its module above it**
-
-  Slice W1.7 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `mem2reg.rs`, less `lower_arg_conventions`, and the use lists of
-    `pointer_uses.rs` (`crates/mojito-analysis/src/analysis`) to
-    `crates/mojito-dialect/src/transforms/`, for `kgen.generator` and
-    `kgen.func` alike, as upstream nests it on both.
-  - Done when its 36 cases under `tests/mir_passes/mem-2-reg` match through
-    the dialects and the import sits above the last `mem-2-reg`, with the
-    object files unchanged.
-  - Depends on R3230 (W1.6).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3232 `sroa` runs on MIR alone, so the dialect path cannot import
   its module above it**
 

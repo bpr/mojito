@@ -316,6 +316,28 @@ pub fn without_results(location: Location, positions: &[usize]) -> Location {
     without_arguments(location, &shifted)
 }
 
+/// `location`, an op's ([`op_location`]) or a block's
+/// ([`arguments_location`]) that fuses `fused` locations, `?` for none,
+/// with one more, `?`, for a result or argument it gains.
+pub fn with_unknown_span(location: Location, fused: usize) -> Location {
+    match location {
+        Location::Fused {
+            metadata: None,
+            mut locations,
+        } => {
+            locations.push(Location::Unknown);
+            Location::Fused {
+                metadata: None,
+                locations,
+            }
+        }
+        _ => Location::Fused {
+            metadata: None,
+            locations: vec![Location::Unknown; fused + 1],
+        },
+    }
+}
+
 /// The location of an op made at `op`, another op's ([`op_location`]), whose
 /// results have the locations `spans`.
 pub fn fused_location(op: &Location, spans: Vec<Location>) -> Location {

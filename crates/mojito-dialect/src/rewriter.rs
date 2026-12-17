@@ -7,7 +7,7 @@
 //! [`crate::import::import_concrete_for_lowering`]): in a module the round
 //! trip reads, each value is named after its register and each op's location
 //! fuses its own with one per result; in one for the lowering, no value is
-//! named and an op has one location.
+//! named but the error slots ([`error_slots`]) and an op has one location.
 
 use pliron::basic_block::BasicBlock;
 use pliron::common_traits::Named;
@@ -18,7 +18,8 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
-use pliron::value::Value;
+use pliron::utils::table::HSet;
+use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::Dtype;
 use mojito_mir::mir::Const;
@@ -32,7 +33,8 @@ use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TryOp};
 use crate::location::{
-    fused_location, value_location, without_arguments, without_origin, without_results,
+    fused_location, value_location, with_unknown_span, without_arguments, without_origin,
+    without_results,
 };
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 
@@ -66,17 +68,11 @@ impl<'a> PatternRewriter<'a> {
             .into_iter()
             .filter_map(|value| value_register(ctx, value).ok())
             .collect();
-        // An import for the lowering names the function's error slot alone.
-        // One the round trip reads leaves unnamed only what stands for no
-        // register: the arguments of an `else` a `try` does not have.
-        let error_slot = function
-            .deref(ctx)
-            .attributes
-            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-            .map(|body| body.error_slot.clone());
-        let named = registers
-            .iter()
-            .any(|reg| error_slot != Some(OptionalNumber::Some(*reg)));
+        // An import for the lowering names the error slots alone. One the
+        // round trip reads leaves unnamed only what stands for no register:
+        // the arguments of an `else` a `try` does not have.
+        let slots = error_slots(ctx, function);
+        let named = registers.iter().any(|reg| !slots.contains(reg));
         let next_register = registers
             .iter()
             .max()
@@ -211,6 +207,49 @@ impl<'a> PatternRewriter<'a> {
             self.name(ctx, *result);
         }
         new
+    }
+
+    /// Append a result of `ty`, with no span, to `op`, and name it.
+    pub fn push_result(&mut self, ctx: &Context, op: Ptr<Operation>, ty: TypeHandle) -> Value {
+        let position = Operation::push_result(op, ctx, ty);
+        if self.next_register.is_some() {
+            let location = with_unknown_span(op.deref(ctx).loc().clone(), position + 1);
+            op.deref_mut(ctx).set_loc(location);
+        }
+        let result = op.deref(ctx).get_result(position);
+        self.name(ctx, result);
+        result
+    }
+
+    /// Name `argument`, the last argument of its block, which a rewrite
+    /// added, and give it no span.
+    pub fn adopt_argument(&mut self, ctx: &Context, argument: Value) {
+        if let (Some(_), DefiningEntity::Block(block)) =
+            (self.next_register, argument.defining_entity())
+        {
+            let position = argument.find_index(ctx);
+            let location = with_unknown_span(block.deref(ctx).loc().clone(), position);
+            block.deref_mut(ctx).set_loc(location);
+        }
+        self.name(ctx, argument);
+    }
+
+    /// The constant `k` of type `ty`, with no span, right before `op` and at
+    /// its location.
+    pub fn typed_constant_before(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        k: &Const,
+        ty: TypeHandle,
+    ) -> Result<Value> {
+        let location = self.location(ctx, op, vec![Location::Unknown]);
+        let constant = materialize_constant(ctx, k, ty, &mut |ctx, made| {
+            made.deref_mut(ctx).set_loc(location.clone());
+            made.insert_before(ctx, op);
+        })?;
+        self.name(ctx, constant);
+        Ok(constant)
     }
 
     /// A terminator `T` carrying `values`, at the location of `op`.
@@ -388,6 +427,29 @@ pub fn arguments(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Value> {
     block.deref(ctx).arguments().collect()
 }
 
+/// The registers the error slots of `function` name by number: its own,
+/// in `mojito.body`, and each of its `lit.try`s' handlers'. Every import
+/// names these values after their registers.
+pub fn error_slots(ctx: &Context, function: Ptr<Operation>) -> HSet<u32> {
+    let mut named = Vec::new();
+    for op in nested_ops(ctx, function) {
+        if let Some(slots) = Operation::get_op::<TryOp>(op, ctx).and_then(|op| op.error_slots(ctx))
+        {
+            named.extend(slots.0);
+        }
+    }
+    let op = function.deref(ctx);
+    let body = op.attributes.get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY);
+    named.extend(body.map(|body| body.error_slot.clone()));
+    named
+        .into_iter()
+        .filter_map(|slot| match slot {
+            OptionalNumber::Some(slot) => Some(slot),
+            OptionalNumber::Absent => None,
+        })
+        .collect()
+}
+
 /// Every op in the regions of `op`, at any depth, each before those in its
 /// own.
 pub fn nested_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
@@ -406,7 +468,15 @@ pub fn nested_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
 /// an `hlcf.match`, its region 0, its cases, and that of a `lit.try`, its
 /// handlers.
 pub fn region_blocks(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<BasicBlock>> {
-    let mut regions: Vec<_> = op.deref(ctx).regions().collect();
+    indexed_region_blocks(ctx, op)
+        .into_iter()
+        .map(|(_, block)| block)
+        .collect()
+}
+
+/// [`region_blocks`], each beside the index of its region.
+pub fn indexed_region_blocks(ctx: &Context, op: Ptr<Operation>) -> Vec<(usize, Ptr<BasicBlock>)> {
+    let mut regions: Vec<_> = op.deref(ctx).regions().enumerate().collect();
     if Operation::is_op::<IfOp>(op, ctx) {
         regions[1..].rotate_left(1);
     } else if Operation::is_op::<MatchOp>(op, ctx) {
@@ -416,6 +486,12 @@ pub fn region_blocks(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<BasicBlock>> 
     }
     regions
         .into_iter()
-        .flat_map(|region| region.deref(ctx).iter(ctx).collect::<Vec<_>>())
+        .flat_map(|(index, region)| {
+            region
+                .deref(ctx)
+                .iter(ctx)
+                .map(|block| (index, block))
+                .collect::<Vec<_>>()
+        })
         .collect()
 }

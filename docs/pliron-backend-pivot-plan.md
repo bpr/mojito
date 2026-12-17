@@ -356,7 +356,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.4 | R3228 (landed 2026-12-17) | `canonicalize`'s folds of single ops. | 36 of 73 goldens. The 37 that need a region fold are listed by name. | W1.3 |
 | W1.5 | R3229 (landed 2026-12-17) | `canonicalize`'s folds of regions. | All 73 goldens. Import above the last `canonicalize`. | W1.4 |
 | W1.6 | R3230 (landed 2026-12-17) | `sccp`. | 22 goldens. Import above `sccp`. | W1.5 |
-| W1.7 | R3231 | `mem-2-reg`. | 36 goldens. Import above the last `mem-2-reg`. | W1.6 |
+| W1.7 | R3231 (landed 2026-12-17) | `mem-2-reg`. | 36 goldens. Import above the last `mem-2-reg`. | W1.6 |
 | W1.8 | R3232 | `sroa`. | 25 goldens. Import directly behind `automatic-inline`. | W1.7 |
 | W1.9 | R3233 | `simplify-cf` and `hoist-trivial-invariants`. | 13 and 4 goldens. | W1.8 |
 | W1.10 | R3234 | `stack-reuse`. | 12 goldens. | W1.8 |

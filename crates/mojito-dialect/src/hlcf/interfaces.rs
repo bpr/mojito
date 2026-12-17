@@ -15,9 +15,11 @@
 //! Both take the constant each operand holds, where one is known, as
 //! upstream's take the operands' attributes for its interpreter and for
 //! `SCCP`: a constant condition selects one target. The verifier passes
-//! none, so it checks every edge. `insertVariants` and `insertArgumentToRegion`, `mem2reg`'s
-//! mutation helpers, are not ported, as nothing here rewrites.
+//! none, so it checks every edge. `mem-2-reg` carries a promoted
+//! allocation's value along the edges with each interface's
+//! `insertVariants`, and into a region with `insertArgumentToRegion`.
 
+use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
 use pliron::derive::op_interface;
 use pliron::linked_list::ContainsLinkedList;
@@ -25,7 +27,7 @@ use pliron::op::{Op, op_cast, op_impls};
 use pliron::operation::Operation;
 use pliron::printable::Printable;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
@@ -78,6 +80,22 @@ pub trait ControlFlowNode {
         }
     }
 
+    /// Append `values` to the op's operands, the values its entry edges
+    /// carry (`insertVariants`).
+    fn insert_variants(&self, ctx: &Context, values: &[Value]) {
+        push_operands(ctx, self.get_operation(), values);
+    }
+
+    /// Append an argument of `ty` to the block of region `index`, and
+    /// return it (`insertArgumentToRegion`).
+    fn insert_argument_to_region(&self, ctx: &Context, ty: TypeHandle, index: usize) -> Value {
+        let region = self.get_operation().deref(ctx).get_region(index);
+        let block = region.deref(ctx).get_head();
+        let block = block.expect("a control-flow node's regions hold a block");
+        let position = BasicBlock::push_argument(block, ctx, ty);
+        block.deref(ctx).get_argument(position)
+    }
+
     /// No region and no block is empty (`verifyControlFlowNode`).
     fn verify(op: &dyn Op, ctx: &Context) -> Result<()>
     where
@@ -119,6 +137,12 @@ pub trait ControlFlowTerminator {
     /// Where the terminator branches, relative to its node, when its
     /// operands hold the constants `operands` gives (`getBranchTargets`).
     fn branch_targets(&self, ctx: &Context, operands: &[Option<Const>]) -> Vec<ControlFlowTarget>;
+
+    /// Append `values` to the values the terminator's edges carry
+    /// (`insertVariants`).
+    fn insert_variants(&self, ctx: &Context, values: &[Value]) {
+        push_operands(ctx, self.get_operation(), values);
+    }
 
     /// The parent op is a control-flow node, or the terminator is a return
     /// or `hlcf.unreachable` ending a function-like op's body
@@ -324,6 +348,13 @@ impl ControlFlowVerifier {
             verify_types_along_edge(ctx, &target, &arguments, terminator)?;
         }
         Ok(())
+    }
+}
+
+/// Append `values` to the operands of `op`.
+fn push_operands(ctx: &Context, op: Ptr<Operation>, values: &[Value]) {
+    for value in values {
+        Operation::push_operand(op, ctx, *value);
     }
 }
 

@@ -172,7 +172,6 @@ mod dialect {
         "inline-parametric",
         "lower-arg-conventions",
         "lower-lit",
-        "mem-2-reg",
         "remove-unused-params",
         "simplify-cf",
         "sroa",

@@ -9422,6 +9422,14 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   results, each region terminator appending the current values its target
   needs (`insertVariants`). Its `--timings` counters are
   `promoted_allocations` and `erased_allocation_instructions`.
+  The lowering through the dialects runs the last `mem-2-reg` of both
+  concrete pipelines over its `kgen.func` ops instead
+  (`mojito_dialect::transforms::mem_2_reg`, R3231), which finds the edges
+  to carry a value along from upstream's `CFGAnalysis`
+  (`hlcf::cfg::CfgAnalysis`) and adds the operands and arguments through
+  the interfaces' `insert_variants` and `insert_argument_to_region`. A
+  `lit.try`'s stub `else`, which stands for none, always takes the carried
+  values and passes them on.
 - **`sccp` runs between the two `canonicalize` runs** (`analysis::SCCP`,
   `analysis/sccp.rs`, R781), upstream's `SCCP` (MLIR's sparse conditional
   constant propagation). Each register takes a lattice value, unknown, one
@@ -10446,8 +10454,9 @@ concrete verifier rejects a reference slot read as its handle.
   program between them (`concrete_before_final_passes`), which the lowering
   through the dialects imports to run the rest itself.
   `final_body_passes` names the body passes in the second part, the last
-  `sccp`, `canonicalize`, and `cse` of the optimizing pipeline and the
-  `canonicalize` that ends the mandatory one, and grows upward as more of them are ported.
+  `mem-2-reg`, `sccp`, `canonicalize`, and `cse` of the optimizing pipeline
+  and the `mem-2-reg` and `canonicalize` that end the mandatory one, and
+  grows upward as more of them are ported.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed
   the body, `false` being MLIR's `markAllAnalysesPreserved`, and
   `ConcretePipeline::run` returns the indices of the functions some pass

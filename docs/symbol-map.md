@@ -2781,7 +2781,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   which `export_program` reads back and `verify_symbol_uses` types its
   callers by; `import::import_concrete_for_lowering` builds the same
   module for `mojito_pliron::kgen_to_llvm`, one location per op and no
-  given name but the error slot's, which does not export. `transforms`
+  given name but the error slots' (`rewriter::error_slots`), which do not
+  export. `transforms`
   holds the passes over a module's `kgen.func` ops, upstream's
   `lib/Transforms`: `transforms::{pass_named, pass_names,
   RegisteredPass}` answer those that stand for a MIR pass, whose
@@ -2802,7 +2803,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `callees::Callees`, the analysis of the functions a module declares.
   `sccp::SccpPass` is upstream's `SCCP`, and
   `fold_utils::OperationFolder` (MLIR's `FoldUtils`) leaves the constants
-  both fold to once each. The canonicalizer's
+  both fold to once each. `mem_2_reg::Mem2RegPass` is upstream's
+  `Mem2Reg`, over `pointer_uses::{pointer_uses, PointerUse}` (how each user
+  uses an address, the use lists `SROA`, `Mem2Reg`, and `StackReuse` walk)
+  and `control_flow_utils::user_crosses_function_cfg` (upstream's
+  `TransformUtils/ControlFlowUtils`). The canonicalizer's
   patterns over region ops are lists a private `canonicalize::regions` walks:
   `hlcf::canonicalizers` (upstream's `HLCFOpsCanonicalizers.cpp`),
   `lit::canonicalizers` (`lit.try`'s), and `canonicalize::patterns` (the ones
@@ -2827,7 +2832,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `hlcf::interfaces::{ControlFlowNode, ControlFlowTerminator,
   ReturnLikeInterface, ControlFlowTarget, verify_control_flow,
   parent_node}` (upstream's `HLCFInterfaces`; `entry_targets` and
-  `branch_targets` take the constants the operands hold) and resolved per root by
+  `branch_targets` take the constants the operands hold, and
+  `insert_variants` and `insert_argument_to_region` add what `mem-2-reg`
+  carries along an edge), whose edges `hlcf::cfg::CfgAnalysis` (upstream's
+  `CFGAnalysis`) lists, and resolved per root by
   `hlcf::control_flow_tree::ControlFlowTree` (upstream's
   `ControlFlowTree` analysis), which
   `kgen::ops::FunctionLikeInterface` (upstream's `KGEN::FunctionLike`)

@@ -380,6 +380,7 @@ Depends.
 | Folds of single ops | R3228 (landed 2026-12-17) | `canonicalize` runs over `kgen.generator` and `kgen.func` without its folds of region ops, which R3229 ported. Each op holds its fold, as upstream's `hasFolder` ops do, `kgen.source_loc` included, and `lower-kgen-to-llvm` converts a location no fold resolved, which ends `resolve-source-locations` (§Canonicalization). |
 | Folds of regions | R3229 (landed 2026-12-17) | `canonicalize` holds the patterns of `hlcf.if`, `hlcf.loop`, the compile-time `if`, and `lit.try`, so the import sits above the last `canonicalize` of both concrete pipelines. Over 28 programs at `O0` the object files are byte-identical but for the two that read a source location, which now folds before `cse` (§Measurement, "What R3229 moved"). |
 | Sparse constants | R3230 (landed 2026-12-17) | `sccp` runs over `kgen.generator` and `kgen.func`, so the import sits above it on the optimizing pipeline. Over 288 programs at `O0` the machine code is byte-identical (§Measurement, "What R3230 moved"). |
+| Promotion | R3231 (landed 2026-12-17) | `mem-2-reg` runs over `kgen.generator` and `kgen.func`, by upstream's `CFGAnalysis` and the interfaces' `insertVariants` and `insertArgumentToRegion`, so the import sits above the last `mem-2-reg` of both concrete pipelines. The import for the lowering names each `lit.try` handler's error slot as it names the function's. Over 312 programs at `O0` the object files are byte-identical (§Measurement, "What R3231 moved"). |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -391,7 +392,24 @@ the concrete pipeline, the optimizing one or `MANDATORY_PIPELINE`. What is
 left of it runs over the module's `kgen.func` ops
 (`kgen_to_llvm::import_staged`), in order:
 
-1. `sccp` (`transforms::sccp`), on the optimizing pipeline alone.
+1. `mem-2-reg` (`transforms::mem_2_reg`), on both pipelines.
+   - It is upstream's `Mem2Reg`: a store beneath a region op makes the
+     allocation variant across it, and the edges into each region a
+     terminator enters, out of the op, and from the op into a region carry
+     its value. Upstream's `CFGAnalysis` (`hlcf::cfg`) lists those edges,
+     and each interface adds the operands and arguments
+     (`insert_variants`, `insert_argument_to_region`).
+   - As MIR's copy does, it also asks that each load and stored value be of
+     the allocation's type, origins aside, and leaves an error slot in
+     memory, since `mojito.body` and `lit.try` name theirs by register. A
+     value promoted at other origins than the load's makes a
+     `lit.ref_to_pointer` whose types differ in origins alone, which its
+     verifier allows, as `pop.load`'s does.
+   - A body that promoted anything loses every lifetime marker left naming
+     nothing, as MIR's copy erases them. Upstream keeps an empty marker.
+   - A `lit.try`'s stub `else`, which stands for none, always takes the
+     carried values and passes them on, so export still reads no `else`.
+2. `sccp` (`transforms::sccp`), on the optimizing pipeline alone.
    - It asks each region op and terminator where control goes under the
      constants known so far (`ControlFlowNode::entry_targets`,
      `ControlFlowTerminator::branch_targets`), as upstream's
@@ -400,11 +418,11 @@ left of it runs over the module's `kgen.func` ops
      `OperationFolder` that `canonicalize` uses too
      (`transforms::fold_utils`), over those it made alone.
    - Its walk is the MIR copy's, not upstream's (R1262).
-2. `canonicalize` (`transforms::canonicalize`, §Canonicalization), on both
+3. `canonicalize` (`transforms::canonicalize`, §Canonicalization), on both
    pipelines. The pipeline names its last body passes
    (`ConcretePipeline::final_body_passes`), and the import builds each by
    name (`transforms::pass_named`).
-3. `cse` (`transforms::cse`), on the optimizing pipeline alone.
+4. `cse` (`transforms::cse`), on the optimizing pipeline alone.
    - It is nested on each `kgen.generator` and `kgen.func`
      (`transforms::on_each_function`), as upstream nests it on both. The
      module initializer is left as it is, as no MIR pass rewrites one.
@@ -419,14 +437,14 @@ left of it runs over the module's `kgen.func` ops
      upstream keeps in memory.
    - MLIR's pass also erases an op nothing reads. Neither copy does:
      `canonicalize` runs before each.
-4. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
+5. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
    the optimizing pipeline alone.
    - It changes each function and its calls in place, where upstream builds
      new calls.
    - Whether an op uses what it reads is its declared effects, as for `cse`.
    - It exports, reduces, and imports a function's declaration with MIR's
      `declaration_without_arguments`.
-5. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
+6. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
    - Upstream follows symbol uses with an `AttrTypeWalker` over every
      attribute and type. Pliron has no walker into a type's or attribute's
      fields, so the pass exports each type, constant, and declaration to the
@@ -434,7 +452,7 @@ left of it runs over the module's `kgen.func` ops
      `SymbolTable`.
    - It runs over the program after elaboration only. R3259 runs it over
      generators.
-6. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
+7. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
    optimizing pipeline alone, as the driver runs
    `SpecializedProgram::translated`.
    - Upstream has no such pass: its conversion to LLVM and LLVM's verifier
@@ -482,8 +500,8 @@ upstream's `ConvertKGENSourceLoc` converts one its fold left.
 - **A new op takes the `if`'s location**, as upstream's `op.getLoc()` gives
   it. MIR's pass leaves a hoisted terminator without one.
 - **New results are named only in a module that exports.** A lowering import
-  names the function's error slot alone, so `PatternRewriter` names nothing
-  there. A `try` without an `else` has unnamed values in either module.
+  names the error slots alone (`rewriter::error_slots`), so `PatternRewriter`
+  names nothing there. A `try` without an `else` has unnamed values in either module.
 - **A value takes an op's place only at the op's type** where a control-flow
   edge or a `lit.ref_to_pointer` reads that type, since the dialect verifier
   holds each to it, as MLIR's holds every fold. MIR's types differ by origin
@@ -995,6 +1013,30 @@ ms:
 - With the pre-elaboration passes off, 192 of the programs are refused
   before and after, 190 of them at `mojito.literal_materialize` (R3090) and
   two that do not elaborate. The other 96 are byte-identical.
+
+### What R3231 moved
+
+`mem-2-reg` now runs over the ops, last on the mandatory pipeline too, so
+the import there sits directly behind `sroa`.
+
+- **The object files of 312 programs are byte-identical** at `O0`, against
+  a build of the commit before: 261 of every eighth `assets/ok` fixture with
+  the pre-elaboration passes on, and 51 of every sixteenth with them off.
+  The other 80 of those are refused before and after with the same words,
+  79 at `mojito.literal_materialize` (R3090).
+- **The two copies leave the same text** for each function of 392 programs
+  staged just above the pass, every eighth fixture on the optimizing
+  pipeline and every sixteenth on the mandatory one, as for the 36 cases
+  under `tests/mir_passes/mem-2-reg`, through `kgen.func` and
+  `kgen.generator` alike.
+- **The import for the lowering names a `lit.try` handler's error slot**,
+  as it names the function's. Without the name the pass took the slot of a
+  `try` whose handler reads nothing for an allocation like any other, and
+  promoted it where MIR's pass keeps it.
+- **The import for the lowering takes a body whose splices are not yet
+  cleaned** (`MirFunction::fresh_splices`). The last `mem-2-reg` cleans
+  them, and on the mandatory pipeline that is now the dialects' copy. The
+  round trip still refuses them, since export would not give them back.
 
 ### Where the rest goes
 

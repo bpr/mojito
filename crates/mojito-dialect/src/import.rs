@@ -26,7 +26,8 @@
 //!
 //! The lowering to LLVM reads the concrete program through
 //! [`import_concrete_for_lowering`] instead, whose ops hold what an MLIR
-//! op does: one location each, a terminator too, and no names.
+//! op does: one location each, a terminator too, and no names but the
+//! error slots, the function's and each `lit.try` handler's.
 //!
 //! A constant is a `kgen.param_constant` typed by its register, and the
 //! rest of the constant family the `kgen` op of its name or its `mojito`
@@ -428,8 +429,9 @@ fn import_function(
     declaration: Option<&FunctionDeclaration>,
 ) -> Result<Ptr<Operation>> {
     let name = name.as_str();
-    refuse_unlowered(name, function)?;
-    if matches!(crossing.detail, Detail::RoundTrip) {
+    let round_trip = matches!(crossing.detail, Detail::RoundTrip);
+    refuse_unlowered(name, function, round_trip)?;
+    if round_trip {
         refuse_miscounted_registers(name, function)?;
     }
     let body_signature = mojito_mir::mir::Signature::of(declaration);
@@ -529,7 +531,12 @@ fn import_function(
 }
 
 /// Refuse a body still holding what `lower-memory` and lowering remove.
-fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
+///
+/// The splices `mem-2-reg` has yet to clean (`fresh_splices`) are refused
+/// only by the round trip, whose export would not give them back: the
+/// import for the lowering may sit above the last `mem-2-reg`, whose copy
+/// over the ops cleans them, and nothing after it inlines.
+fn refuse_unlowered(name: &str, function: &MirFunction, round_trip: bool) -> Result<()> {
     if function.n_vars != 0
         || !function.var_names.is_empty()
         || !function.var_tys.is_empty()
@@ -544,7 +551,7 @@ fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
             function.entry_regs.len()
         );
     }
-    if !function.lowered_calls.is_empty() || !function.fresh_splices.is_empty() {
+    if !function.lowered_calls.is_empty() || (round_trip && !function.fresh_splices.is_empty()) {
         return input_err_noloc!(
             "`{name}` keeps unbound calls or uncleaned splices, which a finished body has not"
         );
@@ -660,6 +667,15 @@ impl BodyImport<'_, '_> {
             return input_err_noloc!("`{}` defines %r{} twice", self.name, reg.0);
         }
         Ok(())
+    }
+
+    /// Name the error slot `reg` of a `try`'s handler after it, as
+    /// `define` names the function's: the passes that keep an error slot
+    /// in memory find it by its name.
+    fn name_error_slot(&self, ctx: &Context, reg: u32) {
+        if let Some(value) = self.values.get(&reg) {
+            value.set_name(ctx, Some(register_name(reg)));
+        }
     }
 
     /// The value register `reg` holds.
@@ -974,7 +990,12 @@ fn import_instruction<'a>(
                         body.name
                     ),
                 })
-                .collect::<Result<_>>()?;
+                .collect::<Result<Vec<_>>>()?;
+            for slot in &slots {
+                if let OptionalNumber::Some(reg) = slot {
+                    body.name_error_slot(ctx, *reg);
+                }
+            }
             let types = body.types(ctx, results)?;
             let op =
                 TryOp::new(ctx, *label, types.clone(), TryErrorSlotsAttr(slots)).get_operation();

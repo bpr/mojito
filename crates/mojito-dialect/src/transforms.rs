@@ -13,10 +13,13 @@
 
 pub mod callees;
 pub mod canonicalize;
+pub mod control_flow_utils;
 pub mod cse;
 pub mod dead_argument_elimination;
 pub mod eliminate_dead_symbols;
 pub mod fold_utils;
+pub mod mem_2_reg;
+pub mod pointer_uses;
 pub mod sccp;
 pub mod trivial_types;
 
@@ -39,6 +42,7 @@ use canonicalize::CanonicalizePass;
 use cse::CsePass;
 use dead_argument_elimination::DeadArgumentEliminationPass;
 use eliminate_dead_symbols::EliminateDeadSymbolsPass;
+use mem_2_reg::Mem2RegPass;
 use sccp::SccpPass;
 use trivial_types::TrivialTypes;
 
@@ -136,6 +140,11 @@ const REGISTERED: &[RegisteredPass] = &[
         name: "eliminate-dead-concrete-symbols",
         build: |exports| Box::new(EliminateDeadSymbolsPass::new(exports)),
         generators: false,
+    },
+    RegisteredPass {
+        name: mem_2_reg::PASS_NAME,
+        build: |_| Box::new(on_each_function(Mem2RegPass)),
+        generators: true,
     },
     RegisteredPass {
         name: sccp::PASS_NAME,

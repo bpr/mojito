@@ -1817,7 +1817,7 @@ impl BodyExport<'_> {
             return input_err_noloc!("a `lit.try` names its handlers' error slots");
         };
         let body = self.closed_region(op, TRY_REGION)?;
-        let (else_args, orelse) = if is_stub_else(ctx, op) {
+        let (else_args, orelse) = if try_op.has_stub_else(ctx) {
             (Vec::new(), None)
         } else {
             let (args, block) = self.region(op, ELSE_REGION)?;
@@ -1916,20 +1916,6 @@ impl BodyExport<'_> {
             );
         })
     }
-}
-
-/// Whether a `lit.try`'s `else` region is upstream's stub: one
-/// `lit.try_yield` passing its arguments on.
-fn is_stub_else(ctx: &Context, op: Ptr<Operation>) -> bool {
-    let region = op.deref(ctx).get_region(ELSE_REGION);
-    let Some(block) = region.deref(ctx).get_head() else {
-        return false;
-    };
-    let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
-    let arguments: Vec<Value> = block.deref(ctx).arguments().collect();
-    matches!(ops.as_slice(), [only]
-        if Operation::is_op::<TryYieldOp>(*only, ctx)
-            && only.deref(ctx).operands().collect::<Vec<_>>() == arguments)
 }
 
 /// The results of a generator's `functionType`.
