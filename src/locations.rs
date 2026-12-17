@@ -8,7 +8,7 @@
 
 use crate::lexer::Lexer;
 use crate::mir::{MirFunction, SourcePoint, resolve_source_locations};
-use crate::token::{SourceSpan, Token};
+use crate::token::{LineIndex, SourceSpan, Token};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -83,20 +83,16 @@ impl SourceTexts {
 #[derive(Debug)]
 struct SourceText {
     text: Box<str>,
-    /// The byte offset each line starts at, the first line's `0` included.
-    line_starts: Vec<usize>,
+    lines: LineIndex,
     /// The absolute path the text's label names.
     file: String,
 }
 
 impl SourceText {
     fn new(label: &str, text: &str) -> Self {
-        let line_starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(newline, _)| newline + 1))
-            .collect();
         Self {
             text: text.into(),
-            line_starts,
+            lines: LineIndex::new(text),
             file: absolute_file(label),
         }
     }
@@ -104,11 +100,9 @@ impl SourceText {
     /// The 1-based line and byte column of the byte offset `byte`, as
     /// [`crate::token::line_column`] counts them.
     fn line_column(&self, byte: usize) -> Option<(usize, usize)> {
-        if !self.text.is_char_boundary(byte) {
-            return None;
-        }
-        let line = self.line_starts.partition_point(|start| *start <= byte);
-        Some((line, byte - self.line_starts[line - 1] + 1))
+        self.text
+            .is_char_boundary(byte)
+            .then(|| self.lines.line_column(byte))
     }
 }
 

@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects exported and laid out a type at every
+  query, cast each operand whose converted value was at hand, and placed
+  each span by scanning the source from its start, so it grew with the
+  square of a file's length. It now caches each type's conversion, finds
+  the converted value first, as MLIR's conversion driver does, and places
+  a span by a search: a 16-fold `trait_defaults` lowers in half the time
+  and two thirds of the heap. `scripts/bench-pliron-dialect run
+  --comparison lowering` measures the path against the MIR-to-LLVM
+  lowering: it still costs 4.4 times the time and 2.9 times the heap, so
+  step 3's exit criterion 3 is not met (R3197).
+
 - The lowering through the dialects gave its LLVM ops locations the debug
   information could not use: a standard library span no text places became
   a line 0 frame in a file named by its absolute build path, and a

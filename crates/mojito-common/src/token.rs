@@ -17,6 +17,30 @@ pub fn line_column(text: &str, byte: usize) -> Option<(usize, usize)> {
     Some((line, column))
 }
 
+/// Where each line of a text starts, so placing a byte offset is a search,
+/// not [`line_column`]'s scan from the text's start.
+#[derive(Debug, Clone)]
+pub struct LineIndex {
+    /// The byte offset each line starts at, the first line's `0` included.
+    starts: Vec<usize>,
+}
+
+impl LineIndex {
+    pub fn new(text: &str) -> Self {
+        let starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(newline, _)| newline + 1))
+            .collect();
+        Self { starts }
+    }
+
+    /// The 1-based line and byte column of the byte offset `byte`, as
+    /// [`line_column`] counts them in the indexed text.
+    pub fn line_column(&self, byte: usize) -> (usize, usize) {
+        let line = self.starts.partition_point(|start| *start <= byte);
+        (line, byte - self.starts[line - 1] + 1)
+    }
+}
+
 /// Identity of one concrete syntax occurrence in a checked program.
 ///
 /// Byte spans are provenance, not identity: compile-time elaboration can clone

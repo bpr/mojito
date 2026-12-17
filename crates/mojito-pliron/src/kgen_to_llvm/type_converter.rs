@@ -6,6 +6,9 @@
 //! give every value the same representation
 //! (`docs/notes/dialect-lowering.md`, decision 4).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
 use pliron::location::Location;
@@ -24,11 +27,16 @@ use crate::lower::{LowerTy, lower_ty};
 
 /// The type converter of one module: its declarations, which the layout
 /// of a struct type reads, and the target that lays it out.
+///
+/// Each type exports and lowers once, as MLIR's `TypeConverter` caches its
+/// conversions: a type handle is unique to its type in one context.
 pub struct TypeConverter {
     declarations: MirDeclarations,
     params: ParamContext,
     structs: StructFieldIndex,
     target: NativeTarget,
+    exported: RefCell<HashMap<TypeHandle, Ty>>,
+    lowered: RefCell<HashMap<TypeHandle, LowerTy>>,
 }
 
 impl TypeConverter {
@@ -48,6 +56,8 @@ impl TypeConverter {
             params,
             structs,
             target: target.clone(),
+            exported: RefCell::default(),
+            lowered: RefCell::default(),
         })
     }
 
@@ -72,7 +82,12 @@ impl TypeConverter {
 
     /// The MIR type the dialect type `ty` stands for.
     pub fn ty(&self, ctx: &Context, ty: TypeHandle) -> pliron::result::Result<Ty> {
-        export_type(ctx, &self.params, ty)
+        if let Some(exported) = self.exported.borrow().get(&ty) {
+            return Ok(exported.clone());
+        }
+        let exported = export_type(ctx, &self.params, ty)?;
+        self.exported.borrow_mut().insert(ty, exported.clone());
+        Ok(exported)
     }
 
     /// How the native ABI represents a value of the dialect type `ty` in
@@ -83,15 +98,20 @@ impl TypeConverter {
         function: &str,
         ty: TypeHandle,
     ) -> pliron::result::Result<LowerTy> {
+        if let Some(lowered) = self.lowered.borrow().get(&ty) {
+            return Ok(lowered.clone());
+        }
         let exported = self.ty(ctx, ty)?;
-        lower_ty(
+        let lowered = lower_ty(
             function,
             &exported,
             &self.layout(),
             &self.declarations,
             None,
         )
-        .map_err(|error| super::carried(Location::Unknown, error))
+        .map_err(|error| super::carried(Location::Unknown, error))?;
+        self.lowered.borrow_mut().insert(ty, lowered.clone());
+        Ok(lowered)
     }
 
     /// The LLVM type of a value of the dialect type `ty` in the function

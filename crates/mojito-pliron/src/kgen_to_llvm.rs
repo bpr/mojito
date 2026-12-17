@@ -5,7 +5,7 @@
 //! dialect, a second lowering below the MIR waist beside [`crate::lower`]
 //! (`docs/notes/dialect-lowering.md`). [`crate::compile`] takes it in
 //! place of [`crate::lower`] under [`crate::NativeLowering::Dialects`]
-//! ([`compile_native`]).
+//! ([`lower_native`]).
 //!
 //! Upstream runs seven passes, in order; the pipeline runs those that have
 //! content, and leaves each other out until the entry that gives it some.
@@ -70,25 +70,26 @@ use std::rc::Rc;
 
 use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
 use pliron::builtin::ops::ModuleOp;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::pass::{AnalysisManager, Pass, Passes};
+use pliron::pass::{AnalysisManager, Pass, PassManager, PassResult, Passes};
 use pliron_llvm::ops::FuncOp;
 
-use mojito_common::token::{SourceSpan, line_column};
+use mojito_common::token::{LineIndex, SourceSpan};
 use mojito_dialect::dialect_legality::{DialectLegalityErr, LegalityCheckPass};
 use mojito_dialect::import::import_concrete_program;
 use mojito_dialect::location::{Locate, location_span};
-use mojito_dialect::reconcile_unrealized_casts::ReconcileUnrealizedCastsPass;
+use mojito_dialect::reconcile_unrealized_casts::{self, ReconcileUnrealizedCastsPass};
 use mojito_mir::mir::{LoweredMir, MirProgram, Signature, SourcePoint, struct_field_index};
 use mojito_native::native::layout::LayoutCx;
 use mojito_native::native::mono::SpecializedProgram;
 use mojito_native::native::target::NativeTarget;
 
-use crate::{CompileOptions, FnMeta, NativeModule, PlironError, PlironErrorKind, verify_module};
+use crate::pipeline::timing;
+use crate::{CompileOptions, FnMeta, LoweredModule, PlironError, PlironErrorKind, verify_module};
 use debug_info_to_llvm::DebugInfoToLlvmPass;
 use guard_pointer_offsets::GuardPointerOffsetsPass;
 use legality::{LlvmLegality, LlvmOps};
@@ -123,24 +124,48 @@ pub fn lower_to_llvm(
         .map_err(|error| refusal(ctx, error))?;
     let thunks = Rc::new(RefCell::new(Thunks::default()));
     let mut passes = Passes::default();
-    passes.add_pass(LocateOpsPass);
-    passes.add_pass(GuardPointerOffsetsPass::new(Rc::clone(&converter)));
-    passes.add_pass(LowerKgenToLlvmPass::new(
-        Rc::clone(&converter),
-        exported.iter().map(ToString::to_string).collect(),
-        Rc::clone(&thunks),
+    passes.add_pass(Timed(locate_ops::PASS_NAME, LocateOpsPass));
+    passes.add_pass(Timed(
+        guard_pointer_offsets::PASS_NAME,
+        GuardPointerOffsetsPass::new(Rc::clone(&converter)),
     ));
-    passes.add_pass(LowerGlobalPopToLlvmPass::new(Rc::clone(&converter), thunks));
-    passes.add_pass(LowerPopToLlvmPass::new(Rc::clone(&converter)));
-    passes.add_pass(LowerControlFlowPass::nested(converter));
-    passes.add_pass(LegalityCheckPass::new(legality::OPS_PASS_NAME, LlvmOps));
-    passes.add_pass(ReconcileUnrealizedCastsPass);
-    passes.add_pass(DebugInfoToLlvmPass);
-    passes.add_pass(LegalityCheckPass::new(legality::PASS_NAME, LlvmLegality));
+    passes.add_pass(Timed(
+        lower_kgen_to_llvm::PASS_NAME,
+        LowerKgenToLlvmPass::new(
+            Rc::clone(&converter),
+            exported.iter().map(ToString::to_string).collect(),
+            Rc::clone(&thunks),
+        ),
+    ));
+    passes.add_pass(Timed(
+        lower_global_pop_to_llvm::PASS_NAME,
+        LowerGlobalPopToLlvmPass::new(Rc::clone(&converter), thunks),
+    ));
+    passes.add_pass(Timed(
+        lower_pop_to_llvm::PASS_NAME,
+        LowerPopToLlvmPass::new(Rc::clone(&converter)),
+    ));
+    passes.add_pass(Timed(
+        lower_control_flow::PASS_NAME,
+        LowerControlFlowPass::nested(converter),
+    ));
+    passes.add_pass(Timed(
+        legality::OPS_PASS_NAME,
+        LegalityCheckPass::new(legality::OPS_PASS_NAME, LlvmOps),
+    ));
+    passes.add_pass(Timed(
+        reconcile_unrealized_casts::PASS_NAME,
+        ReconcileUnrealizedCastsPass,
+    ));
+    passes.add_pass(Timed(debug_info_to_llvm::PASS_NAME, DebugInfoToLlvmPass));
+    passes.add_pass(Timed(
+        legality::PASS_NAME,
+        LegalityCheckPass::new(legality::PASS_NAME, LlvmLegality),
+    ));
     passes
         .run(module.get_operation(), ctx, &mut AnalysisManager::default())
         .map_err(|error| refusal(ctx, error))?;
-    verify_module(ctx, module)
+    timing("verify-module", || verify_module(ctx, module))
 }
 
 /// Import the lowered concrete `program`, its locations placed by
@@ -158,20 +183,20 @@ pub fn lower_program_to_llvm(
 ) -> Result<(Context, ModuleOp), PlironError> {
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).map_err(|error| refusal(&ctx, error))?;
-    let module =
-        import_concrete_program(&mut ctx, program, locate).map_err(|error| refusal(&ctx, error))?;
+    let module = timing("import", || {
+        import_concrete_program(&mut ctx, program, locate)
+    })
+    .map_err(|error| refusal(&ctx, error))?;
     lower_to_llvm(&mut ctx, module, target, exported)?;
     Ok((ctx, module))
 }
 
-/// Compile `lowered`, the lowered concrete program of `specialized`,
-/// through the dialects, as [`crate::compile`] does under
+/// Lower `lowered`, the lowered concrete program of `specialized`, through
+/// the dialects, as [`crate::compile`] does under
 /// [`crate::NativeLowering::Dialects`].
 ///
 /// The whole program imports and lowers ([`lower_program_to_llvm`]), its
-/// spans placed against `options.sources`, and the module then takes the
-/// cleanup stage and the target attributes the MIR-to-LLVM lowering's
-/// module takes. Every entry of `concrete_entries` is exported, as
+/// spans placed against `options.sources`. Every entry of `concrete_entries` is exported, as
 /// upstream's `KGENCompiler` exports the function it compiles, but `main`
 /// and `__toplevel__`, which the executable wrapper calls from the same
 /// module.
@@ -180,12 +205,12 @@ pub fn lower_program_to_llvm(
 ///
 /// Every refusal of [`lower_program_to_llvm`], and an entry whose native
 /// signature the MIR-to-LLVM lowering refuses.
-pub(crate) fn compile_native(
+pub(crate) fn lower_native(
     specialized: &SpecializedProgram,
     lowered: &LoweredMir,
     concrete_entries: &[String],
     options: &CompileOptions,
-) -> Result<NativeModule, PlironError> {
+) -> Result<LoweredModule, PlironError> {
     let wrapped: Vec<&str> = WRAPPED_ENTRIES
         .iter()
         .filter_map(|entry| specialized.entries.get(*entry).map(String::as_str))
@@ -195,33 +220,28 @@ pub(crate) fn compile_native(
         .map(String::as_str)
         .filter(|entry| !wrapped.contains(entry))
         .collect();
+    let sources: Vec<(&str, LineIndex)> = options
+        .sources
+        .iter()
+        .map(|(name, text)| (name.as_str(), LineIndex::new(text)))
+        .collect();
     let locate = |span: &SourceSpan| {
         let label = span.source.as_deref()?;
-        let (_, text) = options.sources.iter().find(|(name, _)| name == label)?;
-        let (line, column) = line_column(text, span.span.0)?;
+        let (_, lines) = sources.iter().find(|(name, _)| *name == label)?;
+        let (line, column) = lines.line_column(span.span.0);
         Some(SourcePoint {
             line: i64::try_from(line).ok()?,
             column: i64::try_from(column).ok()?,
             file: label.to_string(),
         })
     };
-    let (mut context, module) =
-        lower_program_to_llvm(lowered, &locate, &options.target, &exported)?;
+    let (context, module) = lower_program_to_llvm(lowered, &locate, &options.target, &exported)?;
     let functions = entry_facts(&context, lowered, concrete_entries, &options.target)?;
-    crate::pipeline::timing("pliron-passes", || {
-        crate::pipeline::Pipeline::run_pliron_passes(&mut context, module)
-    })?;
-    crate::lower::stamp_target_attributes(&context, module, &options.target);
-    verify_module(&context, module)?;
-    pliron::builtin::given_names::erase_given_names(&context, module.get_operation());
     let unhandled_error_declared = declares(&context, module, "mjrt_unhandled_error");
-    Ok(NativeModule {
+    Ok(LoweredModule {
         context,
         module,
         functions,
-        entries: specialized.entries.clone(),
-        target: options.target.clone(),
-        exe_wrapper_added: false,
         unhandled_error_declared,
     })
 }
@@ -229,6 +249,32 @@ pub(crate) fn compile_native(
 /// The entries the executable wrapper calls, in its module, so the
 /// compile need not export them.
 const WRAPPED_ENTRIES: [&str; 2] = ["main", "__toplevel__"];
+
+/// A pass run as one phase of the `--timings` report, named as the pass.
+struct Timed<P>(&'static str, P);
+
+impl<P: Pass> Pass for Timed<P> {
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    fn run(
+        &mut self,
+        op: Ptr<Operation>,
+        ctx: &mut Context,
+        analyses: &mut AnalysisManager,
+    ) -> pliron::result::Result<PassResult> {
+        timing(self.0, || {
+            <Self as PassManager>::run_pass(&mut self.1, op, ctx, analyses)
+        })
+    }
+
+    fn as_pass_manager(&mut self) -> Option<&mut dyn PassManager> {
+        Some(self)
+    }
+}
+
+impl<P: Pass> PassManager for Timed<P> {}
 
 /// A [`PlironError`] carried through a Pliron pass at `loc`, which
 /// [`refusal`] takes back out.

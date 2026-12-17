@@ -58,7 +58,7 @@ use mojito_ast::ast::{ArgConvention, Dtype, InfixOp, PrefixOp};
 use mojito_ast::call::LayoutSlot;
 use mojito_checked::checked::CheckedConst;
 use mojito_common::literal::FloatLiteral;
-use mojito_common::token::SourceSpan;
+use mojito_common::token::{LineIndex, SourceSpan};
 use mojito_mir::mir::{
     Const as MirConst, ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration,
     MirHandler, MirInstr, MirStructDeclaration, MirTerm, Raises, Reg, RegionFrame, TryLabel,
@@ -295,7 +295,7 @@ pub fn lower_body(
 /// Resolves MIR source spans to pliron [`Location`]s against the compilation's
 /// registered sources.
 pub struct Locator {
-    sources: Vec<(String, pliron::location::Source, Vec<usize>)>,
+    sources: Vec<(String, pliron::location::Source, LineIndex)>,
 }
 
 /// The scalar value types the backend lowers. `Int` and `UInt` share the

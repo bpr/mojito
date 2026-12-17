@@ -47,7 +47,12 @@ pub fn insert(ctx: &Context, rewriter: &mut impl Rewriter, op: Ptr<Operation>, l
     rewriter.insert_operation(ctx, op);
 }
 
-/// `value` cast to `ty`, inserted at the rewriter's insertion point.
+/// `value` as a `ty`.
+///
+/// That is the value of that type `value` was cast from, when its casts
+/// come from one, as MLIR's `ConversionValueMapping` finds a converted
+/// operand, and otherwise a new cast of it, inserted at the rewriter's
+/// insertion point.
 pub fn cast(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
@@ -55,9 +60,23 @@ pub fn cast(
     value: Value,
     ty: TypeHandle,
 ) -> Value {
+    let mapped = std::iter::successors(Some(value), |value| cast_input(ctx, *value))
+        .find(|value| value.get_type(ctx) == ty);
+    if let Some(mapped) = mapped {
+        return mapped;
+    }
     let cast = UnrealizedConversionCastOp::new(ctx, vec![value], vec![ty]);
     insert(ctx, rewriter, cast.get_operation(), loc);
     cast.get_operation().deref(ctx).get_result(0)
+}
+
+/// The one value `value` is a cast of, if a cast of one value defines it.
+fn cast_input(ctx: &Context, value: Value) -> Option<Value> {
+    let cast = Operation::get_op::<UnrealizedConversionCastOp>(value.defining_op()?, ctx)?;
+    match cast.inputs(ctx).as_slice() {
+        [input] if cast.outputs(ctx).len() == 1 => Some(*input),
+        _ => None,
+    }
 }
 
 /// The generic `ptr`.

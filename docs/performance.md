@@ -2197,3 +2197,18 @@ verifiers, one `operation_hash`, and export, with no text. Measured by
 The stress row `trait_defaults` ×64 sets both memory peaks. Its shadow
 phases take 379 ms to import, 161 ms to verify, 119 ms to hash, and 324 ms
 to export, beside a 15.1 s front end.
+
+## The lowering through the dialects (2026-12-17, R3197)
+
+The cost of `--native-lowering dialects` against the MIR-to-LLVM
+lowering, each from the same lowered concrete program to a verified `llvm`
+dialect module. Step 3's budget is 1.20 time and 1.30 heap, and neither is
+met. Method, phases, and causes are in
+[`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md),
+§Measurement.
+
+| Lane | Time ratio | Heap ratio |
+|---|---|---|
+| Focused, all thirteen inputs summed | 4.37 | 2.88 |
+| Corpus, 2,093 inputs | 3.55 | 2.88 |
+| Corpus without the two stress inputs | 3.46 | 3.22 |

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3214**.
+Next free ID: **R3218**.
 
 ## Ordered Work
 
@@ -490,6 +490,29 @@ Track: `native`.
 
 The ABI-bump collector is last whatever else moves, because it batches every
 change that needs a new `MJRT_ABI_VERSION`.
+
+- [ ] **R3217 The MIR-to-LLVM lowering refuses five `assets/ok` fixtures
+  the VM and the lowering through the dialects both run**
+
+  `run --backend pliron` stops at a register typed as a generic struct
+  without its arguments: "unsupported type `Struct("Grid", [])` (struct
+  'Grid' has no MIR declaration to lay out)". The fixtures' parity rows
+  say `exe-differential`.
+  - Probe: `recursive_argument_instances`,
+    `dunder_forwarded_argument_instances`,
+    `dunder_unused_argument_instances`,
+    `struct_member_unread_struct_parameter_instances`, and
+    `reflection_list_materialized_whole`, each refused in `main`.
+  - `--native-lowering dialects` runs all five to the VM's output, so the
+    concrete program holds what a lowering needs.
+  - The failure is older than the `lowering` track: `01bdeb615`
+    (2026-12-12) has it. Small programs of the same shape run, so start
+    from the fixture.
+  - `scripts/bench-pliron-dialect` leaves the five out of its lowering
+    lane (`MIR_REFUSES`). Delete that list with this entry.
+  - Found while landing R3197 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2325 The native backend's contextual-rejection test has no
   construct left that the backend rejects**
@@ -1168,16 +1191,61 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3197 Nothing measures what the dialect path costs against the
-  MIR-to-LLVM lowering**
+- [ ] **R3214 An op imported for the LLVM lowering owns one span per
+  result and a given name per value, which the lowering never reads**
 
-  Step 3's exit criterion 3 is 1.20 time and 1.30 peak memory of the MIR
-  path's lowering, on the focused lane and on the corpus aggregate.
-  - Extend `mojito_dialect::measure` and `scripts/bench-pliron-dialect`, or
-    add a native counterpart, to time import, pipeline, and legality
-    against `lower/` on the same programs.
-  - Record the result in `docs/notes/dialect-lowering.md`.
-  - Depends on R3189, R3191, R3192, R3193, R3194, and R3195.
+  `import_concrete_program` builds the module the round trip exports, where
+  an MLIR op has one location and no names. The module alone is 1.5 times
+  the MIR lowering's whole heap peak
+  (`docs/notes/dialect-lowering.md` §Measurement).
+  - Probe: `trait_defaults` ×16 imports 187,063 ops in 195 MB, 65 MB of it
+    locations and 18 MB `builtin_given_names`, where `lower/` peaks at
+    129 MB.
+  - Probe: `locate-ops` then holds a second copy of every location, 78 MB,
+    and takes 96 ms of the 2,159.
+  - Lever: for the lowering, import each op at the one location
+    `locate-ops` gives it, without names, and drop that pass. The round
+    trip keeps its import as it is.
+  - Care: a refusal's source span is read from the op's `#mojito.span`
+    (`kgen_to_llvm::refusal`).
+  - Found while landing R3197 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3215 Each conversion of the lowering through the dialects casts
+  every result back to its old type, read or not**
+
+  MLIR's driver keeps an op's converted values in a mapping, and
+  materializes a cast only for a reader the conversion leaves. Pliron's
+  driver keeps none, so each pattern casts its result for whatever reads
+  it (`Site::define` in `lower_pop_to_llvm.rs`, `AggregateSite::define`
+  in `lower_kgen_to_llvm/aggregates.rs`, and their siblings).
+  - Probe: on `trait_defaults` ×16, 190,778 of the 427,250 ops before
+    `reconcile-unrealized-casts` are casts. That pass takes 269 ms of the
+    2,159, and the casts raise the heap peak from about 330 MB to 372 MB.
+  - Lever: erase a result's cast when its last reader is rewritten, or map
+    results in the conversion and cast only for the readers it leaves.
+  - Reconciling after each conversion is not enough: it saved 12 MB and no
+    time.
+  - Found while landing R3197 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3216 The lowering through the dialects costs 4.4 times the
+  MIR-to-LLVM lowering's time and 2.9 times its heap, where step 3's exit
+  criterion 3 allows 1.20 and 1.30**
+
+  R3214 and R3215 own the two largest causes. This entry reruns the
+  measurement after them and finds what is left.
+  - Rerun both lanes by the commands in `docs/notes/dialect-lowering.md`
+    §Measurement and update its tables.
+  - Probe: the import and the final `verify-module` alone take 673 ms on
+    `trait_defaults` ×16, 1.38 times the whole MIR lowering.
+  - Probe: that final verification takes 334 ms, where the MIR path's
+    takes 109 ms over 12% fewer ops; nobody has explained the difference.
+  - Done when the criterion is met, or the note names each cause left with
+    its share and the entry that owns it.
+  - Depends on R3214 and R3215.
   - Model: Opus, Not Planned.
 
 - [ ] **R3198 Nobody has measured whether the hand-written dialect

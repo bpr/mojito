@@ -1,8 +1,11 @@
-//! The compile-time cost of the dialect shadow.
+//! The compile-time cost of the dialects.
 //!
-//! This is exit criterion 3 of `docs/notes/hlcf-dialect.md`: the
-//! per-compile shadow with each phase timed on its own, and the summary
-//! that applies the step 2 budgets to paired samples.
+//! This is exit criterion 3 of `docs/notes/hlcf-dialect.md` and of
+//! `docs/notes/dialect-lowering.md`: the per-compile shadow with each
+//! phase timed on its own, and the summary that applies their one pair of
+//! budgets to paired samples, the shadow's against a compile without it
+//! ([`SHADOW`]) or the lowering through the dialects' against the
+//! MIR-to-LLVM lowering's ([`LOWERING`]).
 //!
 //! The shadow is what a compile would add: import into a fresh context,
 //! verify, one `operation_hash` of the live module, and export. The export
@@ -23,7 +26,28 @@ use crate::export::{ExportedItem, export_items};
 use crate::location::Locate;
 use crate::round_trip::{RoundTripError, context, hash, import, own_package, refused, verify};
 
-/// The compile-time budget: the shadow's paired ratio stays strictly below.
+/// Two modes measured as pairs: what the budgets bound, against what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Comparison {
+    /// The mode of the samples the ratios divide by.
+    pub baseline: &'static str,
+    /// The mode of the samples the budgets bound.
+    pub measured: &'static str,
+}
+
+/// A compile with the shadow against one without it.
+pub const SHADOW: Comparison = Comparison {
+    baseline: "baseline",
+    measured: "shadow",
+};
+
+/// The lowering through the dialects against the MIR-to-LLVM lowering.
+pub const LOWERING: Comparison = Comparison {
+    baseline: "mir",
+    measured: "dialects",
+};
+
+/// The compile-time budget: the measured mode's paired ratio stays strictly below.
 pub const TIME_LIMIT: f64 = 1.20;
 /// The peak-memory budget, likewise strict.
 pub const MEMORY_LIMIT: f64 = 1.30;
@@ -80,7 +104,7 @@ pub fn shadow(program: &MirProgram, locate: Locate<'_>) -> Result<ShadowRun, Rou
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sample {
     pub input: String,
-    /// `baseline` or `shadow`.
+    /// A mode of the samples' [`Comparison`].
     pub mode: String,
     pub run: usize,
     pub wall_ns: f64,
@@ -156,35 +180,35 @@ impl Spread {
 pub struct Row {
     pub input: String,
     pub baseline: Spread,
-    pub shadow: Spread,
-    /// The paired shadow-to-baseline wall-time ratio, run by run.
+    pub measured: Spread,
+    /// The paired measured-to-baseline time ratio, run by run.
     pub time_ratio: Spread,
     pub baseline_peak_kib: f64,
-    pub shadow_peak_kib: f64,
-    /// The paired shadow-to-baseline peak-memory ratio, run by run.
+    pub measured_peak_kib: f64,
+    /// The paired measured-to-baseline peak-memory ratio, run by run.
     pub memory_ratio: Spread,
     pub time: Verdict,
     pub memory: Verdict,
 }
 
-/// Apply the budgets to the paired `shadow` samples against `baseline`.
+/// Apply the budgets to `comparison`'s paired samples.
 /// Every input has a row; the last row sums each run's compile times over
 /// all inputs and compares the largest peaks.
-pub fn summarize(samples: &[Sample]) -> Vec<Row> {
+pub fn summarize(samples: &[Sample], comparison: Comparison) -> Vec<Row> {
     let mut inputs: BTreeMap<&str, (Vec<&Sample>, Vec<&Sample>)> = BTreeMap::new();
     for sample in samples {
         let entry = inputs.entry(sample.input.as_str()).or_default();
-        match sample.mode.as_str() {
-            "baseline" => entry.0.push(sample),
-            "shadow" => entry.1.push(sample),
-            _ => {}
+        if sample.mode == comparison.baseline {
+            entry.0.push(sample);
+        } else if sample.mode == comparison.measured {
+            entry.1.push(sample);
         }
     }
     let mut rows = Vec::new();
     let mut totals: BTreeMap<usize, (f64, f64, f64, f64)> = BTreeMap::new();
     let mut complete = true;
-    for (input, (baseline, shadow)) in &inputs {
-        let paired = pairs(baseline, shadow);
+    for (input, (baseline, measured)) in &inputs {
+        let paired = pairs(baseline, measured);
         let covered = paired.is_some();
         complete &= covered;
         let pairs = paired.unwrap_or_default();
@@ -206,10 +230,12 @@ pub fn summarize(samples: &[Sample]) -> Vec<Row> {
     rows
 }
 
-/// The summary as tab-separated text, times in milliseconds.
-pub fn summary_tsv(rows: &[Row]) -> String {
-    let mut out = String::from(
-        "input\tbaseline_median_ms\tbaseline_p90_ms\tshadow_median_ms\tshadow_p90_ms\ttime_ratio\ttime_ratio_upper\ttime_ratio_lower\ttime\tbaseline_peak_kib\tshadow_peak_kib\tmemory_ratio\tmemory_ratio_upper\tmemory\n",
+/// The summary of `comparison` as tab-separated text, times in
+/// milliseconds.
+pub fn summary_tsv(rows: &[Row], comparison: Comparison) -> String {
+    let Comparison { baseline, measured } = comparison;
+    let mut out = format!(
+        "input\t{baseline}_median_ms\t{baseline}_p90_ms\t{measured}_median_ms\t{measured}_p90_ms\ttime_ratio\ttime_ratio_upper\ttime_ratio_lower\ttime\t{baseline}_peak_kib\t{measured}_peak_kib\tmemory_ratio\tmemory_ratio_upper\tmemory\n",
     );
     for row in rows {
         let ms = |ns: f64| ns / 1_000_000.0;
@@ -219,14 +245,14 @@ pub fn summary_tsv(rows: &[Row]) -> String {
             row.input,
             ms(row.baseline.median),
             ms(row.baseline.p90),
-            ms(row.shadow.median),
-            ms(row.shadow.p90),
+            ms(row.measured.median),
+            ms(row.measured.p90),
             row.time_ratio.median,
             row.time_ratio.upper(),
             row.time_ratio.lower(),
             row.time,
             row.baseline_peak_kib,
-            row.shadow_peak_kib,
+            row.measured_peak_kib,
             row.memory_ratio.median,
             row.memory_ratio.upper(),
             row.memory,
@@ -239,15 +265,15 @@ pub fn summary_tsv(rows: &[Row]) -> String {
 /// failed, is missing, or has no partner.
 fn pairs<'a>(
     baseline: &[&'a Sample],
-    shadow: &[&'a Sample],
+    measured: &[&'a Sample],
 ) -> Option<Vec<(&'a Sample, &'a Sample)>> {
-    if baseline.is_empty() || baseline.len() != shadow.len() {
+    if baseline.is_empty() || baseline.len() != measured.len() {
         return None;
     }
     baseline
         .iter()
         .map(|base| {
-            let shade = shadow.iter().find(|shade| shade.run == base.run)?;
+            let shade = measured.iter().find(|shade| shade.run == base.run)?;
             (base.ok && shade.ok).then_some((*base, *shade))
         })
         .collect()
@@ -278,12 +304,12 @@ fn row(input: &str, series: &[(f64, f64, f64, f64)], complete: bool) -> Row {
     Row {
         input: input.to_string(),
         baseline: spread(column(|sample| sample.0)),
-        shadow: spread(column(|sample| sample.1)),
+        measured: spread(column(|sample| sample.1)),
         time: verdict(&time_ratio, TIME_LIMIT),
         memory: verdict(&memory_ratio, MEMORY_LIMIT),
         time_ratio,
         baseline_peak_kib: peak(column(|sample| sample.2)),
-        shadow_peak_kib: peak(column(|sample| sample.3)),
+        measured_peak_kib: peak(column(|sample| sample.3)),
         memory_ratio,
     }
 }
@@ -331,7 +357,7 @@ mod tests {
             (1.20, Verdict::Inconclusive),
             (1.21, Verdict::Fail),
         ] {
-            let rows = summarize(&steady(time, 1.0));
+            let rows = summarize(&steady(time, 1.0), SHADOW);
             assert_eq!(rows[0].time, expected, "time ratio {time}");
             assert_eq!(rows[1].input, AGGREGATE);
             assert_eq!(rows[1].time, expected, "aggregate at {time}");
@@ -341,7 +367,7 @@ mod tests {
             (1.30, Verdict::Inconclusive),
             (1.31, Verdict::Fail),
         ] {
-            assert_eq!(summarize(&steady(1.0, memory))[0].memory, expected);
+            assert_eq!(summarize(&steady(1.0, memory), SHADOW)[0].memory, expected);
         }
     }
 
@@ -349,12 +375,12 @@ mod tests {
     fn a_failed_or_unpaired_sample_is_incomplete() {
         let mut samples = steady(1.0, 1.0);
         samples[3].ok = false;
-        let rows = summarize(&samples);
+        let rows = summarize(&samples, SHADOW);
         assert_eq!(rows[0].time, Verdict::Incomplete);
         assert_eq!(rows[1].memory, Verdict::Incomplete);
         let mut samples = steady(1.0, 1.0);
         samples.pop();
-        assert_eq!(summarize(&samples)[0].time, Verdict::Incomplete);
+        assert_eq!(summarize(&samples, SHADOW)[0].time, Verdict::Incomplete);
     }
 
     #[test]
@@ -366,9 +392,25 @@ mod tests {
                 sample("b.mojo", "shadow", run, 4000.0, 500.0),
             ]
         }));
-        let aggregate = summarize(&samples).pop().unwrap();
+        let aggregate = summarize(&samples, SHADOW).pop().unwrap();
         assert!((aggregate.time_ratio.median - 1.25).abs() < 1e-9);
         assert_eq!(aggregate.time, Verdict::Fail);
         assert!((aggregate.baseline_peak_kib - 1000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_comparison_reads_its_own_modes() {
+        let mut samples = steady(1.0, 1.0);
+        for sample in &mut samples {
+            sample.mode = match sample.mode.as_str() {
+                "baseline" => LOWERING.baseline,
+                _ => LOWERING.measured,
+            }
+            .to_string();
+        }
+        let rows = summarize(&samples, LOWERING);
+        assert_eq!(rows[0].time, Verdict::Pass);
+        assert!(summary_tsv(&rows, LOWERING).starts_with("input\tmir_median_ms\t"));
+        assert_eq!(summarize(&samples, SHADOW)[0].time, Verdict::Incomplete);
     }
 }

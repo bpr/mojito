@@ -19,13 +19,7 @@ impl Locator {
                     ctx,
                     dwarf_file_label(name).to_string(),
                 );
-                let mut line_starts = vec![0];
-                for (offset, byte) in text.bytes().enumerate() {
-                    if byte == b'\n' {
-                        line_starts.push(offset + 1);
-                    }
-                }
-                (name.clone(), source, line_starts)
+                (name.clone(), source, LineIndex::new(text))
             })
             .collect();
         Self { sources }
@@ -44,10 +38,8 @@ impl Locator {
 
     fn locate_span(&self, span: &SourceSpan) -> Option<Location> {
         let name = span.source.as_deref()?;
-        let (_, source, line_starts) = self.sources.iter().find(|(n, _, _)| n == name)?;
-        let byte = span.span.0;
-        let line = line_starts.partition_point(|start| *start <= byte);
-        let column = byte - line_starts[line - 1] + 1;
+        let (_, source, lines) = self.sources.iter().find(|(n, _, _)| n == name)?;
+        let (line, column) = lines.line_column(span.span.0);
         Some(Location::SrcPos {
             src: *source,
             pos: pliron::combine::stream::position::SourcePosition {

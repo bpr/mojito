@@ -80,15 +80,58 @@ pub fn compile(
     options: &CompileOptions,
 ) -> Result<NativeModule, PlironError> {
     check_invariants(&specialized.program)?;
-    let lowered =
-        mojito_mir::mir::lower_memory(specialized.program.clone()).map_err(|findings| {
-            PlironError {
-                function: None,
-                kind: PlironErrorKind::InvariantViolations(findings),
-                location: None,
-            }
-        })?;
-    let program: &MirProgram = &lowered;
+    let lowered = pipeline::timing("lower-memory", || {
+        mojito_mir::mir::lower_memory(specialized.program.clone())
+    })
+    .map_err(|findings| PlironError {
+        function: None,
+        kind: PlironErrorKind::InvariantViolations(findings),
+        location: None,
+    })?;
+    let LoweredModule {
+        mut context,
+        module,
+        functions,
+        unhandled_error_declared,
+    } = pipeline::timing("lower-to-llvm", || {
+        lower_to_llvm(specialized, &lowered, options)
+    })?;
+    pipeline::timing("pliron-passes", || {
+        pipeline::Pipeline::run_pliron_passes(&mut context, module)
+    })?;
+    lower::stamp_target_attributes(&context, module, &options.target);
+    pipeline::timing("verify-cleaned-module", || verify_module(&context, module))?;
+
+    pliron::builtin::given_names::erase_given_names(&context, module.get_operation());
+
+    Ok(NativeModule {
+        context,
+        module,
+        functions,
+        entries: specialized.entries.clone(),
+        target: options.target.clone(),
+        exe_wrapper_added: false,
+        unhandled_error_declared,
+    })
+}
+
+/// Lower `lowered`, [`mojito_mir::mir::lower_memory`]'s output over
+/// `specialized`'s program, to a verified `llvm` dialect module by
+/// `options.lowering`.
+///
+/// [`compile`] does this between `lower-memory` and the cleanup passes, and
+/// `scripts/bench-pliron-dialect` compares the two [`NativeLowering`]s by
+/// it.
+///
+/// # Errors
+///
+/// An entry the program does not hold, and the first construct outside the
+/// lowering's supported subset.
+pub fn lower_to_llvm(
+    specialized: &SpecializedProgram,
+    lowered: &mojito_mir::mir::LoweredMir,
+    options: &CompileOptions,
+) -> Result<LoweredModule, PlironError> {
     let concrete_entries = options
         .entries
         .iter()
@@ -108,101 +151,12 @@ pub fn compile(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if options.lowering == NativeLowering::Dialects {
-        return compile_through_dialects(specialized, &lowered, &concrete_entries, options);
+    match options.lowering {
+        NativeLowering::Mir => lower_through_mir(lowered, &concrete_entries, options),
+        NativeLowering::Dialects => {
+            lower_through_dialects(specialized, lowered, &concrete_entries, options)
+        }
     }
-    let reachable = reachable_set(program, &concrete_entries)?;
-
-    let mut context = Context::new();
-    let locator = lower::Locator::new(&context, &options.sources);
-    let module = ModuleOp::new(&mut context, "mojito".try_into().expect("valid identifier"));
-    let mut shared = lower::ModuleShared::new(module);
-    let declarations: HashMap<String, mojito_mir::mir::MirFunctionDeclaration> = program
-        .declarations
-        .functions
-        .iter()
-        .map(|decl| (decl.lowered_name.clone(), decl.clone()))
-        .collect();
-    let struct_decls: HashMap<&str, &MirStructDeclaration> = program
-        .declarations
-        .structs
-        .iter()
-        .map(|decl| (decl.name.as_str(), decl))
-        .collect();
-    let struct_index = mojito_mir::mir::struct_field_index(&program.declarations);
-    let layout = mojito_native::native::layout::LayoutCx {
-        target: &options.target,
-        structs: &struct_index,
-    };
-
-    let reachable_functions: Vec<(&str, &MirFunction)> = program
-        .functions
-        .iter()
-        .filter(|(name, _)| reachable.contains(name.as_str()))
-        .map(|(name, function)| (name.as_str(), function))
-        .collect();
-    // Declare every reachable function first (program order, so output is
-    // deterministic and calls may reference any of them), then lower bodies.
-    let mut signatures = HashMap::new();
-    let mut functions = HashMap::new();
-    let mut declared = Vec::new();
-    for &(name, function) in &reachable_functions {
-        let (func_op, signature) = lower::declare_function(
-            &mut context,
-            module,
-            name,
-            function,
-            declarations.get(name),
-            &layout,
-            &program.declarations,
-        )?;
-        functions.insert(name.to_string(), FnMeta::of(&signature, function));
-        signatures.insert(name.to_string(), signature);
-        declared.push((name, function, func_op));
-    }
-    let env = lower::LowerEnv {
-        signatures: &signatures,
-        declarations: &declarations,
-        struct_decls: &struct_decls,
-        mir_declarations: &program.declarations,
-        layout,
-        locator: &locator,
-        trace_lifecycle: options.trace_lifecycle,
-    };
-    for (name, function, func_op) in declared {
-        lower::lower_body(&mut context, name, function, func_op, &env, &mut shared)?;
-    }
-
-    // Region lowering leaves unreachable blocks, the continuation of a
-    // region op none of whose regions falls off; pliron's dominance
-    // verifier does not tolerate value uses inside unreachable blocks, so
-    // prune them before verifying.
-    let mut rewriter =
-        pliron::irbuild::rewriter::IRRewriter::<pliron::irbuild::listener::Recorder>::default();
-    pliron::opts::simplify_cfg::remove_blocks_inside_op(
-        module.get_operation(),
-        &mut context,
-        &mut rewriter,
-    );
-
-    verify_module(&context, module)?;
-    pipeline::timing("pliron-passes", || {
-        pipeline::Pipeline::run_pliron_passes(&mut context, module)
-    })?;
-    lower::stamp_target_attributes(&context, module, &options.target);
-    verify_module(&context, module)?;
-
-    pliron::builtin::given_names::erase_given_names(&context, module.get_operation());
-
-    Ok(NativeModule {
-        context,
-        module,
-        functions,
-        entries: specialized.entries.clone(),
-        target: options.target.clone(),
-        exe_wrapper_added: false,
-        unhandled_error_declared: shared.declared_rt("mjrt_unhandled_error"),
-    })
 }
 
 /// Elaborate drop-elaborated MIR from `options.entries`, run the
@@ -278,6 +232,16 @@ pub fn runtime_declarations() -> String {
         );
     }
     out
+}
+
+/// A program lowered to a verified `llvm` dialect module, by either
+/// [`NativeLowering`], before the cleanup passes [`compile`] runs over it.
+pub struct LoweredModule {
+    context: Context,
+    module: ModuleOp,
+    functions: HashMap<String, FnMeta>,
+    /// Whether the lowering declared `mjrt_unhandled_error`.
+    unhandled_error_declared: bool,
 }
 
 /// A compiled LLVM-dialect module with its target, the MIR-name to
@@ -1114,27 +1078,118 @@ fn check_invariants(program: &MirProgram) -> Result<(), PlironError> {
     })
 }
 
-/// Compile `lowered`, the concrete program of `specialized`, through the
-/// dialects ([`NativeLowering::Dialects`]).
+/// Lower the call-graph closure of `concrete_entries` in `program` from
+/// MIR ([`NativeLowering::Mir`]).
+fn lower_through_mir(
+    program: &MirProgram,
+    concrete_entries: &[String],
+    options: &CompileOptions,
+) -> Result<LoweredModule, PlironError> {
+    let reachable = reachable_set(program, concrete_entries)?;
+
+    let mut context = Context::new();
+    let locator = lower::Locator::new(&context, &options.sources);
+    let module = ModuleOp::new(&mut context, "mojito".try_into().expect("valid identifier"));
+    let mut shared = lower::ModuleShared::new(module);
+    let declarations: HashMap<String, mojito_mir::mir::MirFunctionDeclaration> = program
+        .declarations
+        .functions
+        .iter()
+        .map(|decl| (decl.lowered_name.clone(), decl.clone()))
+        .collect();
+    let struct_decls: HashMap<&str, &MirStructDeclaration> = program
+        .declarations
+        .structs
+        .iter()
+        .map(|decl| (decl.name.as_str(), decl))
+        .collect();
+    let struct_index = mojito_mir::mir::struct_field_index(&program.declarations);
+    let layout = mojito_native::native::layout::LayoutCx {
+        target: &options.target,
+        structs: &struct_index,
+    };
+
+    let reachable_functions: Vec<(&str, &MirFunction)> = program
+        .functions
+        .iter()
+        .filter(|(name, _)| reachable.contains(name.as_str()))
+        .map(|(name, function)| (name.as_str(), function))
+        .collect();
+    // Declare every reachable function first (program order, so output is
+    // deterministic and calls may reference any of them), then lower bodies.
+    let mut signatures = HashMap::new();
+    let mut functions = HashMap::new();
+    let mut declared = Vec::new();
+    for &(name, function) in &reachable_functions {
+        let (func_op, signature) = lower::declare_function(
+            &mut context,
+            module,
+            name,
+            function,
+            declarations.get(name),
+            &layout,
+            &program.declarations,
+        )?;
+        functions.insert(name.to_string(), FnMeta::of(&signature, function));
+        signatures.insert(name.to_string(), signature);
+        declared.push((name, function, func_op));
+    }
+    let env = lower::LowerEnv {
+        signatures: &signatures,
+        declarations: &declarations,
+        struct_decls: &struct_decls,
+        mir_declarations: &program.declarations,
+        layout,
+        locator: &locator,
+        trace_lifecycle: options.trace_lifecycle,
+    };
+    for (name, function, func_op) in declared {
+        lower::lower_body(&mut context, name, function, func_op, &env, &mut shared)?;
+    }
+
+    // Region lowering leaves unreachable blocks, the continuation of a
+    // region op none of whose regions falls off; pliron's dominance
+    // verifier does not tolerate value uses inside unreachable blocks, so
+    // prune them before verifying.
+    let mut rewriter =
+        pliron::irbuild::rewriter::IRRewriter::<pliron::irbuild::listener::Recorder>::default();
+    pliron::opts::simplify_cfg::remove_blocks_inside_op(
+        module.get_operation(),
+        &mut context,
+        &mut rewriter,
+    );
+
+    pipeline::timing("verify-module", || verify_module(&context, module))?;
+
+    Ok(LoweredModule {
+        context,
+        module,
+        functions,
+        unhandled_error_declared: shared.declared_rt("mjrt_unhandled_error"),
+    })
+}
+
+/// Lower the whole of `lowered`, the lowered concrete program of
+/// `specialized`, through the dialects ([`NativeLowering::Dialects`]).
 #[cfg(feature = "dialect")]
-fn compile_through_dialects(
+fn lower_through_dialects(
     specialized: &SpecializedProgram,
     lowered: &mojito_mir::mir::LoweredMir,
     concrete_entries: &[String],
     options: &CompileOptions,
-) -> Result<NativeModule, PlironError> {
-    kgen_to_llvm::compile_native(specialized, lowered, concrete_entries, options)
+) -> Result<LoweredModule, PlironError> {
+    kgen_to_llvm::lower_native(specialized, lowered, concrete_entries, options)
 }
 
 /// A build without the `dialect` feature has no lowering through the
 /// dialects, so it refuses one by name.
 #[cfg(not(feature = "dialect"))]
-fn compile_through_dialects(
+fn lower_through_dialects(
     _specialized: &SpecializedProgram,
     _lowered: &mojito_mir::mir::LoweredMir,
     _concrete_entries: &[String],
     _options: &CompileOptions,
-) -> Result<NativeModule, PlironError> {
+) -> Result<LoweredModule, PlironError> {
     Err(PlironError {
         function: None,
         kind: PlironErrorKind::Unsupported {
