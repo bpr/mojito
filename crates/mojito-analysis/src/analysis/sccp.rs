@@ -264,8 +264,7 @@ impl Solver<'_> {
     /// neither yet, and any other both.
     fn targets(&self, cond: Reg) -> (bool, bool) {
         match self.lattice.get(cond.0 as usize) {
-            Some(Lattice::Constant(Const::Bool(true))) => (true, false),
-            Some(Lattice::Constant(Const::Bool(false))) => (false, true),
+            Some(Lattice::Constant(Const::Bool(holds))) => (*holds, !*holds),
             Some(Lattice::Unknown) => (false, false),
             _ => (true, true),
         }
@@ -378,7 +377,7 @@ impl Solver<'_> {
         let met = match (&*current, value) {
             (Lattice::Overdefined, _) | (_, Lattice::Unknown) => return,
             (Lattice::Unknown, value) => value,
-            (Lattice::Constant(held), Lattice::Constant(new)) if same_constant(held, &new) => {
+            (Lattice::Constant(held), Lattice::Constant(new)) if held.is_same_folded(&new) => {
                 return;
             }
             (Lattice::Constant(_), _) => Lattice::Overdefined,
@@ -388,30 +387,31 @@ impl Solver<'_> {
     }
 }
 
-/// The operands of an instruction [`MirInstr::folded_constant`] may fold;
-/// none for any other.
+/// The operands of an instruction with a fold ([`MirInstr::folded_constant`],
+/// [`MirInstr::forwarded_operand`]); none for any other.
 fn fold_operands(instruction: &MirInstr) -> Vec<Reg> {
     match instruction {
         MirInstr::BinOp { a, b, .. } => vec![*a, *b],
         MirInstr::UnOp { a, .. } => vec![*a],
-        MirInstr::MakeSimd { elems, .. } => elems.clone(),
-        MirInstr::MaterializeLiteral { value, .. }
+        MirInstr::MakeSimd { elems, .. }
+        | MirInstr::MakeArray { elems, .. }
+        | MirInstr::MakeStruct { fields: elems, .. } => elems.clone(),
+        MirInstr::GetField { base: value, .. }
+        | MirInstr::ArrayGet { array: value, .. }
+        | MirInstr::StructExtract { base: value, .. }
+        | MirInstr::MaterializeLiteral { value, .. }
         | MirInstr::ScalarCast { value, .. }
         | MirInstr::SimdCast { value, .. }
+        | MirInstr::SimdReduce { value, .. }
+        | MirInstr::PointerConvert { value, .. }
+        | MirInstr::MoveValue { value, .. }
         | MirInstr::CopyValue { value, .. } => vec![*value],
+        MirInstr::Select {
+            condition,
+            on_true,
+            on_false,
+            ..
+        } => vec![*condition, *on_true, *on_false],
         _ => Vec::new(),
-    }
-}
-
-/// Whether two lattice constants are one value; floats compare by bits.
-fn same_constant(left: &Const, right: &Const) -> bool {
-    match (left, right) {
-        (Const::Int(a), Const::Int(b)) => a == b,
-        (Const::Float(a), Const::Float(b)) => a.to_bits() == b.to_bits(),
-        (Const::Bool(a), Const::Bool(b)) => a == b,
-        (Const::IntLiteral(a), Const::IntLiteral(b)) => a == b,
-        (Const::FloatLiteral(a), Const::FloatLiteral(b)) => a == b,
-        (Const::Value(a), Const::Value(b)) => a == b,
-        _ => false,
     }
 }

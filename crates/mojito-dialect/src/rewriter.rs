@@ -26,10 +26,11 @@ use mojito_types::ct::{CtLane, CtValue};
 
 use crate::export::value_register;
 use crate::fold::{FoldAdaptor, defined_by, materialize_constant};
-use crate::hlcf::ops::{ComptimeYieldOp, IfOp, YieldOp, new_op};
+use crate::hlcf::ops::{ComptimeYieldOp, IfOp, MatchOp, YieldOp, new_op};
 use crate::import::register_name;
 use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::pog::OptionalNumber;
+use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TryOp};
 use crate::location::{
     fused_location, value_location, without_arguments, without_origin, without_results,
 };
@@ -109,27 +110,31 @@ impl<'a> PatternRewriter<'a> {
         }
     }
 
-    /// Put the constant `k` where `op`, whose one result it is, stands.
+    /// Put the constant `k` where `op`, whose one result it is, stands;
+    /// returns the ops made for it.
     pub fn replace_by_constant(
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
         k: &Const,
-    ) -> Result<()> {
+    ) -> Result<Vec<Ptr<Operation>>> {
         let (result, loc) = (op.deref(ctx).get_result(0), op.deref(ctx).loc().clone());
         let mut made = Vec::new();
         let constant = materialize_constant(ctx, k, result.get_type(ctx), &mut |ctx, part| {
             part.deref_mut(ctx).set_loc(loc.clone());
             part.insert_before(ctx, op);
-            made.push(part.deref(ctx).get_result(0));
+            made.push(part);
         })?;
-        for part in made.into_iter().filter(|part| *part != constant) {
-            self.name(ctx, part);
+        for part in &made {
+            let part = part.deref(ctx).get_result(0);
+            if part != constant {
+                self.name(ctx, part);
+            }
         }
         constant.set_name(ctx, result.given_name(ctx));
         result.replace_all_uses_with(ctx, &constant);
         Operation::erase(op, ctx);
-        Ok(())
+        Ok(made)
     }
 
     /// The constant `k` of the type of `like`, whose span it takes, right
@@ -396,12 +401,18 @@ pub fn nested_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
     ops
 }
 
-/// The blocks of `op`'s regions, as the source orders them: the `else` of an
-/// `hlcf.if`, its region 1, follows its elifs.
+/// The blocks of `op`'s regions, as the source orders them and MIR walks
+/// them: the `else` of an `hlcf.if`, its region 1, follows its elifs, that of
+/// an `hlcf.match`, its region 0, its cases, and that of a `lit.try`, its
+/// handlers.
 pub fn region_blocks(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<BasicBlock>> {
     let mut regions: Vec<_> = op.deref(ctx).regions().collect();
     if Operation::is_op::<IfOp>(op, ctx) {
         regions[1..].rotate_left(1);
+    } else if Operation::is_op::<MatchOp>(op, ctx) {
+        regions.rotate_left(1);
+    } else if Operation::is_op::<TryOp>(op, ctx) {
+        regions[ELSE_REGION..].rotate_left(FIRST_HANDLER_REGION - ELSE_REGION);
     }
     regions
         .into_iter()

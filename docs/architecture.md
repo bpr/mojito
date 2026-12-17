@@ -9496,6 +9496,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   lattice meet. The pass never rewrites a terminator, which the
   `canonicalize` after it does.
   Its `--timings` counter is `folded_constants`.
+  Upstream's pass walks regions its own way, so each folds values the other
+  keeps (R1262).
+  The lowering through the dialects runs the last `sccp` of the optimizing
+  concrete pipeline over its `kgen.func` ops instead
+  (`mojito_dialect::transforms::sccp`, R3230), with the same walk and
+  rewrite.
 - **`remove-unused-params` runs in each round** (`analysis::REMOVE_UNUSED_PARAMS`,
   `analysis/unused_params.rs`, R782), upstream's `RemoveUnusedParams`. It
   records on each body, as `MirFunction::removed_params`, the function's own
@@ -10440,8 +10446,8 @@ concrete verifier rejects a reference slot read as its handle.
   program between them (`concrete_before_final_passes`), which the lowering
   through the dialects imports to run the rest itself.
   `final_body_passes` names the body passes in the second part, the last
-  `canonicalize` and `cse` of the optimizing pipeline and the `canonicalize`
-  that ends the mandatory one, and grows upward as more of them are ported.
+  `sccp`, `canonicalize`, and `cse` of the optimizing pipeline and the
+  `canonicalize` that ends the mandatory one, and grows upward as more of them are ported.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed
   the body, `false` being MLIR's `markAllAnalysesPreserved`, and
   `ConcretePipeline::run` returns the indices of the functions some pass

@@ -27,7 +27,7 @@ use pliron::utils::apint::APInt;
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::TryLabel;
+use mojito_mir::mir::{Const, TryLabel};
 
 use crate::hlcf::interfaces::{
     ControlFlowNode, ControlFlowTarget, ControlFlowTerminator, ReturnLikeInterface,
@@ -120,7 +120,7 @@ impl TryOp {
 
 #[op_interface_impl]
 impl ControlFlowNode for TryOp {
-    fn entry_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn entry_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         let arguments = region_arguments(ctx, self.get_operation(), TRY_REGION);
         vec![ControlFlowTarget::region(TRY_REGION, arguments)]
     }
@@ -184,7 +184,7 @@ impl ControlFlowTerminator for TryYieldOp {
         Operation::is_op::<TryOp>(node, ctx)
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         let values = self.get_operation().deref(ctx).operands().collect();
         match self.region(ctx) {
             Some(TRY_REGION) => vec![ControlFlowTarget::region(ELSE_REGION, values)],
@@ -261,7 +261,7 @@ impl ControlFlowTerminator for TryRaiseOp {
             && label(ctx, node) == label(ctx, self.get_operation())
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         let (Some(found), Some(handler)) = (self.matching_try(ctx), self.handler(ctx)) else {
             return Vec::new();
         };
@@ -321,7 +321,11 @@ impl ControlFlowTerminator for ErrorReturnOp {
         op_impls::<dyn FunctionLikeInterface>(Operation::get_op_dyn(node, ctx).as_ref())
     }
 
-    fn branch_targets(&self, _ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(
+        &self,
+        _ctx: &Context,
+        _operands: &[Option<Const>],
+    ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(Vec::new())]
     }
 }

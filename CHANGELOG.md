@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects runs the last `sccp` over its own ops
+  instead of over MIR. Machine code is unchanged (R3230).
+
+- `sccp` gave up on a struct or an array built of a loop's result, though
+  the loop turned out to leave one constant. It now folds a field read back
+  from it (R3230).
+
 - A dead `variant.get`, and the load that fed it, now go, as upstream's
   `kgen.variant.get` does, which is `Pure` (R3229).
 

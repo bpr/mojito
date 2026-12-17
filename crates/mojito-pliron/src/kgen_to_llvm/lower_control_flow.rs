@@ -268,7 +268,7 @@ impl ControlFlowConverter<'_> {
         } else {
             let node_op = Operation::get_op_dyn(node, ctx);
             let targets = op_cast::<dyn ControlFlowNode>(node_op.as_ref())
-                .map_or_else(Vec::new, |interface| interface.entry_targets(ctx));
+                .map_or_else(Vec::new, |interface| interface.entry_targets(ctx, &[]));
             let [target] = targets.as_slice() else {
                 return Err(self.refuse(
                     &loc,

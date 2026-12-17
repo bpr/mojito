@@ -1,4 +1,4 @@
-mojito-mir 1.202
+mojito-mir 1.290
 artifact {
   features: [],
   files: [
@@ -7,7 +7,7 @@ artifact {
   structs: [
   ],
   decls: [
-    decl { lowered_name: match_next_argument_constant, param_names: [c], param_types: [Bool], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [] }
+    decl { lowered_name: match_next_argument_constant, param_names: [c], param_types: [Bool], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: kgen_simd { dtype: int, width: 1 }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [] }
   ],
   functions: [
       fn {
@@ -17,7 +17,7 @@ artifact {
         var_names: [c],
         params: 1,
         var_types: [var_type { var: $v0, type: Bool }],
-        register_types: [reg_type { reg: %r0, type: Bool }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: Int }],
+        register_types: [reg_type { reg: %r0, type: Bool }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }],
         locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
         blocks: [
           bb0 {

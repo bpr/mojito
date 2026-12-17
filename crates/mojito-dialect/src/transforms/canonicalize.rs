@@ -7,8 +7,7 @@
 //!
 //! - each op whose fold ([`FoldInterface`](crate::fold::FoldInterface)) is a
 //!   constant becomes one, and each constant moves to its region's entry,
-//!   once per value ([`Constants`]), as the driver's `OperationFolder` leaves
-//!   it;
+//!   once per value ([`OperationFolder`]), as the driver's leaves it;
 //! - each op whose fold is a value gives its readers that value, unless one
 //!   of them holds the result to a type the value does not have
 //!   ([`holds_type`]);
@@ -25,33 +24,29 @@
 mod patterns;
 mod regions;
 
-use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::OneResultInterface;
 use pliron::context::{Context, Ptr};
-use pliron::input_err;
-use pliron::irbuild::IRStatus;
-use pliron::linked_list::ContainsLinkedList;
 use pliron::op::op_cast;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
-use pliron::r#type::{TypeHandle, Typed};
+use pliron::r#type::Typed;
 use pliron::utils::table::{HMap, HSet};
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_common::timing;
 use mojito_types::types::pointer_struct_pointees;
 
-use super::callees::Callees;
+use super::fold_utils::OperationFolder;
+use super::run_folding;
 use super::trivial_types::TrivialTypes;
 use crate::effects::would_be_trivially_dead;
 use crate::export::value_register;
 use crate::fold::{Canonicalize, FoldAdaptor, FoldResult, defined_by, defining_constant, fold};
 use crate::hlcf::interfaces::is_branch_input;
-use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp};
 use crate::kgen::call::{CallIndirectOp, RaiseEdgeInterface};
 use crate::kgen::comptime::ParamAssertOp;
-use crate::kgen::constant::{Constant, ParamConstantOp};
+use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::{ErrorReturnOp, TryOp};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
@@ -59,7 +54,7 @@ use crate::mojito::aggregate::FieldGetOp;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp};
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use crate::pop::memory::{LoadOp, StoreOp};
-use crate::rewriter::{PatternRewriter, nested_ops, region_blocks};
+use crate::rewriter::{PatternRewriter, nested_ops};
 use regions::RegionPatterns;
 
 /// The pass's name, MLIR's.
@@ -80,31 +75,15 @@ impl Pass for CanonicalizePass {
         ctx: &mut Context,
         analyses: &mut AnalysisManager,
     ) -> Result<PassResult> {
-        let module = op.deref(ctx).get_parent_op(ctx);
-        let Some(module) = module else {
-            return input_err!(
-                op.deref(ctx).loc(),
-                "`{PASS_NAME}` runs on a function of a `builtin.module`"
-            );
-        };
-        analyses.compute_analysis::<TrivialTypes>(module, ctx)?;
-        analyses.compute_analysis::<Callees>(module, ctx)?;
-        let mut result = PassResult::default();
-        if let (Some(types), Some(callees)) = (
-            analyses.try_get_analysis::<TrivialTypes>(module),
-            analyses.try_get_analysis::<Callees>(module),
-        ) {
-            let constants = |ctx: &Context, value| defining_constant(ctx, &types, value);
+        run_folding(PASS_NAME, op, ctx, analyses, |ctx, types, callees| {
+            let constants = |ctx: &Context, value| defining_constant(ctx, types, value);
             let driver = Driver {
                 function: op,
-                types: &types,
-                adaptor: FoldAdaptor::new(&types, &callees, &constants),
+                types,
+                adaptor: FoldAdaptor::new(types, callees, &constants),
             };
-            result.ir_changed = IRStatus::from(driver.run(ctx)?);
-        }
-        result.set_preserved::<TrivialTypes>();
-        result.set_preserved::<Callees>();
-        Ok(result)
+            driver.run(ctx)
+        })
     }
 }
 
@@ -134,7 +113,7 @@ impl Driver<'_> {
             loop {
                 loop {
                     constants += self.fold_constants(ctx, &mut rewriter)?;
-                    patterns += Constants::materialize(ctx, self.function, self.types)?;
+                    patterns += OperationFolder::materialize(ctx, self.function, self.types, None)?;
                     let rewritten = regions.apply(ctx, &mut rewriter, self.function);
                     if rewritten == 0 {
                         break;
@@ -159,7 +138,8 @@ impl Driver<'_> {
             patterns += self.rewrite::<StoreOp>(ctx)?;
             loop {
                 let dead = self.erase_dead(ctx)?;
-                let materialized = Constants::materialize(ctx, self.function, self.types)?;
+                let materialized =
+                    OperationFolder::materialize(ctx, self.function, self.types, None)?;
                 erased += dead;
                 patterns += materialized;
                 if dead + materialized == 0 {
@@ -359,110 +339,6 @@ impl ErrorSlots {
     fn name(&self, ctx: &Context, value: Value) -> bool {
         !self.0.is_empty()
             && value_register(ctx, value).is_ok_and(|register| self.0.contains(&register))
-    }
-}
-
-/// The one op of each constant of a function: MLIR's `OperationFolder`.
-///
-/// It keeps each constant at the entry of its insertion region, the
-/// innermost `hlcf.comptime_if` arm or `hlcf.comptime_for` region holding it
-/// (which upstream's `shouldMaterializeInto` claims) or else the body, and
-/// erases every other constant of that value and type there. Only a
-/// register-passable trivial constant takes part, as upstream's parser holds
-/// no other in an SSA value.
-struct Constants<'a> {
-    types: &'a TrivialTypes,
-    /// The constant holding each value in each insertion region.
-    known: HMap<(Ptr<BasicBlock>, Constant, TypeHandle), Value>,
-    /// The last of the constants leading each insertion region.
-    entry: HMap<Ptr<BasicBlock>, Ptr<Operation>>,
-    /// The kept constants not among those, each with its insertion region.
-    moved: Vec<(Ptr<Operation>, Ptr<BasicBlock>)>,
-    /// The others, each with the kept one of its value.
-    duplicates: Vec<(Ptr<Operation>, Value)>,
-}
-
-impl<'a> Constants<'a> {
-    /// Leave each constant of `function` once, at its insertion region's
-    /// entry, in walk order; returns how many moved or went.
-    fn materialize(
-        ctx: &mut Context,
-        function: Ptr<Operation>,
-        types: &'a TrivialTypes,
-    ) -> Result<usize> {
-        let mut constants = Self {
-            types,
-            known: HMap::default(),
-            entry: HMap::default(),
-            moved: Vec::new(),
-            duplicates: Vec::new(),
-        };
-        for block in region_blocks(ctx, function) {
-            constants.gather(ctx, block, block)?;
-        }
-        let changed = constants.moved.len() + constants.duplicates.len();
-        for (op, kept) in constants.duplicates {
-            let duplicate = op.deref(ctx).get_result(0);
-            duplicate.replace_all_uses_with(ctx, &kept);
-            Operation::erase(op, ctx);
-        }
-        for (op, scope) in constants.moved {
-            op.unlink(ctx);
-            match constants.entry.insert(scope, op) {
-                Some(last) => op.insert_after(ctx, last),
-                None => op.insert_at_front(scope, ctx),
-            }
-        }
-        Ok(changed)
-    }
-
-    /// Gather the constants of `block` and its regions, whose insertion
-    /// region's block is `scope`.
-    fn gather(
-        &mut self,
-        ctx: &Context,
-        block: Ptr<BasicBlock>,
-        scope: Ptr<BasicBlock>,
-    ) -> Result<()> {
-        let mut leading = block == scope;
-        let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
-        for op in ops {
-            let Some(constant) = self.movable(ctx, op)? else {
-                leading = false;
-                let claims = Operation::is_op::<ComptimeIfOp>(op, ctx)
-                    || Operation::is_op::<ComptimeForOp>(op, ctx);
-                for inner in region_blocks(ctx, op) {
-                    self.gather(ctx, inner, if claims { inner } else { scope })?;
-                }
-                continue;
-            };
-            let value = op.deref(ctx).get_result(0);
-            let key = (scope, constant, value.get_type(ctx));
-            if let Some(kept) = self.known.get(&key) {
-                self.duplicates.push((op, *kept));
-                continue;
-            }
-            self.known.insert(key, value);
-            if leading {
-                self.entry.insert(scope, op);
-            } else {
-                self.moved.push((op, scope));
-            }
-        }
-        Ok(())
-    }
-
-    /// The constant `op` is, when its type lets it take part.
-    fn movable(&self, ctx: &Context, op: Ptr<Operation>) -> Result<Option<Constant>> {
-        let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx) else {
-            return Ok(None);
-        };
-        let ty = op.deref(ctx).get_type(0);
-        Ok(if self.types.copy_is_identity(ctx, ty)? {
-            constant.constant(ctx)
-        } else {
-            None
-        })
     }
 }
 

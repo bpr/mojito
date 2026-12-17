@@ -2799,7 +2799,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `EliminateDeadSymbols` after elaboration, both reading what each op names
   through the private `symbol_uses::{ModuleSymbols, SymbolUses}`, and
   `canonicalize::CanonicalizePass` is MLIR's `Canonicalizer`, over
-  `callees::Callees`, the analysis of the functions a module declares. Its
+  `callees::Callees`, the analysis of the functions a module declares.
+  `sccp::SccpPass` is upstream's `SCCP`, and
+  `fold_utils::OperationFolder` (MLIR's `FoldUtils`) leaves the constants
+  both fold to once each. The canonicalizer's
   patterns over region ops are lists a private `canonicalize::regions` walks:
   `hlcf::canonicalizers` (upstream's `HLCFOpsCanonicalizers.cpp`),
   `lit::canonicalizers` (`lit.try`'s), and `canonicalize::patterns` (the ones
@@ -2823,7 +2826,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `try_label_name`), checked by
   `hlcf::interfaces::{ControlFlowNode, ControlFlowTerminator,
   ReturnLikeInterface, ControlFlowTarget, verify_control_flow,
-  parent_node}` (upstream's `HLCFInterfaces`) and resolved per root by
+  parent_node}` (upstream's `HLCFInterfaces`; `entry_targets` and
+  `branch_targets` take the constants the operands hold) and resolved per root by
   `hlcf::control_flow_tree::ControlFlowTree` (upstream's
   `ControlFlowTree` analysis), which
   `kgen::ops::FunctionLikeInterface` (upstream's `KGEN::FunctionLike`)

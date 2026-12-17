@@ -174,7 +174,6 @@ mod dialect {
         "lower-lit",
         "mem-2-reg",
         "remove-unused-params",
-        "sccp",
         "simplify-cf",
         "sroa",
         "stack-reuse",

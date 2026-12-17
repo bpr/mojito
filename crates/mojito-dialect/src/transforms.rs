@@ -16,23 +16,31 @@ pub mod canonicalize;
 pub mod cse;
 pub mod dead_argument_elimination;
 pub mod eliminate_dead_symbols;
+pub mod fold_utils;
+pub mod sccp;
 pub mod trivial_types;
 
 mod symbol_uses;
 
 use pliron::context::{Context, Ptr};
+use pliron::input_err;
+use pliron::irbuild::IRStatus;
 use pliron::op::op_impls;
 use pliron::operation::Operation;
-use pliron::pass::{Guard, GuardedPass, NestedOpsPass, Pass};
+use pliron::pass::{AnalysisManager, Guard, GuardedPass, NestedOpsPass, Pass, PassResult};
+use pliron::result::Result;
 
 use mojito_mir::mir::MODULE_INITIALIZER;
 
 use crate::kgen::ops::{FunctionLikeInterface, Signature};
 
+use callees::Callees;
 use canonicalize::CanonicalizePass;
 use cse::CsePass;
 use dead_argument_elimination::DeadArgumentEliminationPass;
 use eliminate_dead_symbols::EliminateDeadSymbolsPass;
+use sccp::SccpPass;
+use trivial_types::TrivialTypes;
 
 /// A pass over a program's module, under the name `mojito opt --pass` gives
 /// the MIR pass it stands for.
@@ -64,6 +72,36 @@ pub fn pass_names() -> impl Iterator<Item = &'static str> {
 /// VM reads its variables once the program ends.
 pub fn on_each_function(pass: impl Pass + 'static) -> NestedOpsPass {
     NestedOpsPass::new(GuardedPass::new(OptimizedFunction, pass))
+}
+
+/// Run `fold`, the body of the pass `name`, over the function `op` with what
+/// a fold asks of its module, which the pass preserves; `fold` returns
+/// whether it changed the function.
+fn run_folding(
+    name: &str,
+    op: Ptr<Operation>,
+    ctx: &mut Context,
+    analyses: &mut AnalysisManager,
+    fold: impl FnOnce(&mut Context, &TrivialTypes, &Callees) -> Result<bool>,
+) -> Result<PassResult> {
+    let Some(module) = op.deref(ctx).get_parent_op(ctx) else {
+        return input_err!(
+            op.deref(ctx).loc(),
+            "`{name}` runs on a function of a `builtin.module`"
+        );
+    };
+    analyses.compute_analysis::<TrivialTypes>(module, ctx)?;
+    analyses.compute_analysis::<Callees>(module, ctx)?;
+    let mut result = PassResult::default();
+    if let (Some(types), Some(callees)) = (
+        analyses.try_get_analysis::<TrivialTypes>(module),
+        analyses.try_get_analysis::<Callees>(module),
+    ) {
+        result.ir_changed = IRStatus::from(fold(ctx, &types, &callees)?);
+    }
+    result.set_preserved::<TrivialTypes>();
+    result.set_preserved::<Callees>();
+    Ok(result)
 }
 
 /// Allows the functions [`on_each_function`] runs a pass on.
@@ -98,5 +136,10 @@ const REGISTERED: &[RegisteredPass] = &[
         name: "eliminate-dead-concrete-symbols",
         build: |exports| Box::new(EliminateDeadSymbolsPass::new(exports)),
         generators: false,
+    },
+    RegisteredPass {
+        name: sccp::PASS_NAME,
+        build: |_| Box::new(on_each_function(SccpPass)),
+        generators: true,
     },
 ];

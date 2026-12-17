@@ -32,7 +32,8 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_mir::mir::LoopLabel;
+use mojito_mir::mir::fold::select_condition;
+use mojito_mir::mir::{Const, LoopLabel};
 use mojito_types::types::Ty;
 
 use super::interfaces::{
@@ -195,12 +196,15 @@ impl IfOp {
 
 #[op_interface_impl]
 impl ControlFlowNode for IfOp {
-    fn entry_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn entry_targets(&self, ctx: &Context, operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         let next_on_false = if self.elifs(ctx) == 0 { 1 } else { 2 };
-        vec![
-            ControlFlowTarget::region(0, Vec::new()),
-            ControlFlowTarget::region(next_on_false, Vec::new()),
-        ]
+        selected_targets(
+            operands,
+            [
+                ControlFlowTarget::region(0, Vec::new()),
+                ControlFlowTarget::region(next_on_false, Vec::new()),
+            ],
+        )
     }
 }
 
@@ -251,7 +255,7 @@ impl LoopOp {
 
 #[op_interface_impl]
 impl ControlFlowNode for LoopOp {
-    fn entry_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn entry_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         let operands = self.get_operation().deref(ctx).operands().collect();
         vec![ControlFlowTarget::region(0, operands)]
     }
@@ -281,7 +285,7 @@ impl MatchOp {
 
 #[op_interface_impl]
 impl ControlFlowNode for MatchOp {
-    fn entry_targets(&self, _ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn entry_targets(&self, _ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::region(1, Vec::new())]
     }
 }
@@ -335,7 +339,7 @@ impl ControlFlowNode for ComptimeIfOp {
     /// The first arm whose condition is a constant `true`; every arm from
     /// the first symbolic condition on; or the else region when every
     /// condition is a constant `false`.
-    fn entry_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn entry_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         let regions = self.get_operation().deref(ctx).num_regions();
         for (index, cond) in self.conds(ctx).unwrap_or_default().iter().enumerate() {
             match constant_bool(ctx, cond) {
@@ -463,7 +467,7 @@ impl ComptimeForOp {
 
 #[op_interface_impl]
 impl ControlFlowNode for ComptimeForOp {
-    fn entry_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn entry_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         let operands = self.get_operation().deref(ctx).operands().collect();
         vec![ControlFlowTarget::region(0, operands)]
     }
@@ -551,7 +555,7 @@ impl ControlFlowTerminator for YieldOp {
                 && region_index_holding(ctx, self.get_operation(), node) == Some(0))
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
             self.get_operation(),
@@ -589,7 +593,7 @@ impl ControlFlowTerminator for IfElifCondYieldOp {
         Operation::is_op::<IfOp>(node, ctx)
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, constants: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         let Some((parent, index)) = self.condition_region(ctx) else {
             return Vec::new();
         };
@@ -599,10 +603,13 @@ impl ControlFlowTerminator for IfElifCondYieldOp {
             .collect();
         let regions = parent.deref(ctx).num_regions();
         let next = if index + 2 >= regions { 1 } else { index + 2 };
-        vec![
-            ControlFlowTarget::region(index + 1, carried.clone()),
-            ControlFlowTarget::region(next, carried),
-        ]
+        selected_targets(
+            constants,
+            [
+                ControlFlowTarget::region(index + 1, carried.clone()),
+                ControlFlowTarget::region(next, carried),
+            ],
+        )
     }
 }
 
@@ -641,7 +648,7 @@ impl ControlFlowTerminator for BreakOp {
         is_matching_loop(ctx, node, label(ctx, self.get_operation()).as_deref())
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
             self.get_operation(),
@@ -665,7 +672,7 @@ impl ControlFlowTerminator for ContinueOp {
         is_matching_loop(ctx, node, label(ctx, self.get_operation()).as_deref())
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::region(
             0,
             operands(ctx, self.get_operation()),
@@ -689,7 +696,7 @@ impl ControlFlowTerminator for MatchNextOp {
         is_case_of(ctx, self.get_operation(), node)
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         let operation = self.get_operation();
         let Some(node) = parent_node(ctx, operation) else {
             return Vec::new();
@@ -719,7 +726,7 @@ impl ControlFlowTerminator for MatchCompleteOp {
         is_case_of(ctx, self.get_operation(), node)
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
             self.get_operation(),
@@ -743,7 +750,7 @@ impl ControlFlowTerminator for ComptimeYieldOp {
         Operation::is_op::<ComptimeIfOp>(node, ctx) || Operation::is_op::<ComptimeForOp>(node, ctx)
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
             self.get_operation(),
@@ -767,7 +774,7 @@ impl ControlFlowTerminator for ComptimeForBreakOp {
         Operation::is_op::<ComptimeForOp>(node, ctx)
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
             self.get_operation(),
@@ -792,7 +799,7 @@ impl ControlFlowTerminator for ComptimeForContinueOp {
         Operation::is_op::<ComptimeForOp>(node, ctx)
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::region(
             0,
             operands(ctx, self.get_operation()),
@@ -831,7 +838,7 @@ impl ControlFlowTerminator for ReturnOp {
         op_impls::<dyn FunctionLikeInterface>(Operation::get_op_dyn(node, ctx).as_ref())
     }
 
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(&self, ctx: &Context, _operands: &[Option<Const>]) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
             self.get_operation(),
@@ -871,7 +878,11 @@ impl ControlFlowTerminator for UnreachableOp {
         true
     }
 
-    fn branch_targets(&self, _ctx: &Context) -> Vec<ControlFlowTarget> {
+    fn branch_targets(
+        &self,
+        _ctx: &Context,
+        _operands: &[Option<Const>],
+    ) -> Vec<ControlFlowTarget> {
         Vec::new()
     }
 }
@@ -908,6 +919,20 @@ pub fn is_unreachable_block(ctx: &Context, op: Ptr<Operation>, index: usize) -> 
 
 fn operands(ctx: &Context, op: Ptr<Operation>) -> Vec<Value> {
     op.deref(ctx).operands().collect()
+}
+
+/// Those of the targets a condition, operand 0, branches to when it holds
+/// and when it does not: one of them where `constants` holds its constant.
+fn selected_targets(
+    constants: &[Option<Const>],
+    [holds, fails]: [ControlFlowTarget; 2],
+) -> Vec<ControlFlowTarget> {
+    let condition = constants.first().and_then(Option::as_ref);
+    match condition.and_then(select_condition) {
+        Some(true) => vec![holds],
+        Some(false) => vec![fails],
+        None => vec![holds, fails],
+    }
 }
 
 /// `isMatchingLoop`: `node` is an `hlcf.loop`, carrying `label` when the

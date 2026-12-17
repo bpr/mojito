@@ -85,7 +85,8 @@ impl ControlFlowTree {
                         op_name(ctx, self.nodes[stack[0]])
                     );
                 };
-                self.targets.push((parent, branching.branch_targets(ctx)));
+                self.targets
+                    .push((parent, branching.branch_targets(ctx, &[])));
             }
         }
         for region in node.deref(ctx).regions() {

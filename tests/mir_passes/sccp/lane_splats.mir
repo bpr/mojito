@@ -1,4 +1,4 @@
-mojito-mir 1.202
+mojito-mir 1.290
 artifact {
   features: [],
   files: [
@@ -8,11 +8,11 @@ artifact {
   structs: [
   ],
   decls: [
-    decl { lowered_name: float_splat, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: kgen_simd { dtype: float32, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [], param_writes: [], availability: [], enclosing: absent, region_binders: [] },
-    decl { lowered_name: int_splat, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: kgen_simd { dtype: uint8, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [], param_writes: [], availability: [], enclosing: absent, region_binders: [] },
-    decl { lowered_name: mask_fill, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: kgen_simd { dtype: bool, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [], param_writes: [], availability: [], enclosing: absent, region_binders: [] },
-    decl { lowered_name: scalar_splat, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: kgen_simd { dtype: int32, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [], param_writes: [], availability: [], enclosing: absent, region_binders: [] },
-    decl { lowered_name: splat_sum, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: kgen_simd { dtype: int32, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [], param_writes: [], availability: [], enclosing: absent, region_binders: [] }
+    decl { lowered_name: float_splat, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: kgen_simd { dtype: float32, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: int_splat, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: kgen_simd { dtype: uint8, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: mask_fill, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: kgen_simd { dtype: bool, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: scalar_splat, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: kgen_simd { dtype: int32, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: splat_sum, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: kgen_simd { dtype: int32, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] }
   ],
   functions: [
       fn {
@@ -103,12 +103,12 @@ artifact {
         var_names: [],
         params: 0,
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: Bool }, reg_type { reg: %r1, type: kgen_simd { dtype: bool, width: 4 } }],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: bool, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: bool, width: 4 } }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 408, end: 412, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 383, end: 413, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
-              const { dest: %r0, value: bool(true) },
+              const { dest: %r0, value: value(ct_simd { dtype: bool, lanes: [lane_bool(true)] }) },
               simd.make { dest: %r1, dtype: bool, width: 4, elems: [%r0] }
             ],
             terminator: return { value: present(%r1) }

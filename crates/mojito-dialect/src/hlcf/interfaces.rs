@@ -12,9 +12,10 @@
 //! stack, resolves each terminator to its nearest valid node, and compares
 //! the types along each edge by identity, as `verifyTypesAlongEdge` does.
 //!
-//! Upstream's methods also take the operands' constant attributes for its
-//! interpreter, and its verifier passes none; the port drops that
-//! parameter. `insertVariants` and `insertArgumentToRegion`, `mem2reg`'s
+//! Both take the constant each operand holds, where one is known, as
+//! upstream's take the operands' attributes for its interpreter and for
+//! `SCCP`: a constant condition selects one target. The verifier passes
+//! none, so it checks every edge. `insertVariants` and `insertArgumentToRegion`, `mem2reg`'s
 //! mutation helpers, are not ported, as nothing here rewrites.
 
 use pliron::context::{Context, Ptr};
@@ -27,6 +28,8 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 use pliron::verify_err;
+
+use mojito_mir::mir::Const;
 
 use crate::kgen::ops::FunctionLikeInterface;
 
@@ -61,8 +64,9 @@ impl ControlFlowTarget {
 #[op_interface]
 pub trait ControlFlowNode {
     /// The regions control enters when it reaches the op, with the values
-    /// it enters each with (`getEntryTargets`).
-    fn entry_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget>;
+    /// it enters each with, when its operands hold the constants `operands`
+    /// gives (`getEntryTargets`).
+    fn entry_targets(&self, ctx: &Context, operands: &[Option<Const>]) -> Vec<ControlFlowTarget>;
 
     /// The values an edge to `target` defines: the op's results for
     /// `None`, else the region's arguments (`getEntryArguments`).
@@ -112,9 +116,9 @@ pub trait ControlFlowTerminator {
     /// (`isParentNode`); the nearest ancestor for which it holds is.
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool;
 
-    /// Where the terminator branches, relative to its node
-    /// (`getBranchTargets`).
-    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget>;
+    /// Where the terminator branches, relative to its node, when its
+    /// operands hold the constants `operands` gives (`getBranchTargets`).
+    fn branch_targets(&self, ctx: &Context, operands: &[Option<Const>]) -> Vec<ControlFlowTarget>;
 
     /// The parent op is a control-flow node, or the terminator is a return
     /// or `hlcf.unreachable` ending a function-like op's body
@@ -187,12 +191,12 @@ pub fn verify_control_flow(ctx: &Context, root: Ptr<Operation>) -> Result<()> {
 pub fn is_branch_input(ctx: &Context, op: Ptr<Operation>, value: Value) -> bool {
     let dynamic = Operation::get_op_dyn(op, ctx);
     let targets = if let Some(node) = op_cast::<dyn ControlFlowNode>(dynamic.as_ref()) {
-        node.entry_targets(ctx)
+        node.entry_targets(ctx, &[])
     } else if op_impls::<dyn ReturnLikeInterface>(dynamic.as_ref()) {
         Vec::new()
     } else {
         op_cast::<dyn ControlFlowTerminator>(dynamic.as_ref())
-            .map_or_else(Vec::new, |terminator| terminator.branch_targets(ctx))
+            .map_or_else(Vec::new, |terminator| terminator.branch_targets(ctx, &[]))
     };
     targets.iter().any(|target| target.inputs.contains(&value))
 }
@@ -266,7 +270,7 @@ impl ControlFlowVerifier {
         let node_op = Operation::get_op_dyn(node, ctx);
         let node_interface = op_cast::<dyn ControlFlowNode>(node_op.as_ref())
             .expect("a control-flow node implements `ControlFlowNode`");
-        for target in node_interface.entry_targets(ctx) {
+        for target in node_interface.entry_targets(ctx, &[]) {
             let arguments = node_interface.entry_arguments(ctx, target.region);
             verify_types_along_edge(ctx, &target, &arguments, node)?;
         }
@@ -315,7 +319,7 @@ impl ControlFlowVerifier {
         let parent_op = Operation::get_op_dyn(parent, ctx);
         let parent_interface = op_cast::<dyn ControlFlowNode>(parent_op.as_ref())
             .expect("a control-flow node implements `ControlFlowNode`");
-        for target in terminator_op.branch_targets(ctx) {
+        for target in terminator_op.branch_targets(ctx, &[]) {
             let arguments = parent_interface.entry_arguments(ctx, target.region);
             verify_types_along_edge(ctx, &target, &arguments, terminator)?;
         }

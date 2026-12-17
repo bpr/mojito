@@ -1843,6 +1843,20 @@ impl Const {
         }
     }
 
+    /// Whether this and `other`, constants `sccp` tracks, are one value;
+    /// floats compare by bits.
+    pub fn is_same_folded(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::IntLiteral(a), Self::IntLiteral(b)) => a == b,
+            (Self::FloatLiteral(a), Self::FloatLiteral(b)) => a == b,
+            (Self::Value(a), Self::Value(b)) => a == b,
+            _ => false,
+        }
+    }
+
     /// The constant a read of the parameter value `value` at `slot_ty` is: a
     /// scalar or `None`, a function named by a callable-typed slot, a string read at the
     /// nominal `String` or a vector, struct, or tuple as the typed constant a

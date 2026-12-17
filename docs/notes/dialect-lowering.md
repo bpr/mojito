@@ -379,6 +379,7 @@ Depends.
 | Common subexpressions | R3227 (landed 2026-12-17) | `cse` runs over `kgen.func`, so the import sits above the last body pass of the optimizing pipeline. It runs over `kgen.generator` too, whose cases it passes, and nothing calls it there until W2. The move alone leaves the object files of 522 programs byte-identical at `O0`. The effects it made the ops declare also drop pointer checks in 6 of them that the MIR lowering never made (§Measurement, "What R3227 moved"). |
 | Folds of single ops | R3228 (landed 2026-12-17) | `canonicalize` runs over `kgen.generator` and `kgen.func` without its folds of region ops, which R3229 ported. Each op holds its fold, as upstream's `hasFolder` ops do, `kgen.source_loc` included, and `lower-kgen-to-llvm` converts a location no fold resolved, which ends `resolve-source-locations` (§Canonicalization). |
 | Folds of regions | R3229 (landed 2026-12-17) | `canonicalize` holds the patterns of `hlcf.if`, `hlcf.loop`, the compile-time `if`, and `lit.try`, so the import sits above the last `canonicalize` of both concrete pipelines. Over 28 programs at `O0` the object files are byte-identical but for the two that read a source location, which now folds before `cse` (§Measurement, "What R3229 moved"). |
+| Sparse constants | R3230 (landed 2026-12-17) | `sccp` runs over `kgen.generator` and `kgen.func`, so the import sits above it on the optimizing pipeline. Over 288 programs at `O0` the machine code is byte-identical (§Measurement, "What R3230 moved"). |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -390,11 +391,20 @@ the concrete pipeline, the optimizing one or `MANDATORY_PIPELINE`. What is
 left of it runs over the module's `kgen.func` ops
 (`kgen_to_llvm::import_staged`), in order:
 
-1. `canonicalize` (`transforms::canonicalize`, §Canonicalization), on both
+1. `sccp` (`transforms::sccp`), on the optimizing pipeline alone.
+   - It asks each region op and terminator where control goes under the
+     constants known so far (`ControlFlowNode::entry_targets`,
+     `ControlFlowTerminator::branch_targets`), as upstream's
+     `getEntryTargets` and `getBranchTargets` take attributes.
+   - It folds by each op's own fold, and leaves its constants through the
+     `OperationFolder` that `canonicalize` uses too
+     (`transforms::fold_utils`), over those it made alone.
+   - Its walk is the MIR copy's, not upstream's (R1262).
+2. `canonicalize` (`transforms::canonicalize`, §Canonicalization), on both
    pipelines. The pipeline names its last body passes
    (`ConcretePipeline::final_body_passes`), and the import builds each by
    name (`transforms::pass_named`).
-2. `cse` (`transforms::cse`), on the optimizing pipeline alone.
+3. `cse` (`transforms::cse`), on the optimizing pipeline alone.
    - It is nested on each `kgen.generator` and `kgen.func`
      (`transforms::on_each_function`), as upstream nests it on both. The
      module initializer is left as it is, as no MIR pass rewrites one.
@@ -409,14 +419,14 @@ left of it runs over the module's `kgen.func` ops
      upstream keeps in memory.
    - MLIR's pass also erases an op nothing reads. Neither copy does:
      `canonicalize` runs before each.
-3. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
+4. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
    the optimizing pipeline alone.
    - It changes each function and its calls in place, where upstream builds
      new calls.
    - Whether an op uses what it reads is its declared effects, as for `cse`.
    - It exports, reduces, and imports a function's declaration with MIR's
      `declaration_without_arguments`.
-4. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
+5. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
    - Upstream follows symbol uses with an `AttrTypeWalker` over every
      attribute and type. Pliron has no walker into a type's or attribute's
      fields, so the pass exports each type, constant, and declaration to the
@@ -424,7 +434,7 @@ left of it runs over the module's `kgen.func` ops
      `SymbolTable`.
    - It runs over the program after elaboration only. R3259 runs it over
      generators.
-5. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
+6. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
    optimizing pipeline alone, as the driver runs
    `SpecializedProgram::translated`.
    - Upstream has no such pass: its conversion to LLVM and LLVM's verifier
@@ -956,6 +966,35 @@ the seam alone. Medians of five runs of a release build, in ms:
   after, at `mojito.literal_materialize` (R3090). Of the other three, two
   are byte-identical, and `closures` has the same code and one more row in
   its line table, a hoisted `return`'s.
+
+### What R3230 moved
+
+`sccp` now runs over the ops. Medians of five runs of a release build, in
+ms:
+
+| Phase | `hello_world` before | After | `collections_many` before | After |
+|---|---|---|---|---|
+| `mir-concrete` | 57.7 | 58.1 | 2,139 | 2,144 |
+| its `sccp` | 0.2 | | 14 | |
+| `pliron-compile` | 5.5 | 6.0 | 308 | 331 |
+| its `import` | 1.0 | 1.1 | 55 | 55 |
+| its `sccp` | | 0.6 | | 27 |
+| its `canonicalize` | 0.8 | 0.5 | 38 | 34 |
+| its `cse` | 0.3 | 0.3 | 18 | 18 |
+| The whole compile | 174.4 | 174.3 | 3,193 | 3,225 |
+
+- **The machine code of all 288 programs is unchanged** at `O0`. Two object
+  files differ, in one line number each: `reflection_source_location` and
+  `debug_assert_default_mode`. A subprogram's line is its first located
+  op's (R3163). In `main` that is now another of the constants its source
+  locations fold to, since `sccp` folds them before `canonicalize` does, as
+  upstream's does. Both print what the VM prints.
+- The two copies of `sccp` leave the same text for every function of those
+  programs, 116,003 with the pre-elaboration passes on and off, but the
+  five that hold a source location, which MIR has no fold for.
+- With the pre-elaboration passes off, 192 of the programs are refused
+  before and after, 190 of them at `mojito.literal_materialize` (R3090) and
+  two that do not elaborate. The other 96 are byte-identical.
 
 ### Where the rest goes
 

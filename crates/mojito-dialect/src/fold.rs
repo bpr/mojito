@@ -79,7 +79,7 @@ pub struct FoldAdaptor<'a> {
 
 impl<'a> FoldAdaptor<'a> {
     /// The adaptor over a module's `types` and `callees`, `constants`
-    /// giving the constant each value holds.
+    /// giving the constant each value holds, when it is one a fold reads.
     pub fn new(
         types: &'a TrivialTypes,
         callees: &'a Callees,
@@ -112,10 +112,9 @@ impl<'a> FoldAdaptor<'a> {
         self.types.export(ctx, value.get_type(ctx)).ok()
     }
 
-    /// The constant `value` holds, when it is one a fold reads
-    /// ([`Const::is_folded`]).
+    /// The constant `value` holds, when it is one a fold reads.
     pub fn constant(&self, ctx: &Context, value: Value) -> Option<Const> {
-        (self.constants)(ctx, value).filter(Const::is_folded)
+        (self.constants)(ctx, value)
     }
 
     /// The constant the attribute `constant` is.
@@ -191,10 +190,13 @@ pub fn fold(ctx: &Context, op: Ptr<Operation>, adaptor: &FoldAdaptor<'_>) -> Opt
     op_cast::<dyn FoldInterface>(dynamic.as_ref())?.fold(ctx, adaptor)
 }
 
-/// The constant a `kgen.param_constant` defining `value` is.
+/// The constant a `kgen.param_constant` defining `value` is, when it is one
+/// a fold reads ([`Const::is_folded`]).
 pub fn defining_constant(ctx: &Context, types: &TrivialTypes, value: Value) -> Option<Const> {
     let constant = defined_by::<ParamConstantOp>(ctx, value)?.constant(ctx)?;
-    export_constant(ctx, types.params(), &constant).ok()
+    export_constant(ctx, types.params(), &constant)
+        .ok()
+        .filter(Const::is_folded)
 }
 
 /// The `T` defining `value`, if one does.

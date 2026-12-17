@@ -27,12 +27,11 @@
         params: 1,
         entry_registers: [%r5],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: simd { dtype: uint8, width: 1 } }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(300))] } }, reg_type { reg: %r2, type: simd { dtype: uint8, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: uint8, width: 1 } }, reg_type { reg: %r4, type: simd { dtype: uint8, width: 1 } }, reg_type { reg: %r5, type: simd { dtype: uint8, width: 1 } }, reg_type { reg: %r6, type: kgen_pointer { element: simd { dtype: uint8, width: 1 } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 101, end: 102, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 105, end: 108, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 101, end: 108, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 105, end: 108, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 105, end: 108, origin: absent }) }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: uint8, width: 1 } }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(300))] } }, reg_type { reg: %r2, type: kgen_simd { dtype: uint8, width: 1 } }, reg_type { reg: %r4, type: kgen_simd { dtype: uint8, width: 1 } }, reg_type { reg: %r5, type: kgen_simd { dtype: uint8, width: 1 } }, reg_type { reg: %r6, type: kgen_pointer { element: kgen_simd { dtype: uint8, width: 1 } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 101, end: 102, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 105, end: 108, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 101, end: 108, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 105, end: 108, origin: absent }) }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              const { dest: %r3, value: value(ct_simd { dtype: uint8, lanes: [lane_int(44)] }) },
               const { dest: %r4, value: value(ct_simd { dtype: uint8, lanes: [lane_int(44)] }) },
               pop.stack_allocation { dest: %r6, name: x },
               pop.stack_alloc.lifetime.start { values: [%r6] },

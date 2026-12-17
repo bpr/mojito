@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3302**.
+Next free ID: **R3303**.
 
 ## Ordered Work
 
@@ -1315,19 +1315,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3230 `sccp` runs on MIR alone, so the dialect path cannot import
-  its module above it**
-
-  Slice W1.6 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `sccp.rs` (`crates/mojito-analysis/src/analysis`) to
-    `crates/mojito-dialect/src/transforms/`, for `kgen.generator` and
-    `kgen.func` alike, as upstream nests it on both.
-  - Done when its 21 cases under `tests/mir_passes/sccp` match through the
-    dialects and the import sits above `sccp`, with the object files
-    unchanged.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3231 `mem-2-reg` runs on MIR alone, so the dialect path cannot
   import its module above it**
 
@@ -1467,6 +1454,10 @@ track.
   - Probe: 4 of the standard library's 2,451 finished bodies hold one. They
     refuse 1,985 of 2,086 fixtures when the package each reaches is imported
     whole.
+  - Then add a `tests/mir_passes/sccp` case that folds one. Only
+    `folded_constant_folds_scalar_conversions`
+    (`crates/mojito-mir/src/mir/ir.rs`) pins that now, since a case must
+    cross the dialects.
   - Done when the four bodies round-trip.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13554,20 +13545,34 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1262 `sccp` follows elif conditions and `match.next`s to the
-  regions they enter, where upstream's `SCCP` gives an `if` with elifs and
-  a `match` its generic treatment**
+- [ ] **R1262 `sccp` solves one fixpoint over a whole body, where upstream's
+  `SCCP` walks its regions once, so each folds values the other keeps**
 
-  Mojito's `sccp` enters only the arm a constant elif condition takes, and
-  a `match` case only from an executable `match.next`, meeting each region
-  argument with the values carried in.
-  - `SCCP.cpp`'s `processControlFlowNode` sends a multi-arm `hlcf.if` to
-    the generic path ("fall through to the generic path until that is
-    supported") and has no `hlcf.match` case.
-  - The generic path processes every region and puts each region argument
-    and result at its entry state.
-  - Mojito's form is sound but folds what the pin does not.
-  - R1260 already leaves `match` results overdefined, as upstream does.
+  Upstream's pass (`Mojo/lib/Transforms/SCCP.cpp`) is its own region walk,
+  not MLIR's sparse solver. Mojito's two copies,
+  `crates/mojito-analysis/src/analysis/sccp.rs` and
+  `crates/mojito-dialect/src/transforms/sccp.rs`, repeat a walk until no
+  value changes.
+  - **Ifs and matches.** `processControlFlowNode` sends an `hlcf.if` with
+    elifs to its generic path ("fall through to the generic path until that
+    is supported") and has no `hlcf.match` case. That path processes every
+    region and makes each region argument and result overdefined. Mojito
+    follows elif conditions and `match.next`s.
+  - **Loops.** It runs a loop's body over the constants of each iteration,
+    at most 5 times, or 2 in a deep nest, and takes the results only if
+    every `break` was reached. So it finds the value a short counted loop
+    ends with, which Mojito's meet loses.
+  - **Loop bodies.** A body's values live in a copy of the state that the
+    walk discards, so it rewrites nothing inside a loop. Mojito does.
+  - **After an exit.** It stops at an op whose regions all leave
+    (`allExitWithOutcome`). Mojito goes on to the ops behind it.
+  - **A fold to a value** joins that value's element (`visitOperation`).
+    Mojito makes the result overdefined.
+  - **The rewrite** also replaces a region op's constant results and a
+    block's constant arguments, and erases an op all of whose results it
+    replaced. Mojito leaves both to `canonicalize`.
+  - Port the walk to both copies, or to the dialects' alone once R3263
+    leaves one.
   - Probe: `tests/mir_passes/sccp/elif_argument_constant.mir` and
     `match_next_argument_constant.mir` fold where the pin keeps.
   - Depends on nothing.
@@ -15288,6 +15293,25 @@ follow-ups the landed producer stages filed come last.
   - Probe: `tests/mir_passes/canonicalize/try_unused_result.mir` and
     `elif_unused_operands.mir`.
   - Found landing R3229 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3302 A lane read, a lane write, and a shuffle of constant vectors are
+  never folded, where upstream's ops fold them**
+
+  `SIMDExtractElementOp::fold`, `SIMDInsertElementOp::fold`, and
+  `SIMDShuffleOp::fold` (`Mojo/lib/POPDialect/POPOpsFolders.cpp`) give the
+  constant, for `canonicalize` and `sccp` alike. An extract from one lane is
+  that lane, and an index outside the vector folds nothing.
+  - Neither MIR's instructions (`MirInstr::folded_constant`) nor the
+    dialects' ops (`crates/mojito-dialect/src/pop/simd.rs`) have these
+    folds. Put each rule in `mojito_mir::mir::fold`, which both ask.
+  - Compare the file's other folders with the ops that implement
+    `FoldInterface`, and add those a concrete program still holds over
+    constants.
+  - Probe: `mojito emit-mir` of `var w = SIMD[DType.int32, 4](5)` and
+    `print(w[0])` keeps the `simd.extract` of a constant.
+  - Found landing R3230 (2026-12-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
