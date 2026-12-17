@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects wrote a cast for each reader of a value
+  that another pass converts, some of them of other casts, until a quarter
+  of the module's ops were casts. A value now has one cast to each type, and
+  a reader that needs only the value's LLVM type or scalar reads it without
+  one. On a 16-fold `trait_defaults` the casts fall from 81,913 to 18,117.
+  The path costs 1.13 times the MIR-to-LLVM lowering's heap rather than
+  1.67, within step 3's budget, and 1.53 times its time rather than 1.58.
+  The object code is unchanged (R3220).
+
 - The lowering through the dialects gave each run-time check, of a pointer,
   a zero divisor, a lane index, or a `Variant`'s tag, a region that calls
   `mjrt_trap`, so each became blocks of its own. A check is now one

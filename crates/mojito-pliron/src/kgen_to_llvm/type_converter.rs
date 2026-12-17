@@ -10,9 +10,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use pliron::builtin::ops::ModuleOp;
+use pliron::builtin::type_interfaces::FloatTypeInterface;
+use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
 use pliron::location::Location;
-use pliron::r#type::TypeHandle;
+use pliron::r#type::{TypeHandle, type_impls};
 use pliron::utils::table::HMap;
 use pliron_llvm::types::{PointerType, StructLayout, StructType};
 
@@ -156,7 +158,7 @@ impl TypeConverter {
     /// `function`: a scalar's own, a pointer to an aggregate's storage, as
     /// the MIR lowering holds an aggregate register, and the empty struct
     /// for a zero-sized type, which upstream's signature conversion drops
-    /// ([`is_empty`]). An `llvm` type is its own, as MLIR's
+    /// ([`is_empty`]). An LLVM type is its own, as MLIR's
     /// `LLVMTypeConverter` keeps an LLVM-compatible type.
     pub fn convert(
         &self,
@@ -192,9 +194,16 @@ pub fn is_empty(ctx: &Context, ty: TypeHandle) -> bool {
     ty == empty_struct(ctx)
 }
 
-/// Whether `ty` is an `llvm` dialect type, which converts to itself.
+/// Whether `ty` is an LLVM type, which converts to itself: an `llvm`
+/// dialect type, a float, or a signless integer, MLIR's
+/// `isCompatibleType`.
 pub fn is_llvm_type(ctx: &Context, ty: TypeHandle) -> bool {
-    ty.deref(ctx).get_type_id().dialect.as_ref() == "llvm"
+    let ty = ty.deref(ctx);
+    ty.get_type_id().dialect.as_ref() == "llvm"
+        || type_impls::<dyn FloatTypeInterface>(&*ty)
+        || ty
+            .downcast_ref::<IntegerType>()
+            .is_some_and(|integer| integer.signedness() == Signedness::Signless)
 }
 
 /// `!llvm.struct<()>`.

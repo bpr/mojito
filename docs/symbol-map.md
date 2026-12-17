@@ -3068,9 +3068,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `llvm_lowering_utils::trap_if` writes the `mojito.trap_if` each pass
   checks by;
   `llvm_lowering_utils::cast` finds the value an operand was cast from, as
-  MLIR's `ConversionValueMapping` does, before it casts;
+  MLIR's `ConversionValueMapping` does, or its cast to the type, before it
+  writes one where the value is defined;
   `llvm_lowering_utils::{replace_converted, replace_uses}` give a converted
-  value to its readers, cast back only for those yet to convert, and
+  value to its readers, cast back only for those yet to convert that
+  `operand_reads::reads_uncast` says need it, by how much of an operand's
+  type each op's lowering reads, and
   `erase_converted` erases a converted op with each cast it read last; and
   `type_converter::TypeConverter` caches each type it converts, each MIR
   type it lowers (`lower_mir`), and each struct's fields

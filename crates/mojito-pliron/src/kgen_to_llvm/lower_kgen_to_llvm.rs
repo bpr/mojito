@@ -522,7 +522,7 @@ impl KgenToLlvm<'_> {
                     abi.symbol
                 ));
             }
-            replace_converted(ctx, rewriter, &loc, *argument, input);
+            replace_converted(ctx, rewriter, (self.converter, &loc), *argument, input);
         }
         if next != physical.len() {
             return refuse(format!(

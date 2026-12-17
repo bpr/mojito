@@ -42,9 +42,12 @@
 //! [`llvm_lowering_utils::replace_converted`]: one yet to convert reads a
 //! cast of it, as MLIR's driver materializes one for a reader the
 //! conversion leaves, and [`llvm_lowering_utils::erase_converted`] erases
-//! that cast with its last reader. So a cast stands only between two
-//! passes, and `reconcile-unrealized-casts` finds none unless a pass left
-//! a reader.
+//! that cast with its last reader. A value has one cast to each type, where
+//! it is defined, and none of another cast
+//! ([`llvm_lowering_utils::cast`]); a reader whose lowering needs only the
+//! value's LLVM type or scalar reads it without one ([`operand_reads`]). So
+//! a cast stands only between two passes, and `reconcile-unrealized-casts`
+//! finds none unless a pass left a reader.
 //!
 //! Before them, `guard-pointer-offsets` ([`guard_pointer_offsets`])
 //! checks each address a `pop.offset` derives before its first use, as the
@@ -72,6 +75,8 @@ pub mod lower_kgen_to_llvm;
 pub mod lower_pop_to_llvm;
 pub mod thunks;
 pub mod type_converter;
+
+mod operand_reads;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

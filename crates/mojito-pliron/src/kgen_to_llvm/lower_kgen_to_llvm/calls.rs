@@ -439,7 +439,7 @@ impl KgenToLlvm<'_> {
                 )));
             }
         };
-        replace_converted(ctx, rewriter, &site.loc, result, value);
+        replace_converted(ctx, rewriter, (self.converter, &site.loc), result, value);
         Ok(())
     }
 

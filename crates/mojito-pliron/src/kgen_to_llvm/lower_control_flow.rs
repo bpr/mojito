@@ -254,7 +254,8 @@ impl ControlFlowConverter<'_> {
             self.rewriter
                 .set_insertion_point(OpInsertionPoint::BeforeOperation(node));
             let value = self.bind(ctx, &loc, argument, carrier);
-            replace_converted(ctx, &mut self.rewriter, &loc, result, value);
+            let at = (self.converter, &loc);
+            replace_converted(ctx, &mut self.rewriter, at, result, value);
         }
         self.rewriter
             .set_insertion_point(OpInsertionPoint::AtBlockEnd(before));
@@ -388,7 +389,13 @@ impl ControlFlowConverter<'_> {
             self.rewriter.set_value_type(ctx, argument, carrier.ty(ctx));
             let value = self.bind(ctx, loc, argument, carrier);
             let readers = (argument, uses, ty);
-            replace_uses(ctx, &mut self.rewriter, loc, readers, value);
+            replace_uses(
+                ctx,
+                &mut self.rewriter,
+                (self.converter, loc),
+                readers,
+                value,
+            );
         }
         Ok(())
     }

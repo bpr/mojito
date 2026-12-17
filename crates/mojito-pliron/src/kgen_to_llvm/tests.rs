@@ -783,7 +783,52 @@ fn a_conversion_casts_only_for_the_readers_it_leaves() {
     assert_eq!(casts_left(program), [2, 0, 0]);
 }
 
-/// A value an edge carries folds its casts where the edge lowers, so none
+/// R3220's probe: two calls of one sum read it by its one cast. The other
+/// cast left is the argument's, which the sum reads for its lane type.
+#[test]
+fn readers_of_one_type_share_a_cast() {
+    let mut program = calling(declaration(1, index()));
+    let caller = &mut program.functions[0].1;
+    let first = caller.body.instrs[0].clone();
+    let mut second = first.clone();
+    for (call, dest) in [(&mut caller.body.instrs[0], 1), (&mut second, 3)] {
+        let MirInstr::Call { dest: to, args, .. } = &mut call.instr else {
+            panic!("the caller's body is its call");
+        };
+        *to = Reg(dest);
+        *args = vec![Reg(2)];
+    }
+    caller.body.instrs.push(second);
+    caller
+        .body
+        .instrs
+        .splice(0..0, mojito_mir::mir::unlocated(vec![doubled(2)]));
+    caller.reg_types.insert(2, index());
+    caller.reg_types.insert(3, index());
+    caller.n_regs = 4;
+    assert_eq!(casts_left(program), [2, 0, 0]);
+}
+
+/// R3220's probe: a load reads its converted address itself, as it reads no
+/// more of the address's type than its LLVM type, so the one cast is the
+/// loaded value's, which the return reads.
+#[test]
+fn a_load_reads_its_converted_address_uncast() {
+    let program = structured(
+        vec![Ty::kgen_pointer(index(), AddressSpaceSlot::Known(0))],
+        index(),
+        &[(1, index())],
+        vec![MirInstr::PopLoad {
+            dest: Reg(1),
+            pointer: Reg(0),
+        }],
+        MirTerm::Return(Some(Reg(1))),
+    );
+    assert_eq!(casts_left(program), [1, 0, 0]);
+}
+
+/// An edge reads a converted scalar itself, and an aggregate by a cast to
+/// the type its copy is laid out by, which folds where the edge lowers: none
 /// is left for `reconcile-unrealized-casts`.
 #[test]
 fn lowering_an_edge_leaves_no_cast() {
@@ -800,8 +845,10 @@ fn lowering_an_edge_leaves_no_cast() {
         MirTerm::Return(Some(Reg(2))),
     );
     let [_, after_pop, after_control_flow] = casts_left(program);
-    assert!(after_pop > 0);
-    assert_eq!(after_control_flow, 0);
+    assert_eq!((after_pop, after_control_flow), (1, 0));
+
+    let [_, after_pop, after_control_flow] = casts_left(chosen_aggregate());
+    assert_eq!((after_pop, after_control_flow), (3, 0));
 }
 
 /// `R3190`'s probe: an `if` branches on its condition into its two arms,
@@ -1000,11 +1047,8 @@ fn a_try_lowers_its_raise_to_the_handler() {
     assert_eq!(module.matches("llvm.cond_br").count(), 1, "{module}");
 }
 
-/// An aggregate an `if` yields crosses each edge by a copy into the
-/// staging storage of the block argument it enters, and the block after
-/// the `if` copies it out into storage of its own.
-#[test]
-fn an_aggregate_crosses_an_edge_by_copy() {
+/// The program returning the one of two structs an `if` yields.
+fn chosen_aggregate() -> MirProgram {
     let pair = nominal_type("S", Vec::new());
     let mut program = structured(
         vec![i1(), pair.clone(), pair.clone()],
@@ -1022,7 +1066,15 @@ fn an_aggregate_crosses_an_edge_by_copy() {
         .declarations
         .structs
         .push(struct_declaration("S", 2));
-    let module = lower_structured(program);
+    program
+}
+
+/// An aggregate an `if` yields crosses each edge by a copy into the
+/// staging storage of the block argument it enters, and the block after
+/// the `if` copies it out into storage of its own.
+#[test]
+fn an_aggregate_crosses_an_edge_by_copy() {
+    let module = lower_structured(chosen_aggregate());
     assert_eq!(
         module.matches("llvm.memcpy").count(),
         4,

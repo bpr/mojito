@@ -1216,26 +1216,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3220 A quarter of the module's ops are casts between two of the
-  lowering's passes, so it peaks at 1.5 times the MIR-to-LLVM lowering's
-  size**
-
-  `lower-kgen-to-llvm` casts a converted value for each reader a later pass
-  converts. On `trait_defaults` ×16 the module holds 311,444 ops after
-  `lower-global-pop-to-llvm`, 81,913 of them casts, where the MIR path
-  builds its 210,037 and no more.
-  - Pliron keeps ops in one arena that doubles, so passing 262,144 ops
-    costs 64 MiB at once: 0.52 of the heap ratio's 1.67 there. Below that
-    count the ratio would be about 1.15, under the 1.30 limit.
-  - The ops must fall by about 49,300 for that.
-  - First count the casts by the op that reads each and by type. A cast
-    between two spellings of one LLVM type, or one a pass could read
-    through, need not be written.
-  - Smaller programs pay it too: `hello` is at 2.64 and `add` at 2.30.
-  - Found while landing R3216 (2026-12-17).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3221 `lower-pop-to-llvm` and `reconcile-unrealized-casts` run over
   the whole module, where upstream nests them on each `llvm.func`**
 
@@ -1294,6 +1274,10 @@ release carries it.
     and file each stage as entries of one session each.
   - The plan says which stage ends the import, and whether criterion 3 is
     judged before it.
+  - Probe: small programs pay the import in heap too. On
+    `benchmarks/compile/hello.mojo` it takes 605 KiB, and the type
+    converter's copy of the declarations 271, where the whole MIR-to-LLVM
+    lowering takes 442: the program's ratio is 2.63.
   - Step 4, a Pliron bytecode for packages, comes first in that document.
     The plan says which stages need it.
   - Found while landing R3216 (2026-12-17).

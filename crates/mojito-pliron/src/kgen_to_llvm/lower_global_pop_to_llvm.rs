@@ -169,7 +169,8 @@ impl DialectConversion for GlobalPopToLlvm<'_> {
         };
         let value = site.lower(ctx)?;
         let result = op.deref(ctx).get_result(0);
-        replace_converted(ctx, site.rewriter, &site.loc, result, value);
+        let at = (site.converter, &site.loc);
+        replace_converted(ctx, site.rewriter, at, result, value);
         erase_converted(ctx, site.rewriter, op);
         Ok(())
     }

@@ -19,7 +19,7 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed, TypedHandle};
 use pliron::utils::apint::{APInt, bw};
-use pliron::value::{Use, Value};
+use pliron::value::{DefiningEntity, Use, Value};
 use pliron_llvm::op_interfaces::AlignableOpInterface;
 use pliron_llvm::ops::{
     AllocaOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp, StoreOp,
@@ -34,6 +34,8 @@ use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi;
 use mojito_types::types::Ty;
 
+use super::operand_reads::reads_uncast;
+use super::type_converter::TypeConverter;
 use crate::TrapCategory;
 use crate::lower::{
     LowerTy, ScalarTy, c_abi_type, multi_lane_simd, scalar_bytes, value_address_space,
@@ -50,10 +52,11 @@ pub fn insert(ctx: &Context, rewriter: &mut impl Rewriter, op: Ptr<Operation>, l
 
 /// `value` as a `ty`.
 ///
-/// That is the value of that type `value` was cast from, when its casts
-/// come from one, as MLIR's `ConversionValueMapping` finds a converted
-/// operand, and otherwise a new cast of it, inserted at the rewriter's
-/// insertion point.
+/// That is the value `value` is a cast of, when it has that type, as MLIR's
+/// `ConversionValueMapping` finds a converted operand, and otherwise the
+/// value's one cast to `ty`. A cast is never of another cast, and sits where
+/// its input is defined, as MLIR's driver materializes one
+/// (`computeInsertPoint`), so every reader of the value at `ty` shares it.
 pub fn cast(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
@@ -61,14 +64,16 @@ pub fn cast(
     value: Value,
     ty: TypeHandle,
 ) -> Value {
-    let mapped = std::iter::successors(Some(value), |value| cast_input(ctx, *value))
-        .find(|value| value.get_type(ctx) == ty);
-    if let Some(mapped) = mapped {
+    let source = cast_source(ctx, value);
+    if let Some(mapped) = value_at(ctx, source, ty) {
         return mapped;
     }
-    let cast = UnrealizedConversionCastOp::new(ctx, vec![value], vec![ty]);
-    insert(ctx, rewriter, cast.get_operation(), loc);
-    cast.get_operation().deref(ctx).get_result(0)
+    let cast = UnrealizedConversionCastOp::new(ctx, vec![source], vec![ty]).get_operation();
+    let point = rewriter.get_insertion_point();
+    rewriter.set_insertion_point(definition_point(source));
+    insert(ctx, rewriter, cast, loc);
+    rewriter.set_insertion_point(point);
+    cast.deref(ctx).get_result(0)
 }
 
 /// Give every reader of `old`, a converted op's result or a converted
@@ -77,48 +82,54 @@ pub fn cast(
 pub fn replace_converted(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
-    loc: &Location,
+    (converter, loc): (&TypeConverter, &Location),
     old: Value,
     value: Value,
 ) {
     let (uses, ty) = (old.uses(ctx), old.get_type(ctx));
-    replace_uses(ctx, rewriter, loc, (old, uses, ty), value);
+    replace_uses(ctx, rewriter, (converter, loc), (old, uses, ty), value);
 }
 
 /// Give `uses`, readers of `old` at its type `ty`, the value `value` it
 /// converts to.
 ///
-/// A cast to `value`'s type, which a reader that converted first left,
-/// folds away. Any other reader has yet to convert, so it reads one cast
-/// of `value` back to `ty`, inserted at the rewriter's insertion point, as
-/// MLIR's conversion materializes one for a reader it leaves.
+/// A cast of `old` becomes one of what `value` itself is a cast of
+/// ([`recast`]), so none stands between two others. Any other reader has
+/// yet to convert, so it reads the one cast of `value` back to `ty`, as
+/// MLIR's conversion materializes one for a reader it leaves, or the value
+/// itself when its lowering reads no more of the type ([`reads_uncast`]).
 /// [`erase_converted`] erases that cast with its last reader.
 pub fn replace_uses(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
-    loc: &Location,
+    (converter, loc): (&TypeConverter, &Location),
     (old, uses, ty): (Value, Vec<Use<Value>>, TypeHandle),
     value: Value,
 ) {
-    let converted = value.get_type(ctx);
+    let source = cast_source(ctx, value);
     let mut left = Vec::new();
     for used in uses {
         let reader = used.user_op();
-        match one_to_one_cast(ctx, reader) {
-            Some((_, output)) if output.get_type(ctx) == converted => {
-                output.replace_all_uses_with(ctx, &value);
-                step_past(ctx, rewriter, reader);
-                rewriter.erase_operation(ctx, reader);
-            }
-            _ => left.push(used),
+        if let Some((_, output)) = one_to_one_cast(ctx, reader) {
+            recast(ctx, rewriter, (old, used), output, source);
+        } else if reads_uncast(ctx, converter, reader, (old, ty), source) {
+            old.replace_use_with(ctx, used, &source);
+        } else {
+            left.push(used);
         }
     }
-    if left.is_empty() {
-        return;
+    if !left.is_empty() {
+        let defined = cast(ctx, rewriter, loc, source, ty);
+        for used in left {
+            old.replace_use_with(ctx, used, &defined);
+        }
     }
-    let defined = cast(ctx, rewriter, loc, value, ty);
-    for used in left {
-        old.replace_use_with(ctx, used, &defined);
+    if value != source
+        && let Some(unread) = value.defining_op()
+        && !unread.deref(ctx).has_use()
+    {
+        step_past(ctx, rewriter, unread);
+        rewriter.erase_operation(ctx, unread);
     }
     rewriter.mark_modified();
 }
@@ -455,9 +466,60 @@ fn queue_input_casts(ctx: &Context, op: Ptr<Operation>, queue: &mut Vec<Ptr<Oper
     }
 }
 
-/// The one value `value` is a cast of, if a cast of one value defines it.
-fn cast_input(ctx: &Context, value: Value) -> Option<Value> {
-    one_to_one_cast(ctx, value.defining_op()?).map(|(input, _)| input)
+/// Make the cast `output` of `old`, which reads it by `used`, one of
+/// `source`: `source` itself or its cast to the same type when there is one,
+/// and otherwise the same op, moved to where `source` is defined.
+fn recast(
+    ctx: &mut Context,
+    rewriter: &mut impl Rewriter,
+    (old, used): (Value, Use<Value>),
+    output: Value,
+    source: Value,
+) {
+    let cast = used.user_op();
+    let mapped = value_at(ctx, source, output.get_type(ctx));
+    if mapped == Some(output) {
+        return;
+    }
+    step_past(ctx, rewriter, cast);
+    if let Some(mapped) = mapped {
+        output.replace_all_uses_with(ctx, &mapped);
+        rewriter.erase_operation(ctx, cast);
+    } else {
+        old.replace_use_with(ctx, used, &source);
+        rewriter.move_operation(ctx, cast, definition_point(source));
+    }
+}
+
+/// `source` at the type `ty`: itself, or the output of its cast to `ty`, if
+/// it has one.
+fn value_at(ctx: &Context, source: Value, ty: TypeHandle) -> Option<Value> {
+    if source.get_type(ctx) == ty {
+        return Some(source);
+    }
+    source
+        .uses(ctx)
+        .into_iter()
+        .filter_map(|used| one_to_one_cast(ctx, used.user_op()))
+        .map(|(_, output)| output)
+        .find(|output| output.get_type(ctx) == ty)
+}
+
+/// Where a cast of `value` sits: after the op that defines it, or at the
+/// start of the block it is an argument of.
+fn definition_point(value: Value) -> OpInsertionPoint {
+    match value.defining_entity() {
+        DefiningEntity::Op(op) => OpInsertionPoint::AfterOperation(op),
+        DefiningEntity::Block(block) => OpInsertionPoint::AtBlockStart(block),
+    }
+}
+
+/// The value `value` is a cast of, or `value` itself.
+fn cast_source(ctx: &Context, value: Value) -> Value {
+    value
+        .defining_op()
+        .and_then(|op| one_to_one_cast(ctx, op))
+        .map_or(value, |(input, _)| input)
 }
 
 /// The input and the output of `op`, if it is a cast of one value to one.

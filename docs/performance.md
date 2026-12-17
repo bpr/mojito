@@ -2198,18 +2198,19 @@ The stress row `trait_defaults` ×64 sets both memory peaks. Its shadow
 phases take 379 ms to import, 161 ms to verify, 119 ms to hash, and 324 ms
 to export, beside a 15.1 s front end.
 
-## The lowering through the dialects (2026-12-17, R3219)
+## The lowering through the dialects (2026-12-17, R3220)
 
 The cost of `--native-lowering dialects` against the MIR-to-LLVM
 lowering, each from the same lowered concrete program to a verified `llvm`
-dialect module. Step 3's budget is 1.20 time and 1.30 heap, and neither is
-met. Method, phases, and causes are in
+dialect module. Step 3's budget is 1.20 time and 1.30 heap. The focused
+lane meets the heap half, and neither lane meets the time half. Method,
+phases, and causes are in
 [`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md),
 §Measurement.
 
 | Lane | Time ratio | Heap ratio |
 |---|---|---|
-| Focused, all thirteen inputs summed | 1.58 | 1.67 |
+| Focused, all thirteen inputs summed | 1.53 | 1.13 |
 | Corpus, 2,093 inputs (at R3216) | 1.77 | 1.73 |
 | Corpus without the two stress inputs (at R3216) | 1.77 | 1.89 |
 
@@ -2219,5 +2220,7 @@ went from 4.41 to 3.51 in time and from 2.88 to 2.75 in heap. R3215 cast a
 converted value only for a reader its conversion leaves: 2.96 and 2.36.
 R3216 held each location once in the context and cached types, struct
 layouts, and op forms: 1.63 and 1.73. R3219 shared one trap block per
-category in a function: 1.53 and 1.67. Of what is left, the import from MIR
-is 0.27 in time, more than the budget allows in all (R3218).
+category in a function: 1.53 and 1.67. R3220 wrote one cast per value and
+type, and none for a reader that needs only the value's LLVM type or
+scalar: 1.50 and 1.14. Of what is left, the import from MIR is 0.28 in
+time, more than the budget allows in all (R3218).

@@ -392,7 +392,8 @@ impl AggregateSite<'_, '_> {
                 "whose result converts to other than the value it computes",
             ));
         }
-        replace_converted(ctx, self.rewriter, &self.loc, result, value);
+        let at = (self.pass.converter, &self.loc);
+        replace_converted(ctx, self.rewriter, at, result, value);
         Ok(())
     }
 

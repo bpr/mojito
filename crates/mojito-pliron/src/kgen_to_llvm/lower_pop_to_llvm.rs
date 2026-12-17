@@ -250,7 +250,7 @@ impl DialectConversion for PopToLlvm<'_> {
 
 /// What a scalar op computes, as the MIR form it stands for.
 #[derive(Clone, Copy)]
-enum Form {
+pub(super) enum Form {
     /// MIR's `binary` of the operator: a lane op or an `index` op.
     Binary(InfixOp),
     /// A compare under its predicate: `pop.cmp` or `index.cmp`.
@@ -398,7 +398,7 @@ const FORMS: &[(TypeId, Form)] = &[
 impl Form {
     /// The form of `op`, if the pass converts it: a `pop.load` or
     /// `pop.store` carrying an ordering is an atomic one.
-    fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
+    pub(super) fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
         let op_type = Operation::get_op_dyn(op, ctx).as_ref().as_any().type_id();
         match FORM_OF.get(&op_type).copied() {
             Some(Self::Load | Self::Store) if is_atomic_access(ctx, op) => Some(Self::Atomic),
@@ -619,7 +619,8 @@ impl Site<'_, '_> {
                 "whose result converts to other than the value it computes",
             ));
         }
-        replace_converted(ctx, self.rewriter, &self.loc, result, value);
+        let at = (self.converter, &self.loc);
+        replace_converted(ctx, self.rewriter, at, result, value);
         Ok(())
     }
 
