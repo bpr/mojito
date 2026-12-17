@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- No pass of the lowering through the dialects lowered structured
+  control flow, so every `hlcf.if`, `hlcf.loop`, `hlcf.match`, and
+  `lit.try` was left for the legality check to refuse. `lower-control-flow`
+  now lowers each to blocks and `llvm.br`/`llvm.cond_br`, as upstream's
+  pass does over its control-flow tree, copying an aggregate along each
+  edge as the MIR lowering's region carriers do; a compile-time region
+  op is refused by name (R3190).
+
 - No native compile could take the lowering through the dialects, so
   nothing checked it against the parity manifest. `--native-lowering
   dialects` (`CompileOptions::lowering`) on `compile` and `run --backend

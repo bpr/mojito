@@ -19,10 +19,11 @@ use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
 use mojito_types::types::Ty;
 
+use super::control_flow_tree::ControlFlowTree;
 use super::ops::{IfOp, UnreachableOp, YieldOp, loop_label, loop_label_name, new_op};
 use crate::import::import_program;
 use crate::kgen::ops::GeneratorOp;
-use crate::lit::ops::{ErrorReturnOp, FINALLY_REGION, TryOp};
+use crate::lit::ops::{ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TryOp};
 use crate::round_trip::{RoundTripError, round_trip};
 
 /// A binder owner MIR's verifier takes as a contract's, bound outside the
@@ -958,5 +959,115 @@ fn a_module_of_region_ops_prints_and_parses() {
     assert_eq!(
         operation_hash(&other, parsed, &IGNORE_LOC_NAMES),
         operation_hash(&ctx, module.get_operation(), &IGNORE_LOC_NAMES)
+    );
+}
+
+/// Each branching terminator's node index and the regions it targets
+/// (`None` for after the node).
+type TargetRegions = Vec<(usize, Vec<Option<usize>>)>;
+
+/// The control-flow tree of the first region op in `function`'s body, as
+/// the op names of its nodes and its [`TargetRegions`].
+fn tree_of(function: MirFunction) -> (Vec<String>, TargetRegions) {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).unwrap();
+    let module = import_program(&mut ctx, &program(function), &unplaced).unwrap();
+    verify_operation(module.get_operation(), &ctx).unwrap();
+    let generator = module
+        .get_body(&ctx, 0)
+        .deref(&ctx)
+        .iter(&ctx)
+        .find(|op| Operation::is_op::<GeneratorOp>(*op, &ctx))
+        .expect("the program holds a generator");
+    let body = generator.deref(&ctx).get_region(0).deref(&ctx).get_head();
+    let root = body
+        .expect("the generator has its body")
+        .deref(&ctx)
+        .iter(&ctx)
+        .find(|op| op.deref(&ctx).num_regions() > 0)
+        .expect("the body holds a region op");
+    let tree = ControlFlowTree::new(&ctx, root).unwrap();
+    let nodes = tree
+        .nodes
+        .iter()
+        .map(|node| Operation::get_opid(*node, &ctx).to_string())
+        .collect();
+    let targets = tree
+        .targets
+        .iter()
+        .map(|(node, targets)| (*node, targets.iter().map(|target| target.region).collect()))
+        .collect();
+    (nodes, targets)
+}
+
+/// A node's own terminators come before its nested nodes', and a `break`
+/// in a nested `if` resolves to the loop, after it.
+#[test]
+fn a_control_flow_tree_orders_terminators_before_nested_nodes() {
+    let arm = block(
+        Vec::new(),
+        MirTerm::Break {
+            label: None,
+            values: regs(&[2]),
+        },
+    );
+    let test = if_op(&[], 0, arm, block(Vec::new(), MirTerm::Yield(Vec::new())));
+    let body = block(
+        vec![test],
+        MirTerm::Continue {
+            label: None,
+            values: regs(&[2]),
+        },
+    );
+    let instruction = loop_op(None, &[1], &[2], &[3], body);
+    let entry = [(0, Ty::bool()), (1, Ty::int())];
+    let defined = [(2, Ty::int()), (3, Ty::int())];
+    let (nodes, targets) = tree_of(function(
+        &entry,
+        &defined,
+        block(vec![instruction], ret(Some(3))),
+    ));
+    assert_eq!(nodes, ["hlcf.loop", "hlcf.if"]);
+    assert_eq!(
+        targets,
+        [(0, vec![Some(0)]), (0, vec![None]), (1, vec![None])],
+        "the continue, then the break and the yield"
+    );
+}
+
+/// A `lit.try_raise` under an `hlcf.if` resolves to its `lit.try`'s
+/// handler region, and the handler's `lit.try_yield` to after the try.
+#[test]
+fn a_control_flow_tree_resolves_a_raise_to_its_try() {
+    let arm = block(Vec::new(), raise(0, 0, &[]));
+    let test = if_op(&[], 0, arm, block(Vec::new(), MirTerm::Yield(Vec::new())));
+    let caught = handler(&[], block(Vec::new(), MirTerm::TryYield(Vec::new())));
+    let tried = try_op(
+        0,
+        &[],
+        block(vec![test], MirTerm::TryYield(Vec::new())),
+        vec![caught],
+    );
+    let slot = MirInstr::StackAllocation {
+        dest: Reg(9),
+        name: None,
+    };
+    let defined = [(
+        9,
+        Ty::kgen_pointer(Ty::int(), mojito_types::types::AddressSpaceSlot::Known(0)),
+    )];
+    let body = block(vec![slot, tried], ret(None));
+    let (nodes, targets) = tree_of(raising(function(&[(0, Ty::bool())], &defined, body)));
+    assert_eq!(nodes, ["lit.try", "hlcf.if"]);
+    assert_eq!(
+        targets,
+        [
+            (0, vec![Some(ELSE_REGION)]),
+            (0, vec![None]),
+            (0, vec![None]),
+            (0, vec![Some(FIRST_HANDLER_REGION)]),
+            (1, vec![None]),
+        ],
+        "the try's yield to its else, the else stub's and the handler's yields, then the if's raise and yield"
     );
 }

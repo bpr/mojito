@@ -8,14 +8,18 @@
 //! ([`compile_native`]).
 //!
 //! Upstream runs six passes, in order; the pipeline runs those that have
-//! content, and leaves each other out until the entry that gives it some:
+//! content, and leaves each other out until the entry that gives it some.
+//! They share one type converter ([`type_converter::TypeConverter`]),
+//! built from the module's declarations before the first runs:
 //!
 //! 1. `lower-kgen-to-llvm` ([`lower_kgen_to_llvm`]): functions, their
 //!    signatures, their returns, and their calls.
 //! 2. `legalize-pop-operations`: left out (R3191, R3194).
 //! 3. `lower-global-pop-to-llvm`: left out (R3192).
 //! 4. `lower-pop-to-llvm`: left out (R3191).
-//! 5. `lower-control-flow`: left out (R3190).
+//! 5. `lower-control-flow` ([`lower_control_flow`]): the structured
+//!    `hlcf` region ops and `lit.try`, with their branching terminators,
+//!    to blocks and branches.
 //! 6. `reconcile-unrealized-casts`
 //!    ([`mojito_dialect::reconcile_unrealized_casts`]).
 //!
@@ -27,10 +31,13 @@
 //! verifies its module: the IR between the passes is mixed.
 
 pub mod legality;
+pub mod llvm_lowering_utils;
+pub mod lower_control_flow;
 pub mod lower_kgen_to_llvm;
 pub mod type_converter;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
 use pliron::builtin::ops::ModuleOp;
@@ -54,7 +61,9 @@ use mojito_native::native::target::NativeTarget;
 
 use crate::{CompileOptions, FnMeta, NativeModule, PlironError, PlironErrorKind, verify_module};
 use legality::{LlvmLegality, LlvmOps};
+use lower_control_flow::LowerControlFlowPass;
 use lower_kgen_to_llvm::LowerKgenToLlvmPass;
+use type_converter::TypeConverter;
 
 /// Lower `module`, a concrete program's `builtin.module` of `kgen.func`
 /// ops, to the `llvm` dialect for `target`.
@@ -74,11 +83,15 @@ pub fn lower_to_llvm(
     target: &NativeTarget,
     exported: &[&str],
 ) -> Result<(), PlironError> {
+    let converter = TypeConverter::from_module(ctx, module, target)
+        .map(Rc::new)
+        .map_err(|error| refusal(ctx, error))?;
     let mut passes = Passes::default();
     passes.add_pass(LowerKgenToLlvmPass::new(
-        target.clone(),
+        Rc::clone(&converter),
         exported.iter().map(ToString::to_string).collect(),
     ));
+    passes.add_pass(LowerControlFlowPass::nested(converter));
     passes.add_pass(LegalityCheckPass::new(legality::OPS_PASS_NAME, LlvmOps));
     passes.add_pass(ReconcileUnrealizedCastsPass);
     passes.add_pass(LegalityCheckPass::new(legality::PASS_NAME, LlvmLegality));

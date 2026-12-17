@@ -1316,6 +1316,10 @@ R3049 landed MIR's structured regions (`crates/mojito-dialect`:
 `hlcf::interfaces`, `hlcf::ops`, `lit::ops`, `kgen::constant`, and the
 recursive walkers in `import` and `export`). Every op name is an
 identifier after the dialect, so an upstream mnemonic's inner `.` is `_`.
+The lowering through the dialects turns them into LLVM blocks and
+branches in `lower-control-flow` (`mojito-pliron`'s
+`kgen_to_llvm::lower_control_flow`, R3190), over upstream's control-flow
+tree analysis (`hlcf::control_flow_tree`).
 
 | Op | Upstream | MIR | Regions, in index order | Attributes |
 |---|---|---|---|---|

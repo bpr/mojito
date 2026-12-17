@@ -1158,19 +1158,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3190 `lower-control-flow` is missing: no structured `hlcf` op
-  lowers to an LLVM CFG**
-
-  Upstream's `lower-control-flow` runs after `lower-kgen-to-llvm`, on an
-  `llvm.func`.
-  - Lower `hlcf.if`, `hlcf.loop`, `hlcf.match`, and `lit.try` with their
-    terminators to blocks and `llvm.br`/`llvm.cond_br`/`llvm.switch`, as
-    `crates/mojito-pliron/src/lower/regions.rs` and `try_flow.rs` lower
-    MIR's regions.
-  - A compile-time region op left in a concrete body is refused by name.
-  - Depends on R3187.
-  - Model: Opus, Planned.
-
 - [ ] **R3191 `lower-pop-to-llvm` converts no scalar op**
 
   The `pop` lane, compare, select, cast, string, and dtype ops, and MLIR's
@@ -1218,6 +1205,10 @@ release carries it.
   - Convert each to `llvm.alloca`, `llvm.load`, `llvm.store`,
     `llvm.getelementptr`, and the `llvm` aggregate ops, laid out by the
     native ABI, as `lower/places.rs` and `lower/ctors.rs` do.
+  - A block argument `lower-control-flow` leaves carrying an address
+    derives from no `pop.offset`, as the MIR lowering's `bind_carried`
+    assumes, so the pointer-guard facts that lowering's `EdgeFacts` keeps
+    along region edges need their own equivalent here.
   - Probe: `--native-lowering dialects` refuses 18 parity fixtures naming
     `mojito.field_get`, `kgen.struct_gep` (upstream's `kgen.struct.gep`),
     or `mojito.pointer_convert` before any constant (2026-12-16), among
@@ -1285,7 +1276,7 @@ release carries it.
     add a native counterpart, to time import, pipeline, and legality
     against `lower/` on the same programs.
   - Record the result in `docs/notes/dialect-lowering.md`.
-  - Depends on R3189, R3190, R3191, R3192, R3193, R3194, and R3195.
+  - Depends on R3189, R3191, R3192, R3193, R3194, and R3195.
   - Model: Opus, Not Planned.
 
 - [ ] **R3198 Nobody has measured whether the hand-written dialect

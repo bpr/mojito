@@ -104,9 +104,10 @@ production path. Retiring that lowering is step 5's decision.
    Mojito does not need yet (`legalize-pop-operations`, say) is left out
    until a fixture needs it, and the note says so.
    - After R3187 the pipeline runs `lower-kgen-to-llvm` and
-     `reconcile-unrealized-casts`. `legalize-pop-operations` (R3191,
-     R3194), `lower-global-pop-to-llvm` (R3192), `lower-pop-to-llvm`
-     (R3191), and `lower-control-flow` (R3190) are left out, and the module
+     `reconcile-unrealized-casts`, and after R3190 `lower-control-flow`
+     between them, nested on each `llvm.func` as upstream nests it.
+     `legalize-pop-operations` (R3191, R3194), `lower-global-pop-to-llvm`
+     (R3192), and `lower-pop-to-llvm` (R3191) are left out, and the module
      doc of `kgen_to_llvm.rs` names the entry that adds each.
 4. **Types lower by the native ABI.** `lower-kgen-to-llvm` reuses the
    layout `crates/mojito-pliron/src/lower/types.rs` and `abi.rs` compute
@@ -148,7 +149,25 @@ production path. Retiring that lowering is step 5's decision.
      tag compared with the error tag, and an `hlcf.if` on it, inserted
      before the call's own error region, copies the outcome's error into
      the call's error slot, as the MIR lowering lands it on the raise
-     path; `lower-control-flow` (R3190) lowers that `if` with the rest.
+     path; `lower-control-flow` lowers that `if` with the rest.
+   - Landed 2026-12-16 (R3190): the passes share one type converter,
+     built from the module's declarations before `lower-kgen-to-llvm`
+     erases them. Upstream builds one per pass from the target alone,
+     because its lowered struct types are structural; Mojito's nominal
+     `!lit.struct` needs the declarations (the gap R3095 and R3096 own),
+     and once that closes each pass can build its own again.
+   - Landed 2026-12-16 (R3190): an aggregate is its storage's pointer, so
+     `lower-control-flow` never passes that pointer along a region edge.
+     Each edge copies the value into the entered argument's staging
+     storage, and the entered block copies it into fresh storage of its
+     own, as the MIR lowering's region carriers (`lower/regions.rs`,
+     `carry` and `bind_carried`) do. A `continue` that permutes its loop's
+     arguments stays a parallel copy, and a value never aliases storage a
+     later iteration rewrites. Both paths run the program the same way;
+     the copy is the representation's, not a semantic divergence. The
+     copy is one `llvm.memcpy` of the layout's size; the MIR path's typed
+     vector copy of a multi-lane SIMD value keeps its slot promotable, an
+     optimization beside R3194.
 5. **The cast is a `mojito` gap until Pliron has one.**
    - `mojito.unrealized_conversion_cast` and a `reconcile-unrealized-casts`
      pass, shaped like MLIR's. Pliron's driver converts definitions before
@@ -237,7 +256,7 @@ Depends.
 | Typed error slots | R3209 (landed 2026-12-16) | A raise edge into a fieldless typed error's slot (`StopIteration`) releases the outcome's `MjError` on the raise path by type-directed drop glue (`lower_kgen_to_llvm/drops.rs`), and a `lit.error_return` from one writes the `MjError` of its static message `Name()` over a `mjstr_<n>` global, as the MIR lowering's `land_edge_error` and `store_raised` do; a typed error with fields stays refused, naming R2093. Run alone over the 11 fixtures R3207's sweep refused for them, the pass converted every one. |
 | Calls | R3188 (landed 2026-12-16) | `kgen.call` and `kgen.call_indirect` in `lower-kgen-to-llvm` (`lower_kgen_to_llvm/calls.rs`), by the callee's native signature or the value's contract (`lower::contract_abi`), with the raise edge; a `kgen.call_param` or `mojito.call_method` left in a concrete body refused as an elaboration bug, and a raise edge into a typed error's slot naming R3209, until it landed. Run alone over 396 fixtures (the focused list and every eighth `assets/ok` one, out-pointer returns stubbed), it converted every call but the three fixtures' raise edges into a `StopIteration` slot. |
 | Differential path | R3189 (landed 2026-12-16) | `CompileOptions::lowering` and `--native-lowering dialects`, which compile through the dialects whole or refuse by name; the heavy sweep `tests/heavy/dialect_path.rs` against the parity manifest, under `DIALECT_RUNS` (1 of 2,178) and `REFUSALS` (R3192, R3193, and the three entries whose fixtures do not elaborate). |
-| Control flow | R3190 | `lower-control-flow`: the `hlcf` region ops and `lit.try` to LLVM CFGs. |
+| Control flow | R3190 (landed 2026-12-16) | `lower-control-flow`: the `hlcf` region ops and `lit.try` to LLVM CFGs, by upstream's `ControlFlowTree` (`hlcf::control_flow_tree`), aggregates copied along each edge. |
 | Scalars | R3191 | `lower-pop-to-llvm` for the `pop` lane, compare, select, cast, and string ops, and the `index` ops. |
 | Constants | R3192 | `kgen.param_constant` and its kin, and `lower-global-pop-to-llvm` for global data. |
 | Memory and aggregates | R3193 | The `pop` and `kgen` memory ops, `kgen.struct` ops, and `pop.array` ops. |

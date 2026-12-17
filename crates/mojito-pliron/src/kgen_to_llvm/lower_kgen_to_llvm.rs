@@ -1,10 +1,13 @@
 //! `lower-kgen-to-llvm`, upstream's first pass of the lowering to LLVM
 //! (`Mojo/lib/KGENToLLVM/LowerKGENToLLVM.cpp`).
 //!
-//! As upstream's `runOnOperation` does, the pass builds its type converter
-//! ([`TypeConverter`]), converts each `kgen.func` with the terminators and
-//! the calls in it, and then erases the module's type symbols, its `lit.struct_decl`
-//! and `lit.trait_decl` ops, whose declarations the converter already holds.
+//! As upstream's `runOnOperation` does, the pass converts each `kgen.func`
+//! with the terminators and the calls in it by its type converter
+//! ([`TypeConverter`]), and then erases the module's type symbols, its
+//! `lit.struct_decl` and `lit.trait_decl` ops, whose declarations the
+//! converter already holds. The converter is the one the whole lowering
+//! shares, built from those declarations before the pass runs
+//! (`docs/notes/dialect-lowering.md`, decision 4).
 //!
 //! - A `kgen.func` becomes an `llvm.func` of the native ABI's signature
 //!   ([`native_signature`]), the signature the MIR lowering gives the same
@@ -52,9 +55,10 @@ mod drops;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use pliron::basic_block::BasicBlock;
-use pliron::builtin::attributes::{IntegerAttr, StringAttr};
+use pliron::builtin::attributes::StringAttr;
 use pliron::builtin::op_interfaces::{
     OneRegionInterface, OneResultInterface, SingleBlockRegionInterface,
 };
@@ -78,16 +82,14 @@ use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::region::Region;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
-use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron_llvm::attributes::LinkageAttr;
 use pliron_llvm::llvm_attrs::{LlvmAttrValue, LlvmAttributesAttr};
-use pliron_llvm::op_interfaces::AlignableOpInterface;
 use pliron_llvm::ops::{
-    AddressOfOp, AllocaOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp,
-    ReturnOp, StoreOp, UndefOp, UnreachableOp,
+    AddressOfOp, AllocaOp, CallIntrinsicOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp, ReturnOp,
+    StoreOp, UndefOp, UnreachableOp,
 };
-use pliron_llvm::types::{FuncType, PointerType, VoidType};
+use pliron_llvm::types::{FuncType, VoidType};
 
 use mojito_checked::declaration::InlineLevel;
 use mojito_dialect::export::value_register;
@@ -102,10 +104,10 @@ use mojito_dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use mojito_mir::mir::{ParameterBinding, entry_parameter_ty, parameter_bindings_of};
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::{MJ_TAG_ERR, MJ_TAG_OK};
-use mojito_native::native::target::NativeTarget;
 use mojito_types::types::{Ty, TyKind};
 
 use super::carried;
+use super::llvm_lowering_utils::{cast, entry_storage, insert, integer, mem_copy, pointer};
 use super::type_converter::{TypeConverter, is_empty};
 use crate::lower::{
     FnSignature, LowerTy, OutcomeAbi, ScalarTy, lower_ty, native_signature, string_global,
@@ -115,17 +117,20 @@ use crate::{PlironError, PlironErrorKind};
 /// The pass's name, upstream's.
 pub const PASS_NAME: &str = "lower-kgen-to-llvm";
 
-/// `lower-kgen-to-llvm` for `target`, exporting the functions whose MIR
-/// symbols `exported` names, as upstream's compile marks the symbols it
-/// exports.
+/// `lower-kgen-to-llvm` by the module's type converter `converter`,
+/// exporting the functions whose MIR symbols `exported` names, as
+/// upstream's compile marks the symbols it exports.
 pub struct LowerKgenToLlvmPass {
-    target: NativeTarget,
+    converter: Rc<TypeConverter>,
     exported: Vec<String>,
 }
 
 impl LowerKgenToLlvmPass {
-    pub const fn new(target: NativeTarget, exported: Vec<String>) -> Self {
-        Self { target, exported }
+    pub const fn new(converter: Rc<TypeConverter>, exported: Vec<String>) -> Self {
+        Self {
+            converter,
+            exported,
+        }
     }
 }
 
@@ -146,7 +151,7 @@ impl Pass for LowerKgenToLlvmPass {
                 "`{PASS_NAME}` runs on a `builtin.module`"
             );
         };
-        let converter = TypeConverter::from_module(ctx, module, &self.target)?;
+        let converter = Rc::clone(&self.converter);
         let functions: Vec<KgenFuncOp> = module
             .get_body(ctx, 0)
             .deref(ctx)
@@ -763,75 +768,6 @@ fn enclosing_function(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation
     })
 }
 
-/// Insert `op` at the rewriter's insertion point, at `loc`.
-fn insert(
-    ctx: &Context,
-    rewriter: &mut DialectConversionRewriter,
-    op: Ptr<Operation>,
-    loc: &Location,
-) {
-    op.deref_mut(ctx).set_loc(loc.clone());
-    rewriter.insert_operation(ctx, op);
-}
-
-/// `value` cast to `ty`, inserted at the rewriter's insertion point.
-fn cast(
-    ctx: &mut Context,
-    rewriter: &mut DialectConversionRewriter,
-    loc: &Location,
-    value: Value,
-    ty: TypeHandle,
-) -> Value {
-    let cast = UnrealizedConversionCastOp::new(ctx, vec![value], vec![ty]);
-    insert(ctx, rewriter, cast.get_operation(), loc);
-    cast.get_operation().deref(ctx).get_result(0)
-}
-
-/// The generic `ptr`.
-fn pointer(ctx: &Context) -> TypeHandle {
-    PointerType::get(ctx, 0).into()
-}
-
-/// The `llvm.constant` `value` of a `width`-bit integer.
-fn integer(
-    ctx: &mut Context,
-    rewriter: &mut DialectConversionRewriter,
-    loc: &Location,
-    width: u32,
-    value: u64,
-) -> Value {
-    let ty = IntegerType::get(ctx, width, Signedness::Signless);
-    let attr = IntegerAttr::new(ty, APInt::from_u64(value, bw(width as usize)));
-    let constant = ConstantOp::new(ctx, Box::new(attr));
-    insert(ctx, rewriter, constant.get_operation(), loc);
-    constant.get_result(ctx)
-}
-
-/// Fresh byte storage of `layout` at the start of the entry block
-/// `entry`, as the MIR lowering's `entry_alloca` hoists it, so a block
-/// that runs repeatedly reuses one slot; zero-sized storage still takes
-/// one byte for a stable address.
-fn entry_storage(
-    ctx: &mut Context,
-    rewriter: &mut DialectConversionRewriter,
-    entry: Ptr<BasicBlock>,
-    loc: &Location,
-    layout: Layout,
-) -> Value {
-    let point = rewriter.get_insertion_point();
-    rewriter.set_insertion_point(OpInsertionPoint::AtBlockStart(entry));
-    let i64_ty = IntegerType::get(ctx, 64, Signedness::Signless);
-    let size = APInt::from_u64(layout.size.max(1), bw(64));
-    let count = ConstantOp::new(ctx, Box::new(IntegerAttr::new(i64_ty, size)));
-    let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
-    let alloca = AllocaOp::new(ctx, i8_ty, count.get_result(ctx), 0);
-    alloca.set_alignment(ctx, layout.align as u32);
-    insert(ctx, rewriter, alloca.get_operation(), loc);
-    insert(ctx, rewriter, count.get_operation(), loc);
-    rewriter.set_insertion_point(point);
-    alloca.get_result(ctx)
-}
-
 /// The address `offset` bytes past `base`.
 fn byte_offset(
     ctx: &mut Context,
@@ -848,35 +784,6 @@ fn byte_offset(
     let gep = GetElementPtrOp::new(ctx, base, vec![GepIndex::Value(index)], i8_ty);
     insert(ctx, rewriter, gep.get_operation(), loc);
     gep.get_result(ctx)
-}
-
-/// `size` bytes copied from `src` to `dest` by `llvm.memcpy`, as the MIR
-/// lowering's `mem_copy` copies them; nothing for none.
-fn mem_copy(
-    ctx: &mut Context,
-    rewriter: &mut DialectConversionRewriter,
-    loc: &Location,
-    dest: Value,
-    src: Value,
-    size: u64,
-) {
-    if size == 0 {
-        return;
-    }
-    let length = integer(ctx, rewriter, loc, 64, size);
-    let volatile = integer(ctx, rewriter, loc, 1, 0);
-    let void = VoidType::get(ctx).into();
-    let ptr = pointer(ctx);
-    let i64_ty = IntegerType::get(ctx, 64, Signedness::Signless).into();
-    let i1_ty = IntegerType::get(ctx, 1, Signedness::Signless).into();
-    let memcpy_ty = FuncType::get(ctx, void, vec![ptr, ptr, i64_ty, i1_ty], false);
-    let memcpy = CallIntrinsicOp::new(
-        ctx,
-        StringAttr::new("llvm.memcpy.p0.p0.i64".to_string()),
-        memcpy_ty,
-        vec![dest, src, length, volatile],
-    );
-    insert(ctx, rewriter, memcpy.get_operation(), loc);
 }
 
 /// The refusal of `construct` in the function `function`, at `loc`.

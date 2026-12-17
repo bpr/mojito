@@ -2790,7 +2790,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `try_label_name`), checked by
   `hlcf::interfaces::{ControlFlowNode, ControlFlowTerminator,
   ReturnLikeInterface, ControlFlowTarget, verify_control_flow,
-  parent_node}` (upstream's `HLCFInterfaces`), which
+  parent_node}` (upstream's `HLCFInterfaces`) and resolved per root by
+  `hlcf::control_flow_tree::ControlFlowTree` (upstream's
+  `ControlFlowTree` analysis), which
   `kgen::ops::FunctionLikeInterface` (upstream's `KGEN::FunctionLike`)
   runs on each generator. `kgen::constant::{import_const, export_const,
   constant_bool}` maps a compile-time test's `Const` to and from its
@@ -2965,10 +2967,17 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   calls, and `tests/heavy/dialect_path.rs` runs the parity manifest's
   fixtures through it, under the `DIALECT_RUNS` ratchet and the
   `REFUSALS` causes, each owned by an open entry; `lower_kgen_to_llvm::{LowerKgenToLlvmPass,
-  PASS_NAME}` is upstream's `lower-kgen-to-llvm`, over
-  `type_converter::{TypeConverter, is_empty}`, and
-  `legality::{LlvmOps, LlvmLegality}` are the checks before and after the
-  reconciliation. Its signatures come from `lower::native_signature`,
+  PASS_NAME}` is upstream's `lower-kgen-to-llvm` and
+  `lower_control_flow::{LowerControlFlowPass, PASS_NAME}` its
+  `lower-control-flow`, which lowers the structured region ops and
+  `lit.try` to blocks and branches by `hlcf::control_flow_tree`, copying
+  an aggregate along each edge as `lower/regions.rs`'s carriers do. Both
+  share one `type_converter::{TypeConverter, is_empty, is_llvm_type}`,
+  which `lower_to_llvm` builds from the module's declarations before the
+  first pass, and the builders of `llvm_lowering_utils` (upstream's
+  `LLVMLoweringUtils`: `insert`, `cast`, `pointer`, `integer`,
+  `entry_storage`, `mem_copy`); `legality::{LlvmOps, LlvmLegality}` are
+  the checks before and after the reconciliation. Its signatures come from `lower::native_signature`,
   which `declare_function` shares, fed by
   `mir::{Signature::param_ty_with, parameter_bindings_of,
   address_parameters_of}`. Its calls (`lower_kgen_to_llvm/calls.rs`)

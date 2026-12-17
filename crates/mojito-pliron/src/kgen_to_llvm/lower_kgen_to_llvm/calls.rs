@@ -65,11 +65,11 @@ use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::MJ_TAG_ERR;
 use mojito_types::types::{Ty, TyKind};
 
-use super::{
-    HeldError, KgenToLlvm, byte_offset, cast, enclosing_function, entry_storage, insert, integer,
-    mem_copy, pointer,
-};
+use super::{HeldError, KgenToLlvm, byte_offset, enclosing_function};
 use crate::kgen_to_llvm::carried;
+use crate::kgen_to_llvm::llvm_lowering_utils::{
+    cast, entry_storage, insert, integer, mem_copy, pointer,
+};
 use crate::lower::{LowerTy, OutcomeAbi, ScalarTy, contract_abi};
 use crate::{PlironError, PlironErrorKind};
 

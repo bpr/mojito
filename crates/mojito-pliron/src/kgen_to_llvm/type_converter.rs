@@ -92,13 +92,17 @@ impl TypeConverter {
     /// `function`: a scalar's own, a pointer to an aggregate's storage, as
     /// the MIR lowering holds an aggregate register, and the empty struct
     /// for a zero-sized type, which upstream's signature conversion drops
-    /// ([`is_empty`]).
+    /// ([`is_empty`]). An `llvm` type is its own, as MLIR's
+    /// `LLVMTypeConverter` keeps an LLVM-compatible type.
     pub fn convert(
         &self,
         ctx: &Context,
         function: &str,
         ty: TypeHandle,
     ) -> pliron::result::Result<TypeHandle> {
+        if is_llvm_type(ctx, ty) {
+            return Ok(ty);
+        }
         Ok(match self.lower(ctx, function, ty)? {
             LowerTy::Scalar(scalar) => scalar.handle(ctx),
             LowerTy::Aggregate { .. } => PointerType::get(ctx, 0).into(),
@@ -112,6 +116,11 @@ impl TypeConverter {
 /// signature.
 pub fn is_empty(ctx: &Context, ty: TypeHandle) -> bool {
     ty == empty_struct(ctx)
+}
+
+/// Whether `ty` is an `llvm` dialect type, which converts to itself.
+pub fn is_llvm_type(ctx: &Context, ty: TypeHandle) -> bool {
+    ty.deref(ctx).get_type_id().dialect.to_string() == "llvm"
 }
 
 /// `!llvm.struct<()>`.

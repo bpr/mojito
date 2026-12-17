@@ -3,13 +3,16 @@
 //! program `mojito_pliron::compile` lowers, `concrete_mir` after
 //! `lower_memory`, imported as `kgen.func` ops and lowered to the `llvm`
 //! dialect, or refused naming an op no pass converts yet; and
-//! `lower-kgen-to-llvm` run alone on such a program, the ops later passes
-//! convert left in place.
+//! `lower-kgen-to-llvm` run alone on such a program, or followed by
+//! `lower-control-flow`, the ops later passes convert left in place.
 
 use std::path::Path;
+use std::rc::Rc;
 
+use mojito::backend::pliron::kgen_to_llvm::lower_control_flow::LowerControlFlowPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_program_to_llvm;
+use mojito::backend::pliron::kgen_to_llvm::type_converter::TypeConverter;
 use mojito::backend::pliron::{
     CompileOptions, NativeLowering, NativeModule, NativeTarget, OptLevel, PlironError,
     PlironErrorKind, compile_mir,
@@ -20,7 +23,7 @@ use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::linked_list::ContainsLinkedList;
 use mojito::dialect::pliron::op::Op;
 use mojito::dialect::pliron::operation::Operation;
-use mojito::dialect::pliron::pass::{AnalysisManager, Pass};
+use mojito::dialect::pliron::pass::{AnalysisManager, Pass, Passes};
 use mojito::dialect::pliron::printable::Printable;
 use mojito::{CompiledProgram, Compiler};
 
@@ -183,6 +186,19 @@ fn a_native_compile_through_the_dialects_refuses_by_name() {
 /// Run `lower-kgen-to-llvm` alone on the program at `path`, and print the
 /// module it converts to, or the error it stops with.
 fn convert(path: &str) -> Result<String, String> {
+    convert_with(path, false)
+}
+
+/// Run `lower-kgen-to-llvm` and then `lower-control-flow` on each function
+/// of the program at `path`, stopping before the legality check, and print
+/// the module they convert to, or the error they stop with.
+fn convert_control_flow(path: &str) -> Result<String, String> {
+    convert_with(path, true)
+}
+
+/// Run `lower-kgen-to-llvm` on the program at `path`, then
+/// `lower-control-flow` when `control_flow` holds, and print the module.
+fn convert_with(path: &str, control_flow: bool) -> Result<String, String> {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .expect("the program compiles");
@@ -194,7 +210,15 @@ fn convert(path: &str) -> Result<String, String> {
     mojito::dialect::register(&mut ctx).expect("the dialects register");
     let module = import_concrete_program(&mut ctx, &lowered, &|span| compiled.source_point(span))
         .expect("the program imports");
-    LowerKgenToLlvmPass::new(target, Vec::new())
+    let converter = Rc::new(
+        TypeConverter::from_module(&ctx, module, &target).expect("the declarations convert"),
+    );
+    let mut passes = Passes::default();
+    passes.add_pass(LowerKgenToLlvmPass::new(Rc::clone(&converter), Vec::new()));
+    if control_flow {
+        passes.add_pass(LowerControlFlowPass::nested(converter));
+    }
+    passes
         .run(
             module.get_operation(),
             &mut ctx,
@@ -202,6 +226,51 @@ fn convert(path: &str) -> Result<String, String> {
         )
         .map_err(|error| error.to_string())?;
     Ok(module.get_operation().disp(&ctx).to_string())
+}
+
+/// Assert `module` holds no structured control-flow op or terminator.
+fn assert_unstructured(module: &str) {
+    for op in [
+        "hlcf.if",
+        "hlcf.loop",
+        "hlcf.match",
+        "hlcf.yield",
+        "hlcf.if_elifcond_yield",
+        "hlcf.break",
+        "hlcf.continue",
+        "hlcf.match_next",
+        "hlcf.match_complete",
+        "lit.try",
+    ] {
+        assert!(!module.contains(op), "`{op}` is left: {module}");
+    }
+}
+
+/// `R3190`'s probe: a `match` whose cases fall through to the next lowers
+/// to blocks and branches.
+#[test]
+fn a_match_lowers_to_branches() {
+    let module = convert_control_flow("assets/ok/match_literal_forms.mojo").unwrap();
+    assert_unstructured(&module);
+    assert!(module.contains("llvm.cond_br"), "{module}");
+}
+
+/// `R3190`'s probe: a `try` in a loop, its raises entering its handlers
+/// and its `break` and `continue` leaving them, lowers to blocks and
+/// branches.
+#[test]
+fn a_try_in_a_loop_lowers_to_branches() {
+    let module = convert_control_flow("assets/ok/try_in_loop_temporary_drop_order.mojo").unwrap();
+    assert_unstructured(&module);
+}
+
+/// `R3190`'s probe: the aggregates SIMD reductions carry along region
+/// edges are copied across each edge.
+#[test]
+fn aggregates_along_region_edges_copy() {
+    let module = convert_control_flow("assets/ok/simd_reductions_float.mojo").unwrap();
+    assert_unstructured(&module);
+    assert!(module.contains("llvm.memcpy"), "{module}");
 }
 
 /// `R3209`'s probe: a `for` over an iterator whose `__next__` raises lands

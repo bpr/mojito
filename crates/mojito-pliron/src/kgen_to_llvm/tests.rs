@@ -1,8 +1,9 @@
 //! The lowering through the dialects on concrete programs built in code:
-//! each function, its returns, and its calls convert, the casts at a
-//! function's boundary reconcile, and an op no pass converts, an error
-//! return from the slot of a typed error with fields, or a call that
-//! leaves a default, is refused by name.
+//! each function, its returns, its calls, and its structured control flow
+//! convert, the casts at a function's boundary and along each edge
+//! reconcile, and an op no pass converts, an error return from the slot
+//! of a typed error with fields, a call that leaves a default, or a
+//! compile-time region op, is refused by name.
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
@@ -17,19 +18,21 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ResultConvention;
 use mojito_dialect::import::import_concrete_program;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use mojito_checked::declaration::{
     FunctionDeclaration, FunctionProvenance, InlineLevel, StructDeclaration,
 };
 use mojito_mir::mir::{
-    ErrorSlot, LoweredMir, MirBlock, MirDeclarations, MirFunction, MirInstr, MirProgram, MirTerm,
-    Reg,
+    ErrorSlot, LoweredMir, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
+    MirInstr, MirProgram, MirTerm, Reg, TryLabel,
 };
 use mojito_native::native::target::{NativeTarget, Triple};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, nominal_type};
 
 use super::lower_kgen_to_llvm::LowerKgenToLlvmPass;
-use super::lower_program_to_llvm;
+use super::type_converter::TypeConverter;
+use super::{lower_program_to_llvm, lower_to_llvm};
 use crate::{PlironError, PlironErrorKind};
 
 /// MLIR's builtin `index`, which lowers to an `i64` with no declaration,
@@ -213,7 +216,8 @@ fn convert(program: MirProgram) -> Result<String, PlironError> {
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
     let module = import_concrete_program(&mut ctx, &lowered, &|_| None).unwrap();
-    LowerKgenToLlvmPass::new(target, Vec::new())
+    let converter = TypeConverter::from_module(&ctx, module, &target).unwrap();
+    LowerKgenToLlvmPass::new(Rc::new(converter), Vec::new())
         .run(
             module.get_operation(),
             &mut ctx,
@@ -538,4 +542,331 @@ fn a_raise_edge_into_a_fieldless_typed_error_slot_drops_the_message() {
     );
     assert!(!module.contains("llvm.memcpy"), "{module}");
     assert!(!module.contains("kgen.call"), "{module}");
+}
+
+/// The program of `f`, whose parameters take `params` and whose result
+/// `ret`, and whose body runs `instrs` and ends in `term`, its other
+/// registers typed by `defined`.
+fn structured(
+    params: Vec<Ty>,
+    ret: Ty,
+    defined: &[(u32, Ty)],
+    instrs: Vec<MirInstr>,
+    term: MirTerm,
+) -> MirProgram {
+    let mut declaration = declaration(params.len(), ret);
+    declaration.param_types.clone_from(&params);
+    let mut program = program(declaration, term);
+    let function = &mut program.functions[0].1;
+    for (reg, ty) in params.into_iter().enumerate() {
+        function.reg_types.insert(u32::try_from(reg).unwrap(), ty);
+    }
+    for (reg, ty) in defined {
+        function.reg_types.insert(*reg, ty.clone());
+        function.n_regs = function.n_regs.max(reg + 1);
+    }
+    function.body.instrs = mojito_mir::mir::unlocated(instrs);
+    program
+}
+
+fn block(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
+    MirBlock {
+        instrs: mojito_mir::mir::unlocated(instrs),
+        term,
+    }
+}
+
+fn i1() -> Ty {
+    TyKind::I1.into()
+}
+
+/// An `if` with no elifs on `cond`, yielding `then` or `orelse` into
+/// `result`.
+fn choice(result: u32, cond: u32, then: MirBlock, orelse: MirBlock) -> MirInstr {
+    MirInstr::If {
+        results: vec![Reg(result)],
+        cond: Reg(cond),
+        then: Box::new(then),
+        elifs: Vec::new(),
+        else_args: Vec::new(),
+        orelse: Box::new(orelse),
+    }
+}
+
+/// `program` lowered, asserting no structured op or terminator is left.
+fn lower_structured(program: MirProgram) -> String {
+    let module = lower(program).unwrap_or_else(|error| panic!("{error}"));
+    for leftover in ["hlcf.", "lit.", "unrealized_conversion_cast"] {
+        assert!(!module.contains(leftover), "`{leftover}` is left: {module}");
+    }
+    module
+}
+
+/// `R3190`'s probe: an `if` branches on its condition into its two arms,
+/// which branch into the block after it, carrying the result.
+#[test]
+fn an_if_lowers_to_a_conditional_branch() {
+    let program = structured(
+        vec![i1(), index(), index()],
+        index(),
+        &[(3, index())],
+        vec![choice(
+            3,
+            0,
+            block(Vec::new(), MirTerm::Yield(vec![Reg(1)])),
+            block(Vec::new(), MirTerm::Yield(vec![Reg(2)])),
+        )],
+        MirTerm::Return(Some(Reg(3))),
+    );
+    let module = lower_structured(program);
+    assert_eq!(module.matches("llvm.cond_br").count(), 1, "{module}");
+    assert_eq!(module.matches("llvm.br ").count(), 2, "{module}");
+    assert!(module.contains(": builtin.integer i64)"), "{module}");
+}
+
+/// An elif's condition region branches on its condition, carrying its
+/// value into both the arm it selects and the else region.
+#[test]
+fn an_elif_chain_lowers_to_conditional_branches() {
+    let elif = |cond, carried, arg| MirElif {
+        cond_args: if carried == 2 {
+            Vec::new()
+        } else {
+            vec![Reg(carried)]
+        },
+        cond: block(
+            Vec::new(),
+            MirTerm::ElifCond {
+                cond: Reg(cond),
+                values: vec![Reg(carried)],
+            },
+        ),
+        then_args: vec![Reg(arg)],
+        then: block(Vec::new(), MirTerm::Yield(vec![Reg(arg)])),
+    };
+    let instruction = MirInstr::If {
+        results: vec![Reg(3)],
+        cond: Reg(0),
+        then: Box::new(block(Vec::new(), MirTerm::Yield(vec![Reg(2)]))),
+        elifs: vec![elif(1, 2, 4), elif(0, 7, 6)],
+        else_args: vec![Reg(5)],
+        orelse: Box::new(block(Vec::new(), MirTerm::Yield(vec![Reg(5)]))),
+    };
+    let program = structured(
+        vec![i1(), i1(), index()],
+        index(),
+        &[
+            (3, index()),
+            (4, index()),
+            (5, index()),
+            (6, index()),
+            (7, index()),
+        ],
+        vec![instruction],
+        MirTerm::Return(Some(Reg(3))),
+    );
+    let module = lower_structured(program);
+    assert_eq!(module.matches("llvm.cond_br").count(), 3, "{module}");
+}
+
+/// A loop enters its body with its operands, a `break` in a nested `if`
+/// leaves it for the block after it, and a `continue` branches back.
+#[test]
+fn a_loop_lowers_to_a_back_edge() {
+    let leave = block(
+        Vec::new(),
+        MirTerm::Break {
+            label: None,
+            values: vec![Reg(2)],
+        },
+    );
+    let test = MirInstr::If {
+        results: Vec::new(),
+        cond: Reg(0),
+        then: Box::new(leave),
+        elifs: Vec::new(),
+        else_args: Vec::new(),
+        orelse: Box::new(block(Vec::new(), MirTerm::Yield(Vec::new()))),
+    };
+    let body = block(
+        vec![test],
+        MirTerm::Continue {
+            label: None,
+            values: vec![Reg(2)],
+        },
+    );
+    let looped = MirInstr::Loop {
+        label: None,
+        operands: vec![Reg(1)],
+        args: vec![Reg(2)],
+        results: vec![Reg(3)],
+        body: Box::new(body),
+    };
+    let program = structured(
+        vec![i1(), index()],
+        index(),
+        &[(2, index()), (3, index())],
+        vec![looped],
+        MirTerm::Return(Some(Reg(3))),
+    );
+    let module = lower_structured(program);
+    assert_eq!(module.matches("llvm.cond_br").count(), 1, "{module}");
+    assert_eq!(
+        module.matches("llvm.br ").count(),
+        4,
+        "into the loop, the break, the if's yield, the continue: {module}"
+    );
+}
+
+/// A match enters its first case, whose `match_next` carries a value into
+/// the second's argument, whose `match_complete` leaves it.
+#[test]
+fn a_match_lowers_case_by_case() {
+    let instruction = MirInstr::Match {
+        results: vec![Reg(3)],
+        cases: vec![
+            MirCase {
+                args: Vec::new(),
+                body: block(Vec::new(), MirTerm::MatchNext(vec![Reg(0)])),
+            },
+            MirCase {
+                args: vec![Reg(1)],
+                body: block(Vec::new(), MirTerm::MatchComplete(vec![Reg(1)])),
+            },
+        ],
+        else_args: vec![Reg(2)],
+        orelse: Box::new(block(Vec::new(), MirTerm::Yield(vec![Reg(2)]))),
+    };
+    let program = structured(
+        vec![index()],
+        index(),
+        &[(1, index()), (2, index()), (3, index())],
+        vec![instruction],
+        MirTerm::Return(Some(Reg(3))),
+    );
+    let module = lower_structured(program);
+    assert_eq!(
+        module.matches("llvm.br ").count(),
+        3,
+        "into the first case, its next, the second's complete: {module}"
+    );
+}
+
+/// A `try` enters its body, whose raise under an `if` enters the handler
+/// and whose yield enters the else stub, and its `finally` region, which
+/// nothing enters, is erased.
+#[test]
+fn a_try_lowers_its_raise_to_the_handler() {
+    let raise = block(
+        Vec::new(),
+        MirTerm::TryRaise {
+            label: TryLabel(0),
+            handler: 0,
+            values: vec![Reg(1)],
+        },
+    );
+    let test = MirInstr::If {
+        results: Vec::new(),
+        cond: Reg(0),
+        then: Box::new(raise),
+        elifs: Vec::new(),
+        else_args: Vec::new(),
+        orelse: Box::new(block(Vec::new(), MirTerm::Yield(Vec::new()))),
+    };
+    let tried = MirInstr::Try {
+        label: TryLabel(0),
+        results: vec![Reg(2)],
+        body: Box::new(block(vec![test], MirTerm::TryYield(vec![Reg(1)]))),
+        handlers: vec![MirHandler {
+            error: None,
+            args: vec![Reg(3)],
+            block: block(Vec::new(), MirTerm::TryYield(vec![Reg(3)])),
+        }],
+        else_args: Vec::new(),
+        orelse: None,
+    };
+    let program = structured(
+        vec![i1(), index()],
+        index(),
+        &[(2, index()), (3, index())],
+        vec![tried],
+        MirTerm::Return(Some(Reg(2))),
+    );
+    let module = lower_structured(program);
+    assert!(!module.contains("llvm.unreachable"), "{module}");
+    assert!(!module.contains("llvm.trap"), "{module}");
+    assert_eq!(module.matches("llvm.cond_br").count(), 1, "{module}");
+}
+
+/// An aggregate an `if` yields crosses each edge by a copy into the
+/// staging storage of the block argument it enters, and the block after
+/// the `if` copies it out into storage of its own.
+#[test]
+fn an_aggregate_crosses_an_edge_by_copy() {
+    let pair = nominal_type("S", Vec::new());
+    let mut program = structured(
+        vec![i1(), pair.clone(), pair.clone()],
+        pair.clone(),
+        &[(3, pair)],
+        vec![choice(
+            3,
+            0,
+            block(Vec::new(), MirTerm::Yield(vec![Reg(1)])),
+            block(Vec::new(), MirTerm::Yield(vec![Reg(2)])),
+        )],
+        MirTerm::Return(Some(Reg(3))),
+    );
+    program
+        .declarations
+        .structs
+        .push(struct_declaration("S", 2));
+    let module = lower_structured(program);
+    assert_eq!(
+        module.matches("llvm.memcpy").count(),
+        4,
+        "two staging copies, one copy-out, and the sret copy: {module}"
+    );
+    assert_eq!(
+        module.matches("llvm.alloca").count(),
+        2,
+        "one staging and one fresh storage: {module}"
+    );
+}
+
+/// A compile-time region op, which elaboration leaves in no concrete
+/// body, is refused by name.
+#[test]
+fn a_compile_time_region_op_is_refused_by_name() {
+    use mojito_dialect::hlcf::ops::ComptimeIfOp;
+    use mojito_dialect::kgen::ops::FuncOp as KgenFuncOp;
+    use pliron::basic_block::BasicBlock;
+    use pliron::builtin::op_interfaces::OneRegionInterface;
+
+    let lowered =
+        LoweredMir::verified(program(declaration(0, Ty::none()), MirTerm::Return(None))).unwrap();
+    let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
+    let mut ctx = Context::new();
+    mojito_dialect::register(&mut ctx).unwrap();
+    let module = import_concrete_program(&mut ctx, &lowered, &|_| None).unwrap();
+    let func = module
+        .get_body(&ctx, 0)
+        .deref(&ctx)
+        .iter(&ctx)
+        .find_map(|op| Operation::get_op::<KgenFuncOp>(op, &ctx))
+        .unwrap();
+    let body = func.get_region(&ctx).deref(&ctx).get_head().unwrap();
+    let comptime = ComptimeIfOp::new(&mut ctx, Vec::new(), Vec::new()).get_operation();
+    let arm = BasicBlock::new(&mut ctx, None, Vec::new());
+    arm.insert_at_back(comptime.deref(&ctx).get_region(0), &ctx);
+    let first = body.deref(&ctx).get_head().unwrap();
+    comptime.insert_before(&ctx, first);
+    let error = lower_to_llvm(&mut ctx, module, &target, &[]).unwrap_err();
+    let PlironErrorKind::Unsupported { construct } = error.kind else {
+        panic!("refused other than by name: {}", error.kind);
+    };
+    assert_eq!(
+        construct,
+        "`hlcf.comptime_if`, which no pass of the lowering to LLVM converts"
+    );
+    assert_eq!(error.function.as_deref(), Some("mj_f"));
 }
