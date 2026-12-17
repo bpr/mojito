@@ -30,16 +30,6 @@ const DIALECT_RUNS: usize = 3;
 /// fixture is refused for any more fails the sweep until its row is
 /// deleted.
 const REFUSALS: &[(&str, &str)] = &[
-    ("`pop.simd_select`", "R3194"),
-    ("`pop.simd_extractelement`", "R3194"),
-    ("`pop.simd_insertelement`", "R3194"),
-    ("`pop.simd_splat`", "R3194"),
-    ("`pop.simd_shuffle`", "R3194"),
-    ("`pop.simd_reduce_and`", "R3194"),
-    ("`pop.bitcast`", "R3194"),
-    ("`pop.cast`", "R3194"),
-    ("`pop.sub`", "R3194"),
-    ("`pop.fma`", "R3194"),
     ("`pop.atomic_rmw`", "R3195"),
     ("`pop.call_llvm_intrinsic`", "R3195"),
     ("`pop.external_call`", "R3195"),

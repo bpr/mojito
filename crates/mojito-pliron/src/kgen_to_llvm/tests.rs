@@ -193,11 +193,20 @@ fn an_exported_function_keeps_external_linkage() {
 
 #[test]
 fn a_leftover_op_is_refused_by_name() {
-    use mojito_ast::ast::{Dtype, InfixOp};
-    let vector = lanes(Dtype::Int, 4);
+    let program = structured(
+        vec![index()],
+        Ty::none(),
+        &[],
+        vec![MirInstr::ExternalCall {
+            dest: None,
+            symbol: "puts".to_string(),
+            args: vec![Reg(0)],
+        }],
+        MirTerm::Return(None),
+    );
     assert_eq!(
-        refusal(binary(InfixOp::Add, vector.clone(), vector, None)),
-        "`pop.add`, which no pass of the lowering to LLVM converts"
+        refusal(program),
+        "`pop.external_call`, which no pass of the lowering to LLVM converts"
     );
 }
 
@@ -1169,17 +1178,113 @@ fn a_float_cast_to_an_integer_saturates_at_i128() {
     assert!(module.contains("llvm.trunc"), "{module}");
 }
 
-/// A lane op over a multi-lane `!kgen.simd`, held as its storage's
-/// address, stays for the legality check to name.
+/// R3194's probe: a lane op over a multi-lane `!kgen.simd`, held as its
+/// storage's address, loads each operand as an LLVM vector, computes once,
+/// and stores the vector into fresh storage.
 #[test]
-fn a_multi_lane_sum_is_left_for_the_legality_check() {
+fn a_multi_lane_sum_adds_vectors_through_storage() {
     use mojito_ast::ast::{Dtype, InfixOp};
     let vector = lanes(Dtype::Int32, 4);
-    let construct = refusal(binary(InfixOp::Add, vector.clone(), vector, None));
-    assert_eq!(
-        construct,
-        "`pop.add`, which no pass of the lowering to LLVM converts"
+    let module = lower_scalar(binary(InfixOp::Add, vector.clone(), vector, None));
+    assert_eq!(module.matches("llvm.add").count(), 1, "{module}");
+    assert_eq!(module.matches("llvm.load").count(), 2, "{module}");
+    assert!(module.contains("llvm.store"), "{module}");
+    assert!(module.contains("4 x builtin.integer i32"), "{module}");
+}
+
+/// A `pop.cast` of `Float32` vector lanes to `Int8` takes one `fptosi`
+/// when every lane is below `2^31` in magnitude, and otherwise each lane's
+/// saturating `i128` conversion, as `simd_cast_float_to_int_vector` does.
+#[test]
+fn a_vector_float_cast_to_an_integer_guards_its_fast_path() {
+    use mojito_ast::ast::Dtype;
+    use mojito_types::types::{SimdDtype, SimdWidth};
+    let program = structured(
+        vec![lanes(Dtype::Float32, 4)],
+        lanes(Dtype::Int8, 4),
+        &[(1, lanes(Dtype::Int8, 4))],
+        vec![MirInstr::SimdCast {
+            dest: Reg(1),
+            value: Reg(0),
+            dtype: SimdDtype::Known(Dtype::Int8),
+            width: SimdWidth::Known(4),
+            fastmath: None,
+        }],
+        MirTerm::Return(Some(Reg(1))),
     );
+    let module = lower_scalar(program);
+    assert!(module.contains("llvm.fabs.v4f32"), "{module}");
+    assert!(module.contains("llvm.vector.reduce.or.v4i1"), "{module}");
+    assert!(module.contains("llvm.fptosi "), "{module}");
+    assert_eq!(
+        module.matches("llvm.fptosi.sat.i128.f64").count(),
+        4,
+        "{module}"
+    );
+    assert!(module.contains("llvm.cond_br"), "{module}");
+}
+
+/// A lane read of a multi-lane vector traps on a position past its lanes,
+/// then extracts the lane from the loaded vector.
+#[test]
+fn a_lane_read_traps_past_the_lanes() {
+    use mojito_ast::ast::Dtype;
+    let program = structured(
+        vec![lanes(Dtype::Float64, 2), index()],
+        lane(Dtype::Float64),
+        &[(2, lane(Dtype::Float64))],
+        vec![MirInstr::SimdExtract {
+            dest: Reg(2),
+            value: Reg(0),
+            index: Reg(1),
+        }],
+        MirTerm::Return(Some(Reg(2))),
+    );
+    let module = lower_scalar(program);
+    assert!(module.contains("<UGE>"), "{module}");
+    assert!(module.contains("llvm.call @mjrt_trap"), "{module}");
+    assert!(module.contains("llvm.extractelement"), "{module}");
+}
+
+/// A shuffle of known lanes is one `shufflevector`, and a reduction of a
+/// `bool` vector `llvm.vector.reduce.and`; a width-one vector's reduction
+/// is its lane, which calls nothing.
+#[test]
+fn a_shuffle_and_reductions_lower_to_vector_ops() {
+    use mojito_ast::ast::Dtype;
+    use mojito_types::mlir::SimdReduction;
+    use mojito_types::types::LaneMask;
+    let shuffle = structured(
+        vec![lanes(Dtype::Int16, 4)],
+        lanes(Dtype::Int16, 4),
+        &[(1, lanes(Dtype::Int16, 4))],
+        vec![MirInstr::SimdShuffle {
+            dest: Reg(1),
+            value: Reg(0),
+            other: Some(Reg(0)),
+            mask: LaneMask::Known(vec![3, 6, 1, 0]),
+        }],
+        MirTerm::Return(Some(Reg(1))),
+    );
+    let module = lower_scalar(shuffle);
+    assert!(module.contains("llvm.shuffle_vector"), "{module}");
+    let reduce = |width| {
+        structured(
+            vec![lanes(Dtype::Bool, width)],
+            i1(),
+            &[(1, i1())],
+            vec![MirInstr::SimdReduce {
+                dest: Reg(1),
+                value: Reg(0),
+                op: SimdReduction::And,
+            }],
+            MirTerm::Return(Some(Reg(1))),
+        )
+    };
+    let module = lower_scalar(reduce(8));
+    assert!(module.contains("llvm.vector.reduce.and.v8i1"), "{module}");
+    let module = lower_scalar(reduce(1));
+    assert!(!module.contains("llvm.vector.reduce"), "{module}");
 }
 
 /// `program` lowered, asserting no constant op or cast is left.

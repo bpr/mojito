@@ -14,6 +14,14 @@
 //!   at its own width and a `Float16` lane at `f64`.
 //! - `pop.cast` converts a lane as the scalar path of `lower_simd_cast`
 //!   does, a float to an integer lane saturating at `i128`.
+//!
+//! Over an LLVM vector of [`Site::lanes`] lanes each computes as
+//! `lower/simd.rs` computes its vector form: every constant splats, every
+//! intrinsic is named for the vector, a trap's condition is any lane's,
+//! `Float32` binary arithmetic computes at `f32`, as rounding the `f64`
+//! result once gives the same lanes, and a float to integer cast takes
+//! [`Site::float_to_int_lanes`]. A vector's `Int` and `UInt` lanes are
+//! 64-bit sized lanes ([`super::simd::vector_lane`]).
 
 use std::cmp::Ordering;
 
@@ -34,7 +42,7 @@ use pliron_llvm::ops::{
     FPTruncOp, FRemOp, FSubOp, ICmpOp, LShrOp, MulOp, OrOp, SDivOp, SExtOp, SIToFPOp, SRemOp,
     SelectOp, ShlOp, SubOp, TruncOp as LlvmTruncOp, UDivOp, UIToFPOp, URemOp, XorOp, ZExtOp,
 };
-use pliron_llvm::types::FuncType;
+use pliron_llvm::types::{FuncType, VectorType, VectorTypeKind};
 
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_types::mlir::{CmpPredicate, PopOp};
@@ -64,6 +72,9 @@ impl Site<'_, '_> {
                 _ => Err(self.unsupported_operator(ctx, operator, scalar)),
             },
             ScalarTy::Float64 => self.float_binary(ctx, operator, scalar, (lhs, rhs), fastmath),
+            ScalarTy::Sized(Dtype::Float32) if self.lanes.is_some() => {
+                self.float_binary(ctx, operator, scalar, (lhs, rhs), fastmath)
+            }
             ScalarTy::Sized(dtype) if dtype.is_narrow_float() => {
                 let (lhs, rhs) = (self.widen(ctx, lhs), self.widen(ctx, rhs));
                 let wide = self.narrow_float_binary(ctx, operator, scalar, (lhs, rhs), fastmath)?;
@@ -173,9 +184,6 @@ impl Site<'_, '_> {
         }
     }
 
-    /// `binary` on an integer lane: wrapping arithmetic, bitwise ops, a
-    /// shift by its count masked to the lane width (arithmetic right on a
-    /// signed lane), and the divisions.
     /// `pop.cast` of a `source` lane `value` to a `target` lane, as the
     /// MIR lowering's scalar `lower_simd_cast` computes it: an integer
     /// lane resizes along its value, a float target converts through
@@ -218,20 +226,129 @@ impl Site<'_, '_> {
                 if let Some(from) = source.int_shape() {
                     return Ok(self.resize(ctx, value, from, bits));
                 }
+                if self.lanes.is_some() {
+                    return self.float_to_int_lanes(ctx, source, value, bits);
+                }
                 let wide = self.float_value(ctx, source, value)?;
-                let i128_ty = IntegerType::get(ctx, 128, Signedness::Signless).into();
-                let f64_ty = FP64Type::get(ctx).into();
-                let fn_ty = FuncType::get(ctx, i128_ty, vec![f64_ty], false);
-                let name = StringAttr::new("llvm.fptosi.sat.i128.f64".to_string());
-                let saturated = {
-                    let op = CallIntrinsicOp::new(ctx, name, fn_ty, vec![wide]).get_operation();
-                    self.push(ctx, op)
-                };
+                let saturated = self.saturated_i128(ctx, wide);
                 Ok(self.resize(ctx, saturated, (128, true), bits))
             }
         }
     }
 
+    /// `llvm.fptosi.sat.i128.f64` of the `f64` lane `value`: Rust's
+    /// saturating `as i128`.
+    pub(super) fn saturated_i128(&mut self, ctx: &mut Context, value: Value) -> Value {
+        let i128_ty = IntegerType::get(ctx, 128, Signedness::Signless).into();
+        let f64_ty = FP64Type::get(ctx).into();
+        let fn_ty = FuncType::get(ctx, i128_ty, vec![f64_ty], false);
+        let name = StringAttr::new("llvm.fptosi.sat.i128.f64".to_string());
+        let op = CallIntrinsicOp::new(ctx, name, fn_ty, vec![value]).get_operation();
+        self.push(ctx, op)
+    }
+
+    /// The `icmp` of `lhs` and `rhs` under `predicate`.
+    pub(super) fn icmp(
+        &mut self,
+        ctx: &mut Context,
+        predicate: ICmpPredicateAttr,
+        lhs: Value,
+        rhs: Value,
+    ) -> Value {
+        {
+            let op = ICmpOp::new(ctx, predicate, lhs, rhs).get_operation();
+            self.push(ctx, op)
+        }
+    }
+
+    /// The integer `value` at `scalar`'s lane width, truncated to it, in
+    /// every lane of a vector of [`Self::lanes`].
+    pub(super) fn lane_constant(
+        &mut self,
+        ctx: &mut Context,
+        scalar: ScalarTy,
+        value: u64,
+    ) -> Value {
+        let bits = match scalar {
+            ScalarTy::Bool => 1,
+            _ => scalar.int_shape().map_or(64, |(bits, _)| bits),
+        };
+        let value = if bits < 64 {
+            value & ((1 << bits) - 1)
+        } else {
+            value
+        };
+        let lane = integer(ctx, self.rewriter, &self.loc, bits, value);
+        self.splat_lanes(ctx, lane)
+    }
+
+    /// The LLVM type of [`Self::lanes`] lanes of type `lane`, or `lane`
+    /// itself while the op computes scalars.
+    pub(super) fn shaped(&self, ctx: &Context, lane: TypeHandle) -> TypeHandle {
+        self.lanes.map_or(lane, |width| {
+            VectorType::get(ctx, lane, width, VectorTypeKind::Fixed).into()
+        })
+    }
+
+    /// LLVM's overloaded-intrinsic suffix for a lane of `dtype`, or for a
+    /// vector of [`Self::lanes`] of them (`v4f32`), as `lane_mangle`
+    /// names it.
+    pub(super) fn mangle(&self, dtype: Dtype) -> String {
+        self.lanes.map_or_else(
+            || lane_suffix(dtype),
+            |width| format!("v{width}{}", lane_suffix(dtype)),
+        )
+    }
+
+    /// The call of the LLVM intrinsic `name` over `operands`, each and
+    /// its result of type `ty`, carrying `fastmath` when it sets a flag.
+    pub(super) fn intrinsic(
+        &mut self,
+        ctx: &mut Context,
+        name: &str,
+        ty: TypeHandle,
+        operands: Vec<Value>,
+        fastmath: FastmathFlagsAttr,
+    ) -> Value {
+        let fn_ty = FuncType::get(ctx, ty, vec![ty; operands.len()], false);
+        let call = CallIntrinsicOp::new(ctx, StringAttr::new(name.to_string()), fn_ty, operands);
+        if fastmath != FastmathFlagsAttr::default() {
+            call.set_attr_llvm_intrinsic_fastmath_flags(ctx, fastmath);
+        }
+        self.push(ctx, call.get_operation())
+    }
+
+    /// The narrow float `value` widened, exactly, to `f64`.
+    pub(super) fn widen(&mut self, ctx: &mut Context, value: Value) -> Value {
+        let f64_ty = self.shaped(ctx, FP64Type::get(ctx).into());
+        let widen = FPExtOp::new(ctx, value, f64_ty);
+        widen.set_fast_math_flags(ctx, FastmathFlagsAttr::default());
+        self.push(ctx, widen.get_operation())
+    }
+
+    /// The integer `value` of `from`'s width and signedness resized to
+    /// `to` bits along its value, as the VM wraps it at the new width.
+    pub(super) fn resize(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        from: (u32, bool),
+        to: u32,
+    ) -> Value {
+        let (bits, signed) = from;
+        let ty = self.shaped(ctx, IntegerType::get(ctx, to, Signedness::Signless).into());
+        let op = match to.cmp(&bits) {
+            Ordering::Equal => return value,
+            Ordering::Less => LlvmTruncOp::new(ctx, value, ty).get_operation(),
+            Ordering::Greater if signed => SExtOp::new(ctx, value, ty).get_operation(),
+            Ordering::Greater => ZExtOp::new_with_nneg(ctx, value, ty, false).get_operation(),
+        };
+        self.push(ctx, op)
+    }
+
+    /// `binary` on an integer lane: wrapping arithmetic, bitwise ops, a
+    /// shift by its count masked to the lane width (arithmetic right on a
+    /// signed lane), and the divisions.
     fn int_binary(
         &mut self,
         ctx: &mut Context,
@@ -452,7 +569,11 @@ impl Site<'_, '_> {
             InfixOp::FloorDiv => {
                 let quotient = FDivOp::new_with_fast_math_flags(ctx, lhs, rhs, plain);
                 let quotient = self.push(ctx, quotient.get_operation());
-                return Ok(self.floor(ctx, quotient));
+                let dtype = match scalar {
+                    ScalarTy::Sized(Dtype::Float32) => Dtype::Float32,
+                    _ => Dtype::Float64,
+                };
+                return Ok(self.floor(ctx, quotient, dtype));
             }
             _ => return Err(self.unsupported_operator(ctx, operator, scalar)),
         };
@@ -477,7 +598,7 @@ impl Site<'_, '_> {
         let quotient = self.push(ctx, quotient.get_operation());
         let rounded = self.round(ctx, scalar, quotient);
         let widened = self.widen(ctx, rounded);
-        Ok(self.floor(ctx, widened))
+        Ok(self.floor(ctx, widened, Dtype::Float64))
     }
 
     /// A `pop` op on a float lane of `dtype`, as `pop_float_value`
@@ -512,7 +633,7 @@ impl Site<'_, '_> {
         let Some(ty) = values.first().map(|value| value.get_type(ctx)) else {
             return Err(self.refuse(ctx, "of no operand"));
         };
-        let name = format!("llvm.{intrinsic}.{}", lane_suffix(dtype));
+        let name = format!("llvm.{intrinsic}.{}", self.mangle(dtype));
         Ok(self.intrinsic(ctx, &name, ty, values, fastmath))
     }
 
@@ -534,7 +655,7 @@ impl Site<'_, '_> {
             (PopOp::Abs, [value]) if signed => {
                 let ty = value.get_type(ctx);
                 let dtype = lane_dtype(scalar);
-                let name = format!("llvm.abs.{}", lane_suffix(dtype));
+                let name = format!("llvm.abs.{}", self.mangle(dtype));
                 let poison_on_min = integer(ctx, self.rewriter, &self.loc, 1, 0);
                 let fn_ty = FuncType::get(ctx, ty, vec![ty, i1(ctx)], false);
                 let call = CallIntrinsicOp::new(
@@ -588,72 +709,16 @@ impl Site<'_, '_> {
         self.push(ctx, op)
     }
 
-    /// The `icmp` of `lhs` and `rhs` under `predicate`.
-    fn icmp(
-        &mut self,
-        ctx: &mut Context,
-        predicate: ICmpPredicateAttr,
-        lhs: Value,
-        rhs: Value,
-    ) -> Value {
-        {
-            let op = ICmpOp::new(ctx, predicate, lhs, rhs).get_operation();
-            self.push(ctx, op)
-        }
-    }
-
-    /// The integer `value` at `scalar`'s lane width, truncated to it.
-    fn lane_constant(&mut self, ctx: &mut Context, scalar: ScalarTy, value: u64) -> Value {
-        let bits = scalar.int_shape().map_or(64, |(bits, _)| bits);
-        let value = if bits < 64 {
-            value & ((1 << bits) - 1)
-        } else {
-            value
-        };
-        integer(ctx, self.rewriter, &self.loc, bits, value)
-    }
-
-    /// The call of the LLVM intrinsic `name` over `operands`, each and
-    /// its result of type `ty`, carrying `fastmath` when it sets a flag.
-    fn intrinsic(
-        &mut self,
-        ctx: &mut Context,
-        name: &str,
-        ty: TypeHandle,
-        operands: Vec<Value>,
-        fastmath: FastmathFlagsAttr,
-    ) -> Value {
-        let fn_ty = FuncType::get(ctx, ty, vec![ty; operands.len()], false);
-        let call = CallIntrinsicOp::new(ctx, StringAttr::new(name.to_string()), fn_ty, operands);
-        if fastmath != FastmathFlagsAttr::default() {
-            call.set_attr_llvm_intrinsic_fastmath_flags(ctx, fastmath);
-        }
-        self.push(ctx, call.get_operation())
-    }
-
-    /// `llvm.floor.f64` of `value`.
-    fn floor(&mut self, ctx: &mut Context, value: Value) -> Value {
-        let f64_ty = FP64Type::get(ctx).into();
-        self.intrinsic(
-            ctx,
-            "llvm.floor.f64",
-            f64_ty,
-            vec![value],
-            FastmathFlagsAttr::default(),
-        )
-    }
-
-    /// The narrow float `value` widened, exactly, to `f64`.
-    fn widen(&mut self, ctx: &mut Context, value: Value) -> Value {
-        let f64_ty = FP64Type::get(ctx).into();
-        let widen = FPExtOp::new(ctx, value, f64_ty);
-        widen.set_fast_math_flags(ctx, FastmathFlagsAttr::default());
-        self.push(ctx, widen.get_operation())
+    /// `llvm.floor` of `value`, whose lanes are `dtype`'s.
+    fn floor(&mut self, ctx: &mut Context, value: Value, dtype: Dtype) -> Value {
+        let ty = value.get_type(ctx);
+        let name = format!("llvm.floor.{}", self.mangle(dtype));
+        self.intrinsic(ctx, &name, ty, vec![value], FastmathFlagsAttr::default())
     }
 
     /// The `f64` `value` rounded to `scalar`'s narrow float lane.
     fn round(&mut self, ctx: &mut Context, scalar: ScalarTy, value: Value) -> Value {
-        let lane = scalar.handle(ctx);
+        let lane = self.shaped(ctx, scalar.handle(ctx));
         let round = FPTruncOp::new(ctx, value, lane);
         round.set_fast_math_flags(ctx, FastmathFlagsAttr::default());
         self.push(ctx, round.get_operation())
@@ -663,7 +728,7 @@ impl Site<'_, '_> {
     /// reads it: an integer lane converts by its signedness, and a narrow
     /// float widens exactly.
     fn float_value(&mut self, ctx: &mut Context, source: ScalarTy, value: Value) -> Result<Value> {
-        let f64_ty: TypeHandle = FP64Type::get(ctx).into();
+        let f64_ty = self.shaped(ctx, FP64Type::get(ctx).into());
         let op = match source {
             ScalarTy::Float64 => return Ok(value),
             ScalarTy::Sized(dtype) if dtype.is_narrow_float() => return Ok(self.widen(ctx, value)),
@@ -682,20 +747,6 @@ impl Site<'_, '_> {
             },
         };
         Ok(self.push(ctx, op))
-    }
-
-    /// The integer `value` of `from`'s width and signedness resized to
-    /// `to` bits along its value, as the VM wraps it at the new width.
-    fn resize(&mut self, ctx: &mut Context, value: Value, from: (u32, bool), to: u32) -> Value {
-        let (bits, signed) = from;
-        let ty: TypeHandle = IntegerType::get(ctx, to, Signedness::Signless).into();
-        let op = match to.cmp(&bits) {
-            Ordering::Equal => return value,
-            Ordering::Less => LlvmTruncOp::new(ctx, value, ty).get_operation(),
-            Ordering::Greater if signed => SExtOp::new(ctx, value, ty).get_operation(),
-            Ordering::Greater => ZExtOp::new_with_nneg(ctx, value, ty, false).get_operation(),
-        };
-        self.push(ctx, op)
     }
 
     /// The refusal of `operator` over `scalar` lanes.

@@ -2984,7 +2984,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `lower_simd_cast`, and `lower_select` do (`lower_pop_to_llvm/arith.rs`), trapping a zero
   divisor in an `hlcf.if` that calls `mjrt_trap`, and the memory,
   address, and `pop.array` ops as `lower/places.rs`, `lower/pointers.rs`,
-  and `lower/ctors.rs` do (`lower_pop_to_llvm/memory.rs`), and
+  and `lower/ctors.rs` do (`lower_pop_to_llvm/memory.rs`), and the
+  `pop.simd` ops, `pop.bitcast`, and the lane ops over multi-lane lanes as
+  `lower/simd.rs` does, as LLVM vectors loaded from and stored to the
+  values' storage (`lower_pop_to_llvm/simd.rs`), and
   `lower_control_flow::{LowerControlFlowPass, PASS_NAME}` its
   `lower-control-flow`, which lowers the structured region ops and
   `lit.try` to blocks and branches by `hlcf::control_flow_tree`, copying

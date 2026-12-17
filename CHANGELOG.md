@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- No pass of the lowering through the dialects lowered a vector op, so
+  204 parity fixtures stopped at a `pop.simd` op, `pop.bitcast`, or a
+  lane op over multi-lane lanes. `lower-pop-to-llvm` now loads each
+  multi-lane value's storage as an LLVM vector, computes it as the MIR
+  lowering's `lower/simd.rs` does, and stores the result into fresh
+  storage, trapping a lane read or write past its lanes; those fixtures
+  now stop at an atomic or foreign call (R3195) (R3194).
+
 - No pass of the lowering through the dialects lowered a memory,
   address, struct, or array op, or a function value, so 2,175 of the
   2,178 parity fixtures stopped at one. Each now lowers as the MIR

@@ -16,13 +16,17 @@
 //! 1. `lower-kgen-to-llvm` ([`lower_kgen_to_llvm`]): functions, their
 //!    signatures, their returns, and their calls; the `kgen.struct` ops,
 //!    the `mojito.field_get` gap, and the `mojito.closure_make` gap.
-//! 2. `legalize-pop-operations`: left out (R3194).
+//! 2. `legalize-pop-operations`: left out, as no program needs a `pop` op
+//!    rewritten through another type: the lane lowering computes a
+//!    `Float16` lane at `f64` itself.
 //! 3. `lower-global-pop-to-llvm` ([`lower_global_pop_to_llvm`]): the
 //!    constants whose data is a global, `pop.global_constant` and a
 //!    pointer, aggregate, or function value `kgen.param_constant`.
 //! 4. `lower-pop-to-llvm` ([`lower_pop_to_llvm`]): the scalar `pop` ops,
 //!    MLIR's `index` ops, the `mojito.not` gap, the scalar and zero-sized
-//!    constants, and the memory, address, and `pop.array` ops.
+//!    constants, the memory, address, and `pop.array` ops, and the
+//!    `pop.simd` ops and the lane ops over multi-lane lanes as LLVM
+//!    vectors.
 //! 5. `lower-control-flow` ([`lower_control_flow`]): the structured
 //!    `hlcf` region ops and `lit.try`, with their branching terminators,
 //!    to blocks and branches.

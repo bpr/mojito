@@ -17,6 +17,11 @@
 //!   a `pop.add`, `pop.sub`, `pop.mul`, or `pop.fma` carries;
 //! - `mojito.not`, the condition `xor` true, as MIR's `unary not`;
 //! - `pop.cast`, a lane converted as MIR's `simd.cast` converts it;
+//! - the `pop.simd` ops, `pop.bitcast`, and a lane op, `pop.cmp`,
+//!   `pop.neg`, `mojito.not`, or `pop.cast` over a multi-lane
+//!   `!kgen.simd` ([`simd`]), each as `lower/simd.rs` lowers the MIR form
+//!   it stands for: a multi-lane value is its storage's address, so its
+//!   lanes load as an LLVM vector, compute, and store into fresh storage;
 //! - `pop.select`, an `llvm.select` of two scalars, or of two aggregates'
 //!   addresses whose chosen bytes are copied into fresh storage, as
 //!   `lower/pointers.rs` selects them;
@@ -38,16 +43,14 @@
 //! `mjrt_trap`, as the MIR lowering's trap block does; `lower-control-flow`
 //! turns it into blocks. `mjrt_trap` is declared once in the module.
 //!
-//! A lane op over a multi-lane `!kgen.simd`, whose value is its storage's
-//! address, stays in the body for the legality check to name, as a
-//! partial conversion leaves an op no pattern matches; R3194 owns its
-//! vector lowering. A `mojito.operator_call`, an operator through a trait
-//! bound that elaboration resolves to a call, is refused as an
-//! elaboration bug. An atomic `pop.load` or `pop.store` stays for the
-//! legality check too (R3195).
+//! A `mojito.operator_call`, an operator through a trait bound that
+//! elaboration resolves to a call, is refused as an elaboration bug. An
+//! atomic `pop.load` or `pop.store` stays for the legality check to name,
+//! as a partial conversion leaves an op no pattern matches (R3195).
 
 mod arith;
 mod memory;
+mod simd;
 
 use std::rc::Rc;
 
@@ -85,7 +88,6 @@ use mojito_dialect::index::{
 use mojito_dialect::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, export_constant,
 };
-use mojito_dialect::kgen::types::SimdWidthSlot;
 use mojito_dialect::lit::pointer::RefToPointerOp;
 use mojito_dialect::mojito::memory::PointerConvertOp;
 use mojito_dialect::mojito::scalar::{NotOp, OperatorCallOp};
@@ -100,9 +102,12 @@ use mojito_dialect::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
     DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PointerToIndexOp,
     RemOp, RoundOp, SelectOp as PopSelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp,
-    StringAddressOp, StringSizeOp, SubOp, TruncOp, fastmath, simd_lanes,
+    StringAddressOp, StringSizeOp, SubOp, TruncOp, fastmath,
 };
-use mojito_dialect::pop::simd::CastOp;
+use mojito_dialect::pop::simd::{
+    BitcastOp, CastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp, ShuffleOp,
+    SimdSelectOp, SplatOp,
+};
 use mojito_types::mlir::{CmpPredicate, PopOp};
 
 use super::carried;
@@ -168,8 +173,8 @@ struct PopToLlvm<'a> {
 }
 
 impl DialectConversion for PopToLlvm<'_> {
-    /// A scalar op in an `llvm.func`, but a lane op over multi-lane
-    /// lanes, which stays for the legality check to name.
+    /// A scalar, vector, or memory op in an `llvm.func`, but an atomic
+    /// access and a constant whose data is a global.
     fn can_convert_op(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
         let Some(func) = enclosing_function(ctx, op) else {
             return false;
@@ -177,7 +182,7 @@ impl DialectConversion for PopToLlvm<'_> {
         Form::of(ctx, op).is_some_and(|form| match form {
             Form::Constant => !lowers_to_data(ctx, self.converter, &symbol_name(ctx, func), op),
             Form::Load | Form::Store => !is_atomic_access(ctx, op),
-            form => !form.computes_lanes() || !holds_vector(ctx, op),
+            _ => true,
         })
     }
 
@@ -203,6 +208,7 @@ impl DialectConversion for PopToLlvm<'_> {
             func,
             op,
             traps: &mut self.traps,
+            lanes: None,
         };
         if form.is_memory() {
             let operands: Vec<Value> = op.deref(ctx).operands().collect();
@@ -233,6 +239,21 @@ enum Form {
     Not,
     /// `pop.cast`, MIR's `simd.cast`.
     Cast,
+    /// `pop.simd_splat`, MIR's `simd.make` of one element.
+    Splat,
+    /// `pop.bitcast`, MIR's `simd.bitcast`.
+    Bitcast,
+    /// `pop.simd_shuffle`, MIR's `simd.shuffle`.
+    Shuffle,
+    /// `pop.simd_select`, MIR's `simd.select`.
+    SimdSelect,
+    /// `pop.simd_extractelement`, MIR's `simd.extract`.
+    Extract,
+    /// `pop.simd_insertelement`, MIR's `simd.insert`.
+    Insert,
+    /// `pop.simd_reduce_and` or `_or`, MIR's `simd.reduce` of the
+    /// bitwise operator.
+    Reduce(InfixOp),
     Select,
     /// An op whose result is its operand, of one LLVM type.
     Identity,
@@ -301,6 +322,17 @@ const FORMS: &[(IsOp, Form)] = &[
     (Operation::is_op::<NegOp>, Form::Neg),
     (Operation::is_op::<NotOp>, Form::Not),
     (Operation::is_op::<CastOp>, Form::Cast),
+    (Operation::is_op::<SplatOp>, Form::Splat),
+    (Operation::is_op::<BitcastOp>, Form::Bitcast),
+    (Operation::is_op::<ShuffleOp>, Form::Shuffle),
+    (Operation::is_op::<SimdSelectOp>, Form::SimdSelect),
+    (Operation::is_op::<ExtractElementOp>, Form::Extract),
+    (Operation::is_op::<InsertElementOp>, Form::Insert),
+    (
+        Operation::is_op::<ReduceAndOp>,
+        Form::Reduce(InfixOp::BitAnd),
+    ),
+    (Operation::is_op::<ReduceOrOp>, Form::Reduce(InfixOp::BitOr)),
     (Operation::is_op::<PopSelectOp>, Form::Select),
     (Operation::is_op::<CastToBuiltinOp>, Form::Identity),
     (Operation::is_op::<CastFromBuiltinOp>, Form::Identity),
@@ -355,6 +387,20 @@ impl Form {
         )
     }
 
+    /// Whether the form is a `pop.simd` op or `pop.bitcast` ([`simd`]).
+    const fn is_vector(self) -> bool {
+        matches!(
+            self,
+            Self::Splat
+                | Self::Bitcast
+                | Self::Shuffle
+                | Self::SimdSelect
+                | Self::Extract
+                | Self::Insert
+                | Self::Reduce(_)
+        )
+    }
+
     /// Whether the form moves values through memory or addresses
     /// ([`memory`]).
     const fn is_memory(self) -> bool {
@@ -378,6 +424,10 @@ impl Form {
 
 /// One scalar op being converted, in the `llvm.func` `func` named
 /// `function`, its `llvm` ops inserted before it at its location.
+///
+/// `lanes` is the width of the LLVM vectors a lane op over a multi-lane
+/// `!kgen.simd` computes, `None` while it computes scalars: each constant
+/// splats across it, and each intrinsic is named for it.
 struct Site<'a, 'r> {
     converter: &'a TypeConverter,
     rewriter: &'r mut DialectConversionRewriter,
@@ -386,63 +436,21 @@ struct Site<'a, 'r> {
     func: Ptr<Operation>,
     op: Ptr<Operation>,
     traps: &'r mut bool,
+    lanes: Option<u32>,
 }
 
 impl Site<'_, '_> {
     /// The `llvm` value the op computes, by its form.
     fn lower(&mut self, ctx: &mut Context, form: Form) -> Result<Value> {
+        if form.is_vector() {
+            return self.lower_vector(ctx, form);
+        }
+        if form.computes_lanes() && holds_vector(ctx, self.op) {
+            return self.lower_lanes(ctx, form);
+        }
         let operands: Vec<Value> = self.op.deref(ctx).operands().collect();
         match (form, operands.as_slice()) {
-            (Form::Binary(operator), [lhs, rhs]) => {
-                let scalar = self.lane(ctx, *lhs)?;
-                let flags = self.fastmath(ctx)?;
-                let (lhs, rhs) = (
-                    self.scalar(ctx, *lhs, scalar),
-                    self.scalar(ctx, *rhs, scalar),
-                );
-                self.binary(ctx, operator, scalar, (lhs, rhs), flags)
-            }
-            (Form::Compare, [lhs, rhs]) => {
-                let predicate = self.predicate(ctx)?;
-                let scalar = self.lane(ctx, *lhs)?;
-                let (lhs, rhs) = (
-                    self.scalar(ctx, *lhs, scalar),
-                    self.scalar(ctx, *rhs, scalar),
-                );
-                self.compare(ctx, predicate, scalar, lhs, rhs)
-            }
-            (Form::Lane(op), [first, ..]) => {
-                let scalar = self.lane(ctx, *first)?;
-                let flags = self.fastmath(ctx)?;
-                let values = operands
-                    .iter()
-                    .map(|value| self.scalar(ctx, *value, scalar))
-                    .collect();
-                self.pop(ctx, op, scalar, values, flags)
-            }
-            (Form::Neg, [value]) => {
-                let scalar = self.lane(ctx, *value)?;
-                let value = self.scalar(ctx, *value, scalar);
-                self.neg(ctx, scalar, value)
-            }
-            (Form::Not, [value]) => {
-                let value = self.scalar(ctx, *value, ScalarTy::Bool);
-                let one = integer(ctx, self.rewriter, &self.loc, 1, 1);
-                Ok({
-                    let op = XorOp::new(ctx, value, one).get_operation();
-                    self.push(ctx, op)
-                })
-            }
-            (Form::Cast, [value]) => {
-                // Its fast-math flags are read and dropped: upstream's
-                // LLVM lowering writes no flags on a cast.
-                self.fastmath(ctx)?;
-                let source = self.lane(ctx, *value)?;
-                let result = self.op.deref(ctx).get_result(0);
-                let target = self.lane(ctx, result)?;
-                let value = self.scalar(ctx, *value, source);
-                self.numeric_cast(ctx, source, target, value)
-            }
+            (form, _) if form.computes_lanes() => self.compute(ctx, form, &operands),
             (Form::Select, [condition, yes, no]) => self.select(ctx, *condition, *yes, *no),
             (Form::Identity, [value]) => {
                 let result = self.op.deref(ctx).get_result(0).get_type(ctx);
@@ -472,6 +480,65 @@ impl Site<'_, '_> {
                 ctx,
                 "an operator through a trait bound that elaboration resolves to a `kgen.call`",
             )),
+            _ => Err(self.refuse(ctx, "whose operands its form does not take")),
+        }
+    }
+
+    /// The lanes a lane op computes from `operands`, each of its lanes'
+    /// [`ScalarTy`] as the native ABI holds it, or as an LLVM vector of
+    /// [`Self::lanes`] of them ([`Self::lanes_of`]).
+    fn compute(&mut self, ctx: &mut Context, form: Form, operands: &[Value]) -> Result<Value> {
+        match (form, operands) {
+            (Form::Binary(operator), [lhs, rhs]) => {
+                let scalar = self.lane(ctx, *lhs)?;
+                let flags = self.fastmath(ctx)?;
+                let (lhs, rhs) = (
+                    self.lanes_of(ctx, *lhs, scalar)?,
+                    self.lanes_of(ctx, *rhs, scalar)?,
+                );
+                self.binary(ctx, operator, scalar, (lhs, rhs), flags)
+            }
+            (Form::Compare, [lhs, rhs]) => {
+                let predicate = self.predicate(ctx)?;
+                let scalar = self.lane(ctx, *lhs)?;
+                let (lhs, rhs) = (
+                    self.lanes_of(ctx, *lhs, scalar)?,
+                    self.lanes_of(ctx, *rhs, scalar)?,
+                );
+                self.compare(ctx, predicate, scalar, lhs, rhs)
+            }
+            (Form::Lane(op), [first, ..]) => {
+                let scalar = self.lane(ctx, *first)?;
+                let flags = self.fastmath(ctx)?;
+                let values = operands
+                    .iter()
+                    .map(|value| self.lanes_of(ctx, *value, scalar))
+                    .collect::<Result<_>>()?;
+                self.pop(ctx, op, scalar, values, flags)
+            }
+            (Form::Neg, [value]) => {
+                let scalar = self.lane(ctx, *value)?;
+                let value = self.lanes_of(ctx, *value, scalar)?;
+                self.neg(ctx, scalar, value)
+            }
+            (Form::Not, [value]) => {
+                let value = self.lanes_of(ctx, *value, ScalarTy::Bool)?;
+                let one = self.lane_constant(ctx, ScalarTy::Bool, 1);
+                Ok({
+                    let op = XorOp::new(ctx, value, one).get_operation();
+                    self.push(ctx, op)
+                })
+            }
+            (Form::Cast, [value]) => {
+                // Its fast-math flags are read and dropped: upstream's
+                // LLVM lowering writes no flags on a cast.
+                self.fastmath(ctx)?;
+                let source = self.lane(ctx, *value)?;
+                let result = self.op.deref(ctx).get_result(0);
+                let target = self.lane(ctx, result)?;
+                let value = self.lanes_of(ctx, *value, source)?;
+                self.numeric_cast(ctx, source, target, value)
+            }
             _ => Err(self.refuse(ctx, "whose operands its form does not take")),
         }
     }
@@ -528,8 +595,14 @@ impl Site<'_, '_> {
     }
 
     /// The scalar type the native ABI holds `value` as, the operand type
-    /// the op computes over.
+    /// the op computes over; a multi-lane `!kgen.simd`'s lane
+    /// ([`simd::vector_lane`]).
     fn lane(&self, ctx: &Context, value: Value) -> Result<ScalarTy> {
+        let ty = value.get_type(ctx);
+        if simd::is_multi_lane(ctx, ty) {
+            let (dtype, _) = self.vector_shape(ctx, ty)?;
+            return Ok(simd::vector_lane(dtype));
+        }
         match self
             .converter
             .lower(ctx, &self.function, value.get_type(ctx))?
@@ -618,15 +691,20 @@ impl Site<'_, '_> {
         }
     }
 
-    /// Trap with `category` when `condition` holds: an `hlcf.if` on it
-    /// whose `then` region calls `mjrt_trap`, as the MIR lowering's trap
-    /// block does.
+    /// Trap with `category` when `condition` holds, or when any lane of
+    /// an `<N x i1>` `condition` does: an `hlcf.if` on it whose `then`
+    /// region calls `mjrt_trap`, as the MIR lowering's trap block does.
     fn trap_if(
         &mut self,
         ctx: &mut Context,
         condition: Value,
         category: TrapCategory,
     ) -> Result<()> {
+        let condition = if condition.get_type(ctx) == i1(ctx) {
+            condition
+        } else {
+            self.any_lane(ctx, condition)?
+        };
         let guard = IfOp::new(ctx, condition, Vec::new(), 0).get_operation();
         let then_yield = yielding_block(ctx, guard, 0, &self.loc);
         yielding_block(ctx, guard, 1, &self.loc);
@@ -690,10 +768,7 @@ fn holds_vector(ctx: &Context, op: Ptr<Operation>) -> bool {
     operation
         .operands()
         .chain(operation.results())
-        .any(|value| {
-            simd_lanes(ctx, value.get_type(ctx))
-                .is_some_and(|(width, _)| width != SimdWidthSlot::Known(1))
-        })
+        .any(|value| simd::is_multi_lane(ctx, value.get_type(ctx)))
 }
 
 /// The `i1` type, an `llvm` condition.
