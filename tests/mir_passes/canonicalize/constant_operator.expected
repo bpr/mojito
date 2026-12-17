@@ -6,7 +6,7 @@
         var_names: [],
         params: 0,
         var_types: [],
-        register_types: [reg_type { reg: %r7, type: Int }, reg_type { reg: %r17, type: Int }, reg_type { reg: %r25, type: kgen_pointer { element: Int } }],
+        register_types: [reg_type { reg: %r7, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r17, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r25, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }],
         locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 34, end: 59, origin: absent }) }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: present(loc { file: file0, start: 96, end: 106, origin: absent }) }, reg_loc { reg: %r18, location: absent }, reg_loc { reg: %r19, location: absent }, reg_loc { reg: %r20, location: absent }, reg_loc { reg: %r21, location: absent }, reg_loc { reg: %r22, location: absent }, reg_loc { reg: %r23, location: absent }, reg_loc { reg: %r24, location: absent }, reg_loc { reg: %r25, location: absent }],
         blocks: [
           bb0 {

@@ -353,8 +353,8 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.2 | R3226 (landed 2026-12-17) | The seam: split `concrete_mir`, add the `transforms` registry and golden harness, and port `eliminate-dead-symbols`, the source-location resolution, and the translation check. | Import above the last `eliminate-dead-symbols`. The two source-location fixtures round-trip. | none |
 | W1.2b | R3292 (landed 2026-12-17) | `dead-argument-elimination`, with upstream's one survey of the call graph. | New goldens after upstream's. Import above it. | W1.2 |
 | W1.3 | R3227 (landed 2026-12-17) | `cse`. | 9 goldens. Import above the last `cse`. | W1.2b |
-| W1.4 | R3228 | `canonicalize`'s folds of single ops. | Each golden that needs no region fold. The rest are listed by name. | W1.3 |
-| W1.5 | R3229 | `canonicalize`'s folds of regions. | All 71 goldens. Import above the last `canonicalize`. | W1.4 |
+| W1.4 | R3228 (landed 2026-12-17) | `canonicalize`'s folds of single ops. | 36 of 73 goldens. The 37 that need a region fold are listed by name. | W1.3 |
+| W1.5 | R3229 | `canonicalize`'s folds of regions. | All 73 goldens. Import above the last `canonicalize`. | W1.4 |
 | W1.6 | R3230 | `sccp`. | 21 goldens. Import above `sccp`. | W1.5 |
 | W1.7 | R3231 | `mem-2-reg`. | 36 goldens. Import above the last `mem-2-reg`. | W1.6 |
 | W1.8 | R3232 | `sroa`. | 25 goldens. Import directly behind `automatic-inline`. | W1.7 |

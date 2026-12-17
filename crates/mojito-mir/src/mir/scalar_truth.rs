@@ -15,7 +15,7 @@
 //! symbolic value, stays for the elaborator, which runs this again on each
 //! instance. Concrete verification refuses `scalar.cast`.
 
-use super::ir::ct_const;
+use super::fold::ct_const;
 use super::{Const, MirBlock, MirFunction, MirInstr, Reg, fresh_register};
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_common::literal::IntLiteral;

@@ -10,7 +10,10 @@
 //! - `kgen.is_run_in_comptime_interpreter`
 //!   ([`IsRunInComptimeInterpreterOp`]) is the MIR instruction of its name.
 //! - `kgen.source_loc` ([`SourceLocOp`]) is MIR's `kgen.source_loc`, its
-//!   `inlineCount` a constant as `value` is.
+//!   `inlineCount` a constant as `value` is. It folds once inlining has
+//!   built its chain out to the frame the count names, as upstream's
+//!   `SourceLocOp::fold` does; one that never folds reports the outermost
+//!   site ([`resolve_source_loc`]).
 //!
 //! An `hlcf.comptime_if` condition is upstream's `!kgen.scalar<bool>`
 //! typed attribute ([`import_const`]). A closed [`Const::Bool`] crosses as
@@ -35,11 +38,12 @@ use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
+use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_mir::mir::Const;
+use mojito_mir::mir::{Const, SourcePoint, inline_frames};
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::param_expr::ParamKind;
 use mojito_types::types::{Ty, is_nominal_instance};
@@ -52,6 +56,7 @@ use super::types::{
     GeneratorType, ParamListType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
 };
 use crate::effects::MemoryEffectsInterface;
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, materialize_constant};
 use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
 use crate::interp::UninitMemAttr;
 use crate::lit::types::StructType;
@@ -70,7 +75,7 @@ pliron::dict_key!(
 
 /// A constant's typed value attribute, with the MIR form it stands for
 /// where the value alone reads as another.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Constant {
     pub value: ConstantAttr,
     pub form: Option<ConstFormAttr>,
@@ -78,7 +83,7 @@ pub struct Constant {
 
 /// The typed attributes a constant op's value is: upstream's
 /// `TypedAttrInterface` slot, narrowed to the two MIR spells.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConstantAttr {
     /// A constant node or a parameter expression.
     Param(ParamAttr),
@@ -433,6 +438,40 @@ impl SourceLocOp {
             .get::<SourceSitesAttr>(&ATTR_KEY_MOJITO_SOURCE_SITES)
             .cloned()
     }
+
+    /// The point of the site `inlineCount` frames out along the chain;
+    /// `None` while inlining has not built the chain that far, or while the
+    /// count is open.
+    ///
+    /// Upstream's inliner counts `inlineCount` down by each frame it adds,
+    /// and the op folds once that is negative.
+    pub fn reached(&self, ctx: &Context) -> Option<SourcePoint> {
+        let count = self.inline_count(ctx)?;
+        let count = export_constant(ctx, &ExportContext::default(), &count).ok()?;
+        if matches!(count, Const::Param(_)) {
+            return None;
+        }
+        let sites = self.sites(ctx)?.0;
+        Some(sites.get(inline_frames(&count))?.point.reported())
+    }
+
+    /// The point the op reports where nothing inlines its function further:
+    /// [`Self::reached`], or else the outermost site's.
+    pub fn reported(&self, ctx: &Context) -> SourcePoint {
+        self.reached(ctx)
+            .or_else(|| Some(self.sites(ctx)?.0.last()?.point.reported()))
+            .unwrap_or_else(SourcePoint::unknown)
+    }
+}
+
+/// `SourceLocOp::fold`: the `(line, column, file)` its count names.
+#[op_interface_impl]
+impl FoldInterface for SourceLocOp {
+    fn fold(&self, ctx: &Context, _adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        Some(FoldResult::Constant(Const::Value(
+            self.reached(ctx)?.value(),
+        )))
+    }
 }
 
 #[op_interface_impl]
@@ -484,6 +523,18 @@ impl Verify for SourceLocOp {
         }
         Ok(())
     }
+}
+
+/// The location `op` reports where nothing inlines its function further, as
+/// upstream's `ConvertKGENSourceLoc` gives a survivor its outermost
+/// caller's, each op made for it given to `place` in order.
+pub fn resolve_source_loc(
+    ctx: &mut Context,
+    op: SourceLocOp,
+    place: &mut dyn FnMut(&Context, Ptr<Operation>),
+) -> Result<Value> {
+    let (point, ty) = (op.reported(ctx), op.result_type(ctx));
+    materialize_constant(ctx, &Const::Value(point.value()), ty, place)
 }
 
 /// The attribute standing for the compile-time condition `value`. A

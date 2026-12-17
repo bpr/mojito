@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::types::{SimdDtype, SimdWidth, held_alike};
 
 /// Whether the callee is responsible for running a parameter's `__deinit__` when
 /// it reaches its last use still initialized — i.e. a plain consuming `var`
@@ -3689,6 +3690,8 @@ impl MirInstr {
             | Self::SimdCast { .. }
             | Self::SimdBitcast { .. }
             | Self::SimdShuffle { .. }
+            | Self::SimdExtract { .. }
+            | Self::SimdInsert { .. }
             | Self::Select { .. }
             | Self::SimdSelect { .. }
             | Self::SimdReduce { .. }
@@ -3727,8 +3730,6 @@ impl MirInstr {
             | Self::PointerStorageTake { .. }
             | Self::PointerStorageDestroy { .. }
             | Self::Index { .. }
-            | Self::SimdExtract { .. }
-            | Self::SimdInsert { .. }
             | Self::MultiIndex { .. }
             | Self::MultiSet { .. }
             | Self::Store { .. }
@@ -3792,62 +3793,20 @@ impl MirInstr {
         reg_types: &HashMap<u32, Ty>,
         declarations: &MirDeclarations,
     ) -> Option<Reg> {
-        let held = |reg: &Reg| reg_types.get(&reg.0).map(mojito_types::types::storage_ty);
-        let held_alike = |dest: &Reg, operand: &Reg| {
-            reg_types
-                .get(&dest.0)
-                .zip(reg_types.get(&operand.0))
-                .is_some_and(|(dest, operand)| mojito_types::types::held_alike(dest, operand))
-        };
+        let ty = |reg: &Reg| reg_types.get(&reg.0);
+        let operand = |reg: &Reg| fold::Operand::of(*reg, constant, reg_types);
         match self {
             Self::CopyValue { dest, value, .. }
             | Self::MoveValue {
                 dest,
                 value,
                 constructor: None,
-            } => {
-                let source = reg_types.get(&value.0)?;
-                (reg_types.get(&dest.0) == Some(source) && declarations.copy_is_identity(source))
-                    .then_some(*value)
-            }
-            Self::PointerConvert { dest, value }
-                if identity_conversion(*dest, *value, reg_types) =>
-            {
-                Some(*value)
-            }
-            // A `!lit.ref` converted from a reference to its element type (a
-            // `Pointer` or another `!lit.ref`) is that reference, as
-            // upstream's lowering makes them one pointer.
+            } => fold::copy_forwards(ty(value)?, ty(dest)?, declarations).then_some(*value),
             Self::PointerConvert { dest, value } => {
-                let address_element = |reg: &Reg| match reg_types.get(&reg.0)?.kind() {
-                    TyKind::Ref(mojito_types::origin::RefTy {
-                        referent: element, ..
-                    }) => Some(mojito_types::types::erase_origins(element)),
-                    pointer => pointer
-                        .pointer_layout()
-                        .map(|(element, _)| element)
-                        .map(mojito_types::types::erase_origins),
-                };
-                (matches!(
-                    reg_types.get(&dest.0).map(Ty::kind),
-                    Some(TyKind::Ref { .. })
-                ) && address_element(dest).is_some()
-                    && address_element(dest) == address_element(value))
-                .then_some(*value)
+                fold::conversion_forwards(ty(value)?, ty(dest)?).then_some(*value)
             }
-            Self::SimdReduce { dest, value, .. }
-                if held_alike(dest, value)
-                    && held(value).is_some_and(|ty| {
-                        matches!(
-                            mojito_types::types::kgen_simd_slots(ty.kind()),
-                            Some((
-                                mojito_types::types::SimdDtype::Known(_),
-                                mojito_types::types::SimdWidth::Known(1)
-                            ))
-                        )
-                    }) =>
-            {
-                Some(*value)
+            Self::SimdReduce { dest, value, .. } => {
+                fold::reduction_forwards(ty(value)?, ty(dest)?).then_some(*value)
             }
             Self::Select {
                 dest,
@@ -3855,96 +3814,30 @@ impl MirInstr {
                 on_true,
                 on_false,
             } => {
-                let case = if on_true == on_false {
-                    *on_true
-                } else {
-                    match constant(*condition)? {
-                        Const::Bool(true) => *on_true,
-                        Const::Bool(false) => *on_false,
-                        Const::Value(CtValue::Simd {
-                            dtype: Dtype::Bool,
-                            lanes,
-                        }) => match lanes.as_slice() {
-                            [mojito_types::ct::CtLane::Bool(true)] => *on_true,
-                            [mojito_types::ct::CtLane::Bool(false)] => *on_false,
-                            _ => return None,
-                        },
-                        _ => return None,
-                    }
-                };
-                held_alike(dest, &case).then_some(case)
+                let picks_first =
+                    on_true == on_false || fold::select_condition(&constant(*condition)?)?;
+                let case = if picks_first { *on_true } else { *on_false };
+                held_alike(ty(dest)?, ty(&case)?).then_some(case)
             }
+            Self::SimdCast { dest, value, .. } => (ty(dest)? == ty(value)?).then_some(*value),
+            Self::MakeSimd { dest, elems, .. } => match elems.as_slice() {
+                [element] => (ty(dest)? == ty(element)?).then_some(*element),
+                _ => None,
+            },
             Self::BinOp {
-                op: op @ (InfixOp::Eq | InfixOp::Ne),
+                op,
                 dest,
                 a,
                 b,
                 resolved: None,
                 raises: None,
                 ..
-            } if held_alike(dest, a) => {
-                let identity = *op == InfixOp::Eq;
-                let width = match mojito_types::types::kgen_simd_slots(reg_types.get(&b.0)?.kind())?
-                {
-                    (
-                        mojito_types::types::SimdDtype::Known(Dtype::Bool),
-                        mojito_types::types::SimdWidth::Known(width),
-                    ) => usize::try_from(width).ok()?,
-                    _ => return None,
-                };
-                match constant(*b)? {
-                    Const::Value(CtValue::Simd {
-                        dtype: Dtype::Bool,
-                        lanes,
-                    }) if lanes.len() == width
-                        && lanes
-                            .iter()
-                            .all(|lane| *lane == mojito_types::ct::CtLane::Bool(identity)) =>
-                    {
-                        Some(*a)
-                    }
-                    _ => None,
+            } => fold::binary_operand(*op, &operand(a)?, &operand(b)?, ty(dest)?).map(|side| {
+                match side {
+                    fold::Side::Left => *a,
+                    fold::Side::Right => *b,
                 }
-            }
-            // A lane conversion to its operand's own type, and a splat of a
-            // value already of the result's type, is that value, as
-            // upstream's `pop.cast` and `pop.simd.splat` fold.
-            Self::SimdCast { dest, value, .. }
-                if reg_types
-                    .get(&dest.0)
-                    .is_some_and(|ty| reg_types.get(&value.0) == Some(ty)) =>
-            {
-                Some(*value)
-            }
-            Self::MakeSimd { dest, elems, .. }
-                if let [element] = elems.as_slice()
-                    && reg_types
-                        .get(&dest.0)
-                        .is_some_and(|ty| reg_types.get(&element.0) == Some(ty)) =>
-            {
-                Some(*element)
-            }
-            // An integer sum with zero, or difference from it, is the other
-            // operand, as upstream's `pop.add` and `pop.sub` fold.
-            Self::BinOp {
-                op: op @ (InfixOp::Add | InfixOp::Sub),
-                dest,
-                a,
-                b,
-                resolved: None,
-                raises: None,
-                ..
-            } => {
-                let zero = |reg: &Reg| constant(*reg).is_some_and(|k| integer_zero(&k));
-                let kept = if zero(b) {
-                    *a
-                } else if *op == InfixOp::Add && zero(a) {
-                    *b
-                } else {
-                    return None;
-                };
-                held_alike(dest, &kept).then_some(kept)
-            }
+            }),
             _ => None,
         }
     }
@@ -3983,12 +3876,9 @@ impl MirInstr {
         reg_types: &HashMap<u32, Ty>,
         declarations: &MirDeclarations,
     ) -> Option<Const> {
-        use mojito_types::param_expr::ParamOp;
-        use mojito_types::param_expr::fold::{
-            fold_infix, fold_invert, fold_literal_convert, fold_neg,
-        };
-        let operand = |reg: Reg| const_ct_value(&constant(reg)?, reg_types.get(&reg.0)?);
-        let (dest, value) = match self {
+        let ty = |reg: &Reg| reg_types.get(&reg.0);
+        let operand = |reg: &Reg| fold::Operand::of(*reg, &constant, reg_types);
+        match self {
             Self::BinOp {
                 op,
                 dest,
@@ -3997,269 +3887,56 @@ impl MirInstr {
                 resolved: None,
                 raises: None,
                 ..
-            } if a == b
-                && let Some(value) =
-                    self_comparison(*op, reg_types.get(&a.0)?, reg_types.get(&dest.0)?) =>
-            {
-                (dest, value)
-            }
-            Self::BinOp {
-                op,
-                dest,
-                a,
-                b,
-                resolved: None,
-                raises: None,
-                ..
-            } => {
-                let (left, right) = (operand(*a)?, operand(*b)?);
-                let value = if is_numeric_literal(&left) && is_numeric_literal(&right) {
-                    fold_infix(*op, &left, &right).ok()?
-                } else {
-                    binary_constant(*op, &left, &right)?
-                };
-                (dest, value)
-            }
+            } => (a == b)
+                .then(|| fold::self_comparison(*op, ty(a)?, ty(dest)?))
+                .flatten()
+                .or_else(|| fold::binary(*op, &operand(a)?, &operand(b)?, ty(dest)?)),
             Self::UnOp {
                 op,
                 dest,
                 a,
                 raises: None,
-            } => {
-                let value = operand(*a)?;
-                let folded = match op {
-                    _ if !is_numeric_literal(&value) => unary_constant(*op, &value)?,
-                    PrefixOp::Neg => fold_neg(&value).ok()?,
-                    PrefixOp::Invert => fold_invert(&value).ok()?,
-                    PrefixOp::Pos => value,
-                    PrefixOp::Not => return None,
-                };
-                (dest, folded)
-            }
+            } => fold::unary(*op, &operand(a)?, ty(dest)?),
             Self::MaterializeLiteral {
                 dest,
                 value,
                 target,
-            } => {
-                let literal = operand(*value)?;
-                if let Some((_, width)) = mojito_types::types::simd_shape(
-                    mojito_types::types::storage_simd(target)?.kind(),
-                ) && width > 1
-                {
-                    // Upstream's `#pop.int_literal_convert` at a vector
-                    // storage: the converted lane at every lane, a `bool`
-                    // lane whether the literal is nonzero.
-                    let (op, literal) = match literal {
-                        CtValue::IntLiteral(value) => {
-                            (ParamOp::IntLiteralConvert, CtValue::PopIntLiteral(value))
-                        }
-                        CtValue::FloatLiteral(value) => (
-                            ParamOp::FloatLiteralConvert,
-                            CtValue::PopFloatLiteral(value),
-                        ),
-                        _ => return None,
-                    };
-                    let folded = fold_literal_convert(op, target, &literal).ok()?;
-                    return ct_const(folded, reg_types.get(&dest.0)?);
-                }
-                let target = &mojito_types::types::storage_simd(target)?;
-                let materializes = target.is_int()
-                    || target.is_uint()
-                    || target.is_float64()
-                    || mojito_types::types::scalar_simd_dtype(target.kind()).is_some();
-                if !materializes
-                    || !matches!(literal, CtValue::IntLiteral(_) | CtValue::FloatLiteral(_))
-                {
-                    return None;
-                }
-                let materialized = literal.materialize_as(target)?;
-                (dest, materialized)
-            }
+            } => fold::literal_materialize(&operand(value)?, target, ty(dest)?),
             Self::MakeSimd {
                 dest,
-                dtype: mojito_types::types::SimdDtype::Known(dtype),
-                width: mojito_types::types::SimdWidth::Known(width),
+                dtype: SimdDtype::Known(dtype),
+                width: SimdWidth::Known(width),
                 elems,
-            } => {
-                let width = usize::try_from(*width).ok().filter(|width| *width > 0)?;
-                if elems.len() != 1 && elems.len() != width {
-                    return None;
-                }
-                let lanes = elems
-                    .iter()
-                    .map(|element| {
-                        let (element_dtype, _) = mojito_types::types::lane_scalar_slots(
-                            reg_types.get(&element.0)?.kind(),
-                        )?;
-                        let (_, lanes) = constant_lanes(&operand(*element)?)?;
-                        let [lane] = lanes.as_slice() else {
-                            return None;
-                        };
-                        mojito_types::mlir::splat_lane(element_dtype.known()?, *dtype, lane.lane())
-                            .ok()
-                            .map(mojito_types::ct::CtLane::of_lane)
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                let lanes = match lanes.as_slice() {
-                    [lane] => vec![lane.clone(); width],
-                    _ => lanes,
-                };
-                (
-                    dest,
-                    CtValue::Simd {
-                        dtype: *dtype,
-                        lanes,
-                    },
-                )
+            } => fold::simd_make((*dtype, *width), elems.iter().map(operand), ty(dest)?),
+            Self::CopyValue { dest, value, .. } => {
+                fold::copy(&operand(value)?, ty(dest)?, declarations)
             }
-            Self::CopyValue { dest, .. } => (
-                dest,
-                operand(self.forwarded_operand(&constant, reg_types, declarations)?)?,
-            ),
             Self::ScalarCast {
                 dest,
                 value,
                 target,
-            } => (dest, operand(*value)?.folded_conversion(*target)?),
-            // A numeric literal's value is its type's attribute, so its
-            // construction (`return {}` in a builtin literal dunder, once
-            // inlined) is that constant.
-            Self::MakeStruct { dest, fields } if fields.is_empty() => {
-                let ty = reg_types.get(&dest.0)?;
-                let value = ty
-                    .int_literal_value()
-                    .map(|value| CtValue::IntLiteral(value.clone()))
-                    .or_else(|| {
-                        ty.float_literal_value()
-                            .map(|value| CtValue::FloatLiteral(value.clone()))
-                    })?;
-                (dest, value)
+            } => fold::scalar_cast(&operand(value)?, *target, ty(dest)?),
+            Self::MakeStruct { dest, fields } => {
+                fold::struct_create(fields.iter().map(operand), ty(dest)?, declarations)
             }
-            // A `SIMD` created from a constant storage is that constant
-            // (upstream's `StructCreateOp::fold`), and a constant `SIMD`'s
-            // storage is its value at the storage type
-            // (`StructExtractOp::fold`).
-            Self::MakeStruct { dest, fields } if reg_types.get(&dest.0)?.is_simd() => {
-                match fields.as_slice() {
-                    [storage] => (dest, operand(*storage)?),
-                    _ => return None,
-                }
+            Self::GetField { dest, base, field } => {
+                fold::field_get(&operand(base)?, field, ty(dest)?, declarations)
             }
-            Self::GetField { dest, base, field }
-                if field == mojito_types::ct::MLIR_VALUE_FIELD
-                    && reg_types.get(&base.0)?.is_simd() =>
-            {
-                (dest, operand(*base)?)
-            }
-            // A constant `Bool`'s storage is its one `bool` lane.
-            Self::GetField { dest, base, field }
-                if field == mojito_types::ct::MLIR_VALUE_FIELD
-                    && reg_types.get(&base.0)?.is_bool() =>
-            {
-                let CtValue::Bool(value) = operand(*base)? else {
-                    return None;
-                };
-                (
-                    dest,
-                    CtValue::Simd {
-                        dtype: Dtype::Bool,
-                        lanes: vec![mojito_types::ct::CtLane::Bool(value)],
-                    },
-                )
-            }
-            // A field of a constant struct is that field's constant
-            // (upstream's `StructExtractOp::fold`), an element of a
-            // constant array at a closed index that element's
-            // (`ArrayGetOp::fold`), and a struct or array created from
-            // constants the struct or array constant (`StructCreateOp::fold`,
-            // `ArrayCreateOp::fold`), each of a value whose copy and
-            // destruction run no code.
-            Self::MakeStruct { dest, fields }
-                if let Some((name, _)) = reg_types.get(&dest.0)?.kind().as_non_simd_struct()
-                    && !reg_types.get(&dest.0)?.is_bool()
-                    && bits_value(reg_types.get(&dest.0)?, declarations) =>
-            {
-                let names = declarations.field_types(reg_types.get(&dest.0)?)?;
-                if names.len() != fields.len() {
-                    return None;
-                }
-                let fields = names
-                    .iter()
-                    .zip(fields)
-                    .map(|((field, _), reg)| Some((field.clone(), operand(*reg)?)))
-                    .collect::<Option<Vec<_>>>()?;
-                (
-                    dest,
-                    CtValue::Struct {
-                        name: name.clone(),
-                        fields,
-                    },
-                )
-            }
-            Self::GetField { dest, base, field }
-                if bits_value(reg_types.get(&dest.0)?, declarations) =>
-            {
-                let CtValue::Struct { fields, .. } = operand(*base)? else {
-                    return None;
-                };
-                let (_, value) = fields.into_iter().find(|(name, _)| name == field)?;
-                (dest, value)
-            }
-            Self::ArrayGet { dest, array, index }
-                if bits_value(reg_types.get(&dest.0)?, declarations) =>
-            {
-                let CtValue::PopArray { elements, .. } = operand(*array)? else {
-                    return None;
-                };
-                let index = usize::try_from(index.index_attribute()?).ok()?;
-                (dest, elements.into_iter().nth(index)?)
+            Self::ArrayGet { dest, array, index } => {
+                fold::array_get(&operand(array)?, index, ty(dest)?, declarations)
             }
             Self::MakeArray { dest, elems } => {
-                let TyKind::PopArray { element, .. } = reg_types.get(&dest.0)?.kind() else {
-                    return None;
-                };
-                if !bits_value(element, declarations) {
-                    return None;
-                }
-                let elements = elems
-                    .iter()
-                    .map(|elem| operand(*elem))
-                    .collect::<Option<Vec<_>>>()?;
-                (
-                    dest,
-                    CtValue::PopArray {
-                        element: element.clone(),
-                        elements,
-                    },
-                )
+                fold::array_create(elems.iter().map(operand), ty(dest)?, declarations)
             }
-            // A host integer cast into one integer lane wraps, as
-            // `MakeSimd` builds it (`Int64(n)` through `SIMD`'s cast
-            // initializer over a folded `n`).
             Self::SimdCast {
                 dest,
                 value,
-                dtype: mojito_types::types::SimdDtype::Known(dtype),
-                width: mojito_types::types::SimdWidth::Known(1),
+                dtype: SimdDtype::Known(dtype),
+                width: SimdWidth::Known(1),
                 fastmath: _,
-            } if dtype.is_integral() => {
-                let value = operand(*value)?;
-                if !matches!(value, CtValue::Int(_) | CtValue::UInt(_)) {
-                    return None;
-                }
-                let (source, lane) = mojito_types::ct::CtLane::of_scalar(&value)?;
-                let lane = mojito_types::mlir::cast_lane(source, *dtype, lane.lane());
-                (
-                    dest,
-                    CtValue::Simd {
-                        dtype: *dtype,
-                        lanes: vec![mojito_types::ct::CtLane::of_lane(lane)],
-                    },
-                )
-            }
-            _ => return None,
-        };
-        ct_const(value, reg_types.get(&dest.0)?)
+            } => fold::simd_cast(&operand(value)?, *dtype, ty(dest)?),
+            _ => None,
+        }
     }
 }
 
@@ -5071,223 +4748,6 @@ fn region_counts(block: &MirBlock) -> (usize, usize) {
 #[derive(Debug, Clone, Default)]
 pub struct SpanTable(pub HashMap<u32 /*reg*/, (SourceSpan, Option<VarId>)>);
 
-/// The scalar `constant` denotes in a register of type `ty`, when its kind
-/// is the one `ty` names. A `!kgen.simd` register holds its vector's
-/// constants.
-fn const_ct_value(constant: &Const, ty: &Ty) -> Option<CtValue> {
-    let ty = &mojito_types::types::storage_value_ty(ty);
-    match (constant, ty.kind()) {
-        (Const::Int(value), kind) if kind.is_int() => Some(CtValue::Int(*value)),
-        (Const::Float(value), kind) if kind.is_float64() => Some(CtValue::Float(value.to_bits())),
-        (Const::Bool(value), kind) if kind.is_bool() || matches!(kind, TyKind::I1) => {
-            Some(CtValue::Bool(*value))
-        }
-        (Const::IntLiteral(value), kind) if kind.is_int_literal() => {
-            Some(CtValue::IntLiteral(value.clone()))
-        }
-        (Const::FloatLiteral(value), kind) if kind.is_float_literal() => {
-            Some(CtValue::FloatLiteral(value.clone()))
-        }
-        (Const::Value(value @ CtValue::UInt(_)), kind) if kind.is_uint() => Some(value.clone()),
-        (Const::Value(value @ CtValue::Index(_)), TyKind::Index) => Some(value.clone()),
-        (Const::Value(value @ CtValue::Simd { dtype, lanes }), kind)
-            if let Some((own, width)) = kind.known_simd()
-                && own == *dtype
-                && usize::try_from(width) == Ok(lanes.len()) =>
-        {
-            Some(value.clone())
-        }
-        (Const::Value(value), kind) if aggregate_value(value, kind) => Some(value.clone()),
-        _ => None,
-    }
-}
-
-/// Whether `value` is a constant aggregate of the type `kind`: a
-/// `#pop.array` of a `!pop.array`, or a struct constant of a struct (an
-/// instance's constant names the instance, its type the template).
-fn aggregate_value(value: &CtValue, kind: &TyKind) -> bool {
-    match (value, kind) {
-        (
-            CtValue::PopArray { element, elements },
-            TyKind::PopArray {
-                size: mojito_types::types::ArraySize::Known(size),
-                element: own,
-            },
-        ) => element == own && u64::try_from(elements.len()) == Ok(*size),
-        (CtValue::Struct { .. }, kind) => kind.as_non_simd_struct().is_some(),
-        _ => false,
-    }
-}
-
-/// Whether a value of `ty` is its bits, which a constant may stand for:
-/// copying and destroying it run no code.
-fn bits_value(ty: &Ty, declarations: &MirDeclarations) -> bool {
-    declarations.copy_runs_no_code(ty) && declarations.drop_runs_no_code(ty)
-}
-
-/// Whether `value` is an exact numeric literal, an `IntLiteral` or
-/// `FloatLiteral`.
-const fn is_numeric_literal(value: &CtValue) -> bool {
-    matches!(value, CtValue::IntLiteral(_) | CtValue::FloatLiteral(_))
-}
-
-/// The `binary` op `op` over two constants of one lane type, by its
-/// evaluator ([`mojito_types::mlir::binary_lane`]); `None` where the
-/// evaluator computes no lane.
-fn binary_constant(op: InfixOp, left: &CtValue, right: &CtValue) -> Option<CtValue> {
-    let ((dtype, xs), (other, ys)) = (constant_lanes(left)?, constant_lanes(right)?);
-    if dtype != other || xs.len() != ys.len() {
-        return None;
-    }
-    let lanes = xs
-        .iter()
-        .zip(&ys)
-        .map(|(a, b)| mojito_types::mlir::binary_lane(op, dtype, a.lane(), b.lane()).ok())
-        .map(|lane| lane.map(mojito_types::ct::CtLane::of_lane))
-        .collect::<Option<Vec<_>>>()?;
-    lanes_constant(left, dtype, lanes)
-}
-
-/// The `unary` op `op` over a constant of a lane type, by its evaluator
-/// ([`mojito_types::mlir::unary_lane`]); `None` where the evaluator
-/// computes no lane.
-fn unary_constant(op: PrefixOp, value: &CtValue) -> Option<CtValue> {
-    let (dtype, lanes) = constant_lanes(value)?;
-    let lanes = lanes
-        .iter()
-        .map(|lane| mojito_types::mlir::unary_lane(op, dtype, lane.lane()).ok())
-        .map(|lane| lane.map(mojito_types::ct::CtLane::of_lane))
-        .collect::<Option<Vec<_>>>()?;
-    lanes_constant(value, dtype, lanes)
-}
-
-/// Whether `k` is an integer zero: every lane of it the integer `0`.
-fn integer_zero(k: &Const) -> bool {
-    match k {
-        Const::Int(value) => *value == 0,
-        Const::Value(value) => constant_lanes(value).is_some_and(|(_, lanes)| {
-            !lanes.is_empty()
-                && lanes
-                    .iter()
-                    .all(|lane| *lane == mojito_types::ct::CtLane::Int(0))
-        }),
-        _ => false,
-    }
-}
-
-/// A constant of a lane type as its dtype and lanes: a vector's own, or
-/// the one lane of a host `Int`, `UInt`, `index`, `Float64`, or `Bool`.
-fn constant_lanes(value: &CtValue) -> Option<(Dtype, Vec<mojito_types::ct::CtLane>)> {
-    match value {
-        CtValue::Simd { dtype, lanes } => Some((*dtype, lanes.clone())),
-        CtValue::Index(n) => Some((Dtype::Int, vec![mojito_types::ct::CtLane::Int((*n).into())])),
-        scalar => {
-            mojito_types::ct::CtLane::of_scalar(scalar).map(|(dtype, lane)| (dtype, vec![lane]))
-        }
-    }
-}
-
-/// The constant `lanes` computed over operands shaped as `operand` is: a
-/// vector of them, its dtype `dtype` or, for a comparison's `bool` lanes,
-/// `bool`, or the host scalar of `operand`'s kind holding the one lane, a
-/// comparison's a `Bool`.
-fn lanes_constant(
-    operand: &CtValue,
-    dtype: Dtype,
-    lanes: Vec<mojito_types::ct::CtLane>,
-) -> Option<CtValue> {
-    use mojito_types::ct::CtLane;
-    let dtype = match lanes.first() {
-        Some(CtLane::Bool(_)) => Dtype::Bool,
-        _ => dtype,
-    };
-    if matches!(operand, CtValue::Simd { .. }) {
-        return Some(CtValue::Simd { dtype, lanes });
-    }
-    Some(match (operand, lanes.as_slice()) {
-        (_, [CtLane::Bool(lane)]) => CtValue::Bool(*lane),
-        (CtValue::Int(_), [CtLane::Int(lane)]) => CtValue::Int(*lane as i64),
-        (CtValue::Index(_), [CtLane::Int(lane)]) => CtValue::Index(*lane as i64),
-        (CtValue::UInt(_), [CtLane::Int(lane)]) => CtValue::UInt(*lane as u64),
-        (CtValue::Float(_), [CtLane::Float(bits)]) => CtValue::Float(*bits),
-        _ => return None,
-    })
-}
-
-/// The value a built-in comparison `op` of one register of type `operand`
-/// with itself always gives as a `dest`: `False` for `lt`, `gt`, and `ne`,
-/// `True` for `le`, `ge`, and `eq`, splat across a mask's lanes, as
-/// upstream's `foldSIMDCmp` folds `cmp(x, x)`. Only an int-like operand
-/// (`Int`, `UInt`, `Bool`, or an integral or `bool` vector) folds: a float
-/// may be NaN.
-fn self_comparison(op: InfixOp, operand: &Ty, dest: &Ty) -> Option<CtValue> {
-    let (operand, dest) = (
-        &mojito_types::types::storage_value_ty(operand),
-        &mojito_types::types::storage_value_ty(dest),
-    );
-    let holds = match op {
-        InfixOp::Eq | InfixOp::Le | InfixOp::Ge => true,
-        InfixOp::Ne | InfixOp::Lt | InfixOp::Gt => false,
-        _ => return None,
-    };
-    let int_like = operand.is_bool()
-        || operand.kind().is_int_literal()
-        || operand
-            .as_simd()
-            .and_then(|(dtype, _)| dtype.known())
-            .is_some_and(|dtype| !dtype.is_float());
-    if !int_like {
-        return None;
-    }
-    match dest.kind() {
-        kind if kind.is_bool() => Some(CtValue::Bool(holds)),
-        kind if let Some((Dtype::Bool, width)) = kind.known_simd() => Some(CtValue::Simd {
-            dtype: Dtype::Bool,
-            lanes: vec![mojito_types::ct::CtLane::Bool(holds); usize::try_from(width).ok()?],
-        }),
-        _ => None,
-    }
-}
-
-/// The constant a register of type `ty` holding the scalar `value` is
-/// defined by, when `ty` names `value`'s kind. A `!kgen.simd` register
-/// holds its vector's constants, an `Int`, `UInt`, or `Float64` lane is its
-/// host scalar, and a `Bool` placed in a one-lane mask is the mask's lane.
-pub(super) fn ct_const(value: CtValue, ty: &Ty) -> Option<Const> {
-    let ty = &mojito_types::types::storage_value_ty(ty);
-    let value = match value {
-        value @ CtValue::Simd { .. } if mojito_types::types::has_host_scalar_value(ty.kind()) => {
-            value.materialize_as(ty)?
-        }
-        CtValue::Bool(value) if ty.kind().known_simd() == Some((Dtype::Bool, 1)) => CtValue::Simd {
-            dtype: Dtype::Bool,
-            lanes: vec![mojito_types::ct::CtLane::Bool(value)],
-        },
-        value => value,
-    };
-    match (value, ty.kind()) {
-        (CtValue::Int(value), kind) if kind.is_int() => Some(Const::Int(value)),
-        (CtValue::Float(bits), kind) if kind.is_float64() => {
-            Some(Const::Float(f64::from_bits(bits)))
-        }
-        (CtValue::Bool(value), kind) if kind.is_bool() || matches!(kind, TyKind::I1) => {
-            Some(Const::Bool(value))
-        }
-        (CtValue::IntLiteral(value), kind) if kind.is_int_literal() => {
-            Some(Const::IntLiteral(value))
-        }
-        (CtValue::FloatLiteral(value), kind) if kind.is_float_literal() => {
-            Some(Const::FloatLiteral(value))
-        }
-        (value @ (CtValue::UInt(_) | CtValue::Index(_) | CtValue::Simd { .. }), _) => {
-            let constant = Const::Value(value);
-            const_ct_value(&constant, ty).is_some().then_some(constant)
-        }
-        (value, kind) if aggregate_value(&value, kind) => Some(Const::Value(value)),
-        _ => None,
-    }
-}
-
 /// [`loop_breaks_mut`] (or, when `resume`, [`loop_continues_mut`]) over
 /// `blocks`, which sit inside the loops labeled `nested` (innermost last)
 /// between them and the loop labeled `label`.
@@ -5582,6 +5042,7 @@ fn error_return_count(block: &MirBlock) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_ast::ast::Dtype;
     use mojito_ast::lang_items::LangItem;
     use mojito_types::symbol_ref::SymbolRef;
 
@@ -6831,7 +6292,7 @@ mod tests {
             &none,
         );
         assert_eq!(lanes_of(sum), Some(vec![CtLane::Int(3); 4]));
-        assert!(const_ct_value(&ones, &canonical_simd_ty(Dtype::Int32, 2)).is_none());
+        assert!(fold::const_ct_value(&ones, &canonical_simd_ty(Dtype::Int32, 2)).is_none());
     }
 
     #[test]

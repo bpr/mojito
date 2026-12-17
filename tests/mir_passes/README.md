@@ -25,6 +25,15 @@ without a body, which no concrete program does. A directory no such pass answers
 named in `NOT_PORTED` (`tests/mir_pass_test.rs`). An unlisted one fails, as
 does a listed one whose pass has been ported.
 
+`REGION_FOLDS` there names each `canonicalize` case a pattern of an `hlcf`
+region op changes, which the pass over `kgen.func` does not hold yet. Such a
+trial requires the two passes to differ, so a case leaves the list when they
+agree.
+
+A case must be one the dialects can import: a built-in operator takes
+`!kgen.simd` lanes (`kgen_simd { … }`), not the `Int` struct, and every
+callee has a `decls` row.
+
 ```sh
 cargo nextest run --features backend-pliron,pliron-dialect --test mir_pass_test dialect_pass
 ```

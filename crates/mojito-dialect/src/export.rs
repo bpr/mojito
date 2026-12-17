@@ -266,6 +266,74 @@ pub fn value_register(ctx: &Context, value: Value) -> Result<u32> {
     )
 }
 
+/// The MIR instruction a scalar op stands for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ScalarForm {
+    Binary(InfixOp),
+    Operator,
+    Unary(PrefixOp),
+    Pop(PopOp),
+    BuiltinCast,
+    Select,
+}
+
+/// The form of the scalar op `op`; `None` when `op` is none, or a compare
+/// without its predicate.
+pub(crate) fn scalar_form(ctx: &Context, op: Ptr<Operation>) -> Option<ScalarForm> {
+    macro_rules! first_of {
+        ($($ty:ty => $form:expr),* $(,)?) => {
+            $(if Operation::is_op::<$ty>(op, ctx) {
+                return Some($form);
+            })*
+        };
+    }
+    first_of!(
+        AddOp => ScalarForm::Binary(InfixOp::Add),
+        SubOp => ScalarForm::Binary(InfixOp::Sub),
+        MulOp => ScalarForm::Binary(InfixOp::Mul),
+        DivOp => ScalarForm::Binary(InfixOp::Div),
+        FloorDivOp => ScalarForm::Binary(InfixOp::FloorDiv),
+        ShlOp => ScalarForm::Binary(InfixOp::Shl),
+        ShrOp => ScalarForm::Binary(InfixOp::Shr),
+        SimdAndOp => ScalarForm::Binary(InfixOp::BitAnd),
+        SimdOrOp => ScalarForm::Binary(InfixOp::BitOr),
+        SimdXorOp => ScalarForm::Binary(InfixOp::BitXor),
+        IndexAddOp => ScalarForm::Binary(InfixOp::Add),
+        IndexSubOp => ScalarForm::Binary(InfixOp::Sub),
+        IndexMulOp => ScalarForm::Binary(InfixOp::Mul),
+        IndexDivSOp => ScalarForm::Binary(InfixOp::Div),
+        IndexAndOp => ScalarForm::Binary(InfixOp::BitAnd),
+        IndexShrSOp => ScalarForm::Binary(InfixOp::Shr),
+        OperatorCallOp => ScalarForm::Operator,
+        NegOp => ScalarForm::Unary(PrefixOp::Neg),
+        NotOp => ScalarForm::Unary(PrefixOp::Not),
+        RemOp => ScalarForm::Pop(PopOp::Rem),
+        AbsOp => ScalarForm::Pop(PopOp::Abs),
+        RoundOp => ScalarForm::Pop(PopOp::Round),
+        FloorOp => ScalarForm::Pop(PopOp::Floor),
+        CeilOp => ScalarForm::Pop(PopOp::Ceil),
+        TruncOp => ScalarForm::Pop(PopOp::Trunc),
+        FmaOp => ScalarForm::Pop(PopOp::Fma),
+        MaxOp => ScalarForm::Pop(PopOp::Max),
+        MinOp => ScalarForm::Pop(PopOp::Min),
+        StringSizeOp => ScalarForm::Pop(PopOp::StringSize),
+        StringAddressOp => ScalarForm::Pop(PopOp::StringAddress),
+        DTypeToUi8Op => ScalarForm::Pop(PopOp::DtypeToUi8),
+        DTypeFromUi8Op => ScalarForm::Pop(PopOp::DtypeFromUi8),
+        PointerToIndexOp => ScalarForm::Pop(PopOp::PointerToIndex),
+        OffsetOp => ScalarForm::Pop(PopOp::Offset),
+        CastToBuiltinOp => ScalarForm::BuiltinCast,
+        CastFromBuiltinOp => ScalarForm::BuiltinCast,
+        SelectOp => ScalarForm::Select,
+    );
+    if let Some(compare) = Operation::get_op::<CmpOp>(op, ctx) {
+        let predicate = compare.predicate(ctx)?.export();
+        return Some(compare_form(predicate));
+    }
+    let compare = Operation::get_op::<IndexCmpOp>(op, ctx)?;
+    Some(compare_form(compare.predicate(ctx)?.export()))
+}
+
 /// The `mojito.fn_decl` an op carries, if any.
 fn declaration_extra(ctx: &Context, op: pliron::context::Ptr<Operation>) -> Option<FnDeclAttr> {
     op.deref(ctx)
@@ -1883,74 +1951,6 @@ fn param_id(id: &PayloadParamId) -> ParamId {
         owner: id.owner.as_str().into(),
         slot: id.slot as usize,
     }
-}
-
-/// The MIR instruction a scalar op stands for.
-#[derive(Debug, Clone, Copy)]
-enum ScalarForm {
-    Binary(InfixOp),
-    Operator,
-    Unary(PrefixOp),
-    Pop(PopOp),
-    BuiltinCast,
-    Select,
-}
-
-/// The form of the scalar op `op`; `None` when `op` is none, or a compare
-/// without its predicate.
-fn scalar_form(ctx: &Context, op: Ptr<Operation>) -> Option<ScalarForm> {
-    macro_rules! first_of {
-        ($($ty:ty => $form:expr),* $(,)?) => {
-            $(if Operation::is_op::<$ty>(op, ctx) {
-                return Some($form);
-            })*
-        };
-    }
-    first_of!(
-        AddOp => ScalarForm::Binary(InfixOp::Add),
-        SubOp => ScalarForm::Binary(InfixOp::Sub),
-        MulOp => ScalarForm::Binary(InfixOp::Mul),
-        DivOp => ScalarForm::Binary(InfixOp::Div),
-        FloorDivOp => ScalarForm::Binary(InfixOp::FloorDiv),
-        ShlOp => ScalarForm::Binary(InfixOp::Shl),
-        ShrOp => ScalarForm::Binary(InfixOp::Shr),
-        SimdAndOp => ScalarForm::Binary(InfixOp::BitAnd),
-        SimdOrOp => ScalarForm::Binary(InfixOp::BitOr),
-        SimdXorOp => ScalarForm::Binary(InfixOp::BitXor),
-        IndexAddOp => ScalarForm::Binary(InfixOp::Add),
-        IndexSubOp => ScalarForm::Binary(InfixOp::Sub),
-        IndexMulOp => ScalarForm::Binary(InfixOp::Mul),
-        IndexDivSOp => ScalarForm::Binary(InfixOp::Div),
-        IndexAndOp => ScalarForm::Binary(InfixOp::BitAnd),
-        IndexShrSOp => ScalarForm::Binary(InfixOp::Shr),
-        OperatorCallOp => ScalarForm::Operator,
-        NegOp => ScalarForm::Unary(PrefixOp::Neg),
-        NotOp => ScalarForm::Unary(PrefixOp::Not),
-        RemOp => ScalarForm::Pop(PopOp::Rem),
-        AbsOp => ScalarForm::Pop(PopOp::Abs),
-        RoundOp => ScalarForm::Pop(PopOp::Round),
-        FloorOp => ScalarForm::Pop(PopOp::Floor),
-        CeilOp => ScalarForm::Pop(PopOp::Ceil),
-        TruncOp => ScalarForm::Pop(PopOp::Trunc),
-        FmaOp => ScalarForm::Pop(PopOp::Fma),
-        MaxOp => ScalarForm::Pop(PopOp::Max),
-        MinOp => ScalarForm::Pop(PopOp::Min),
-        StringSizeOp => ScalarForm::Pop(PopOp::StringSize),
-        StringAddressOp => ScalarForm::Pop(PopOp::StringAddress),
-        DTypeToUi8Op => ScalarForm::Pop(PopOp::DtypeToUi8),
-        DTypeFromUi8Op => ScalarForm::Pop(PopOp::DtypeFromUi8),
-        PointerToIndexOp => ScalarForm::Pop(PopOp::PointerToIndex),
-        OffsetOp => ScalarForm::Pop(PopOp::Offset),
-        CastToBuiltinOp => ScalarForm::BuiltinCast,
-        CastFromBuiltinOp => ScalarForm::BuiltinCast,
-        SelectOp => ScalarForm::Select,
-    );
-    if let Some(compare) = Operation::get_op::<CmpOp>(op, ctx) {
-        let predicate = compare.predicate(ctx)?.export();
-        return Some(compare_form(predicate));
-    }
-    let compare = Operation::get_op::<IndexCmpOp>(op, ctx)?;
-    Some(compare_form(compare.predicate(ctx)?.export()))
 }
 
 /// The instruction computing a compare under `predicate`: the infix

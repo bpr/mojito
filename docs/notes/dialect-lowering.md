@@ -377,6 +377,7 @@ Depends.
 | The seam | R3226 (landed 2026-12-17) | The program is imported before its final passes, which run over the `kgen.func` ops: `resolve-source-locations`, `eliminate-dead-symbols`, and the translation check (§Passes before the lowering). Over the 2,124 `assets/ok` and `assets/runtime_error` programs at `O0` the object files are byte-identical and each refusal reads the same, as over 304 of them with the pre-elaboration passes off (§Measurement, "What R3226 moved"). |
 | Dead arguments | R3292 (landed 2026-12-17) | `dead-argument-elimination` runs over `kgen.func`, so the import sits above every final pass of the concrete pipeline. Both copies make upstream's one survey of the call graph. Over 53 programs at `O0` the object files are byte-identical (§Measurement, "What R3292 moved"). |
 | Common subexpressions | R3227 (landed 2026-12-17) | `cse` runs over `kgen.func`, so the import sits above the last body pass of the optimizing pipeline. It runs over `kgen.generator` too, whose cases it passes, and nothing calls it there until W2. The move alone leaves the object files of 522 programs byte-identical at `O0`. The effects it made the ops declare also drop pointer checks in 6 of them that the MIR lowering never made (§Measurement, "What R3227 moved"). |
+| Folds of single ops | R3228 (landed 2026-12-17) | `canonicalize` runs over `kgen.generator` and `kgen.func` without its folds of region ops, which R3229 ports before the import moves above it, so no pipeline calls it yet. Each op holds its fold, as upstream's `hasFolder` ops do, `kgen.source_loc` included, and `lower-kgen-to-llvm` converts a location no fold resolved, which ends `resolve-source-locations` (§Canonicalization). |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -405,25 +406,14 @@ left of it runs over the module's `kgen.func` ops
      upstream keeps in memory.
    - MLIR's pass also erases an op nothing reads. Neither copy does:
      `canonicalize` runs before each.
-2. `resolve-source-locations`
-   (`mojito_dialect::transforms::resolve_source_locations`) folds each
-   `kgen.source_loc` to its line, column, and file.
-   - Upstream's fold reads the op's `callsite` location, whose locations
-     hold lines and columns. MIR's sites are byte ranges, so the import
-     places each one and the op keeps the points
-     (`mojito.source_sites`). No pass reads source text.
-   - A site is placed by the driver's `SourceTexts`, at the call's `(` in
-     the file's absolute path. An op's debug location is placed by the
-     compile's own sources, so the import takes two locators.
-   - Upstream folds it in the canonicalizer, where R3228 moves it.
-3. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
+2. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
    the optimizing pipeline alone.
    - It changes each function and its calls in place, where upstream builds
      new calls.
    - Whether an op uses what it reads is its declared effects, as for `cse`.
    - It exports, reduces, and imports a function's declaration with MIR's
      `declaration_without_arguments`.
-4. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
+3. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
    - Upstream follows symbol uses with an `AttrTypeWalker` over every
      attribute and type. Pliron has no walker into a type's or attribute's
      fields, so the pass exports each type, constant, and declaration to the
@@ -431,7 +421,7 @@ left of it runs over the module's `kgen.func` ops
      `SymbolTable`.
    - It runs over the program after elaboration only. R3259 runs it over
      generators.
-5. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
+4. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
    optimizing pipeline alone, as the driver runs
    `SpecializedProgram::translated`.
    - Upstream has no such pass: its conversion to LLVM and LLVM's verifier
@@ -443,6 +433,45 @@ left of it runs over the module's `kgen.func` ops
 Each ported pass runs the MIR pass's cases under `tests/mir_passes`
 (`tests/mir_pass_test.rs`, `dialect_pass::*`), over generators too when
 upstream nests it on them.
+
+A `kgen.source_loc` that crosses is converted by `lower-kgen-to-llvm`, as
+upstream's `ConvertKGENSourceLoc` converts one its fold left.
+
+- Upstream's fold reads the op's `callsite` location, whose locations hold
+  lines and columns. MIR's sites are byte ranges, so the import places each
+  one and the op keeps the points (`mojito.source_sites`). No pass reads
+  source text.
+- A site is placed by the driver's `SourceTexts`, at the call's `(` in the
+  file's absolute path. An op's debug location is placed by the compile's own
+  sources, so the import takes two locators.
+
+## Canonicalization
+
+`canonicalize` (`transforms::canonicalize`) is nested on each
+`kgen.generator` and `kgen.func`, as upstream nests MLIR's `Canonicalizer`.
+No pipeline calls it until R3229 adds the folds of the `hlcf` region ops.
+
+- **A fold is an op's own** (`fold::FoldInterface`), as upstream's
+  `X::fold` is: a constant, or a value the op reads. `fold::Canonicalize` is
+  upstream's `X::canonicalize`, on the ops that have one there (`pop.load`,
+  `pop.store`, `kgen.param.assert`, `kgen.call_indirect`), and on
+  `mojito.drop_reg`, a gap.
+- **MIR and the dialects share each rule** (`mojito_mir::mir::fold`), which
+  asks an operand's type and constant alone.
+- **The rounds are MIR's**, not a worklist, so the two copies leave the same
+  registers and constants in the same order.
+- **A value takes an op's place only at the op's type** where a control-flow
+  edge or a `lit.ref_to_pointer` reads that type, since the dialect verifier
+  holds each to it, as MLIR's holds every fold. MIR's types differ by origin
+  there and its verifier lets them, so MIR drops a few conversions the
+  dialects keep. A kept one is no machine code.
+- **`kgen.source_loc` folds** once its call-site chain reaches the frame its
+  `inline_count` names, where upstream's count has gone negative.
+
+With MIR's region folds switched off the two copies agree on every case. So
+they do on the concrete programs of 150 fixtures at both `canonicalize`s of
+the optimizing pipeline. At the mandatory pipeline's they differ in 1,441 of
+some 44,000 functions, each by the conversions above.
 
 ## Measurement
 

@@ -24,6 +24,7 @@ use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{op_interface_impl, pliron_op};
 use pliron::op::Op;
+use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
@@ -31,13 +32,15 @@ use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_mir::mir::fold::is_true;
 use mojito_types::types::{TyKind, is_nominal_string, is_stdlib_string_span_struct};
 
 use super::constant::{
-    Constant, ConstantAttr, constant_of, import_const, import_constant, set_constant,
+    Constant, ConstantAttr, constant_of, export_const, import_const, import_constant, set_constant,
 };
 use super::param::ParamAttr;
 use super::types::StringType;
+use crate::fold::{Canonicalize, FoldAdaptor};
 use crate::hlcf::ops::{is_condition, new_op};
 use crate::types::{ExportContext, export_type, read};
 
@@ -166,6 +169,21 @@ impl ParamAssertOp {
 impl SideEffects for ParamAssertOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
+    }
+}
+
+/// `ParamAssertOp::canonicalize`: an assertion of `True` goes. A false one
+/// stays for the elaborator to diagnose.
+impl Canonicalize for ParamAssertOp {
+    fn canonicalize(&self, ctx: &mut Context, adaptor: &FoldAdaptor<'_>) -> Result<bool> {
+        let Some(cond) = self.cond(ctx) else {
+            return Ok(false);
+        };
+        let holds = is_true(&export_const(ctx, adaptor.params(), &cond)?);
+        if holds {
+            Operation::erase(self.get_operation(), ctx);
+        }
+        Ok(holds)
     }
 }
 

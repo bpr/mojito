@@ -35,7 +35,7 @@ use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::attributes::TypeAttr;
 use pliron::builtin::op_interfaces::{NRegionsInterface, SingleBlockRegionInterface};
 use pliron::builtin::ops::ModuleOp;
-use pliron::common_traits::Verify;
+use pliron::common_traits::{Named, Verify};
 use pliron::context::{Context, Ptr};
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, op_interface,
@@ -50,12 +50,17 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use super::decl::import_declaration;
+use mojito_mir::mir::Const;
+use mojito_mir::mir::fold::calls_directly;
+
+use super::constant::{ParamConstantOp, export_constant};
+use super::decl::{import_declaration, passes_byref_result};
 use super::module::linked_package;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use super::pog::{OptionalNumber, OptionalType};
 use super::types::{FuncType, GeneratorType, NoneType, PointerType};
 use crate::export::Packages;
+use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
 use crate::lit::origin::OriginPayload;
@@ -309,7 +314,7 @@ impl RaiseEdgeInterface for CallOp {
         returns_none
             && self
                 .callee(ctx)
-                .is_some_and(|callee| super::decl::passes_byref_result(ctx, callee.signature))
+                .is_some_and(|callee| passes_byref_result(ctx, callee.signature))
     }
 
     fn trailing_registers(&self, ctx: &Context) -> Option<usize> {
@@ -394,6 +399,71 @@ impl CallIndirectOp {
             .attributes
             .get::<CallIndirectAttr>(&ATTR_KEY_MOJITO_CALL_INDIRECT)
             .cloned()
+    }
+}
+
+/// `CallParamOp::canonicalize` and `CallIndirectOp::canonicalize`: a call
+/// through a value known to hold a function of the module is a `kgen.call` of
+/// it, when that binds the operands alike
+/// ([`calls_directly`]).
+impl Canonicalize for CallIndirectOp {
+    fn canonicalize(&self, ctx: &mut Context, adaptor: &FoldAdaptor<'_>) -> Result<bool> {
+        let (Some(gap), Some(operands)) = (self.gap(ctx), self.call_operands(ctx)) else {
+            return Ok(false);
+        };
+        let plain = gap.param_args.is_empty()
+            && gap.instantiated_args.is_empty()
+            && gap.spread == OptionalNumber::Absent;
+        let Some(callee) = operands.leading.filter(|_| plain) else {
+            return Ok(false);
+        };
+        let Some(symbol) = known_function(ctx, adaptor, callee) else {
+            return Ok(false);
+        };
+        let (Some(function), Some(contract)) =
+            (adaptor.callee(ctx, &symbol)?, adaptor.ty(ctx, callee))
+        else {
+            return Ok(false);
+        };
+        // A direct call passes a `byref_result` input its result's storage,
+        // which an indirect one does not name.
+        let signature = function.signature;
+        if !calls_directly(&function.declaration, &contract, 0)
+            || passes_byref_result(ctx, signature)
+        {
+            return Ok(false);
+        }
+        let op = self.get_operation();
+        let (arguments, results, loc) = {
+            let op = op.deref(ctx);
+            let arguments = op.operands().skip(1).collect();
+            (
+                arguments,
+                op.results().collect::<Vec<_>>(),
+                op.loc().clone(),
+            )
+        };
+        let callee = FuncSymbolAttr {
+            symbol,
+            arguments: Vec::new(),
+            signature,
+        };
+        let gap = CallAttr {
+            receiver: OptionalType::Absent,
+            spread: OptionalNumber::Absent,
+            param_args: Vec::new(),
+        };
+        let types = results.iter().map(|result| result.get_type(ctx)).collect();
+        let call = CallOp::new(ctx, callee, gap, arguments, types).get_operation();
+        call.deref_mut(ctx).set_loc(loc);
+        call.insert_before(ctx, op);
+        for (index, result) in results.iter().enumerate() {
+            let direct = call.deref(ctx).get_result(index);
+            direct.set_name(ctx, result.given_name(ctx));
+            result.replace_all_uses_with(ctx, &direct);
+        }
+        Operation::erase(op, ctx);
+        Ok(true)
     }
 }
 
@@ -739,6 +809,20 @@ pub fn verify_attribute_arguments(
             op.loc(ctx),
             "a call's compile-time arguments are attributes; `{callee}` carries {held} run-time registers"
         ),
+    }
+}
+
+/// The function the callable `callee` is known to hold: a constant's, or the
+/// one a closure without compile-time arguments is made of.
+fn known_function(ctx: &Context, adaptor: &FoldAdaptor<'_>, callee: Value) -> Option<String> {
+    if let Some(closure) = defined_by::<ClosureMakeOp>(ctx, callee) {
+        let function = closure.callee(ctx)?;
+        return function.arguments.is_empty().then_some(function.symbol);
+    }
+    let constant = defined_by::<ParamConstantOp>(ctx, callee)?.constant(ctx)?;
+    match export_constant(ctx, adaptor.params(), &constant).ok()? {
+        Const::Function(symbol) => Some(symbol.as_str().to_string()),
+        _ => None,
     }
 }
 

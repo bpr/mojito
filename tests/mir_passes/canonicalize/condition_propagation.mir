@@ -1,4 +1,4 @@
-mojito-mir 1.202
+mojito-mir 1.290
 artifact {
   features: [],
   files: [
@@ -7,7 +7,8 @@ artifact {
   structs: [
   ],
   decls: [
-    decl { lowered_name: propagate, param_names: [c], param_types: [Bool], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Bool, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [] }
+    decl { lowered_name: print, param_names: [a0], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: propagate, param_names: [c], param_types: [Bool], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Bool, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [] }
   ],
   functions: [
       fn {

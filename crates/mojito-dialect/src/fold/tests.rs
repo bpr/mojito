@@ -1,11 +1,13 @@
-//! Each `kgen.source_loc` folds to the constants MIR's
-//! `resolve_source_locations` folds it to.
+//! Folds no case of `tests/mir_passes/canonicalize` spells, as no pass of
+//! MIR's folds a `kgen.source_loc` before its resolution: each one reports
+//! the constants MIR's `resolve_source_locations` folds it to, and folds in
+//! `canonicalize` once its chain reaches the frame its count names.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::{Operation, verify_operation};
-use pliron::pass::{AnalysisManager, Pass};
+use pliron::pass::AnalysisManager;
 
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::{
@@ -14,10 +16,10 @@ use mojito_mir::mir::{
 use mojito_types::ct::CtValue;
 use mojito_types::types::{Ty, TyKind, nominal_type};
 
-use super::ResolveSourceLocationsPass;
 use crate::import::import_concrete_for_lowering;
 use crate::kgen::call::tests::{body, declared_body, first, program, unplaced};
-use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_constant};
+use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_constant, resolve_source_loc};
+use crate::transforms::pass_named;
 use crate::types::ExportContext;
 
 fn site(file: &str, start: usize) -> SourceSpan {
@@ -75,18 +77,34 @@ fn folded_by_mir(mut program: MirProgram) -> Vec<CtValue> {
     values.collect()
 }
 
-/// The values of the constants the pass folds `program`'s location to.
+/// The values of the constants `program`'s location is, once nothing inlines
+/// its function further.
 fn folded(program: MirProgram) -> Vec<CtValue> {
-    let ctx = &mut Context::new();
-    crate::register(ctx).unwrap();
+    let (ctx, module) = &mut located_module(program);
+    let location = first::<SourceLocOp>(ctx, *module).unwrap();
+    let op = Operation::get_op::<SourceLocOp>(location, ctx).unwrap();
+    let value = resolve_source_loc(ctx, op, &mut |ctx, made| {
+        made.insert_before(ctx, location);
+    })
+    .unwrap();
+    let result = location.deref(ctx).get_result(0);
+    result.replace_all_uses_with(ctx, &value);
+    Operation::erase(location, ctx);
+    verify_operation(*module, ctx).unwrap();
+    constant_values(ctx, *module)
+}
+
+/// `program`, imported as the lowering imports it.
+fn located_module(program: MirProgram) -> (Context, Ptr<Operation>) {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).unwrap();
     let lowered = LoweredMir::verified(program).unwrap();
-    let module = import_concrete_for_lowering(ctx, &lowered, &unplaced, &locate).unwrap();
-    let module = module.get_operation();
-    ResolveSourceLocationsPass
-        .run(module, ctx, &mut AnalysisManager::default())
-        .unwrap();
-    assert!(first::<SourceLocOp>(ctx, module).is_none());
-    verify_operation(module, ctx).unwrap();
+    let module = import_concrete_for_lowering(&mut ctx, &lowered, &unplaced, &locate).unwrap();
+    (ctx, module.get_operation())
+}
+
+/// The values of the constants beside `module`'s first.
+fn constant_values(ctx: &Context, module: Ptr<Operation>) -> Vec<CtValue> {
     let constant = first::<ParamConstantOp>(ctx, module).unwrap();
     let block = constant.deref(ctx).get_parent_block().unwrap();
     let values = block.deref(ctx).iter(ctx).filter_map(|op| value(ctx, op));
@@ -137,4 +155,37 @@ fn a_site_no_text_holds_folds_to_the_unknown_location() {
     let unknown = folded(program.clone());
     assert_eq!(unknown, folded_by_mir(program));
     assert_eq!(CtValue::Tuple(unknown), SourcePoint::unknown().value());
+}
+
+/// Upstream's op folds once inlining has counted its `inlineCount` down past
+/// its call site: before that, a later round of inlining may still build the
+/// chain out to the frame it names.
+#[test]
+fn canonicalize_folds_a_location_its_chain_reaches() {
+    let chain = [site("std/debug.mojo", 12), site("probe.mojo", 34)];
+    for (count, reached) in [(0, true), (1, true), (2, false)] {
+        let (ctx, module) = &mut located_module(read_location(count, &chain));
+        let mut pass = (pass_named("canonicalize").unwrap().build)(&[]);
+        pass.run(*module, ctx, &mut AnalysisManager::default())
+            .unwrap();
+        verify_operation(*module, ctx).unwrap();
+        assert_eq!(
+            first::<SourceLocOp>(ctx, *module).is_none(),
+            reached,
+            "{count}"
+        );
+        if reached {
+            let program = located(count, &chain);
+            assert_eq!(constant_values(ctx, *module), folded_by_mir(program));
+        }
+    }
+}
+
+/// [`located`], returning the location, so it is not dead.
+fn read_location(count: i64, chain: &[SourceSpan]) -> MirProgram {
+    let mut program = located(count, chain);
+    let function = &mut program.functions[0].1;
+    function.body.term = MirTerm::Return(Some(Reg(0)));
+    program.declarations.functions[0].ret_ty = function.reg_types[&0].clone();
+    program
 }

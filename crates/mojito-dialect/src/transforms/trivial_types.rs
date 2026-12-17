@@ -19,6 +19,7 @@ use pliron::r#type::TypeHandle;
 use pliron::utils::table::HMap;
 
 use mojito_mir::mir::MirDeclarations;
+use mojito_types::types::Ty;
 
 use crate::export::export_type_declarations;
 use crate::types::{ExportContext, export_type};
@@ -34,13 +35,28 @@ pub struct TrivialTypes {
 }
 
 impl TrivialTypes {
+    /// The module's struct and trait declarations.
+    pub const fn declarations(&self) -> &MirDeclarations {
+        &self.declarations
+    }
+
+    /// What exporting the module's types and constants interns into.
+    pub const fn params(&self) -> &ExportContext {
+        &self.params
+    }
+
+    /// The MIR type `ty` stands for.
+    pub fn export(&self, ctx: &Context, ty: TypeHandle) -> Result<Ty> {
+        export_type(ctx, &self.params, ty)
+    }
+
     /// Whether a copy of a value of `ty` is the value itself: a
     /// register-passable trivial value ([`MirDeclarations::copy_is_identity`]).
     pub fn copy_is_identity(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
         if let Some(answer) = self.answers.borrow().get(&ty) {
             return Ok(*answer);
         }
-        let exported = export_type(ctx, &self.params, ty)?;
+        let exported = self.export(ctx, ty)?;
         let answer = self.declarations.copy_is_identity(&exported);
         self.answers.borrow_mut().insert(ty, answer);
         Ok(answer)

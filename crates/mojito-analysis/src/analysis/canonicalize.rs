@@ -62,6 +62,7 @@ use super::fold;
 use super::pre_elaboration::BodyPass;
 use mojito_ast::ast::InfixOp;
 use mojito_common::timing;
+use mojito_mir::mir::fold::{calls_directly, is_true, recursively_empty};
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     Const, FuncRef, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
@@ -71,7 +72,7 @@ use mojito_mir::mir::{
 };
 use mojito_types::origin::{CaptureAccess, Mutability, OriginSeg};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{ArraySize, Ty, TyKind, has_host_scalar_value};
+use mojito_types::types::{Ty, TyKind, has_host_scalar_value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The pass, under MLIR's flag spelling.
@@ -200,9 +201,7 @@ fn erase_true_asserts(blocks: &mut MirBlock) -> usize {
     visit_blocks(blocks, &mut |block| {
         let before = block.instrs.len();
         block.instrs.retain(|instruction| {
-            !matches!(&**instruction, MirInstr::ComptimeAssert { value, .. }
-                if matches!(value, Const::Bool(true))
-                    || matches!(value, Const::Param(condition) if condition.as_bool() == Some(true)))
+            !matches!(&**instruction, MirInstr::ComptimeAssert { value, .. } if is_true(value))
         });
         erased += before - block.instrs.len();
     });
@@ -245,24 +244,6 @@ fn erase_noop_stores(function: &mut MirFunction, declarations: &MirDeclarations)
         erased += before - block.instrs.len();
     });
     erased
-}
-
-/// Whether a value of `ty` occupies no bytes: a struct or tuple whose
-/// fields are all recursively empty, or an array of none or of such
-/// elements. A type whose fields are not known yet is not.
-fn recursively_empty(ty: &Ty, declarations: &MirDeclarations) -> bool {
-    match ty.kind() {
-        TyKind::PopArray {
-            size: ArraySize::Known(size),
-            element,
-        } => *size == 0 || recursively_empty(element, declarations),
-        TyKind::PopArray { .. } => false,
-        _ => declarations.struct_gep_fields(ty).is_some_and(|fields| {
-            fields
-                .iter()
-                .all(|field| recursively_empty(field, declarations))
-        }),
-    }
 }
 
 /// How many times `blocks` and their regions define each of `n_regs`
@@ -746,13 +727,21 @@ fn hoist_wrapper_fields(function: &mut MirFunction, declarations: &MirDeclaratio
     let mut gathered = WrapperReads::default();
     gathered.gather(body, entry_regs, &field_read, &single);
     let WrapperReads { sites, reads, .. } = gathered;
+    let hoists = |base: &u32, reads: &[(Reg, usize)]| {
+        sites
+            .get(base)
+            .is_some_and(|site| reads.len() > 1 || reads[0].1 != *site)
+    };
+    // A read that another replaces leaves its own reads to the next round,
+    // which finds them reads of that other.
+    let replaced: HashSet<u32> = reads
+        .iter()
+        .filter(|(base, (_, reads))| hoists(base, reads))
+        .flat_map(|(_, (_, reads))| reads[1..].iter().map(|(dest, _)| dest.0))
+        .collect();
     let hoisted: HashMap<u32, (String, Vec<Reg>)> = reads
         .into_iter()
-        .filter(|(base, (_, reads))| {
-            sites
-                .get(base)
-                .is_some_and(|site| reads.len() > 1 || reads[0].1 != *site)
-        })
+        .filter(|(base, (_, reads))| !replaced.contains(base) && hoists(base, reads))
         .map(|(base, (field, reads))| {
             (
                 base,
@@ -973,15 +962,10 @@ impl StructFolds<'_> {
     }
 
     /// The declaration position of the field `field` of the struct `base`
-    /// holds ([`MirDeclarations::struct_instance`]).
+    /// holds ([`MirDeclarations::field_position`]).
     fn position(&self, base: Reg, field: &str) -> Option<usize> {
-        let (declaration, _) = self
-            .declarations
-            .struct_instance(self.reg_types.get(&base.0)?)?;
-        declaration
-            .fields
-            .iter()
-            .position(|(candidate, _)| candidate == field)
+        self.declarations
+            .field_position(self.reg_types.get(&base.0)?, field)
     }
 }
 
@@ -1149,8 +1133,7 @@ fn folded_callee<'c, 'd>(
     };
     let known = callees.get(&callee.0)?;
     let declaration = declarations.function(&known.name)?;
-    let contract = function.reg_types.get(&callee.0)?.as_func()?;
-    let leading = known.captures.len();
+    let contract = function.reg_types.get(&callee.0)?;
     let captures_bind = known.captures.iter().enumerate().all(|(index, place)| {
         declaration.ref_params.get(index) == Some(&true)
             && place
@@ -1159,18 +1142,10 @@ fn folded_callee<'c, 'd>(
                 .is_some_and(|ty| declaration.value_ty(index) == Some(ty))
     });
     let binds = captures_bind
-        && !declaration.has_receiver
-        && declaration.argument_binders().next().is_none()
         && param_arg_regs.is_empty()
         && instantiated_args.is_empty()
         && spread.is_none()
-        && declaration.variadic.is_none()
-        && declaration.kw_variadic.is_none()
-        && declaration.value_types().get(leading..) == Some(contract.params.as_slice())
-        && declaration.param_conventions.get(leading..) == Some(contract.conventions.as_slice())
-        && contract.ret == declaration.ret_ty
-        && contract.ref_return.is_some() == declaration.returns_reference
-        && contract.raises == declaration.raises;
+        && calls_directly(declaration, contract, known.captures.len());
     binds.then_some((known, declaration))
 }
 

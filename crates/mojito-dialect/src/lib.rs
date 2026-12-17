@@ -33,6 +33,7 @@
 //! by name, [`round_trip`] checks a program by decision 6, and [`print`]
 //! prints a program's module for `mojito emit-dialect`. [`measure`]
 //! times the shadow a compile would add, for exit criterion 3.
+//! [`fold`] is what an op folds to, as upstream's ops declare it.
 //! [`transforms`] holds the passes that run over the concrete program's
 //! module before it lowers. [`mojito::cast`] and [`reconcile_unrealized_casts`] are MLIR's
 //! `unrealized_conversion_cast` and the pass that removes it, which the
@@ -47,6 +48,7 @@
 pub mod dialect_legality;
 pub mod effects;
 pub mod export;
+pub mod fold;
 pub mod hlcf;
 pub mod import;
 pub mod index;

@@ -39,9 +39,11 @@ use pliron::verify_err;
 
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::SourcePoint;
+use mojito_mir::mir::fold as rules;
 
 use super::OptionalName;
 use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::new_op;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::SimdType;
@@ -292,6 +294,17 @@ impl MemoryEffectsInterface for LiteralMaterializeOp {
 impl SideEffects for LiteralMaterializeOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
+    }
+}
+
+/// `#pop.int_literal_convert` or `float_literal_convert` of a constant
+/// literal.
+#[op_interface_impl]
+impl FoldInterface for LiteralMaterializeOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let literal = adaptor.held(ctx, self.get_operand(ctx))?;
+        let target = adaptor.ty(ctx, self.get_result(ctx))?;
+        rules::literal_materialize(&literal.operand(), &target, &target).map(FoldResult::Constant)
     }
 }
 

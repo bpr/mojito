@@ -1,4 +1,4 @@
-mojito-mir 1.202
+mojito-mir 1.290
 artifact {
   features: [],
   files: [
@@ -7,7 +7,7 @@ artifact {
   structs: [
   ],
   decls: [
-    decl { lowered_name: computed_arm, param_names: [c, a, b], param_types: [Bool, Int, Int], defaults: [absent, absent, absent], required: [true, true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent, absent, absent], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [false, false, false], param_writes: [false, false, false], availability: [], enclosing: absent, region_binders: [] }
+    decl { lowered_name: computed_arm, param_names: [c, a, b], param_types: [Bool, kgen_simd { dtype: int, width: 1 }, kgen_simd { dtype: int, width: 1 }], defaults: [absent, absent, absent], required: [true, true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent, absent, absent], return_type: kgen_simd { dtype: int, width: 1 }, returns_reference: false, raises: false, error_type: absent, ref_params: [false, false, false], availability: [], enclosing: absent, region_binders: [] }
   ],
   functions: [
       fn {
@@ -16,8 +16,8 @@ artifact {
         vars: 3,
         var_names: [c, a, b],
         params: 3,
-        var_types: [var_type { var: $v0, type: Bool }, var_type { var: $v1, type: Int }, var_type { var: $v2, type: Int }],
-        register_types: [reg_type { reg: %r0, type: Bool }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: Int }],
+        var_types: [var_type { var: $v0, type: Bool }, var_type { var: $v1, type: kgen_simd { dtype: int, width: 1 } }, var_type { var: $v2, type: kgen_simd { dtype: int, width: 1 } }],
+        register_types: [reg_type { reg: %r0, type: Bool }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }],
         locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
         blocks: [
           bb0 {

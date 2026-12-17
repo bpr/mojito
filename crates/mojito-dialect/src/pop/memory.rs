@@ -25,6 +25,7 @@ use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::linked_list::LinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
@@ -37,15 +38,17 @@ use pliron::verify_err;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_mir::mir::core::Effects;
+use mojito_mir::mir::fold::recursively_empty;
 use mojito_types::mlir::AtomicOp;
 use mojito_types::types::{Ty, storage_ty};
 
 use super::atomic::{is_atomic_access, verify_access_ordering};
 use super::types::ArrayType;
 use crate::effects::{MemoryEffectsInterface, core_effects, side_effects};
+use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::ops::new_op;
 use crate::kgen::conformance::ATTR_KEY_VALUE;
-use crate::kgen::constant::{Constant, constant_of, set_constant};
+use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp, constant_of, set_constant};
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefType, StructType};
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
@@ -266,6 +269,34 @@ impl SideEffects for LoadOp {
     }
 }
 
+/// `LoadOp::canonicalize`: a load right after a store through its pointer is
+/// the value stored, which the load reads back whatever its type owns.
+impl Canonicalize for LoadOp {
+    fn canonicalize(&self, ctx: &mut Context, adaptor: &FoldAdaptor<'_>) -> Result<bool> {
+        let op = self.get_operation();
+        let before = op.deref(ctx).get_prev();
+        let Some(store) = before.filter(|before| Operation::is_op::<StoreOp>(*before, ctx)) else {
+            return Ok(false);
+        };
+        let (value, stored) = {
+            let store = store.deref(ctx);
+            (store.get_operand(0), store.get_operand(1))
+        };
+        let loaded = self.get_result(ctx);
+        let forwards = stored == self.get_operand(ctx)
+            && !is_atomic_access(ctx, op)
+            && !is_atomic_access(ctx, store)
+            && adaptor
+                .ty(ctx, loaded)
+                .is_some_and(|ty| adaptor.ty(ctx, value) == Some(ty));
+        if forwards {
+            loaded.replace_all_uses_with(ctx, &value);
+            Operation::erase(op, ctx);
+        }
+        Ok(forwards)
+    }
+}
+
 /// Its result is its address's element, and an atomic load's ordering
 /// is one a load takes (AL1).
 impl Verify for LoadOp {
@@ -304,6 +335,29 @@ impl MemoryEffectsInterface for StoreOp {
 impl SideEffects for StoreOp {
     fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(access_effects(ctx, self.get_operation()))
+    }
+}
+
+/// `StoreOp::canonicalize`: a store of a value that occupies no bytes, or of
+/// `#interp.uninitmem`, which the memory may be assumed to hold, goes.
+impl Canonicalize for StoreOp {
+    fn canonicalize(&self, ctx: &mut Context, adaptor: &FoldAdaptor<'_>) -> Result<bool> {
+        let op = self.get_operation();
+        if is_atomic_access(ctx, op) {
+            return Ok(false);
+        }
+        let value = op.deref(ctx).get_operand(0);
+        let uninitialized = defined_by::<ParamConstantOp>(ctx, value)
+            .and_then(|constant| constant.constant(ctx))
+            .is_some_and(|constant| matches!(constant.value, ConstantAttr::UninitMem(_)));
+        let writes_nothing = uninitialized
+            || adaptor
+                .ty(ctx, value)
+                .is_some_and(|ty| recursively_empty(&ty, adaptor.declarations()));
+        if writes_nothing {
+            Operation::erase(op, ctx);
+        }
+        Ok(writes_nothing)
     }
 }
 

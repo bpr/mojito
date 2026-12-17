@@ -20,7 +20,7 @@
 //! `xs[i] += e` lower uniformly (indices evaluated once).
 
 use mojito_ast::ast::DeclaredParam;
-use mojito_ast::ast::{ArgConvention, Dtype, InfixOp, ParamKind, PrefixOp};
+use mojito_ast::ast::{ArgConvention, InfixOp, ParamKind, PrefixOp};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::GenericSite;
@@ -52,6 +52,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 pub mod core;
+pub mod fold;
 mod ir;
 pub use ir::*;
 pub mod text;
@@ -570,6 +571,16 @@ impl MirDeclarations {
     /// field-less `IntLiteral` or `FloatLiteral` among them.
     pub fn struct_instance<'t>(&self, ty: &'t Ty) -> Option<(&MirStructDeclaration, &'t [TyArg])> {
         struct_instance_in(ty, |name| self.structure(name))
+    }
+
+    /// The declaration position of the field `field` of a value of the
+    /// struct type `ty` ([`Self::struct_instance`]).
+    pub fn field_position(&self, ty: &Ty, field: &str) -> Option<usize> {
+        let (declaration, _) = self.struct_instance(ty)?;
+        declaration
+            .fields
+            .iter()
+            .position(|(candidate, _)| candidate == field)
     }
 
     /// The fields of a value of the declared struct type `ty` at its

@@ -53,9 +53,12 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_mir::mir::core::Effects;
+use mojito_mir::mir::fold::{self as rules, Side};
 use mojito_types::mlir::{CmpPredicate, LaneKinds};
-use mojito_types::types::{SimdDtype, SimdWidth, Ty, TyKind, storage_ty};
+use mojito_types::types::{SimdDtype, SimdWidth, Ty, TyKind, held_alike, storage_ty};
 
+use crate::export::{ScalarForm, scalar_form};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{is_bool_scalar, new_op};
 use crate::kgen::constant::{Constant, constant_of, set_constant};
@@ -198,6 +201,61 @@ pub fn builtin_of(ctx: &Context, dtype: Dtype) -> Option<TypeHandle> {
 pub fn index_scalar(ctx: &Context) -> Result<TypeHandle> {
     import_type(ctx, &storage_ty(&Ty::int()))
 }
+
+/// What the built-in operator `op` folds to (upstream's `pop.add`,
+/// `pop.cmp`, `index.add`, and the rest, `POPOpsFolders.cpp`): the constant
+/// it computes over constants, the answer of an integer compared with
+/// itself, or the operand it leaves as it is.
+pub(crate) fn fold_operator(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    adaptor: &FoldAdaptor<'_>,
+) -> Option<FoldResult> {
+    let operands: Vec<Value> = op.deref(ctx).operands().collect();
+    let dest = op.deref(ctx).get_result(0);
+    match (scalar_form(ctx, op)?, operands.as_slice()) {
+        (ScalarForm::Binary(operator), &[lhs, rhs]) => {
+            let (left, right) = (adaptor.held(ctx, lhs)?, adaptor.held(ctx, rhs)?);
+            if lhs != rhs && left.constant.is_none() && right.constant.is_none() {
+                return None;
+            }
+            let dest = adaptor.ty(ctx, dest)?;
+            let (left, right) = (left.operand(), right.operand());
+            let itself = (lhs == rhs)
+                .then(|| rules::self_comparison(operator, left.ty, &dest))
+                .flatten();
+            if let Some(k) = itself.or_else(|| rules::binary(operator, &left, &right, &dest)) {
+                return Some(FoldResult::Constant(k));
+            }
+            let kept = match rules::binary_operand(operator, &left, &right, &dest)? {
+                Side::Left => lhs,
+                Side::Right => rhs,
+            };
+            adaptor.forward(ctx, kept)
+        }
+        (ScalarForm::Unary(operator), &[operand]) => {
+            let operand = adaptor.held(ctx, operand)?;
+            rules::unary(operator, &operand.operand(), &adaptor.ty(ctx, dest)?)
+                .map(FoldResult::Constant)
+        }
+        _ => None,
+    }
+}
+
+/// Give each operator op its fold ([`fold_operator`]).
+macro_rules! operator_folds {
+    ($($op:ident),* $(,)?) => {
+        $(
+            #[op_interface_impl]
+            impl FoldInterface for $op {
+                fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+                    $crate::pop::scalar::fold_operator(ctx, self.get_operation(), adaptor)
+                }
+            }
+        )*
+    };
+}
+pub(crate) use operator_folds;
 
 /// Declare a lane op: its struct, constructor, effects, and the lane
 /// check of [`verify_lanes`].
@@ -382,6 +440,11 @@ scalar_op!(
     CmpOp, "pop.cmp", [NOpdsInterface<2>, SameOperandsType], verify_cmp
 );
 
+operator_folds!(
+    AddOp, SubOp, MulOp, DivOp, FloorDivOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp, NegOp,
+    CmpOp
+);
+
 impl CmpOp {
     /// The compare of `lhs` and `rhs` under `predicate`, typed `result`.
     pub fn compare(
@@ -417,6 +480,31 @@ scalar_op!(
     [NOpdsInterface<3>],
     verify_select
 );
+
+/// `SelectOp::fold`: the case a constant condition picks, or the one both
+/// cases are.
+#[op_interface_impl]
+impl FoldInterface for SelectOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let op = self.get_operation().deref(ctx);
+        let (condition, on_true, on_false) =
+            (op.get_operand(0), op.get_operand(1), op.get_operand(2));
+        let picked = if on_true == on_false
+            || rules::select_condition(&adaptor.constant(ctx, condition)?)?
+        {
+            on_true
+        } else {
+            on_false
+        };
+        held_alike(
+            &adaptor.ty(ctx, op.get_result(0))?,
+            &adaptor.ty(ctx, picked)?,
+        )
+        .then(|| adaptor.forward(ctx, picked))
+        .flatten()
+    }
+}
+
 scalar_op!(
     /// `pop.cast_to_builtin`: a `!kgen.scalar` retyped as the MLIR builtin
     /// type it is.

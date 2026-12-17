@@ -37,20 +37,28 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_ast::ast::InfixOp;
+use mojito_mir::mir::fold as rules;
 use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::struct_instance_in;
 use mojito_mir::mir::verify::types_compatible;
-use mojito_types::types::{Ty, list_spread, literal_struct_elements, pack_spread};
+use mojito_types::types::{
+    Ty, TyKind, has_host_scalar_value, list_spread, literal_struct_elements, pack_spread,
+    pointer_struct_pointees, storage_value_ty,
+};
 
 use super::constant::{Constant, ConstantAttr, constant_of, export_constant, set_constant};
 use super::memory::ATTR_KEY_INDEX;
 use super::types::{PointerType, StructType};
 use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::export::{ScalarForm, scalar_form};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, Held, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::lit::structs::{StructDeclOp, StructFieldOp};
 use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
-use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
+use crate::mojito::aggregate::{ATTR_KEY_MOJITO_INDEX_FORM, FieldGetOp};
+use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::accessible_as;
 use crate::types::{ExportContext, export_type, import_type, read};
 
@@ -107,6 +115,41 @@ impl StructCreateOp {
     pub fn new(ctx: &mut Context, elements: Vec<Value>, result: TypeHandle) -> Self {
         new_op(ctx, vec![result], elements, 0)
     }
+
+    /// The comparison of two host scalars a `Bool` `dest` is created of,
+    /// when nothing else reads it: an inlined `__bool__` of an `Int` is the
+    /// `Bool` created of its `pop.cmp ne` mask. A creation a field read takes
+    /// apart stays, since that read is the mask itself (a `pop.select`'s
+    /// condition).
+    fn host_comparison(
+        self,
+        ctx: &Context,
+        adaptor: &FoldAdaptor<'_>,
+        fields: &[Value],
+        dest: &Ty,
+    ) -> Option<Value> {
+        let &[comparison] = fields else {
+            return None;
+        };
+        if !dest.is_bool() || comparison.num_uses(ctx) != 1 {
+            return None;
+        }
+        let op = comparison.defining_op()?;
+        let ScalarForm::Binary(
+            InfixOp::Eq | InfixOp::Ne | InfixOp::Lt | InfixOp::Le | InfixOp::Gt | InfixOp::Ge,
+        ) = scalar_form(ctx, op)?
+        else {
+            return None;
+        };
+        let compared = adaptor.ty(ctx, op.deref(ctx).get_operand(0))?;
+        let taken_apart = self
+            .get_result(ctx)
+            .uses(ctx)
+            .iter()
+            .any(|using| Operation::is_op::<FieldGetOp>(using.user_op(), ctx));
+        (has_host_scalar_value(storage_value_ty(&compared).kind()) && !taken_apart)
+            .then_some(comparison)
+    }
 }
 
 #[op_interface_impl]
@@ -120,6 +163,27 @@ impl MemoryEffectsInterface for StructCreateOp {
 impl SideEffects for StructCreateOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
+    }
+}
+
+/// `StructCreateOp::fold`: the constant its constant fields are, or the
+/// container every field was read from in order (`foldTrivialStructCopy`).
+/// As a gap, a `Bool` of a host scalar's comparison is the comparison,
+/// which defines its `Bool` directly.
+#[op_interface_impl]
+impl FoldInterface for StructCreateOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let fields: Vec<Value> = self.get_operation().deref(ctx).operands().collect();
+        let dest = adaptor.ty(ctx, self.get_result(ctx))?;
+        if let Some(fields) = adaptor.constants(ctx, &fields) {
+            let fields = fields.iter().map(Held::operand).map(Some);
+            if let Some(k) = rules::struct_create(fields, &dest, adaptor.declarations()) {
+                return Some(FoldResult::Constant(k));
+            }
+        }
+        self.host_comparison(ctx, adaptor, &fields, &dest)
+            .map(FoldResult::RetypedOperand)
+            .or_else(|| copied_container(ctx, adaptor, &fields, &dest).map(FoldResult::Operand))
     }
 }
 
@@ -220,6 +284,33 @@ impl MemoryEffectsInterface for StructExtractOp {
 impl SideEffects for StructExtractOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
+    }
+}
+
+/// `StructExtractOp::fold`: the element of a created literal struct. A copy
+/// of a reference pack, or of the struct of pointers it lowers to, holds its
+/// references.
+#[op_interface_impl]
+impl FoldInterface for StructExtractOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let index = adaptor
+            .attribute(ctx, &self.index(ctx)?)?
+            .index_attribute()?;
+        let mut container = self.get_operand(ctx);
+        while let Some(copy) = defined_by::<ValueCopyOp>(ctx, container) {
+            container = copy.get_operand(ctx);
+            let ty = adaptor.ty(ctx, container)?;
+            if !matches!(ty.kind(), TyKind::LitRefPack { .. })
+                && pointer_struct_pointees(&ty).is_none()
+            {
+                return None;
+            }
+        }
+        let created = defined_by::<StructCreateOp>(ctx, container)?;
+        literal_struct_elements(&adaptor.ty(ctx, container)?)?;
+        let created = created.get_operation().deref(ctx);
+        let element = created.operands().nth(usize::try_from(index).ok()?)?;
+        adaptor.forward(ctx, element)
     }
 }
 
@@ -606,6 +697,36 @@ fn verify_nominal_creation(
         }
     }
     Ok(())
+}
+
+/// The `dest` whose every field, read from it in order, `fields` are.
+///
+/// A register-passable trivial container is one value however often it is
+/// read. Any other folds only when those reads, each read once, are its only
+/// readers, since a reader may consume it.
+fn copied_container(
+    ctx: &Context,
+    adaptor: &FoldAdaptor<'_>,
+    fields: &[Value],
+    dest: &Ty,
+) -> Option<Value> {
+    let container = defined_by::<FieldGetOp>(ctx, *fields.first()?)?.get_operand(ctx);
+    let declarations = adaptor.declarations();
+    if adaptor.ty(ctx, container).as_ref() != Some(dest) {
+        return None;
+    }
+    let identity = declarations.copy_is_identity(dest);
+    let in_order = fields.iter().enumerate().all(|(index, field)| {
+        (identity || field.num_uses(ctx) == 1)
+            && defined_by::<FieldGetOp>(ctx, *field).is_some_and(|read| {
+                read.get_operand(ctx) == container
+                    && read
+                        .field(ctx)
+                        .and_then(|name| declarations.field_position(dest, &name))
+                        == Some(index)
+            })
+    });
+    (in_order && (identity || container.num_uses(ctx) == fields.len())).then_some(container)
 }
 
 #[cfg(test)]

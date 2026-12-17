@@ -2798,8 +2798,15 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `eliminate_dead_symbols::EliminateDeadSymbolsPass` is upstream's
   `EliminateDeadSymbols` after elaboration, both reading what each op names
   through the private `symbol_uses::{ModuleSymbols, SymbolUses}`, and
-  `resolve_source_locations::{ResolveSourceLocationsPass,
-  fold_source_loc}` folds each `kgen.source_loc`. `hlcf::ops::enclosing_function` finds the generator or
+  `canonicalize::CanonicalizePass` is MLIR's `Canonicalizer` without the
+  patterns of the `hlcf` region ops, over `callees::Callees`, the analysis of
+  the functions a module declares. `fold::{FoldInterface, Canonicalize,
+  FoldResult, FoldAdaptor, fold, materialize_constant}` is an op's own fold
+  and rewrite, over the rules MIR's instructions also ask
+  (`mojito_mir::mir::fold`), and `kgen::constant::resolve_source_loc` the
+  constants a `kgen.source_loc` no fold resolved converts to.
+  `hlcf::interfaces::is_branch_input` answers whether a control-flow edge
+  carries a value. `hlcf::ops::enclosing_function` finds the generator or
   `kgen.func` a return sits in, and `inventory::{Shadow,
   shadow_refusal}` words a refusal for the shadow it is in. A body's structured regions are
   `hlcf::ops` (`IfOp`, `LoopOp`, `MatchOp`, `ComptimeIfOp`,

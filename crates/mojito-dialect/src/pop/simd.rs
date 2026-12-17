@@ -33,14 +33,16 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
+use mojito_mir::mir::fold as rules;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::storage_bits;
 use mojito_types::param_expr::ParamKind;
-use mojito_types::types::{ArraySize, LaneMask, Ty, TyKind};
+use mojito_types::types::{ArraySize, LaneMask, SimdDtype, SimdWidth, Ty, TyKind, kgen_simd_slots};
 
 use super::scalar::index_scalar;
 use super::types::ArrayType;
 use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::param::value::{export_value, import_value};
@@ -74,6 +76,24 @@ impl SplatOp {
     /// `scalar` in every lane of `result`.
     pub fn new(ctx: &mut Context, scalar: Value, result: TypeHandle) -> Self {
         new_op(ctx, vec![result], vec![scalar], 0)
+    }
+}
+
+/// `SIMDSplatOp::fold`: the vector of a constant lane, or the operand of a
+/// splat into its own type.
+#[op_interface_impl]
+impl FoldInterface for SplatOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let dest = adaptor.ty(ctx, self.get_result(ctx))?;
+        let scalar = adaptor.held(ctx, self.get_operand(ctx))?;
+        let constant = known_slots(&dest).and_then(|slots| {
+            rules::simd_make(slots, std::iter::once(Some(scalar.operand())), &dest)
+        });
+        match constant {
+            Some(k) => Some(FoldResult::Constant(k)),
+            None if dest == scalar.ty => adaptor.forward(ctx, self.get_operand(ctx)),
+            None => None,
+        }
     }
 }
 
@@ -119,6 +139,25 @@ impl CastOp {
     /// `input` converted to `result`.
     pub fn new(ctx: &mut Context, input: Value, result: TypeHandle) -> Self {
         new_op(ctx, vec![result], vec![input], 0)
+    }
+}
+
+/// `CastOp::fold`: the lane a constant host integer wraps to, or the operand
+/// of a cast to its own type.
+#[op_interface_impl]
+impl FoldInterface for CastOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let dest = adaptor.ty(ctx, self.get_result(ctx))?;
+        let value = adaptor.held(ctx, self.get_operand(ctx))?;
+        let constant = match known_slots(&dest) {
+            Some((dtype, 1)) => rules::simd_cast(&value.operand(), dtype, &dest),
+            _ => None,
+        };
+        match constant {
+            Some(k) => Some(FoldResult::Constant(k)),
+            None if dest == value.ty => adaptor.forward(ctx, self.get_operand(ctx)),
+            None => None,
+        }
     }
 }
 
@@ -528,6 +567,18 @@ macro_rules! reduce_op {
 
         simd_effects!($op, "simd.reduce");
 
+        /// The reduction of one lane is that lane.
+        #[op_interface_impl]
+        impl FoldInterface for $op {
+            fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+                let vector = self.get_operand(ctx);
+                let dest = adaptor.ty(ctx, self.get_result(ctx))?;
+                rules::reduction_forwards(&adaptor.ty(ctx, vector)?, &dest)
+                    .then(|| adaptor.forward(ctx, vector))
+                    .flatten()
+            }
+        }
+
         impl Verify for $op {
             fn verify(&self, ctx: &Context) -> Result<()> {
                 verify_reduce(self, ctx, self.get_operand(ctx).get_type(ctx))
@@ -575,6 +626,14 @@ reduce_op!(
     ReduceOrOp,
     "pop.simd_reduce_or"
 );
+
+/// The dtype and width of the vector type `ty`, when both are known.
+fn known_slots(ty: &Ty) -> Option<(Dtype, i64)> {
+    match kgen_simd_slots(ty.kind())? {
+        (SimdDtype::Known(dtype), SimdWidth::Known(width)) => Some((dtype, width)),
+        _ => None,
+    }
+}
 
 /// The `!kgen.simd` `ty`, an op's `what`.
 fn vector(op: &dyn Op, ctx: &Context, ty: TypeHandle, what: &str) -> Result<SimdType> {

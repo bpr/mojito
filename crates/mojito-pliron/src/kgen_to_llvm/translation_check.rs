@@ -9,8 +9,8 @@
 //! passes asks the same here, once its dead functions are gone: a dead
 //! function's finding refuses nothing.
 //!
-//! An unresolved `kgen.source_loc` has no check: `resolve-source-locations`
-//! folds each one.
+//! An unresolved `kgen.source_loc` has no check: `lower-kgen-to-llvm`
+//! converts each one.
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;

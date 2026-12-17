@@ -10422,8 +10422,8 @@ concrete verifier rejects a reference slot read as its handle.
   `inline_count` names, saturating at the outermost
   (`mir::resolve_source_locations` against `locations::SourceTexts`). The
   lowering through the dialects imports the op with the point of each site
-  beside it and folds it there (`resolve-source-locations`,
-  `mojito_dialect::transforms`, R3226). The resolution
+  beside it, where `lower-kgen-to-llvm` converts it
+  (`mojito_dialect::kgen::constant::resolve_source_loc`). The resolution
   sits in the driver because only the driver holds source text: a span is
   a byte range, and the entry compiled from memory exists nowhere else.
   The VM evaluates an op a compile-time application meets to the pin's

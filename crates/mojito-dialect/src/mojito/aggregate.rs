@@ -30,9 +30,13 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_mir::mir::core::Effects;
+use mojito_mir::mir::fold as rules;
+use mojito_types::types::literal_struct_elements;
 
 use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by};
 use crate::hlcf::ops::new_op;
+use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
 use crate::kgen::types::{FuncType, GeneratorType, ParamType, PointerType, StructType};
 use crate::lit::types::{RefType, StructType as NominalStructType};
@@ -102,6 +106,37 @@ impl FieldGetOp {
 impl SideEffects for FieldGetOp {
     fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(self.effects(ctx))
+    }
+}
+
+/// `StructExtractOp::fold`: the field of a constant struct, or the operand a
+/// struct was created of. An owned operand, which the creation reads too, is
+/// given only when the creation goes with this read.
+#[op_interface_impl]
+impl FoldInterface for FieldGetOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let (base, field) = (self.get_operand(ctx), self.field(ctx)?);
+        let container = adaptor.held(ctx, base)?;
+        if container.constant.is_some() {
+            let dest = adaptor.ty(ctx, self.get_result(ctx))?;
+            return rules::field_get(&container.operand(), &field, &dest, adaptor.declarations())
+                .map(FoldResult::Constant);
+        }
+        let created = defined_by::<StructCreateOp>(ctx, base)?;
+        if literal_struct_elements(&container.ty).is_some() {
+            return None;
+        }
+        let position = adaptor
+            .declarations()
+            .field_position(&container.ty, &field)?;
+        let operand = created
+            .get_operation()
+            .deref(ctx)
+            .operands()
+            .nth(position)?;
+        (adaptor.shared(ctx, operand) || base.num_uses(ctx) == 1)
+            .then(|| adaptor.forward(ctx, operand))
+            .flatten()
     }
 }
 

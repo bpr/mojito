@@ -11,19 +11,29 @@ use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
 };
 use pliron::common_traits::Verify;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
-use pliron::op::Op;
+use pliron::op::{Op, op_cast};
+use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
-use pliron::value::Value;
+use pliron::value::{Use, Value};
 use pliron::verify_err;
 
+use mojito_mir::mir::fold as rules;
+use mojito_mir::mir::{
+    addressed_operand, call_operand_parameters, passes_receiver, signature_operand_parameters,
+};
+use mojito_types::types::{Ty, TyKind};
+
 use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by};
 use crate::hlcf::ops::new_op;
-use crate::lit::pointer::is_reference_pointer;
+use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
+use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
+use crate::mojito::call::spread_position;
 use crate::pop::memory::address_element;
 
 /// `mojito.pointer_convert`: its operand's address retyped among a
@@ -63,6 +73,13 @@ impl SideEffects for PointerConvertOp {
     }
 }
 
+#[op_interface_impl]
+impl FoldInterface for PointerConvertOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        fold_conversion(ctx, self.get_operation(), adaptor)
+    }
+}
+
 impl Verify for PointerConvertOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let from = self.get_operand(ctx).get_type(ctx);
@@ -84,4 +101,92 @@ impl Verify for PointerConvertOp {
         }
         Ok(())
     }
+}
+
+/// What the address conversion `op` folds to: the address its operand was
+/// converted from, when that has its result's type, as MLIR folds a cast of
+/// a cast that round-trips; or its operand, whose address it is
+/// (`rules::conversion_forwards`).
+///
+/// Upstream's lowered pointers hold no reference type. MIR's do, so a
+/// conversion that changes its operand's type stays where a call passes it
+/// as an address ([`passes_address`]), whose passing that type keys.
+pub(crate) fn fold_conversion(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    adaptor: &FoldAdaptor<'_>,
+) -> Option<FoldResult> {
+    let (value, result) = (op.deref(ctx).get_operand(0), op.deref(ctx).get_result(0));
+    let dest = adaptor.ty(ctx, result)?;
+    let converted = defined_by::<PointerConvertOp>(ctx, value)
+        .map(|op| op.get_operand(ctx))
+        .or_else(|| defined_by::<RefToPointerOp>(ctx, value).map(|op| op.get_operand(ctx)));
+    if let Some(source) = converted
+        && adaptor.ty(ctx, source).as_ref() == Some(&dest)
+    {
+        return adaptor.forward(ctx, source);
+    }
+    let found = adaptor.ty(ctx, value)?;
+    if !rules::conversion_forwards(&found, &dest) {
+        return None;
+    }
+    let passed = dest != found
+        && result
+            .uses(ctx)
+            .iter()
+            .any(|using| passes_address(ctx, using, &dest, adaptor));
+    (!passed).then(|| adaptor.forward(ctx, value)).flatten()
+}
+
+/// Whether `using`, of a value of type `operand`, is a call's operand that
+/// passes the address of the value its parameter takes, as
+/// `mir::addressed_registers` reads a MIR call. A receiver, a callee, and an
+/// operand whose parameter the call does not name are when they are
+/// references.
+fn passes_address(
+    ctx: &Context,
+    using: &Use<Value>,
+    operand: &Ty,
+    adaptor: &FoldAdaptor<'_>,
+) -> bool {
+    let op = using.user_op();
+    let dynamic = Operation::get_op_dyn(op, ctx);
+    if !matches!(operand.kind(), TyKind::Ref(_)) {
+        return false;
+    }
+    let Some(call) = op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()) else {
+        return false;
+    };
+    using
+        .find_index(ctx)
+        .checked_sub(call.leading_operands(ctx))
+        .and_then(|position| parameter_ty(ctx, op, position, adaptor))
+        .is_none_or(|parameter| addressed_operand(operand, &parameter).is_some())
+}
+
+/// The type of the parameter argument `position` of the call `op` binds;
+/// `None` for a receiver, a collector's argument, and a call naming no
+/// signature.
+fn parameter_ty(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    position: usize,
+    adaptor: &FoldAdaptor<'_>,
+) -> Option<Ty> {
+    if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
+        let callee = adaptor.callee(ctx, &call.callee(ctx)?.symbol).ok()??;
+        let declaration = &callee.declaration;
+        let arguments = call.arguments(ctx).len();
+        let spread = spread_position(&call.gap(ctx)?.spread);
+        let parameters = call_operand_parameters(declaration, arguments, spread)?;
+        let bound = position.checked_sub(usize::from(passes_receiver(declaration)))?;
+        return declaration.value_ty((*parameters.get(bound)?)?).cloned();
+    }
+    let call = Operation::get_op::<CallIndirectOp>(op, ctx)?;
+    let operands = call.call_operands(ctx)?;
+    let callee = adaptor.ty(ctx, operands.leading?)?;
+    let signature = callee.as_func()?;
+    let spread = spread_position(&call.gap(ctx)?.spread);
+    let parameters = signature_operand_parameters(signature, operands.arguments.len(), spread)?;
+    signature.params.get((*parameters.get(position)?)?).cloned()
 }

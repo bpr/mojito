@@ -12,8 +12,8 @@
         blocks: [
           bb0 {
             instructions: [
-              binary { op: add, dest: %r6, a: %r0, b: %r0, resolved: absent, raises: absent },
-              binary { op: add, dest: %r7, a: %r6, b: %r0, resolved: absent, raises: absent }
+              call { dest: %r6, func: join, raises: absent, args: [%r0, %r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r7, func: join, raises: absent, args: [%r6, %r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r7) }
           }

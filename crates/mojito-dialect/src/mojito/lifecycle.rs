@@ -35,12 +35,15 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_mir::mir::core::{EffectRule, Effects, core_op};
+use mojito_mir::mir::{fold as rules, owned_register};
 use mojito_types::types::ref_pack_pointers;
 
 use crate::effects::side_effects;
+use crate::fold::{Canonicalize, FoldAdaptor, FoldInterface, FoldResult, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::ATTR_KEY_CALLEE;
+use crate::mojito::aggregate::ClosureMakeOp;
 use crate::pop::memory::accessible_as;
 use crate::types::{ExportContext, export_type};
 
@@ -75,6 +78,26 @@ impl ValueCopyOp {
 impl SideEffects for ValueCopyOp {
     fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(self.effects(ctx))
+    }
+}
+
+/// A copy of a value an SSA value holds upstream is that value, and so is
+/// one of a closure, a struct of pointers.
+#[op_interface_impl]
+impl FoldInterface for ValueCopyOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let operand = self.get_operand(ctx);
+        let (value, dest) = (
+            adaptor.held(ctx, operand)?,
+            adaptor.ty(ctx, self.get_result(ctx))?,
+        );
+        if let Some(k) = rules::copy(&value.operand(), &dest, adaptor.declarations()) {
+            return Some(FoldResult::Constant(k));
+        }
+        let closure = || defined_by::<ClosureMakeOp>(ctx, operand).is_some() && value.ty == dest;
+        (rules::copy_forwards(&value.ty, &dest, adaptor.declarations()) || closure())
+            .then(|| adaptor.forward(ctx, operand))
+            .flatten()
     }
 }
 
@@ -134,6 +157,21 @@ impl SideEffects for ValueMoveOp {
     }
 }
 
+/// A move of a value an SSA value holds upstream is that value.
+#[op_interface_impl]
+impl FoldInterface for ValueMoveOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let operand = self.get_operand(ctx);
+        let (value, dest) = (
+            adaptor.ty(ctx, operand)?,
+            adaptor.ty(ctx, self.get_result(ctx))?,
+        );
+        rules::copy_forwards(&value, &dest, adaptor.declarations())
+            .then(|| adaptor.forward(ctx, operand))
+            .flatten()
+    }
+}
+
 /// VM1 and VM2: the move names no member, and it is of its result's type as
 /// `LowerLIT` lowers both ([`accessible_as`]): upstream's lowered types
 /// hold no origins, and MIR's keep them (R3094).
@@ -187,6 +225,20 @@ impl DropRegOp {
 impl SideEffects for DropRegOp {
     fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(self.effects(ctx))
+    }
+}
+
+/// The death of a value whose end runs no code goes, as upstream tracks no
+/// register-passable trivial value.
+impl Canonicalize for DropRegOp {
+    fn canonicalize(&self, ctx: &mut Context, adaptor: &FoldAdaptor<'_>) -> Result<bool> {
+        let dead = adaptor
+            .ty(ctx, self.get_operand(ctx))
+            .is_some_and(|ty| !owned_register(&ty, adaptor.declarations()));
+        if dead {
+            Operation::erase(self.get_operation(), ctx);
+        }
+        Ok(dead)
     }
 }
 

@@ -22,8 +22,10 @@ use pliron::verify_err;
 
 use super::types::RefType;
 use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::new_op;
 use crate::kgen::types::PointerType;
+use crate::mojito::memory::fold_conversion;
 use crate::types::read;
 
 /// `lit.ref.to_pointer`: the `!kgen.pointer` its `!lit.ref` operand is.
@@ -58,6 +60,13 @@ impl MemoryEffectsInterface for RefToPointerOp {
 impl SideEffects for RefToPointerOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
+    }
+}
+
+#[op_interface_impl]
+impl FoldInterface for RefToPointerOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        fold_conversion(ctx, self.get_operation(), adaptor)
     }
 }
 

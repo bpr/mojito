@@ -44,6 +44,7 @@ use pliron::utils::table::HMap;
 use mojito_common::timing;
 use mojito_mir::mir::core::Effects;
 
+use super::callees::Callees;
 use super::trivial_types::TrivialTypes;
 use crate::effects::{op_effects, would_be_trivially_dead};
 use crate::lit::ops::TryOp;
@@ -91,6 +92,7 @@ impl Pass for CsePass {
         let mut result = PassResult::default();
         result.ir_changed = IRStatus::from(!duplicates.is_empty());
         result.set_preserved::<TrivialTypes>();
+        result.set_preserved::<Callees>();
         for duplicate in duplicates {
             Operation::erase(duplicate, ctx);
         }

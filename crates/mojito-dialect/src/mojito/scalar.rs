@@ -33,8 +33,9 @@ use pliron::verify_err;
 use mojito_mir::mir::core::Effects;
 
 use super::call::OptionalBound;
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::{is_condition, new_op};
-use crate::pop::scalar::ScalarEffects;
+use crate::pop::scalar::{ScalarEffects, operator_folds};
 
 pliron::dict_key!(
     /// The key of a `fastmathFlags` constant's form
@@ -91,6 +92,8 @@ impl NotOp {
         new_op(ctx, vec![result], vec![condition], 0)
     }
 }
+
+operator_folds!(NotOp);
 
 #[op_interface_impl]
 impl ScalarEffects for NotOp {

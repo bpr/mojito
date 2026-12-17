@@ -1315,22 +1315,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3228 `canonicalize`'s folds of single ops run on MIR alone**
-
-  Slice W1.4 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `canonicalize.rs` and `fold.rs`
-    (`crates/mojito-analysis/src/analysis`), less the region folds of
-    `canonicalize/hlcf.rs`, as fold hooks of the ops where upstream has
-    them.
-  - Move the fold of `kgen.source_loc` onto the op's hook too, where
-    upstream has it (`SourceLocOp::fold`), and end the
-    `resolve-source-locations` pass (`transforms/resolve_source_locations.rs`).
-  - The harness lists by name each of the 71 `tests/mir_passes/canonicalize`
-    cases that needs a region fold. R3229 (W1.5) empties the list.
-  - Done when every case not on that list matches through the dialects.
-  - Depends on R3227 (W1.3).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3229 `canonicalize`'s folds of regions run on MIR alone, so the
   dialect path cannot import its module above it**
 
@@ -1338,11 +1322,20 @@ track.
   - Port `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs`: the
     folds of `hlcf.if`, `hlcf.loop`, `hlcf.match`, the compile-time region
     ops, and `lit.try`.
+  - The folds and rewrites of single ops are ported
+    (`transforms::canonicalize`, `mojito_dialect::fold`). The cases that
+    still differ are `REGION_FOLDS` in `tests/mir_pass_test.rs`.
   - Pliron's own SCCP, mem2reg, and CFG simplification work on a CFG, so
     none of them serves a region.
-  - Done when all 71 cases match with no list left and the import sits above
+  - The dialects keep a pointer conversion that changes an origin where a
+    control-flow edge or a `lit.ref_to_pointer` holds its type, and MIR
+    forwards it. Such conversions are the one difference left, the region
+    folds aside, before `MANDATORY_PIPELINE`'s `canonicalize`.
+  - Once the pass runs in the pipeline it folds a `kgen.source_loc` before
+    `cse`, where MIR resolves one after it.
+  - Done when all 73 cases match with no list left and the import sits above
     the last `canonicalize`, with the object files unchanged.
-  - Depends on R3228 (W1.4).
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 - [ ] **R3230 `sccp` runs on MIR alone, so the dialect path cannot import

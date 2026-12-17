@@ -33,9 +33,10 @@ use pliron::verify_err;
 use mojito_mir::mir::core::Effects;
 use mojito_types::mlir::CmpPredicate;
 
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
-use crate::pop::scalar::{ATTR_KEY_PRED, ScalarEffects};
+use crate::pop::scalar::{ATTR_KEY_PRED, ScalarEffects, operator_folds};
 
 /// `#index.cmp_predicate<p>`: an `index.cmp`'s predicate, a signed
 /// (`slt`) or unsigned (`ult`) ordering, or an equality.
@@ -220,6 +221,8 @@ impl CmpOp {
             .map(|pred| pred.0)
     }
 }
+
+operator_folds!(AddOp, SubOp, MulOp, DivSOp, AndOp, ShrSOp, CmpOp);
 
 #[op_interface_impl]
 impl ScalarEffects for CmpOp {

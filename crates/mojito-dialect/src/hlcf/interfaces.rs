@@ -181,6 +181,22 @@ pub fn verify_control_flow(ctx: &Context, root: Ptr<Operation>) -> Result<()> {
     Ok(())
 }
 
+/// Whether `op` carries `value` along a control-flow edge, where its type
+/// must be that of the result or argument it defines
+/// (`verifyTypesAlongEdge`).
+pub fn is_branch_input(ctx: &Context, op: Ptr<Operation>, value: Value) -> bool {
+    let dynamic = Operation::get_op_dyn(op, ctx);
+    let targets = if let Some(node) = op_cast::<dyn ControlFlowNode>(dynamic.as_ref()) {
+        node.entry_targets(ctx)
+    } else if op_impls::<dyn ReturnLikeInterface>(dynamic.as_ref()) {
+        Vec::new()
+    } else {
+        op_cast::<dyn ControlFlowTerminator>(dynamic.as_ref())
+            .map_or_else(Vec::new, |terminator| terminator.branch_targets(ctx))
+    };
+    targets.iter().any(|target| target.inputs.contains(&value))
+}
+
 /// The node `terminator` belongs to: its nearest ancestor for which
 /// `is_parent_node` holds (`getParentNode`).
 pub fn parent_node(ctx: &Context, terminator: Ptr<Operation>) -> Option<Ptr<Operation>> {

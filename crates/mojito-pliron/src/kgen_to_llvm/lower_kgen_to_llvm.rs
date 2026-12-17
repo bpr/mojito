@@ -45,6 +45,10 @@
 //!   callee's native signature, with the raise edge the MIR lowering's
 //!   raising call builds ([`calls`]), which releases the `MjError` it lands
 //!   in a fieldless typed error's slot by its type's drop glue ([`drops`]).
+//! - `kgen.source_loc` becomes the constants its location is, as upstream's
+//!   `ConvertKGENSourceLoc` makes of one no fold resolved: nothing inlines
+//!   its function any more, so it reports the site its count names, or the
+//!   outermost ([`resolve_source_loc`]).
 //! - The `kgen.struct` ops and the `mojito.field_get` and
 //!   `mojito.closure_make` gaps build and read a struct's storage, laid out
 //!   by the native ABI, as `lower/ctors.rs` and `lower/places.rs` do
@@ -109,6 +113,7 @@ use mojito_checked::declaration::InlineLevel;
 use mojito_dialect::export::export_function_declaration;
 use mojito_dialect::hlcf::ops::{ReturnOp as HlcfReturnOp, UnreachableOp as HlcfUnreachableOp};
 use mojito_dialect::import::register_name;
+use mojito_dialect::kgen::constant::{SourceLocOp, resolve_source_loc};
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
 use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::lit::ops::ErrorReturnOp;
@@ -323,6 +328,7 @@ impl DialectConversion for KgenToLlvm<'_> {
         (Operation::is_op::<HlcfReturnOp>(op, ctx)
             || Operation::is_op::<HlcfUnreachableOp>(op, ctx)
             || Operation::is_op::<ErrorReturnOp>(op, ctx)
+            || Operation::is_op::<SourceLocOp>(op, ctx)
             || calls::is_call(ctx, op)
             || aggregates::is_aggregate(ctx, op))
             && enclosing_function(ctx, op).is_some()
@@ -341,6 +347,9 @@ impl DialectConversion for KgenToLlvm<'_> {
         if Operation::is_op::<HlcfUnreachableOp>(op, ctx) {
             convert_unreachable(ctx, rewriter, op);
             return Ok(());
+        }
+        if let Some(location) = Operation::get_op::<SourceLocOp>(op, ctx) {
+            return convert_source_loc(ctx, rewriter, location);
         }
         if calls::is_call(ctx, op) {
             return self.convert_call(ctx, rewriter, op);
@@ -916,6 +925,23 @@ fn convert_unreachable(
     let unreachable = UnreachableOp::new(ctx);
     insert(ctx, rewriter, unreachable.get_operation(), &loc);
     erase_converted(ctx, rewriter, op);
+}
+
+/// `kgen.source_loc` to the constants of its location, upstream's
+/// `ConvertKGENSourceLoc`; the structs gathering them convert in turn.
+fn convert_source_loc(
+    ctx: &mut Context,
+    rewriter: &mut DialectConversionRewriter,
+    location: SourceLocOp,
+) -> Result<()> {
+    let op = location.get_operation();
+    let loc = op.deref(ctx).loc().clone();
+    rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(op));
+    let value = resolve_source_loc(ctx, location, &mut |ctx, made| {
+        insert(ctx, rewriter, made, &loc);
+    })?;
+    rewriter.replace_operation_with_values(ctx, op, vec![value]);
+    Ok(())
 }
 
 /// The LLVM function attribute upstream's `convertInlineLevel` gives

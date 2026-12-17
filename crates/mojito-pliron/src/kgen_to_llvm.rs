@@ -113,7 +113,6 @@ use mojito_dialect::reconcile_unrealized_casts::{self, ReconcileUnrealizedCastsP
 use mojito_dialect::transforms::dead_argument_elimination::{self, DeadArgumentEliminationPass};
 use mojito_dialect::transforms::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
 use mojito_dialect::transforms::pass_named;
-use mojito_dialect::transforms::resolve_source_locations::{self, ResolveSourceLocationsPass};
 use mojito_mir::mir::{LoweredMir, MirProgram, Signature, struct_field_index};
 use mojito_native::native::layout::LayoutCx;
 use mojito_native::native::target::NativeTarget;
@@ -235,10 +234,11 @@ pub fn lower_program_to_llvm(
 ///
 /// They are the pipeline's last body passes
 /// ([`ConcretePipeline::final_body_passes`]), each as the dialects hold it
-/// ([`pass_named`]), `resolve-source-locations`, which reads the call sites
-/// `staged.locate` places, the symbol passes of
+/// ([`pass_named`]), the symbol passes of
 /// [`ConcretePipeline::symbol_passes`], and, as the driver ends the
 /// optimizing pipeline, `check-llvm-translation` ([`translation_check`]).
+/// A `kgen.source_loc` keeps the call sites `staged.locate` places for
+/// [`lower_kgen_to_llvm`].
 ///
 /// Returns the module with the lowered program it was imported from.
 ///
@@ -274,10 +274,6 @@ pub fn import_staged(
         };
         passes.add_pass(Timed(registered.name, (registered.build)(&roots)));
     }
-    passes.add_pass(timed(
-        resolve_source_locations::PASS_NAME,
-        ResolveSourceLocationsPass,
-    ));
     let optimizing = staged.pipeline == ConcretePipeline::Optimizing;
     if optimizing {
         passes.add_pass(timed(

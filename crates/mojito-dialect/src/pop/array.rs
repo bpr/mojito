@@ -25,11 +25,13 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_mir::mir::fold as rules;
 use mojito_types::types::TyKind;
 
 use super::memory::accessible_as;
 use super::types::ArrayType;
 use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, Held};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::aggregate::index_value;
@@ -65,6 +67,21 @@ impl MemoryEffectsInterface for ArrayCreateOp {
 impl SideEffects for ArrayCreateOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
+    }
+}
+
+/// `ArrayCreateOp::fold`: the array of constant elements.
+#[op_interface_impl]
+impl FoldInterface for ArrayCreateOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let elements: Vec<Value> = self.get_operation().deref(ctx).operands().collect();
+        let elements = adaptor.constants(ctx, &elements)?;
+        rules::array_create(
+            elements.iter().map(Held::operand).map(Some),
+            &adaptor.ty(ctx, self.get_result(ctx))?,
+            adaptor.declarations(),
+        )
+        .map(FoldResult::Constant)
     }
 }
 
@@ -181,6 +198,21 @@ impl MemoryEffectsInterface for ArrayGetOp {
 impl SideEffects for ArrayGetOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
+    }
+}
+
+/// `ArrayGetOp::fold`: the element of a constant array.
+#[op_interface_impl]
+impl FoldInterface for ArrayGetOp {
+    fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
+        let array = adaptor.constants(ctx, &[self.get_operand(ctx)])?;
+        rules::array_get(
+            &array.first()?.operand(),
+            &adaptor.attribute(ctx, &self.index(ctx)?)?,
+            &adaptor.ty(ctx, self.get_result(ctx))?,
+            adaptor.declarations(),
+        )
+        .map(FoldResult::Constant)
     }
 }
 

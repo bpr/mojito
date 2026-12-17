@@ -24,6 +24,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `canonicalize` left a register undefined where two reads of a
+  `@__transparent_wrapper` field that is itself such a wrapper were each
+  read more than once (R3228).
+
+- A dead `simd.extract` or `simd.insert`, and the ops that computed its
+  operands, now go, as upstream's `pop.simd.extractelement` and
+  `pop.simd.insertelement` do, which are `Pure` (R3228).
+
 - The lowering through the dialects took a constant, and four rarer ops,
   for one that may call, so it checked a moved pointer again after each.
   Each op now declares the effects its MIR instruction has. A program may
@@ -3070,6 +3078,12 @@ to evolve under the `0.x` compatibility rules.
   operand it no longer passes. The lowering through the dialects runs the
   pass over its `kgen.func` ops, so it imports the concrete program before
   all of its final passes (R3292).
+
+- The dialect ops hold their own folds, as upstream's do, and
+  `canonicalize` runs over `kgen.generator` and `kgen.func` ops, but for its
+  folds of region ops, so no pipeline calls it there yet. `kgen.source_loc`
+  folds in it, and one that is left converts in `lower-kgen-to-llvm`, as
+  upstream's does, so the `resolve-source-locations` pass is gone (R3228).
 
 - The lowering through the dialects runs the last `cse` over its `kgen.func`
   ops, so it imports the concrete program before that pass too. The move
