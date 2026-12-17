@@ -1315,20 +1315,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3233 `simplify-cf` and `hoist-trivial-invariants` run on MIR alone,
-  so the inliner's nested pipeline cannot run on the dialects**
-
-  Slice W1.9 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `simplify_cf.rs` and `hoist_trivial_invariants.rs`
-    (`crates/mojito-analysis/src/analysis`) to
-    `crates/mojito-dialect/src/transforms/`.
-  - Both run only inside `AUTOMATIC_INLINE_PIPELINE`, so the import does not
-    move yet.
-  - Done when their 13 and 4 cases under `tests/mir_passes` match through
-    the dialects.
-  - Depends on R3232 (W1.8).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3234 `stack-reuse` runs on MIR alone, so the inliner's nested
   pipeline cannot run on the dialects**
 

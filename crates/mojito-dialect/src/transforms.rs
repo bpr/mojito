@@ -18,9 +18,11 @@ pub mod cse;
 pub mod dead_argument_elimination;
 pub mod eliminate_dead_symbols;
 pub mod fold_utils;
+pub mod hoist_trivial_invariants;
 pub mod mem_2_reg;
 pub mod pointer_uses;
 pub mod sccp;
+pub mod simplify_cf;
 pub mod sroa;
 pub mod trivial_types;
 
@@ -43,8 +45,10 @@ use canonicalize::CanonicalizePass;
 use cse::CsePass;
 use dead_argument_elimination::DeadArgumentEliminationPass;
 use eliminate_dead_symbols::EliminateDeadSymbolsPass;
+use hoist_trivial_invariants::HoistTrivialInvariantsPass;
 use mem_2_reg::Mem2RegPass;
 use sccp::SccpPass;
+use simplify_cf::SimplifyCfPass;
 use sroa::SroaPass;
 use trivial_types::TrivialTypes;
 
@@ -144,6 +148,11 @@ const REGISTERED: &[RegisteredPass] = &[
         generators: false,
     },
     RegisteredPass {
+        name: hoist_trivial_invariants::PASS_NAME,
+        build: |_| Box::new(on_each_function(HoistTrivialInvariantsPass)),
+        generators: false,
+    },
+    RegisteredPass {
         name: mem_2_reg::PASS_NAME,
         build: |_| Box::new(on_each_function(Mem2RegPass)),
         generators: true,
@@ -152,6 +161,11 @@ const REGISTERED: &[RegisteredPass] = &[
         name: sccp::PASS_NAME,
         build: |_| Box::new(on_each_function(SccpPass)),
         generators: true,
+    },
+    RegisteredPass {
+        name: simplify_cf::PASS_NAME,
+        build: |_| Box::new(on_each_function(SimplifyCfPass)),
+        generators: false,
     },
     RegisteredPass {
         name: sroa::PASS_NAME,

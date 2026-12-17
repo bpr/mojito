@@ -16,7 +16,8 @@
               pop.stack_allocation { dest: %r5 },
               pop.load { dest: %r0, pointer: %r3 },
               pop.stack_allocation { dest: %r4 },
-              try { label: try0, error: present(%r4), results: [], body: [bb0 { instructions: [const { dest: %r1, value: int(1) }, pop.stack_alloc.lifetime.start { values: [%r4] }, pop.store { value: %r1, pointer: %r4 }], terminator: try.raise { label: try0, values: [] } }], handler_arguments: [], handler: present([bb0 { instructions: [const { dest: %r2, value: int(2) }], terminator: return { value: present(%r2) } }]), else_arguments: [], orelse: absent }
+              const { dest: %r1, value: int(1) },
+              try { label: try0, error: present(%r4), results: [], body: [bb0 { instructions: [pop.stack_alloc.lifetime.start { values: [%r4] }, pop.store { value: %r1, pointer: %r4 }], terminator: try.raise { label: try0, values: [] } }], handler_arguments: [], handler: present([bb0 { instructions: [const { dest: %r2, value: int(2) }], terminator: return { value: present(%r2) } }]), else_arguments: [], orelse: absent }
             ],
             terminator: return { value: present(%r1) }
           }

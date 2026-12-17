@@ -10147,7 +10147,11 @@ inlined anything or not, as upstream's `completeFunctionProcessing` does:
 `simplify-cf`, `sroa`, `mem-2-reg`, `canonicalize`, `cse`,
 `hoist-trivial-invariants`, `canonicalize`, `simplify-cf`, `sroa`,
 `mem-2-reg`, `stack-reuse`, `cse`, then `canonicalize`, which is
-upstream's nested pipeline.
+upstream's nested pipeline. `simplify-cf` and `hoist-trivial-invariants`
+have copies over `kgen.func` ops (`mojito_dialect::transforms::{simplify_cf,
+hoist_trivial_invariants}`, R3233) that leave each pass golden as these do;
+the lowering through the dialects runs them once the inliner moves to the
+ops.
 - **Hoisting invariants.** `hoist-trivial-invariants`
   (`analysis/hoist_trivial_invariants.rs`) is upstream's
   `HoistTrivialInvariants`: walking outside in, each instruction directly

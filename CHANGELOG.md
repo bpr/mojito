@@ -24,6 +24,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `simplify-cf` and `hoist-trivial-invariants` have copies over the
+  dialects' ops that leave each of their pass goldens as MIR's do, for the
+  lowering through the dialects to run once the inliner moves there
+  (R3233).
+
 - The lowering through the dialects runs `sroa`, and every body pass
   behind the inliner, over its own ops instead of over MIR, on both
   pipelines. Machine code is unchanged (R3232).

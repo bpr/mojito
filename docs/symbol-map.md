@@ -2811,7 +2811,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `SROA`, which splits by `mojito_mir::mir::aggregate_parts`, as MIR's
   copy does, and makes each part's op through
   `rewriter::PatternRewriter::define_unspanned`, which names a value in
-  MIR's register order before the pass places its op. The canonicalizer's
+  MIR's register order before the pass places its op.
+  `simplify_cf::SimplifyCfPass` is upstream's `SimplifyCF` and
+  `hoist_trivial_invariants::HoistTrivialInvariantsPass` its
+  `HoistTrivialInvariants`, the two passes of `AutomaticInline`'s nested
+  pipeline that only it runs. The canonicalizer's
   patterns over region ops are lists a private `canonicalize::regions` walks:
   `hlcf::canonicalizers` (upstream's `HLCFOpsCanonicalizers.cpp`),
   `lit::canonicalizers` (`lit.try`'s), and `canonicalize::patterns` (the ones

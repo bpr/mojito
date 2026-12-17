@@ -1,4 +1,4 @@
-mojito-mir 1.202
+mojito-mir 1.290
 artifact {
   features: [],
   files: [
@@ -7,7 +7,7 @@ artifact {
   structs: [
   ],
   decls: [
-    decl { lowered_name: try_with_raise_kept, param_names: [c], param_types: [Bool], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: true, error_type: present(Int), ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [] }
+    decl { lowered_name: try_with_raise_kept, param_names: [c], param_types: [Bool], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: true, error_type: present(Int), ref_params: [false], availability: [], enclosing: absent, region_binders: [] }
   ],
   functions: [
       fn {
@@ -25,7 +25,8 @@ artifact {
             instructions: [
               var.use { dest: %r0, var: $v0, mode: copy },
               var.declare { var: $v1 },
-              try { label: try0, error: present($v1), results: [], body: [bb0 { instructions: [const { dest: %r1, value: int(1) }, var.store { var: $v1, src: %r1, binding_type: present(Int), in_place: false }], terminator: try.raise { label: try0, values: [] } }], handler_arguments: [], handler: present([bb0 { instructions: [const { dest: %r2, value: int(2) }], terminator: return { value: present(%r2) } }]), else_arguments: [], orelse: absent }
+              const { dest: %r1, value: int(1) },
+              try { label: try0, error: present($v1), results: [], body: [bb0 { instructions: [var.store { var: $v1, src: %r1, binding_type: present(Int), in_place: false }], terminator: try.raise { label: try0, values: [] } }], handler_arguments: [], handler: present([bb0 { instructions: [const { dest: %r2, value: int(2) }], terminator: return { value: present(%r2) } }]), else_arguments: [], orelse: absent }
             ],
             terminator: return { value: present(%r1) }
           }

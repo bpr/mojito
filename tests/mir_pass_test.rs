@@ -168,12 +168,10 @@ mod dialect {
         "elaborate-drops",
         "eliminate-dead-symbols",
         "eliminate-duplicate-functions",
-        "hoist-trivial-invariants",
         "inline-parametric",
         "lower-arg-conventions",
         "lower-lit",
         "remove-unused-params",
-        "simplify-cf",
         "stack-reuse",
     ];
 
