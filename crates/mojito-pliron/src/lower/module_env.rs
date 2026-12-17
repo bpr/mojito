@@ -160,14 +160,9 @@ impl ModuleShared {
         func_ty
     }
 
-    /// Intern the `invoke` thunk adapting compiled `target` to the uniform
-    /// indirect-call ABI and return its symbol. `captures` counts the
-    /// leading capture parameters (none for a bare function value). The
-    /// thunk takes `[outcome*|sret*], env*, params...`, rebuilds the
-    /// target's leading capture arguments from the record, one captured
-    /// place's address per pointer slot, and forwards everything else
-    /// unchanged, out-pointer included, so a raising target's tagged
-    /// outcome flows through untouched.
+    /// Intern the `invoke` thunk of compiled `target` over `captures`
+    /// leading capture parameters ([`thunk_function`]) and return its
+    /// symbol.
     pub(super) fn ensure_thunk(
         &mut self,
         ctx: &mut Context,
@@ -181,43 +176,60 @@ impl ModuleShared {
         let name: Identifier = format!("mjthunk_{}", self.thunks.len())
             .try_into()
             .expect("thunk names are identifier-safe");
-        let ptr_ty: TypeHandle = PointerType::get(ctx, 0).into();
-        let receiver = ThunkReceiver::of(target, captures);
-        let has_out = target.sret.is_some()
-            || target.outcome.is_some()
-            || receiver == ThunkReceiver::OutPointer;
-        let mut param_handles: Vec<TypeHandle> = Vec::new();
-        if has_out {
-            param_handles.push(ptr_ty);
-        }
-        param_handles.push(ptr_ty);
-        let forwarded = target.params.len() - usize::from(receiver != ThunkReceiver::Forwarded);
-        for (index, param) in target
-            .params
-            .iter()
-            .enumerate()
-            .take(forwarded)
-            .skip(captures)
-        {
-            let by_reference = target.ref_params.get(index).copied().unwrap_or(false);
-            match param {
-                _ if by_reference => param_handles.push(ptr_ty),
-                LowerTy::Scalar(scalar) => param_handles.push(scalar.handle(ctx)),
-                LowerTy::Aggregate { .. } => param_handles.push(ptr_ty),
-                LowerTy::ZeroSized => {}
-            }
-        }
-        let result = match receiver {
-            ThunkReceiver::Scalar(scalar) => scalar.handle(ctx),
-            _ => target.func_ty.deref(ctx).result_type(),
-        };
-        let thunk_ty = FuncType::get(ctx, result, param_handles, false);
-        let func = FuncOp::new(ctx, name.clone(), thunk_ty);
+        let func = thunk_function(ctx, name.clone(), target, captures);
         self.module.append_operation(ctx, func.get_operation(), 0);
-        emit_thunk_body(ctx, func, target, (captures, receiver), has_out);
         self.thunks.insert(key, name.clone());
         name
     }
+}
+
+/// The `invoke` thunk named `name` adapting compiled `target` to the
+/// uniform indirect-call ABI, its body emitted, not yet in a module.
+/// `captures` counts the leading capture parameters (none for a bare
+/// function value). The thunk takes `[outcome*|sret*], env*, params...`,
+/// rebuilds the target's leading capture arguments from the record, one
+/// captured place's address per pointer slot, and forwards everything
+/// else unchanged, out-pointer included, so a raising target's tagged
+/// outcome flows through untouched.
+pub fn thunk_function(
+    ctx: &mut Context,
+    name: Identifier,
+    target: &FnSignature,
+    captures: usize,
+) -> FuncOp {
+    let ptr_ty: TypeHandle = PointerType::get(ctx, 0).into();
+    let receiver = ThunkReceiver::of(target, captures);
+    let has_out =
+        target.sret.is_some() || target.outcome.is_some() || receiver == ThunkReceiver::OutPointer;
+    let mut param_handles: Vec<TypeHandle> = Vec::new();
+    if has_out {
+        param_handles.push(ptr_ty);
+    }
+    param_handles.push(ptr_ty);
+    let forwarded = target.params.len() - usize::from(receiver != ThunkReceiver::Forwarded);
+    for (index, param) in target
+        .params
+        .iter()
+        .enumerate()
+        .take(forwarded)
+        .skip(captures)
+    {
+        let by_reference = target.ref_params.get(index).copied().unwrap_or(false);
+        match param {
+            _ if by_reference => param_handles.push(ptr_ty),
+            LowerTy::Scalar(scalar) => param_handles.push(scalar.handle(ctx)),
+            LowerTy::Aggregate { .. } => param_handles.push(ptr_ty),
+            LowerTy::ZeroSized => {}
+        }
+    }
+    let result = match receiver {
+        ThunkReceiver::Scalar(scalar) => scalar.handle(ctx),
+        _ => target.func_ty.deref(ctx).result_type(),
+    };
+    let thunk_ty = FuncType::get(ctx, result, param_handles, false);
+    let func = FuncOp::new(ctx, name, thunk_ty);
+    emit_thunk_body(ctx, func, target, (captures, receiver), has_out);
+    func
 }
 
 /// Convert a function's checked signature and append an empty `llvm.func`

@@ -10,6 +10,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use mojito::backend::pliron::kgen_to_llvm::lower_control_flow::LowerControlFlowPass;
+use mojito::backend::pliron::kgen_to_llvm::lower_global_pop_to_llvm::LowerGlobalPopToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_pop_to_llvm::LowerPopToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_program_to_llvm;
@@ -198,10 +199,10 @@ fn convert(path: &str) -> Result<String, String> {
     convert_through(path, Through::KgenToLlvm)
 }
 
-/// Run `lower-kgen-to-llvm`, `lower-pop-to-llvm`, and then
-/// `lower-control-flow` on the program at `path`, stopping before the
-/// legality check, and print the module they convert to, or the error
-/// they stop with.
+/// Run `lower-kgen-to-llvm`, `lower-global-pop-to-llvm`,
+/// `lower-pop-to-llvm`, and then `lower-control-flow` on the program at
+/// `path`, stopping before the legality check, and print the module they
+/// convert to, or the error they stop with.
 fn convert_control_flow(path: &str) -> Result<String, String> {
     convert_through(path, Through::ControlFlow)
 }
@@ -231,9 +232,15 @@ fn convert_through(path: &str, last: Through) -> Result<String, String> {
     let converter = Rc::new(
         TypeConverter::from_module(&ctx, module, &target).expect("the declarations convert"),
     );
+    let thunks = Rc::default();
     let mut passes = Passes::default();
-    passes.add_pass(LowerKgenToLlvmPass::new(Rc::clone(&converter), Vec::new()));
+    passes.add_pass(LowerKgenToLlvmPass::new(
+        Rc::clone(&converter),
+        Vec::new(),
+        Rc::clone(&thunks),
+    ));
     if last >= Through::PopToLlvm {
+        passes.add_pass(LowerGlobalPopToLlvmPass::new(Rc::clone(&converter), thunks));
         passes.add_pass(LowerPopToLlvmPass::new(Rc::clone(&converter)));
     }
     if last >= Through::ControlFlow {
@@ -362,4 +369,39 @@ fn a_printing_program_lowers_its_scalar_ops() {
         assert!(!module.contains(op), "`{op}` is left: {module}");
     }
     assert!(module.contains("llvm.icmp"), "{module}");
+}
+
+/// `R3193`'s probe: on a program that prints, the memory, address,
+/// struct, and array ops all lower.
+#[test]
+fn a_printing_program_lowers_its_memory_ops() {
+    let module = convert_through("assets/ok/hello_world.mojo", Through::PopToLlvm).unwrap();
+    for op in [
+        "pop.stack_allocation",
+        "pop.stack_alloc_lifetime",
+        "pop.load",
+        "pop.store",
+        "pop.pointer_bitcast",
+        "pop.offset",
+        "kgen.struct_create",
+        "kgen.struct_gep",
+        "mojito.field_get",
+        "mojito.pointer_convert",
+    ] {
+        assert!(!module.contains(op), "`{op}` is left: {module}");
+    }
+    assert!(module.contains("llvm.alloca"), "{module}");
+}
+
+/// `R3193`'s probe: a function value constant is a global `{ invoke, env }`
+/// callable whose `invoke` is its function's thunk, which the module
+/// defines.
+#[test]
+fn a_function_value_constant_names_its_thunk() {
+    let module =
+        convert_through("assets/ok/instance_method_value.mojo", Through::PopToLlvm).unwrap();
+    assert!(!module.contains("#kgen.func.symbol"), "{module}");
+    assert!(!module.contains("mojito.closure_make"), "{module}");
+    assert!(module.contains("llvm.func @mjthunk_0"), "{module}");
+    assert!(module.contains("llvm.symbol_addr <@mjthunk_0"), "{module}");
 }

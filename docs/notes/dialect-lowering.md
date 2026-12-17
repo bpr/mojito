@@ -108,6 +108,8 @@ production path. Retiring that lowering is step 5's decision.
      between them, nested on each `llvm.func` as upstream nests it, and
      after R3191 `lower-pop-to-llvm` before `lower-control-flow`, and
      after R3192 `lower-global-pop-to-llvm` before `lower-pop-to-llvm`.
+     After R3193 `guard-pointer-offsets`, a Mojito pass upstream has no
+     counterpart for, runs first (decision 4).
      `legalize-pop-operations` (R3194) is left out, and the module doc of
      `kgen_to_llvm.rs` names the entry that adds it.
 4. **Types lower by the native ABI.** `lower-kgen-to-llvm` reuses the
@@ -169,6 +171,34 @@ production path. Retiring that lowering is step 5's decision.
      copy is one `llvm.memcpy` of the layout's size; the MIR path's typed
      vector copy of a multi-lane SIMD value keeps its slot promotable, an
      optimization beside R3194.
+   - Landed 2026-12-16 (R3193): the memory, address, and `pop.array` ops
+     lower in `lower-pop-to-llvm` (`lower_pop_to_llvm/memory.rs`) and the
+     `kgen.struct` ops with the `mojito.field_get` and
+     `mojito.closure_make` gaps in `lower-kgen-to-llvm`
+     (`lower_kgen_to_llvm/aggregates.rs`), each as the MIR lowering lowers
+     its MIR form: a stack allocation is entry-block storage of its
+     element's layout, an aggregate load or store copies its bytes, and a
+     struct is storage holding each field at its native offset. Lifetime
+     markers lower to nothing, as on the MIR path (R3143). A field
+     address MIR types in the generic space is cast there from its
+     container's (R3211).
+   - Landed 2026-12-16 (R3193): a function value, a closure's or a
+     `#kgen.func.symbol` constant's, calls its target through an `invoke`
+     thunk that `lower::thunk_function` builds from the target's native
+     signature, as `ModuleShared::ensure_thunk` does.
+     `lower-kgen-to-llvm` records every function's signature in the
+     lowering's shared `kgen_to_llvm::thunks::Thunks`, so
+     `lower-global-pop-to-llvm` interns a constant's thunk too.
+   - Landed 2026-12-16 (R3193): the MIR lowering checks each address a
+     pointer offset derives, by `mjrt_pointer_status`, before its first
+     access, and keeps that fact along region edges (`EdgeFacts`).
+     `guard-pointer-offsets` (`kgen_to_llvm/guard_pointer_offsets.rs`)
+     inserts the same check before `lower-kgen-to-llvm`, while the body is
+     still structured. A check covers the accesses after it in its block
+     until a region op or a call, and each block starts with nothing
+     checked, so no fact crosses a block argument `lower-control-flow`
+     adds later; where the MIR lowering carries a fact along an edge, the
+     dialect path checks again.
 5. **The cast is a `mojito` gap until Pliron has one.**
    - `mojito.unrealized_conversion_cast` and a `reconcile-unrealized-casts`
      pass, shaped like MLIR's. Pliron's driver converts definitions before
@@ -229,7 +259,11 @@ production path. Retiring that lowering is step 5's decision.
      fixture is refused for fails the sweep until its row goes. After
      R3192 no fixture is refused for a constant, and the rows name the
      memory ops and function values (R3193), the vector ops (R3194), and
-     the foreign calls (R3195) its refusals hid; one still runs.
+     the foreign calls (R3195) its refusals hid; one still runs. After
+     R3193 none is refused for a memory or aggregate op or a function
+     value: 1,950 are refused for an atomic or foreign call (R3195), 204
+     for a vector op (R3194), and 15 for a `Variant` op (R3208); four do
+     not elaborate, and three run.
 
 ## Exit criteria
 
@@ -263,7 +297,7 @@ Depends.
 | Control flow | R3190 (landed 2026-12-16) | `lower-control-flow`: the `hlcf` region ops and `lit.try` to LLVM CFGs, by upstream's `ControlFlowTree` (`hlcf::control_flow_tree`), aggregates copied along each edge. |
 | Scalars | R3191 (landed 2026-12-16) | `lower-pop-to-llvm` (`kgen_to_llvm/lower_pop_to_llvm.rs`): the `pop` lane, compare, select, cast, string, and `dtype` ops over width-one lanes, the `index` ops, and `mojito.not`, by the lanes' `ScalarTy` as the MIR lowering computes each MIR form (`lower_pop_to_llvm/arith.rs`); an integer zero divisor traps through `mjrt_trap` in an `hlcf.if`, which `lower-control-flow` lowers. A census of every `assets/ok` and `assets/runtime_error` concrete program found the scalar ops in 2,116 of them, a lane op over multi-lane lanes in 55 (left for the legality check, R3194), and `mojito.operator_call` in none (refused as an elaboration bug). |
 | Constants | R3192 (landed 2026-12-16) | Each constant materializes at its type by `mojito_native_core::materialize`, as `lower/consts.rs` lowers its MIR constant (`kgen_to_llvm/constants.rs`): `lower-global-pop-to-llvm` (`kgen_to_llvm/lower_global_pop_to_llvm.rs`) lowers `pop.global_constant` and each pointer or aggregate `kgen.param_constant` from interned `mjstr_<n>`, `mjconst_<n>`, and `mjcomptime_<n>` globals named past the module's symbols, a frozen pointer's memory an `mjrt_alloc`; `lower-pop-to-llvm` lowers each scalar or zero-sized one, and `kgen.is_run_in_comptime_interpreter`, to an `llvm.constant` of its image's bytes. Over the 2,178 parity fixtures, no fixture is refused for a constant op but ten function values, whose `invoke` thunk is R3193's; with those, the refusals the constants hid name R3193 (2,165, `pop.stack_allocation` first in 1,817), R3194 (3), and R3195 (5), four fixtures do not elaborate, and one runs. `kgen.source_loc`, `mojito.store_to_mem`, and `mojito.literal_materialize`, in no concrete program, are left for the legality check. |
-| Memory and aggregates | R3193 | The `pop` and `kgen` memory ops, `kgen.struct` ops, and `pop.array` ops. |
+| Memory and aggregates | R3193 (landed 2026-12-16) | The memory, address, and `pop.array` ops in `lower-pop-to-llvm` (`lower_pop_to_llvm/memory.rs`); the `kgen.struct` ops, `mojito.field_get`, and `mojito.closure_make` in `lower-kgen-to-llvm` (`lower_kgen_to_llvm/aggregates.rs`); function values' `invoke` thunks shared across passes (`kgen_to_llvm/thunks.rs`); and `guard-pointer-offsets` (`kgen_to_llvm/guard_pointer_offsets.rs`). Over the 2,178 parity fixtures no refusal names one; the refusals they hid name R3195 (1,950: `pop.external_call` first in 1,082, `pop.atomic_rmw` in 851, among them `assets/ok/hello_world.mojo`), R3194 (204), and R3208 (15), four fixtures do not elaborate, and three run. |
 | SIMD | R3194 | The `pop.simd` ops. |
 | Foreign | R3195 | Atomics, fences, `pop.external_call`, and `pop.call_llvm_intrinsic`. |
 | Debug info | R3196 | Locations and subprograms through the dialect path as the MIR path emits them. |

@@ -76,6 +76,7 @@ use super::{PlironError, PlironErrorKind, RetKind, TrapCategory};
 /// [`native_signature`], consumed by call lowering. An aggregate-returning
 /// function takes a prepended sret out-pointer and returns `void`; aggregate
 /// parameters pass by pointer (the shared ABI's by-reference rule).
+#[derive(Clone)]
 pub struct FnSignature {
     pub mangled: String,
     pub func_ty: TypedHandle<FuncType>,
@@ -206,6 +207,7 @@ mod try_flow;
 mod types;
 mod variants;
 
+pub use calls::contract_target_disagreement;
 pub use module_env::*;
 pub use support::*;
 pub use types::*;

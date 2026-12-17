@@ -25,10 +25,11 @@
 //! into, stored over the slot after the copy. A constant image's symbols
 //! are `mjconst_<n>` globals, deduplicated by content. Each name skips
 //! the symbols the module already holds, the static messages
-//! `lower-kgen-to-llvm` interns among them. A function value's address,
-//! which needs the `invoke` thunk of its target's signature, is refused
-//! naming the entry that owns it.
+//! `lower-kgen-to-llvm` interns among them. A function value's address is
+//! its target's `invoke` thunk ([`Thunks`]), by the native signature
+//! `lower-kgen-to-llvm` recorded.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -71,6 +72,7 @@ use super::llvm_lowering_utils::{
     byte_offset, cast, declare_runtime, enclosing_function, entry_storage, insert, integer,
     mem_copy, pointer, runtime_type, symbol_name,
 };
+use super::thunks::Thunks;
 use super::type_converter::TypeConverter;
 use crate::lower::{LowerTy, ScalarTy, StaticImage, image_global, string_global};
 use crate::{PlironError, PlironErrorKind};
@@ -81,11 +83,13 @@ pub const PASS_NAME: &str = "lower-global-pop-to-llvm";
 /// `lower-global-pop-to-llvm` by the module's type converter `converter`.
 pub struct LowerGlobalPopToLlvmPass {
     converter: Rc<TypeConverter>,
+    thunks: Rc<RefCell<Thunks>>,
 }
 
 impl LowerGlobalPopToLlvmPass {
-    pub const fn new(converter: Rc<TypeConverter>) -> Self {
-        Self { converter }
+    /// The pass, interning a function value's thunk in `thunks`.
+    pub const fn new(converter: Rc<TypeConverter>, thunks: Rc<RefCell<Thunks>>) -> Self {
+        Self { converter, thunks }
     }
 }
 
@@ -110,8 +114,10 @@ impl Pass for LowerGlobalPopToLlvmPass {
             converter: &self.converter,
             pool: ConstantPool::of(ctx, module),
             allocates: false,
+            thunks: &self.thunks,
         };
         let converted = apply_dialect_conversion(ctx, &mut conversion, op)?;
+        self.thunks.borrow_mut().append_to(ctx, module);
         let appended = conversion.pool.append(ctx, module);
         let declared = conversion.allocates && declare_runtime(ctx, module, ALLOC)?;
         let mut result = PassResult::default();
@@ -123,14 +129,12 @@ impl Pass for LowerGlobalPopToLlvmPass {
 /// The runtime function a frozen pointer's memory is allocated by.
 const ALLOC: &str = "mjrt_alloc";
 
-/// The roadmap entry that owns a function value's `invoke` thunk.
-const FUNCTION_VALUES: &str = "R3193";
-
 /// The conversion of the data constants, noting whether one allocates.
 struct GlobalPopToLlvm<'a> {
     converter: &'a TypeConverter,
     pool: ConstantPool,
     allocates: bool,
+    thunks: &'a RefCell<Thunks>,
 }
 
 impl DialectConversion for GlobalPopToLlvm<'_> {
@@ -155,6 +159,7 @@ impl DialectConversion for GlobalPopToLlvm<'_> {
         };
         let mut site = DataSite {
             converter: self.converter,
+            thunks: self.thunks,
             pool: &mut self.pool,
             allocates: &mut self.allocates,
             rewriter,
@@ -286,6 +291,7 @@ impl ConstantPool {
 /// `function`, its `llvm` ops inserted before it at its location.
 struct DataSite<'a, 'r> {
     converter: &'a TypeConverter,
+    thunks: &'a RefCell<Thunks>,
     pool: &'r mut ConstantPool,
     allocates: &'r mut bool,
     rewriter: &'r mut DialectConversionRewriter,
@@ -489,19 +495,27 @@ impl DataSite<'_, '_> {
         }
     }
 
-    /// The symbol a relocation's target is: interned text, or the global
-    /// holding compile-time memory. Owned memory is a fresh allocation,
-    /// never a symbol.
+    /// The symbol a relocation's target is: interned text, the `invoke`
+    /// thunk of a function's value, or the global holding compile-time
+    /// memory. Owned memory is a fresh allocation, never a symbol.
     fn relocation_symbol(&mut self, ctx: &mut Context, target: &Target) -> Result<Identifier> {
         match target {
             Target::Text(bytes) => self.pool.intern_string(ctx, bytes),
             Target::Comptime { image, align } => self.image_symbol(ctx, image, *align, false),
-            Target::Function(symbol) => Err(self.refuse(
-                ctx,
-                &format!(
-                    "a value of the function `{symbol}`, whose `invoke` thunk {FUNCTION_VALUES} builds"
-                ),
-            )),
+            Target::Function(symbol) => {
+                let thunk = self.thunks.borrow_mut().ensure(ctx, symbol, 0)?;
+                thunk.map_or_else(
+                    || {
+                        Err(self.refuse(
+                            ctx,
+                            &format!(
+                                "a value of the function `{symbol}`, which the module defines no `kgen.func` for"
+                            ),
+                        ))
+                    },
+                    Ok,
+                )
+            }
             Target::Memory { .. } => {
                 Err(self.refuse(ctx, "whose static image addresses owned memory"))
             }

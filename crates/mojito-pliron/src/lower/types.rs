@@ -274,7 +274,7 @@ pub(super) fn pointer_scalar(
 }
 
 /// The address space of the pointer value `value`.
-pub(super) fn value_address_space(ctx: &Context, value: Value) -> u32 {
+pub fn value_address_space(ctx: &Context, value: Value) -> u32 {
     value
         .get_type(ctx)
         .deref(ctx)

@@ -2982,18 +2982,27 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   ops, and `mojito.not` by the `lower::ScalarTy` of their operands as
   `lower/binops.rs`, `lower/arith.rs`, `FnLowering::lower_pop`,
   `lower_simd_cast`, and `lower_select` do (`lower_pop_to_llvm/arith.rs`), trapping a zero
-  divisor in an `hlcf.if` that calls `mjrt_trap`, and
+  divisor in an `hlcf.if` that calls `mjrt_trap`, and the memory,
+  address, and `pop.array` ops as `lower/places.rs`, `lower/pointers.rs`,
+  and `lower/ctors.rs` do (`lower_pop_to_llvm/memory.rs`), and
   `lower_control_flow::{LowerControlFlowPass, PASS_NAME}` its
   `lower-control-flow`, which lowers the structured region ops and
   `lit.try` to blocks and branches by `hlcf::control_flow_tree`, copying
-  an aggregate along each edge as `lower/regions.rs`'s carriers do. They
+  an aggregate along each edge as `lower/regions.rs`'s carriers do.
+  `guard_pointer_offsets::{GuardPointerOffsetsPass, PASS_NAME}`, run
+  first, checks each address a `pop.offset` derives by
+  `mjrt_pointer_status` before its first access, as the MIR lowering's
+  `guard_offset_operands` and `track_offset_results` do. They
   share one `type_converter::{TypeConverter, is_empty, is_llvm_type}`,
   which `lower_to_llvm` builds from the module's declarations before the
   first pass, and the builders of `llvm_lowering_utils` (upstream's
   `LLVMLoweringUtils`: `insert`, `cast`, `pointer`, `integer`,
-  `byte_offset`, `entry_storage`, `mem_copy`, `yielding_block`,
-  `enclosing_function`, `symbol_name`, `runtime_type`,
-  `declare_runtime`);
+  `byte_offset`, `entry_storage`, `mem_copy`, `load_value`,
+  `store_value`, `entry_block`, `yielding_block`, `enclosing_function`,
+  `symbol_name`, `runtime_type`, `declare_runtime`), and one
+  `thunks::Thunks`, the native signature `lower-kgen-to-llvm` records for
+  each function and the `invoke` thunks the passes intern by
+  `lower::thunk_function`, which `ModuleShared::ensure_thunk` shares;
   `lower::lane_suffix` names an intrinsic's lane for both lowerings;
   `legality::{LlvmOps, LlvmLegality}` are
   the checks before and after the reconciliation. Its signatures come from `lower::native_signature`,
@@ -3014,7 +3023,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   global (`lower::string_global`, which `ModuleShared::intern_string`
   shares), and a raise edge into it releases the outcome's `MjError` by
   the drop glue of `lower_kgen_to_llvm/drops.rs`, as the MIR lowering's
-  `land_edge_error` does through `emit_drop_value`.
+  `land_edge_error` does through `emit_drop_value`. Its struct ops and
+  the `mojito.field_get` and `mojito.closure_make` gaps
+  (`lower_kgen_to_llvm/aggregates.rs`) follow `lower/ctors.rs`,
+  `FnLowering::lower_get_field`, and `lower_make_closure`, checking a
+  closure's target by `lower::contract_target_disagreement`, which the
+  MIR lowering's `check_contract_target` shares.
   `measure::{shadow, ShadowRun, summarize, summary_tsv, Sample, Spread,
   Row, Verdict, TIME_LIMIT, MEMORY_LIMIT}` times what the shadow adds per
   compile (import, verify, `operation_hash`, and `export::export_items`,

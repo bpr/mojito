@@ -45,11 +45,19 @@
 //!   callee's native signature, with the raise edge the MIR lowering's
 //!   raising call builds ([`calls`]), which releases the `MjError` it lands
 //!   in a fieldless typed error's slot by its type's drop glue ([`drops`]).
+//! - The `kgen.struct` ops and the `mojito.field_get` and
+//!   `mojito.closure_make` gaps build and read a struct's storage, laid out
+//!   by the native ABI, as `lower/ctors.rs` and `lower/places.rs` do
+//!   ([`aggregates`]); a closure's `invoke` is its target's thunk, which
+//!   the pass interns in the lowering's shared [`Thunks`].
 //!
 //! Each static message an error return writes is a private `mjstr_<n>`
 //! global, as the MIR lowering interns one, added to the module once the
-//! conversion ends.
+//! conversion ends, with the thunks the pass interned. The pass records
+//! each function's native signature in [`Thunks`] before converting, so a
+//! later pass can build a function value's thunk.
 
+mod aggregates;
 mod calls;
 mod drops;
 
@@ -109,6 +117,7 @@ use super::carried;
 use super::llvm_lowering_utils::{
     byte_offset, cast, entry_storage, insert, integer, mem_copy, pointer,
 };
+use super::thunks::Thunks;
 use super::type_converter::{TypeConverter, is_empty};
 use crate::lower::{
     FnSignature, LowerTy, OutcomeAbi, ScalarTy, lower_ty, native_signature, string_global,
@@ -124,13 +133,21 @@ pub const PASS_NAME: &str = "lower-kgen-to-llvm";
 pub struct LowerKgenToLlvmPass {
     converter: Rc<TypeConverter>,
     exported: Vec<String>,
+    thunks: Rc<RefCell<Thunks>>,
 }
 
 impl LowerKgenToLlvmPass {
-    pub const fn new(converter: Rc<TypeConverter>, exported: Vec<String>) -> Self {
+    /// The pass, recording each function's native signature in `thunks`
+    /// for the passes after it.
+    pub const fn new(
+        converter: Rc<TypeConverter>,
+        exported: Vec<String>,
+        thunks: Rc<RefCell<Thunks>>,
+    ) -> Self {
         Self {
             converter,
             exported,
+            thunks,
         }
     }
 }
@@ -164,6 +181,9 @@ impl Pass for LowerKgenToLlvmPass {
         for func in functions {
             let abi = FunctionAbi::of(ctx, &converter, func)?;
             symbols.insert(func.get_operation(), abi.symbol.clone());
+            self.thunks
+                .borrow_mut()
+                .record(abi.symbol.clone(), abi.signature.clone());
             abis.insert(abi.symbol.clone(), abi);
         }
         let mut conversion = KgenToLlvm {
@@ -173,8 +193,10 @@ impl Pass for LowerKgenToLlvmPass {
             symbols,
             error_slots: HashMap::new(),
             strings: RefCell::new(Vec::new()),
+            thunks: &self.thunks,
         };
         let converted = apply_dialect_conversion(ctx, &mut conversion, op)?;
+        self.thunks.borrow_mut().append_to(ctx, module);
         let strings = conversion.strings.into_inner();
         for (index, bytes) in strings.iter().enumerate() {
             let global = string_global(ctx, string_name(index)?, bytes);
@@ -270,6 +292,8 @@ struct KgenToLlvm<'a> {
     /// The static strings the converted ops address, in first-interning
     /// order, the global of each named by its position ([`string_name`]).
     strings: RefCell<Vec<Vec<u8>>>,
+    /// The `invoke` thunks a `mojito.closure_make` interns.
+    thunks: &'a RefCell<Thunks>,
 }
 
 impl DialectConversion for KgenToLlvm<'_> {
@@ -283,7 +307,8 @@ impl DialectConversion for KgenToLlvm<'_> {
         (Operation::is_op::<HlcfReturnOp>(op, ctx)
             || Operation::is_op::<HlcfUnreachableOp>(op, ctx)
             || Operation::is_op::<ErrorReturnOp>(op, ctx)
-            || calls::is_call(ctx, op))
+            || calls::is_call(ctx, op)
+            || aggregates::is_aggregate(ctx, op))
             && enclosing_function(ctx, op).is_some()
     }
 
@@ -303,6 +328,9 @@ impl DialectConversion for KgenToLlvm<'_> {
         }
         if calls::is_call(ctx, op) {
             return self.convert_call(ctx, rewriter, op);
+        }
+        if aggregates::is_aggregate(ctx, op) {
+            return self.convert_aggregate(ctx, rewriter, op);
         }
         let loc = op.deref(ctx).loc().clone();
         let Some(abi) = self.caller(ctx, op) else {

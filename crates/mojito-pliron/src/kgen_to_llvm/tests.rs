@@ -1,7 +1,9 @@
 //! The lowering through the dialects on concrete programs built in code:
 //! each function, its returns, its calls, and its structured control flow
 //! convert, the casts at a function's boundary and along each edge
-//! reconcile, and an op no pass converts, an error return from the slot
+//! reconcile, memory and struct ops lower by the native ABI, an access
+//! through a `pop.offset` checks its pointer, and an op no pass
+//! converts, an error return from the slot
 //! of a typed error with fields, a call that leaves a default, or a
 //! compile-time region op, is refused by name.
 
@@ -191,23 +193,121 @@ fn an_exported_function_keeps_external_linkage() {
 
 #[test]
 fn a_leftover_op_is_refused_by_name() {
-    let mut program = program(declaration(0, Ty::none()), MirTerm::Return(None));
-    let function = &mut program.functions[0].1;
-    function.body.instrs.push(
-        MirInstr::StackAllocation {
-            dest: Reg(0),
-            name: None,
-        }
-        .into(),
-    );
-    function
-        .reg_types
-        .insert(0, Ty::kgen_pointer(Ty::int(), AddressSpaceSlot::Known(0)));
-    function.n_regs = 1;
+    use mojito_ast::ast::{Dtype, InfixOp};
+    let vector = lanes(Dtype::Int, 4);
     assert_eq!(
-        refusal(program),
-        "`pop.stack_allocation`, which no pass of the lowering to LLVM converts"
+        refusal(binary(InfixOp::Add, vector.clone(), vector, None)),
+        "`pop.add`, which no pass of the lowering to LLVM converts"
     );
+}
+
+/// R3193's probe: a stack slot is an entry-block `llvm.alloca` that a
+/// store writes and a load reads, the casts reconciled.
+#[test]
+fn a_stack_slot_stores_and_loads_its_value() {
+    let slot = Ty::kgen_pointer(index(), AddressSpaceSlot::Known(0));
+    let module = lower_scalar(structured(
+        vec![index()],
+        index(),
+        &[(1, slot), (2, index())],
+        vec![
+            MirInstr::StackAllocation {
+                dest: Reg(1),
+                name: None,
+            },
+            MirInstr::PopStore {
+                value: Reg(0),
+                pointer: Reg(1),
+            },
+            MirInstr::PopLoad {
+                dest: Reg(2),
+                pointer: Reg(1),
+            },
+        ],
+        MirTerm::Return(Some(Reg(2))),
+    ));
+    assert!(module.contains("llvm.alloca"), "{module}");
+    assert!(module.contains("llvm.store"), "{module}");
+    assert!(module.contains("llvm.load"), "{module}");
+    assert!(!module.contains("mjrt_pointer_status"), "{module}");
+}
+
+/// A load through a `pop.offset` checks the offset's pointer through the
+/// runtime's registry first, trapping on a dangling or freed one, as the
+/// MIR lowering's `guard_offset_operands` does.
+#[test]
+fn an_access_through_an_offset_checks_its_pointer() {
+    use mojito_types::mlir::PopOp;
+    let pointer = Ty::kgen_pointer(index(), AddressSpaceSlot::Known(0));
+    let module = lower_scalar(structured(
+        vec![pointer.clone(), index()],
+        index(),
+        &[(2, pointer), (3, index())],
+        vec![
+            MirInstr::Pop {
+                dest: Reg(2),
+                op: PopOp::Offset,
+                operands: vec![Reg(0), Reg(1)],
+                fastmath: None,
+            },
+            MirInstr::PopLoad {
+                dest: Reg(3),
+                pointer: Reg(2),
+            },
+        ],
+        MirTerm::Return(Some(Reg(3))),
+    ));
+    assert!(module.contains("llvm.gep"), "{module}");
+    assert!(
+        module.contains("llvm.call @mjrt_pointer_status"),
+        "{module}"
+    );
+    assert!(
+        module.contains("llvm.func @mjrt_pointer_status"),
+        "{module}"
+    );
+    assert_eq!(
+        module.matches("llvm.call @mjrt_trap").count(),
+        2,
+        "{module}"
+    );
+    assert!(module.contains("llvm.load"), "{module}");
+}
+
+/// A struct value is storage holding each field at its offset, and a
+/// field read loads at the field's offset.
+#[test]
+fn a_struct_field_reads_at_its_offset() {
+    let pair = nominal_type("S", Vec::new());
+    let mut program = structured(
+        vec![index(), index()],
+        index(),
+        &[(2, pair), (3, index())],
+        vec![
+            MirInstr::MakeStruct {
+                dest: Reg(2),
+                fields: vec![Reg(0), Reg(1)],
+            },
+            MirInstr::GetField {
+                dest: Reg(3),
+                base: Reg(2),
+                field: "x1".to_string(),
+            },
+        ],
+        MirTerm::Return(Some(Reg(3))),
+    );
+    program
+        .declarations
+        .structs
+        .push(struct_declaration("S", 2));
+    let module = lower_scalar(program);
+    assert!(
+        module.contains("llvm.constant <builtin.integer <16: i64>>"),
+        "{module}"
+    );
+    assert!(module.contains("llvm.gep"), "{module}");
+    assert_eq!(module.matches("llvm.store").count(), 2, "{module}");
+    assert!(module.contains("llvm.load"), "{module}");
 }
 
 /// `program` with `lower-kgen-to-llvm` alone run on it, printed: the ops
@@ -219,7 +319,7 @@ fn convert(program: MirProgram) -> Result<String, PlironError> {
     mojito_dialect::register(&mut ctx).unwrap();
     let module = import_concrete_program(&mut ctx, &lowered, &|_| None).unwrap();
     let converter = TypeConverter::from_module(&ctx, module, &target).unwrap();
-    LowerKgenToLlvmPass::new(Rc::new(converter), Vec::new())
+    LowerKgenToLlvmPass::new(Rc::new(converter), Vec::new(), Rc::default())
         .run(
             module.get_operation(),
             &mut ctx,

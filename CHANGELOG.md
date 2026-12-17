@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- No pass of the lowering through the dialects lowered a memory,
+  address, struct, or array op, or a function value, so 2,175 of the
+  2,178 parity fixtures stopped at one. Each now lowers as the MIR
+  lowering lowers its MIR form, laid out by the native ABI: stack
+  storage, loads and stores, offsets with their pointer checks, struct
+  and array storage, and closures and function value constants over
+  shared `invoke` thunks (R3193).
+
 - No pass of the lowering through the dialects lowered a constant, so
   every `kgen.param_constant`, `pop.global_constant`, and
   `kgen.is_run_in_comptime_interpreter` was left for the legality check

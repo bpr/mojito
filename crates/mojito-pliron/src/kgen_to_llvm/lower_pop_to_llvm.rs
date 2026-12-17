@@ -1,5 +1,6 @@
 //! `lower-pop-to-llvm`, upstream's fourth pass of the lowering to LLVM: the
-//! scalar `pop` ops and MLIR's `index` ops to `llvm` ops.
+//! scalar, memory, and array `pop` ops and MLIR's `index` ops to `llvm`
+//! ops.
 //!
 //! It runs on the module after `lower-kgen-to-llvm`, before
 //! `lower-control-flow`, as upstream's pipeline orders them. Each op's
@@ -28,7 +29,9 @@
 //!   or an `llvm.undef` for `#interp.uninitmem`; one of a zero-sized type
 //!   an `llvm.undef` empty struct; and
 //!   `kgen.is_run_in_comptime_interpreter`, false. A pointer or aggregate
-//!   constant is `lower-global-pop-to-llvm`'s.
+//!   constant is `lower-global-pop-to-llvm`'s;
+//! - the memory, address, and `pop.array` ops ([`memory`]), each as the
+//!   MIR lowering lowers the MIR form it stands for.
 //!
 //! An integer division or remainder that the VM traps on a zero divisor
 //! traps in an `hlcf.if` on that divisor, whose `then` region calls
@@ -40,9 +43,11 @@
 //! partial conversion leaves an op no pattern matches; R3194 owns its
 //! vector lowering. A `mojito.operator_call`, an operator through a trait
 //! bound that elaboration resolves to a call, is refused as an
-//! elaboration bug.
+//! elaboration bug. An atomic `pop.load` or `pop.store` stays for the
+//! legality check too (R3195).
 
 mod arith;
+mod memory;
 
 use std::rc::Rc;
 
@@ -67,7 +72,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron_llvm::attributes::FastmathFlagsAttr;
 use pliron_llvm::op_interfaces::BinArithOp;
-use pliron_llvm::ops::{CallOp, FuncOp, LoadOp, SelectOp, UndefOp, XorOp};
+use pliron_llvm::ops::{CallOp, LoadOp, SelectOp, UndefOp, XorOp};
 
 use mojito_ast::ast::InfixOp;
 use mojito_dialect::hlcf::interfaces::op_name;
@@ -81,13 +86,21 @@ use mojito_dialect::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, export_constant,
 };
 use mojito_dialect::kgen::types::SimdWidthSlot;
+use mojito_dialect::lit::pointer::RefToPointerOp;
+use mojito_dialect::mojito::memory::PointerConvertOp;
 use mojito_dialect::mojito::scalar::{NotOp, OperatorCallOp};
+use mojito_dialect::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
+use mojito_dialect::pop::atomic::is_atomic_access;
+use mojito_dialect::pop::memory::{
+    ArrayGepOp, LoadOp as PopLoadOp, PointerBitcastOp, StackAllocLifetimeEndOp,
+    StackAllocLifetimeStartOp, StackAllocationOp, StoreOp as PopStoreOp,
+};
 use mojito_dialect::pop::scalar::PayloadCmpPred;
 use mojito_dialect::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
-    DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, RemOp, RoundOp,
-    SelectOp as PopSelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp, StringAddressOp,
-    StringSizeOp, SubOp, TruncOp, fastmath, simd_lanes,
+    DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PointerToIndexOp,
+    RemOp, RoundOp, SelectOp as PopSelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp,
+    StringAddressOp, StringSizeOp, SubOp, TruncOp, fastmath, simd_lanes,
 };
 use mojito_dialect::pop::simd::CastOp;
 use mojito_types::mlir::{CmpPredicate, PopOp};
@@ -95,8 +108,8 @@ use mojito_types::mlir::{CmpPredicate, PopOp};
 use super::carried;
 use super::constants::{ConstantData, lowers_to_data, materialized, scalar_constant};
 use super::llvm_lowering_utils::{
-    byte_offset, cast, declare_runtime, enclosing_function, entry_storage, insert, integer,
-    mem_copy, pointer, runtime_type, symbol_name, yielding_block,
+    byte_offset, cast, declare_runtime, enclosing_function, entry_block, entry_storage, insert,
+    integer, mem_copy, pointer, runtime_type, symbol_name, yielding_block,
 };
 use super::type_converter::TypeConverter;
 use crate::lower::{LowerTy, ScalarTy, fastmath_attr};
@@ -163,6 +176,7 @@ impl DialectConversion for PopToLlvm<'_> {
         };
         Form::of(ctx, op).is_some_and(|form| match form {
             Form::Constant => !lowers_to_data(ctx, self.converter, &symbol_name(ctx, func), op),
+            Form::Load | Form::Store => !is_atomic_access(ctx, op),
             form => !form.computes_lanes() || !holds_vector(ctx, op),
         })
     }
@@ -190,8 +204,15 @@ impl DialectConversion for PopToLlvm<'_> {
             op,
             traps: &mut self.traps,
         };
-        let value = site.lower(ctx, form)?;
-        site.define(ctx, value)?;
+        if form.is_memory() {
+            let operands: Vec<Value> = op.deref(ctx).operands().collect();
+            if let Some(value) = site.lower_memory(ctx, form, &operands)? {
+                site.define(ctx, value)?;
+            }
+        } else {
+            let value = site.lower(ctx, form)?;
+            site.define(ctx, value)?;
+        }
         site.rewriter.erase_operation(ctx, op);
         Ok(())
     }
@@ -220,6 +241,23 @@ enum Form {
     OperatorCall,
     /// A scalar or zero-sized constant ([`constants`](super::constants)).
     Constant,
+    StackAllocation,
+    /// `pop.stack_alloc_lifetime_start` or `_end`.
+    LifetimeMarker,
+    /// A non-atomic `pop.load`.
+    Load,
+    /// A non-atomic `pop.store`.
+    Store,
+    ArrayGep,
+    Offset,
+    PointerToIndex,
+    /// An address retyped: `pop.pointer_bitcast`, `lit.ref_to_pointer`,
+    /// or `mojito.pointer_convert`.
+    Retype,
+    ArrayCreate,
+    ArrayRepeat,
+    ArrayGet,
+    ArrayReplace,
 }
 
 /// Whether an operation is of one op.
@@ -276,6 +314,27 @@ const FORMS: &[(IsOp, Form)] = &[
         Operation::is_op::<IsRunInComptimeInterpreterOp>,
         Form::Constant,
     ),
+    (Operation::is_op::<StackAllocationOp>, Form::StackAllocation),
+    (
+        Operation::is_op::<StackAllocLifetimeStartOp>,
+        Form::LifetimeMarker,
+    ),
+    (
+        Operation::is_op::<StackAllocLifetimeEndOp>,
+        Form::LifetimeMarker,
+    ),
+    (Operation::is_op::<PopLoadOp>, Form::Load),
+    (Operation::is_op::<PopStoreOp>, Form::Store),
+    (Operation::is_op::<ArrayGepOp>, Form::ArrayGep),
+    (Operation::is_op::<OffsetOp>, Form::Offset),
+    (Operation::is_op::<PointerToIndexOp>, Form::PointerToIndex),
+    (Operation::is_op::<PointerBitcastOp>, Form::Retype),
+    (Operation::is_op::<RefToPointerOp>, Form::Retype),
+    (Operation::is_op::<PointerConvertOp>, Form::Retype),
+    (Operation::is_op::<ArrayCreateOp>, Form::ArrayCreate),
+    (Operation::is_op::<ArrayRepeatOp>, Form::ArrayRepeat),
+    (Operation::is_op::<ArrayGetOp>, Form::ArrayGet),
+    (Operation::is_op::<ArrayReplaceOp>, Form::ArrayReplace),
 ];
 
 impl Form {
@@ -293,6 +352,26 @@ impl Form {
         matches!(
             self,
             Self::Binary(_) | Self::Compare | Self::Lane(_) | Self::Neg | Self::Not | Self::Cast
+        )
+    }
+
+    /// Whether the form moves values through memory or addresses
+    /// ([`memory`]).
+    const fn is_memory(self) -> bool {
+        matches!(
+            self,
+            Self::StackAllocation
+                | Self::LifetimeMarker
+                | Self::Load
+                | Self::Store
+                | Self::ArrayGep
+                | Self::Offset
+                | Self::PointerToIndex
+                | Self::Retype
+                | Self::ArrayCreate
+                | Self::ArrayRepeat
+                | Self::ArrayGet
+                | Self::ArrayReplace
         )
     }
 }
@@ -386,6 +465,9 @@ impl Site<'_, '_> {
                 })
             }
             (Form::Constant, []) => self.constant(ctx),
+            (form, _) if form.is_memory() => self
+                .lower_memory(ctx, form, &operands)?
+                .map_or_else(|| Err(self.refuse(ctx, "which has no result")), Ok),
             (Form::OperatorCall, _) => Err(self.refuse(
                 ctx,
                 "an operator through a trait bound that elaboration resolves to a `kgen.call`",
@@ -521,11 +603,7 @@ impl Site<'_, '_> {
                     let op = SelectOp::new(ctx, condition, yes, no).get_operation();
                     self.push(ctx, op)
                 };
-                let entry = Operation::get_op::<FuncOp>(self.func, ctx)
-                    .and_then(|func| func.get_entry_block(ctx));
-                let Some(entry) = entry else {
-                    return input_err!(self.loc.clone(), "an `llvm.func` has its entry block");
-                };
+                let entry = self.entry(ctx)?;
                 let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, layout);
                 mem_copy(ctx, self.rewriter, &self.loc, storage, chosen, layout.size);
                 Ok(storage)
@@ -573,6 +651,14 @@ impl Site<'_, '_> {
             .set_insertion_point(OpInsertionPoint::BeforeOperation(self.op));
         *self.traps = true;
         Ok(())
+    }
+
+    /// The entry block of the op's function.
+    fn entry(&self, ctx: &Context) -> Result<Ptr<pliron::basic_block::BasicBlock>> {
+        entry_block(ctx, self.func).map_or_else(
+            || input_err!(self.loc.clone(), "an `llvm.func` has its entry block"),
+            Ok,
+        )
     }
 
     /// Insert `op` and return its one result.

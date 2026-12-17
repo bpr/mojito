@@ -17,11 +17,14 @@ use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::{TypeHandle, TypedHandle};
+use pliron::r#type::{TypeHandle, Typed, TypedHandle};
 use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron_llvm::op_interfaces::AlignableOpInterface;
-use pliron_llvm::ops::{AllocaOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp};
+use pliron_llvm::ops::{
+    AllocaOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp, StoreOp,
+    UndefOp,
+};
 use pliron_llvm::types::{FuncType, PointerType, VoidType};
 
 use mojito_dialect::hlcf::ops::{YieldOp, new_op};
@@ -29,7 +32,7 @@ use mojito_dialect::mojito::cast::UnrealizedConversionCastOp;
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi;
 
-use crate::lower::c_abi_type;
+use crate::lower::{LowerTy, c_abi_type, value_address_space};
 
 /// Insert `op` at the rewriter's insertion point, at `loc`.
 pub fn insert(ctx: &Context, rewriter: &mut impl Rewriter, op: Ptr<Operation>, loc: &Location) {
@@ -115,8 +118,9 @@ pub fn entry_storage(
     alloca.get_result(ctx)
 }
 
-/// `size` bytes copied from `src` to `dest` by `llvm.memcpy`, as the MIR
-/// lowering's `mem_copy` copies them; nothing for none.
+/// `size` bytes copied from `src` to `dest` by `llvm.memcpy`, its overload
+/// named by each operand's address space, as the MIR lowering's
+/// `mem_copy` copies them; nothing for none.
 pub fn mem_copy(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
@@ -131,17 +135,86 @@ pub fn mem_copy(
     let length = integer(ctx, rewriter, loc, 64, size);
     let volatile = integer(ctx, rewriter, loc, 1, 0);
     let void = VoidType::get(ctx).into();
-    let ptr = pointer(ctx);
     let i64_ty = IntegerType::get(ctx, 64, Signedness::Signless).into();
     let i1_ty = IntegerType::get(ctx, 1, Signedness::Signless).into();
-    let memcpy_ty = FuncType::get(ctx, void, vec![ptr, ptr, i64_ty, i1_ty], false);
+    let (dest_ty, src_ty) = (dest.get_type(ctx), src.get_type(ctx));
+    let memcpy_ty = FuncType::get(ctx, void, vec![dest_ty, src_ty, i64_ty, i1_ty], false);
+    let name = format!(
+        "llvm.memcpy.p{}.p{}.i64",
+        value_address_space(ctx, dest),
+        value_address_space(ctx, src)
+    );
     let memcpy = CallIntrinsicOp::new(
         ctx,
-        StringAttr::new("llvm.memcpy.p0.p0.i64".to_string()),
+        StringAttr::new(name),
         memcpy_ty,
         vec![dest, src, length, volatile],
     );
     insert(ctx, rewriter, memcpy.get_operation(), loc);
+}
+
+/// The value at `address` of a value the native ABI holds as `lowered`.
+///
+/// As the MIR lowering's `load_from` reads it: a scalar loaded, an
+/// aggregate's bytes copied into fresh storage at the start of the entry
+/// block `entry`, and a zero-sized value the `llvm.undef` of its type
+/// `empty`.
+pub fn load_value(
+    ctx: &mut Context,
+    rewriter: &mut impl Rewriter,
+    (entry, loc): (Ptr<BasicBlock>, &Location),
+    address: Value,
+    lowered: &LowerTy,
+    empty: TypeHandle,
+) -> Value {
+    match lowered {
+        LowerTy::Scalar(scalar) => {
+            let ty = scalar.handle(ctx);
+            let load = LoadOp::new(ctx, address, ty);
+            insert(ctx, rewriter, load.get_operation(), loc);
+            load.get_result(ctx)
+        }
+        LowerTy::Aggregate { layout, .. } => {
+            let storage = entry_storage(ctx, rewriter, entry, loc, *layout);
+            mem_copy(ctx, rewriter, loc, storage, address, layout.size);
+            storage
+        }
+        LowerTy::ZeroSized => {
+            let undef = UndefOp::new(ctx, empty);
+            insert(ctx, rewriter, undef.get_operation(), loc);
+            undef.get_result(ctx)
+        }
+    }
+}
+
+/// Store `value`, a value the native ABI holds as `lowered`, at `address`.
+///
+/// As the MIR lowering's `store_to` writes it: a scalar stored, an
+/// aggregate's bytes copied from its storage, and nothing for a
+/// zero-sized value.
+pub fn store_value(
+    ctx: &mut Context,
+    rewriter: &mut impl Rewriter,
+    loc: &Location,
+    value: Value,
+    address: Value,
+    lowered: &LowerTy,
+) {
+    match lowered {
+        LowerTy::Scalar(_) => {
+            let store = StoreOp::new(ctx, value, address);
+            insert(ctx, rewriter, store.get_operation(), loc);
+        }
+        LowerTy::Aggregate { layout, .. } => {
+            mem_copy(ctx, rewriter, loc, address, value, layout.size);
+        }
+        LowerTy::ZeroSized => {}
+    }
+}
+
+/// The entry block of the `llvm.func` `func`, if it has one.
+pub fn entry_block(ctx: &Context, func: Ptr<Operation>) -> Option<Ptr<BasicBlock>> {
+    Operation::get_op::<FuncOp>(func, ctx).and_then(|func| func.get_entry_block(ctx))
 }
 
 /// Give region `index` of `op` one block ending in `hlcf.yield`, and

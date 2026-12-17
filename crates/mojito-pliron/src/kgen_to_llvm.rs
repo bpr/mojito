@@ -10,22 +10,28 @@
 //! Upstream runs six passes, in order; the pipeline runs those that have
 //! content, and leaves each other out until the entry that gives it some.
 //! They share one type converter ([`type_converter::TypeConverter`]),
-//! built from the module's declarations before the first runs:
+//! built from the module's declarations before the first runs, and the
+//! `invoke` thunks of the module's function values ([`thunks::Thunks`]):
 //!
 //! 1. `lower-kgen-to-llvm` ([`lower_kgen_to_llvm`]): functions, their
-//!    signatures, their returns, and their calls.
+//!    signatures, their returns, and their calls; the `kgen.struct` ops,
+//!    the `mojito.field_get` gap, and the `mojito.closure_make` gap.
 //! 2. `legalize-pop-operations`: left out (R3194).
 //! 3. `lower-global-pop-to-llvm` ([`lower_global_pop_to_llvm`]): the
 //!    constants whose data is a global, `pop.global_constant` and a
-//!    pointer or aggregate `kgen.param_constant`.
+//!    pointer, aggregate, or function value `kgen.param_constant`.
 //! 4. `lower-pop-to-llvm` ([`lower_pop_to_llvm`]): the scalar `pop` ops,
-//!    MLIR's `index` ops, the `mojito.not` gap, and the scalar and
-//!    zero-sized constants.
+//!    MLIR's `index` ops, the `mojito.not` gap, the scalar and zero-sized
+//!    constants, and the memory, address, and `pop.array` ops.
 //! 5. `lower-control-flow` ([`lower_control_flow`]): the structured
 //!    `hlcf` region ops and `lit.try`, with their branching terminators,
 //!    to blocks and branches.
 //! 6. `reconcile-unrealized-casts`
 //!    ([`mojito_dialect::reconcile_unrealized_casts`]).
+//!
+//! Before them, `guard-pointer-offsets` ([`guard_pointer_offsets`]) checks
+//! each address a `pop.offset` derives before its first use, as the MIR
+//! lowering's pointer guards do; upstream has no such check.
 //!
 //! The legality check ([`legality`]) allows only `llvm` and `builtin` ops,
 //! types, and attributes: the first other op is refused by name, as an op
@@ -35,14 +41,17 @@
 //! verifies its module: the IR between the passes is mixed.
 
 pub mod constants;
+pub mod guard_pointer_offsets;
 pub mod legality;
 pub mod llvm_lowering_utils;
 pub mod lower_control_flow;
 pub mod lower_global_pop_to_llvm;
 pub mod lower_kgen_to_llvm;
 pub mod lower_pop_to_llvm;
+pub mod thunks;
 pub mod type_converter;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -67,11 +76,13 @@ use mojito_native::native::mono::SpecializedProgram;
 use mojito_native::native::target::NativeTarget;
 
 use crate::{CompileOptions, FnMeta, NativeModule, PlironError, PlironErrorKind, verify_module};
+use guard_pointer_offsets::GuardPointerOffsetsPass;
 use legality::{LlvmLegality, LlvmOps};
 use lower_control_flow::LowerControlFlowPass;
 use lower_global_pop_to_llvm::LowerGlobalPopToLlvmPass;
 use lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use lower_pop_to_llvm::LowerPopToLlvmPass;
+use thunks::Thunks;
 use type_converter::TypeConverter;
 
 /// Lower `module`, a concrete program's `builtin.module` of `kgen.func`
@@ -95,12 +106,15 @@ pub fn lower_to_llvm(
     let converter = TypeConverter::from_module(ctx, module, target)
         .map(Rc::new)
         .map_err(|error| refusal(ctx, error))?;
+    let thunks = Rc::new(RefCell::new(Thunks::default()));
     let mut passes = Passes::default();
+    passes.add_pass(GuardPointerOffsetsPass::new(Rc::clone(&converter)));
     passes.add_pass(LowerKgenToLlvmPass::new(
         Rc::clone(&converter),
         exported.iter().map(ToString::to_string).collect(),
+        Rc::clone(&thunks),
     ));
-    passes.add_pass(LowerGlobalPopToLlvmPass::new(Rc::clone(&converter)));
+    passes.add_pass(LowerGlobalPopToLlvmPass::new(Rc::clone(&converter), thunks));
     passes.add_pass(LowerPopToLlvmPass::new(Rc::clone(&converter)));
     passes.add_pass(LowerControlFlowPass::nested(converter));
     passes.add_pass(LegalityCheckPass::new(legality::OPS_PASS_NAME, LlvmOps));

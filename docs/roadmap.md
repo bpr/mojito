@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3211**.
+Next free ID: **R3214**.
 
 ## Ordered Work
 
@@ -1158,48 +1158,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3193 No pass lowers memory, aggregate, or array ops**
-
-  `pop.stack_allocation` and its lifetime markers, `pop.load`,
-  `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`,
-  `lit.ref.to_pointer`, `pop.offset`, `pop.pointer_to_index`, the
-  `kgen.struct` ops, the `pop.array` ops, and the
-  `mojito.pointer_convert`, `mojito.field_get`, and `mojito.closure_make`
-  gaps stay in the body.
-  - Convert each to `llvm.alloca`, `llvm.load`, `llvm.store`,
-    `llvm.getelementptr`, and the `llvm` aggregate ops, laid out by the
-    native ABI, as `lower/places.rs` and `lower/ctors.rs` do.
-  - A block argument `lower-control-flow` leaves carrying an address
-    derives from no `pop.offset`, as the MIR lowering's `bind_carried`
-    assumes, so the pointer-guard facts that lowering's `EdgeFacts` keeps
-    along region edges need their own equivalent here.
-  - A function value's constant, a `kgen.param_constant` or
-    `pop.global_constant` of a `#kgen.func.symbol` (MIR's
-    `Const::Function`), is a callable whose `invoke` thunk the MIR
-    lowering's `ModuleShared::ensure_thunk` builds from the target's
-    `FnSignature`, as for `mojito.closure_make`.
-    `lower-global-pop-to-llvm` refuses it naming this entry
-    (`FUNCTION_VALUES` in `kgen_to_llvm/lower_global_pop_to_llvm.rs`).
-    Only `lower-kgen-to-llvm` knows each function's signature, so the
-    later passes need it shared.
-  - Probe: `--native-lowering dialects` refuses 2,165 of the 2,178 parity
-    fixtures for this entry's ops (2026-12-16): `pop.stack_allocation`
-    first in 1,817, among them `assets/ok/hello_world.mojo`;
-    `mojito.pointer_convert`, `kgen.struct_gep` (upstream's
-    `kgen.struct.gep`), `mojito.field_get`, `kgen.struct_create`,
-    `pop.pointer_bitcast`, and `pop.stack_alloc_lifetime_end` in the
-    rest, among them `assets/ok/mlir_fastmath_flags.mojo` and
-    `assets/runtime_error/int_truediv_zero_divisor.mojo`.
-  - Probe: ten parity fixtures are refused for a function value's thunk,
-    among them `assets/ok/instance_method_value.mojo`,
-    `assets/ok/comptime_function_symbol_value.mojo`, and
-    `assets/ok/function_value_array_display.mojo`.
-  - Sweep: eight `REFUSALS` rows of `tests/heavy/dialect_path.rs` name
-    this entry. Delete each, and bump `DIALECT_RUNS`, when no fixture is
-    refused for it.
-  - Depends on R3187.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3194 No pass lowers a SIMD op**
 
   `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`,
@@ -1215,11 +1173,18 @@ release carries it.
   - Probe: 55 `assets/ok` concrete programs hold a lane op over multi-lane
     lanes (census planning R3191), among them
     `assets/ok/simd_wide_widths.mojo` and `assets/ok/float16_semantics.mojo`.
-  - Sweep: the `pop.simd_select` and `pop.simd_extractelement` rows of
-    `REFUSALS` in `tests/heavy/dialect_path.rs` name this entry, for
-    three parity fixtures refused before any memory op (2026-12-16).
-    Delete each, and bump `DIALECT_RUNS`, when no fixture is refused for
-    it.
+  - Probe: `--native-lowering dialects` refuses 204 parity fixtures
+    first for these ops (2026-12-16): `pop.simd_insertelement` in 106,
+    among them `assets/ok/simd_shuffle.mojo`; `pop.simd_select` in 31;
+    `pop.simd_extractelement` in 30; `pop.bitcast` in 20, among them
+    `assets/ok/memory_bitcast.mojo`; `pop.simd_splat` in 10; and
+    `pop.simd_shuffle`, `pop.simd_reduce_and`, and `pop.cast` in the
+    rest, as are a multi-lane `pop.sub` in
+    `assets/ok/mlir_fastmath_flags.mojo` and `pop.fma` in
+    `assets/ok/comptime_float_literal_binding.mojo`.
+  - Sweep: ten rows of `REFUSALS` in `tests/heavy/dialect_path.rs` name
+    this entry. Delete each, and bump `DIALECT_RUNS`, when no fixture is
+    refused for it.
   - Depends on R3191.
   - Model: Opus, Not Planned.
 
@@ -1230,10 +1195,15 @@ release carries it.
   in the body.
   - Convert each as `lower/atomics.rs` and `lower/externs.rs` do, declaring
     each external symbol once in the module.
-  - Sweep: the `pop.call_llvm_intrinsic` and `pop.external_call` rows of
-    `REFUSALS` in `tests/heavy/dialect_path.rs` name this entry, for five
-    parity fixtures refused before any memory op (2026-12-16). Delete
-    each, and bump `DIALECT_RUNS`, when no fixture is refused for it.
+  - Probe: `--native-lowering dialects` refuses 1,950 of the 2,178
+    parity fixtures first for these ops (2026-12-16): `pop.external_call`
+    in 1,082, among them `assets/ok/pointer_address_space_shared.mojo`;
+    `pop.atomic_rmw` in 851, among them `assets/ok/hello_world.mojo`;
+    and `pop.call_llvm_intrinsic` in 17.
+  - Sweep: the `pop.atomic_rmw`, `pop.call_llvm_intrinsic`, and
+    `pop.external_call` rows of `REFUSALS` in
+    `tests/heavy/dialect_path.rs` name this entry. Delete each, and bump
+    `DIALECT_RUNS`, when no fixture is refused for it.
   - Depends on R3187.
   - Model: Opus, Not Planned.
 
@@ -1250,7 +1220,17 @@ release carries it.
     legality check's refusal by name.
   - Probe: 16 of 2,073 concrete programs hold them (census planning
     R3187).
-  - Depends on R3193.
+  - Probe: `--native-lowering dialects` refuses 15 parity fixtures first
+    for them (2026-12-16): `pop.variant_bitcast` in 9, among them
+    `assets/ok/implicit_conversion_own_parameters.mojo`;
+    `kgen.variant_create` in 5, among them
+    `assets/ok/variant_nominal_string_payload.mojo`; and
+    `mojito.variant_tag` in one.
+  - Sweep: the `pop.variant_bitcast`, `kgen.variant_create`, and
+    `mojito.variant_tag` rows of `REFUSALS` in
+    `tests/heavy/dialect_path.rs` name this entry. Delete each, and bump
+    `DIALECT_RUNS`, when no fixture is refused for it.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3196 The dialect path emits no debug info**
@@ -14350,6 +14330,23 @@ follow-ups the landed producer stages filed come last.
     rather than at each call.
   - Depends on nothing.
   - Model: Fable, Not Planned.
+
+- [ ] **R3211 MIR's struct field address drops its container's address
+  space**
+
+  MIR types the address `kgen.struct.gep` computes in the generic address
+  space whatever its container's, where upstream's `kgen.struct.gep`
+  keeps the container's, so the lowering through the dialects casts each
+  such address back (`struct_gep` in
+  `crates/mojito-pliron/src/kgen_to_llvm/lower_kgen_to_llvm/aggregates.rs`).
+  - Probe: `assets/ok/pointer_address_space_shared.mojo`, whose
+    `!kgen.pointer<Pair, 3>` field address is a `!kgen.pointer<Int>` in
+    its concrete program (`mojito emit-mir`).
+  - Lever: type the field address in its container's address space where
+    MIR lowers a field projection, then drop the cast.
+  - Found landing R3193 (2026-12-16).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3157 Two MIR origin forms have no upstream origin attribute**
 

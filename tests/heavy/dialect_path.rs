@@ -23,27 +23,29 @@ use crate::{vm_run, vm_trap};
 
 /// The fixtures whose run through the dialects matches their parity row.
 /// A fixture that starts to lower bumps it.
-const DIALECT_RUNS: usize = 1;
+const DIALECT_RUNS: usize = 3;
 
 /// Each cause the pipeline refuses a parity fixture for, as a text its
 /// refusal holds, with the open roadmap entry that owns it. A cause no
 /// fixture is refused for any more fails the sweep until its row is
 /// deleted.
 const REFUSALS: &[(&str, &str)] = &[
-    ("`pop.stack_allocation`", "R3193"),
-    ("`pop.stack_alloc_lifetime_end`", "R3193"),
-    ("`pop.pointer_bitcast`", "R3193"),
-    ("`kgen.struct_create`", "R3193"),
-    ("`kgen.struct_gep`", "R3193"),
-    ("`mojito.field_get`", "R3193"),
-    ("`mojito.pointer_convert`", "R3193"),
-    // A function value's constant, whose `invoke` thunk the callable
-    // values' lowering builds.
-    ("whose `invoke` thunk", "R3193"),
     ("`pop.simd_select`", "R3194"),
     ("`pop.simd_extractelement`", "R3194"),
+    ("`pop.simd_insertelement`", "R3194"),
+    ("`pop.simd_splat`", "R3194"),
+    ("`pop.simd_shuffle`", "R3194"),
+    ("`pop.simd_reduce_and`", "R3194"),
+    ("`pop.bitcast`", "R3194"),
+    ("`pop.cast`", "R3194"),
+    ("`pop.sub`", "R3194"),
+    ("`pop.fma`", "R3194"),
+    ("`pop.atomic_rmw`", "R3195"),
     ("`pop.call_llvm_intrinsic`", "R3195"),
     ("`pop.external_call`", "R3195"),
+    ("`pop.variant_bitcast`", "R3208"),
+    ("`kgen.variant_create`", "R3208"),
+    ("`mojito.variant_tag`", "R3208"),
     // The fixtures that do not elaborate, which no native path lowers.
     ("passes no result slot", "R3180"),
     ("_DictEntryIter", "R3204"),
