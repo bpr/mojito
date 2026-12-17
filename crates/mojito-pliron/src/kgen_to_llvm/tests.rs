@@ -29,8 +29,8 @@ use mojito_checked::declaration::{
     FunctionDeclaration, FunctionProvenance, InlineLevel, StructDeclaration,
 };
 use mojito_mir::mir::{
-    ErrorSlot, LoweredMir, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirLoc, MirOp, MirProgram, MirTerm, Reg, SourcePoint, TryLabel,
+    Const, ErrorSlot, LoweredMir, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction,
+    MirHandler, MirInstr, MirLoc, MirOp, MirProgram, MirTerm, Reg, SourcePoint, TryLabel,
 };
 use mojito_native::native::target::{NativeTarget, Triple};
 use mojito_types::symbol_ref::SymbolRef;
@@ -215,6 +215,46 @@ fn a_leftover_op_is_refused_by_name() {
         refusal(program),
         "`mojito.store_to_mem`, which no pass of the lowering to LLVM converts"
     );
+}
+
+/// An op no pass converts is refused at its own place in the source,
+/// whether a cast of its operand survives (`mojito.store_to_mem`) or it
+/// leaves nothing to reconcile (`kgen.param_assert`).
+#[test]
+fn a_leftover_op_is_refused_at_its_source_location() {
+    let store = MirInstr::StoreToMem {
+        dest: Reg(1),
+        src: Reg(0),
+    };
+    let assertion = MirInstr::ComptimeAssert {
+        value: Const::Bool(true),
+        message: None,
+        spliced: false,
+    };
+    for (leftover, defined, name) in [
+        (store, vec![(1, reference(index()))], "mojito.store_to_mem"),
+        (assertion, Vec::new(), "kgen.param_assert"),
+    ] {
+        let mut program = structured(
+            vec![index()],
+            Ty::none(),
+            &defined,
+            Vec::new(),
+            MirTerm::Return(None),
+        );
+        let span = SourceSpan::new(Some("/build/probe.mojo".to_string()), (3, 9));
+        program.functions[0].1.body.instrs =
+            vec![MirOp::new(leftover, Some(MirLoc::from(span.clone())))];
+        let error = lower(program).unwrap_err();
+        let PlironErrorKind::Unsupported { construct } = error.kind else {
+            panic!("refused other than by name: {}", error.kind);
+        };
+        assert_eq!(
+            construct,
+            format!("`{name}`, which no pass of the lowering to LLVM converts")
+        );
+        assert_eq!(error.location, Some(span), "{name}");
+    }
 }
 
 /// R3193's probe: a stack slot is an entry-block `llvm.alloca` that a

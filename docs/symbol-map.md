@@ -3039,8 +3039,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   each function and the `invoke` thunks the passes intern by
   `lower::thunk_function`, which `ModuleShared::ensure_thunk` shares;
   `lower::lane_suffix` names an intrinsic's lane for both lowerings;
-  `legality::{LlvmOps, LlvmLegality}` are
-  the checks before and after the reconciliation. Its signatures come from `lower::native_signature`,
+  `legality::LlvmLegality` is the check of the finished module, and
+  `legality::LeftoverOpFirst` has a refusing pass name the op no pass
+  converted. Its signatures come from `lower::native_signature`,
   which `declare_function` shares, fed by
   `mir::{Signature::param_ty_with, parameter_bindings_of,
   address_parameters_of}`. Its calls (`lower_kgen_to_llvm/calls.rs`)

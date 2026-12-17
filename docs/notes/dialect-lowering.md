@@ -257,12 +257,16 @@ production path. Retiring that lowering is step 5's decision.
      `check_dialect_legality` (R3199).
    - Each pass's illegal ops are named, so a refusal says which op no pass
      converted, as upstream's does.
-   - The ops are checked where the passes left out would run, before
-     `reconcile-unrealized-casts`, with the cast legal as MLIR's builtin
-     cast is to a partial conversion. A program holding an op no pass
-     converts is refused naming that op, never the cast at the function's
-     entry its operand still passes through. The whole module, types and
-     attributes included, is checked after the reconciliation.
+   - A program holding an op no pass converts is refused naming that op,
+     never the cast at the function's entry its operand still passes
+     through. Since R3222 (2026-12-17) the op is looked for only once
+     `reconcile-unrealized-casts` or the check refuses, with the cast legal
+     as MLIR's builtin cast is to a partial conversion
+     (`legality::LeftoverOpFirst`); until then each function's ops were
+     walked before its reconciliation.
+   - The one walk of the whole module, types and attributes included, runs
+     after the reconciliation and before `convert-debuginfo-to-llvm`, which
+     changes locations alone and leaves no span to place a refusal at.
    - Landed 2026-12-16 (R3187): `benchmarks/compile/empty.mojo` lowers to
      two `llvm.func`s and passes; `assets/ok/hello_world.mojo` is refused
      naming `kgen.param_constant` (`tests/dialect_lowering_test.rs`).
@@ -358,7 +362,7 @@ Depends.
 | Trap blocks | R3219 (landed 2026-12-17) | A check the passes write, of a pointer, a zero divisor, a lane index, or a variant's tag, is one `mojito.trap_if` naming its trap category (`llvm_lowering_utils::trap_if`), in place of an `hlcf.if` whose region calls `mjrt_trap`. `lower-control-flow` lowers each, once the regions are blocks, to an `llvm.cond_br` at the check's location, into the function's one block for that category, as the MIR lowering's `trap_block` shares it. The focused lane now measures 1.58 time and 1.67 heap (§Measurement, "What R3219 saved"). |
 | Casts between passes | R3220 (landed 2026-12-17) | A value has one cast to each type its readers need, written where the value is defined, as MLIR's driver materializes one, and no cast is of another cast (`llvm_lowering_utils::{cast, replace_uses}`). A reader whose lowering asks no more of an operand than its LLVM type, or its scalar, reads the value itself (`kgen_to_llvm/operand_reads.rs`), where MLIR writes the cast. ×16 peaks at 247,648 ops, 18,117 of them casts, and the focused lane measures 1.53 time and 1.13 heap, so the heap half of criterion 3 is met there. Over 539 programs at `O0` the object files are byte-identical (§Measurement, "What R3220 saved"). |
 | Nested passes | R3221 (landed 2026-12-17) | `lower-pop-to-llvm`, `lower-control-flow`, the op legality check, and `reconcile-unrealized-casts` run as one group on each `llvm.func` (`kgen_to_llvm::on_each_function`), so none changes the module. `pop.external_call` converts in `lower-global-pop-to-llvm` (`lower_global_pop_to_llvm/externs.rs`), as upstream's does, and that pass declares `mjrt_trap` for the checks `lower-pop-to-llvm` will write (`lower_pop_to_llvm::traps`). ×16 lowers in 680 ms rather than 731. The group does not gather a function's ops (§Measurement, "What R3221 saved"). Over 272 programs at `O0` the object files are byte-identical. |
-| One legality walk | R3222 | Ask for a leftover op only when the reconciliation refuses. |
+| One legality walk | R3222 (landed 2026-12-17) | `llvm-legality-ops` is gone: `legality::LeftoverOpFirst` looks for a leftover op only once `reconcile-unrealized-casts` or `llvm-legality` refuses, so a refusal keeps its words. `llvm-legality` runs before `convert-debuginfo-to-llvm`, so it also keeps its source location. ×16 lowers in 657 ms rather than 682 (§Measurement, "What R3222 saved"). |
 | Step 5's stages | R3218 | Plan the stages that end the import from MIR, and file them. |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 | Measure how uniform the hand-written definitions are; decide. |
@@ -368,7 +372,8 @@ Depends.
 
 R3197 measured exit criterion 3 on 2026-12-17, R3216 again the same day
 after R3214, R3215, and its own changes, and R3219, R3220, and R3221 the
-focused lane after theirs, with step 2's harness
+focused lane after theirs, which is the table below; R3222 measured ×16
+alone. Each used step 2's harness
 (`hlcf-dialect.md` §Measurement), extended by a second comparison:
 `examples/pliron_dialect.rs`'s `mir` and `dialects` modes and
 `scripts/bench-pliron-dialect run --comparison lowering`.
@@ -422,24 +427,23 @@ time strictly below 1.20, memory strictly below 1.30.
 | `trait_defaults` ×32 | 1,034.5 | 1,461.9 | 1.41 (1.38 to 1.44) | 251,546 / 284,718 | 1.13 | time fail, heap pass |
 | All thirteen, summed per run | 1,718.5 | 2,432.8 | 1.41 (1.41 to 1.42) | 251,546 / 284,718 | 1.13 | time fail, heap pass |
 
-Median phase times on ×16, in milliseconds (430 functions; 187,063
-imported ops; final modules of 210,037 ops from MIR and 216,360 through
-the dialects):
+Median phase times on ×16 after R3222, in milliseconds (five runs; 430
+functions; 187,063 imported ops; final modules of 210,037 ops from MIR and
+216,360 through the dialects):
 
 | Phase | Dialects | MIR |
 |---|---|---|
-| `import` | 142 | |
+| `import` | 138 | |
 | `guard-pointer-offsets` | 31 | |
-| `lower-kgen-to-llvm` | 109 | |
+| `lower-kgen-to-llvm` | 108 | |
 | `lower-global-pop-to-llvm` | 17 | |
-| `lower-pop-to-llvm` | 131 | |
-| `lower-control-flow` | 42 | |
-| `llvm-legality-ops` | 6 | |
+| `lower-pop-to-llvm` | 129 | |
+| `lower-control-flow` | 41 | |
 | `reconcile-unrealized-casts` | 1 | |
-| `convert-debuginfo-to-llvm` | 28 | |
-| `llvm-legality` | 27 | |
-| `verify-module` | 141 | 110 |
-| Everything | 680 | 491 |
+| `llvm-legality` | 26 | |
+| `convert-debuginfo-to-llvm` | 24 | |
+| `verify-module` | 138 | 110 |
+| Everything | 657 | 487 |
 
 ### Corpus lane
 
@@ -674,29 +678,45 @@ checks and `lower-kgen-to-llvm`'s and `lower-global-pop-to-llvm`'s ops, goes
 to the arena's end. Verifying the copy takes 106 to 115 ms the first time,
 so about 30 ms of the verification is still the scatter.
 
+### What R3222 saved
+
+On ×16 alone, medians of five alternating runs, with the MIR lowering at
+487 ms and 126,137 KiB:
+
+| ×16 | Before | After |
+|---|---|---|
+| Lowering, ms | 682 | 657 |
+| Time ratio | 1.40 | 1.35 |
+| Heap peak, KiB | 143,316 | 143,316 |
+| `llvm-legality-ops`, ms | 6 | none |
+| `llvm-legality`, ms | 26 | 26 |
+
+The walk itself was 6 ms of the 25; the rest is spread over the other
+phases, within a few ms each.
+
 ### Where the rest goes
 
-On ×16 the dialect path takes 189 ms more than the MIR path's 491, 0.38
+On ×16 the dialect path takes 170 ms more than the MIR path's 487, 0.35
 of it, where the budget is 0.20:
 
 | Cause | ms | Share of the MIR lowering | Entry |
 |---|---|---|---|
-| The import from MIR, which upstream's pipeline has no counterpart for | 142 | 0.29 | R3218 |
-| The two legality walks | 34 | 0.07 | R3222 |
-| The final verification, beyond the MIR path's 110 ms | 30 | 0.06 | none: Pliron's one op arena |
-| `convert-debuginfo-to-llvm` | 28 | 0.06 | R3223 |
-| The conversions, 332 ms with the reconciliation, beyond the 381 ms the MIR path lowers in | -49 | -0.10 | |
+| The import from MIR, which upstream's pipeline has no counterpart for | 138 | 0.28 | R3218 |
+| The one legality walk, which the MIR path has no counterpart for | 26 | 0.05 | none: the check of the finished module |
+| The final verification, beyond the MIR path's 110 ms | 28 | 0.06 | none: Pliron's one op arena |
+| `convert-debuginfo-to-llvm` | 24 | 0.05 | R3223 |
+| The conversions, 327 ms with the reconciliation, beyond the 377 ms the MIR path lowers in | -50 | -0.10 | |
 
 - **The verification** takes longer over nearly as many ops, 216,360 to
   the MIR path's 210,037. Pliron keeps every op of a context in one arena,
   where MLIR allocates each, so an op a later pass inserts sits far from
   its neighbors, and upstream's nesting does not change that ("What R3221
-  saved"). Copying the module to gather it costs more than the 30 ms it
+  saved"). Copying the module to gather it costs more than the 28 ms it
   saves, so no entry owns the cause.
 - **The import alone is over the budget**, so criterion 3 cannot be met
   while the path builds its module from MIR.
 
-The rows sum to 185 ms; the rest is between the phases.
+The rows sum to 166 ms; the rest is between the phases.
 
 The heap is 1.13 times the MIR path's on the focused lane, within the
 budget of 1.30:

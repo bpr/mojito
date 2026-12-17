@@ -1216,23 +1216,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3222 The lowering through the dialects walks the finished module
-  for legality twice**
-
-  `llvm-legality-ops` runs on each function before its
-  `reconcile-unrealized-casts` only so a leftover op is refused by its own
-  name rather than as a surviving cast, and `llvm-legality` then checks
-  every op again with its types and attributes.
-  - Probe: the two take 6 and 26 ms on `trait_defaults` ×16, 0.07 of the
-    MIR lowering.
-  - Lever: ask for the leftover op only when the reconciliation refuses,
-    and keep the one full check.
-  - A refusal must keep the words it has today
-    (`crates/mojito-pliron/src/kgen_to_llvm/legality.rs`).
-  - Found while landing R3216 (2026-12-17).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3218 The lowering through the dialects imports its module from MIR,
   where upstream's reads the IR its elaborator built, and no entry owns the
   stages that would end the import**

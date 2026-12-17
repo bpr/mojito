@@ -2223,5 +2223,7 @@ layouts, and op forms: 1.63 and 1.73. R3219 shared one trap block per
 category in a function: 1.53 and 1.67. R3220 wrote one cast per value and
 type, and none for a reader that needs only the value's LLVM type or
 scalar: 1.50 and 1.14. R3221 ran the three passes upstream nests on one
-function at a time: 1.38 and 1.14. Of what is left, the import from MIR is
-0.29 in time, more than the budget allows in all (R3218).
+function at a time: 1.38 and 1.14. R3222 walked the finished module for
+legality once rather than twice: 1.35 and 1.14, with the focused lane not
+run again. Of what is left, the import from MIR is 0.28 in time, more than
+the budget allows in all (R3218).

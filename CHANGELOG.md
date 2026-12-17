@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects walked every op for legality before
+  its casts were reconciled, so that a leftover op was refused by name, and
+  again at the end. It now looks for a leftover op only once a pass
+  refuses, and walks the finished module once. A refusal keeps its words
+  and its source location. A 16-fold `trait_defaults` lowers in 1.35 times
+  the MIR-to-LLVM lowering's time rather than 1.40 (R3222).
+
 - The lowering through the dialects ran `lower-pop-to-llvm` and
   `reconcile-unrealized-casts` over the whole module, where upstream runs
   them with `lower-control-flow` on one function at a time. The three now

@@ -65,10 +65,12 @@
 //!
 //! The legality check ([`legality`]) allows only `llvm` and `builtin` ops,
 //! types, and attributes: the first other op is refused by name, as an op
-//! no pass converted. A function's ops are checked where the passes left
-//! out would run, before its `reconcile-unrealized-casts`, and the whole
-//! module after the last pass.
-//! The module verifies once, after the check, as [`crate::compile`]
+//! no pass converted. It walks the module once, before
+//! `convert-debuginfo-to-llvm`, which changes locations alone, so a
+//! refusal keeps its place in the source. A cast that survives
+//! `reconcile-unrealized-casts` is refused there, as the op that left it
+//! when there is one ([`legality::LeftoverOpFirst`]).
+//! The module verifies once, after the last pass, as [`crate::compile`]
 //! verifies its module: the IR between the passes is mixed.
 
 pub mod constants;
@@ -113,7 +115,7 @@ use crate::pipeline::timing;
 use crate::{CompileOptions, FnMeta, LoweredModule, PlironError, PlironErrorKind, verify_module};
 use debug_info_to_llvm::DebugInfoToLlvmPass;
 use guard_pointer_offsets::GuardPointerOffsetsPass;
-use legality::{LlvmLegality, LlvmOps};
+use legality::{LeftoverOpFirst, LlvmLegality};
 use llvm_lowering_utils::declares;
 use lower_control_flow::LowerControlFlowPass;
 use lower_global_pop_to_llvm::LowerGlobalPopToLlvmPass;
@@ -172,19 +174,15 @@ pub fn lower_to_llvm(
         LowerControlFlowPass::new(converter),
     ));
     function_passes.add_pass(Timed(
-        legality::OPS_PASS_NAME,
-        LegalityCheckPass::new(legality::OPS_PASS_NAME, LlvmOps),
-    ));
-    function_passes.add_pass(Timed(
         reconcile_unrealized_casts::PASS_NAME,
-        ReconcileUnrealizedCastsPass,
+        LeftoverOpFirst(ReconcileUnrealizedCastsPass),
     ));
     passes.add_pass(on_each_function(function_passes));
-    passes.add_pass(Timed(debug_info_to_llvm::PASS_NAME, DebugInfoToLlvmPass));
     passes.add_pass(Timed(
         legality::PASS_NAME,
-        LegalityCheckPass::new(legality::PASS_NAME, LlvmLegality),
+        LeftoverOpFirst(LegalityCheckPass::new(legality::PASS_NAME, LlvmLegality)),
     ));
+    passes.add_pass(Timed(debug_info_to_llvm::PASS_NAME, DebugInfoToLlvmPass));
     passes
         .run(module.get_operation(), ctx, &mut AnalysisManager::default())
         .map_err(|error| refusal(ctx, error))?;
