@@ -14,7 +14,8 @@
 //! aggregate ops' in [`aggregate`], the scalar ops' in [`scalar`], the
 //! lifecycle ops' in [`lifecycle`], the variant reads' in [`variant`], the
 //! atomic, external-call, and LLVM-intrinsic ops' in [`foreign`], and the
-//! lowering passes' conversion cast in [`cast`].
+//! lowering passes' conversion cast in [`cast`] and run-time check in
+//! [`trap`].
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -35,6 +36,7 @@ pub mod foreign;
 pub mod lifecycle;
 pub mod memory;
 pub mod scalar;
+pub mod trap;
 pub mod variant;
 
 pliron::dict_key!(

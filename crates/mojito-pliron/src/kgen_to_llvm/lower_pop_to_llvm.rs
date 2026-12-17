@@ -48,9 +48,9 @@
 //!   operands' and result's vector or lane types.
 //!
 //! An integer division or remainder that the VM traps on a zero divisor
-//! traps in an `hlcf.if` on that divisor, whose `then` region calls
-//! `mjrt_trap`, as the MIR lowering's trap block does; `lower-control-flow`
-//! turns it into blocks. `mjrt_trap` is declared once in the module.
+//! traps by a `mojito.trap_if` on that divisor, which `lower-control-flow`
+//! turns into a branch to the function's trap block, as the MIR lowering's
+//! is. `mjrt_trap`, which that block calls, is declared once in the module.
 //!
 //! A `mojito.operator_call`, an operator through a trait bound that
 //! elaboration resolves to a call, is refused as an elaboration bug.
@@ -722,7 +722,7 @@ impl Site<'_, '_> {
 
     /// Trap with `category` when `condition` holds, or when any lane of
     /// an `<N x i1>` `condition` does ([`trap_if`]), as the MIR lowering's
-    /// trap block does.
+    /// `emit_trap_guard` does.
     fn trap_if(
         &mut self,
         ctx: &mut Context,
@@ -734,7 +734,7 @@ impl Site<'_, '_> {
         } else {
             self.any_lane(ctx, condition)?
         };
-        trap_if(ctx, self.rewriter, &self.loc, condition, category)?;
+        trap_if(ctx, self.rewriter, &self.loc, condition, category);
         *self.traps = true;
         Ok(())
     }

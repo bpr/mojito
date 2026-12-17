@@ -27,10 +27,11 @@
 //!   checked, as a loop body runs again after a call.
 //!
 //! A check calls `mjrt_pointer_status` on the generic address of the
-//! offset's pointer and traps through `mjrt_trap` in an `hlcf.if` on a
-//! dangling (1) or freed (2) status, with the VM's trap category;
-//! `lower-control-flow` turns each `hlcf.if` into blocks. Both runtime
-//! functions are declared once in the module.
+//! offset's pointer and traps by a `mojito.trap_if` on a dangling (1) or
+//! freed (2) status, with the VM's trap category; `lower-control-flow`
+//! branches from each to the function's one block for its category, which
+//! calls `mjrt_trap`. Both runtime functions are declared once in the
+//! module.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -294,7 +295,7 @@ impl Guards<'_> {
             let failed = ICmpOp::new(ctx, ICmpPredicateAttr::EQ, status, code).get_operation();
             insert(ctx, &mut self.rewriter, failed, &loc);
             let failed = failed.deref(ctx).get_result(0);
-            trap_if(ctx, &mut self.rewriter, &loc, failed, category)?;
+            trap_if(ctx, &mut self.rewriter, &loc, failed, category);
         }
         self.guarded = true;
         Ok(())

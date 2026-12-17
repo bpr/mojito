@@ -1072,6 +1072,15 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         entry: "R3186",
         malformed_tests: &["reconcile_unrealized_casts::tests::a_cast_of_no_result_is_refused"],
     },
+    DialectOp {
+        name: "mojito.trap_if",
+        form: "no MIR form: a run-time check a lowering pass writes, whose trap block `lower-control-flow` shares",
+        entry: "R3219",
+        malformed_tests: &[
+            "mojito::trap::tests::a_trap_on_another_condition_is_refused",
+            "mojito::trap::tests::a_trap_without_its_category_is_refused",
+        ],
+    },
 ];
 
 /// One registered op.

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects gave each run-time check, of a pointer,
+  a zero divisor, a lane index, or a `Variant`'s tag, a region that calls
+  `mjrt_trap`, so each became blocks of its own. A check is now one
+  `mojito.trap_if` naming its trap category, and `lower-control-flow`
+  branches from it to one block per category in each function, as the
+  MIR-to-LLVM lowering does. The two paths' modules now hold the same
+  number of calls and conditional branches on a 16-fold `trait_defaults`.
+  The path costs 1.58 times the MIR-to-LLVM lowering's time rather than
+  1.67, and 1.67 times its heap rather than 1.73 (R3219).
+
 - The lowering through the dialects gave every op a copy of its source
   location, call chain included, and worked out types, struct layouts, and
   each op's form again at every op. Each location is now held once in the

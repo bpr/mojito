@@ -2990,7 +2990,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   ops, and `mojito.not` by the `lower::ScalarTy` of their operands as
   `lower/binops.rs`, `lower/arith.rs`, `FnLowering::lower_pop`,
   `lower_simd_cast`, and `lower_select` do (`lower_pop_to_llvm/arith.rs`), trapping a zero
-  divisor in an `hlcf.if` that calls `mjrt_trap`, and the memory,
+  divisor by a `mojito.trap_if`, and the memory,
   address, and `pop.array` ops as `lower/places.rs`, `lower/pointers.rs`,
   and `lower/ctors.rs` do (`lower_pop_to_llvm/memory.rs`), and the
   `pop.simd` ops, `pop.bitcast`, and the lane ops over multi-lane lanes as
@@ -3011,7 +3011,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `lower_control_flow::{LowerControlFlowPass, PASS_NAME}` its
   `lower-control-flow`, which lowers the structured region ops and
   `lit.try` to blocks and branches by `hlcf::control_flow_tree`, copying
-  an aggregate along each edge as `lower/regions.rs`'s carriers do.
+  an aggregate along each edge as `lower/regions.rs`'s carriers do, and
+  then each `mojito.trap_if` (`mojito::trap::TrapIfOp`) to a branch into
+  the function's one block for its category (`lower_traps`), as
+  `FnLowering::{emit_trap_guard, trap_block}` do.
   `import::import_concrete_for_lowering` gives each op the location
   `FnLowering::append` gives what it lowers to, and
   `debug_info_to_llvm::{DebugInfoToLlvmPass, PASS_NAME}`, upstream's
@@ -3062,7 +3065,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `lower/variants.rs`, running a payload's constructor as
   `FnLowering::emit_constructor_call` does; `pop.variant_bitcast`
   (`lower_pop_to_llvm/memory.rs`) follows `FnLowering::lower_gep`.
-  `llvm_lowering_utils::trap_if` is the trap the passes share;
+  `llvm_lowering_utils::trap_if` writes the `mojito.trap_if` each pass
+  checks by;
   `llvm_lowering_utils::cast` finds the value an operand was cast from, as
   MLIR's `ConversionValueMapping` does, before it casts;
   `llvm_lowering_utils::{replace_converted, replace_uses}` give a converted

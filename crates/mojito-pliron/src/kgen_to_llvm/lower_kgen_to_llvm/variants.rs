@@ -78,7 +78,7 @@ impl AggregateSite<'_, '_> {
         if Operation::is_op::<VariantGetOp>(self.op, ctx) {
             let mismatch = self.compare_tag(ctx, storage, index, ICmpPredicateAttr::NE);
             let category = TrapCategory::VariantTagMismatch;
-            trap_if(ctx, self.rewriter, &self.loc, mismatch, category)?;
+            trap_if(ctx, self.rewriter, &self.loc, mismatch, category);
             self.pass.traps.set(true);
         }
         self.read_at(ctx, *operand, layout.payload_offset, selected)

@@ -4,7 +4,7 @@
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::{IntegerAttr, StringAttr};
 use pliron::builtin::op_interfaces::{
-    CallOpCallable, OneResultInterface, SingleBlockRegionInterface, SymbolOpInterface,
+    OneResultInterface, SingleBlockRegionInterface, SymbolOpInterface,
 };
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::{IntegerType, Signedness};
@@ -22,13 +22,14 @@ use pliron::utils::apint::{APInt, bw};
 use pliron::value::{Use, Value};
 use pliron_llvm::op_interfaces::AlignableOpInterface;
 use pliron_llvm::ops::{
-    AllocaOp, CallIntrinsicOp, CallOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp,
-    StoreOp, UndefOp,
+    AllocaOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp, StoreOp,
+    UndefOp,
 };
 use pliron_llvm::types::{FuncType, PointerType, VectorType, VectorTypeKind, VoidType};
 
-use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
+use mojito_dialect::hlcf::ops::{YieldOp, new_op};
 use mojito_dialect::mojito::cast::UnrealizedConversionCastOp;
+use mojito_dialect::mojito::trap::TrapIfOp;
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi;
 use mojito_types::types::Ty;
@@ -349,35 +350,21 @@ pub fn yielding_block(
     yield_op
 }
 
-/// Trap with `category` when `condition` holds.
+/// Trap with `category` when `condition`, an `i1`, holds.
 ///
-/// An `hlcf.if` on it, whose `then` region calls [`TRAP`], is inserted at
-/// the rewriter's insertion point, before an op, which stays the insertion
-/// point. `lower-control-flow` lowers the `hlcf.if`, and the caller
-/// declares [`TRAP`] in the module.
+/// A `mojito.trap_if` on it is inserted at the rewriter's insertion point.
+/// `lower-control-flow` branches from it to the function's one block that
+/// calls [`TRAP`] with `category`, and the caller declares [`TRAP`] in the
+/// module.
 pub fn trap_if(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
     loc: &Location,
     condition: Value,
     category: TrapCategory,
-) -> Result<()> {
-    let point = rewriter.get_insertion_point();
-    let guard = IfOp::new(ctx, condition, Vec::new(), 0).get_operation();
-    let then_yield = yielding_block(ctx, guard, 0, loc);
-    yielding_block(ctx, guard, 1, loc);
-    insert(ctx, rewriter, guard, loc);
-    rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(then_yield));
-    let code = integer(ctx, rewriter, loc, 32, u64::from(category.code()));
-    let call = CallOp::new(
-        ctx,
-        CallOpCallable::Direct(Identifier::try_from(TRAP)?),
-        runtime_type(ctx, TRAP),
-        vec![code],
-    );
-    insert(ctx, rewriter, call.get_operation(), loc);
-    rewriter.set_insertion_point(point);
-    Ok(())
+) {
+    let trap = TrapIfOp::new(ctx, condition, u32::from(category.code()));
+    insert(ctx, rewriter, trap.get_operation(), loc);
 }
 
 /// The `llvm.func` enclosing `op`, if any.

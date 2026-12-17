@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3224**.
+Next free ID: **R3225**.
 
 ## Ordered Work
 
@@ -674,6 +674,31 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Depends on nothing.
   - Model: Opus, Planned.
 
+- [ ] **R3224 The MIR-to-LLVM lowering returns an error it never wrote
+  when an inlined callee raises a fieldless typed error**
+
+  A raise of `StopIteration` writes no bytes, and the lowering writes the
+  `MjError` that stands for it at the raise's `pop.store`
+  (`stage_error`, `crates/mojito-pliron/src/lower/errors.rs`). Once the
+  raising callee is inlined, the function's `lit.error_return` can follow
+  no such store, and its propagate block copies an error slot nothing
+  wrote into the outcome.
+  - Probe: `run --backend pliron` on
+    `assets/runtime_error/pliron_raise_iter_stop_unhandled.mojo` prints
+    "unhandled error:" with no name at `--native-opt 0` and dies of a
+    signal at `release`, where the VM names the error and
+    `conformance/pliron-parity.tsv` records `error-differential`.
+  - Probe: `def outer(x: Int) raises StopIteration` under `@no_inline`,
+    calling a `stop(x)` that raises it, hands its caller the same unwritten
+    24 bytes, which a `try` there releases as an `MjError`.
+  - The lowering through the dialects runs the fixture as the VM does: it
+    writes the static message at the `lit.error_return` itself (R3209).
+    Doing the same in `lower_error_return` is the lever.
+  - Found while landing R3219 (2026-12-17); the MIR path did the same
+    before it.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2080 Concrete MIR reads a register in a region its definition
   does not dominate, which only Pliron's verifier catches**
 
@@ -1191,51 +1216,24 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3219 Each pointer check the lowering through the dialects writes
-  has a trap region of its own, where the MIR-to-LLVM lowering shares one
-  trap block per function**
-
-  `guard-pointer-offsets` traps through an `hlcf.if` for each of a check's
-  two statuses, and `lower-control-flow` gives each its own blocks,
-  constant, call, and branches. The MIR lowering's `trap_block`
-  (`crates/mojito-pliron/src/lower/arith.rs`) writes one block per trap
-  category in each function.
-  - Probe: on `trait_defaults` ×16 the pass adds 45,058 ops for 2,816
-    checks, and the final module holds about 22,500 ops the MIR path's
-    does not: 10% more to convert and verify, about 25 ms of 490.
-  - Those regions are also a seventh of the ops alive at the heap's peak
-    (R3220).
-  - Lever: write a check as one op that names its trap category, which
-    `lower-control-flow` lowers to a branch into the function's one block
-    for that category. `llvm_lowering_utils::trap_if`, the division and
-    variant traps, can use the same op.
-  - The trap's source location must stay the access's, as both paths give
-    it today.
-  - Done when both paths' final modules hold about as many `llvm.br` and
-    `llvm.call` ops on that input, and the note's focused table is rerun.
-  - Found while landing R3216 (2026-12-17).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3220 A quarter of the module's ops are casts between two of the
-  lowering's passes, so it peaks at 1.6 times the MIR-to-LLVM lowering's
+  lowering's passes, so it peaks at 1.5 times the MIR-to-LLVM lowering's
   size**
 
   `lower-kgen-to-llvm` casts a converted value for each reader a later pass
-  converts. On `trait_defaults` ×16 the module holds 333,972 ops after
+  converts. On `trait_defaults` ×16 the module holds 311,444 ops after
   `lower-global-pop-to-llvm`, 81,913 of them casts, where the MIR path
   builds its 210,037 and no more.
   - Pliron keeps ops in one arena that doubles, so passing 262,144 ops
-    costs 64 MiB at once: 0.52 of the heap ratio's 1.73 there. Below that
-    count the ratio would be about 1.21, under the 1.30 limit.
-  - The ops must fall by about 72,000 for that. The regions R3219 removes
-    are up to 45,000 of them.
+    costs 64 MiB at once: 0.52 of the heap ratio's 1.67 there. Below that
+    count the ratio would be about 1.15, under the 1.30 limit.
+  - The ops must fall by about 49,300 for that.
   - First count the casts by the op that reads each and by type. A cast
     between two spellings of one LLVM type, or one a pass could read
     through, need not be written.
-  - Smaller programs pay it too: `hello` is at 2.65 and `add` at 2.43.
+  - Smaller programs pay it too: `hello` is at 2.64 and `add` at 2.30.
   - Found while landing R3216 (2026-12-17).
-  - Depends on R3219 (which removes part of the same peak).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3221 `lower-pop-to-llvm` and `reconcile-unrealized-casts` run over
@@ -1254,7 +1252,9 @@ release carries it.
   - Probe: the final `verify-module` of `trait_defaults` ×16 takes 168 ms,
     and 113 ms after the module is cloned into a fresh context, as the
     passes leave a function's ops scattered over the arena's reused slots.
-    The MIR path's takes 108 and 88. About 45 ms is that scatter.
+    The MIR path's takes 108 and 88. About 45 ms is that scatter. Since
+    R3219 the two modules are within 3% in ops, and it takes 148 ms to the
+    MIR path's 110.
   - Whether nesting gathers the ops is not measured. If it does not, record
     that in the note with what is left.
   - Found while landing R3216 (2026-12-17).

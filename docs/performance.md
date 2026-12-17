@@ -2198,7 +2198,7 @@ The stress row `trait_defaults` ×64 sets both memory peaks. Its shadow
 phases take 379 ms to import, 161 ms to verify, 119 ms to hash, and 324 ms
 to export, beside a 15.1 s front end.
 
-## The lowering through the dialects (2026-12-17, R3216)
+## The lowering through the dialects (2026-12-17, R3219)
 
 The cost of `--native-lowering dialects` against the MIR-to-LLVM
 lowering, each from the same lowered concrete program to a verified `llvm`
@@ -2209,14 +2209,15 @@ met. Method, phases, and causes are in
 
 | Lane | Time ratio | Heap ratio |
 |---|---|---|
-| Focused, all thirteen inputs summed | 1.67 | 1.73 |
-| Corpus, 2,093 inputs | 1.77 | 1.73 |
-| Corpus without the two stress inputs | 1.77 | 1.89 |
+| Focused, all thirteen inputs summed | 1.58 | 1.67 |
+| Corpus, 2,093 inputs (at R3216) | 1.77 | 1.73 |
+| Corpus without the two stress inputs (at R3216) | 1.77 | 1.89 |
 
 R3197 first measured 4.37 and 2.88 on the focused lane. R3214 then imported
 each op at one location without names: the 16-fold `trait_defaults` alone
 went from 4.41 to 3.51 in time and from 2.88 to 2.75 in heap. R3215 cast a
 converted value only for a reader its conversion leaves: 2.96 and 2.36.
 R3216 held each location once in the context and cached types, struct
-layouts, and op forms: 1.63 and 1.73. Of what is left, the import from MIR
-is 0.28 in time, more than the budget allows in all (R3218).
+layouts, and op forms: 1.63 and 1.73. R3219 shared one trap block per
+category in a function: 1.53 and 1.67. Of what is left, the import from MIR
+is 0.27 in time, more than the budget allows in all (R3218).

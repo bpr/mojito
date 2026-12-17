@@ -2,7 +2,8 @@
 //! each function, its returns, its calls, and its structured control flow
 //! convert, the casts at a function's boundary and along each edge
 //! reconcile, each op keeps its source location, memory, struct, and variant ops lower by the native ABI, an
-//! access through a `pop.offset` checks its pointer, and an op no pass
+//! access through a `pop.offset` checks its pointer, a function's checks
+//! share its trap blocks, and an op no pass
 //! converts, an error return from the slot of a typed error with fields, a
 //! call that leaves a default, or a compile-time region op, is refused by
 //! name.
@@ -284,6 +285,8 @@ fn an_access_through_an_offset_checks_its_pointer() {
         2,
         "{module}"
     );
+    assert_eq!(module.matches("llvm.cond_br").count(), 2, "{module}");
+    assert!(!module.contains("llvm.br"), "{module}");
     assert!(module.contains("llvm.load"), "{module}");
 }
 
@@ -1883,6 +1886,24 @@ fn spelled(ctx: &Context, location: &Location) -> String {
     }
 }
 
+/// Each op in a function of `module` with its location ([`spelled`]), in
+/// the order they print.
+fn located_ops(ctx: &Context, module: ModuleOp) -> Vec<String> {
+    let mut located = Vec::new();
+    for func in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
+        for region in func.deref(ctx).regions() {
+            for block in region.deref(ctx).iter(ctx) {
+                for op in block.deref(ctx).iter(ctx) {
+                    let name = Operation::get_opid(op, ctx).to_string();
+                    let location = spelled(ctx, op.deref(ctx).loc());
+                    located.push(format!("{name}: {location}"));
+                }
+            }
+        }
+    }
+    located
+}
+
 /// R3196's probe: each op lowers at its own location, call-site chain
 /// included, its nearest located region op's, or the register's it defines
 /// or returns; a frame no text places is left out, and an absolute path is
@@ -1952,18 +1973,7 @@ fn each_op_lowers_at_its_source_location() {
         })
     };
     let (ctx, module) = lower_program_to_llvm(&lowered, &locate, &target, &[]).unwrap();
-    let mut located = Vec::new();
-    for func in module.get_body(&ctx, 0).deref(&ctx).iter(&ctx) {
-        for region in func.deref(&ctx).regions() {
-            for block in region.deref(&ctx).iter(&ctx) {
-                for op in block.deref(&ctx).iter(&ctx) {
-                    let name = Operation::get_opid(op, &ctx).to_string();
-                    let location = spelled(&ctx, op.deref(&ctx).loc());
-                    located.push(format!("{name}: {location}"));
-                }
-            }
-        }
-    }
+    let mut located = located_ops(&ctx, module);
     located.sort();
     assert_eq!(
         located,
@@ -1979,4 +1989,81 @@ fn each_op_lowers_at_its_source_location() {
             "llvm.return: 5 probe.mojo",
         ]
     );
+}
+
+/// R3219's probe: a function's checks share one block per trap category,
+/// which has no location, and each branches there at its access's own, an
+/// access in an `if`'s arm included.
+#[test]
+fn a_functions_checks_share_one_trap_block_per_category() {
+    use mojito_types::mlir::PopOp;
+    let pointer = Ty::kgen_pointer(index(), AddressSpaceSlot::Known(0));
+    let at = |instr, line| {
+        let span = SourceSpan::new(Some("probe.mojo".to_string()), (line, line));
+        MirOp::new(instr, Some(MirLoc::from(span)))
+    };
+    let access = |address, value, line| {
+        let offset = MirInstr::Pop {
+            dest: Reg(address),
+            op: PopOp::Offset,
+            operands: vec![Reg(0), Reg(1)],
+            fastmath: None,
+        };
+        let load = MirInstr::PopLoad {
+            dest: Reg(value),
+            pointer: Reg(address),
+        };
+        [at(offset, line), at(load, line)]
+    };
+    let arm = MirBlock {
+        instrs: access(5, 6, 3).to_vec(),
+        term: MirTerm::Yield(vec![Reg(6)]),
+    };
+    let orelse = block(Vec::new(), MirTerm::Yield(vec![Reg(4)]));
+    let mut program = structured(
+        vec![pointer.clone(), index(), i1()],
+        index(),
+        &[
+            (3, pointer.clone()),
+            (4, index()),
+            (5, pointer),
+            (6, index()),
+            (7, index()),
+        ],
+        Vec::new(),
+        MirTerm::Return(Some(Reg(7))),
+    );
+    let body = &mut program.functions[0].1.body;
+    body.instrs = access(3, 4, 2).to_vec();
+    body.instrs.push(at(choice(7, 2, arm, orelse), 3));
+    let lowered = LoweredMir::verified(program).unwrap();
+    let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
+    let locate = |span: &SourceSpan| {
+        Some(SourcePoint {
+            line: i64::try_from(span.span.0).unwrap(),
+            column: 1,
+            file: span.source.as_deref()?.to_string(),
+        })
+    };
+    let (ctx, module) = lower_program_to_llvm(&lowered, &locate, &target, &[]).unwrap();
+    let located = located_ops(&ctx, module);
+    let branches: Vec<_> = located
+        .iter()
+        .filter(|op| op.starts_with("llvm.cond_br"))
+        .collect();
+    assert_eq!(
+        branches,
+        [
+            "llvm.cond_br: 2 probe.mojo",
+            "llvm.cond_br: 2 probe.mojo",
+            "llvm.cond_br: 3 probe.mojo",
+            "llvm.cond_br: 3 probe.mojo",
+            "llvm.cond_br: 3 probe.mojo",
+        ]
+    );
+    let trap = ["llvm.constant: ?", "llvm.call: ?", "llvm.unreachable: ?"];
+    assert_eq!(located[located.len() - 6..], [trap, trap].concat());
+    let text = module.get_operation().disp(&ctx).to_string();
+    assert_eq!(text.matches("llvm.call @mjrt_pointer_status").count(), 2);
+    assert_eq!(text.matches("llvm.call @mjrt_trap").count(), 2, "{text}");
 }

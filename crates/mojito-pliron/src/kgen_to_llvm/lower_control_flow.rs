@@ -24,6 +24,12 @@
 //! `lit.try`'s `finally` region, a handler no raise enters, and the
 //! `after` block of a loop that never breaks.
 //!
+//! Each `mojito.trap_if` left, a check the lowering's passes write and
+//! upstream has none of, then becomes an `llvm.cond_br` at the check's
+//! location, to the function's trap block for its category or on to the ops
+//! after it. A trap block calls `mjrt_trap` with the category and has no
+//! location, as no one check owns it: the MIR lowering's `trap_block`.
+//!
 //! Every value along an edge takes its converted type, the type converter
 //! the whole lowering shares. An aggregate converts to its storage's
 //! pointer (`docs/notes/dialect-lowering.md`, decision 4), so an edge
@@ -44,8 +50,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use pliron::basic_block::BasicBlock;
-use pliron::builtin::op_interfaces::SymbolOpInterface;
+use pliron::builtin::attributes::IntegerAttr;
+use pliron::builtin::op_interfaces::{
+    CallOpCallable, OneOpdInterface, OneResultInterface, SymbolOpInterface,
+};
 use pliron::context::{Context, Ptr};
+use pliron::identifier::Identifier;
 use pliron::input_err;
 use pliron::irbuild::IRStatus;
 use pliron::irbuild::inserter::{BlockInsertionPoint, Inserter, OpInsertionPoint};
@@ -60,20 +70,22 @@ use pliron::pass::{AnalysisManager, NestedOpsPass, OpGuard, OpPass, Pass, PassRe
 use pliron::region::Region;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
+use pliron::utils::table::HMap;
 use pliron::value::Value;
-use pliron_llvm::ops::{BrOp, CondBrOp, FuncOp};
+use pliron_llvm::ops::{BrOp, CallOp, CondBrOp, ConstantOp, FuncOp, UnreachableOp};
 
 use mojito_dialect::hlcf::control_flow_tree::ControlFlowTree;
 use mojito_dialect::hlcf::interfaces::{ControlFlowNode, ReturnLikeInterface, op_name};
 use mojito_dialect::hlcf::ops::{
     ComptimeForOp, ComptimeIfOp, IfElifCondYieldOp, IfOp, UnreachableOp as HlcfUnreachableOp,
 };
+use mojito_dialect::mojito::trap::TrapIfOp;
 use mojito_native::native::layout::Layout;
 
 use super::carried;
 use super::llvm_lowering_utils::{
-    cast, entry_storage, erase_converted, insert, mem_copy, pointer, replace_converted,
-    replace_uses,
+    TRAP, cast, entry_storage, erase_converted, insert, mem_copy, pointer, replace_converted,
+    replace_uses, runtime_type,
 };
 use super::type_converter::{TypeConverter, is_llvm_type};
 use crate::lower::LowerTy;
@@ -117,6 +129,9 @@ impl Pass for LowerControlFlowPass {
         let Some(func) = Operation::get_op::<FuncOp>(op, ctx) else {
             return input_err!(op.deref(ctx).loc(), "`{PASS_NAME}` runs on an `llvm.func`");
         };
+        let Some(entry) = func.get_entry_block(ctx) else {
+            return Ok(PassResult::default());
+        };
         let function = func.get_symbol_name(ctx).to_string();
         if let Some(found) = compile_time_op(ctx, op) {
             let construct = format!(
@@ -131,13 +146,7 @@ impl Pass for LowerControlFlowPass {
         }
         let mut roots = Vec::new();
         collect_roots(ctx, op, &mut roots);
-        let mut result = PassResult::default();
-        if roots.is_empty() {
-            return Ok(result);
-        }
-        let Some(entry) = func.get_entry_block(ctx) else {
-            return input_err!(op.deref(ctx).loc(), "`{function}` has its entry block");
-        };
+        let lowers_nodes = !roots.is_empty();
         for root in roots {
             let tree = ControlFlowTree::new(ctx, root)?;
             let mut lowering = ControlFlowConverter {
@@ -153,8 +162,12 @@ impl Pass for LowerControlFlowPass {
             lowering.lower_node(ctx, root)?;
         }
         let mut rewriter = IRRewriter::<DummyListener>::default();
-        remove_blocks_inside_op(op, ctx, &mut rewriter);
-        result.ir_changed = IRStatus::Changed;
+        if lowers_nodes {
+            remove_blocks_inside_op(op, ctx, &mut rewriter);
+        }
+        let traps = lower_traps(ctx, &mut rewriter, op)?;
+        let mut result = PassResult::default();
+        result.ir_changed = IRStatus::from(lowers_nodes || traps);
         Ok(result)
     }
 }
@@ -543,4 +556,79 @@ fn compile_time_op(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>> 
             })
         })
     })
+}
+
+/// Lower each `mojito.trap_if` of `func`, its control flow now blocks, to a
+/// branch to the function's trap block for its category, and return whether
+/// there was one.
+///
+/// The last check lowers first, so a block of many checks splits from its
+/// end and each op moves to a new block once.
+fn lower_traps(
+    ctx: &mut Context,
+    rewriter: &mut impl Rewriter,
+    func: Ptr<Operation>,
+) -> Result<bool> {
+    let mut checks = Vec::new();
+    for region in func.deref(ctx).regions() {
+        for block in region.deref(ctx).iter(ctx) {
+            for op in block.deref(ctx).iter(ctx) {
+                if let Some(trap) = Operation::get_op::<TrapIfOp>(op, ctx) {
+                    checks.push((block, region, trap));
+                }
+            }
+        }
+    }
+    let mut trap_blocks = HMap::default();
+    let mut lowered = Vec::with_capacity(checks.len());
+    for (block, region, trap) in checks {
+        let loc = trap.loc(ctx);
+        let Some(category) = trap.category(ctx) else {
+            return input_err!(loc, "`mojito.trap_if` names its category");
+        };
+        let code = category.value().to_u64();
+        let dest = if let Some(dest) = trap_blocks.get(&code) {
+            *dest
+        } else {
+            let dest = trap_block(ctx, rewriter, region, category)?;
+            trap_blocks.insert(code, dest);
+            dest
+        };
+        lowered.push((block, trap, loc, dest));
+    }
+    for (block, trap, loc, dest) in lowered.iter().rev() {
+        let check = trap.get_operation();
+        let condition = trap.get_operand(ctx);
+        let point = OpInsertionPoint::AfterOperation(check);
+        let after = rewriter.split_block(ctx, *block, point, None);
+        rewriter.set_insertion_point(OpInsertionPoint::AtBlockEnd(*block));
+        let branch = CondBrOp::new(ctx, condition, *dest, Vec::new(), after, Vec::new());
+        insert(ctx, rewriter, branch.get_operation(), loc);
+        erase_converted(ctx, rewriter, check);
+    }
+    Ok(!lowered.is_empty())
+}
+
+/// A new block at the end of `region` that calls [`TRAP`] with `category`,
+/// which does not return.
+fn trap_block(
+    ctx: &mut Context,
+    rewriter: &mut impl Rewriter,
+    region: Ptr<Region>,
+    category: IntegerAttr,
+) -> Result<Ptr<BasicBlock>> {
+    let point = BlockInsertionPoint::AtRegionEnd(region);
+    let block = rewriter.create_block(ctx, point, None, Vec::new());
+    let code = ConstantOp::new(ctx, Box::new(category));
+    let call = CallOp::new(
+        ctx,
+        CallOpCallable::Direct(Identifier::try_from(TRAP)?),
+        runtime_type(ctx, TRAP),
+        vec![code.get_result(ctx)],
+    );
+    let unreachable = UnreachableOp::new(ctx);
+    rewriter.append_op(ctx, &code);
+    rewriter.append_op(ctx, &call);
+    rewriter.append_op(ctx, &unreachable);
+    Ok(block)
 }

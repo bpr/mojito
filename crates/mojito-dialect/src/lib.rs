@@ -36,8 +36,9 @@
 //! [`mojito::cast`] and [`reconcile_unrealized_casts`] are MLIR's
 //! `unrealized_conversion_cast` and the pass that removes it, which the
 //! lowering through the dialects (`docs/notes/dialect-lowering.md`) needs
-//! between its passes, and [`dialect_legality`] the legality check it
-//! runs after them, Pliron's own until a release carries it.
+//! between its passes, [`mojito::trap`] the run-time check they write, and
+//! [`dialect_legality`] the legality check it runs after them, Pliron's
+//! own until a release carries it.
 //!
 //! The crate never depends on LLVM; the root reaches it only through the
 //! `pliron-dialect` feature.
