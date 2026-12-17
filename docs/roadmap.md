@@ -1191,27 +1191,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3214 An op imported for the LLVM lowering owns one span per
-  result and a given name per value, which the lowering never reads**
-
-  `import_concrete_program` builds the module the round trip exports, where
-  an MLIR op has one location and no names. The module alone is 1.5 times
-  the MIR lowering's whole heap peak
-  (`docs/notes/dialect-lowering.md` §Measurement).
-  - Probe: `trait_defaults` ×16 imports 187,063 ops in 195 MB, 65 MB of it
-    locations and 18 MB `builtin_given_names`, where `lower/` peaks at
-    129 MB.
-  - Probe: `locate-ops` then holds a second copy of every location, 78 MB,
-    and takes 96 ms of the 2,159.
-  - Lever: for the lowering, import each op at the one location
-    `locate-ops` gives it, without names, and drop that pass. The round
-    trip keeps its import as it is.
-  - Care: a refusal's source span is read from the op's `#mojito.span`
-    (`kgen_to_llvm::refusal`).
-  - Found while landing R3197 (2026-12-17).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3215 Each conversion of the lowering through the dialects casts
   every result back to its old type, read or not**
 
@@ -1221,8 +1200,8 @@ release carries it.
   it (`Site::define` in `lower_pop_to_llvm.rs`, `AggregateSite::define`
   in `lower_kgen_to_llvm/aggregates.rs`, and their siblings).
   - Probe: on `trait_defaults` ×16, 190,778 of the 427,250 ops before
-    `reconcile-unrealized-casts` are casts. That pass takes 269 ms of the
-    2,159, and the casts raise the heap peak from about 330 MB to 372 MB.
+    `reconcile-unrealized-casts` are casts. Since R3214 that pass takes
+    204 ms of the 1,718, and the heap peaks among the casts, at 355 MB.
   - Lever: erase a result's cast when its last reader is rewritten, or map
     results in the conversion and cast only for the readers it leaves.
   - Reconciling after each conversion is not enough: it saved 12 MB and no
@@ -1235,12 +1214,17 @@ release carries it.
   MIR-to-LLVM lowering's time and 2.9 times its heap, where step 3's exit
   criterion 3 allows 1.20 and 1.30**
 
-  R3214 and R3215 own the two largest causes. This entry reruns the
-  measurement after them and finds what is left.
+  R3214 (landed 2026-12-17) took one of the two largest causes, and
+  R3215 owns the other. This entry reruns the measurement after them and
+  finds what is left.
   - Rerun both lanes by the commands in `docs/notes/dialect-lowering.md`
     §Measurement and update its tables.
-  - Probe: the import and the final `verify-module` alone take 673 ms on
-    `trait_defaults` ×16, 1.38 times the whole MIR lowering.
+  - Probe: the import and the final `verify-module` alone take 552 ms on
+    `trait_defaults` ×16, 1.13 times the whole MIR lowering.
+  - Probe: the imported module alone holds 152 MB there, 1.17 times the
+    MIR lowering's peak, 49 MB of it locations: a Pliron op owns its
+    call-site chain, which MLIR uniques (`docs/pliron-future.md`,
+    "Pliron-side work", item 8).
   - Probe: that final verification takes 334 ms, where the MIR path's
     takes 109 ms over 12% fewer ops; nobody has explained the difference.
   - Done when the criterion is met, or the note names each cause left with

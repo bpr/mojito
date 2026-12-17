@@ -78,6 +78,7 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
+use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
 use pliron::identifier::Identifier;
 use pliron::input_err;
@@ -105,8 +106,8 @@ use pliron_llvm::ops::{
 use pliron_llvm::types::{FuncType, VoidType};
 
 use mojito_checked::declaration::InlineLevel;
-use mojito_dialect::export::value_register;
 use mojito_dialect::hlcf::ops::{ReturnOp as HlcfReturnOp, UnreachableOp as HlcfUnreachableOp};
+use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
 use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::lit::ops::ErrorReturnOp;
@@ -867,13 +868,13 @@ fn error_slot(ctx: &Context, func: Ptr<Operation>, body: Ptr<Region>) -> Option<
     let Some(OptionalNumber::Some(reg)) = named else {
         return None;
     };
-    register_value(ctx, body, reg)
+    named_value(ctx, body, &register_name(reg))
 }
 
-/// The value named after the register `reg` in `region`, a block's
-/// argument or an op's result, at any depth.
-fn register_value(ctx: &Context, region: Ptr<Region>, reg: u32) -> Option<Value> {
-    let named = |value: &Value| value_register(ctx, *value).ok() == Some(reg);
+/// The value given `name` in `region`, a block's argument or an op's
+/// result, at any depth.
+fn named_value(ctx: &Context, region: Ptr<Region>, name: &Identifier) -> Option<Value> {
+    let named = |value: &Value| value.given_name(ctx).as_ref() == Some(name);
     let blocks: Vec<Ptr<BasicBlock>> = region.deref(ctx).iter(ctx).collect();
     blocks.into_iter().find_map(|block| {
         let argument = block.deref(ctx).arguments().find(named);
@@ -885,7 +886,7 @@ fn register_value(ctx: &Context, region: Ptr<Region>, reg: u32) -> Option<Value>
                 result.or_else(|| {
                     regions
                         .into_iter()
-                        .find_map(|inner| register_value(ctx, inner, reg))
+                        .find_map(|inner| named_value(ctx, inner, name))
                 })
             })
         })

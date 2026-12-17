@@ -29,7 +29,6 @@ use pliron::input_err_noloc;
 use pliron::location::{Location, Source};
 use pliron::result::Result;
 use pliron::uniqued_any;
-use pliron::value::Value;
 
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::{InlinedAt, MirLoc, SourcePoint};
@@ -189,21 +188,6 @@ pub fn op_spans(
     }
 }
 
-/// An op's own location within its location ([`op_location`]), a named
-/// allocation's inside its `NameLoc`; `None` for `?`.
-pub fn own(location: &Location) -> Option<&Location> {
-    known(fused(location).first())
-}
-
-/// The location of what defines `value`: its result's within its op's
-/// location ([`op_location`]), or its argument's within its block's
-/// ([`arguments_location`]); `None` for `?`.
-pub fn value_location(ctx: &Context, value: Value) -> Option<Location> {
-    let location = value.loc(ctx);
-    let index = value.find_index(ctx) + usize::from(value.defining_op().is_some());
-    known(fused(&location).get(index)).cloned()
-}
-
 /// The spans of a block's `count` arguments, from its location.
 pub fn argument_spans(
     ctx: &Context,
@@ -221,23 +205,6 @@ pub fn argument_spans(
             .collect(),
         _ => input_err_noloc!("a block's location fuses one location per argument, of {count}"),
     }
-}
-
-/// The locations an op's or a block's location fuses, none for `?`.
-fn fused(location: &Location) -> &[Location] {
-    match location {
-        Location::Named { child_loc, .. } => fused(child_loc),
-        Location::Fused {
-            metadata: None,
-            locations,
-        } => locations,
-        _ => &[],
-    }
-}
-
-/// `location` unless it is `?`.
-fn known(location: Option<&Location>) -> Option<&Location> {
-    location.filter(|location| !location.is_unknown())
 }
 
 /// The op's own location [`own_location`] spells, `None` for `?`.

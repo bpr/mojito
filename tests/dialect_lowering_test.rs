@@ -18,7 +18,7 @@ use mojito::backend::pliron::kgen_to_llvm::type_converter::TypeConverter;
 use mojito::backend::pliron::{
     CompileOptions, NativeLowering, NativeModule, NativeTarget, OptLevel, PlironError, compile_mir,
 };
-use mojito::dialect::import::import_concrete_program;
+use mojito::dialect::import::import_concrete_for_lowering;
 use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::linked_list::ContainsLinkedList;
@@ -234,8 +234,9 @@ fn convert_through(path: &str, last: Through) -> Result<String, String> {
     let target = NativeTarget::host().expect("the host is a native target");
     let mut ctx = Context::new();
     mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let module = import_concrete_program(&mut ctx, &lowered, &|span| compiled.source_point(span))
-        .expect("the program imports");
+    let module =
+        import_concrete_for_lowering(&mut ctx, &lowered, &|span| compiled.source_point(span))
+            .expect("the program imports");
     let converter = Rc::new(
         TypeConverter::from_module(&ctx, module, &target).expect("the declarations convert"),
     );

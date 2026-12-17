@@ -20,7 +20,7 @@ use pliron::printable::Printable;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ResultConvention;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::import::import_concrete_program;
+use mojito_dialect::import::import_concrete_for_lowering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -328,7 +328,7 @@ fn convert(program: MirProgram) -> Result<String, PlironError> {
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_program(&mut ctx, &lowered, &|_| None).unwrap();
+    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
     let converter = TypeConverter::from_module(&ctx, module, &target).unwrap();
     LowerKgenToLlvmPass::new(Rc::new(converter), Vec::new(), Rc::default())
         .run(
@@ -960,7 +960,7 @@ fn a_compile_time_region_op_is_refused_by_name() {
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_program(&mut ctx, &lowered, &|_| None).unwrap();
+    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
     let func = module
         .get_body(&ctx, 0)
         .deref(&ctx)

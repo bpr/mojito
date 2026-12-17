@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects imported the module the round trip
+  exports, so each op owned one span per result and each value a name the
+  lowering never read, and a first pass, `locate-ops`, then rewrote every
+  location. The lowering now has its own import, which gives each op the
+  one location an MLIR op has and names only the function's error slot,
+  and the pass is gone. A 16-fold `trait_defaults` lowers in 1,718 ms
+  rather than 2,159, its imported module 152 MB rather than 196, and the
+  code and debug information it emits are unchanged (R3214).
+
 - The lowering through the dialects exported and laid out a type at every
   query, cast each operand whose converted value was at hand, and placed
   each span by scanning the source from its start, so it grew with the

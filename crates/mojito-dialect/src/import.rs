@@ -24,6 +24,10 @@
 //! own span, then one per result ([`op_location`]), and a region block's
 //! one per argument ([`arguments_location`]); a terminator's is unknown.
 //!
+//! The lowering to LLVM reads the concrete program through
+//! [`import_concrete_for_lowering`] instead, whose ops hold what an MLIR
+//! op does: one location each, a terminator too, and no names.
+//!
 //! A constant is a `kgen.param_constant` typed by its register, and the
 //! rest of the constant family the `kgen` op of its name or its `mojito`
 //! gap ([`crate::kgen::constant`], [`crate::mojito::constant`]).
@@ -119,7 +123,7 @@ use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::{
     Const, ErrorSlot, LoweredMir, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
-    MirInstr, MirProgram, MirTerm, MirWitness, Raises, Reg,
+    MirInstr, MirLoc, MirProgram, MirTerm, MirWitness, Raises, Reg,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::origin::CallableEnvironment;
@@ -160,7 +164,7 @@ use crate::lit::ops::{
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::import_struct;
 use crate::lit::traits::{import_trait, requirement_declaration};
-use crate::location::{Locate, arguments_location, op_location, own_location};
+use crate::location::{Locate, arguments_location, op_location, own_location, span_location};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
@@ -213,7 +217,12 @@ pub fn import_program(
     program: &MirProgram,
     locate: Locate<'_>,
 ) -> Result<ModuleOp> {
-    import_module(ctx, program, locate, Shadow::Elaborated)
+    let crossing = Crossing {
+        locate,
+        shadow: Shadow::Elaborated,
+        detail: Detail::RoundTrip,
+    };
+    import_module(ctx, program, crossing)
 }
 
 /// The module standing for the lowered concrete `program`, its locations
@@ -228,6 +237,66 @@ pub fn import_concrete_program(
     ctx: &mut Context,
     program: &LoweredMir,
     locate: Locate<'_>,
+) -> Result<ModuleOp> {
+    import_concrete(ctx, program, locate, Detail::RoundTrip)
+}
+
+/// The module [`import_concrete_program`] makes, as the lowering to LLVM
+/// reads it. It does not export.
+///
+/// Each op has one location, the one the MIR lowering gives what it lowers
+/// there (`FnLowering::append`):
+///
+/// - its own location, or its nearest located enclosing region op's, as a
+///   region's terminator has none in MIR;
+/// - with neither, the span of the first located register it defines, or,
+///   for a return, of the register it returns;
+/// - `?` otherwise.
+///
+/// A block has no location, and no value a name but the function's error
+/// slot, which `mojito.body` names by it.
+///
+/// # Errors
+///
+/// Every refusal of [`import_concrete_program`].
+pub fn import_concrete_for_lowering(
+    ctx: &mut Context,
+    program: &LoweredMir,
+    locate: Locate<'_>,
+) -> Result<ModuleOp> {
+    import_concrete(ctx, program, locate, Detail::Lowering)
+}
+
+/// The given name of register `reg`'s value, `r<N>`, which is already an
+/// identifier, so the legalizer keeps it.
+pub fn register_name(reg: u32) -> Identifier {
+    Legaliser::default().legalise(&format!("r{reg}"))
+}
+
+/// What an imported module keeps of MIR's spans and register numbers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Detail {
+    /// All of them, which export gives back.
+    RoundTrip,
+    /// What the lowering to LLVM reads ([`import_concrete_for_lowering`]).
+    Lowering,
+}
+
+/// How a program crosses: where `locate` places its spans, the program it
+/// is, and what its ops keep.
+#[derive(Clone, Copy)]
+struct Crossing<'a> {
+    locate: Locate<'a>,
+    shadow: Shadow,
+    detail: Detail,
+}
+
+/// The module standing for the lowered concrete `program`, in `detail`.
+fn import_concrete(
+    ctx: &mut Context,
+    program: &LoweredMir,
+    locate: Locate<'_>,
+    detail: Detail,
 ) -> Result<ModuleOp> {
     if program.declarations.imported.is_some() {
         return input_err_noloc!("a concrete program imports no package");
@@ -248,21 +317,19 @@ pub fn import_concrete_program(
             declaration.lowered_name
         );
     }
-    import_module(ctx, program, locate, Shadow::Concrete)
+    let crossing = Crossing {
+        locate,
+        shadow: Shadow::Concrete,
+        detail,
+    };
+    import_module(ctx, program, crossing)
 }
 
-/// The given name of register `reg`'s value, `r<N>`, which is already an
-/// identifier, so the legalizer keeps it.
-pub fn register_name(reg: u32) -> Identifier {
-    Legaliser::default().legalise(&format!("r{reg}"))
-}
-
-/// The module standing for `program`, the program `shadow` names.
+/// The module standing for `program`, as `crossing` says.
 fn import_module(
     ctx: &mut Context,
     program: &MirProgram,
-    locate: Locate<'_>,
-    shadow: Shadow,
+    crossing: Crossing<'_>,
 ) -> Result<ModuleOp> {
     if let Some(finding) = program.invariant_errors.first() {
         return input_err_noloc!("a program with an invariant error does not cross: {finding}");
@@ -302,8 +369,7 @@ fn import_module(
     for body in &program.functions {
         let op = import_function(
             ctx,
-            locate,
-            shadow,
+            crossing,
             &mut legalizer,
             &mut callees,
             body,
@@ -332,8 +398,7 @@ fn import_module(
 /// `elaborated_mir`'s shadow, a `kgen.func` in the concrete one.
 fn import_function(
     ctx: &mut Context,
-    locate: Locate<'_>,
-    shadow: Shadow,
+    crossing: Crossing<'_>,
     legalizer: &mut Legaliser,
     callees: &mut Callees<'_>,
     (name, function): &(String, MirFunction),
@@ -365,7 +430,7 @@ fn import_function(
     let results = vec![import_type(ctx, &body_signature.ret_ty())?];
     let function_type = FunctionType::get(ctx, entry_types, results).into();
     let symbol = legalizer.legalise(name);
-    let (op, block) = match shadow {
+    let (op, block) = match crossing.shadow {
         Shadow::Elaborated => {
             let generator = GeneratorOp::new(ctx, symbol, &signature, function_type);
             (generator.get_operation(), generator.body(ctx))
@@ -395,16 +460,16 @@ fn import_function(
     let mut body = BodyImport {
         name,
         function,
-        locate,
-        shadow,
+        crossing,
         callees,
         values: HashMap::new(),
+        at: None,
     };
     for (index, reg) in function.entry_regs.iter().enumerate() {
         let argument = block.deref(ctx).get_argument(index);
         body.define(ctx, *reg, argument)?;
     }
-    let location = body.location(ctx, &function.entry_regs);
+    let location = body.block_location(ctx, &function.entry_regs);
     block.deref_mut(ctx).set_loc(location);
     import_block(ctx, &mut body, &function.body, block)?;
     refuse_unnamed_registers(name, function, &body.values)?;
@@ -537,21 +602,28 @@ impl Callees<'_> {
 struct BodyImport<'a, 'c> {
     name: &'a str,
     function: &'a MirFunction,
-    locate: Locate<'a>,
-    shadow: Shadow,
+    crossing: Crossing<'a>,
     callees: &'a mut Callees<'c>,
     values: HashMap<u32, Value>,
+    /// The location of the instruction being imported: its own, or its
+    /// nearest located enclosing region instruction's.
+    at: Option<&'a MirLoc>,
 }
 
 impl BodyImport<'_, '_> {
     /// Why `instruction` has no op in this body's shadow.
     fn refusal(&self, instruction: &MirInstr) -> String {
-        shadow_refusal(instruction, self.shadow)
+        shadow_refusal(instruction, self.crossing.shadow)
     }
 
-    /// Name `value` after `reg`, which no other value defines.
+    /// Record `value` as `reg`'s, which no other value defines, and name
+    /// it after `reg` where a reader finds it by its name.
     fn define(&mut self, ctx: &Context, reg: Reg, value: Value) -> Result<()> {
-        value.set_name(ctx, Some(register_name(reg.0)));
+        if self.crossing.detail == Detail::RoundTrip
+            || self.function.error_slot == Some(ErrorSlot::Address(reg))
+        {
+            value.set_name(ctx, Some(register_name(reg.0)));
+        }
         if self.values.insert(reg.0, value).is_some() {
             return input_err_noloc!("`{}` defines %r{} twice", self.name, reg.0);
         }
@@ -642,55 +714,101 @@ impl BodyImport<'_, '_> {
         )
     }
 
+    /// The location of a block whose arguments define `regs`, fusing
+    /// their spans; `?` for the lowering.
+    fn block_location(&self, ctx: &Context, regs: &[Reg]) -> Location {
+        match self.crossing.detail {
+            Detail::RoundTrip => self.fused_spans(ctx, regs),
+            Detail::Lowering => Location::Unknown,
+        }
+    }
+
+    /// The location of an op defining `results`, before its own location
+    /// is ahead of their spans ([`locate_op`]); for the lowering, the op's
+    /// one location.
+    fn defining_location(&self, ctx: &Context, results: &[Reg]) -> Location {
+        match self.crossing.detail {
+            Detail::RoundTrip => self.fused_spans(ctx, results),
+            Detail::Lowering => self.one_location(ctx, results),
+        }
+    }
+
+    /// Give `terminator`, which returns `returned`, if anything, its one
+    /// location for the lowering; the round trip's has none.
+    fn locate_terminator(&self, ctx: &Context, terminator: Ptr<Operation>, returned: Option<Reg>) {
+        if self.crossing.detail == Detail::Lowering {
+            let location = self.one_location(ctx, returned.as_slice());
+            terminator.deref_mut(ctx).set_loc(location);
+        }
+    }
+
+    /// The location the instruction being imported is at, else the first
+    /// span `regs` have, else `?`.
+    fn one_location(&self, ctx: &Context, regs: &[Reg]) -> Location {
+        let locate = self.crossing.locate;
+        match self.at {
+            Some(loc) => own_location(ctx, locate, loc),
+            None => regs
+                .iter()
+                .find_map(|reg| self.function.spans.0.get(&reg.0))
+                .map_or(Location::Unknown, |span| span_location(ctx, locate, span)),
+        }
+    }
+
     /// The location fusing the spans of `regs`.
-    fn location(&self, ctx: &Context, regs: &[Reg]) -> Location {
+    fn fused_spans(&self, ctx: &Context, regs: &[Reg]) -> Location {
         let spans: Vec<_> = regs
             .iter()
             .map(|reg| self.function.spans.0.get(&reg.0))
             .collect();
-        arguments_location(ctx, self.locate, &spans)
+        arguments_location(ctx, self.crossing.locate, &spans)
     }
 }
 
 /// The ops of the MIR block `block`, into `into`: each region instruction,
 /// then the terminator.
-fn import_block(
+fn import_block<'a>(
     ctx: &mut Context,
-    body: &mut BodyImport<'_, '_>,
-    block: &MirBlock,
+    body: &mut BodyImport<'a, '_>,
+    block: &'a MirBlock,
     into: Ptr<BasicBlock>,
 ) -> Result<()> {
+    let enclosing = body.at;
     for instruction in &block.instrs {
+        body.at = instruction.loc.as_ref().or(enclosing);
         let op = import_instruction(ctx, body, instruction)?;
-        locate_op(ctx, body, op, instruction.loc.as_ref());
+        if body.crossing.detail == Detail::RoundTrip {
+            locate_op(ctx, body, op, instruction.loc.as_ref());
+        }
         op.insert_at_back(into, ctx);
     }
+    body.at = enclosing;
     let terminator = import_terminator(ctx, body, &block.term)?;
+    let returned = match &block.term {
+        MirTerm::Return(value) => *value,
+        _ => None,
+    };
+    body.locate_terminator(ctx, terminator, returned);
     terminator.insert_at_back(into, ctx);
     Ok(())
 }
 
 /// Put `op`'s own location `loc` ahead of its results' spans, as
 /// [`op_location`] spells it, inside a named allocation's `NameLoc`.
-fn locate_op(
-    ctx: &Context,
-    body: &BodyImport<'_, '_>,
-    op: Ptr<Operation>,
-    loc: Option<&mojito_mir::mir::MirLoc>,
-) {
+fn locate_op(ctx: &Context, body: &BodyImport<'_, '_>, op: Ptr<Operation>, loc: Option<&MirLoc>) {
     let own = |results: Location| match results {
         Location::Fused {
             metadata: None,
             locations,
         } => Location::Fused {
             metadata: None,
-            locations: std::iter::once(
-                loc.map_or(Location::Unknown, |loc| own_location(ctx, body.locate, loc)),
-            )
+            locations: std::iter::once(loc.map_or(Location::Unknown, |loc| {
+                own_location(ctx, body.crossing.locate, loc)
+            }))
             .chain(locations)
             .collect(),
         },
-        _ => op_location(ctx, body.locate, loc, &[]),
+        _ => op_location(ctx, body.crossing.locate, loc, &[]),
     };
     let location = match op.deref(ctx).loc().clone() {
         Location::Named { name, child_loc } => Location::Named {
@@ -705,10 +823,10 @@ fn locate_op(
 /// The op standing for `instruction`, a region instruction or a call, its
 /// regions imported and its results defined after them. Any other
 /// instruction is refused by name.
-fn import_instruction(
+fn import_instruction<'a>(
     ctx: &mut Context,
-    body: &mut BodyImport<'_, '_>,
-    instruction: &MirInstr,
+    body: &mut BodyImport<'a, '_>,
+    instruction: &'a MirInstr,
 ) -> Result<Ptr<Operation>> {
     let (op, results): (Ptr<Operation>, &[Reg]) = match instruction {
         MirInstr::If {
@@ -849,16 +967,16 @@ fn import_instruction(
                     let block = BasicBlock::new(ctx, None, types);
                     block.insert_at_back(op.deref(ctx).get_region(ELSE_REGION), ctx);
                     let arguments = block.deref(ctx).arguments().collect();
-                    new_op::<TryYieldOp>(ctx, Vec::new(), arguments, 0)
-                        .get_operation()
-                        .insert_at_back(block, ctx);
+                    let pass_on = terminator_op::<TryYieldOp>(ctx, arguments);
+                    body.locate_terminator(ctx, pass_on, None);
+                    pass_on.insert_at_back(block, ctx);
                 }
             }
             let finally = BasicBlock::new(ctx, None, Vec::new());
             finally.insert_at_back(op.deref(ctx).get_region(FINALLY_REGION), ctx);
-            new_op::<UnreachableOp>(ctx, Vec::new(), Vec::new(), 0)
-                .get_operation()
-                .insert_at_back(finally, ctx);
+            let unreachable = terminator_op::<UnreachableOp>(ctx, Vec::new());
+            body.locate_terminator(ctx, unreachable, None);
+            unreachable.insert_at_back(finally, ctx);
             for (index, handler) in handlers.iter().enumerate() {
                 let region = FIRST_HANDLER_REGION + index;
                 import_region(ctx, body, op, region, &handler.args, &handler.block)?;
@@ -1676,12 +1794,14 @@ fn import_memory_instruction(
     let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
     let (op, dest) = match instruction {
         // A named variable's allocation is located at a `NameLoc` of its
-        // name around its span's location.
+        // name around its span's location, which only export reads.
         MirInstr::StackAllocation { dest, name } => {
             let ty = typed(ctx, dest)?;
             let op = StackAllocationOp::new(ctx, ty).get_operation();
             let op = define_results(ctx, body, op, std::slice::from_ref(dest))?;
-            if let Some(name) = name {
+            if let Some(name) = name
+                && body.crossing.detail == Detail::RoundTrip
+            {
                 let child_loc = Box::new(op.deref(ctx).loc().clone());
                 op.deref_mut(ctx).set_loc(Location::Named {
                     name: name.clone(),
@@ -1978,7 +2098,7 @@ fn define_results(
     op: Ptr<Operation>,
     results: &[Reg],
 ) -> Result<Ptr<Operation>> {
-    let location = body.location(ctx, results);
+    let location = body.defining_location(ctx, results);
     op.deref_mut(ctx).set_loc(location);
     for (index, reg) in results.iter().enumerate() {
         let result = op.deref(ctx).get_result(index);
@@ -2180,17 +2300,17 @@ fn import_call(
 }
 
 /// Region `index` of `op`: one block taking `args`, holding `block`'s ops.
-fn import_region(
+fn import_region<'a>(
     ctx: &mut Context,
-    body: &mut BodyImport<'_, '_>,
+    body: &mut BodyImport<'a, '_>,
     op: Ptr<Operation>,
     index: usize,
     args: &[Reg],
-    block: &MirBlock,
+    block: &'a MirBlock,
 ) -> Result<()> {
     let types = body.types(ctx, args)?;
     let into = BasicBlock::new(ctx, None, types);
-    let location = body.location(ctx, args);
+    let location = body.block_location(ctx, args);
     into.deref_mut(ctx).set_loc(location);
     into.insert_at_back(op.deref(ctx).get_region(index), ctx);
     for (position, reg) in args.iter().enumerate() {

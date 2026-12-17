@@ -2212,3 +2212,7 @@ met. Method, phases, and causes are in
 | Focused, all thirteen inputs summed | 4.37 | 2.88 |
 | Corpus, 2,093 inputs | 3.55 | 2.88 |
 | Corpus without the two stress inputs | 3.46 | 3.22 |
+
+R3214 then imported each op at one location without names: the 16-fold
+`trait_defaults` alone went from 4.41 to 3.51 in time and from 2.88 to
+2.75 in heap. R3216 reruns the lanes.

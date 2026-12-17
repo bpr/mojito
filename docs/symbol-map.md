@@ -2779,7 +2779,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   a `kgen.func` (`kgen::ops::{FuncOp, concrete_signature}`) carrying its
   source declaration's signature under `mojito::ATTR_KEY_MOJITO_DECLARATION`,
   which `export_program` reads back and `verify_symbol_uses` types its
-  callers by; `hlcf::ops::enclosing_function` finds the generator or
+  callers by; `import::import_concrete_for_lowering` builds the same
+  module for `mojito_pliron::kgen_to_llvm`, one location per op and no
+  given name but the error slot's, which does not export; `hlcf::ops::enclosing_function` finds the generator or
   `kgen.func` a return sits in, and `inventory::{Shadow,
   shadow_refusal}` words a refusal for the shadow it is in. A body's structured regions are
   `hlcf::ops` (`IfOp`, `LoopOp`, `MatchOp`, `ComptimeIfOp`,
@@ -3008,14 +3010,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `lower-control-flow`, which lowers the structured region ops and
   `lit.try` to blocks and branches by `hlcf::control_flow_tree`, copying
   an aggregate along each edge as `lower/regions.rs`'s carriers do.
-  `locate_ops::{LocateOpsPass, PASS_NAME}`, run first, gives each op the
-  location `FnLowering::append` gives what it lowers to, over
-  `mojito_dialect::location::{own, value_location}`, and
+  `import::import_concrete_for_lowering` gives each op the location
+  `FnLowering::append` gives what it lowers to, and
   `debug_info_to_llvm::{DebugInfoToLlvmPass, PASS_NAME}`, upstream's
   `convert-debuginfo-to-llvm`, run last, turns it into the one
   `lower::Locator` gives, which the debug information comes from.
   `guard_pointer_offsets::{GuardPointerOffsetsPass, PASS_NAME}`, run
-  after `locate-ops`, checks each address a `pop.offset` derives by
+  first, checks each address a `pop.offset` derives by
   `mjrt_pointer_status` before its first access, as the MIR lowering's
   `guard_offset_operands` and `track_offset_results` do. They
   share one `type_converter::{TypeConverter, is_empty, is_llvm_type}`,

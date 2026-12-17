@@ -236,6 +236,12 @@ fn count_ops(ctx: &Context, op: Ptr<Operation>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+    use pliron::common_traits::Named;
+
+    use crate::import::import_concrete_for_lowering;
+    use crate::kgen::ops::FuncOp;
+    use crate::location::location_span;
     use mojito_ast::ast::ArgConvention;
     use mojito_checked::checked::{CheckedConst, ResultConvention};
     use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
@@ -512,6 +518,68 @@ mod tests {
         assert_eq!(
             trip.ops, 4,
             "the module, a `kgen.func`, an allocation, and a return"
+        );
+    }
+
+    /// The lowering's import gives each op one location, its own or its
+    /// register's, and names no value but the error slot.
+    #[test]
+    fn an_import_for_the_lowering_has_one_location_per_op_and_names_the_error_slot() {
+        let slot = |dest, name: Option<&str>| mojito_mir::mir::MirInstr::StackAllocation {
+            dest: Reg(dest),
+            name: name.map(str::to_string),
+        };
+        let span = |start| SourceSpan::new(Some("a.mojo".into()), (start, start + 1));
+        let mut program = concrete();
+        let declaration = &mut program.declarations.functions[0];
+        declaration.raises = true;
+        declaration.error_ty = Some(Ty::int());
+        let function = &mut program.functions[0].1;
+        function.body.instrs = vec![
+            mojito_mir::mir::MirOp::new(slot(1, Some("e")), Some(span(1).into())),
+            slot(2, Some("x")).into(),
+        ];
+        let address = Ty::kgen_pointer(Ty::int(), mojito_types::types::AddressSpaceSlot::Known(0));
+        function.reg_types.insert(1, address.clone());
+        function.reg_types.insert(2, address);
+        function.spans.0.insert(0, (span(0), None));
+        function.spans.0.insert(1, (span(3), None));
+        function.spans.0.insert(2, (span(5), None));
+        function.error_slot = Some(ErrorSlot::Address(Reg(1)));
+        function.n_regs = 3;
+        let ctx = &mut Context::new();
+        crate::register(ctx).unwrap();
+        let module = import_concrete_for_lowering(ctx, &lowered(program), &unplaced).unwrap();
+        let func = module
+            .get_body(ctx, 0)
+            .deref(ctx)
+            .iter(ctx)
+            .find_map(|op| Operation::get_op::<FuncOp>(op, ctx))
+            .unwrap();
+        let body = func.body(ctx);
+        assert!(body.deref(ctx).loc().is_unknown());
+        assert_eq!(body.deref(ctx).get_argument(0).given_name(ctx), None);
+        let held: Vec<_> = body
+            .deref(ctx)
+            .iter(ctx)
+            .map(|op| {
+                let op = op.deref(ctx);
+                let start = location_span(ctx, op.loc()).unwrap().unwrap().0.span.0;
+                let names: Vec<_> = op
+                    .results()
+                    .map(|result| result.given_name(ctx).map(|name| name.to_string()))
+                    .collect();
+                (start, names)
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [
+                (1, vec![Some("r1".to_string())]),
+                (5, vec![None]),
+                (0, vec![])
+            ],
+            "the op's own span, its register's, and the returned register's"
         );
     }
 

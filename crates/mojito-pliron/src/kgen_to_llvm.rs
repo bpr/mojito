@@ -38,11 +38,13 @@
 //! 7. `convert-debuginfo-to-llvm` ([`debug_info_to_llvm`]): each op's
 //!    location, to the one its debug information comes from.
 //!
-//! Before them, `locate-ops` ([`locate_ops`]) gives each op the one
-//! location upstream's has from its source, which every conversion gives
-//! the ops it writes, and `guard-pointer-offsets` ([`guard_pointer_offsets`]) checks
-//! each address a `pop.offset` derives before its first use, as the MIR
-//! lowering's pointer guards do; upstream has no such check.
+//! Before them, `guard-pointer-offsets` ([`guard_pointer_offsets`])
+//! checks each address a `pop.offset` derives before its first use, as the
+//! MIR lowering's pointer guards do; upstream has no such check.
+//!
+//! The import ([`import_concrete_for_lowering`]) gives each op the one
+//! location upstream's has from its source, and every conversion gives it
+//! to the ops it writes.
 //!
 //! The legality check ([`legality`]) allows only `llvm` and `builtin` ops,
 //! types, and attributes: the first other op is refused by name, as an op
@@ -56,7 +58,6 @@ pub mod debug_info_to_llvm;
 pub mod guard_pointer_offsets;
 pub mod legality;
 pub mod llvm_lowering_utils;
-pub mod locate_ops;
 pub mod lower_control_flow;
 pub mod lower_global_pop_to_llvm;
 pub mod lower_kgen_to_llvm;
@@ -80,7 +81,7 @@ use pliron_llvm::ops::FuncOp;
 
 use mojito_common::token::{LineIndex, SourceSpan};
 use mojito_dialect::dialect_legality::{DialectLegalityErr, LegalityCheckPass};
-use mojito_dialect::import::import_concrete_program;
+use mojito_dialect::import::import_concrete_for_lowering;
 use mojito_dialect::location::{Locate, location_span};
 use mojito_dialect::reconcile_unrealized_casts::{self, ReconcileUnrealizedCastsPass};
 use mojito_mir::mir::{LoweredMir, MirProgram, Signature, SourcePoint, struct_field_index};
@@ -93,7 +94,6 @@ use crate::{CompileOptions, FnMeta, LoweredModule, PlironError, PlironErrorKind,
 use debug_info_to_llvm::DebugInfoToLlvmPass;
 use guard_pointer_offsets::GuardPointerOffsetsPass;
 use legality::{LlvmLegality, LlvmOps};
-use locate_ops::LocateOpsPass;
 use lower_control_flow::LowerControlFlowPass;
 use lower_global_pop_to_llvm::LowerGlobalPopToLlvmPass;
 use lower_kgen_to_llvm::LowerKgenToLlvmPass;
@@ -102,7 +102,8 @@ use thunks::Thunks;
 use type_converter::TypeConverter;
 
 /// Lower `module`, a concrete program's `builtin.module` of `kgen.func`
-/// ops, to the `llvm` dialect for `target`.
+/// ops at one location each ([`import_concrete_for_lowering`]), to the
+/// `llvm` dialect for `target`.
 ///
 /// The lowering then checks that nothing else remains and verifies the
 /// module. `exported` names the MIR symbols the compile exports, which keep
@@ -124,7 +125,6 @@ pub fn lower_to_llvm(
         .map_err(|error| refusal(ctx, error))?;
     let thunks = Rc::new(RefCell::new(Thunks::default()));
     let mut passes = Passes::default();
-    passes.add_pass(Timed(locate_ops::PASS_NAME, LocateOpsPass));
     passes.add_pass(Timed(
         guard_pointer_offsets::PASS_NAME,
         GuardPointerOffsetsPass::new(Rc::clone(&converter)),
@@ -184,7 +184,7 @@ pub fn lower_program_to_llvm(
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).map_err(|error| refusal(&ctx, error))?;
     let module = timing("import", || {
-        import_concrete_program(&mut ctx, program, locate)
+        import_concrete_for_lowering(&mut ctx, program, locate)
     })
     .map_err(|error| refusal(&ctx, error))?;
     lower_to_llvm(&mut ctx, module, target, exported)?;
