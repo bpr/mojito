@@ -30,10 +30,20 @@ const DIALECT_RUNS: usize = 1;
 /// fixture is refused for any more fails the sweep until its row is
 /// deleted.
 const REFUSALS: &[(&str, &str)] = &[
-    ("`kgen.param_constant`", "R3192"),
+    ("`pop.stack_allocation`", "R3193"),
+    ("`pop.stack_alloc_lifetime_end`", "R3193"),
+    ("`pop.pointer_bitcast`", "R3193"),
+    ("`kgen.struct_create`", "R3193"),
     ("`kgen.struct_gep`", "R3193"),
     ("`mojito.field_get`", "R3193"),
     ("`mojito.pointer_convert`", "R3193"),
+    // A function value's constant, whose `invoke` thunk the callable
+    // values' lowering builds.
+    ("whose `invoke` thunk", "R3193"),
+    ("`pop.simd_select`", "R3194"),
+    ("`pop.simd_extractelement`", "R3194"),
+    ("`pop.call_llvm_intrinsic`", "R3195"),
+    ("`pop.external_call`", "R3195"),
     // The fixtures that do not elaborate, which no native path lowers.
     ("passes no result slot", "R3180"),
     ("_DictEntryIter", "R3204"),

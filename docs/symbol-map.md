@@ -2968,8 +2968,17 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   fixtures through it, under the `DIALECT_RUNS` ratchet and the
   `REFUSALS` causes, each owned by an open entry; `lower_kgen_to_llvm::{LowerKgenToLlvmPass,
   PASS_NAME}` is upstream's `lower-kgen-to-llvm`,
+  `lower_global_pop_to_llvm::{LowerGlobalPopToLlvmPass, PASS_NAME}` its
+  `lower-global-pop-to-llvm`, which lowers `pop.global_constant` and the
+  pointer and aggregate `kgen.param_constant` ops from interned globals
+  (`lower::{string_global, image_global, StaticImage}`) as
+  `FnLowering::lower_global_constant`, `lower_parameter_value`, and
+  `store_image` do, over `constants::{ConstantData, lowers_to_data,
+  is_constant, materialized, scalar_constant}`, which read a constant op's
+  closed value and materialize it by `mojito_native_core::materialize`,
   `lower_pop_to_llvm::{LowerPopToLlvmPass, PASS_NAME}` its
-  `lower-pop-to-llvm`, which lowers the scalar `pop` ops, the `index`
+  `lower-pop-to-llvm`, which lowers the scalar and zero-sized constants,
+  the scalar `pop` ops, the `index`
   ops, and `mojito.not` by the `lower::ScalarTy` of their operands as
   `lower/binops.rs`, `lower/arith.rs`, `FnLowering::lower_pop`,
   `lower_simd_cast`, and `lower_select` do (`lower_pop_to_llvm/arith.rs`), trapping a zero
@@ -2982,7 +2991,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   which `lower_to_llvm` builds from the module's declarations before the
   first pass, and the builders of `llvm_lowering_utils` (upstream's
   `LLVMLoweringUtils`: `insert`, `cast`, `pointer`, `integer`,
-  `byte_offset`, `entry_storage`, `mem_copy`, `yielding_block`);
+  `byte_offset`, `entry_storage`, `mem_copy`, `yielding_block`,
+  `enclosing_function`, `symbol_name`, `runtime_type`,
+  `declare_runtime`);
   `lower::lane_suffix` names an intrinsic's lane for both lowerings;
   `legality::{LlvmOps, LlvmLegality}` are
   the checks before and after the reconciliation. Its signatures come from `lower::native_signature`,

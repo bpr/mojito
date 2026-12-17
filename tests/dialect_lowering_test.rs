@@ -62,8 +62,10 @@ fn lower_compiled(compiled: &CompiledProgram) -> Result<String, PlironError> {
         .map(|op| Operation::get_opid(op, &ctx).to_string())
         .collect();
     assert!(
-        names.iter().all(|name| name == "llvm.func"),
-        "a lowered module holds `llvm.func` ops alone: {names:?}"
+        names
+            .iter()
+            .all(|name| name == "llvm.func" || name == "llvm.global"),
+        "a lowered module holds `llvm.func` and `llvm.global` ops alone: {names:?}"
     );
     Ok(module.get_operation().disp(&ctx).to_string())
 }
@@ -84,7 +86,7 @@ fn the_empty_program_lowers_to_llvm() {
 }
 
 /// A program printing a line holds ops no pass converts yet, so it is
-/// refused, naming one.
+/// refused, naming one; its constants all convert (R3192).
 #[test]
 fn a_program_that_prints_is_refused_by_name() {
     let error = lower("assets/ok/hello_world.mojo").unwrap_err();
@@ -96,6 +98,12 @@ fn a_program_that_prints_is_refused_by_name() {
             && construct.ends_with("`, which no pass of the lowering to LLVM converts"),
         "{error}"
     );
+    for constant in [
+        "`kgen.param_constant`",
+        "`kgen.is_run_in_comptime_interpreter`",
+    ] {
+        assert!(!construct.contains(constant), "{error}");
+    }
 }
 
 /// `R3188`'s probe: a call of a function the program defines lowers to an

@@ -3,24 +3,33 @@
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::{IntegerAttr, StringAttr};
-use pliron::builtin::op_interfaces::OneResultInterface;
+use pliron::builtin::op_interfaces::{
+    OneResultInterface, SingleBlockRegionInterface, SymbolOpInterface,
+};
+use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
+use pliron::identifier::Identifier;
 use pliron::irbuild::inserter::OpInsertionPoint;
 use pliron::irbuild::rewriter::Rewriter;
+use pliron::linked_list::ContainsLinkedList;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::r#type::TypeHandle;
+use pliron::result::Result;
+use pliron::r#type::{TypeHandle, TypedHandle};
 use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron_llvm::op_interfaces::AlignableOpInterface;
-use pliron_llvm::ops::{AllocaOp, CallIntrinsicOp, ConstantOp, GepIndex, GetElementPtrOp};
+use pliron_llvm::ops::{AllocaOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp};
 use pliron_llvm::types::{FuncType, PointerType, VoidType};
 
 use mojito_dialect::hlcf::ops::{YieldOp, new_op};
 use mojito_dialect::mojito::cast::UnrealizedConversionCastOp;
 use mojito_native::native::layout::Layout;
+use mojito_native::native::rt_abi;
+
+use crate::lower::c_abi_type;
 
 /// Insert `op` at the rewriter's insertion point, at `loc`.
 pub fn insert(ctx: &Context, rewriter: &mut impl Rewriter, op: Ptr<Operation>, loc: &Location) {
@@ -150,4 +159,54 @@ pub fn yielding_block(
     yield_op.deref_mut(ctx).set_loc(loc.clone());
     yield_op.insert_at_back(block, ctx);
     yield_op
+}
+
+/// The `llvm.func` enclosing `op`, if any.
+pub fn enclosing_function(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>> {
+    std::iter::successors(op.deref(ctx).get_parent_op(ctx), |parent| {
+        parent.deref(ctx).get_parent_op(ctx)
+    })
+    .find(|parent| Operation::is_op::<FuncOp>(*parent, ctx))
+}
+
+/// The LLVM type of the runtime function `symbol`, by its runtime
+/// contract row.
+pub fn runtime_type(ctx: &Context, symbol: &str) -> TypedHandle<FuncType> {
+    let signature = rt_abi::find_symbol(symbol);
+    let ret = signature
+        .and_then(|signature| signature.ret)
+        .map_or_else(|| VoidType::get(ctx).into(), |ty| c_abi_type(ctx, ty));
+    let params = signature.map_or_default(|signature| {
+        signature
+            .params
+            .iter()
+            .map(|(_, ty)| c_abi_type(ctx, *ty))
+            .collect()
+    });
+    FuncType::get(ctx, ret, params, false)
+}
+
+/// Declare the runtime function `symbol` in `module` unless the module
+/// already holds a function of that name, and return whether it did.
+pub fn declare_runtime(ctx: &mut Context, module: ModuleOp, symbol: &str) -> Result<bool> {
+    let declared = module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter_map(|op| Operation::get_op::<FuncOp>(op, ctx))
+        .any(|func| func.get_symbol_name(ctx).to_string() == symbol);
+    if declared {
+        return Ok(false);
+    }
+    let name = Identifier::try_from(symbol)?;
+    let func_ty = runtime_type(ctx, symbol);
+    let func = FuncOp::new(ctx, name, func_ty);
+    module.append_operation(ctx, func.get_operation(), 0);
+    Ok(true)
+}
+
+/// The symbol name of the `llvm.func` `func`.
+pub fn symbol_name(ctx: &Context, func: Ptr<Operation>) -> String {
+    Operation::get_op::<FuncOp>(func, ctx)
+        .map_or_default(|func| func.get_symbol_name(ctx).to_string())
 }

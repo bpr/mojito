@@ -106,10 +106,10 @@ production path. Retiring that lowering is step 5's decision.
    - After R3187 the pipeline runs `lower-kgen-to-llvm` and
      `reconcile-unrealized-casts`, and after R3190 `lower-control-flow`
      between them, nested on each `llvm.func` as upstream nests it, and
-     after R3191 `lower-pop-to-llvm` before `lower-control-flow`.
-     `legalize-pop-operations` (R3194) and `lower-global-pop-to-llvm`
-     (R3192) are left out, and the module doc of `kgen_to_llvm.rs` names
-     the entry that adds each.
+     after R3191 `lower-pop-to-llvm` before `lower-control-flow`, and
+     after R3192 `lower-global-pop-to-llvm` before `lower-pop-to-llvm`.
+     `legalize-pop-operations` (R3194) is left out, and the module doc of
+     `kgen_to_llvm.rs` names the entry that adds it.
 4. **Types lower by the native ABI.** `lower-kgen-to-llvm` reuses the
    layout `crates/mojito-pliron/src/lower/types.rs` and `abi.rs` compute
    from `mojito-native-core`, so both paths give every function the same
@@ -226,7 +226,10 @@ production path. Retiring that lowering is step 5's decision.
      `mojito.field_get`, `kgen.struct_gep`, or `mojito.pointer_convert`
      (18, R3193), or do not elaborate on either path (4: R3180, R3204,
      R3205). `REFUSALS` names each cause with its owner; a cause no
-     fixture is refused for fails the sweep until its row goes.
+     fixture is refused for fails the sweep until its row goes. After
+     R3192 no fixture is refused for a constant, and the rows name the
+     memory ops and function values (R3193), the vector ops (R3194), and
+     the foreign calls (R3195) its refusals hid; one still runs.
 
 ## Exit criteria
 
@@ -259,7 +262,7 @@ Depends.
 | Differential path | R3189 (landed 2026-12-16) | `CompileOptions::lowering` and `--native-lowering dialects`, which compile through the dialects whole or refuse by name; the heavy sweep `tests/heavy/dialect_path.rs` against the parity manifest, under `DIALECT_RUNS` (1 of 2,178) and `REFUSALS` (R3192, R3193, and the three entries whose fixtures do not elaborate). |
 | Control flow | R3190 (landed 2026-12-16) | `lower-control-flow`: the `hlcf` region ops and `lit.try` to LLVM CFGs, by upstream's `ControlFlowTree` (`hlcf::control_flow_tree`), aggregates copied along each edge. |
 | Scalars | R3191 (landed 2026-12-16) | `lower-pop-to-llvm` (`kgen_to_llvm/lower_pop_to_llvm.rs`): the `pop` lane, compare, select, cast, string, and `dtype` ops over width-one lanes, the `index` ops, and `mojito.not`, by the lanes' `ScalarTy` as the MIR lowering computes each MIR form (`lower_pop_to_llvm/arith.rs`); an integer zero divisor traps through `mjrt_trap` in an `hlcf.if`, which `lower-control-flow` lowers. A census of every `assets/ok` and `assets/runtime_error` concrete program found the scalar ops in 2,116 of them, a lane op over multi-lane lanes in 55 (left for the legality check, R3194), and `mojito.operator_call` in none (refused as an elaboration bug). |
-| Constants | R3192 | `kgen.param_constant` and its kin, and `lower-global-pop-to-llvm` for global data. |
+| Constants | R3192 (landed 2026-12-16) | Each constant materializes at its type by `mojito_native_core::materialize`, as `lower/consts.rs` lowers its MIR constant (`kgen_to_llvm/constants.rs`): `lower-global-pop-to-llvm` (`kgen_to_llvm/lower_global_pop_to_llvm.rs`) lowers `pop.global_constant` and each pointer or aggregate `kgen.param_constant` from interned `mjstr_<n>`, `mjconst_<n>`, and `mjcomptime_<n>` globals named past the module's symbols, a frozen pointer's memory an `mjrt_alloc`; `lower-pop-to-llvm` lowers each scalar or zero-sized one, and `kgen.is_run_in_comptime_interpreter`, to an `llvm.constant` of its image's bytes. Over the 2,178 parity fixtures, no fixture is refused for a constant op but ten function values, whose `invoke` thunk is R3193's; with those, the refusals the constants hid name R3193 (2,165, `pop.stack_allocation` first in 1,817), R3194 (3), and R3195 (5), four fixtures do not elaborate, and one runs. `kgen.source_loc`, `mojito.store_to_mem`, and `mojito.literal_materialize`, in no concrete program, are left for the legality check. |
 | Memory and aggregates | R3193 | The `pop` and `kgen` memory ops, `kgen.struct` ops, and `pop.array` ops. |
 | SIMD | R3194 | The `pop.simd` ops. |
 | Foreign | R3195 | Atomics, fences, `pop.external_call`, and `pop.call_llvm_intrinsic`. |

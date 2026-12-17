@@ -22,7 +22,13 @@
 //! - `pop.cast_to_builtin`, `pop.cast_from_builtin`, `pop.dtype_to_ui8`,
 //!   and `pop.dtype_from_ui8`, each its operand, of one LLVM type;
 //! - `pop.string_size` and `pop.string_address`, the fields of a
-//!   `!kgen.string`'s `MjStrDesc` descriptor.
+//!   `!kgen.string`'s `MjStrDesc` descriptor;
+//! - a `kgen.param_constant` the native ABI holds as a scalar, the
+//!   `llvm.constant` of its value's image ([`constants`](super::constants)),
+//!   or an `llvm.undef` for `#interp.uninitmem`; one of a zero-sized type
+//!   an `llvm.undef` empty struct; and
+//!   `kgen.is_run_in_comptime_interpreter`, false. A pointer or aggregate
+//!   constant is `lower-global-pop-to-llvm`'s.
 //!
 //! An integer division or remainder that the VM traps on a zero divisor
 //! traps in an `hlcf.if` on that divisor, whose `then` region calls
@@ -40,9 +46,7 @@ mod arith;
 
 use std::rc::Rc;
 
-use pliron::builtin::op_interfaces::{
-    CallOpCallable, SingleBlockRegionInterface, SymbolOpInterface,
-};
+use pliron::builtin::op_interfaces::CallOpCallable;
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
@@ -54,18 +58,16 @@ use pliron::irbuild::dialect_conversion::{
 };
 use pliron::irbuild::inserter::{Inserter, OpInsertionPoint};
 use pliron::irbuild::rewriter::Rewriter;
-use pliron::linked_list::ContainsLinkedList;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
-use pliron::r#type::{TypeHandle, Typed, TypedHandle};
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron_llvm::attributes::FastmathFlagsAttr;
 use pliron_llvm::op_interfaces::BinArithOp;
 use pliron_llvm::ops::{CallOp, FuncOp, LoadOp, SelectOp, UndefOp, XorOp};
-use pliron_llvm::types::{FuncType, VoidType};
 
 use mojito_ast::ast::InfixOp;
 use mojito_dialect::hlcf::interfaces::op_name;
@@ -75,7 +77,9 @@ use mojito_dialect::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
     MulOp as IndexMulOp, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
 };
-use mojito_dialect::kgen::constant::export_constant;
+use mojito_dialect::kgen::constant::{
+    IsRunInComptimeInterpreterOp, ParamConstantOp, export_constant,
+};
 use mojito_dialect::kgen::types::SimdWidthSlot;
 use mojito_dialect::mojito::scalar::{NotOp, OperatorCallOp};
 use mojito_dialect::pop::scalar::PayloadCmpPred;
@@ -86,15 +90,16 @@ use mojito_dialect::pop::scalar::{
     StringSizeOp, SubOp, TruncOp, fastmath, simd_lanes,
 };
 use mojito_dialect::pop::simd::CastOp;
-use mojito_native::native::rt_abi;
 use mojito_types::mlir::{CmpPredicate, PopOp};
 
 use super::carried;
+use super::constants::{ConstantData, lowers_to_data, materialized, scalar_constant};
 use super::llvm_lowering_utils::{
-    byte_offset, cast, entry_storage, insert, integer, mem_copy, pointer, yielding_block,
+    byte_offset, cast, declare_runtime, enclosing_function, entry_storage, insert, integer,
+    mem_copy, pointer, runtime_type, symbol_name, yielding_block,
 };
 use super::type_converter::TypeConverter;
-use crate::lower::{LowerTy, ScalarTy, c_abi_type, fastmath_attr};
+use crate::lower::{LowerTy, ScalarTy, fastmath_attr};
 use crate::{PlironError, PlironErrorKind, TrapCategory};
 
 /// The pass's name, upstream's.
@@ -153,8 +158,13 @@ impl DialectConversion for PopToLlvm<'_> {
     /// A scalar op in an `llvm.func`, but a lane op over multi-lane
     /// lanes, which stays for the legality check to name.
     fn can_convert_op(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        Form::of(ctx, op).is_some_and(|form| !form.computes_lanes() || !holds_vector(ctx, op))
-            && enclosing_function(ctx, op).is_some()
+        let Some(func) = enclosing_function(ctx, op) else {
+            return false;
+        };
+        Form::of(ctx, op).is_some_and(|form| match form {
+            Form::Constant => !lowers_to_data(ctx, self.converter, &symbol_name(ctx, func), op),
+            form => !form.computes_lanes() || !holds_vector(ctx, op),
+        })
     }
 
     fn rewrite(
@@ -208,6 +218,8 @@ enum Form {
     StringSize,
     StringAddress,
     OperatorCall,
+    /// A scalar or zero-sized constant ([`constants`](super::constants)).
+    Constant,
 }
 
 /// Whether an operation is of one op.
@@ -259,6 +271,11 @@ const FORMS: &[(IsOp, Form)] = &[
     (Operation::is_op::<StringSizeOp>, Form::StringSize),
     (Operation::is_op::<StringAddressOp>, Form::StringAddress),
     (Operation::is_op::<OperatorCallOp>, Form::OperatorCall),
+    (Operation::is_op::<ParamConstantOp>, Form::Constant),
+    (
+        Operation::is_op::<IsRunInComptimeInterpreterOp>,
+        Form::Constant,
+    ),
 ];
 
 impl Form {
@@ -368,11 +385,47 @@ impl Site<'_, '_> {
                     self.push(ctx, op)
                 })
             }
+            (Form::Constant, []) => self.constant(ctx),
             (Form::OperatorCall, _) => Err(self.refuse(
                 ctx,
                 "an operator through a trait bound that elaboration resolves to a `kgen.call`",
             )),
             _ => Err(self.refuse(ctx, "whose operands its form does not take")),
+        }
+    }
+
+    /// A scalar or zero-sized constant: the `llvm.constant` of its
+    /// image's bytes, an `llvm.undef` scalar for `#interp.uninitmem`, and
+    /// an `llvm.undef` empty struct for a zero-sized value, as the MIR
+    /// lowering's `lower_const` erases its register.
+    fn constant(&mut self, ctx: &mut Context) -> Result<Value> {
+        let result = self.op.deref(ctx).get_result(0).get_type(ctx);
+        let data = ConstantData::of(ctx, self.converter, self.op)
+            .map_err(|what| self.refuse(ctx, &what))?;
+        match (self.converter.lower(ctx, &self.function, result)?, data) {
+            (LowerTy::ZeroSized, _) => {
+                let empty = self.convert(ctx, result)?;
+                let undef = UndefOp::new(ctx, empty).get_operation();
+                Ok(self.push(ctx, undef))
+            }
+            (LowerTy::Scalar(scalar), ConstantData::Uninit) => {
+                let ty = scalar.handle(ctx);
+                let undef = UndefOp::new(ctx, ty).get_operation();
+                Ok(self.push(ctx, undef))
+            }
+            (LowerTy::Scalar(scalar), ConstantData::Value(value)) => {
+                let ty = self.converter.ty(ctx, result)?;
+                let image = materialized(self.converter, &value, &ty)
+                    .map_err(|what| self.refuse(ctx, &what))?;
+                if !image.relocations.is_empty() {
+                    return Err(self.refuse(ctx, "whose scalar holds an address"));
+                }
+                scalar_constant(ctx, self.rewriter, &self.loc, scalar, &image.bytes)
+                    .map_err(|what| self.refuse(ctx, &what))
+            }
+            (LowerTy::Aggregate { .. }, _) => {
+                Err(self.refuse(ctx, "whose data `lower-global-pop-to-llvm` converts"))
+            }
         }
     }
 
@@ -544,50 +597,6 @@ impl Site<'_, '_> {
     }
 }
 
-/// The `llvm.func` enclosing `op`, if any.
-fn enclosing_function(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>> {
-    std::iter::successors(op.deref(ctx).get_parent_op(ctx), |parent| {
-        parent.deref(ctx).get_parent_op(ctx)
-    })
-    .find(|parent| Operation::is_op::<FuncOp>(*parent, ctx))
-}
-
-/// The LLVM type of the runtime function `symbol`, by its runtime
-/// contract row.
-fn runtime_type(ctx: &Context, symbol: &str) -> TypedHandle<FuncType> {
-    let signature = rt_abi::find_symbol(symbol);
-    let ret = signature
-        .and_then(|signature| signature.ret)
-        .map_or_else(|| VoidType::get(ctx).into(), |ty| c_abi_type(ctx, ty));
-    let params = signature.map_or_default(|signature| {
-        signature
-            .params
-            .iter()
-            .map(|(_, ty)| c_abi_type(ctx, *ty))
-            .collect()
-    });
-    FuncType::get(ctx, ret, params, false)
-}
-
-/// Declare the runtime function `symbol` in `module` unless the module
-/// already holds a function of that name, and return whether it did.
-fn declare_runtime(ctx: &mut Context, module: ModuleOp, symbol: &str) -> Result<bool> {
-    let declared = module
-        .get_body(ctx, 0)
-        .deref(ctx)
-        .iter(ctx)
-        .filter_map(|op| Operation::get_op::<FuncOp>(op, ctx))
-        .any(|func| func.get_symbol_name(ctx).to_string() == symbol);
-    if declared {
-        return Ok(false);
-    }
-    let name = Identifier::try_from(symbol)?;
-    let func_ty = runtime_type(ctx, symbol);
-    let func = FuncOp::new(ctx, name, func_ty);
-    module.append_operation(ctx, func.get_operation(), 0);
-    Ok(true)
-}
-
 /// Whether an operand or the result of `op` is a `!kgen.simd` of other
 /// than one lane, which the native ABI holds as its storage's address.
 fn holds_vector(ctx: &Context, op: Ptr<Operation>) -> bool {
@@ -604,10 +613,4 @@ fn holds_vector(ctx: &Context, op: Ptr<Operation>) -> bool {
 /// The `i1` type, an `llvm` condition.
 fn i1(ctx: &Context) -> TypeHandle {
     IntegerType::get(ctx, 1, Signedness::Signless).into()
-}
-
-/// The symbol name of the `llvm.func` `func`.
-fn symbol_name(ctx: &Context, func: Ptr<Operation>) -> String {
-    Operation::get_op::<FuncOp>(func, ctx)
-        .map_or_default(|func| func.get_symbol_name(ctx).to_string())
 }

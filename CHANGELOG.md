@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- No pass of the lowering through the dialects lowered a constant, so
+  every `kgen.param_constant`, `pop.global_constant`, and
+  `kgen.is_run_in_comptime_interpreter` was left for the legality check
+  to refuse, stopping 2,155 of the 2,178 parity fixtures.
+  `lower-global-pop-to-llvm` now lowers a global constant, and a pointer
+  or aggregate constant, from interned `llvm.global` images, and
+  `lower-pop-to-llvm` a scalar one to an `llvm.constant`, each value
+  materialized as the MIR lowering materializes it; a function value,
+  whose `invoke` thunk is still missing, is refused naming R3193 (R3192).
+
 - No pass of the lowering through the dialects lowered a scalar op, so
   every `pop` lane op, compare, select, cast, and string read, every MLIR
   `index` op, and `mojito.not` was left for the legality check to refuse.

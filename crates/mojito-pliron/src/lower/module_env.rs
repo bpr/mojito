@@ -796,7 +796,7 @@ pub(super) fn reference_outcome(
 /// A materialized image whose addresses are all symbols: its bytes, and
 /// the symbol whose address fills the pointer slot at each offset.
 #[derive(Clone, Copy)]
-pub(super) struct StaticImage<'a> {
+pub struct StaticImage<'a> {
     pub bytes: &'a [u8],
     pub relocations: &'a [(u64, Identifier)],
     pub pointer_size: u64,
@@ -805,7 +805,7 @@ pub(super) struct StaticImage<'a> {
 /// An unappended private global of `align` holding `image`: its bytes, or,
 /// when it holds addresses, a packed struct of its byte runs and the
 /// addresses between them.
-fn image_global(
+pub fn image_global(
     ctx: &mut Context,
     name: Identifier,
     image: StaticImage<'_>,

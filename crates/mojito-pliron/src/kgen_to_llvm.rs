@@ -15,9 +15,12 @@
 //! 1. `lower-kgen-to-llvm` ([`lower_kgen_to_llvm`]): functions, their
 //!    signatures, their returns, and their calls.
 //! 2. `legalize-pop-operations`: left out (R3194).
-//! 3. `lower-global-pop-to-llvm`: left out (R3192).
+//! 3. `lower-global-pop-to-llvm` ([`lower_global_pop_to_llvm`]): the
+//!    constants whose data is a global, `pop.global_constant` and a
+//!    pointer or aggregate `kgen.param_constant`.
 //! 4. `lower-pop-to-llvm` ([`lower_pop_to_llvm`]): the scalar `pop` ops,
-//!    MLIR's `index` ops, and the `mojito.not` gap.
+//!    MLIR's `index` ops, the `mojito.not` gap, and the scalar and
+//!    zero-sized constants.
 //! 5. `lower-control-flow` ([`lower_control_flow`]): the structured
 //!    `hlcf` region ops and `lit.try`, with their branching terminators,
 //!    to blocks and branches.
@@ -31,9 +34,11 @@
 //! The module verifies once, after the check, as [`crate::compile`]
 //! verifies its module: the IR between the passes is mixed.
 
+pub mod constants;
 pub mod legality;
 pub mod llvm_lowering_utils;
 pub mod lower_control_flow;
+pub mod lower_global_pop_to_llvm;
 pub mod lower_kgen_to_llvm;
 pub mod lower_pop_to_llvm;
 pub mod type_converter;
@@ -64,6 +69,7 @@ use mojito_native::native::target::NativeTarget;
 use crate::{CompileOptions, FnMeta, NativeModule, PlironError, PlironErrorKind, verify_module};
 use legality::{LlvmLegality, LlvmOps};
 use lower_control_flow::LowerControlFlowPass;
+use lower_global_pop_to_llvm::LowerGlobalPopToLlvmPass;
 use lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use lower_pop_to_llvm::LowerPopToLlvmPass;
 use type_converter::TypeConverter;
@@ -94,6 +100,7 @@ pub fn lower_to_llvm(
         Rc::clone(&converter),
         exported.iter().map(ToString::to_string).collect(),
     ));
+    passes.add_pass(LowerGlobalPopToLlvmPass::new(Rc::clone(&converter)));
     passes.add_pass(LowerPopToLlvmPass::new(Rc::clone(&converter)));
     passes.add_pass(LowerControlFlowPass::nested(converter));
     passes.add_pass(LegalityCheckPass::new(legality::OPS_PASS_NAME, LlvmOps));

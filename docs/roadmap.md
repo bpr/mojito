@@ -1158,30 +1158,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3192 No pass lowers a constant or global data**
-
-  `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`,
-  `pop.global_constant`, `kgen.source_loc`, `mojito.store_to_mem`, and
-  `mojito.literal_materialize` stay in the body.
-  - Lower scalar constants in `lower-pop-to-llvm`, and string and
-    aggregate data in `lower-global-pop-to-llvm` as `llvm` globals, as
-    `lower/consts.rs` does.
-  - The census planning R3187 found `kgen.source_loc`,
-    `mojito.store_to_mem`, and `mojito.literal_materialize` in no concrete
-    program, so leave them to the legality check's refusal by name.
-  - Probe: `assets/ok/hello_world.mojo` is refused naming
-    `kgen.param_constant` (`tests/dialect_lowering_test.rs`).
-  - Probe: `cargo run --features backend-pliron,pliron-dialect -- run
-    --backend pliron --native-lowering dialects assets/ok/hello_world.mojo`
-    is refused naming `kgen.param_constant`, the first refusal of 2,155
-    of the 2,178 parity fixtures (2026-12-16).
-  - Sweep: the `kgen.param_constant` row of `REFUSALS` in
-    `tests/heavy/dialect_path.rs` names this entry. Delete it, and bump
-    `DIALECT_RUNS` by the fixtures that then run, when no fixture is
-    refused for it.
-  - Depends on R3187.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3193 No pass lowers memory, aggregate, or array ops**
 
   `pop.stack_allocation` and its lifetime markers, `pop.load`,
@@ -1197,12 +1173,28 @@ release carries it.
     derives from no `pop.offset`, as the MIR lowering's `bind_carried`
     assumes, so the pointer-guard facts that lowering's `EdgeFacts` keeps
     along region edges need their own equivalent here.
-  - Probe: `--native-lowering dialects` refuses 18 parity fixtures naming
-    `mojito.field_get`, `kgen.struct_gep` (upstream's `kgen.struct.gep`),
-    or `mojito.pointer_convert` before any constant (2026-12-16), among
-    them `assets/ok/mlir_fastmath_flags.mojo` and
+  - A function value's constant, a `kgen.param_constant` or
+    `pop.global_constant` of a `#kgen.func.symbol` (MIR's
+    `Const::Function`), is a callable whose `invoke` thunk the MIR
+    lowering's `ModuleShared::ensure_thunk` builds from the target's
+    `FnSignature`, as for `mojito.closure_make`.
+    `lower-global-pop-to-llvm` refuses it naming this entry
+    (`FUNCTION_VALUES` in `kgen_to_llvm/lower_global_pop_to_llvm.rs`).
+    Only `lower-kgen-to-llvm` knows each function's signature, so the
+    later passes need it shared.
+  - Probe: `--native-lowering dialects` refuses 2,165 of the 2,178 parity
+    fixtures for this entry's ops (2026-12-16): `pop.stack_allocation`
+    first in 1,817, among them `assets/ok/hello_world.mojo`;
+    `mojito.pointer_convert`, `kgen.struct_gep` (upstream's
+    `kgen.struct.gep`), `mojito.field_get`, `kgen.struct_create`,
+    `pop.pointer_bitcast`, and `pop.stack_alloc_lifetime_end` in the
+    rest, among them `assets/ok/mlir_fastmath_flags.mojo` and
     `assets/runtime_error/int_truediv_zero_divisor.mojo`.
-  - Sweep: three `REFUSALS` rows of `tests/heavy/dialect_path.rs` name
+  - Probe: ten parity fixtures are refused for a function value's thunk,
+    among them `assets/ok/instance_method_value.mojo`,
+    `assets/ok/comptime_function_symbol_value.mojo`, and
+    `assets/ok/function_value_array_display.mojo`.
+  - Sweep: eight `REFUSALS` rows of `tests/heavy/dialect_path.rs` name
     this entry. Delete each, and bump `DIALECT_RUNS`, when no fixture is
     refused for it.
   - Depends on R3187.
@@ -1223,6 +1215,11 @@ release carries it.
   - Probe: 55 `assets/ok` concrete programs hold a lane op over multi-lane
     lanes (census planning R3191), among them
     `assets/ok/simd_wide_widths.mojo` and `assets/ok/float16_semantics.mojo`.
+  - Sweep: the `pop.simd_select` and `pop.simd_extractelement` rows of
+    `REFUSALS` in `tests/heavy/dialect_path.rs` name this entry, for
+    three parity fixtures refused before any memory op (2026-12-16).
+    Delete each, and bump `DIALECT_RUNS`, when no fixture is refused for
+    it.
   - Depends on R3191.
   - Model: Opus, Not Planned.
 
@@ -1233,6 +1230,10 @@ release carries it.
   in the body.
   - Convert each as `lower/atomics.rs` and `lower/externs.rs` do, declaring
     each external symbol once in the module.
+  - Sweep: the `pop.call_llvm_intrinsic` and `pop.external_call` rows of
+    `REFUSALS` in `tests/heavy/dialect_path.rs` name this entry, for five
+    parity fixtures refused before any memory op (2026-12-16). Delete
+    each, and bump `DIALECT_RUNS`, when no fixture is refused for it.
   - Depends on R3187.
   - Model: Opus, Not Planned.
 

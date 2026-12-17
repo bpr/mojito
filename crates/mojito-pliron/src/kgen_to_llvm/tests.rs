@@ -111,9 +111,11 @@ fn lower(program: MirProgram) -> Result<String, PlironError> {
     Ok(module.get_operation().disp(&ctx).to_string())
 }
 
+/// Assert `module` holds `llvm.func` and `llvm.global` ops alone.
 fn assert_llvm_alone(ctx: &Context, module: ModuleOp) {
     for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
-        assert_eq!(Operation::get_opid(op, ctx).to_string(), "llvm.func");
+        let name = Operation::get_opid(op, ctx).to_string();
+        assert!(name == "llvm.func" || name == "llvm.global", "{name}");
     }
 }
 
@@ -1077,5 +1079,114 @@ fn a_multi_lane_sum_is_left_for_the_legality_check() {
     assert_eq!(
         construct,
         "`pop.add`, which no pass of the lowering to LLVM converts"
+    );
+}
+
+/// `program` lowered, asserting no constant op or cast is left.
+fn lower_constants(program: MirProgram) -> String {
+    let module = lower(program).unwrap_or_else(|error| panic!("{error}"));
+    for leftover in ["kgen.", "pop.", "unrealized_conversion_cast"] {
+        assert!(!module.contains(leftover), "`{leftover}` is left: {module}");
+    }
+    module
+}
+
+/// R3192's probe: an `Int` constant, a `Float64` constant, and
+/// `kgen.is_run_in_comptime_interpreter` are the `llvm.constant` of their
+/// lanes, and `#interp.uninitmem` of a scalar an `llvm.undef`.
+#[test]
+fn scalar_constants_lower_to_llvm_constants() {
+    use mojito_ast::ast::Dtype;
+    use mojito_mir::mir::Const;
+    let program = structured(
+        Vec::new(),
+        lane(Dtype::Int),
+        &[
+            (0, lane(Dtype::Int)),
+            (1, lane(Dtype::Float64)),
+            (2, lane(Dtype::Bool)),
+            (3, lane(Dtype::Int)),
+        ],
+        vec![
+            MirInstr::Const {
+                dest: Reg(0),
+                k: Const::Int(-42),
+            },
+            MirInstr::Const {
+                dest: Reg(1),
+                k: Const::Float(1.5),
+            },
+            MirInstr::IsRunInComptimeInterpreter { dest: Reg(2) },
+            MirInstr::Const {
+                dest: Reg(3),
+                k: Const::UninitMem,
+            },
+        ],
+        MirTerm::Return(Some(Reg(0))),
+    );
+    let module = lower_constants(program);
+    assert!(
+        module.contains("llvm.constant <builtin.integer <-42: i64>>"),
+        "{module}"
+    );
+    assert!(module.contains("llvm.constant <builtin.double"), "{module}");
+    assert!(
+        module.contains("llvm.constant <builtin.integer <0: i1>>"),
+        "{module}"
+    );
+    assert!(module.contains("llvm.undef"), "{module}");
+}
+
+/// A `!kgen.string` constant is its `MjStrDesc` descriptor, copied into
+/// entry storage from a constant global addressing the interned text.
+#[test]
+fn a_string_constant_is_copied_from_a_constant_global() {
+    use mojito_mir::mir::Const;
+    let string: Ty = TyKind::KgenString.into();
+    let program = structured(
+        Vec::new(),
+        Ty::none(),
+        &[(0, string)],
+        vec![MirInstr::Const {
+            dest: Reg(0),
+            k: Const::Str("hi".to_string()),
+        }],
+        MirTerm::Return(None),
+    );
+    let module = lower_constants(program);
+    assert!(module.contains("llvm.global @mjstr_0"), "{module}");
+    assert!(module.contains("llvm.symbol_addr <@mjstr_0"), "{module}");
+    assert!(module.contains("llvm.addressof @mjconst_0"), "{module}");
+    assert!(module.contains("llvm.alloca"), "{module}");
+    assert!(module.contains("llvm.memcpy"), "{module}");
+}
+
+/// `pop.global_constant` is the address of a read-only global holding its
+/// value's image.
+#[test]
+fn a_global_constant_is_the_address_of_a_constant_global() {
+    use mojito_ast::ast::Dtype;
+    use mojito_mir::mir::Const;
+    use mojito_types::ct::CtValue;
+    let address = Ty::kgen_pointer(lane(Dtype::Int), AddressSpaceSlot::Known(0));
+    let program = structured(
+        Vec::new(),
+        address.clone(),
+        &[(0, address)],
+        vec![MirInstr::GlobalConstant {
+            dest: Reg(0),
+            value: Const::Value(CtValue::Int(7)),
+        }],
+        MirTerm::Return(Some(Reg(0))),
+    );
+    let module = lower_constants(program);
+    assert!(module.contains("llvm.addressof @mjconst_0"), "{module}");
+    assert!(
+        module.contains("llvm_global_constant: builtin.bool true"),
+        "{module}"
+    );
+    assert!(
+        module.contains("llvm.bytes [7, 0, 0, 0, 0, 0, 0, 0]"),
+        "{module}"
     );
 }
