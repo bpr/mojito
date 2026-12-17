@@ -4,12 +4,12 @@
 //! types, and attributes, so each other one is an op no pass converted,
 //! refused by name (`docs/notes/dialect-lowering.md`, decision 6).
 //!
-//! The ops are checked before `reconcile-unrealized-casts` ([`LlvmOps`]),
-//! where upstream's conversions that the pipeline leaves out would refuse
-//! an op they did not legalize, and with the cast legal, as MLIR's builtin
-//! cast is to a partial conversion: an op no pass converted is refused by
-//! name, never as the cast its operands still pass through. The whole
-//! module is checked after it ([`LlvmLegality`]).
+//! A function's ops are checked before its `reconcile-unrealized-casts`
+//! ([`LlvmOps`]), where upstream's conversions that the pipeline leaves out
+//! would refuse an op they did not legalize, and with the cast legal, as
+//! MLIR's builtin cast is to a partial conversion: an op no pass converted
+//! is refused by name, never as the cast its operands still pass through.
+//! The whole module is checked after the last pass ([`LlvmLegality`]).
 
 use pliron::attribute::Attribute;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;

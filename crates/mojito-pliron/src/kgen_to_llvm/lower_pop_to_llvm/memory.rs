@@ -140,7 +140,7 @@ impl Site<'_, '_> {
 
     /// How the native ABI holds a value of the dialect type `ty`.
     pub(super) fn lowered(&self, ctx: &Context, ty: TypeHandle) -> Result<LowerTy> {
-        self.converter.lower(ctx, &self.function, ty)
+        self.converter.lower(ctx, self.function, ty)
     }
 
     /// `pop.stack_allocation`: entry storage of its element's layout.
@@ -290,7 +290,7 @@ impl Site<'_, '_> {
     /// How the native ABI holds a value of the MIR type `ty`.
     fn lowered_ty(&self, ty: &Ty) -> Result<LowerTy> {
         self.converter
-            .lower_mir(&self.function, ty)
+            .lower_mir(self.function, ty)
             .map_err(|error| carried(self.loc.clone(), error))
     }
 

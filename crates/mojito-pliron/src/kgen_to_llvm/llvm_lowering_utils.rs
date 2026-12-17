@@ -1,6 +1,8 @@
 //! The LLVM-building helpers the passes of the lowering to LLVM share,
 //! upstream's `LLVMLoweringUtils`, over any Pliron [`Rewriter`].
 
+use std::cmp::Ordering;
+
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::{IntegerAttr, StringAttr};
 use pliron::builtin::op_interfaces::{
@@ -20,10 +22,10 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed, TypedHandle};
 use pliron::utils::apint::{APInt, bw};
 use pliron::value::{DefiningEntity, Use, Value};
-use pliron_llvm::op_interfaces::AlignableOpInterface;
+use pliron_llvm::op_interfaces::{AlignableOpInterface, CastOpInterface, CastOpWithNNegInterface};
 use pliron_llvm::ops::{
-    AllocaOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp, StoreOp,
-    UndefOp,
+    AllocaOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp, SExtOp,
+    StoreOp, TruncOp, UndefOp, ZExtOp,
 };
 use pliron_llvm::types::{FuncType, PointerType, VectorType, VectorTypeKind, VoidType};
 
@@ -167,6 +169,27 @@ pub fn integer(
     let constant = ConstantOp::new(ctx, Box::new(attr));
     insert(ctx, rewriter, constant.get_operation(), loc);
     constant.get_result(ctx)
+}
+
+/// The integer `value` of width and signedness `from` resized to `to`'s
+/// width at `to`'s type, an integer or a vector of them: truncated, sign-
+/// or zero-extended, or itself.
+pub fn resized(
+    ctx: &mut Context,
+    rewriter: &mut impl Rewriter,
+    loc: &Location,
+    value: Value,
+    (bits, signed): (u32, bool),
+    (to, ty): (u32, TypeHandle),
+) -> Value {
+    let op = match to.cmp(&bits) {
+        Ordering::Equal => return value,
+        Ordering::Less => TruncOp::new(ctx, value, ty).get_operation(),
+        Ordering::Greater if signed => SExtOp::new(ctx, value, ty).get_operation(),
+        Ordering::Greater => ZExtOp::new_with_nneg(ctx, value, ty, false).get_operation(),
+    };
+    insert(ctx, rewriter, op, loc);
+    op.deref(ctx).get_result(0)
 }
 
 /// The address `offset` bytes past `base`.
@@ -419,19 +442,23 @@ pub fn declare_function(
     symbol: &str,
     func_ty: TypedHandle<FuncType>,
 ) -> Result<bool> {
-    let declared = module
-        .get_body(ctx, 0)
-        .deref(ctx)
-        .iter(ctx)
-        .filter_map(|op| Operation::get_op::<FuncOp>(op, ctx))
-        .any(|func| func.get_symbol_name(ctx).to_string() == symbol);
-    if declared {
+    if declares(ctx, module, symbol) {
         return Ok(false);
     }
     let name = Identifier::try_from(symbol)?;
     let func = FuncOp::new(ctx, name, func_ty);
     module.append_operation(ctx, func.get_operation(), 0);
     Ok(true)
+}
+
+/// Whether `module` holds a function named `symbol`.
+pub fn declares(ctx: &Context, module: ModuleOp, symbol: &str) -> bool {
+    module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter_map(|op| Operation::get_op::<FuncOp>(op, ctx))
+        .any(|func| func.get_symbol_name(ctx).to_string() == symbol)
 }
 
 /// The symbol name of the `llvm.func` `func`.

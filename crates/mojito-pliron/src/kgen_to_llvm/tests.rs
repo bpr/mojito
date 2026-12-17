@@ -36,11 +36,13 @@ use mojito_native::native::target::{NativeTarget, Triple};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, nominal_type};
 
+use super::llvm_lowering_utils::declares;
 use super::lower_control_flow::LowerControlFlowPass;
+use super::lower_global_pop_to_llvm::LowerGlobalPopToLlvmPass;
 use super::lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use super::lower_pop_to_llvm::LowerPopToLlvmPass;
 use super::type_converter::TypeConverter;
-use super::{lower_program_to_llvm, lower_to_llvm};
+use super::{lower_program_to_llvm, lower_to_llvm, on_each_function};
 use crate::{PlironError, PlironErrorKind};
 
 /// MLIR's builtin `index`, which lowers to an `i64` with no declaration,
@@ -360,8 +362,10 @@ fn casts_left(program: MirProgram) -> [usize; 3] {
             Vec::new(),
             Rc::default(),
         )),
-        Box::new(LowerPopToLlvmPass::new(Rc::clone(&converter))),
-        Box::new(LowerControlFlowPass::nested(converter)),
+        Box::new(on_each_function(LowerPopToLlvmPass::new(Rc::clone(
+            &converter,
+        )))),
+        Box::new(on_each_function(LowerControlFlowPass::new(converter))),
     ];
     passes.map(|mut pass| {
         let mut analyses = AnalysisManager::default();
@@ -1597,6 +1601,49 @@ fn an_external_call_calls_its_declared_callee() {
     assert_eq!(module.matches("llvm.call @close").count(), 2, "{module}");
     assert!(module.contains("llvm.call @getenv"), "{module}");
     assert!(module.contains("llvm.trunc"), "{module}");
+}
+
+/// `lower-global-pop-to-llvm` declares what the passes nested on each
+/// function call, the trap of a check it has yet to see written included, as
+/// those passes change nothing around their function.
+#[test]
+fn the_module_passes_declare_what_the_function_passes_call() {
+    use mojito_ast::ast::{Dtype, InfixOp};
+    let int = lane(Dtype::Int);
+    let mut program = binary(InfixOp::Div, int.clone(), int, None);
+    let close = MirInstr::ExternalCall {
+        dest: None,
+        symbol: "close".to_string(),
+        args: vec![Reg(0)],
+    };
+    program.functions[0].1.body.instrs.push(close.into());
+    let lowered = LoweredMir::verified(program).unwrap();
+    let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
+    let mut ctx = Context::new();
+    mojito_dialect::register(&mut ctx).unwrap();
+    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
+    let converter = Rc::new(TypeConverter::from_module(&ctx, module, &target).unwrap());
+    let thunks = Rc::default();
+    let mut run = |mut pass: Box<dyn Pass>| {
+        pass.run(
+            module.get_operation(),
+            &mut ctx,
+            &mut AnalysisManager::default(),
+        )
+        .unwrap_or_else(|error| panic!("{}", super::refusal(&ctx, error)));
+        ["mjrt_trap", "close"].map(|symbol| declares(&ctx, module, symbol))
+    };
+    let declared = run(Box::new(LowerKgenToLlvmPass::new(
+        Rc::clone(&converter),
+        Vec::new(),
+        Rc::clone(&thunks),
+    )));
+    assert_eq!(declared, [false, false]);
+    let declared = run(Box::new(LowerGlobalPopToLlvmPass::new(
+        Rc::clone(&converter),
+        thunks,
+    )));
+    assert_eq!(declared, [true, true]);
 }
 
 /// R3195's probe: a `pop.call_llvm_intrinsic` over a multi-lane value

@@ -14,6 +14,7 @@ use mojito::backend::pliron::kgen_to_llvm::lower_global_pop_to_llvm::LowerGlobal
 use mojito::backend::pliron::kgen_to_llvm::lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_pop_to_llvm::LowerPopToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_program_to_llvm;
+use mojito::backend::pliron::kgen_to_llvm::on_each_function;
 use mojito::backend::pliron::kgen_to_llvm::type_converter::TypeConverter;
 use mojito::backend::pliron::{
     CompileOptions, NativeLowering, NativeModule, NativeTarget, OptLevel, PlironError, compile_mir,
@@ -249,10 +250,12 @@ fn convert_through(path: &str, last: Through) -> Result<String, String> {
     ));
     if last >= Through::PopToLlvm {
         passes.add_pass(LowerGlobalPopToLlvmPass::new(Rc::clone(&converter), thunks));
-        passes.add_pass(LowerPopToLlvmPass::new(Rc::clone(&converter)));
+        passes.add_pass(on_each_function(LowerPopToLlvmPass::new(Rc::clone(
+            &converter,
+        ))));
     }
     if last >= Through::ControlFlow {
-        passes.add_pass(LowerControlFlowPass::nested(converter));
+        passes.add_pass(on_each_function(LowerControlFlowPass::new(converter)));
     }
     passes
         .run(

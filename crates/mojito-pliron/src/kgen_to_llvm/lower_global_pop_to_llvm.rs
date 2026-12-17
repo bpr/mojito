@@ -1,11 +1,23 @@
 //! `lower-global-pop-to-llvm`, upstream's third pass of the lowering to
-//! LLVM: the constants whose data lives in `llvm.global` ops.
+//! LLVM: the constants whose data lives in `llvm.global` ops, and the calls
+//! of external functions, which the module declares.
 //!
 //! It runs on the module after `lower-kgen-to-llvm`, before
-//! `lower-pop-to-llvm`, as upstream's pipeline orders them. Each constant
-//! materializes at its type ([`ConstantData`], [`materialized`]) and lowers
-//! as the MIR lowering's `lower/consts.rs` lowers the MIR constant it
-//! stands for, its result cast back for the ops that read it:
+//! `lower-pop-to-llvm`, as upstream's pipeline orders them. That pass and
+//! the ones after it run on one function at a time, so what a function needs
+//! of the module is added here, as upstream adds it:
+//!
+//! - `pop.external_call` ([`externs`]) is a C call of its libc callee, each
+//!   operand and the result resized to its C kind as `lower/externs.rs`
+//!   resizes them, against an `llvm.func` declared once in the module;
+//! - `mjrt_trap` is declared when a check `lower-pop-to-llvm` writes calls
+//!   it ([`traps`]), found by a walk before the conversion, as upstream
+//!   inserts the functions its `pop.cast` lowering calls.
+//!
+//! Each constant materializes at its type ([`ConstantData`],
+//! [`materialized`]) and lowers as the MIR lowering's `lower/consts.rs`
+//! lowers the MIR constant it stands for, its result cast back for the ops
+//! that read it:
 //!
 //! - `pop.global_constant`, MIR's `global_constant`, is the address of a
 //!   read-only global holding its value's image at the pointer's element
@@ -29,8 +41,10 @@
 //! its target's `invoke` thunk ([`Thunks`]), by the native signature
 //! `lower-kgen-to-llvm` recorded.
 
+mod externs;
+
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use pliron::builtin::op_interfaces::{
@@ -38,6 +52,9 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
+use pliron::graph::walkers::interruptible::immutable::walk_op;
+use pliron::graph::walkers::interruptible::{walk_advance, walk_break};
+use pliron::graph::walkers::{IRNode, WALKCONFIG_PREORDER_FORWARD};
 use pliron::identifier::Identifier;
 use pliron::input_err;
 use pliron::irbuild::IRStatus;
@@ -50,16 +67,18 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
-use pliron::r#type::{TypeHandle, Typed};
+use pliron::r#type::{TypeHandle, Typed, TypedHandle};
 use pliron::value::Value;
 use pliron_llvm::op_interfaces::CastOpInterface;
 use pliron_llvm::ops::{
     AddrSpaceCastOp, AddressOfOp, CallOp, FuncOp, GepIndex, GetElementPtrOp, GlobalOp, StoreOp,
     UndefOp, ZeroOp,
 };
+use pliron_llvm::types::FuncType;
 
 use mojito_ast::ast::Dtype;
 use mojito_dialect::hlcf::interfaces::op_name;
+use mojito_dialect::pop::call::ExternalCallOp;
 use mojito_dialect::pop::memory::GlobalConstantOp;
 use mojito_native_core::materialize::{Image, Relocation, Target};
 use mojito_types::ct::CtValue;
@@ -68,9 +87,11 @@ use mojito_types::types::Ty;
 use super::carried;
 use super::constants::{ConstantData, is_constant, lowers_to_data, materialized};
 use super::llvm_lowering_utils::{
-    byte_offset, declare_runtime, enclosing_function, entry_storage, erase_converted, insert,
-    integer, mem_copy, pointer, replace_converted, runtime_type, symbol_name,
+    TRAP, byte_offset, declare_function, declare_runtime, declares, enclosing_function,
+    entry_storage, erase_converted, insert, integer, mem_copy, pointer, replace_converted,
+    runtime_type, symbol_name,
 };
+use super::lower_pop_to_llvm::traps;
 use super::thunks::Thunks;
 use super::type_converter::TypeConverter;
 use crate::lower::{LowerTy, ScalarTy, StaticImage, image_global, string_global};
@@ -113,12 +134,18 @@ impl Pass for LowerGlobalPopToLlvmPass {
             converter: &self.converter,
             pool: ConstantPool::of(ctx, module),
             allocates: false,
+            externs: Externs::new(),
             thunks: &self.thunks,
         };
+        let trap = !declares(ctx, module, TRAP) && holds_trap(ctx, &self.converter, op);
         let converted = apply_dialect_conversion(ctx, &mut conversion, op)?;
         self.thunks.borrow_mut().append_to(ctx, module);
         let appended = conversion.pool.append(ctx, module);
-        let declared = conversion.allocates && declare_runtime(ctx, module, ALLOC)?;
+        let mut declared = conversion.allocates && declare_runtime(ctx, module, ALLOC)?;
+        declared |= trap && declare_runtime(ctx, module, TRAP)?;
+        for (symbol, func_ty) in conversion.externs {
+            declared |= declare_function(ctx, module, symbol, func_ty)?;
+        }
         let mut result = PassResult::default();
         result.ir_changed = converted | IRStatus::from(appended || declared);
         Ok(result)
@@ -128,20 +155,28 @@ impl Pass for LowerGlobalPopToLlvmPass {
 /// The runtime function a frozen pointer's memory is allocated by.
 const ALLOC: &str = "mjrt_alloc";
 
-/// The conversion of the data constants, noting whether one allocates.
+/// The external functions a conversion calls, each by its symbol, with
+/// its type, which the module declares once after it.
+type Externs = BTreeMap<&'static str, TypedHandle<FuncType>>;
+
+/// The conversion of the data constants and the external calls, noting
+/// whether a constant allocates and the functions the calls name.
 struct GlobalPopToLlvm<'a> {
     converter: &'a TypeConverter,
     pool: ConstantPool,
     allocates: bool,
+    externs: Externs,
     thunks: &'a RefCell<Thunks>,
 }
 
 impl DialectConversion for GlobalPopToLlvm<'_> {
-    /// A constant op in an `llvm.func` whose value lowers to data.
+    /// An external call, or a constant op whose value lowers to data, in an
+    /// `llvm.func`.
     fn can_convert_op(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        is_constant(ctx, op)
+        let constant = is_constant(ctx, op);
+        (constant || Operation::is_op::<ExternalCallOp>(op, ctx))
             && enclosing_function(ctx, op).is_some_and(|func| {
-                lowers_to_data(ctx, self.converter, &symbol_name(ctx, func), op)
+                !constant || lowers_to_data(ctx, self.converter, &symbol_name(ctx, func), op)
             })
     }
 
@@ -156,24 +191,46 @@ impl DialectConversion for GlobalPopToLlvm<'_> {
         let Some(func) = enclosing_function(ctx, op) else {
             return input_err!(loc, "`{PASS_NAME}` converts the ops of an `llvm.func`");
         };
-        let mut site = DataSite {
+        let mut site = Site {
             converter: self.converter,
             thunks: self.thunks,
             pool: &mut self.pool,
             allocates: &mut self.allocates,
+            externs: &mut self.externs,
             rewriter,
             loc,
             function: symbol_name(ctx, func),
             func,
             op,
         };
-        let value = site.lower(ctx)?;
-        let result = op.deref(ctx).get_result(0);
-        let at = (site.converter, &site.loc);
-        replace_converted(ctx, site.rewriter, at, result, value);
+        let value = match Operation::get_op::<ExternalCallOp>(op, ctx) {
+            Some(call) => site.lower_external_call(ctx, call)?,
+            None => Some(site.lower(ctx)?),
+        };
+        if let Some(value) = value {
+            let result = op.deref(ctx).get_result(0);
+            let at = (site.converter, &site.loc);
+            replace_converted(ctx, site.rewriter, at, result, value);
+        }
         erase_converted(ctx, site.rewriter, op);
         Ok(())
     }
+}
+
+/// Whether an op under `root` is one `lower-pop-to-llvm` gives a check that
+/// traps ([`traps`]).
+fn holds_trap(ctx: &Context, converter: &TypeConverter, root: Ptr<Operation>) -> bool {
+    walk_op(
+        ctx,
+        &mut { converter },
+        &WALKCONFIG_PREORDER_FORWARD,
+        root,
+        |ctx, converter, node| match node {
+            IRNode::Operation(op) if traps(ctx, converter, op) => walk_break(()),
+            _ => walk_advance(),
+        },
+    )
+    .is_break()
 }
 
 /// A constant image's bytes, its symbol relocations, and its alignment,
@@ -286,13 +343,15 @@ impl ConstantPool {
     }
 }
 
-/// One data constant being converted, in the `llvm.func` `func` named
-/// `function`, its `llvm` ops inserted before it at its location.
-struct DataSite<'a, 'r> {
+/// One data constant or external call being converted, in the `llvm.func`
+/// `func` named `function`, its `llvm` ops inserted before it at its
+/// location.
+struct Site<'a, 'r> {
     converter: &'a TypeConverter,
     thunks: &'a RefCell<Thunks>,
     pool: &'r mut ConstantPool,
     allocates: &'r mut bool,
+    externs: &'r mut Externs,
     rewriter: &'r mut DialectConversionRewriter,
     loc: Location,
     function: String,
@@ -300,7 +359,7 @@ struct DataSite<'a, 'r> {
     op: Ptr<Operation>,
 }
 
-impl DataSite<'_, '_> {
+impl Site<'_, '_> {
     /// The `llvm` value the constant lowers to.
     fn lower(&mut self, ctx: &mut Context) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
@@ -543,7 +602,7 @@ impl DataSite<'_, '_> {
         op.deref(ctx).get_result(0)
     }
 
-    /// The refusal of the constant, `what` saying why.
+    /// The refusal of the op, `what` saying why.
     fn refuse(&self, ctx: &Context, what: &str) -> pliron::result::Error {
         let name = op_name(ctx, self.op);
         carried(

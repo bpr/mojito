@@ -193,8 +193,7 @@ impl Site<'_, '_> {
         if shape.1 == 1 {
             return Ok(Some(value));
         }
-        let LowerTy::Aggregate { layout, .. } =
-            self.converter.lower(ctx, &self.function, result)?
+        let LowerTy::Aggregate { layout, .. } = self.converter.lower(ctx, self.function, result)?
         else {
             return Err(self.refuse(ctx, "whose multi-lane result no storage holds"));
         };
@@ -401,8 +400,7 @@ impl Site<'_, '_> {
     fn store_result(&mut self, ctx: &mut Context, vector: Value) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
         let (dtype, _) = self.vector_shape(ctx, result)?;
-        let LowerTy::Aggregate { layout, .. } =
-            self.converter.lower(ctx, &self.function, result)?
+        let LowerTy::Aggregate { layout, .. } = self.converter.lower(ctx, self.function, result)?
         else {
             return Err(self.refuse(ctx, "whose multi-lane result no storage holds"));
         };
@@ -738,6 +736,17 @@ pub(super) const fn vector_lane(dtype: Dtype) -> ScalarTy {
         ScalarTy::Int => ScalarTy::Sized(Dtype::Int64),
         ScalarTy::UInt => ScalarTy::Sized(Dtype::UInt64),
         lane => lane,
+    }
+}
+
+/// The [`vector_lane`] of `ty`, if it is a `!kgen.simd` of other than one
+/// lane, of a known dtype.
+pub(super) fn multi_lane(ctx: &Context, ty: TypeHandle) -> Option<ScalarTy> {
+    match simd_lanes(ctx, ty)? {
+        (width, Lanes::Known(dtype)) if width != SimdWidthSlot::Known(1) => {
+            Some(vector_lane(dtype))
+        }
+        _ => None,
     }
 }
 

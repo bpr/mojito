@@ -1216,39 +1216,14 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3221 `lower-pop-to-llvm` and `reconcile-unrealized-casts` run over
-  the whole module, where upstream nests them on each `llvm.func`**
-
-  Upstream's `buildLowerToLLVMPipeline`
-  (`Mojo/lib/Compiler/ObjectCompiler/KGENToLLVMPipeline.cpp`) adds
-  `lower-pop-to-llvm`, `lower-control-flow`, and
-  `reconcile-unrealized-casts` as one run of passes nested on
-  `LLVMFuncOp`, so each function goes through all three before the next
-  starts. Mojito nests `lower-control-flow` alone.
-  - Nest all three as one group in `kgen_to_llvm::lower_to_llvm`.
-    `lower-pop-to-llvm` declares the runtime and libc functions it calls
-    in the module, which a pass nested on a function may not: read where
-    upstream declares them first.
-  - Probe: the final `verify-module` of `trait_defaults` ×16 takes 168 ms,
-    and 113 ms after the module is cloned into a fresh context, as the
-    passes leave a function's ops scattered over the arena's reused slots.
-    The MIR path's takes 108 and 88. About 45 ms is that scatter. Since
-    R3219 the two modules are within 3% in ops, and it takes 148 ms to the
-    MIR path's 110.
-  - Whether nesting gathers the ops is not measured. If it does not, record
-    that in the note with what is left.
-  - Found while landing R3216 (2026-12-17).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3222 The lowering through the dialects walks the finished module
   for legality twice**
 
-  `llvm-legality-ops` runs before `reconcile-unrealized-casts` only so a
-  leftover op is refused by its own name rather than as a surviving cast,
-  and `llvm-legality` then checks every op again with its types and
-  attributes.
-  - Probe: the two take 19 and 29 ms on `trait_defaults` ×16, 0.10 of the
+  `llvm-legality-ops` runs on each function before its
+  `reconcile-unrealized-casts` only so a leftover op is refused by its own
+  name rather than as a surviving cast, and `llvm-legality` then checks
+  every op again with its types and attributes.
+  - Probe: the two take 6 and 26 ms on `trait_defaults` ×16, 0.07 of the
     MIR lowering.
   - Lever: ask for the leftover op only when the reconciliation refuses,
     and keep the one full check.

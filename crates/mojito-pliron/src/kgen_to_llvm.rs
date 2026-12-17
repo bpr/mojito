@@ -22,14 +22,15 @@
 //!    `Float16` lane at `f64` itself.
 //! 3. `lower-global-pop-to-llvm` ([`lower_global_pop_to_llvm`]): the
 //!    constants whose data is a global, `pop.global_constant` and a
-//!    pointer, aggregate, or function value `kgen.param_constant`.
+//!    pointer, aggregate, or function value `kgen.param_constant`;
+//!    `pop.external_call`, whose callee it declares in the module, and the
+//!    declaration of `mjrt_trap` for the next pass's checks.
 //! 4. `lower-pop-to-llvm` ([`lower_pop_to_llvm`]): the scalar `pop` ops,
 //!    MLIR's `index` ops, the `mojito.not` gap, the scalar and zero-sized
 //!    constants, the memory, address, and `pop.array` ops,
 //!    `pop.variant_bitcast`, and the
 //!    `pop.simd` ops and the lane ops over multi-lane lanes as LLVM
-//!    vectors, the atomic ops, `pop.external_call`, and
-//!    `pop.call_llvm_intrinsic`.
+//!    vectors, the atomic ops, and `pop.call_llvm_intrinsic`.
 //! 5. `lower-control-flow` ([`lower_control_flow`]): the structured
 //!    `hlcf` region ops and `lit.try`, with their branching terminators,
 //!    to blocks and branches.
@@ -37,6 +38,11 @@
 //!    ([`mojito_dialect::reconcile_unrealized_casts`]).
 //! 7. `convert-debuginfo-to-llvm` ([`debug_info_to_llvm`]): each op's
 //!    location, to the one its debug information comes from.
+//!
+//! The fourth to the sixth are one group nested on each `llvm.func`
+//! ([`on_each_function`]), as upstream's pipeline nests them, so a function
+//! goes through all three before the next starts. None of them reads or
+//! changes the module around its function.
 //!
 //! A value a conversion gives an op's result reaches its readers through
 //! [`llvm_lowering_utils::replace_converted`]: one yet to convert reads a
@@ -59,8 +65,9 @@
 //!
 //! The legality check ([`legality`]) allows only `llvm` and `builtin` ops,
 //! types, and attributes: the first other op is refused by name, as an op
-//! no pass converted. Its ops are checked where the passes left out would
-//! run, before `reconcile-unrealized-casts`, and the whole module after it.
+//! no pass converted. A function's ops are checked where the passes left
+//! out would run, before its `reconcile-unrealized-casts`, and the whole
+//! module after the last pass.
 //! The module verifies once, after the check, as [`crate::compile`]
 //! verifies its module: the IR between the passes is mixed.
 
@@ -82,14 +89,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
-use pliron::linked_list::ContainsLinkedList;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::pass::{AnalysisManager, Pass, PassManager, PassResult, Passes};
+use pliron::pass::{
+    AnalysisManager, NestedOpsPass, OpGuard, OpPass, Pass, PassManager, PassResult, Passes,
+};
 use pliron_llvm::ops::FuncOp;
 
 use mojito_common::token::{LineIndex, SourceSpan};
@@ -107,6 +114,7 @@ use crate::{CompileOptions, FnMeta, LoweredModule, PlironError, PlironErrorKind,
 use debug_info_to_llvm::DebugInfoToLlvmPass;
 use guard_pointer_offsets::GuardPointerOffsetsPass;
 use legality::{LlvmLegality, LlvmOps};
+use llvm_lowering_utils::declares;
 use lower_control_flow::LowerControlFlowPass;
 use lower_global_pop_to_llvm::LowerGlobalPopToLlvmPass;
 use lower_kgen_to_llvm::LowerKgenToLlvmPass;
@@ -154,22 +162,24 @@ pub fn lower_to_llvm(
         lower_global_pop_to_llvm::PASS_NAME,
         LowerGlobalPopToLlvmPass::new(Rc::clone(&converter), thunks),
     ));
-    passes.add_pass(Timed(
+    let mut function_passes = Passes::default();
+    function_passes.add_pass(Timed(
         lower_pop_to_llvm::PASS_NAME,
         LowerPopToLlvmPass::new(Rc::clone(&converter)),
     ));
-    passes.add_pass(Timed(
+    function_passes.add_pass(Timed(
         lower_control_flow::PASS_NAME,
-        LowerControlFlowPass::nested(converter),
+        LowerControlFlowPass::new(converter),
     ));
-    passes.add_pass(Timed(
+    function_passes.add_pass(Timed(
         legality::OPS_PASS_NAME,
         LegalityCheckPass::new(legality::OPS_PASS_NAME, LlvmOps),
     ));
-    passes.add_pass(Timed(
+    function_passes.add_pass(Timed(
         reconcile_unrealized_casts::PASS_NAME,
         ReconcileUnrealizedCastsPass,
     ));
+    passes.add_pass(on_each_function(function_passes));
     passes.add_pass(Timed(debug_info_to_llvm::PASS_NAME, DebugInfoToLlvmPass));
     passes.add_pass(Timed(
         legality::PASS_NAME,
@@ -179,6 +189,12 @@ pub fn lower_to_llvm(
         .run(module.get_operation(), ctx, &mut AnalysisManager::default())
         .map_err(|error| refusal(ctx, error))?;
     timing("verify-module", || verify_module(ctx, module))
+}
+
+/// `pass` run on each `llvm.func` of a module, as upstream's pipeline nests
+/// one (`addNestedPass<LLVMFuncOp>`).
+pub fn on_each_function(pass: impl Pass + 'static) -> NestedOpsPass {
+    NestedOpsPass::new(OpPass::<FuncOp, _>::new(OpGuard::default(), pass))
 }
 
 /// Import the lowered concrete `program`, its locations placed by
@@ -263,7 +279,8 @@ pub(crate) fn lower_native(
 /// compile need not export them.
 const WRAPPED_ENTRIES: [&str; 2] = ["main", "__toplevel__"];
 
-/// A pass run as one phase of the `--timings` report, named as the pass.
+/// A pass run as one phase of the `--timings` report, named as the pass: a
+/// nested pass's runs sum to one line.
 struct Timed<P>(&'static str, P);
 
 impl<P: Pass> Pass for Timed<P> {
@@ -370,16 +387,6 @@ fn entry_facts(
             Ok((name.clone(), FnMeta::of(&native, function)))
         })
         .collect()
-}
-
-/// Whether `module` holds a function named `symbol`.
-fn declares(ctx: &Context, module: ModuleOp, symbol: &str) -> bool {
-    module
-        .get_body(ctx, 0)
-        .deref(ctx)
-        .iter(ctx)
-        .filter_map(|op| Operation::get_op::<FuncOp>(op, ctx))
-        .any(|func| func.get_symbol_name(ctx).to_string() == symbol)
 }
 
 #[cfg(test)]

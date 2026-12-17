@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects ran `lower-pop-to-llvm` and
+  `reconcile-unrealized-casts` over the whole module, where upstream runs
+  them with `lower-control-flow` on one function at a time. The three now
+  run as one group on each `llvm.func`. `lower-global-pop-to-llvm` converts
+  `pop.external_call`, as upstream's does, and declares `mjrt_trap` for the
+  checks the group writes, so the group changes nothing in the module. The
+  path costs 1.41 times the MIR-to-LLVM lowering's time rather than 1.53,
+  and the object code is unchanged (R3221).
+
 - The lowering through the dialects wrote a cast for each reader of a value
   that another pass converts, some of them of other casts, until a quarter
   of the module's ops were casts. A value now has one cast to each type, and

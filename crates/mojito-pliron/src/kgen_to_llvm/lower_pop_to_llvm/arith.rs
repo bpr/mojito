@@ -23,8 +23,6 @@
 //! [`Site::float_to_int_lanes`]. A vector's `Int` and `UInt` lanes are
 //! 64-bit sized lanes ([`super::simd::vector_lane`]).
 
-use std::cmp::Ordering;
-
 use pliron::builtin::attributes::StringAttr;
 use pliron::builtin::types::{FP64Type, IntegerType, Signedness};
 use pliron::context::Context;
@@ -39,8 +37,8 @@ use pliron_llvm::op_interfaces::{
 };
 use pliron_llvm::ops::{
     AShrOp, AddOp, AndOp, CallIntrinsicOp, FAddOp, FCmpOp, FDivOp, FMulOp, FNegOp, FPExtOp,
-    FPTruncOp, FRemOp, FSubOp, ICmpOp, LShrOp, MulOp, OrOp, SDivOp, SExtOp, SIToFPOp, SRemOp,
-    SelectOp, ShlOp, SubOp, TruncOp as LlvmTruncOp, UDivOp, UIToFPOp, URemOp, XorOp, ZExtOp,
+    FPTruncOp, FRemOp, FSubOp, ICmpOp, LShrOp, MulOp, OrOp, SDivOp, SIToFPOp, SRemOp, SelectOp,
+    ShlOp, SubOp, UDivOp, UIToFPOp, URemOp, XorOp,
 };
 use pliron_llvm::types::{FuncType, VectorType, VectorTypeKind};
 
@@ -49,7 +47,7 @@ use mojito_types::mlir::{CmpPredicate, PopOp};
 
 use super::{Site, i1};
 use crate::TrapCategory;
-use crate::kgen_to_llvm::llvm_lowering_utils::integer;
+use crate::kgen_to_llvm::llvm_lowering_utils::{integer, resized};
 use crate::lower::{
     ScalarTy, float_predicate, lane_suffix, no_overflow_flags, signed_predicate, unsigned_predicate,
 };
@@ -335,15 +333,8 @@ impl Site<'_, '_> {
         from: (u32, bool),
         to: u32,
     ) -> Value {
-        let (bits, signed) = from;
         let ty = self.shaped(ctx, IntegerType::get(ctx, to, Signedness::Signless).into());
-        let op = match to.cmp(&bits) {
-            Ordering::Equal => return value,
-            Ordering::Less => LlvmTruncOp::new(ctx, value, ty).get_operation(),
-            Ordering::Greater if signed => SExtOp::new(ctx, value, ty).get_operation(),
-            Ordering::Greater => ZExtOp::new_with_nneg(ctx, value, ty, false).get_operation(),
-        };
-        self.push(ctx, op)
+        resized(ctx, self.rewriter, &self.loc, value, from, (to, ty))
     }
 
     /// `binary` on an integer lane: wrapping arithmetic, bitwise ops, a

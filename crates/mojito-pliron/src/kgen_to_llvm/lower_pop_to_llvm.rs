@@ -2,13 +2,13 @@
 //! scalar, memory, and array `pop` ops and MLIR's `index` ops to `llvm`
 //! ops.
 //!
-//! It runs on the module after `lower-kgen-to-llvm`, before
-//! `lower-control-flow`, as upstream's pipeline orders them. Each op's
-//! operands are cast to the types the module's type converter gives them,
-//! and its result is the `llvm` value it computes, cast back only for a
-//! reader yet to convert. A value
-//! lowers as the MIR lowering lowers the MIR form the op stands for, by
-//! the [`ScalarTy`] of its operands, so both lowerings compute the same
+//! It runs on each `llvm.func` after `lower-global-pop-to-llvm`, before
+//! `lower-control-flow`, as upstream's pipeline nests and orders them, so
+//! it declares nothing in the module. Each op's operands are cast to the
+//! types the module's type converter gives them, and its result is the
+//! `llvm` value it computes, cast back only for a reader yet to convert. A
+//! value lowers as the MIR lowering lowers the MIR form the op stands for,
+//! by the [`ScalarTy`] of its operands, so both lowerings compute the same
 //! lanes ([`arith`]):
 //!
 //! - the lane ops, `pop.cmp`, and the `index` ops, MIR's `binary`,
@@ -40,9 +40,6 @@
 //! - the atomic ops ([`atomics`]), `pop.atomic_rmw`, `pop.atomic_cmpxchg`,
 //!   `pop.fence`, and an atomic `pop.load` or `pop.store`, LLVM's atomics
 //!   through the element's address as `lower/atomics.rs` builds them;
-//! - `pop.external_call` ([`externs`]), a C call of its libc callee, each
-//!   operand and the result resized to its C kind as `lower/externs.rs`
-//!   resizes them, against an `llvm.func` declared once in the module;
 //! - `pop.call_llvm_intrinsic` ([`simd`]), the intrinsic called as
 //!   `lower_llvm_intrinsic` calls it, its name mangled by its overloaded
 //!   operands' and result's vector or lane types.
@@ -50,27 +47,25 @@
 //! An integer division or remainder that the VM traps on a zero divisor
 //! traps by a `mojito.trap_if` on that divisor, which `lower-control-flow`
 //! turns into a branch to the function's trap block, as the MIR lowering's
-//! is. `mjrt_trap`, which that block calls, is declared once in the module.
+//! is. `lower-global-pop-to-llvm` declares `mjrt_trap`, which that block
+//! calls, for each op that [`traps`], and converts `pop.external_call`, whose
+//! callee it declares.
 //!
 //! A `mojito.operator_call`, an operator through a trait bound that
 //! elaboration resolves to a call, is refused as an elaboration bug.
 
 mod arith;
 mod atomics;
-mod externs;
 mod memory;
 mod simd;
 
 use std::any::TypeId;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
 use pliron::input_err;
-use pliron::irbuild::IRStatus;
 use pliron::irbuild::dialect_conversion::{
     DialectConversion, DialectConversionRewriter, OperandsInfo, apply_dialect_conversion,
 };
@@ -79,13 +74,12 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
-use pliron::r#type::{TypeHandle, Typed, TypedHandle};
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::table::HMap;
 use pliron::value::Value;
 use pliron_llvm::attributes::FastmathFlagsAttr;
 use pliron_llvm::op_interfaces::BinArithOp;
-use pliron_llvm::ops::{LoadOp, SelectOp, UndefOp, XorOp};
-use pliron_llvm::types::FuncType;
+use pliron_llvm::ops::{FuncOp, LoadOp, SelectOp, UndefOp, XorOp};
 
 use mojito_ast::ast::InfixOp;
 use mojito_dialect::hlcf::interfaces::op_name;
@@ -105,7 +99,7 @@ use mojito_dialect::pop::atomic::{
     AtomicCmpxchgOp as PopAtomicCmpxchgOp, AtomicRmwOp as PopAtomicRmwOp, FenceOp as PopFenceOp,
     is_atomic_access,
 };
-use mojito_dialect::pop::call::{CallLlvmIntrinsicOp, ExternalCallOp};
+use mojito_dialect::pop::call::CallLlvmIntrinsicOp;
 use mojito_dialect::pop::memory::{
     ArrayGepOp, LoadOp as PopLoadOp, PointerBitcastOp, StackAllocLifetimeEndOp,
     StackAllocLifetimeStartOp, StackAllocationOp, StoreOp as PopStoreOp,
@@ -127,9 +121,8 @@ use mojito_types::mlir::{CmpPredicate, PopOp};
 use super::carried;
 use super::constants::{ConstantData, lowers_to_data, materialized, scalar_constant};
 use super::llvm_lowering_utils::{
-    TRAP, byte_offset, cast, declare_function, declare_runtime, enclosing_function, entry_block,
-    entry_storage, erase_converted, insert, mem_copy, pointer, replace_converted, symbol_name,
-    trap_if,
+    byte_offset, cast, entry_block, entry_storage, erase_converted, insert, mem_copy, pointer,
+    replace_converted, symbol_name, trap_if,
 };
 use super::type_converter::TypeConverter;
 use crate::lower::{LowerTy, ScalarTy, fastmath_attr};
@@ -138,7 +131,8 @@ use crate::{PlironError, PlironErrorKind, TrapCategory};
 /// The pass's name, upstream's.
 pub const PASS_NAME: &str = "lower-pop-to-llvm";
 
-/// `lower-pop-to-llvm` by the module's type converter `converter`.
+/// `lower-pop-to-llvm` by the module's type converter `converter`, run on
+/// one `llvm.func`.
 pub struct LowerPopToLlvmPass {
     converter: Rc<TypeConverter>,
 }
@@ -160,49 +154,62 @@ impl Pass for LowerPopToLlvmPass {
         ctx: &mut Context,
         _analyses: &mut AnalysisManager,
     ) -> Result<PassResult> {
-        let Some(module) = Operation::get_op::<ModuleOp>(op, ctx) else {
-            return input_err!(
-                op.deref(ctx).loc(),
-                "`{PASS_NAME}` runs on a `builtin.module`"
-            );
-        };
-        let mut conversion = PopToLlvm {
-            converter: &self.converter,
-            traps: false,
-            externs: BTreeMap::new(),
-        };
-        let converted = apply_dialect_conversion(ctx, &mut conversion, op)?;
-        let mut declared = conversion.traps && declare_runtime(ctx, module, TRAP)?;
-        for (symbol, func_ty) in conversion.externs {
-            declared |= declare_function(ctx, module, symbol, func_ty)?;
+        if !Operation::is_op::<FuncOp>(op, ctx) {
+            return input_err!(op.deref(ctx).loc(), "`{PASS_NAME}` runs on an `llvm.func`");
         }
         let mut result = PassResult::default();
-        result.ir_changed = converted | IRStatus::from(declared);
+        if entry_block(ctx, op).is_none() {
+            return Ok(result);
+        }
+        let function = symbol_name(ctx, op);
+        let mut conversion = PopToLlvm {
+            converter: &self.converter,
+            func: op,
+            function: &function,
+        };
+        result.ir_changed = apply_dialect_conversion(ctx, &mut conversion, op)?;
         Ok(result)
     }
 }
 
-/// The external functions a conversion calls, each by its symbol, with
-/// its type, which the module declares once after it.
-type Externs = BTreeMap<&'static str, TypedHandle<FuncType>>;
+/// Whether the pass writes `op` a check that traps ([`Site::trap_if`]), so
+/// the module must declare `mjrt_trap`: a lane read or write's, of its
+/// position, or an integer division or remainder's, of a divisor the VM
+/// traps on.
+pub(super) fn traps(ctx: &Context, converter: &TypeConverter, op: Ptr<Operation>) -> bool {
+    let lane = || {
+        let ty = op.deref(ctx).operands().next()?.get_type(ctx);
+        simd::multi_lane(ctx, ty).or_else(|| match converter.lower(ctx, "", ty) {
+            Ok(LowerTy::Scalar(scalar)) => Some(scalar),
+            _ => None,
+        })
+    };
+    match Form::of(ctx, op) {
+        Some(Form::Extract | Form::Insert) => true,
+        Some(Form::Binary(InfixOp::Div) | Form::Lane(PopOp::Rem)) => {
+            lane().is_some_and(|scalar| scalar.int_shape().is_some())
+        }
+        Some(Form::Binary(InfixOp::FloorDiv)) => {
+            matches!(lane(), Some(ScalarTy::Int | ScalarTy::UInt))
+        }
+        _ => false,
+    }
+}
 
-/// The conversion of the `pop` ops, noting whether one traps and the
-/// external functions they call.
+/// The conversion of the `pop` ops of the `llvm.func` `func`, named
+/// `function`.
 struct PopToLlvm<'a> {
     converter: &'a TypeConverter,
-    traps: bool,
-    externs: Externs,
+    func: Ptr<Operation>,
+    function: &'a str,
 }
 
 impl DialectConversion for PopToLlvm<'_> {
-    /// A scalar, vector, memory, atomic, or foreign op in an `llvm.func`,
-    /// but a constant whose data is a global.
+    /// A scalar, vector, memory, or atomic op, or an intrinsic call, but a
+    /// constant whose data is a global.
     fn can_convert_op(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        let Some(form) = Form::of(ctx, op) else {
-            return false;
-        };
-        enclosing_function(ctx, op).is_some_and(|func| match form {
-            Form::Constant => !lowers_to_data(ctx, self.converter, &symbol_name(ctx, func), op),
+        Form::of(ctx, op).is_some_and(|form| match form {
+            Form::Constant => !lowers_to_data(ctx, self.converter, self.function, op),
             _ => true,
         })
     }
@@ -215,9 +222,6 @@ impl DialectConversion for PopToLlvm<'_> {
         _operands_info: &OperandsInfo,
     ) -> Result<()> {
         let loc = op.deref(ctx).loc().clone();
-        let Some(func) = enclosing_function(ctx, op) else {
-            return input_err!(loc, "`{PASS_NAME}` converts the ops of an `llvm.func`");
-        };
         let Some(form) = Form::of(ctx, op) else {
             return input_err!(loc, "`{PASS_NAME}` converts the scalar ops");
         };
@@ -225,18 +229,15 @@ impl DialectConversion for PopToLlvm<'_> {
             converter: self.converter,
             rewriter,
             loc,
-            function: symbol_name(ctx, func),
-            func,
+            function: self.function,
+            func: self.func,
             op,
-            traps: &mut self.traps,
-            externs: &mut self.externs,
             lanes: None,
         };
         let operands: Vec<Value> = op.deref(ctx).operands().collect();
         let value = match form {
             form if form.is_memory() => site.lower_memory(ctx, form, &operands)?,
             Form::Atomic => site.lower_atomic(ctx, &operands)?,
-            Form::ExternalCall => site.lower_external_call(ctx, &operands)?,
             Form::LlvmIntrinsic => site.lower_llvm_intrinsic(ctx, &operands)?,
             form => Some(site.lower(ctx, form)?),
         };
@@ -308,7 +309,6 @@ pub(super) enum Form {
     /// An atomic op: `pop.atomic_rmw`, `pop.atomic_cmpxchg`, `pop.fence`,
     /// or a `pop.load` or `pop.store` carrying an ordering.
     Atomic,
-    ExternalCall,
     LlvmIntrinsic,
 }
 
@@ -391,7 +391,6 @@ const FORMS: &[(TypeId, Form)] = &[
     (TypeId::of::<PopAtomicRmwOp>(), Form::Atomic),
     (TypeId::of::<PopAtomicCmpxchgOp>(), Form::Atomic),
     (TypeId::of::<PopFenceOp>(), Form::Atomic),
-    (TypeId::of::<ExternalCallOp>(), Form::ExternalCall),
     (TypeId::of::<CallLlvmIntrinsicOp>(), Form::LlvmIntrinsic),
 ];
 
@@ -461,11 +460,9 @@ struct Site<'a, 'r> {
     converter: &'a TypeConverter,
     rewriter: &'r mut DialectConversionRewriter,
     loc: Location,
-    function: String,
+    function: &'a str,
     func: Ptr<Operation>,
     op: Ptr<Operation>,
-    traps: &'r mut bool,
-    externs: &'r mut Externs,
     lanes: Option<u32>,
 }
 
@@ -581,7 +578,7 @@ impl Site<'_, '_> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
         let data = ConstantData::of(ctx, self.converter, self.op)
             .map_err(|what| self.refuse(ctx, &what))?;
-        match (self.converter.lower(ctx, &self.function, result)?, data) {
+        match (self.converter.lower(ctx, self.function, result)?, data) {
             (LowerTy::ZeroSized, _) => {
                 let empty = self.convert(ctx, result)?;
                 let undef = UndefOp::new(ctx, empty).get_operation();
@@ -635,7 +632,7 @@ impl Site<'_, '_> {
         }
         match self
             .converter
-            .lower(ctx, &self.function, value.get_type(ctx))?
+            .lower(ctx, self.function, value.get_type(ctx))?
         {
             LowerTy::Scalar(scalar) => Ok(scalar),
             _ => Err(self.refuse(ctx, "over a value no scalar holds")),
@@ -650,7 +647,7 @@ impl Site<'_, '_> {
 
     /// The LLVM type the converter gives the dialect type `ty`.
     fn convert(&self, ctx: &Context, ty: TypeHandle) -> Result<TypeHandle> {
-        self.converter.convert(ctx, &self.function, ty)
+        self.converter.convert(ctx, self.function, ty)
     }
 
     /// The LLVM fast-math flags the op carries, none when it carries none.
@@ -690,7 +687,7 @@ impl Site<'_, '_> {
     ) -> Result<Value> {
         let condition = self.scalar(ctx, condition, ScalarTy::Bool);
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
-        match self.converter.lower(ctx, &self.function, result)? {
+        match self.converter.lower(ctx, self.function, result)? {
             LowerTy::Scalar(scalar) => {
                 let (yes, no) = (self.scalar(ctx, yes, scalar), self.scalar(ctx, no, scalar));
                 Ok({
@@ -723,7 +720,8 @@ impl Site<'_, '_> {
 
     /// Trap with `category` when `condition` holds, or when any lane of
     /// an `<N x i1>` `condition` does ([`trap_if`]), as the MIR lowering's
-    /// `emit_trap_guard` does.
+    /// `emit_trap_guard` does. [`traps`] holds of the op, so the module
+    /// declares what the trap calls.
     fn trap_if(
         &mut self,
         ctx: &mut Context,
@@ -735,8 +733,12 @@ impl Site<'_, '_> {
         } else {
             self.any_lane(ctx, condition)?
         };
+        debug_assert!(
+            traps(ctx, self.converter, self.op),
+            "`{}` traps undeclared",
+            op_name(ctx, self.op)
+        );
         trap_if(ctx, self.rewriter, &self.loc, condition, category);
-        *self.traps = true;
         Ok(())
     }
 
@@ -760,7 +762,7 @@ impl Site<'_, '_> {
         carried(
             self.loc.clone(),
             PlironError {
-                function: Some(self.function.clone()),
+                function: Some(self.function.to_string()),
                 kind: PlironErrorKind::Unsupported {
                     construct: format!("`{name}` in `{}`, {what}", self.function),
                 },

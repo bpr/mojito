@@ -2,7 +2,7 @@
 //! structured control flow into a CFG
 //! (`Mojo/lib/KGENToLLVM/LowerControlFlow.cpp`).
 //!
-//! It runs on each `llvm.func` after `lower-kgen-to-llvm`. Every
+//! It runs on each `llvm.func` after `lower-pop-to-llvm`. Every
 //! control-flow node whose parent is not one is a root. Each root's tree
 //! ([`ControlFlowTree`]) is built before anything is rewritten, and the
 //! tree is lowered top-down, as upstream's `lowerNode` lowers it:
@@ -66,7 +66,7 @@ use pliron::location::Location;
 use pliron::op::{Op, op_cast, op_impls};
 use pliron::operation::Operation;
 use pliron::opts::simplify_cfg::remove_blocks_inside_op;
-use pliron::pass::{AnalysisManager, NestedOpsPass, OpGuard, OpPass, Pass, PassResult};
+use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::region::Region;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -103,15 +103,6 @@ pub struct LowerControlFlowPass {
 impl LowerControlFlowPass {
     pub const fn new(converter: Rc<TypeConverter>) -> Self {
         Self { converter }
-    }
-
-    /// The pass run on each `llvm.func` of a module, as upstream's pipeline
-    /// nests it (`addNestedPass<LLVMFuncOp>`).
-    pub fn nested(converter: Rc<TypeConverter>) -> NestedOpsPass {
-        NestedOpsPass::new(OpPass::<FuncOp, _>::new(
-            OpGuard::default(),
-            Self::new(converter),
-        ))
     }
 }
 

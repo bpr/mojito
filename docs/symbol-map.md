@@ -2984,6 +2984,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `store_image` do, over `constants::{ConstantData, lowers_to_data,
   is_constant, materialized, scalar_constant}`, which read a constant op's
   closed value and materialize it by `mojito_native_core::materialize`,
+  and `pop.external_call` as `lower/externs.rs` calls its libc callee, over
+  `lower::{c_function_type, c_result_signed}`
+  (`lower_global_pop_to_llvm/externs.rs`), declaring each callee once in
+  the module by `llvm_lowering_utils::declare_function`, with `mjrt_trap`
+  when a check the next pass writes calls it (`lower_pop_to_llvm::traps`),
+  and then, as one group `on_each_function` nests on each `llvm.func`,
   `lower_pop_to_llvm::{LowerPopToLlvmPass, PASS_NAME}` its
   `lower-pop-to-llvm`, which lowers the scalar and zero-sized constants,
   the scalar `pop` ops, the `index`
@@ -2999,11 +3005,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `pop.call_llvm_intrinsic`, called as `lower_llvm_intrinsic` calls it),
   the atomic ops as `lower/atomics.rs` builds LLVM's atomics, over its
   `lower::{closed_ordering, sync_scope, llvm_ordering, rmw_kind,
-  scalar_bytes, atomic_element}` (`lower_pop_to_llvm/atomics.rs`), and
-  `pop.external_call` as `lower/externs.rs` calls its libc callee, over
-  `lower::{c_function_type, c_result_signed}`, declaring each callee once
-  in the module by `llvm_lowering_utils::declare_function`
-  (`lower_pop_to_llvm/externs.rs`); every pass loads and stores a value
+  scalar_bytes, atomic_element}` (`lower_pop_to_llvm/atomics.rs`); every
+  pass loads and stores a value
   through an address by `llvm_lowering_utils::{load_value, store_value}`,
   which copy it as the MIR lowering's `copy_value` does
   (`llvm_lowering_utils::copy_value`, a multi-lane SIMD value by
@@ -3014,7 +3017,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   an aggregate along each edge as `lower/regions.rs`'s carriers do, and
   then each `mojito.trap_if` (`mojito::trap::TrapIfOp`) to a branch into
   the function's one block for its category (`lower_traps`), as
-  `FnLowering::{emit_trap_guard, trap_block}` do.
+  `FnLowering::{emit_trap_guard, trap_block}` do, and
+  `reconcile-unrealized-casts`.
   `import::import_concrete_for_lowering` gives each op the location
   `FnLowering::append` gives what it lowers to, and
   `debug_info_to_llvm::{DebugInfoToLlvmPass, PASS_NAME}`, upstream's
