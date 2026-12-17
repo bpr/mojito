@@ -18,6 +18,8 @@
 //!   `invoke` thunk of its callee over its captures ([`Thunks`]) and the
 //!   environment record holding each captured address, null with none.
 //!
+//! The variant ops, which share this conversion, are [`variants`]'s.
+//!
 //! `kgen.struct_concat` and `kgen.struct_load_indirect`, which no concrete
 //! program holds, as the MIR lowering lowers neither, stay for the
 //! legality check to name.
@@ -47,21 +49,23 @@ use mojito_types::types::{Ty, TyKind, literal_struct_elements};
 use super::super::llvm_lowering_utils::{
     byte_offset, cast, entry_block, entry_storage, insert, load_value, pointer, store_value,
 };
-use super::{KgenToLlvm, enclosing_function, refusal};
+use super::{KgenToLlvm, enclosing_function, refusal, variants};
 use crate::lower::{LowerTy, contract_abi, contract_target_disagreement, lower_ty};
 
-/// Whether `op` is one of the struct ops or gaps the pass converts.
+/// Whether `op` is one of the struct or variant ops or gaps the pass
+/// converts.
 pub(super) fn is_aggregate(ctx: &Context, op: Ptr<Operation>) -> bool {
     Operation::is_op::<StructCreateOp>(op, ctx)
         || Operation::is_op::<StructExtractOp>(op, ctx)
         || Operation::is_op::<StructGepOp>(op, ctx)
         || Operation::is_op::<FieldGetOp>(op, ctx)
         || Operation::is_op::<ClosureMakeOp>(op, ctx)
+        || variants::is_variant(ctx, op)
 }
 
 impl KgenToLlvm<'_> {
-    /// Convert the struct op or gap `op`, its result the value its form
-    /// computes, cast back for the ops that read it.
+    /// Convert the struct or variant op or gap `op`, its result the value
+    /// its form computes, cast back for the ops that read it.
     pub(super) fn convert_aggregate(
         &self,
         ctx: &mut Context,
@@ -73,7 +77,7 @@ impl KgenToLlvm<'_> {
         let (Some(abi), Some(entry)) = (self.caller(ctx, op), entry) else {
             return Err(pliron::input_error!(
                 loc,
-                "`{}` converts a function before its struct ops",
+                "`{}` converts a function before its struct and variant ops",
                 super::PASS_NAME
             ));
         };
@@ -95,6 +99,8 @@ impl KgenToLlvm<'_> {
             site.struct_gep(ctx, &operands)?
         } else if Operation::is_op::<FieldGetOp>(op, ctx) {
             site.field_get(ctx, &operands)?
+        } else if variants::is_variant(ctx, op) {
+            site.variant(ctx, &operands)?
         } else {
             site.closure_make(ctx, &operands)?
         };
@@ -104,14 +110,15 @@ impl KgenToLlvm<'_> {
     }
 }
 
-/// One struct op or gap being converted in the function `function`.
-struct AggregateSite<'a, 'r> {
-    pass: &'a KgenToLlvm<'a>,
-    rewriter: &'r mut DialectConversionRewriter,
-    loc: Location,
-    function: String,
-    entry: Ptr<BasicBlock>,
-    op: Ptr<Operation>,
+/// One struct or variant op or gap being converted in the function
+/// `function`.
+pub(super) struct AggregateSite<'a, 'r> {
+    pub(super) pass: &'a KgenToLlvm<'a>,
+    pub(super) rewriter: &'r mut DialectConversionRewriter,
+    pub(super) loc: Location,
+    pub(super) function: String,
+    pub(super) entry: Ptr<BasicBlock>,
+    pub(super) op: Ptr<Operation>,
 }
 
 impl AggregateSite<'_, '_> {
@@ -367,7 +374,13 @@ impl AggregateSite<'_, '_> {
 
     /// The value of type `ty` at `offset` in the storage `base` addresses,
     /// read as its type lowers; a zero-sized one reads nothing.
-    fn read_at(&mut self, ctx: &mut Context, base: Value, offset: u64, ty: &Ty) -> Result<Value> {
+    pub(super) fn read_at(
+        &mut self,
+        ctx: &mut Context,
+        base: Value,
+        offset: u64,
+        ty: &Ty,
+    ) -> Result<Value> {
         let result = self.result_type(ctx);
         let lowered = self.lowered(ty)?;
         if matches!(lowered, LowerTy::ZeroSized) {
@@ -403,7 +416,7 @@ impl AggregateSite<'_, '_> {
     }
 
     /// `value` cast to the type the converter gives it.
-    fn operand(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+    pub(super) fn operand(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let ty = self
             .pass
             .converter
@@ -412,12 +425,12 @@ impl AggregateSite<'_, '_> {
     }
 
     /// The type of the op's result.
-    fn result_type(&self, ctx: &Context) -> TypeHandle {
+    pub(super) fn result_type(&self, ctx: &Context) -> TypeHandle {
         self.op.deref(ctx).get_result(0).get_type(ctx)
     }
 
     /// How the native ABI holds a value of the MIR type `ty`.
-    fn lowered(&self, ty: &Ty) -> Result<LowerTy> {
+    pub(super) fn lowered(&self, ty: &Ty) -> Result<LowerTy> {
         lower_ty(
             &self.function,
             ty,
@@ -454,13 +467,13 @@ impl AggregateSite<'_, '_> {
     }
 
     /// Insert `op` and return its one result.
-    fn push(&mut self, ctx: &Context, op: Ptr<Operation>) -> Value {
+    pub(super) fn push(&mut self, ctx: &Context, op: Ptr<Operation>) -> Value {
         insert(ctx, self.rewriter, op, &self.loc);
         op.deref(ctx).get_result(0)
     }
 
     /// The refusal of the op, `what` saying why.
-    fn refuse(&self, ctx: &Context, what: &str) -> pliron::result::Error {
+    pub(super) fn refuse(&self, ctx: &Context, what: &str) -> pliron::result::Error {
         let name = op_name(ctx, self.op);
         refusal(
             &self.loc,

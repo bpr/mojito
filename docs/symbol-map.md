@@ -3044,7 +3044,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`lower_kgen_to_llvm/aggregates.rs`) follow `lower/ctors.rs`,
   `FnLowering::lower_get_field`, and `lower_make_closure`, checking a
   closure's target by `lower::contract_target_disagreement`, which the
-  MIR lowering's `check_contract_target` shares.
+  MIR lowering's `check_contract_target` shares. Its `kgen` variant ops
+  and the `mojito.variant_tag`, `mojito.variant_take`, and
+  `mojito.variant_copy` gaps (`lower_kgen_to_llvm/variants.rs`) follow
+  `lower/variants.rs`, running a payload's constructor as
+  `FnLowering::emit_constructor_call` does; `pop.variant_bitcast`
+  (`lower_pop_to_llvm/memory.rs`) follows `FnLowering::lower_gep`.
+  `llvm_lowering_utils::trap_if` is the trap the passes share.
   `measure::{shadow, ShadowRun, summarize, summary_tsv, Sample, Spread,
   Row, Verdict, TIME_LIMIT, MEMORY_LIMIT}` times what the shadow adds per
   compile (import, verify, `operation_hash`, and `export::export_items`,

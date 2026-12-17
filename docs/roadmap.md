@@ -1165,35 +1165,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3208 No lowering pass converts a `Variant` op**
-
-  `kgen.variant_create`, `kgen.variant_get`, `kgen.variant_is`,
-  `pop.variant_bitcast`, `pop.variant_discr_gep`, and the
-  `mojito.variant_tag`, `mojito.variant_take`, and `mojito.variant_copy`
-  gaps stay in the body.
-  - Lower each as `crates/mojito-pliron/src/lower/variants.rs` lowers its
-    MIR form: the `kgen` ops in `lower-kgen-to-llvm`, the `pop` ones in
-    `lower-pop-to-llvm`.
-  - `pop.variant_discr_gep` is in no concrete program, so leave it to the
-    legality check's refusal by name.
-  - Probe: 16 of 2,073 concrete programs hold them (census planning
-    R3187).
-  - Probe: `--native-lowering dialects` refuses 15 parity fixtures first
-    for them (2026-12-16): `pop.variant_bitcast` in 9, among them
-    `assets/ok/implicit_conversion_own_parameters.mojo`;
-    `kgen.variant_create` in 5, among them
-    `assets/ok/variant_nominal_string_payload.mojo`; and
-    `mojito.variant_tag` in one.
-  - Probe: after R3195 it refuses 27, the 12 more an atomic or foreign
-    call hid among them, and they are the only parity fixtures that
-    elaborate and are still refused.
-  - Sweep: the `pop.variant_bitcast`, `kgen.variant_create`, and
-    `mojito.variant_tag` rows of `REFUSALS` in
-    `tests/heavy/dialect_path.rs` name this entry. Delete each, and bump
-    `DIALECT_RUNS`, when no fixture is refused for it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3196 The dialect path emits no debug info**
 
   The MIR path gives each function a subprogram and each instruction a

@@ -2,7 +2,7 @@
 //! `docs/notes/dialect-lowering.md`) on whole programs: the concrete
 //! program `mojito_pliron::compile` lowers, `concrete_mir` after
 //! `lower_memory`, imported as `kgen.func` ops and lowered to the `llvm`
-//! dialect, or refused naming an op no pass converts yet; and
+//! dialect, or refused by name; and
 //! `lower-kgen-to-llvm` run alone on such a program, or followed by
 //! `lower-control-flow`, the ops later passes convert left in place.
 
@@ -16,8 +16,7 @@ use mojito::backend::pliron::kgen_to_llvm::lower_pop_to_llvm::LowerPopToLlvmPass
 use mojito::backend::pliron::kgen_to_llvm::lower_program_to_llvm;
 use mojito::backend::pliron::kgen_to_llvm::type_converter::TypeConverter;
 use mojito::backend::pliron::{
-    CompileOptions, NativeLowering, NativeModule, NativeTarget, OptLevel, PlironError,
-    PlironErrorKind, compile_mir,
+    CompileOptions, NativeLowering, NativeModule, NativeTarget, OptLevel, PlironError, compile_mir,
 };
 use mojito::dialect::import::import_concrete_program;
 use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
@@ -95,24 +94,25 @@ fn a_program_that_prints_lowers_to_llvm() {
     assert!(!module.contains("unrealized_conversion_cast"), "{module}");
 }
 
-/// A program holding an op no pass converts yet is refused, naming it: a
-/// `Variant`'s ops are R3208's.
+/// `R3208`'s probe: a program holding a `Variant` lowers whole, its
+/// payload read through its storage's address.
 #[test]
-fn a_program_holding_a_variant_is_refused_by_name() {
-    let error = lower_source(VARIANT_PROGRAM).unwrap_err();
-    let PlironErrorKind::Unsupported { construct } = &error.kind else {
-        panic!("refused other than by name: {error}");
-    };
-    assert!(
-        construct.starts_with("`pop.variant_bitcast`")
-            && construct.ends_with("`, which no pass of the lowering to LLVM converts"),
-        "{error}"
-    );
+fn a_program_holding_a_variant_lowers_to_llvm() {
+    let module = lower_source(
+        "from std.utils import Variant\n\ndef main():\n    \
+        var value = Variant[Int, String](7)\n    print(value[Int])\n",
+    )
+    .unwrap();
+    assert!(!module.contains("variant_"), "{module}");
+    assert!(!module.contains("unrealized_conversion_cast"), "{module}");
 }
 
-/// A program holding a `Variant`, whose ops no pass converts yet (R3208).
-const VARIANT_PROGRAM: &str = "from std.utils import Variant\n\ndef main():\n    \
-    var value = Variant[Int, String](7)\n    print(value[Int])\n";
+/// A program no native lowering takes: it raises a typed error with
+/// fields across a call (R2093).
+const TYPED_ERROR_PROGRAM: &str = "@fieldwise_init\nstruct Bad(Copyable, Movable):\n    \
+    var code: Int\n\n@no_inline\ndef f(x: Int) raises Bad -> Int:\n    \
+    if x > 0:\n        raise Bad(x)\n    return x\n\ndef main():\n    \
+    try:\n        print(f(1))\n    except e:\n        print(e.code)\n";
 
 /// `R3188`'s probe: a call of a function the program defines lowers to an
 /// `llvm.call` of its `llvm.func`, and the casts at both ends reconcile.
@@ -185,17 +185,17 @@ fn a_jit_entry_is_exported_through_the_dialects() {
 }
 
 /// A native compile through the dialects refuses a program it cannot lower
-/// whole, naming the op, and never falls back to the MIR-to-LLVM lowering
-/// (decision 8).
+/// whole, naming what it refuses, and never falls back to the MIR-to-LLVM
+/// lowering (decision 8), whose refusal of the program reads otherwise.
 #[test]
 fn a_native_compile_through_the_dialects_refuses_by_name() {
-    let Err(error) = compile_through_dialects(VARIANT_PROGRAM, &["main"]) else {
-        panic!("a program holding a `Variant` lowers through the dialects");
+    let Err(error) = compile_through_dialects(TYPED_ERROR_PROGRAM, &["main"]) else {
+        panic!("a typed error with fields crosses a call through the dialects");
     };
     assert!(
         error
             .to_string()
-            .contains("which no pass of the lowering to LLVM converts"),
+            .contains("which the outcome carries no value of (R2093)"),
         "{error}"
     );
 }

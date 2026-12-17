@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- No pass of the lowering through the dialects lowered a `Variant` op, so
+  27 of the 2,178 parity fixtures stopped at one. `lower-kgen-to-llvm` now
+  lowers the `kgen` variant ops and the `mojito.variant_tag`,
+  `mojito.variant_take`, and `mojito.variant_copy` gaps over the variant's
+  tag and payload storage, and `lower-pop-to-llvm` lowers
+  `pop.variant_bitcast` to the payload's address, each as the MIR lowering
+  does. 2,173 parity fixtures now run through the dialects as their rows
+  pin, and every one that elaborates lowers (R3208).
+
 - No pass of the lowering through the dialects lowered an atomic or a
   foreign call, so 1,950 of the 2,178 parity fixtures, `hello_world`
   among them, stopped at an atomic op, `pop.external_call`, or

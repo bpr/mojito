@@ -17,6 +17,10 @@
 //!   does not: an access through a `pop.offset` checks its pointer
 //!   ([`super::super::guard_pointer_offsets`]). `pop.pointer_to_index` is
 //!   the address as an `i64`.
+//! - `pop.variant_bitcast` is the variant's address advanced to its
+//!   payload, whichever alternative it names, reading no tag, as
+//!   `lower_gep` does. `pop.variant_discr_gep`, which no concrete program
+//!   holds, stays for the legality check to name.
 //! - `pop.pointer_bitcast`, `lit.ref_to_pointer`, and the
 //!   `mojito.pointer_convert` gap retype an address, one `ptr` within its
 //!   address space or an `addrspacecast` between two, as
@@ -73,6 +77,18 @@ impl Site<'_, '_> {
                 let element = self.array_of(ctx, *array)?.0;
                 let base = self.address(ctx, *array)?;
                 self.element_address(ctx, base, *index, &element)?
+            }
+            (Form::VariantBitcast, [variant]) => {
+                let pointee = self.pointee(ctx, variant.get_type(ctx))?;
+                let TyKind::Variant(alternatives) = pointee.kind() else {
+                    return Err(self.refuse(ctx, "over an address of no `!kgen.variant`"));
+                };
+                let layout = self.converter.layout().variant_layout(alternatives);
+                let offset = layout
+                    .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?
+                    .payload_offset;
+                let base = self.address(ctx, *variant)?;
+                byte_offset(ctx, self.rewriter, &self.loc, base, offset)
             }
             (Form::Offset, [pointer, index]) => {
                 let element = self.pointee(ctx, pointer.get_type(ctx))?;

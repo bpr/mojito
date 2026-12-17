@@ -64,17 +64,14 @@ mod simd;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use pliron::builtin::op_interfaces::CallOpCallable;
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
-use pliron::identifier::Identifier;
 use pliron::input_err;
 use pliron::irbuild::IRStatus;
 use pliron::irbuild::dialect_conversion::{
     DialectConversion, DialectConversionRewriter, OperandsInfo, apply_dialect_conversion,
 };
-use pliron::irbuild::inserter::{Inserter, OpInsertionPoint};
 use pliron::irbuild::rewriter::Rewriter;
 use pliron::location::Location;
 use pliron::op::Op;
@@ -85,12 +82,11 @@ use pliron::r#type::{TypeHandle, Typed, TypedHandle};
 use pliron::value::Value;
 use pliron_llvm::attributes::FastmathFlagsAttr;
 use pliron_llvm::op_interfaces::BinArithOp;
-use pliron_llvm::ops::{CallOp, LoadOp, SelectOp, UndefOp, XorOp};
+use pliron_llvm::ops::{LoadOp, SelectOp, UndefOp, XorOp};
 use pliron_llvm::types::FuncType;
 
 use mojito_ast::ast::InfixOp;
 use mojito_dialect::hlcf::interfaces::op_name;
-use mojito_dialect::hlcf::ops::IfOp;
 use mojito_dialect::index::PayloadIndexPred;
 use mojito_dialect::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
@@ -123,13 +119,14 @@ use mojito_dialect::pop::simd::{
     BitcastOp, CastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp, ShuffleOp,
     SimdSelectOp, SplatOp,
 };
+use mojito_dialect::pop::variant::VariantBitcastOp;
 use mojito_types::mlir::{CmpPredicate, PopOp};
 
 use super::carried;
 use super::constants::{ConstantData, lowers_to_data, materialized, scalar_constant};
 use super::llvm_lowering_utils::{
-    byte_offset, cast, declare_function, declare_runtime, enclosing_function, entry_block,
-    entry_storage, insert, integer, mem_copy, pointer, runtime_type, symbol_name, yielding_block,
+    TRAP, byte_offset, cast, declare_function, declare_runtime, enclosing_function, entry_block,
+    entry_storage, insert, mem_copy, pointer, symbol_name, trap_if,
 };
 use super::type_converter::TypeConverter;
 use crate::lower::{LowerTy, ScalarTy, fastmath_attr};
@@ -181,9 +178,6 @@ impl Pass for LowerPopToLlvmPass {
         Ok(result)
     }
 }
-
-/// The runtime function a trap calls.
-const TRAP: &str = "mjrt_trap";
 
 /// The external functions a conversion calls, each by its symbol, with
 /// its type, which the module declares once after it.
@@ -297,6 +291,8 @@ enum Form {
     /// A non-atomic `pop.store`.
     Store,
     ArrayGep,
+    /// `pop.variant_bitcast`, MIR's `pop.variant.bitcast`.
+    VariantBitcast,
     Offset,
     PointerToIndex,
     /// An address retyped: `pop.pointer_bitcast`, `lit.ref_to_pointer`,
@@ -390,6 +386,7 @@ const FORMS: &[(IsOp, Form)] = &[
     (Operation::is_op::<PopLoadOp>, Form::Load),
     (Operation::is_op::<PopStoreOp>, Form::Store),
     (Operation::is_op::<ArrayGepOp>, Form::ArrayGep),
+    (Operation::is_op::<VariantBitcastOp>, Form::VariantBitcast),
     (Operation::is_op::<OffsetOp>, Form::Offset),
     (Operation::is_op::<PointerToIndexOp>, Form::PointerToIndex),
     (Operation::is_op::<PointerBitcastOp>, Form::Retype),
@@ -453,6 +450,7 @@ impl Form {
                 | Self::Load
                 | Self::Store
                 | Self::ArrayGep
+                | Self::VariantBitcast
                 | Self::Offset
                 | Self::PointerToIndex
                 | Self::Retype
@@ -735,8 +733,8 @@ impl Site<'_, '_> {
     }
 
     /// Trap with `category` when `condition` holds, or when any lane of
-    /// an `<N x i1>` `condition` does: an `hlcf.if` on it whose `then`
-    /// region calls `mjrt_trap`, as the MIR lowering's trap block does.
+    /// an `<N x i1>` `condition` does ([`trap_if`]), as the MIR lowering's
+    /// trap block does.
     fn trap_if(
         &mut self,
         ctx: &mut Context,
@@ -748,28 +746,7 @@ impl Site<'_, '_> {
         } else {
             self.any_lane(ctx, condition)?
         };
-        let guard = IfOp::new(ctx, condition, Vec::new(), 0).get_operation();
-        let then_yield = yielding_block(ctx, guard, 0, &self.loc);
-        yielding_block(ctx, guard, 1, &self.loc);
-        insert(ctx, self.rewriter, guard, &self.loc);
-        self.rewriter
-            .set_insertion_point(OpInsertionPoint::BeforeOperation(then_yield));
-        let code = integer(
-            ctx,
-            self.rewriter,
-            &self.loc,
-            32,
-            u64::from(category.code()),
-        );
-        let call = CallOp::new(
-            ctx,
-            CallOpCallable::Direct(Identifier::try_from(TRAP)?),
-            runtime_type(ctx, TRAP),
-            vec![code],
-        );
-        insert(ctx, self.rewriter, call.get_operation(), &self.loc);
-        self.rewriter
-            .set_insertion_point(OpInsertionPoint::BeforeOperation(self.op));
+        trap_if(ctx, self.rewriter, &self.loc, condition, category)?;
         *self.traps = true;
         Ok(())
     }

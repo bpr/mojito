@@ -50,6 +50,11 @@
 //!   by the native ABI, as `lower/ctors.rs` and `lower/places.rs` do
 //!   ([`aggregates`]); a closure's `invoke` is its target's thunk, which
 //!   the pass interns in the lowering's shared [`Thunks`].
+//! - The `kgen.variant` value ops and the `mojito.variant_tag`,
+//!   `mojito.variant_take`, and `mojito.variant_copy` gaps build and read a
+//!   variant's tag and payload storage, as `lower/variants.rs` does
+//!   ([`variants`]); a `kgen.variant_get` of a wrong tag traps through
+//!   `mjrt_trap`, which the pass then declares.
 //!
 //! Each static message an error return writes is a private `mjstr_<n>`
 //! global, as the MIR lowering interns one, added to the module once the
@@ -60,8 +65,9 @@
 mod aggregates;
 mod calls;
 mod drops;
+mod variants;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -115,7 +121,7 @@ use mojito_types::types::{Ty, TyKind};
 
 use super::carried;
 use super::llvm_lowering_utils::{
-    byte_offset, cast, entry_storage, insert, integer, mem_copy, pointer,
+    TRAP, byte_offset, cast, declare_runtime, entry_storage, insert, integer, mem_copy, pointer,
 };
 use super::thunks::Thunks;
 use super::type_converter::{TypeConverter, is_empty};
@@ -193,10 +199,12 @@ impl Pass for LowerKgenToLlvmPass {
             symbols,
             error_slots: HashMap::new(),
             strings: RefCell::new(Vec::new()),
+            traps: Cell::new(false),
             thunks: &self.thunks,
         };
         let converted = apply_dialect_conversion(ctx, &mut conversion, op)?;
         self.thunks.borrow_mut().append_to(ctx, module);
+        let declared = conversion.traps.get() && declare_runtime(ctx, module, TRAP)?;
         let strings = conversion.strings.into_inner();
         for (index, bytes) in strings.iter().enumerate() {
             let global = string_global(ctx, string_name(index)?, bytes);
@@ -204,7 +212,7 @@ impl Pass for LowerKgenToLlvmPass {
         }
         let erased = erase_type_symbols(ctx, module);
         let mut result = PassResult::default();
-        result.ir_changed = converted | IRStatus::from(erased || !strings.is_empty());
+        result.ir_changed = converted | IRStatus::from(erased || declared || !strings.is_empty());
         Ok(result)
     }
 }
@@ -292,6 +300,8 @@ struct KgenToLlvm<'a> {
     /// The static strings the converted ops address, in first-interning
     /// order, the global of each named by its position ([`string_name`]).
     strings: RefCell<Vec<Vec<u8>>>,
+    /// Whether a converted op traps, so the module declares [`TRAP`].
+    traps: Cell<bool>,
     /// The `invoke` thunks a `mojito.closure_make` interns.
     thunks: &'a RefCell<Thunks>,
 }

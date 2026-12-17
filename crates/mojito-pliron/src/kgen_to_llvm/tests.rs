@@ -1,11 +1,11 @@
 //! The lowering through the dialects on concrete programs built in code:
 //! each function, its returns, its calls, and its structured control flow
 //! convert, the casts at a function's boundary and along each edge
-//! reconcile, memory and struct ops lower by the native ABI, an access
-//! through a `pop.offset` checks its pointer, and an op no pass
-//! converts, an error return from the slot
-//! of a typed error with fields, a call that leaves a default, or a
-//! compile-time region op, is refused by name.
+//! reconcile, memory, struct, and variant ops lower by the native ABI, an
+//! access through a `pop.offset` checks its pointer, and an op no pass
+//! converts, an error return from the slot of a typed error with fields, a
+//! call that leaves a default, or a compile-time region op, is refused by
+//! name.
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
@@ -30,6 +30,7 @@ use mojito_mir::mir::{
     MirInstr, MirProgram, MirTerm, Reg, TryLabel,
 };
 use mojito_native::native::target::{NativeTarget, Triple};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, nominal_type};
 
 use super::lower_kgen_to_llvm::LowerKgenToLlvmPass;
@@ -1598,4 +1599,173 @@ fn a_global_constant_is_the_address_of_a_constant_global() {
         module.contains("llvm.bytes [7, 0, 0, 0, 0, 0, 0, 0]"),
         "{module}"
     );
+}
+
+/// `!kgen.variant` of an `index` and a `second`.
+fn variant(second: Ty) -> Ty {
+    TyKind::Variant(vec![index(), second]).into()
+}
+
+/// The `variant.make` of `value` as alternative `index` of `variant`,
+/// moved in by `constructor`.
+fn make_variant(
+    dest: u32,
+    variant: &Ty,
+    index: usize,
+    value: u32,
+    constructor: Option<&str>,
+) -> MirInstr {
+    let TyKind::Variant(alternatives) = variant.kind() else {
+        panic!("`{variant}` is no variant");
+    };
+    MirInstr::MakeVariant {
+        dest: Reg(dest),
+        alternatives: alternatives.clone(),
+        index: mojito_types::types::VariantIndex::Known(index),
+        value: Reg(value),
+        constructor: constructor.map(SymbolRef::new),
+    }
+}
+
+/// R3208's probe: a variant is storage of its `i32` tag and its payload; a
+/// test compares the tag, and a checked read traps on another one.
+#[test]
+fn a_variant_get_checks_the_tag_its_create_stores() {
+    use mojito_types::types::VariantIndex;
+    let holder = variant(index());
+    let program = structured(
+        vec![index()],
+        index(),
+        &[(1, holder.clone()), (2, i1()), (3, index())],
+        vec![
+            make_variant(1, &holder, 1, 0, None),
+            MirInstr::VariantIs {
+                dest: Reg(2),
+                variant: Reg(1),
+                index: VariantIndex::Known(0),
+            },
+            MirInstr::VariantGet {
+                dest: Reg(3),
+                variant: Reg(1),
+                index: VariantIndex::Known(1),
+            },
+        ],
+        MirTerm::Return(Some(Reg(3))),
+    );
+    let module = lower_scalar(program);
+    assert!(
+        module.contains("llvm.constant <builtin.integer <1: i32>>"),
+        "{module}"
+    );
+    assert_eq!(module.matches("llvm.store").count(), 2, "{module}");
+    assert_eq!(module.matches("llvm.icmp").count(), 2, "{module}");
+    assert_eq!(
+        module.matches("llvm.call @mjrt_trap").count(),
+        1,
+        "{module}"
+    );
+    assert_eq!(
+        module.matches("llvm.func @mjrt_trap").count(),
+        1,
+        "{module}"
+    );
+}
+
+/// `variant.take` reads the payload whatever the tag, and
+/// `pop.variant.bitcast` is its address: neither compares or traps.
+#[test]
+fn a_variant_take_and_bitcast_read_no_tag() {
+    use mojito_types::types::VariantIndex;
+    let holder = variant(index());
+    let program = structured(
+        vec![index()],
+        index(),
+        &[
+            (1, holder.clone()),
+            (2, index()),
+            (
+                3,
+                Ty::kgen_pointer(holder.clone(), AddressSpaceSlot::Known(0)),
+            ),
+            (4, Ty::kgen_pointer(index(), AddressSpaceSlot::Known(0))),
+        ],
+        vec![
+            make_variant(1, &holder, 0, 0, None),
+            MirInstr::VariantTake {
+                dest: Reg(2),
+                variant: Reg(1),
+                index: VariantIndex::Known(0),
+            },
+            MirInstr::StackAllocation {
+                dest: Reg(3),
+                name: None,
+            },
+            MirInstr::VariantBitcast {
+                dest: Reg(4),
+                variant: Reg(3),
+                index: VariantIndex::Known(1),
+            },
+            MirInstr::PopStore {
+                value: Reg(2),
+                pointer: Reg(4),
+            },
+        ],
+        MirTerm::Return(Some(Reg(2))),
+    );
+    let module = lower_scalar(program);
+    assert_eq!(module.matches("llvm.gep").count(), 3, "{module}");
+    assert!(!module.contains("llvm.icmp"), "{module}");
+    assert!(!module.contains("mjrt_trap"), "{module}");
+}
+
+/// A payload whose type records a `__moveinit__` or a `__copyinit__` is
+/// constructed in the variant's storage by it, and one without is copied
+/// by its bytes.
+#[test]
+fn a_variant_runs_the_constructors_it_names() {
+    use mojito_types::types::VariantIndex;
+    let payload = nominal_type("S", Vec::new());
+    let holder = variant(payload.clone());
+    let copied = |members: &[&str]| {
+        let named = |member: &str| members.contains(&member).then(|| format!("S.{member}"));
+        let copied_by = named("__copyinit__");
+        let mut program = structured(
+            vec![payload.clone()],
+            Ty::none(),
+            &[(1, holder.clone()), (2, holder.clone())],
+            vec![
+                make_variant(1, &holder, 1, 0, named("__moveinit__").as_deref()),
+                MirInstr::VariantCopy {
+                    dest: Reg(2),
+                    variant: Reg(1),
+                    index: VariantIndex::Known(1),
+                    constructor: copied_by.as_deref().map(SymbolRef::new),
+                },
+            ],
+            MirTerm::Return(None),
+        );
+        let mut declared = struct_declaration("S", 2);
+        declared.register_passable = false;
+        for member in members {
+            let symbol = format!("S.{member}");
+            declared.record_member(member, &symbol);
+            let mut constructor = declaration(1, payload.clone());
+            constructor.lowered_name.clone_from(&symbol);
+            constructor.param_types = vec![payload.clone()];
+            let mut body = self::program(constructor.clone(), MirTerm::Return(Some(Reg(0))))
+                .functions
+                .remove(0)
+                .1;
+            body.reg_types.insert(0, payload.clone());
+            program.functions.push((symbol.as_str().into(), body));
+            program.declarations.functions.push(constructor);
+        }
+        program.declarations.structs.push(declared);
+        lower_scalar(program)
+    };
+    let module = copied(&["__moveinit__", "__copyinit__"]);
+    assert_eq!(module.matches("llvm.call @mj_S_2e").count(), 2, "{module}");
+    let module = copied(&[]);
+    assert!(!module.contains("llvm.call @"), "{module}");
+    assert_eq!(module.matches("llvm.memcpy").count(), 2, "{module}");
 }

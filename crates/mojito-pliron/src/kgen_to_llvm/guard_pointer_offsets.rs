@@ -45,7 +45,6 @@ use pliron::irbuild::inserter::{Inserter, OpInsertionPoint};
 use pliron::irbuild::listener::Recorder;
 use pliron::irbuild::rewriter::IRRewriter;
 use pliron::linked_list::ContainsLinkedList;
-use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
@@ -57,7 +56,6 @@ use pliron_llvm::op_interfaces::CastOpInterface;
 use pliron_llvm::ops::{AddrSpaceCastOp, CallOp, ICmpOp};
 
 use mojito_dialect::effects::MemoryEffectsInterface;
-use mojito_dialect::hlcf::ops::IfOp;
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
 use mojito_dialect::kgen::variant::VariantCreateOp;
 use mojito_dialect::mojito::aggregate::FieldGetOp;
@@ -68,7 +66,7 @@ use mojito_mir::mir::core::{Effects, lane_type};
 
 use super::carried;
 use super::llvm_lowering_utils::{
-    cast, declare_runtime, insert, integer, pointer, runtime_type, yielding_block,
+    TRAP, cast, declare_runtime, insert, integer, pointer, runtime_type, trap_if,
 };
 use super::type_converter::TypeConverter;
 use crate::TrapCategory;
@@ -137,9 +135,6 @@ impl Pass for GuardPointerOffsetsPass {
 
 /// The runtime function a check asks about a pointer.
 const STATUS: &str = "mjrt_pointer_status";
-
-/// The runtime function a failed check calls.
-const TRAP: &str = "mjrt_trap";
 
 /// The guard of one function, `function`.
 struct Guards<'a> {
@@ -296,38 +291,9 @@ impl Guards<'_> {
             let failed = ICmpOp::new(ctx, ICmpPredicateAttr::EQ, status, code).get_operation();
             insert(ctx, &mut self.rewriter, failed, &loc);
             let failed = failed.deref(ctx).get_result(0);
-            self.trap_if(ctx, failed, category, &loc)?;
+            trap_if(ctx, &mut self.rewriter, &loc, failed, category)?;
         }
         self.guarded = true;
-        Ok(())
-    }
-
-    /// Trap with `category` when `condition` holds: an `hlcf.if` on it
-    /// whose `then` region calls `mjrt_trap`, inserted at the rewriter's
-    /// insertion point, which it leaves after the `hlcf.if`.
-    fn trap_if(
-        &mut self,
-        ctx: &mut Context,
-        condition: Value,
-        category: TrapCategory,
-        loc: &Location,
-    ) -> Result<()> {
-        let point = self.rewriter.get_insertion_point();
-        let guard = IfOp::new(ctx, condition, Vec::new(), 0).get_operation();
-        let then_yield = yielding_block(ctx, guard, 0, loc);
-        yielding_block(ctx, guard, 1, loc);
-        insert(ctx, &mut self.rewriter, guard, loc);
-        self.rewriter
-            .set_insertion_point(OpInsertionPoint::BeforeOperation(then_yield));
-        let code = integer(ctx, &mut self.rewriter, loc, 32, u64::from(category.code()));
-        let call = CallOp::new(
-            ctx,
-            CallOpCallable::Direct(Identifier::try_from(TRAP)?),
-            runtime_type(ctx, TRAP),
-            vec![code],
-        );
-        insert(ctx, &mut self.rewriter, call.get_operation(), loc);
-        self.rewriter.set_insertion_point(point);
         Ok(())
     }
 }

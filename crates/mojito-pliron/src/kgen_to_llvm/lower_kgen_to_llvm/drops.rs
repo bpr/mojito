@@ -23,7 +23,7 @@ use mojito_types::types::Ty;
 
 use super::{FunctionAbi, KgenToLlvm, refusal};
 use crate::kgen_to_llvm::llvm_lowering_utils::{byte_offset, insert};
-use crate::lower::LowerTy;
+use crate::lower::{FnSignature, LowerTy};
 
 impl KgenToLlvm<'_> {
     /// Destroy the value of type `ty` at `ptr` in the function
@@ -104,10 +104,32 @@ impl KgenToLlvm<'_> {
     }
 }
 
+/// The operands passing the value at `ptr` as the first parameter of
+/// `signature` takes it: a scalar loaded, an empty register-passable one
+/// not at all, as upstream's `D::__deinit__()` takes none, and any other by
+/// its address.
+pub(super) fn passed_from(
+    ctx: &mut Context,
+    rewriter: &mut DialectConversionRewriter,
+    loc: &Location,
+    signature: &FnSignature,
+    ptr: Value,
+) -> Vec<Value> {
+    let by_reference = signature.ref_params.first().copied().unwrap_or(false);
+    match signature.params.first() {
+        Some(LowerTy::Scalar(scalar)) if !by_reference => {
+            let handle = scalar.handle(ctx);
+            let load = LoadOp::new(ctx, ptr, handle);
+            insert(ctx, rewriter, load.get_operation(), loc);
+            vec![load.get_result(ctx)]
+        }
+        Some(param) if !param.has_slot(by_reference) => Vec::new(),
+        _ => vec![ptr],
+    }
+}
+
 /// The `llvm.call` of `destructor` on the value at `ptr`, its receiver
-/// passed as its signature takes it: a scalar loaded, an empty
-/// register-passable one not at all, as upstream's `D::__deinit__()` takes
-/// none, and any other by its address.
+/// passed as its signature takes it ([`passed_from`]).
 fn call_destructor(
     ctx: &mut Context,
     rewriter: &mut DialectConversionRewriter,
@@ -124,17 +146,7 @@ fn call_destructor(
             format!("the raising destructor `{}`", destructor.symbol),
         ));
     }
-    let by_reference = signature.ref_params.first().copied().unwrap_or(false);
-    let operands = match signature.params.first() {
-        Some(LowerTy::Scalar(scalar)) if !by_reference => {
-            let handle = scalar.handle(ctx);
-            let load = LoadOp::new(ctx, ptr, handle);
-            insert(ctx, rewriter, load.get_operation(), loc);
-            vec![load.get_result(ctx)]
-        }
-        Some(receiver) if !receiver.has_slot(by_reference) => Vec::new(),
-        _ => vec![ptr],
-    };
+    let operands = passed_from(ctx, rewriter, loc, signature, ptr);
     let callee = Identifier::try_from(signature.mangled.as_str())?;
     let call = CallOp::new(
         ctx,

@@ -24,16 +24,13 @@ use crate::{vm_run, vm_trap};
 
 /// The fixtures whose run through the dialects matches their parity row.
 /// A fixture that starts to lower bumps it.
-const DIALECT_RUNS: usize = 2_146;
+const DIALECT_RUNS: usize = 2_173;
 
 /// Each cause the pipeline refuses a parity fixture for, as a text its
 /// refusal holds, with the open roadmap entry that owns it. A cause no
 /// fixture is refused for any more fails the sweep until its row is
 /// deleted.
 const REFUSALS: &[(&str, &str)] = &[
-    ("`pop.variant_bitcast`", "R3208"),
-    ("`kgen.variant_create`", "R3208"),
-    ("`mojito.variant_tag`", "R3208"),
     // The fixtures that do not elaborate, which no native path lowers.
     ("passes no result slot", "R3180"),
     ("_DictEntryIter", "R3204"),
