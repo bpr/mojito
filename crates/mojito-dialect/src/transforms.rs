@@ -7,11 +7,15 @@
 //! through the dialects runs them between the import and
 //! `LowerToLLVMPipeline` (`docs/notes/dialect-lowering.md`).
 
+pub mod dead_argument_elimination;
 pub mod eliminate_dead_symbols;
 pub mod resolve_source_locations;
 
+mod symbol_uses;
+
 use pliron::pass::Pass;
 
+use dead_argument_elimination::DeadArgumentEliminationPass;
 use eliminate_dead_symbols::EliminateDeadSymbolsPass;
 
 /// A pass over a program's module, under the name `mojito opt --pass` gives
@@ -36,7 +40,13 @@ pub fn pass_names() -> impl Iterator<Item = &'static str> {
 
 /// Upstream spells both of `eliminate-dead-symbols`' runs alike; the name
 /// here says which of the two MIR registers it is.
-const REGISTERED: &[RegisteredPass] = &[RegisteredPass {
-    name: "eliminate-dead-concrete-symbols",
-    build: |exports| Box::new(EliminateDeadSymbolsPass::new(exports)),
-}];
+const REGISTERED: &[RegisteredPass] = &[
+    RegisteredPass {
+        name: dead_argument_elimination::PASS_NAME,
+        build: |exports| Box::new(DeadArgumentEliminationPass::new(exports)),
+    },
+    RegisteredPass {
+        name: "eliminate-dead-concrete-symbols",
+        build: |exports| Box::new(EliminateDeadSymbolsPass::new(exports)),
+    },
+];

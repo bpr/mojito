@@ -16,6 +16,7 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_checked::checked::{CheckedResultAdapter, ResultConvention};
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
+use mojito_mir::mir::core::effects;
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCaptureAccess, MirFunction, MirInstr, MirParamArg, MirProgram,
     MirRefinedBound, MirResultAdapter, MirTerm, MirWitness, Raises, Reg,
@@ -32,8 +33,9 @@ use super::{
     ATTR_KEY_CALLEE, CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr,
     GetWitnessAttr, RaiseEdgeInterface, verify_symbol_uses,
 };
+use crate::effects::op_effects;
 use crate::import::import_program;
-use crate::kgen::ops::ExternGeneratorOp;
+use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp};
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::origin::OriginPayload;
 use crate::mojito::OptionalName;
@@ -183,6 +185,33 @@ pub fn module(program: &MirProgram) -> (Context, ModuleOp) {
     crate::register(&mut ctx).unwrap();
     let module = import_program(&mut ctx, program, &unplaced).unwrap();
     (ctx, module)
+}
+
+/// Each op of `program`'s body that reads an operand is pure exactly when
+/// the MIR instruction it stands for is, by its core row's effects.
+pub fn purity_crosses(program: &MirProgram) {
+    let (ctx, imported) = module(program);
+    let (name, function) = &program.functions[0];
+    let body = imported
+        .get_body(&ctx, 0)
+        .deref(&ctx)
+        .iter(&ctx)
+        .find_map(|op| Operation::get_op::<GeneratorOp>(op, &ctx))
+        .map(|generator| generator.body(&ctx))
+        .expect("the program's body");
+    let ops: Vec<_> = body.deref(&ctx).iter(&ctx).collect();
+    assert_eq!(ops.len(), function.body.instrs.len() + 1, "`{name}`");
+    for (op, instruction) in ops.into_iter().zip(&function.body.instrs) {
+        if op.deref(&ctx).get_num_operands() == 0 {
+            continue;
+        }
+        assert_eq!(
+            op_effects(&ctx, op).speculatable(),
+            effects(instruction, &function.reg_types).speculatable(),
+            "`{}` for {instruction:?}",
+            Operation::get_opid(op, &ctx)
+        );
+    }
 }
 
 /// The first op of `T` beneath `op`.

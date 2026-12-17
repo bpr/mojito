@@ -375,7 +375,7 @@ Depends.
 | Step 5's stages | R3218 (landed 2026-12-17) | The stages that end the import from MIR, W1 to W5 of `docs/pliron-backend-pivot-plan.md`, filed on the roadmap's `waist` track. The concrete import ends at R3250 (W1.26). |
 | Small programs | R3225 (landed 2026-12-17) | One `types::ExportContext` holds each type and expression the lowering exports, so each exports once. The type converter reads the part of a struct declaration a value needs (`lit::structs::export_struct_type`), and `lower-kgen-to-llvm` a function's at its op (`export::export_function_declaration`). `guard-pointer-offsets` reads an op's effects only where a root or a check is in play. Less the import, the sampled fixtures sum to 1.13 times the MIR lowering's time rather than 1.26 (§Measurement, "What R3225 saved"). Over 328 programs at `O0` the object files are byte-identical. |
 | The seam | R3226 (landed 2026-12-17) | The program is imported before its final passes, which run over the `kgen.func` ops: `resolve-source-locations`, `eliminate-dead-symbols`, and the translation check (§Passes before the lowering). Over the 2,124 `assets/ok` and `assets/runtime_error` programs at `O0` the object files are byte-identical and each refusal reads the same, as over 304 of them with the pre-elaboration passes off (§Measurement, "What R3226 moved"). |
-| Dead arguments | R3292 | `dead-argument-elimination` over `kgen.func`. |
+| Dead arguments | R3292 (landed 2026-12-17) | `dead-argument-elimination` runs over `kgen.func`, so the import sits above every final pass of the concrete pipeline. Both copies make upstream's one survey of the call graph. Over 53 programs at `O0` the object files are byte-identical (§Measurement, "What R3292 moved"). |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -398,7 +398,17 @@ left of it runs over the module's `kgen.func` ops
      the file's absolute path. An op's debug location is placed by the
      compile's own sources, so the import takes two locators.
    - Upstream folds it in the canonicalizer, where R3228 moves it.
-2. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
+2. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
+   the optimizing pipeline alone.
+   - It changes each function and its calls in place, where upstream builds
+     new calls.
+   - Whether an op uses what it reads is its declared effects
+     (`effects::op_effects`). The dialects' round-trip tests check that each
+     op answers as its MIR instruction does, so the two copies drop the same
+     arguments.
+   - It exports, reduces, and imports a function's declaration with MIR's
+     `declaration_without_arguments`.
+3. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
    - Upstream follows symbol uses with an `AttrTypeWalker` over every
      attribute and type. Pliron has no walker into a type's or attribute's
      fields, so the pass exports each type, constant, and declaration to the
@@ -406,7 +416,7 @@ left of it runs over the module's `kgen.func` ops
      `SymbolTable`.
    - It runs over the program after elaboration only. R3259 runs it over
      generators.
-3. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
+4. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
    optimizing pipeline alone, as the driver runs
    `SpecializedProgram::translated`.
    - Upstream has no such pass: its conversion to LLVM and LLVM's verifier
@@ -414,9 +424,6 @@ left of it runs over the module's `kgen.func` ops
    - A finding is a failed function instantiation and prints as the MIR
      path's does. Only a value no LLVM type holds reads otherwise: it names
      its op, as upstream does, where MIR names a register.
-
-`dead-argument-elimination`, the first of the optimizing pipeline's final
-passes, still runs over MIR ahead of the import (R3292).
 
 Each ported pass runs the MIR pass's cases under `tests/mir_passes`
 (`tests/mir_pass_test.rs`, `dialect_pass::*`).
@@ -810,9 +817,28 @@ compile's `--timings`, release build, the median of five runs in ms:
 - The import costs half again as much, as expected until the inliner runs
   over the ops (R3237) and leaves nothing dead to import.
 - `eliminate-dead-symbols` took 16 ms over MIR.
-- The rest of what `pliron-compile` gained is the copy of the program the
-  MIR pass works on, which R3292 ends.
+- The rest of what `pliron-compile` gained is copying the program. One copy
+  remains after R3292, since `lower_memory` takes its program by value.
 - The MIR path's phases did not move.
+
+### What R3292 moved
+
+`dead-argument-elimination` now runs over the ops, so the MIR program is no
+longer pruned before the import. Measured as R3226 was, in ms:
+
+| Phase | `hello_world` before | After | `collections_many` before | After |
+|---|---|---|---|---|
+| `mir-concrete` | 59.5 | 59.7 | 2,276 | 2,281 |
+| `pliron-compile` | 4.7 | 4.6 | 272 | 259 |
+| its `import` | 1.1 | 1.1 | 55 | 56 |
+| its `dead-argument-elimination` | 0.4 | 0.5 | 24 | 11 |
+| its `eliminate-dead-symbols` | 0.5 | 0.4 | 11 | 8.9 |
+| The whole compile | 191.9 | 190.4 | 3,328 | 3,297 |
+
+- The "before" columns are R3226's. `mir-concrete`, which this did not move,
+  differs by under 1% between the two sets of runs.
+- A caller now keeps the pure ops that computed an operand it no longer
+  passes, as upstream's does. LLVM removes them above `O0`.
 
 ### Where the rest goes
 

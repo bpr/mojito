@@ -24,7 +24,9 @@ use super::{
     ShuffleOp, SimdSelectOp, SplatOp, export_mask, import_mask,
 };
 use crate::effects::MemoryEffectsInterface;
-use crate::kgen::call::tests::{body, crosses, first, invalid, module, program, refused};
+use crate::kgen::call::tests::{
+    body, crosses, first, invalid, module, program, purity_crosses, refused,
+};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::types::{ExportContext, PayloadDtype, import_type};
 
@@ -201,6 +203,7 @@ fn handle(ctx: &Context, ty: &Ty) -> TypeHandle {
 #[test]
 fn every_simd_form_round_trips() {
     crosses(&every_form());
+    purity_crosses(&every_form());
 }
 
 /// Each op declares its core row's effects, and none is kept when nothing

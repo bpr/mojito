@@ -1,0 +1,65 @@
+  functions: [
+      fn {
+        name: f,
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r1],
+        var_types: [],
+        error_slot: %r2,
+        register_types: [reg_type { reg: %r1, type: struct_type { name: VariadicList, arguments: [type_arg(kgen_simd { dtype: int, width: 1 }), value_arg(ct_bool(false))] } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Negative, arguments: [] } } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r4, type: kgen_pointer { element: struct_type { name: VariadicList, arguments: [type_arg(kgen_simd { dtype: int, width: 1 }), value_arg(ct_bool(false))] } } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 10, end: 15, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 20, end: 25, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 30, end: 35, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 40, end: 45, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r2, name: error },
+              pop.stack_allocation { dest: %r4, name: rest },
+              pop.store { value: %r1, pointer: %r4 },
+              const { dest: %r3, value: int(0) }
+            ],
+            terminator: return { value: present(%r3) }
+          }
+        ]
+      },
+      fn {
+        name: main,
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        error_slot: %r2,
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: struct_type { name: VariadicList, arguments: [type_arg(kgen_simd { dtype: int, width: 1 }), value_arg(ct_bool(false))] } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Negative, arguments: [] } } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r4, type: Bool }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 0, end: 5, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 10, end: 15, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 20, end: 25, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 30, end: 35, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 40, end: 45, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int(7) },
+              const { dest: %r1, value: uninitmem },
+              pop.stack_allocation { dest: %r2, name: error },
+              call { dest: %r3, func: f, raises: present(raises { type: struct_type { name: Negative, arguments: [] }, flag: %r4, error: %r2 }), args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: present(0) },
+              if { results: [], condition: %r4, then: [bb0 { instructions: [], terminator: error_return {} }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: __toplevel__,
+        registers: 0,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [],
+        locations: [],
+        blocks: [
+          bb0 {
+            instructions: [
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]

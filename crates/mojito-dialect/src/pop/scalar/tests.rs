@@ -30,7 +30,9 @@ use crate::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
     MulOp as IndexMulOp, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
 };
-use crate::kgen::call::tests::{body, crosses, first, invalid, module, program, refused};
+use crate::kgen::call::tests::{
+    body, crosses, first, invalid, module, program, purity_crosses, refused,
+};
 use crate::mojito::call::OptionalBound;
 use crate::mojito::scalar::{
     ATTR_KEY_MOJITO_OPERATOR_CALL, NotOp, OperatorCallAttr, OperatorCallOp,
@@ -315,6 +317,7 @@ fn edited<T: Op>(
 #[test]
 fn every_scalar_form_round_trips() {
     crosses(&every_form());
+    purity_crosses(&every_form());
 }
 
 /// A division or remainder may trap, a resolved operator may do anything,

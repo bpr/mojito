@@ -15,13 +15,14 @@ use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, VariantIndex, kgen_simd_
 
 use super::{VariantBitcastOp, VariantDiscrGepOp};
 use crate::effects::MemoryEffectsInterface;
-use crate::kgen::call::tests::{body, crosses, first, invalid, module, program};
+use crate::kgen::call::tests::{body, crosses, first, invalid, module, program, purity_crosses};
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::variant::VariantTagOp;
 
 #[test]
 fn every_variant_form_round_trips() {
     crosses(&every_form());
+    purity_crosses(&every_form());
 }
 
 /// Each op declares its core row's effects, and none is kept when nothing

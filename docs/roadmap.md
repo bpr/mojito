@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3296**.
+Next free ID: **R3297**.
 
 ## Ordered Work
 
@@ -80,6 +80,23 @@ How much generic instantiation multiplies a program, and proof that a pass
 which shrinks it changes no program's behavior. The passes it serves are in
 the `pmir` track, staged in
 [`docs/pre-elaboration-optimization-plan.md`](pre-elaboration-optimization-plan.md).
+
+- [ ] **R3296 Three instance-key tests look up a nested function under the name
+  it had before its unused arguments were removed, so they fail**
+
+  `fieldwise_constructions_leave_the_instance_key`,
+  `nested_generic_own_parameters_leave_the_instance_key`, and
+  `generic_struct_slots_leave_the_instance_key` (`tests/compiler_test.rs`)
+  each count 0 instances where they expect 1.
+  - Cause: `remove-unused-params` clones a function without its unused
+    arguments, and the elaborator instantiates and counts the clone, as
+    `plain_nested$inner$REMOVED$ARG`.
+  - Lever: spell the rows `plain_nested$inner` (two tests), `typed$inner`,
+    `outer_nested$inner`, and `copied_nested$inner` with the clone's
+    `$REMOVED$ARG` suffix. All three pass so spelled. The compiler is right.
+  - Found while landing R3292 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2895 An erased (`_REMOVED_ARG`) instance bound to two of its
   caller's instances keeps its erased struct type, so one operand still
@@ -1297,33 +1314,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3292 `dead-argument-elimination` runs on MIR alone, so the dialect
-  path cannot import its module above it**
-
-  Slice W1.2b of `docs/pliron-backend-pivot-plan.md`. The import sits above
-  `eliminate-dead-symbols`, but `import_staged`
-  (`crates/mojito-pliron/src/kgen_to_llvm.rs`) still runs this pass over the
-  MIR program first.
-  - Port `dead_arguments.rs` (`crates/mojito-analysis/src/analysis`) to
-    `crates/mojito-dialect/src/transforms/`, as upstream's
-    `DeadArgumentElimination`.
-  - Write its cases first, after upstream's
-    `test/kgen/transforms/dead-argument-elimination.mlir`: a dead argument,
-    one dead only through its callee, one reaching a call through pure ops,
-    and a function also named as a value, which keeps its signature. Add a
-    dead by-value spill and a method's receiver. The pass needs a row in
-    `REGISTERED` (`pre_elaboration.rs`).
-  - An argument goes from the function and from every call at once:
-    `verify_symbol_uses` refuses a call whose callee signature is stale.
-  - Upstream surveys liveness once over the call graph. Mojito repeats to a
-    fixpoint, which keeps an argument a recursive function only passes to
-    itself (read from the code, not run). Port upstream's survey to both
-    copies, and take the object-file baseline after the MIR change.
-  - Done when its cases match through the dialects and the import sits above
-    it, with the object files unchanged.
-  - Depends on R3226 (W1.2).
-  - Model: Fable, Planned.
 
 - [ ] **R3227 `cse` runs on MIR alone, so the dialect path cannot import its
   module above it**
@@ -13903,25 +13893,6 @@ follow-ups the landed producer stages filed come last.
     reference with incompatible origin mutability: 'm' vs '(xor m, True)'",
     which is R2387's check.
   - Found while landing R2556 (2026-11-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2338 `dead-argument-elimination` keeps a method's dead receiver**
-
-  The pin's `DeadArgumentElimination` drops a concrete method's receiver
-  once its inlined body stops reading it, as any other argument; Mojito's
-  pass keeps it.
-  - A method call, a resolved operator, and a subscript read or store pass
-    the receiver as their own operand, not an argument, so dropping it
-    means rewriting each such call of the method to a plain `call`, as the
-    elaborator's `reduce_method_call` and `receiverless_subscript_call` do
-    for a `_REMOVED_ARG` generator.
-  - Probe: `struct W[T: G & Movable & Deinitable]` holding `var t: Self.T`
-    with `@no_inline def get(self) -> Int: return self.t.tag()`, at a
-    field-less memory-only `E` whose `tag` returns 7: the pin defines
-    `W::get` at `E` with no parameter under `--emit llvm`, Mojito with its
-    `ptr`.
-  - Found while landing R2306 (2026-11-18).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

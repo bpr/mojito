@@ -3,20 +3,25 @@
 //! `MemoryEffectOpInterface` and `Pure`.
 //!
 //! [`MemoryEffectsInterface`] names an op's row and answers its
-//! [`Effects`]; [`side_effects`] is the answer Pliron's dead-code pass
+//! [`Effects`], and [`op_effects`] answers any op's; [`side_effects`] is the answer Pliron's dead-code pass
 //! asks (`pliron::opts::dce::SideEffects`): an op that writes nothing is
 //! dead when its results are, as MLIR's `wouldOpBeTriviallyDead` reads a
 //! read or an allocation.
 
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::derive::op_interface;
-use pliron::op::Op;
+use pliron::op::{Op, op_cast};
+use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::verify_err;
 
 use mojito_mir::mir::core::{EffectRule, Effects, core_op};
 
 use crate::hlcf::interfaces::op_name;
+use crate::kgen::variant::VariantCreateOp;
+use crate::mojito::aggregate::FieldGetOp;
+use crate::mojito::variant::VariantCopyOp;
+use crate::pop::scalar::ScalarEffects;
 
 /// An op whose effects are its core row's fixed effects.
 #[op_interface]
@@ -33,7 +38,7 @@ pub trait MemoryEffectsInterface {
     where
         Self: Sized,
     {
-        let Some(effects) = pliron::op::op_cast::<dyn MemoryEffectsInterface>(op) else {
+        let Some(effects) = op_cast::<dyn MemoryEffectsInterface>(op) else {
             return Ok(());
         };
         let mnemonic = effects.core_mnemonic();
@@ -46,6 +51,26 @@ pub trait MemoryEffectsInterface {
         }
         Ok(())
     }
+}
+
+/// What `op` may do besides computing its results, as the core row of the
+/// MIR form it stands for says: [`Effects::ANY`] for an op that declares
+/// none, a call or a region op among them.
+pub fn op_effects(ctx: &Context, op: Ptr<Operation>) -> Effects {
+    if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) {
+        return get.effects(ctx);
+    }
+    if let Some(create) = Operation::get_op::<VariantCreateOp>(op, ctx) {
+        return create.effects(ctx);
+    }
+    if let Some(copy) = Operation::get_op::<VariantCopyOp>(op, ctx) {
+        return copy.effects(ctx);
+    }
+    let dynamic = Operation::get_op_dyn(op, ctx);
+    op_cast::<dyn MemoryEffectsInterface>(dynamic.as_ref())
+        .map(MemoryEffectsInterface::effects)
+        .or_else(|| op_cast::<dyn ScalarEffects>(dynamic.as_ref()).map(ScalarEffects::effects))
+        .unwrap_or(Effects::ANY)
 }
 
 /// The fixed effects of the core row of `mnemonic`, or [`Effects::ANY`]

@@ -14,6 +14,7 @@
 use super::automatic_inline::{ALWAYS_INLINE, AUTOMATIC_INLINE};
 use super::canonicalize::CANONICALIZE;
 use super::cse::CSE;
+use super::dead_arguments::DEAD_ARGUMENT_ELIMINATION;
 use super::dead_symbols::{ELIMINATE_DEAD_CONCRETE_SYMBOLS, ELIMINATE_DEAD_SYMBOLS};
 use super::duplicate_functions::ELIMINATE_DUPLICATE_FUNCTIONS;
 use super::elaborate_drops_function;
@@ -943,6 +944,7 @@ const REGISTERED: &[Pass] = &[
     Pass::CallGraph(AUTOMATIC_INLINE),
     Pass::CallGraph(ALWAYS_INLINE),
     Pass::Program(ELIMINATE_DUPLICATE_FUNCTIONS),
+    Pass::Program(DEAD_ARGUMENT_ELIMINATION),
     Pass::Program(ProgramPass {
         name: "eliminate-dead-concrete-symbols",
         ..ELIMINATE_DEAD_CONCRETE_SYMBOLS

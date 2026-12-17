@@ -47,10 +47,14 @@ use mojito_types::origin::CallableEnvironment;
 use mojito_types::types::TransferSet;
 
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
-use super::pog::PogList;
+use super::pog::{OptionalNumber, PogList};
 use super::types::{FuncType, GeneratorType};
 use crate::lit::signature::FnOriginMetadata;
-use crate::mojito::ATTR_KEY_MOJITO_SYMBOL;
+use crate::location::without_arguments;
+use crate::mojito::{
+    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL,
+    ATTR_KEY_MOJITO_SYMBOL, BodyAttr, FnDeclAttr,
+};
 
 pliron::dict_key!(
     /// The key of a generator's `!kgen.generator` signature.
@@ -233,6 +237,63 @@ impl FuncOp {
     /// The body's one block.
     pub fn body(&self, ctx: &Context) -> Ptr<BasicBlock> {
         self.get_body(ctx, 0)
+    }
+
+    /// The generator type of the function's source declaration, which a
+    /// call of it is typed by; `None` when MIR declares none.
+    pub fn declared(&self, ctx: &Context) -> Option<TypeHandle> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<TypeAttr>(&ATTR_KEY_MOJITO_DECLARATION)
+            .map(|declared| declared.get_type(ctx))
+    }
+
+    /// Take no parameter at the ascending `positions`, which nothing in the
+    /// body uses, and carry `declared` and `extra`, the source declaration
+    /// without them.
+    pub fn drop_parameters(
+        &self,
+        ctx: &Context,
+        positions: &[usize],
+        declared: TypeHandle,
+        extra: FnDeclAttr,
+    ) -> Result<()> {
+        let op = self.get_operation();
+        let block = self.body(ctx);
+        for &position in positions.iter().rev() {
+            BasicBlock::remove_argument(block, ctx, position);
+        }
+        let location = without_arguments(block.deref(ctx).loc().clone(), positions);
+        block.deref_mut(ctx).set_loc(location);
+        let signature = Signature::of(ctx, op)?;
+        let inputs = block
+            .deref(ctx)
+            .arguments()
+            .map(|argument| argument.get_type(ctx))
+            .collect();
+        let values = FunctionType::get(ctx, inputs, self.result_types(ctx)).into();
+        let error_slot = op
+            .deref(ctx)
+            .attributes
+            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+            .is_some_and(|body| body.error_slot != OptionalNumber::Absent);
+        let name = signature.symbol.clone();
+        Signature {
+            func_type_generator: concrete_signature(
+                ctx,
+                &name,
+                Some(declared),
+                values,
+                error_slot,
+            )?,
+            ..signature
+        }
+        .set_slots(ctx, op);
+        let attributes = &mut op.deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_MOJITO_DECLARATION.clone(), TypeAttr::new(declared));
+        attributes.set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
+        Ok(())
     }
 }
 

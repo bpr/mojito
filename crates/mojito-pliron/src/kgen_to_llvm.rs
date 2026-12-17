@@ -105,11 +105,12 @@ use pliron::pass::{
 };
 use pliron_llvm::ops::FuncOp;
 
-use mojito_analysis::analysis::{ConcretePipeline, run_symbol_passes};
+use mojito_analysis::analysis::ConcretePipeline;
 use mojito_dialect::dialect_legality::{DialectLegalityErr, LegalityCheckPass};
 use mojito_dialect::import::import_concrete_for_lowering;
 use mojito_dialect::location::{Locate, location_span};
 use mojito_dialect::reconcile_unrealized_casts::{self, ReconcileUnrealizedCastsPass};
+use mojito_dialect::transforms::dead_argument_elimination::{self, DeadArgumentEliminationPass};
 use mojito_dialect::transforms::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
 use mojito_dialect::transforms::resolve_source_locations::{self, ResolveSourceLocationsPass};
 use mojito_mir::mir::{LoweredMir, MirProgram, Signature, struct_field_index};
@@ -232,10 +233,9 @@ pub fn lower_program_to_llvm(
 /// over the `kgen.func` ops.
 ///
 /// They are `resolve-source-locations`, which reads the call sites
-/// `staged.locate` places, the symbol passes, and, as the driver ends the
-/// optimizing pipeline, `check-llvm-translation`
-/// ([`translation_check`]). A symbol pass the dialects do not hold yet runs
-/// over the MIR program first.
+/// `staged.locate` places, the symbol passes of
+/// [`ConcretePipeline::symbol_passes`], and, as the driver ends the
+/// optimizing pipeline, `check-llvm-translation` ([`translation_check`]).
 ///
 /// Returns the module with the lowered program it was imported from.
 ///
@@ -250,24 +250,13 @@ pub fn import_staged(
     staged: &StagedProgram<'_>,
     locate: Locate<'_>,
 ) -> Result<(ModuleOp, LoweredMir), PlironError> {
-    let program = staged
-        .program
-        .clone()
-        .pruned(staged.exports, |program, exports| {
-            for pass in staged.pipeline.symbol_passes() {
-                if pass.name != eliminate_dead_symbols::PASS_NAME {
-                    run_symbol_passes(std::slice::from_ref(pass), program, exports);
-                }
-            }
-        })
-        .map_err(PlironError::from)?;
     let roots: Vec<String> = staged
         .exports
         .iter()
-        .chain(program.entries.values())
+        .chain(staged.program.entries.values())
         .cloned()
         .collect();
-    let lowered = lowered_memory(program.program)?;
+    let lowered = lowered_memory(staged.program.program.clone())?;
     let module = timing("import", || {
         import_concrete_for_lowering(ctx, &lowered, locate, staged.locate)
     })
@@ -277,11 +266,18 @@ pub fn import_staged(
         resolve_source_locations::PASS_NAME,
         ResolveSourceLocationsPass,
     ));
+    let optimizing = staged.pipeline == ConcretePipeline::Optimizing;
+    if optimizing {
+        passes.add_pass(Timed(
+            dead_argument_elimination::PASS_NAME,
+            DeadArgumentEliminationPass::new(&roots),
+        ));
+    }
     passes.add_pass(Timed(
         eliminate_dead_symbols::PASS_NAME,
         EliminateDeadSymbolsPass::new(&roots),
     ));
-    if staged.pipeline == ConcretePipeline::Optimizing {
+    if optimizing {
         passes.add_pass(Timed(translation_check::PASS_NAME, TranslationCheckPass));
     }
     passes

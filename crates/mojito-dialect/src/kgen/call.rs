@@ -53,7 +53,7 @@ use pliron::verify_err;
 use super::decl::import_declaration;
 use super::module::linked_package;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
-use super::pog::OptionalType;
+use super::pog::{OptionalNumber, OptionalType};
 use super::types::{FuncType, GeneratorType, NoneType, PointerType};
 use crate::export::Packages;
 use crate::hlcf::interfaces::op_name;
@@ -247,6 +247,36 @@ impl CallOp {
             .attributes
             .get::<CallAttr>(&ATTR_KEY_MOJITO_CALL)
             .cloned()
+    }
+
+    /// Pass no argument at the ascending `positions`, the callee, now typed
+    /// `signature`, taking none there. The call's `spread` follows its
+    /// argument, or leaves with it.
+    pub fn drop_arguments(&self, ctx: &Context, positions: &[usize], signature: TypeHandle) {
+        let op = self.get_operation();
+        for &position in positions.iter().rev() {
+            Operation::remove_operand(op, ctx, position);
+        }
+        let attributes = &mut op.deref_mut(ctx).attributes;
+        if let Some(mut callee) = attributes.get::<FuncSymbolAttr>(&ATTR_KEY_CALLEE).cloned() {
+            callee.signature = signature;
+            attributes.set(ATTR_KEY_CALLEE.clone(), callee);
+        }
+        let gap = attributes.get::<CallAttr>(&ATTR_KEY_MOJITO_CALL).cloned();
+        if let Some(mut gap) = gap
+            && let OptionalNumber::Some(spread) = gap.spread
+        {
+            let below = positions
+                .iter()
+                .filter(|position| **position < spread as usize)
+                .count();
+            gap.spread = if positions.contains(&(spread as usize)) {
+                OptionalNumber::Absent
+            } else {
+                OptionalNumber::Some(spread - below as u32)
+            };
+            attributes.set(ATTR_KEY_MOJITO_CALL.clone(), gap);
+        }
     }
 }
 

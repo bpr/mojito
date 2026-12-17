@@ -24,8 +24,8 @@ use super::{
     SourceLocOp,
 };
 use crate::kgen::call::tests::{
-    body, crosses, declaration, declared_body, first, func_ty, invalid, module, program, refused,
-    three, value_param,
+    body, crosses, declaration, declared_body, first, func_ty, invalid, module, program,
+    purity_crosses, refused, three, value_param,
 };
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_SOURCE_SITES, ConstFormAttr, LiteralMaterializeOp,
@@ -285,6 +285,7 @@ fn form_gaps(program: &MirProgram) -> usize {
 #[test]
 fn every_constant_form_round_trips() {
     crosses(&every_form());
+    purity_crosses(&the_rest());
 }
 
 /// The form gap rides on the three constants whose value alone reads as

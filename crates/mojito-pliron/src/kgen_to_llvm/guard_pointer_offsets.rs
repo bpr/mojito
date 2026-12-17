@@ -57,13 +57,10 @@ use pliron_llvm::attributes::ICmpPredicateAttr;
 use pliron_llvm::op_interfaces::CastOpInterface;
 use pliron_llvm::ops::{AddrSpaceCastOp, CallOp, ICmpOp};
 
-use mojito_dialect::effects::MemoryEffectsInterface;
+use mojito_dialect::effects::op_effects;
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
-use mojito_dialect::kgen::variant::VariantCreateOp;
-use mojito_dialect::mojito::aggregate::FieldGetOp;
-use mojito_dialect::mojito::variant::VariantCopyOp;
 use mojito_dialect::pop::memory::StoreOp as PopStoreOp;
-use mojito_dialect::pop::scalar::{OffsetOp, ScalarEffects};
+use mojito_dialect::pop::scalar::OffsetOp;
 use mojito_mir::mir::core::{Effects, lane_type};
 
 use super::carried;
@@ -165,7 +162,7 @@ impl Guards<'_> {
             let effects = if roots.is_empty() && checked.is_empty() {
                 Effects::PURE
             } else {
-                effects(ctx, op)
+                op_effects(ctx, op)
             };
             let speculatable = effects.speculatable();
             if !speculatable && next.is_some() {
@@ -305,26 +302,4 @@ impl Guards<'_> {
         self.guarded = true;
         Ok(())
     }
-}
-
-/// What `op` may do besides computing its results, as the core row of the
-/// MIR form it stands for says: [`Effects::ANY`] for an op that declares
-/// none, a call or a region op among them.
-fn effects(ctx: &Context, op: Ptr<Operation>) -> Effects {
-    if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) {
-        return get.effects(ctx);
-    }
-    if let Some(create) = Operation::get_op::<VariantCreateOp>(op, ctx) {
-        return create.effects(ctx);
-    }
-    if let Some(copy) = Operation::get_op::<VariantCopyOp>(op, ctx) {
-        return copy.effects(ctx);
-    }
-    let dynamic = Operation::get_op_dyn(op, ctx);
-    pliron::op::op_cast::<dyn MemoryEffectsInterface>(dynamic.as_ref())
-        .map(MemoryEffectsInterface::effects)
-        .or_else(|| {
-            pliron::op::op_cast::<dyn ScalarEffects>(dynamic.as_ref()).map(ScalarEffects::effects)
-        })
-        .unwrap_or(Effects::ANY)
 }

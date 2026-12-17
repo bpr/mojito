@@ -1,0 +1,92 @@
+mojito-mir 1.290
+artifact {
+  features: [],
+  files: [
+    file { id: file0, path: present("cases.mojo"), module: absent }
+  ],
+  traits: [],
+  structs: [
+  ],
+  decls: [
+    decl { lowered_name: f, param_names: [x], param_types: [kgen_simd { dtype: int, width: 1 }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: kgen_simd { dtype: int, width: 1 }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [], inline: never },
+    decl { lowered_name: g, param_names: [dead, live], param_types: [kgen_simd { dtype: int, width: 1 }, kgen_simd { dtype: int, width: 1 }], defaults: [absent, absent], required: [true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent, absent], return_type: kgen_simd { dtype: int, width: 1 }, returns_reference: false, raises: false, error_type: absent, ref_params: [false, false], availability: [], enclosing: absent, region_binders: [], inline: never },
+    decl { lowered_name: main, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [], inline: never }
+  ],
+  functions: [
+      fn {
+        name: f,
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 0, end: 5, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 10, end: 15, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 20, end: 25, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 30, end: 35, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              binary { op: add, dest: %r1, a: %r0, b: %r0, resolved: absent, raises: absent },
+              binary { op: add, dest: %r2, a: %r1, b: %r0, resolved: absent, raises: absent },
+              call { dest: %r3, func: g, raises: absent, args: [%r2, %r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: present(%r3) }
+          }
+        ]
+      },
+      fn {
+        name: g,
+        registers: 2,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r0, %r1],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 0, end: 5, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 10, end: 15, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: main,
+        registers: 2,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 0, end: 5, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 10, end: 15, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int(7) },
+              call { dest: %r1, func: f, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: __toplevel__,
+        registers: 0,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [],
+        locations: [],
+        blocks: [
+          bb0 {
+            instructions: [
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]
+}

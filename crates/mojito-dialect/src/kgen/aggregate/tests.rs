@@ -22,7 +22,7 @@ use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, TyKind};
 use super::{StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp};
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{
-    body, crosses, declaration, first, func_ty, invalid, module, program,
+    body, crosses, declaration, first, func_ty, invalid, module, program, purity_crosses,
 };
 use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr, verify_symbol_uses};
 use crate::kgen::constant::{bool_scalar, import_constant};
@@ -176,6 +176,7 @@ fn edited<T: Op>(
 #[test]
 fn every_aggregate_form_round_trips() {
     crosses(&every_form());
+    purity_crosses(&every_form());
 }
 
 /// Each op declares its core row's effects where it has one, and none is

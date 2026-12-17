@@ -284,6 +284,29 @@ pub fn argument_spans(
     }
 }
 
+/// `location`, a block's that fuses one location per argument
+/// ([`arguments_location`]), without those of the arguments at the ascending
+/// `positions`; a location that fuses none, a lowering import's, stays.
+pub fn without_arguments(location: Location, positions: &[usize]) -> Location {
+    let Location::Fused {
+        metadata: None,
+        mut locations,
+    } = location
+    else {
+        return location;
+    };
+    for &position in positions.iter().rev() {
+        locations.remove(position);
+    }
+    if locations.is_empty() {
+        return Location::Unknown;
+    }
+    Location::Fused {
+        metadata: None,
+        locations,
+    }
+}
+
 /// Each location a [`LocationUniquer`] built, by the offsets of its frames'
 /// spans: most ops share theirs with another.
 type BuiltLocations = HMap<Vec<Span>, Vec<(MirLoc, Location)>>;
@@ -392,6 +415,13 @@ mod tests {
             vec![None, Some(span)]
         );
         assert!(argument_spans(&ctx, &location, 3).is_err());
+        let last = without_arguments(location.clone(), &[0]);
+        assert_eq!(
+            argument_spans(&ctx, &last, 1).unwrap(),
+            argument_spans(&ctx, &location, 2).unwrap()[1..]
+        );
+        let emptied = without_arguments(location, &[0, 1]);
+        assert_eq!(argument_spans(&ctx, &emptied, 0).unwrap(), Vec::new());
         let none = arguments_location(&ctx, &PLACED, &[]);
         assert_eq!(argument_spans(&ctx, &none, 0).unwrap(), Vec::new());
     }

@@ -711,14 +711,15 @@ const fn trapping() -> EffectRule {
     EffectRule::Fixed(Effects::MAY_TRAP)
 }
 
-/// Whether every one of `regs` has a built-in scalar or SIMD type, so an
+/// Whether every one of `regs` has a built-in scalar or SIMD type, or is
+/// lanes ([`lane_type`]: `Bool` is a declared struct of one `i1`), so an
 /// operator over them is the backend's own arithmetic or comparison
 /// rather than a call of an operator method.
 fn built_in<S: BuildHasher>(regs: &[crate::mir::Reg], reg_types: &HashMap<u32, Ty, S>) -> bool {
     regs.iter().all(|reg| {
         reg_types
             .get(&reg.0)
-            .is_some_and(|ty| trivially_register_passable_leaf(ty.kind()))
+            .is_some_and(|ty| lane_type(ty) || trivially_register_passable_leaf(ty.kind()))
     })
 }
 
@@ -800,6 +801,19 @@ mod tests {
             let (instruction, reg_types) = add(types);
             assert_eq!(lane_typing_violation(&instruction, &reg_types), None);
         }
+    }
+
+    #[test]
+    fn an_operator_over_bool_is_pure() {
+        let (instruction, reg_types) = add([Ty::bool(), Ty::bool()]);
+        assert_eq!(effects(&instruction, &reg_types), Effects::PURE);
+        let not = MirInstr::UnOp {
+            op: mojito_ast::ast::PrefixOp::Not,
+            dest: crate::mir::Reg(2),
+            a: crate::mir::Reg(0),
+            raises: None,
+        };
+        assert_eq!(effects(&not, &reg_types), Effects::PURE);
     }
 
     #[test]

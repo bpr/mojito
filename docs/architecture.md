@@ -467,10 +467,7 @@ test) names it to `mono::specialize`, through `pliron::compile_mir`.
 opens both concrete pipelines, `POST_ELABORATION_PIPELINE` and
 `MANDATORY_PIPELINE`, so every pass after the elaborator reads lowered
 bodies, as upstream's passes after `LowerLIT` do, and so do the symbol
-passes after them: `dead-argument-elimination` keeps a lowered parameter
-whose entry register something reads (`mir::read_entry_registers`; the
-entry store into an allocation nothing else names is no read) and
-removes the others' entry registers with those dead spills. The lowered passes compare types
+passes after them. The lowered passes compare types
 as `LowerLIT` makes them (`types::lit_lowered_type`), so `lower-memory`
 bitcasts no address between two types that differ only in origins or in
 reading a `!lit.ref.pack` as its pointers, and the use census reads a
@@ -4383,8 +4380,8 @@ devirtualizes a closure's method call into one. Concrete
 verification rejects a `call.method` and a `call.param`. Every reader that binds a `call`'s
 operands to a declaration asks `passes_receiver`: the verifier, the
 by-address operand contract (`call_addresses.rs`), `RemoveUnusedParams`'
-and `dead-argument-elimination`'s operand removal
-(`removed_call_operands`), `inline-parametric`, `LowerArgConventions`,
+operand removal (`removed_call_operands`), `inline-parametric`,
+`LowerArgConventions`,
 and the ownership readers of a `deinit` receiver
 (`MirInstr::consumed_receiver`, through `OperandAddresses`). The VM binds
 a receiver `call`'s operands as any call's, by the callee's parameter
@@ -10056,18 +10053,30 @@ optimizing pipeline ends with `DeadArgumentElimination` and
 `EliminateDeadSymbols` (R2306); upstream's `ArgPromotion`, its later
 function pipelines, and its closure and loop lowering between them are not
 ported. `dead-argument-elimination` (`analysis::DEAD_ARGUMENT_ELIMINATION`,
-`analysis/dead_arguments.rs`) takes each function no root names and that
-nothing but its direct calls names (`mir::direct_call_target`, counted
-against `SymbolTable` uses in bodies and declarations, the module
-initializer's calls counting as other uses), removes the arguments its body
-no longer uses (`mir::unused_arguments`, through `without_removed_arguments`)
-and keeps its name, and rewrites every call to pass no operand for them
-(`without_removed_argument_forwards`, which sheds the call's convention
-record too), repeating until none goes. So `take[E]` over `@no_inline def
-take[T: G](e: T) -> Int: return e.tag()` at a field-less memory-only `E`
-takes no pointer once `E.tag` inlines, where `remove-unused-params` over the
-template still saw `e` read. A method keeps its receiver, which a method
-call passes as its own operand (R2338). The pin runs neither pass at `-O0`;
+`analysis/dead_arguments.rs`) removes the dead arguments of each function
+no root names and that nothing but its direct calls names (a `call`,
+counted against `SymbolTable` uses in bodies and declarations, the module
+initializer's calls counting as other uses). The function keeps its name,
+and every call passes no operand for them. One survey of the call graph
+decides them all, as upstream's `surveyFunction` does:
+
+- an op that is not pure (`Effects::speculatable`), or a terminator, uses
+  what it reads, the store of a by-value argument's spill included
+- a pure op uses nothing itself, and what reads its results decides
+- a direct call uses an operand when its callee's argument is live, so an
+  argument that functions on a cycle only pass to each other is dead
+
+The pure ops computed from a dead argument go with it. A caller keeps what
+computed an operand it no longer passes, which LLVM removes. The
+`byref_result` parameter stays, since a call passes it apart from its
+arguments, and a method's receiver is an argument like any other. So
+`take[E]` over `@no_inline def take[T: G](e: T) -> Int: return e.tag()` at
+a field-less memory-only `E` takes no pointer once `E.tag` inlines, where
+`remove-unused-params` over the template still saw `e` read. The lowering
+through the dialects runs the same survey over its `kgen.func` ops instead
+(`mojito_dialect::transforms::dead_argument_elimination`, R3292), reading
+the effects each dialect op declares (`mojito_dialect::effects::op_effects`),
+which answer as MIR's `core::effects` does. The pin runs neither pass at `-O0`;
 Mojito's switch for the pre-elaboration pipeline turns both off.
 
 After the pipeline and the last `eliminate-dead-symbols`, the driver

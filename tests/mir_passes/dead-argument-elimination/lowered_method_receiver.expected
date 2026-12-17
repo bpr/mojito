@@ -1,0 +1,59 @@
+  functions: [
+      fn {
+        name: "Box.get",
+        registers: 2,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r1],
+        var_types: [],
+        register_types: [reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 10, end: 15, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: main,
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Box, arguments: [] } } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: struct_type { name: Box, arguments: [] } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 0, end: 5, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 10, end: 15, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 20, end: 25, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 30, end: 35, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int(7) },
+              struct.create { dest: %r3, fields: [%r0] },
+              pop.stack_allocation { dest: %r1, name: box },
+              pop.store { value: %r3, pointer: %r1 },
+              call { dest: %r2, func: "Box.get", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: __toplevel__,
+        registers: 0,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [],
+        locations: [],
+        blocks: [
+          bb0 {
+            instructions: [
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]

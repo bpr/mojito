@@ -41,6 +41,7 @@ use mojito_common::token::SourceSpan;
 use mojito_mir::mir::SourcePoint;
 
 use super::OptionalName;
+use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::SimdType;
@@ -274,9 +275,16 @@ impl LiteralMaterializeOp {
 }
 
 #[op_interface_impl]
+impl MemoryEffectsInterface for LiteralMaterializeOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "literal.materialize"
+    }
+}
+
+#[op_interface_impl]
 impl SideEffects for LiteralMaterializeOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
-        false
+        side_effects(self.effects())
     }
 }
 

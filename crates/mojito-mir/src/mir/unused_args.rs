@@ -95,10 +95,9 @@ pub fn used_parameters(function: &MirFunction, declarations: &MirDeclarations) -
 /// The parameters of the lowered body `function` whose entry register an
 /// instruction or terminator reads, in its regions too.
 ///
-/// Upstream's `DeadArgumentElimination` and `RemoveUnusedParams` keep an
-/// argument with a use. A store of the entry register into an allocation nothing but
-/// its lifetime markers names
-/// ([`dead_parameter_spills`]) is no use: `lower-memory` spills each
+/// Upstream's `RemoveUnusedParams` keeps an argument with a use. A store of
+/// the entry register into an allocation nothing but its lifetime markers
+/// names ([`dead_parameter_spills`]) is no use: `lower-memory` spills each
 /// by-value parameter so, and the spill of one the body never reads is
 /// dead, as `mem-2-reg` erases an allocation only stored to.
 pub fn read_entry_registers(function: &MirFunction) -> BTreeSet<VarId> {
@@ -158,8 +157,18 @@ pub fn without_removed_arguments(
     remove_drops(&mut view.body, &retired);
     retire_parameters(&mut view, &retired);
     view.removed_args.clear();
+    (view, declaration_without_arguments(declaration, removed))
+}
+
+/// `declaration` with the parameter slots `removed` gone: the declaration
+/// half of [`without_removed_arguments`], which a pass over another form of
+/// the body takes alone.
+pub fn declaration_without_arguments(
+    declaration: &MirFunctionDeclaration,
+    removed: &[VarId],
+) -> MirFunctionDeclaration {
     let mut declaration = declaration.clone();
-    let parameters: Vec<SlotParameter> = retired
+    let parameters: Vec<SlotParameter> = removed
         .iter()
         .map(|&slot| declaration.slot_parameter(slot as usize))
         .collect();
@@ -224,7 +233,7 @@ pub fn without_removed_arguments(
         .keyword_only
         .map(shifted)
         .filter(|&at| declaration.variadic.is_some() || at < count);
-    (view, declaration)
+    declaration
 }
 
 /// The operand indexes that bind the `removed` slots of `declaration`'s
