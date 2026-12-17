@@ -170,11 +170,12 @@ fn round_trip_elaborated(compiled: &CompiledProgram) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-/// The round trip of the program `mojito_pliron::compile` lowers from
-/// `compiled`: its `concrete_mir` after `lower_memory`.
+/// The round trip of the program the lowering through the dialects imports
+/// from `compiled`: its concrete program before the final passes, after
+/// `lower_memory`.
 fn round_trip_lowered(compiled: &CompiledProgram) -> Result<(), String> {
     let concrete = compiled
-        .concrete_mir()
+        .concrete_before_final_passes()
         .map_err(|error| format!("does not elaborate: {error}"))?;
     let lowered = mojito::mir::lower_memory(concrete.program.clone())
         .map_err(|findings| format!("lower-memory: {}", findings.join("; ")))?;

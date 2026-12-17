@@ -484,6 +484,21 @@ fn a_source_location_not_yielding_its_tuple_is_refused() {
     invalid(&ctx, module, "yields a `Tuple[index, index, !kgen.string]`");
 }
 
+/// The elaborator names the tuple by its instance, which a source location
+/// yields too.
+#[test]
+fn a_source_location_yields_an_instance_of_its_tuple() {
+    let instance = |symbol| nominal_type(symbol, vec![index(), index(), kgen_string()]);
+    let mut program = the_rest();
+    let registers = &mut program.functions[0].1.reg_types;
+    registers.insert(5, instance("Tuple$mono$Tindex$Tindex$Tstring"));
+    crosses(&program);
+    let registers = &mut program.functions[0].1.reg_types;
+    registers.insert(5, instance("Triple$mono$Tindex$Tindex$Tstring"));
+    let (ctx, module) = module(&program);
+    invalid(&ctx, module, "yields a `Tuple[index, index, !kgen.string]`");
+}
+
 /// S1.
 #[test]
 fn a_store_to_memory_not_yielding_a_reference_is_refused() {

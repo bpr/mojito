@@ -33,7 +33,8 @@
 //! by name, [`round_trip`] checks a program by decision 6, and [`print`]
 //! prints a program's module for `mojito emit-dialect`. [`measure`]
 //! times the shadow a compile would add, for exit criterion 3.
-//! [`mojito::cast`] and [`reconcile_unrealized_casts`] are MLIR's
+//! [`transforms`] holds the passes that run over the concrete program's
+//! module before it lowers. [`mojito::cast`] and [`reconcile_unrealized_casts`] are MLIR's
 //! `unrealized_conversion_cast` and the pass that removes it, which the
 //! lowering through the dialects (`docs/notes/dialect-lowering.md`) needs
 //! between its passes, [`mojito::trap`] the run-time check they write, and
@@ -60,6 +61,7 @@ pub mod pop;
 pub mod print;
 pub mod reconcile_unrealized_casts;
 pub mod round_trip;
+pub mod transforms;
 pub mod types;
 
 pub use pliron;

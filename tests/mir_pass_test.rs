@@ -5,7 +5,11 @@
 //! it). A case in slot form runs through `lower-lit` first, as every
 //! pipeline body does, unless its pass comes before `lower-lit`. A case
 //! with a `<case>.error` file instead expects `opt` to fail with that
-//! report, after `mlir-opt -verify-diagnostics`. See
+//! report, after `mlir-opt -verify-diagnostics`.
+//!
+//! With the `pliron-dialect` feature each case of a pass the dialects hold
+//! (`mojito::dialect::transforms`) runs again over the program's `kgen.func`
+//! ops, as `dialect_pass::<pass>::<case>`, against the same `.expected`. See
 //! `tests/mir_passes/README.md`.
 
 use libtest_mimic::{Arguments, Failed, Trial};
@@ -23,6 +27,8 @@ fn main() {
         }
         Ok(())
     })];
+    #[cfg(feature = "pliron-dialect")]
+    trials.extend(dialect::trials(&cases));
     for (pass, path) in cases {
         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
         trials.push(Trial::test(
@@ -120,4 +126,129 @@ fn functions_section(input: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(input).ok()?;
     let start = text.find("\n  functions: [\n")? + 1;
     text[start..].strip_suffix("}\n")
+}
+
+/// The cases of the passes over `kgen.func`.
+#[cfg(feature = "pliron-dialect")]
+mod dialect {
+    use libtest_mimic::{Failed, Trial};
+    use mojito::analysis::{opt, pass_named};
+    use mojito::dialect;
+    use mojito::dialect::export::export_program;
+    use mojito::dialect::import::import_concrete_program;
+    use mojito::dialect::kgen::call::verify_symbol_uses;
+    use mojito::dialect::pliron::builtin::ops::ModuleOp;
+    use mojito::dialect::pliron::context::Context;
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::operation::verify_operation;
+    use mojito::dialect::pliron::pass::AnalysisManager;
+    use mojito::dialect::pliron::result::Error;
+    use mojito::dialect::transforms;
+    use mojito::dialect::types::ExportContext;
+    use mojito::mir::LoweredMir;
+    use mojito::mir::text::{disassemble, disassemble_functions};
+    use std::path::{Path, PathBuf};
+
+    /// The pass directories no pass over `kgen.func` answers. A pass that
+    /// is ported leaves the list.
+    const NOT_PORTED: &[&str] = &[
+        "automatic-inline",
+        "canonicalize",
+        "cse",
+        "elaborate-drops",
+        "eliminate-dead-symbols",
+        "eliminate-duplicate-functions",
+        "hoist-trivial-invariants",
+        "inline-parametric",
+        "lower-arg-conventions",
+        "lower-lit",
+        "mem-2-reg",
+        "remove-unused-params",
+        "sccp",
+        "simplify-cf",
+        "sroa",
+        "stack-reuse",
+    ];
+
+    /// One trial for each of `cases` a pass over `kgen.func` answers, and a
+    /// guard that every other directory is in [`NOT_PORTED`].
+    pub fn trials(cases: &[(String, PathBuf)]) -> Vec<Trial> {
+        let passes: Vec<String> = cases.iter().map(|(pass, _)| pass.clone()).collect();
+        let mut trials = vec![Trial::test("dialect_pass::guard", move || {
+            let ported = |pass: &str| transforms::pass_named(pass).is_some();
+            let unlisted = passes
+                .iter()
+                .find(|pass| !ported(pass) && !NOT_PORTED.contains(&pass.as_str()));
+            if let Some(pass) = unlisted {
+                return Err(Failed::from(format!(
+                    "no pass over `kgen.func` is named `{pass}`, and `NOT_PORTED` does not list it"
+                )));
+            }
+            let stale = NOT_PORTED.iter().find(|pass| ported(pass));
+            let untested = transforms::pass_names()
+                .find(|name| !passes.iter().any(|pass| pass.as_str() == *name));
+            match (stale, untested) {
+                (Some(pass), _) => Err(Failed::from(format!(
+                    "`{pass}` runs over `kgen.func`; delete its `NOT_PORTED` row"
+                ))),
+                (None, Some(pass)) => Err(Failed::from(format!(
+                    "the pass over `kgen.func` `{pass}` has no case"
+                ))),
+                (None, None) => Ok(()),
+            }
+        })];
+        for (pass, path) in cases {
+            if transforms::pass_named(pass).is_none() {
+                continue;
+            }
+            let (pass, path) = (pass.clone(), path.clone());
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            trials.push(Trial::test(
+                format!("dialect_pass::{pass}::{stem}"),
+                move || run_case(&pass, &path),
+            ));
+        }
+        trials
+    }
+
+    /// Run the pass `name` over the module importing the case at `path`:
+    /// the program it exports prints the case's `.expected` functions, and
+    /// the whole artifact the MIR pass leaves.
+    fn run_case(name: &str, path: &Path) -> Result<(), Failed> {
+        let pass = transforms::pass_named(name).ok_or("the pass is registered")?;
+        let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
+        let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
+        let program = opt(&input, name, &[]).map_err(|error| error.to_string())?;
+        let lowered = LoweredMir::verified(program).map_err(|findings| findings.join("\n"))?;
+        let ctx = &mut Context::new();
+        dialect::register(ctx).map_err(report)?;
+        let module = import_concrete_program(ctx, &lowered, &|_| None).map_err(report)?;
+        verify(ctx, module)?;
+        (pass.build)(&[])
+            .run(module.get_operation(), ctx, &mut AnalysisManager::default())
+            .map_err(report)?;
+        verify(ctx, module)?;
+        let exported =
+            export_program(ctx, &ExportContext::default(), module, &|_| None).map_err(report)?;
+        let printed = disassemble_functions(&exported).map_err(|error| error.to_string())?;
+        expect_test::expect_file![path.with_extension("expected")].assert_eq(&printed);
+        let expected = opt(&input, name, &[mir_pass]).map_err(|error| error.to_string())?;
+        let text = |program| disassemble(program).map_err(|error| error.to_string());
+        if text(&exported)? != text(&expected)? {
+            return Err(Failed::from(
+                "the declarations left differ from those the MIR pass leaves",
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify(ctx: &Context, module: ModuleOp) -> Result<(), Failed> {
+        verify_operation(module.get_operation(), ctx)
+            .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
+            .map_err(report)
+    }
+
+    fn report(error: Error) -> Failed {
+        Failed::from(error.to_string())
+    }
 }

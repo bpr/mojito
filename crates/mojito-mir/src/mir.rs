@@ -90,7 +90,7 @@ mod calls;
 mod constructor_calls;
 pub use constructor_calls::{name_constructors, use_constructor_member, variant_payload_ty};
 mod copies;
-pub use copies::{Relocated, StructDeclarations, relocated_structs};
+pub use copies::{Relocated, StructDeclarations, relocated_structs, relocated_types};
 mod copy_calls;
 pub use copy_calls::{
     FunctionDeclarations, forward_trivial_copies, forward_trivial_lifecycles,
@@ -154,8 +154,8 @@ pub use struct_reads::{
 };
 mod source_locations;
 pub use source_locations::{
-    PARAMETER_CONTEXT_FILE, SourcePoint, UNKNOWN_LOCATION_FILE, resolve_source_locations,
-    unknown_source_location,
+    PARAMETER_CONTEXT_FILE, SourcePoint, UNKNOWN_LOCATION_FILE, inline_frames,
+    resolve_source_locations, unknown_source_location,
 };
 mod symbols;
 pub use symbols::{SymbolTable, replace_symbol_uses};

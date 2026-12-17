@@ -375,7 +375,7 @@ fn convert(program: MirProgram) -> Result<String, PlironError> {
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
+    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None, &|_| None).unwrap();
     let converter = TypeConverter::from_module(&ctx, module, &target).unwrap();
     LowerKgenToLlvmPass::new(Rc::new(converter), Vec::new(), Rc::default())
         .run(
@@ -394,7 +394,7 @@ fn casts_left(program: MirProgram) -> [usize; 3] {
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
+    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None, &|_| None).unwrap();
     let converter = Rc::new(TypeConverter::from_module(&ctx, module, &target).unwrap());
     let passes: [Box<dyn Pass>; 3] = [
         Box::new(LowerKgenToLlvmPass::new(
@@ -1145,7 +1145,7 @@ fn a_compile_time_region_op_is_refused_by_name() {
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
+    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None, &|_| None).unwrap();
     let func = module
         .get_body(&ctx, 0)
         .deref(&ctx)
@@ -1661,7 +1661,7 @@ fn the_module_passes_declare_what_the_function_passes_call() {
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
+    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None, &|_| None).unwrap();
     let converter = Rc::new(TypeConverter::from_module(&ctx, module, &target).unwrap());
     let thunks = Rc::default();
     let mut run = |mut pass: Box<dyn Pass>| {
@@ -2205,4 +2205,150 @@ fn a_functions_checks_share_one_trap_block_per_category() {
     let text = module.get_operation().disp(&ctx).to_string();
     assert_eq!(text.matches("llvm.call @mjrt_pointer_status").count(), 2);
     assert_eq!(text.matches("llvm.call @mjrt_trap").count(), 2, "{text}");
+}
+
+/// What `check-llvm-translation` refuses `program` for, as the CLI prints
+/// it; `None` when it passes.
+fn translation_error(program: &MirProgram) -> Option<String> {
+    let lowered = LoweredMir::verified(program.clone()).unwrap();
+    let mut ctx = Context::new();
+    mojito_dialect::register(&mut ctx).unwrap();
+    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None, &|_| None).unwrap();
+    super::translation_check::TranslationCheckPass
+        .run(
+            module.get_operation(),
+            &mut ctx,
+            &mut AnalysisManager::default(),
+        )
+        .err()
+        .map(|error| super::refusal(&ctx, error).display_with_sources(&[]))
+}
+
+/// `llvm.vector.extract` of four lanes at the constant `index`, or at a
+/// parameter.
+fn vector_extract(index: Option<i64>) -> MirProgram {
+    use mojito_ast::ast::Dtype;
+    use mojito_types::ct::CtValue;
+    let extract = MirInstr::CallLlvmIntrinsic {
+        dest: Some(Reg(2)),
+        intrinsic: Const::Value(CtValue::KgenString("llvm.vector.extract".to_string())),
+        has_side_effect: Const::Value(CtValue::Bool(false)),
+        args: vec![Reg(0), Reg(1)],
+        spread: None,
+    };
+    let mut params = vec![lanes(Dtype::Int32, 8)];
+    let mut defined = vec![(2, lanes(Dtype::Int32, 4))];
+    let position = lanes(Dtype::Int64, 1);
+    let constant = index.map(|index| MirInstr::Const {
+        dest: Reg(1),
+        k: Const::Int(index),
+    });
+    match constant {
+        Some(_) => defined.push((1, position)),
+        None => params.push(position),
+    }
+    structured(
+        params,
+        lanes(Dtype::Int32, 4),
+        &defined,
+        constant.into_iter().chain([extract]).collect(),
+        MirTerm::Return(Some(Reg(2))),
+    )
+}
+
+/// The check refuses what `llvm_translation_findings` finds in the same
+/// program, worded as the driver words a failed instantiation.
+#[test]
+fn an_intrinsic_index_llvm_rejects_fails_its_function_s_instantiation() {
+    use mojito_mir::mir::verify::llvm_translation_findings;
+    for (index, refused) in [
+        (Some(4), None),
+        (Some(3), Some("'llvm.vector.extract': ")),
+        (
+            None,
+            Some("'llvm.vector.extract': immarg operand has non-immediate parameter"),
+        ),
+    ] {
+        let program = vector_extract(index);
+        let found =
+            llvm_translation_findings(&program.functions[0].1, program.declarations.signature("f"));
+        let expected = found.first().map(|finding| {
+            format!("Elaboration error: function instantiation of `f` failed: {finding}")
+        });
+        assert_eq!(translation_error(&program), expected);
+        assert_eq!(
+            refused.is_some(),
+            expected.is_some_and(|error| error.contains(refused.unwrap_or_default()))
+        );
+    }
+}
+
+/// A value whose type LLVM has none for is refused where the signature
+/// holds it, where a call yields it, and by the op that defines it.
+#[test]
+fn a_value_of_no_llvm_type_fails_its_function_s_instantiation() {
+    use mojito_types::ct::CtValue;
+    let deferred = || Ty::from(TyKind::KgenDeferred);
+    let attribute = |dest| MirInstr::Const {
+        dest: Reg(dest),
+        k: Const::Value(CtValue::MlirAttr("#pop.fmf<fast>".to_string())),
+    };
+    let failed = |text: &str| {
+        Some(format!(
+            "Elaboration error: function instantiation of `f` failed: {text}"
+        ))
+    };
+    let returned = structured(
+        Vec::new(),
+        deferred(),
+        &[(0, deferred())],
+        vec![attribute(0)],
+        MirTerm::Return(Some(Reg(0))),
+    );
+    assert_eq!(
+        translation_error(&returned),
+        failed("failed to convert func signature")
+    );
+    let held = structured(
+        Vec::new(),
+        Ty::none(),
+        &[(0, deferred())],
+        vec![attribute(0)],
+        MirTerm::Return(None),
+    );
+    assert_eq!(
+        translation_error(&held),
+        failed("failed to legalize operation 'kgen.param_constant'")
+    );
+    let call = MirInstr::Call {
+        dest: Reg(0),
+        func: mojito_mir::mir::FuncRef::named("g"),
+        args: Vec::new(),
+        param_arg_regs: Vec::new(),
+        capture_accesses: Vec::new(),
+        instantiated_args: Vec::new(),
+        raises: None,
+        receiver: None,
+        spread: None,
+        result: None,
+    };
+    let mut calls = structured(
+        Vec::new(),
+        Ty::none(),
+        &[(0, deferred())],
+        vec![call],
+        MirTerm::Return(None),
+    );
+    let mut callee = returned;
+    callee.declarations.functions[0].lowered_name = "g".to_string();
+    callee.functions[0].0 = "g".to_string();
+    calls.functions.append(&mut callee.functions);
+    calls
+        .declarations
+        .functions
+        .append(&mut callee.declarations.functions);
+    assert_eq!(
+        translation_error(&calls),
+        failed("'g': failed to convert call result type")
+    );
 }

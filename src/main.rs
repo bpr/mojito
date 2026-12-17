@@ -681,8 +681,12 @@ fn compile_native_module(
     cli_timing("mir-elaborate", || {
         compiled.elaborated_mir();
     });
-    let concrete = cli_timing("mir-concrete", || compiled.concrete_mir())
-        .map_err(|error| error.to_string())?;
+    let lowering = native_lowering(cli)?;
+    let concrete = cli_timing("mir-concrete", || match lowering {
+        pliron::NativeLowering::Mir => compiled.concrete_mir(),
+        pliron::NativeLowering::Dialects => compiled.concrete_before_final_passes(),
+    })
+    .map_err(|error| error.to_string())?;
     // What the elaboration's compile-time applications printed is the
     // compiler's output, as `mojo build` prints it; the executable never does.
     print!("{}", concrete.compile_time_output);
@@ -701,10 +705,21 @@ fn compile_native_module(
         sources: vec![(label, source)],
         target: native_target(cli)?,
         trace_lifecycle: false,
-        lowering: native_lowering(cli)?,
+        lowering,
     };
-    cli_timing("pliron-compile", || pliron::compile(concrete, &options))
-        .map_err(|error| error.display_with_sources(&options.sources))
+    cli_timing("pliron-compile", || match lowering {
+        pliron::NativeLowering::Mir => pliron::compile(concrete, &options),
+        pliron::NativeLowering::Dialects => {
+            let staged = pliron::StagedProgram {
+                program: concrete,
+                pipeline: compiled.concrete_pipeline(),
+                exports: compiled.exports(),
+                locate: &|span| compiled.source_point(span),
+            };
+            pliron::compile_staged(&staged, &options)
+        }
+    })
+    .map_err(|error| error.display_with_sources(&options.sources))
 }
 
 /// Run `work` as one `--timings` phase — the CLI half of the native lane's

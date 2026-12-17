@@ -3057,6 +3057,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The lowering through the dialects (`--native-lowering dialects`) imports
+  the concrete program before its final passes rather than after the last
+  one. The source-location fold, `eliminate-dead-symbols`, and the check of
+  what LLVM translation rejects run over the `kgen.func` ops, and the cases
+  under `tests/mir_passes` run through a pass over the ops as through the
+  MIR pass. `dead-argument-elimination` still runs over MIR first (R3292).
+  The object code and the diagnostics are unchanged (R3226).
+
 - `docs/notes/hlcf-dialect.md` §Gaps now lists every gap the Pliron
   dialects still register in one table: each `mojito` op, type, and
   attribute, each `mojito_*` key on an upstream op, and each MIR shape an

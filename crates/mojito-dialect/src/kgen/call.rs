@@ -678,6 +678,17 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
     crate::kgen::aggregate::verify_struct_creations(ctx, module, package.as_ref())
 }
 
+/// The function symbol `op` calls or holds: a `kgen.call`'s callee, a
+/// `mojito.closure_make`'s, or the `mojito_constructor` a variant op names.
+pub fn callee_symbol(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
+    Operation::get_op::<CallOp>(op, ctx)
+        .and_then(|call| call.callee(ctx))
+        .or_else(|| {
+            Operation::get_op::<ClosureMakeOp>(op, ctx).and_then(|closure| closure.callee(ctx))
+        })
+        .or_else(|| crate::mojito::variant::constructor(ctx, op))
+}
+
 /// How many of `param_args` hold a run-time register.
 pub fn registers_held(param_args: &[PayloadParamArg]) -> usize {
     param_args.iter().filter(|argument| argument.value).count()
@@ -799,21 +810,13 @@ fn verify_spread(op: &dyn RaiseEdgeInterface, ctx: &Context, spread: Option<usiz
     Ok(())
 }
 
-/// Every callee symbol beneath `op`, in order: a `kgen.call`'s, a
-/// `mojito.closure_make`'s, and the `mojito_constructor` a variant op
-/// names.
+/// Every callee symbol beneath `op`, in order ([`callee_symbol`]).
 fn collect_symbol_uses(
     ctx: &Context,
     op: Ptr<Operation>,
     out: &mut Vec<(Ptr<Operation>, FuncSymbolAttr)>,
 ) {
-    let callee = Operation::get_op::<CallOp>(op, ctx)
-        .and_then(|call| call.callee(ctx))
-        .or_else(|| {
-            Operation::get_op::<ClosureMakeOp>(op, ctx).and_then(|closure| closure.callee(ctx))
-        })
-        .or_else(|| crate::mojito::variant::constructor(ctx, op));
-    if let Some(callee) = callee {
+    if let Some(callee) = callee_symbol(ctx, op) {
         out.push((op, callee));
     }
     for region in op.deref(ctx).regions() {

@@ -57,9 +57,9 @@ use mojito_mir::mir::{
 use moves::*;
 pub use opt::{OptError, opt};
 pub use post_elaboration::{
-    ELABORATED_SYMBOL_PASSES, FINAL_SYMBOL_PASSES, MANDATORY_PIPELINE, MANDATORY_SYMBOL_PASSES,
-    POST_ELABORATION_PIPELINE, eliminate_elaborated_symbols, eliminate_final_symbols,
-    eliminate_mandatory_symbols, lower_mandatory_program, post_elaborate_program,
+    ConcretePipeline, ELABORATED_SYMBOL_PASSES, FINAL_SYMBOL_PASSES, MANDATORY_PIPELINE,
+    MANDATORY_SYMBOL_PASSES, POST_ELABORATION_PIPELINE, eliminate_elaborated_symbols,
+    run_symbol_passes,
 };
 pub use pre_elaboration::{
     BodiesPass, BodyPass, CallGraphPass, Callees, Cycles, ELABORATE_DROPS, PIPELINE, Pass,

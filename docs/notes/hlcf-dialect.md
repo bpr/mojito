@@ -441,7 +441,7 @@ MIR form.
 | `mojito.call_indirect` (`mojito_call_indirect`) | `lit.bind_params`, then `kgen.call_indirect` of a `!kgen.func` | every `call.indirect`: 207 in 58, 44 over a `GenericFunc` in 17. `std`: 10 | R3088; `spread` R3151 |
 | `mojito.call_param` (`mojito_call_param`) | `kgen.call_param`'s witness and operands | every `call.param`: 1,449 in 476. `std`: 584 | `receiver` R3180; `refresult`, `recv_writes`, `receiver_convention` R3170; `result_adapter` R3156; `param_decls`, `instantiated_args`, `param_args` R3085; `spread` R3151 |
 | `mojito.const_form` (`mojito_const_form`) | the constant's attribute alone | a `Const` form the value does not say: 6,089 parameters of a constant node in 1,166, 14 function instances with a receiver in 3, 28 string lists read at an `Array` in 13 | R3093; the string lists R900 |
-| `mojito.source_sites` (`mojito_source_sites`), `mojito_inline_count_form` | the op's `callsite` location; an `index` inline count | `kgen.source_loc`: 5 in 1, 3 with an `Int` count. `std`: 8 | R3092 |
+| `mojito.source_sites` (`mojito_source_sites`), `mojito_inline_count_form` | the op's `callsite` location, each site with the point it reports (R3226); an `index` inline count | `kgen.source_loc`: 5 in 1, 3 with an `Int` count. `std`: 8 | R3092 |
 | `mojito_spliced` | the op's `callsite` location | a `kgen.param_assert` a call graph pass spliced in: 15,427 of 15,501 | R3166 |
 | `mojito_message_form` | a `!kgen.string` message | `kgen.param_assert`: 15,436 `Const::Str` messages, 28 parameters, 37 absent | R3098 |
 | `mojito_index_form`, `mojito_fastmath_form`, `mojito_ordering_form`, `mojito_failure_ordering_form`, `mojito_syncscope_form`, `mojito_intrin_form`, `mojito_has_side_effects_form` | the attribute alone | a `Const` form: 110 `kgen.struct_extract` indices and 11 array indices spelled as a parameter or value, 23 fast-math flags, the orderings and scope of 13,936 atomics in 1,023, the names of 69 and the effects of 73 intrinsic calls | R3093 |
@@ -1191,7 +1191,7 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   any of them.
 - **A concrete body is a `kgen.func`** (R3184), upstream's op for what
   `ElaborateGenerators` leaves, in the shadow of the program
-  `mojito_pliron::compile` lowers: `concrete_mir` after `lower_memory`
+  the native lowerings read: the concrete program after `lower_memory`
   (`import::import_concrete_program`, `round_trip::round_trip_concrete`).
   It carries `sym_name`, `mojito_symbol`, `inlineLevel`, and a
   `funcTypeGenerator` built as upstream's elaborator builds an
@@ -1599,7 +1599,7 @@ Each op verifies upstream's rule where upstream has one, and MIR's
 | L1 | `kgen.source_loc` | the `inlineCount` is a `kgen.param_expr` |
 | L2 | `kgen.source_loc` | the `inlineCount` is an `index`, or an `Int` expression |
 | L3 | `kgen.source_loc` | the op carries its call sites |
-| L4 | `kgen.source_loc` | the result is `Tuple[index, index, !kgen.string]` |
+| L4 | `kgen.source_loc` | the result is `Tuple[index, index, !kgen.string]`, by its template's name or a concrete instance's |
 | S1 | `mojito.store_to_mem` | the result is a `!lit.ref` |
 | S2 | `mojito.store_to_mem` | the reference's referent is the operand's type |
 | M1 | `mojito.literal_materialize` | the result is a `!kgen.simd` storage |

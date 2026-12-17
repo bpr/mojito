@@ -9,6 +9,25 @@ it with `<case>.expected`. Only that section is pinned, so a MIR format bump
 breaks no expected file; the reader still loads an input written at an older
 minor version.
 
+## The dialect trials
+
+Built with `pliron-dialect`, the same target runs each case again through
+the pass over `kgen.func` ops that stands for the directory's
+(`mojito::dialect::transforms::pass_named`), as
+`dialect_pass::<pass>::<case>`: the case is imported, verified, run, verified,
+and exported, its `functions:` section must match the same `.expected`, and
+its whole text the MIR pass's output. A directory no such pass answers is
+named in `NOT_PORTED` (`tests/mir_pass_test.rs`). An unlisted one fails, as
+does a listed one whose pass has been ported.
+
+```sh
+cargo nextest run --features backend-pliron,pliron-dialect --test mir_pass_test dialect_pass
+```
+
+Upstream runs `eliminate-dead-symbols` over generators and again over the
+concrete program, where every call names its callee.
+`eliminate-dead-concrete-symbols` is the directory of the second run.
+
 ## Error cases
 
 A case with a `<case>.error` file beside it expects failure, after

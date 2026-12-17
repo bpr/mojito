@@ -57,6 +57,18 @@ pub fn unknown_source_location() -> CtValue {
     .value()
 }
 
+/// How many frames out along its call-site chain a `kgen.source_loc` of
+/// `inline_count` reports: none when the count is negative or not closed.
+pub fn inline_frames(inline_count: &Const) -> usize {
+    match inline_count {
+        Const::Value(CtValue::Index(count) | CtValue::Int(count)) | Const::Int(count) => {
+            usize::try_from(*count).unwrap_or(0)
+        }
+        Const::Value(CtValue::UInt(count)) => usize::try_from(*count).unwrap_or(usize::MAX),
+        _ => 0,
+    }
+}
+
 /// Fold every `kgen.source_loc` of `function` to the point of its site;
 /// returns whether it folded one.
 ///
@@ -113,18 +125,10 @@ fn resolved_site<'f>(
     inline_count: &Const,
     location: &'f [SourceSpan],
 ) -> Option<&'f SourceSpan> {
-    let frames = match inline_count {
-        Const::Value(CtValue::Index(count) | CtValue::Int(count)) => {
-            usize::try_from(*count).unwrap_or(0)
-        }
-        Const::Value(CtValue::UInt(count)) => usize::try_from(*count).unwrap_or(usize::MAX),
-        Const::Int(count) => usize::try_from(*count).unwrap_or(0),
-        _ => 0,
-    };
     if location.is_empty() {
         return function.spans.0.get(&dest.0).map(|(span, _)| span);
     }
-    location.get(frames.min(location.len() - 1))
+    location.get(inline_frames(inline_count).min(location.len() - 1))
 }
 
 /// The instructions that build `dest`'s `Tuple` from the line, column,

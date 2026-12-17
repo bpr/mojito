@@ -7,6 +7,7 @@
 //! imports, or checked AST — the serialized, drop-elaborated MIR is the
 //! complete program, and it is elaborated after it is loaded.
 
+use crate::analysis::ConcretePipeline;
 use crate::backend::BackendKind;
 use crate::compiler::Execution;
 use crate::mir::entry_roots;
@@ -42,12 +43,16 @@ pub fn run_artifact(
     .and_then(|concrete| {
         let sources = crate::locations::SourceTexts::default();
         concrete.rewritten(|functions, declarations| {
-            let mut changed = crate::analysis::post_elaborate_program(functions, declarations);
+            let mut changed = ConcretePipeline::Optimizing.run(functions, declarations);
             changed.extend(sources.resolve(functions));
             changed
         })
     })
-    .and_then(|concrete| concrete.pruned(&[], crate::analysis::eliminate_final_symbols))
+    .and_then(|concrete| {
+        concrete.pruned(&[], |program, roots| {
+            ConcretePipeline::Optimizing.eliminate_symbols(program, roots);
+        })
+    })
     .map_err(ArtifactRunError::Elaborate)?;
     let lowered = crate::mir::lower_memory(concrete.program).map_err(ArtifactRunError::Lower)?;
     backend

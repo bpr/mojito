@@ -52,8 +52,8 @@ pub fn relocated_structs(function: &MirFunction, structs: &StructDeclarations<'_
         named: Vec::new(),
     };
     walk.block(&function.body);
-    let (copied, copied_symbolic) = close_over_fields(walk.copied, "__copyinit__", structs);
-    let (moved, moved_symbolic) = close_over_fields(walk.moved, "__moveinit__", structs);
+    let (copied, copied_symbolic) = relocated_types(walk.copied, "__copyinit__", structs);
+    let (moved, moved_symbolic) = relocated_types(walk.moved, "__moveinit__", structs);
     Relocated {
         copied,
         moved,
@@ -62,11 +62,13 @@ pub fn relocated_structs(function: &MirFunction, structs: &StructDeclarations<'_
     }
 }
 
-/// The struct types the values `pending` reach, and whether one is
-/// symbolic: a struct's fields are reached through `structs` only where
-/// the struct records no `member`, as is each element of a tuple, pack,
-/// or variant.
-fn close_over_fields(
+/// The struct types copying or moving a value of each `pending` type
+/// reaches, by its `member`, and whether one is symbolic.
+///
+/// A struct's fields are reached through `structs` only where the struct
+/// records no `member`. Each element of a tuple, pack, or variant is
+/// reached.
+pub fn relocated_types(
     mut pending: Vec<Ty>,
     member: &str,
     structs: &StructDeclarations<'_>,

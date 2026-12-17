@@ -129,6 +129,63 @@ pub fn llvm_translation_findings(function: &MirFunction, signature: Signature) -
     errors
 }
 
+/// What LLVM translation rejects in a call of `intrinsic` returning
+/// `result`, each of whose `operands` is its type and the integer a
+/// constant defines it as ([`integer_constant`]).
+///
+/// It rejects an `immarg` index no constant defines, and an index
+/// [`LlvmIntrinsic::index_error`] refuses.
+///
+/// [`LlvmIntrinsic::index_error`]: mojito_types::llvm_intrinsic::LlvmIntrinsic::index_error
+pub fn llvm_index_finding(
+    intrinsic: &Const,
+    result: Option<&Ty>,
+    operands: &[(Option<Ty>, Option<i128>)],
+) -> Option<String> {
+    let called = intrinsic.llvm_intrinsic()?;
+    let (position, _) = called.index_operand()?;
+    let head = format!("'{}'", called.name());
+    let Some(index) = operands.get(position).and_then(|(_, constant)| *constant) else {
+        return called
+            .index_is_immediate()
+            .then(|| format!("{head}: immarg operand has non-immediate parameter"));
+    };
+    let width = |ty: &Ty| {
+        mojito_types::types::kgen_simd_slots(mojito_types::types::storage_ty(ty).kind())
+            .and_then(|(_, width)| width.known())
+            .and_then(|width| usize::try_from(width).ok())
+    };
+    let widths = operands
+        .iter()
+        .enumerate()
+        .filter(|(operand, _)| *operand != position)
+        .map(|(_, (ty, _))| ty.as_ref().and_then(width))
+        .collect::<Option<Vec<_>>>()?;
+    called
+        .index_error(result.and_then(width)?, &widths, index)
+        .map(|reason| format!("{head}: {reason}"))
+}
+
+/// The integer a constant of one integer lane holds.
+pub fn integer_constant(k: &Const) -> Option<i128> {
+    use mojito_types::ct::{CtLane, CtValue};
+
+    match k {
+        Const::Int(value) => Some(i128::from(*value)),
+        Const::Value(CtValue::Simd { lanes, .. }) => match lanes.as_slice() {
+            [CtLane::Int(value)] => Some(*value),
+            _ => None,
+        },
+        Const::Value(CtValue::UInt(value)) => Some(i128::from(*value)),
+        _ => None,
+    }
+}
+
+/// Whether `ty` mentions a type LLVM has none for ([`has_no_llvm_type`]).
+pub fn is_untranslatable(ty: &Ty) -> bool {
+    mojito_types::types::mentions(ty, &|ty| has_no_llvm_type(ty.kind()))
+}
+
 /// The program-wide concreteness findings: every function body, and every
 /// declaration the bodies are checked against. A declaration's availability
 /// clauses and conformance conditions are decided when it is instantiated,
@@ -746,13 +803,11 @@ fn concrete_llvm_intrinsic(
 
 /// [`llvm_translation_findings`] over `blocks` and the regions they hold.
 fn untranslatable_values(function: &MirFunction, signature: Signature, errors: &mut Vec<String>) {
-    let untranslatable =
-        |ty: &Ty| mojito_types::types::mentions(ty, &|ty| has_no_llvm_type(ty.kind()));
     if signature
         .param_tys(function)
         .iter()
         .chain(signature.declaration().map(|_| signature.ret_ty()).as_ref())
-        .any(untranslatable)
+        .any(is_untranslatable)
     {
         errors.push("failed to convert func signature".to_string());
     }
@@ -774,7 +829,7 @@ fn untranslatable_values(function: &MirFunction, signature: Signature, errors: &
         let Some(ty) = function
             .reg_types
             .get(&reg.0)
-            .filter(|ty| untranslatable(ty))
+            .filter(|ty| is_untranslatable(ty))
         else {
             continue;
         };
@@ -787,7 +842,7 @@ fn untranslatable_values(function: &MirFunction, signature: Signature, errors: &
         });
     }
     for (var, ty) in &function.var_tys {
-        if untranslatable(ty) {
+        if is_untranslatable(ty) {
             errors.push(format!("failed to legalize slot {var} of type `{ty}`"));
         }
     }
@@ -819,45 +874,16 @@ fn translation_blocks(
         else {
             continue;
         };
-        let Some((called, position)) = intrinsic.llvm_intrinsic().and_then(|called| {
-            called
-                .index_operand()
-                .map(|(position, _)| (called, position))
-        }) else {
-            continue;
-        };
-        let head = format!("'{}'", called.name());
-        let Some(index) = args
-            .get(position)
-            .and_then(|reg| constants.get(&reg.0).copied())
-        else {
-            if called.index_is_immediate() {
-                errors.push(format!(
-                    "{head}: immarg operand has non-immediate parameter"
-                ));
-            }
-            continue;
-        };
-        let width = |reg: &Reg| {
-            function
-                .reg_types
-                .get(&reg.0)
-                .map(mojito_types::types::storage_ty)
-                .and_then(|ty| mojito_types::types::kgen_simd_slots(ty.kind()))
-                .and_then(|(_, width)| width.known())
-                .and_then(|width| usize::try_from(width).ok())
-        };
-        let widths = args
+        let ty = |reg: &Reg| function.reg_types.get(&reg.0).cloned();
+        let operands: Vec<_> = args
             .iter()
-            .enumerate()
-            .filter(|(operand, _)| *operand != position)
-            .map(|(_, reg)| width(reg))
-            .collect::<Option<Vec<_>>>();
-        if let (Some(result), Some(widths)) = (dest.as_ref().and_then(width), widths)
-            && let Some(reason) = called.index_error(result, &widths, index)
-        {
-            errors.push(format!("{head}: {reason}"));
-        }
+            .map(|reg| (ty(reg), constants.get(&reg.0).copied()))
+            .collect();
+        errors.extend(llvm_index_finding(
+            intrinsic,
+            dest.as_ref().and_then(ty).as_ref(),
+            &operands,
+        ));
     }
 }
 
@@ -871,16 +897,7 @@ fn integer_constants(block: &MirBlock, constants: &mut HashMap<u32, i128>) {
         let MirInstr::Const { dest, k } = &**instruction else {
             continue;
         };
-        let value = match k {
-            Const::Int(value) => Some(i128::from(*value)),
-            Const::Value(mojito_types::ct::CtValue::Simd { lanes, .. }) => match lanes.as_slice() {
-                [mojito_types::ct::CtLane::Int(value)] => Some(*value),
-                _ => None,
-            },
-            Const::Value(mojito_types::ct::CtValue::UInt(value)) => Some(i128::from(*value)),
-            _ => None,
-        };
-        constants.extend(value.map(|value| (dest.0, value)));
+        constants.extend(integer_constant(k).map(|value| (dest.0, value)));
     }
 }
 

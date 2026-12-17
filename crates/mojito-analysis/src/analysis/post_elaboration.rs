@@ -105,56 +105,72 @@ pub const FINAL_SYMBOL_PASSES: &[ProgramPass] =
 /// `EliminateDeadSymbols` alone.
 pub const MANDATORY_SYMBOL_PASSES: &[ProgramPass] = &[ELIMINATE_DEAD_CONCRETE_SYMBOLS];
 
-/// Run [`ELABORATED_SYMBOL_PASSES`] over the concrete program `program`,
-/// which exports `exports` beside its entry roots, each pass under its own
-/// timing span.
-pub fn eliminate_elaborated_symbols(program: &mut MirProgram, exports: &[String]) {
-    for pass in ELABORATED_SYMBOL_PASSES {
-        let _pass = timing::span(pass.name);
-        (pass.run)(program, exports);
-    }
-}
-
-/// Run [`FINAL_SYMBOL_PASSES`] over the concrete program `program`, which
-/// exports `exports` beside its entry roots, each pass under its own
-/// timing span.
-pub fn eliminate_final_symbols(program: &mut MirProgram, exports: &[String]) {
-    for pass in FINAL_SYMBOL_PASSES {
-        let _pass = timing::span(pass.name);
-        (pass.run)(program, exports);
-    }
-}
-
-/// Run [`MANDATORY_SYMBOL_PASSES`] over the concrete program `program`,
-/// which exports `exports` beside its entry roots, each pass under its own
-/// timing span.
-pub fn eliminate_mandatory_symbols(program: &mut MirProgram, exports: &[String]) {
-    for pass in MANDATORY_SYMBOL_PASSES {
-        let _pass = timing::span(pass.name);
-        (pass.run)(program, exports);
-    }
-}
-
-/// Run [`POST_ELABORATION_PIPELINE`] over every concrete function in
-/// `functions` but `__toplevel__`, the call-graph pass over them callees
-/// first.
+/// The pipeline the elaborator's output runs through, as upstream picks one
+/// by its optimization level: [`Self::run`] over the bodies, then
+/// [`Self::eliminate_symbols`] over the program.
 ///
-/// Each pass runs under its own timing span. Returns the index of each
-/// function some pass changed, ascending.
-pub fn post_elaborate_program(
-    functions: &mut [(String, MirFunction)],
-    declarations: &MirDeclarations,
-) -> Vec<usize> {
-    run_concrete_pipeline(POST_ELABORATION_PIPELINE, functions, declarations)
+/// Between the two the driver resolves each `kgen.source_loc`, which
+/// upstream folds once inlining has built its call-site chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConcretePipeline {
+    /// [`POST_ELABORATION_PIPELINE`], then [`FINAL_SYMBOL_PASSES`].
+    Optimizing,
+    /// [`MANDATORY_PIPELINE`], then [`MANDATORY_SYMBOL_PASSES`], with the
+    /// pre- and post-elaboration pipelines off.
+    Mandatory,
 }
 
-/// Run [`MANDATORY_PIPELINE`] over every concrete function in `functions`
-/// but `__toplevel__`, as [`post_elaborate_program`] runs its own.
-pub fn lower_mandatory_program(
-    functions: &mut [(String, MirFunction)],
-    declarations: &MirDeclarations,
-) -> Vec<usize> {
-    run_concrete_pipeline(MANDATORY_PIPELINE, functions, declarations)
+impl ConcretePipeline {
+    /// The passes over each body, in order.
+    pub const fn body_passes(self) -> &'static [Pass] {
+        match self {
+            Self::Optimizing => POST_ELABORATION_PIPELINE,
+            Self::Mandatory => MANDATORY_PIPELINE,
+        }
+    }
+
+    /// The symbol passes the pipeline ends with, in order.
+    pub const fn symbol_passes(self) -> &'static [ProgramPass] {
+        match self {
+            Self::Optimizing => FINAL_SYMBOL_PASSES,
+            Self::Mandatory => MANDATORY_SYMBOL_PASSES,
+        }
+    }
+
+    /// Run [`Self::body_passes`] over every concrete function in
+    /// `functions` but `__toplevel__`, the call-graph passes over them
+    /// callees first.
+    ///
+    /// Each pass runs under its own timing span. Returns the index of each
+    /// function some pass changed, ascending.
+    pub fn run(
+        self,
+        functions: &mut [(String, MirFunction)],
+        declarations: &MirDeclarations,
+    ) -> Vec<usize> {
+        run_concrete_pipeline(self.body_passes(), functions, declarations)
+    }
+
+    /// Run [`Self::symbol_passes`] over the concrete program `program`
+    /// ([`run_symbol_passes`]).
+    pub fn eliminate_symbols(self, program: &mut MirProgram, exports: &[String]) {
+        run_symbol_passes(self.symbol_passes(), program, exports);
+    }
+}
+
+/// Run [`ELABORATED_SYMBOL_PASSES`] over the concrete program `program`
+/// ([`run_symbol_passes`]).
+pub fn eliminate_elaborated_symbols(program: &mut MirProgram, exports: &[String]) {
+    run_symbol_passes(ELABORATED_SYMBOL_PASSES, program, exports);
+}
+
+/// Run `passes` over the concrete program `program`, which exports
+/// `exports` beside its entry roots, each pass under its own timing span.
+pub fn run_symbol_passes(passes: &[ProgramPass], program: &mut MirProgram, exports: &[String]) {
+    for pass in passes {
+        let _pass = timing::span(pass.name);
+        (pass.run)(program, exports);
+    }
 }
 
 /// Run `pipeline` over every concrete function in `functions` but

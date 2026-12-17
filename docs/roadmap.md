@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3292**.
+Next free ID: **R3296**.
 
 ## Ordered Work
 
@@ -1298,33 +1298,31 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3226 The dialect path imports the concrete program only after its
-  last MIR pass, so no pass can run on `kgen.func`**
+- [ ] **R3292 `dead-argument-elimination` runs on MIR alone, so the dialect
+  path cannot import its module above it**
 
-  Slice W1.2 of `docs/pliron-backend-pivot-plan.md`.
-  - `CompiledProgram::concrete_mir` (`src/compiler.rs`) runs the elaborator,
-    the symbol passes, the post-elaboration pipeline, the source-location
-    resolution, and the final checks as one step. Split it so the program
-    before a named pass can be taken, with both the optimizing pipeline and
-    `MANDATORY_PIPELINE`, which runs when the pre-elaboration passes are
-    off.
-  - Give `crates/mojito-dialect/src/transforms/` its pass registry and its
-    test harness: each `tests/mir_passes/<pass>` case is imported, run,
-    exported, and compared with the same `.expected` file.
-  - Port `FINAL_SYMBOL_PASSES` and `MANDATORY_SYMBOL_PASSES`
-    (`dead_arguments.rs` and `dead_symbols.rs` in
-    `crates/mojito-analysis/src/analysis`), the resolution of
-    `kgen.source_loc` (`crates/mojito-mir/src/mir/source_locations.rs`), and
-    the check in `SpecializedProgram::translated`.
-  - Make `import_concrete_for_lowering` and `kgen_to_llvm::lower_native`
-    read the earlier program.
-  - Probe: `assets/ok/debug_assert_default_mode.mojo` and
-    `assets/ok/reflection_source_location.mojo` do not re-import from the
-    elaborator's raw output. The likely cause is a `kgen.source_loc` not yet
-    folded.
-  - Done when the import sits above the final symbol passes, the object
-    files are unchanged, and both probes round-trip.
-  - Depends on nothing.
+  Slice W1.2b of `docs/pliron-backend-pivot-plan.md`. The import sits above
+  `eliminate-dead-symbols`, but `import_staged`
+  (`crates/mojito-pliron/src/kgen_to_llvm.rs`) still runs this pass over the
+  MIR program first.
+  - Port `dead_arguments.rs` (`crates/mojito-analysis/src/analysis`) to
+    `crates/mojito-dialect/src/transforms/`, as upstream's
+    `DeadArgumentElimination`.
+  - Write its cases first, after upstream's
+    `test/kgen/transforms/dead-argument-elimination.mlir`: a dead argument,
+    one dead only through its callee, one reaching a call through pure ops,
+    and a function also named as a value, which keeps its signature. Add a
+    dead by-value spill and a method's receiver. The pass needs a row in
+    `REGISTERED` (`pre_elaboration.rs`).
+  - An argument goes from the function and from every call at once:
+    `verify_symbol_uses` refuses a call whose callee signature is stale.
+  - Upstream surveys liveness once over the call graph. Mojito repeats to a
+    fixpoint, which keeps an argument a recursive function only passes to
+    itself (read from the code, not run). Port upstream's survey to both
+    copies, and take the object-file baseline after the MIR change.
+  - Done when its cases match through the dialects and the import sits above
+    it, with the object files unchanged.
+  - Depends on R3226 (W1.2).
   - Model: Fable, Planned.
 
 - [ ] **R3227 `cse` runs on MIR alone, so the dialect path cannot import its
@@ -1339,7 +1337,7 @@ track.
   - Done when its 9 cases under `tests/mir_passes/cse` match through the
     dialects and the import sits above the last `cse`, with the object files
     unchanged.
-  - Depends on R3226 (W1.2).
+  - Depends on R3292 (W1.2b).
   - Model: Opus, Not Planned.
 
 - [ ] **R3228 `canonicalize`'s folds of single ops run on MIR alone**
@@ -1349,6 +1347,9 @@ track.
     (`crates/mojito-analysis/src/analysis`), less the region folds of
     `canonicalize/hlcf.rs`, as fold hooks of the ops where upstream has
     them.
+  - Move the fold of `kgen.source_loc` onto the op's hook too, where
+    upstream has it (`SourceLocOp::fold`), and end the
+    `resolve-source-locations` pass (`transforms/resolve_source_locations.rs`).
   - The harness lists by name each of the 71 `tests/mir_passes/canonicalize`
     cases that needs a region fold. R3229 (W1.5) empties the list.
   - Done when every case not on that list matches through the dialects.
@@ -16304,6 +16305,60 @@ Track: `tooling`.
   - Also: the visible `TypeList` of an older type pack takes the trait
     set of its bounds without the checker's implication pruning
     (`canonical_trait_set`), which the reader cannot consult.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3293 The MIR text reader drops a function that lacks a required
+  field**
+
+  `mojito opt` on an artifact whose `fn` record has no `register_types` line
+  prints the program without that function and exits 0, where it should
+  report the missing field.
+  - The cause: `Decoder::function`
+    (`crates/mojito-mir/src/mir/text/parse/instrs.rs`) reads its fields by
+    `self.field(…).ok()?`, which says nothing, where
+    `Decoder::required` reports one.
+  - The same spelling stands at some twenty sites under `mir/text/parse/`.
+    Keep it only where a missing field is an older form.
+  - Probe: delete the `register_types` line of `main` in
+    `tests/mir_passes/eliminate-dead-concrete-symbols/lowered_unreached_struct.mir`.
+  - Done when that input fails with a located diagnostic, pinned as an
+    `.error` case.
+  - Found while landing R3226 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3294 Three MIR text reader tests fail on a missing
+  `param_writes` field**
+
+  `older_mut_argument_loads_as_its_address`,
+  `older_raise_edge_writes_a_slot_of_its_own`, and
+  `older_call_places_pair_with_their_calls_in_every_region` fail to parse
+  the artifact they build.
+  - The cause: `legacy_text`
+    (`crates/mojito-mir/src/mir/text/parse/tests.rs`) writes a program in
+    today's form and lowers only its version number, and since text 1.286
+    the writer emits no `param_writes`, which the reader requires of an
+    older artifact.
+  - Have `legacy_text` write the fields an artifact before 1.286 held. The
+    reader is right to require them.
+  - Done when `cargo test -p mojito-mir --lib` passes.
+  - Found while landing R3226 (2026-12-17), and failing before it.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3295 Seven MIR instructions have no Pliron capability row**
+
+  `pliron_instr_capabilities_cover_the_instruction_vocabulary` fails:
+  `INSTR_CAPABILITIES` (`crates/mojito-pliron/src/capability.rs`) lacks
+  `builtin.cast`, `pointer.bitcast`, `call.param`, `lit.ref.pack.concat`,
+  `kgen.struct.concat`, `pop.global_constant`, and `select`.
+  - Read each one's status from its lowering arm, and give the rows the
+    order of `INSTRUCTION_MNEMONICS` (`crates/mojito-mir/src/mir/text.rs`).
+  - Add the same rows to `conformance/pliron-capability.tsv`.
+  - Done when that test passes and `tests/pliron_backend_test.rs` matches
+    the file.
+  - Found while landing R3226 (2026-12-17), and failing before it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

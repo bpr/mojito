@@ -227,11 +227,14 @@ fn measure_shadow(options: &Options) -> Result<Metrics, String> {
     Ok(metrics)
 }
 
-/// Compile the input to its lowered concrete program and lower that by the
-/// mode's lowering, whose phases are the lowering's own `--timings` spans.
+/// Compile the input to its concrete program before the final passes and
+/// take that to the `llvm` dialect by the mode's lowering, the final passes
+/// included, whose phases are the lowering's own `--timings` spans.
 #[cfg(feature = "backend-pliron")]
 fn measure_lowering(options: &Options) -> Result<Metrics, String> {
-    use mojito::backend::pliron::{self, CompileOptions, NativeLowering, NativeTarget};
+    use mojito::backend::pliron::{
+        self, CompileOptions, NativeLowering, NativeTarget, StagedProgram,
+    };
 
     let started = Instant::now();
     let triple = mojito::native::target::Triple::host().ok_or("no native target for this host")?;
@@ -241,13 +244,13 @@ fn measure_lowering(options: &Options) -> Result<Metrics, String> {
         .with_target(target.clone())
         .compile_source(&source, &options.input)
         .map_err(|error| error.to_string())?;
-    let concrete = compiled.concrete_mir().map_err(|error| error.to_string())?;
-    let lowered = mojito::mir::lower_memory(concrete.program.clone())
-        .map_err(|findings| findings.join("\n"))?;
+    let program = compiled
+        .concrete_before_final_passes()
+        .map_err(|error| error.to_string())?;
     let compile_options = CompileOptions {
         entries: ["main", "__toplevel__"]
             .into_iter()
-            .filter(|entry| concrete.entries.contains_key(*entry))
+            .filter(|entry| program.entries.contains_key(*entry))
             .map(ToString::to_string)
             .collect(),
         sources: vec![(options.input.display().to_string(), source)],
@@ -257,15 +260,31 @@ fn measure_lowering(options: &Options) -> Result<Metrics, String> {
     };
     let mut metrics = Metrics {
         phases: vec![("front_end".to_string(), started.elapsed().as_nanos())],
-        functions: lowered.functions.len(),
+        functions: program.program.functions.len(),
         ..Metrics::default()
     };
 
     mojito::timing::enable();
     let started = Instant::now();
     let (module, heap_peak_bytes) = CountingHeap::peak_of(|| {
-        pliron::lower_to_llvm(concrete, &lowered, &compile_options)
-            .map_err(|error| error.display_with_sources(&compile_options.sources))
+        match compile_options.lowering {
+            NativeLowering::Mir => {
+                let concrete = compiled.concrete_mir().map_err(|error| error.to_string())?;
+                let lowered = mojito::mir::lower_memory(concrete.program.clone())
+                    .map_err(|findings| findings.join("\n"))?;
+                pliron::lower_to_llvm(concrete, &lowered, &compile_options)
+            }
+            NativeLowering::Dialects => {
+                let staged = StagedProgram {
+                    program,
+                    pipeline: compiled.concrete_pipeline(),
+                    exports: compiled.exports(),
+                    locate: &|span| compiled.source_point(span),
+                };
+                pliron::lower_staged_to_llvm(&staged, &compile_options)
+            }
+        }
+        .map_err(|error| error.display_with_sources(&compile_options.sources))
     });
     metrics.lowering = Some(Lowering {
         nanoseconds: started.elapsed().as_nanos(),

@@ -29,9 +29,12 @@ use pliron::printable::Printable;
 
 use std::path::Path;
 
-use mojito_common::token::SourceSpan;
-use mojito_mir::mir::{MirFunction, MirInstr, MirProgram, MirStructDeclaration};
-use mojito_native::native::mono::SpecializedProgram;
+use mojito_analysis::analysis::ConcretePipeline;
+use mojito_common::token::{LineIndex, SourceSpan};
+use mojito_mir::mir::{
+    ConcreteMir, LoweredMir, MirFunction, MirInstr, MirProgram, MirStructDeclaration, SourcePoint,
+};
+use mojito_native::native::mono::{MonoError, MonoErrorKind, SpecializedProgram};
 use mojito_types::types::{Ty, TyArg};
 
 pub use emit::link_object;
@@ -51,8 +54,21 @@ mod lower;
 mod pipeline;
 mod toolchain;
 
+/// The concrete program before the final passes of its pipeline, with what
+/// those passes read: what the driver's `concrete_before_final_passes`
+/// answers.
+pub struct StagedProgram<'a> {
+    pub program: &'a SpecializedProgram,
+    /// The pipeline whose body passes have run over `program`.
+    pub pipeline: ConcretePipeline,
+    /// The symbols the compilation exports beside `program`'s entries.
+    pub exports: &'a [String],
+    /// Where a call site's span starts, which a `kgen.source_loc` reports.
+    pub locate: &'a dyn Fn(&SourceSpan) -> Option<SourcePoint>,
+}
+
 /// Compile the call-graph closure of `options.entries` in a concrete
-/// program to an LLVM-dialect module.
+/// program to an LLVM-dialect module by the MIR-to-LLVM lowering.
 ///
 /// It runs `lower-memory` last ([`mojito_mir::mir::lower_memory`]) and
 /// lowers the resulting `LoweredMir`, as the VM does: entry registers,
@@ -62,9 +78,7 @@ mod toolchain;
 /// elaborates again; every entry in `options.entries` must be one of its
 /// entry roots. The supported-subset contract applies to the reachable set;
 /// the first construct outside it fails compilation with a contextual
-/// diagnostic. Under [`NativeLowering::Dialects`] the whole lowered program
-/// takes the lowering through the dialects instead, or is refused naming
-/// the first op no pass converts.
+/// diagnostic.
 ///
 /// # Panics
 ///
@@ -74,93 +88,88 @@ mod toolchain;
 /// # Errors
 ///
 /// A lowered program the lowered verifier refuses reports its findings as
-/// invariant violations.
+/// invariant violations. [`NativeLowering::Dialects`] is refused by name:
+/// it reads the program before its final passes ([`compile_staged`]).
 pub fn compile(
     specialized: &SpecializedProgram,
     options: &CompileOptions,
 ) -> Result<NativeModule, PlironError> {
     check_invariants(&specialized.program)?;
-    let lowered = pipeline::timing("lower-memory", || {
-        mojito_mir::mir::lower_memory(specialized.program.clone())
-    })
-    .map_err(|findings| PlironError {
-        function: None,
-        kind: PlironErrorKind::InvariantViolations(findings),
-        location: None,
-    })?;
-    let LoweredModule {
-        mut context,
-        module,
-        functions,
-        unhandled_error_declared,
-    } = pipeline::timing("lower-to-llvm", || {
+    let lowered = lowered_memory(specialized.program.clone())?;
+    let lowered = pipeline::timing("lower-to-llvm", || {
         lower_to_llvm(specialized, &lowered, options)
     })?;
-    pipeline::timing("pliron-passes", || {
-        pipeline::Pipeline::run_pliron_passes(&mut context, module)
-    })?;
-    lower::stamp_target_attributes(&context, module, &options.target);
-    pipeline::timing("verify-cleaned-module", || verify_module(&context, module))?;
-
-    pliron::builtin::given_names::erase_given_names(&context, module.get_operation());
-
-    Ok(NativeModule {
-        context,
-        module,
-        functions,
-        entries: specialized.entries.clone(),
-        target: options.target.clone(),
-        exe_wrapper_added: false,
-        unhandled_error_declared,
-    })
+    cleaned(lowered, specialized, options)
 }
 
-/// Lower `lowered`, [`mojito_mir::mir::lower_memory`]'s output over
-/// `specialized`'s program, to a verified `llvm` dialect module by
-/// `options.lowering`.
+/// Compile the concrete program `staged`, whose final passes are yet to
+/// run, to an LLVM-dialect module by the lowering through the dialects
+/// ([`NativeLowering::Dialects`]).
 ///
-/// [`compile`] does this between `lower-memory` and the cleanup passes, and
-/// `scripts/bench-pliron-dialect` compares the two [`NativeLowering`]s by
-/// it.
+/// The program is imported as `kgen.func` ops, which the final passes run
+/// over, and the whole of it is lowered, or refused naming the first op no
+/// pass converts. [`compile`]'s cleanup passes end it.
 ///
 /// # Errors
 ///
-/// An entry the program does not hold, and the first construct outside the
-/// lowering's supported subset.
+/// What LLVM translation rejects is a failed instantiation, as the driver
+/// reports it of the final concrete program. Every other refusal is as
+/// [`compile`]'s. [`NativeLowering::Mir`] is refused by name.
+pub fn compile_staged(
+    staged: &StagedProgram<'_>,
+    options: &CompileOptions,
+) -> Result<NativeModule, PlironError> {
+    check_invariants(&staged.program.program)?;
+    let lowered = pipeline::timing("lower-to-llvm", || lower_staged_to_llvm(staged, options))?;
+    cleaned(lowered, staged.program, options)
+}
+
+/// Lower `lowered`, [`mojito_mir::mir::lower_memory`]'s output over
+/// `specialized`'s program, to a verified `llvm` dialect module.
+///
+/// [`compile`] does this between `lower-memory` and the cleanup passes, and
+/// `scripts/bench-pliron-dialect` compares it with
+/// [`lower_staged_to_llvm`].
+///
+/// # Errors
+///
+/// An entry the program does not hold, the first construct outside the
+/// lowering's supported subset, and [`NativeLowering::Dialects`], which
+/// lowers no program whose final passes have run.
 pub fn lower_to_llvm(
     specialized: &SpecializedProgram,
-    lowered: &mojito_mir::mir::LoweredMir,
+    lowered: &LoweredMir,
     options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
-    let concrete_entries = options
-        .entries
-        .iter()
-        .map(|entry| {
-            specialized
-                .entries
-                .get(entry)
-                .cloned()
-                .ok_or_else(|| PlironError {
-                    function: None,
-                    kind: PlironErrorKind::Unsupported {
-                        construct: format!(
-                            "entry function `{entry}` (not found in the MIR program)"
-                        ),
-                    },
-                    location: None,
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    match options.lowering {
-        NativeLowering::Mir => lower_through_mir(lowered, &concrete_entries, options),
-        NativeLowering::Dialects => {
-            lower_through_dialects(specialized, lowered, &concrete_entries, options)
-        }
+    if options.lowering != NativeLowering::Mir {
+        return Err(unsupported(
+            "lowering through the dialects of a program whose final passes have run",
+        ));
     }
+    lower_through_mir(lowered, &concrete_entries(specialized, options)?, options)
+}
+
+/// Run the final passes of `staged` over its `kgen.func` ops and lower them
+/// to a verified `llvm` dialect module, as [`compile_staged`] does before
+/// the cleanup passes.
+///
+/// # Errors
+///
+/// As [`compile_staged`].
+pub fn lower_staged_to_llvm(
+    staged: &StagedProgram<'_>,
+    options: &CompileOptions,
+) -> Result<LoweredModule, PlironError> {
+    if options.lowering != NativeLowering::Dialects {
+        return Err(unsupported(
+            "lowering from MIR of a program whose final passes have not run",
+        ));
+    }
+    lower_through_dialects(staged, &concrete_entries(staged.program, options)?, options)
 }
 
 /// Elaborate drop-elaborated MIR from `options.entries`, run the
-/// post-elaboration pipeline over it, and compile it.
+/// post-elaboration pipeline over it, and compile it by `options.lowering`.
 ///
 /// This is the entry for a root a caller requests by name (a scalar entry
 /// under test), which the driver's cached concrete graph does not hold.
@@ -169,25 +178,33 @@ pub fn compile_mir(
     options: &CompileOptions,
 ) -> Result<NativeModule, PlironError> {
     check_invariants(program)?;
-    let specialized =
+    let pipeline = ConcretePipeline::Optimizing;
+    let staged =
         mojito_native::native::mono::specialize(program, &options.entries, Some(&options.target))
             .and_then(|concrete| {
                 concrete.pruned(&[], mojito_analysis::analysis::eliminate_elaborated_symbols)
             })
             .and_then(|concrete| {
-                concrete.rewritten(mojito_analysis::analysis::post_elaborate_program)
-            })
-            .and_then(|concrete| {
-                concrete.pruned(&[], mojito_analysis::analysis::eliminate_final_symbols)
-            })
-            .map_err(|error| PlironError {
-                function: error.function,
-                kind: PlironErrorKind::Unsupported {
-                    construct: error.construct,
-                },
-                location: None,
+                concrete.rewritten(|functions, declarations| pipeline.run(functions, declarations))
             })?;
-    compile(&specialized, options)
+    match options.lowering {
+        NativeLowering::Mir => {
+            let specialized = staged.pruned(&[], |program, roots| {
+                pipeline.eliminate_symbols(program, roots);
+            })?;
+            compile(&specialized, options)
+        }
+        NativeLowering::Dialects => {
+            let sources = SourceLines::new(&options.sources);
+            let staged = StagedProgram {
+                program: &staged,
+                pipeline,
+                exports: &[],
+                locate: &|span| sources.point(span),
+            };
+            compile_staged(&staged, options)
+        }
+    }
 }
 
 /// Render the textual LLVM declarations of the runtime ABI contract table
@@ -744,11 +761,22 @@ impl PlironError {
     }
 
     /// Render with line/column resolution against the compilation's sources.
+    ///
+    /// A failed instantiation reads as the driver prints one of the final
+    /// concrete program (`MonoError`).
     #[allow(
         clippy::format_push_string,
         reason = "TODO: write! into the buffer instead"
     )]
     pub fn display_with_sources(&self, sources: &[(String, String)]) -> String {
+        if let PlironErrorKind::Instantiation { construct } = &self.kind {
+            let failed = MonoError {
+                kind: MonoErrorKind::Instantiation,
+                function: self.function.clone(),
+                construct: construct.clone(),
+            };
+            return format!("Elaboration error: {failed}");
+        }
         let mut out = String::from("pliron backend: ");
         if let Some(function) = &self.function {
             out.push_str(&format!("in `{function}`: "));
@@ -769,11 +797,25 @@ impl fmt::Display for PlironError {
 
 impl std::error::Error for PlironError {}
 
+impl From<MonoError> for PlironError {
+    fn from(error: MonoError) -> Self {
+        Self {
+            function: error.function,
+            kind: PlironErrorKind::Unsupported {
+                construct: error.construct,
+            },
+            location: None,
+        }
+    }
+}
+
 /// The failure categories of the native backend.
 #[derive(Debug)]
 pub enum PlironErrorKind {
     /// A construct outside the advertised scalar subset.
     Unsupported { construct: String },
+    /// A function instance LLVM translation rejects.
+    Instantiation { construct: String },
     /// An integer literal that does not fit its materialization target.
     LiteralOutOfRange {
         literal: String,
@@ -793,6 +835,7 @@ impl fmt::Display for PlironErrorKind {
             Self::Unsupported { construct } => {
                 write!(f, "unsupported {construct}")
             }
+            Self::Instantiation { construct } => f.write_str(construct),
             Self::LiteralOutOfRange { literal, target } => {
                 write!(f, "integer literal {literal} does not fit {target}")
             }
@@ -1169,36 +1212,124 @@ fn lower_through_mir(
     })
 }
 
-/// Lower the whole of `lowered`, the lowered concrete program of
-/// `specialized`, through the dialects ([`NativeLowering::Dialects`]).
+/// Lower the whole of `staged` through the dialects
+/// ([`NativeLowering::Dialects`]).
 #[cfg(feature = "dialect")]
 fn lower_through_dialects(
-    specialized: &SpecializedProgram,
-    lowered: &mojito_mir::mir::LoweredMir,
+    staged: &StagedProgram<'_>,
     concrete_entries: &[String],
     options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
-    kgen_to_llvm::lower_native(specialized, lowered, concrete_entries, options)
+    kgen_to_llvm::lower_native(staged, concrete_entries, options)
 }
 
 /// A build without the `dialect` feature has no lowering through the
 /// dialects, so it refuses one by name.
 #[cfg(not(feature = "dialect"))]
 fn lower_through_dialects(
-    _specialized: &SpecializedProgram,
-    _lowered: &mojito_mir::mir::LoweredMir,
+    _staged: &StagedProgram<'_>,
     _concrete_entries: &[String],
     _options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
-    Err(PlironError {
+    Err(unsupported(
+        "lowering through the dialects in a build without the `pliron-dialect` feature",
+    ))
+}
+
+/// Run the cleanup passes over the module `lowered` of `specialized`, stamp
+/// it for the target, and verify it.
+fn cleaned(
+    lowered: LoweredModule,
+    specialized: &SpecializedProgram,
+    options: &CompileOptions,
+) -> Result<NativeModule, PlironError> {
+    let LoweredModule {
+        mut context,
+        module,
+        functions,
+        unhandled_error_declared,
+    } = lowered;
+    pipeline::timing("pliron-passes", || {
+        pipeline::Pipeline::run_pliron_passes(&mut context, module)
+    })?;
+    lower::stamp_target_attributes(&context, module, &options.target);
+    pipeline::timing("verify-cleaned-module", || verify_module(&context, module))?;
+
+    pliron::builtin::given_names::erase_given_names(&context, module.get_operation());
+
+    Ok(NativeModule {
+        context,
+        module,
+        functions,
+        entries: specialized.entries.clone(),
+        target: options.target.clone(),
+        exe_wrapper_added: false,
+        unhandled_error_declared,
+    })
+}
+
+/// `program` through `lower-memory`, the form both lowerings read.
+fn lowered_memory(program: ConcreteMir) -> Result<LoweredMir, PlironError> {
+    pipeline::timing("lower-memory", || mojito_mir::mir::lower_memory(program)).map_err(
+        |findings| PlironError {
+            function: None,
+            kind: PlironErrorKind::InvariantViolations(findings),
+            location: None,
+        },
+    )
+}
+
+/// The symbol each of `options.entries` has in `specialized`.
+fn concrete_entries(
+    specialized: &SpecializedProgram,
+    options: &CompileOptions,
+) -> Result<Vec<String>, PlironError> {
+    options
+        .entries
+        .iter()
+        .map(|entry| {
+            specialized.entries.get(entry).cloned().ok_or_else(|| {
+                unsupported(&format!(
+                    "entry function `{entry}` (not found in the MIR program)"
+                ))
+            })
+        })
+        .collect()
+}
+
+/// The refusal of `construct`, which no function or span places.
+fn unsupported(construct: &str) -> PlironError {
+    PlironError {
         function: None,
         kind: PlironErrorKind::Unsupported {
-            construct: "lowering through the dialects in a build without the `pliron-dialect` \
-                        feature"
-                .to_string(),
+            construct: construct.to_string(),
         },
         location: None,
-    })
+    }
+}
+
+/// The line index of each source text of a compile, by name.
+struct SourceLines<'s>(Vec<(&'s str, LineIndex)>);
+
+impl<'s> SourceLines<'s> {
+    fn new(sources: &'s [(String, String)]) -> Self {
+        let indexed = sources
+            .iter()
+            .map(|(name, text)| (name.as_str(), LineIndex::new(text)));
+        Self(indexed.collect())
+    }
+
+    /// Where `span` starts, `None` when no text of the compile holds it.
+    fn point(&self, span: &SourceSpan) -> Option<SourcePoint> {
+        let label = span.source.as_deref()?;
+        let (_, lines) = self.0.iter().find(|(name, _)| *name == label)?;
+        let (line, column) = lines.line_column(span.span.0);
+        Some(SourcePoint {
+            line: i64::try_from(line).ok()?,
+            column: i64::try_from(column).ok()?,
+            file: label.to_string(),
+        })
+    }
 }
 
 #[cfg(test)]

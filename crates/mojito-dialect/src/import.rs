@@ -172,7 +172,7 @@ use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
     OptionalConvention, PayloadResultAdapter, import_param_args, import_spread, optional_name,
 };
-use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
+use crate::mojito::constant::{LiteralMaterializeOp, SourceSitesAttr, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
@@ -258,6 +258,11 @@ pub fn import_concrete_program(
 /// A block has no location, and no value a name but the function's error
 /// slot, which `mojito.body` names by it.
 ///
+/// `locate` places the ops' locations, and `locate_site` the call sites a
+/// `kgen.source_loc` reports, which a program reads: an op's debug
+/// location names its source as the compile was given it, at the span's
+/// start, and a site the file's absolute path, at the call's `(`.
+///
 /// # Errors
 ///
 /// Every refusal of [`import_concrete_program`], but that of a register
@@ -266,12 +271,13 @@ pub fn import_concrete_for_lowering(
     ctx: &mut Context,
     program: &LoweredMir,
     locate: Locate<'_>,
+    locate_site: Locate<'_>,
 ) -> Result<ModuleOp> {
     let built = Built {
         locations: LocationUniquer::new(locate),
         types: RefCell::default(),
     };
-    import_concrete(ctx, program, locate, Detail::Lowering(&built))
+    import_concrete(ctx, program, locate_site, Detail::Lowering(&built))
 }
 
 /// The given name of register `reg`'s value, `r<N>`, which is already an
@@ -298,8 +304,9 @@ struct Built<'a> {
     types: RefCell<HMap<Ty, TypeHandle>>,
 }
 
-/// How a program crosses: where `locate` places its spans, the program it
-/// is, and what its ops keep.
+/// How a program crosses: where `locate` places its call sites, and its
+/// spans where the import keeps them ([`Built`] places the lowering's),
+/// the program it is, and what its ops keep.
 #[derive(Clone, Copy)]
 struct Crossing<'a> {
     locate: Locate<'a>,
@@ -2117,8 +2124,16 @@ fn import_constant_instruction(
         } => {
             let ty = register_type(ctx, body.name, body.function, body.crossing, *dest)?;
             let count = import_constant(ctx, inline_count, IndexType::get(ctx).into())?;
+            // A site whose chain no inliner built is its register's span,
+            // which the round trip leaves to the op's location.
+            let own = body.function.spans.0.get(&dest.0);
+            let chain = match (location.as_slice(), body.crossing.detail, own) {
+                ([], Detail::Lowering(_), Some((span, _))) => std::slice::from_ref(span),
+                (location, ..) => location,
+            };
+            let sites = SourceSitesAttr::import(chain, body.crossing.locate);
             (
-                SourceLocOp::new(ctx, count, location, ty).get_operation(),
+                SourceLocOp::new(ctx, count, sites, ty).get_operation(),
                 dest,
             )
         }

@@ -14,7 +14,7 @@
 use super::automatic_inline::{ALWAYS_INLINE, AUTOMATIC_INLINE};
 use super::canonicalize::CANONICALIZE;
 use super::cse::CSE;
-use super::dead_symbols::ELIMINATE_DEAD_SYMBOLS;
+use super::dead_symbols::{ELIMINATE_DEAD_CONCRETE_SYMBOLS, ELIMINATE_DEAD_SYMBOLS};
 use super::duplicate_functions::ELIMINATE_DUPLICATE_FUNCTIONS;
 use super::elaborate_drops_function;
 use super::hoist_trivial_invariants::HOIST_TRIVIAL_INVARIANTS;
@@ -929,6 +929,9 @@ struct ProgramCallees<'a> {
 }
 
 /// Passes outside [`PIPELINE`] that [`pass_named`] still answers.
+///
+/// Upstream spells both runs of `EliminateDeadSymbols` alike, so the run
+/// over the concrete program is registered under a name of its own.
 const REGISTERED: &[Pass] = &[
     Pass::Body(ELABORATE_DROPS),
     Pass::Bodies(LOWER_LIT),
@@ -940,6 +943,10 @@ const REGISTERED: &[Pass] = &[
     Pass::CallGraph(AUTOMATIC_INLINE),
     Pass::CallGraph(ALWAYS_INLINE),
     Pass::Program(ELIMINATE_DUPLICATE_FUNCTIONS),
+    Pass::Program(ProgramPass {
+        name: "eliminate-dead-concrete-symbols",
+        ..ELIMINATE_DEAD_CONCRETE_SYMBOLS
+    }),
 ];
 
 /// Run the body pass `pass` over the body `name`, verifying it after the

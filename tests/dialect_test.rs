@@ -21,14 +21,14 @@ fn round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
     })
 }
 
-/// The concrete program `mojito_pliron::compile` lowers: `concrete_mir`
-/// after `lower_memory`.
+/// The program the lowering through the dialects imports: the concrete
+/// program before its final passes, after `lower_memory`.
 fn concrete_round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
     let concrete = compiled
-        .concrete_mir()
+        .concrete_before_final_passes()
         .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
     let lowered = mojito::mir::lower_memory(concrete.program.clone())
         .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
@@ -44,6 +44,19 @@ fn the_empty_program_round_trips_concrete() {
 #[test]
 fn a_program_that_prints_round_trips_concrete() {
     concrete_round_trip_path("assets/ok/hello_world.mojo").unwrap();
+}
+
+/// The program the import reads still holds its `kgen.source_loc` ops, their
+/// call-site chains built: `debug_assert`'s, and `call_location`'s at
+/// several counts.
+#[test]
+fn a_program_holding_source_locations_round_trips_concrete() {
+    for path in [
+        "assets/ok/debug_assert_default_mode.mojo",
+        "assets/ok/reflection_source_location.mojo",
+    ] {
+        concrete_round_trip_path(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
 }
 
 /// A concrete body bitcasts `index` lanes (`SIMD.to_bits` over

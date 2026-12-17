@@ -557,7 +557,8 @@ mod tests {
         function.n_regs = 3;
         let ctx = &mut Context::new();
         crate::register(ctx).unwrap();
-        let module = import_concrete_for_lowering(ctx, &lowered(program), &unplaced).unwrap();
+        let module =
+            import_concrete_for_lowering(ctx, &lowered(program), &unplaced, &unplaced).unwrap();
         let func = module
             .get_body(ctx, 0)
             .deref(ctx)

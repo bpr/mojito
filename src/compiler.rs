@@ -1,5 +1,6 @@
 //! The authoritative whole-program compiler pipeline.
 
+use crate::analysis::ConcretePipeline;
 use crate::backend::BackendKind;
 use crate::checked::CheckedProgram;
 use crate::checker::{CheckContext, InstalledInterfaces};
@@ -42,6 +43,9 @@ pub struct CompiledProgram {
     /// bodies its elaboration reached joined to it.
     artifact: OnceLock<MirProgram>,
     concrete: OnceLock<Result<SpecializedProgram, MonoError>>,
+    /// The concrete program before its final passes, when a consumer runs
+    /// those itself.
+    staged: OnceLock<Result<SpecializedProgram, MonoError>>,
     /// The native target the elaborator answers layout queries for.
     target: Option<crate::native::target::NativeTarget>,
     /// The compile-time defines the elaborator's `get_env` folds read.
@@ -173,112 +177,53 @@ impl CompiledProgram {
     /// one whose elaboration reaches a package body that failed it, or a
     /// package declaration that does not decode.
     pub fn concrete_mir(&self) -> Result<&SpecializedProgram, CompilerError> {
-        let findings = &self.elaborated_mir().invariant_errors;
-        if !findings.is_empty() {
-            return Err(CompilerError::Verify(findings.clone()));
-        }
+        self.refuse_unverified()?;
         self.concrete
             .get_or_init(|| {
-                let mir = self.elaborated_mir();
-                let _elaborate = timing::span("elaborate");
-                let concrete = with_compile_time_defines(&self.defines, || {
-                    crate::native::mono::specialize_importing(
-                        mir,
-                        self.package.as_deref().map(|package| &package.bodies),
-                        &crate::mir::entry_roots(mir),
-                        self.target.as_ref(),
-                    )
-                });
-                let concrete = concrete.and_then(|concrete| {
-                    concrete.pruned(&self.exports, crate::analysis::eliminate_elaborated_symbols)
-                });
-                let concrete = if self.pre_elaboration {
-                    let _passes = timing::span("post_elaboration");
-                    concrete
-                        .and_then(|concrete| {
-                            concrete.rewritten(|functions, declarations| {
-                                let mut changed = crate::analysis::post_elaborate_program(
-                                    functions,
-                                    declarations,
-                                );
-                                changed.extend(self.sources.resolve(functions));
-                                changed
-                            })
-                        })
-                        .and_then(|concrete: SpecializedProgram| {
-                            concrete.pruned(&self.exports, crate::analysis::eliminate_final_symbols)
-                        })
-                        .and_then(SpecializedProgram::translated)
-                } else {
-                    concrete
-                        .and_then(|concrete| {
-                            concrete.rewritten(|functions, declarations| {
-                                let mut changed = crate::analysis::lower_mandatory_program(
-                                    functions,
-                                    declarations,
-                                );
-                                changed.extend(self.sources.resolve(functions));
-                                changed
-                            })
-                        })
-                        .and_then(|concrete: SpecializedProgram| {
-                            concrete
-                                .pruned(&self.exports, crate::analysis::eliminate_mandatory_symbols)
-                        })
-                };
-                if let Ok(concrete) = &concrete {
-                    timing::count(
-                        "concrete_functions",
-                        concrete.program.functions.len() as u64,
-                    );
-                    let counts = &concrete.counts;
-                    timing::count("concrete_instructions", counts.concrete_instructions as u64);
-                    timing::count("generators", counts.generators.len() as u64);
-                    timing::count("generator_instances", counts.generator_instances() as u64);
-                    timing::count(
-                        "generator_instructions",
-                        counts.generator_instructions() as u64,
-                    );
-                    timing::count(
-                        "generator_instance_instructions",
-                        counts.generator_instance_instructions() as u64,
-                    );
-                    timing::count("concrete_blocks", counts.concrete_blocks as u64);
-                    timing::count("generator_blocks", counts.generator_blocks() as u64);
-                    timing::count(
-                        "generator_instance_blocks",
-                        counts.generator_instance_blocks() as u64,
-                    );
-                    for row in &counts.generators {
-                        timing::note("generator", || {
-                            format!(
-                                "{} {} {} {}",
-                                row.template,
-                                row.instances,
-                                row.template_instructions,
-                                row.instance_instructions
-                            )
-                        });
-                    }
-                }
-                if let Some(package) = &self.package {
-                    timing::count(
-                        "package_bodies_decoded",
-                        package.bodies.materialized() as u64,
-                    );
-                    timing::count(
-                        "package_units_lowered",
-                        package.bodies.units_lowered() as u64,
-                    );
-                    timing::count(
-                        "package_declarations_decoded",
-                        package.declarations.decoded() as u64,
-                    );
-                }
+                let concrete = self
+                    .staged
+                    .get()
+                    .cloned()
+                    .unwrap_or_else(|| self.body_optimized())
+                    .and_then(|concrete| self.finished(concrete));
+                self.count_elaboration(&concrete);
                 concrete
             })
             .as_ref()
             .map_err(|error| CompilerError::Elaborate(error.clone()))
+    }
+
+    /// The concrete program as its pipeline's body passes leave it
+    /// ([`Self::concrete_pipeline`]), before its `kgen.source_loc` ops
+    /// resolve and the pipeline's symbol passes run.
+    ///
+    /// It is where the lowering through the dialects imports the program,
+    /// and runs the rest of the pipeline over the `kgen.func` ops itself.
+    /// [`Self::concrete_mir`] starts from it once it is computed.
+    ///
+    /// # Errors
+    ///
+    /// When the program does not elaborate, as [`Self::concrete_mir`].
+    pub fn concrete_before_final_passes(&self) -> Result<&SpecializedProgram, CompilerError> {
+        self.refuse_unverified()?;
+        self.staged
+            .get_or_init(|| self.body_optimized())
+            .as_ref()
+            .map_err(|error| CompilerError::Elaborate(error.clone()))
+    }
+
+    /// The pipeline this program's concrete MIR runs through.
+    pub const fn concrete_pipeline(&self) -> ConcretePipeline {
+        if self.pre_elaboration {
+            ConcretePipeline::Optimizing
+        } else {
+            ConcretePipeline::Mandatory
+        }
+    }
+
+    /// The symbols the compilation exports beside its entry roots.
+    pub fn exports(&self) -> &[String] {
+        &self.exports
     }
 
     /// The program an artifact holds: [`Self::elaborated_mir`] with the
@@ -331,6 +276,112 @@ impl CompiledProgram {
     pub fn emit_mir(&self) -> Result<String, CompilerError> {
         disassemble(self.artifact_mir()?)
             .map_err(|error| CompilerError::Verify(error.findings().to_vec()))
+    }
+
+    /// Refuse a program whose own bodies failed verification.
+    fn refuse_unverified(&self) -> Result<(), CompilerError> {
+        let findings = &self.elaborated_mir().invariant_errors;
+        if findings.is_empty() {
+            Ok(())
+        } else {
+            Err(CompilerError::Verify(findings.clone()))
+        }
+    }
+
+    /// Elaborate the program from its entry roots, run the symbol passes
+    /// over the elaborator's output, and run the pipeline's body passes.
+    fn body_optimized(&self) -> Result<SpecializedProgram, MonoError> {
+        let mir = self.elaborated_mir();
+        let _elaborate = timing::span("elaborate");
+        let concrete = with_compile_time_defines(&self.defines, || {
+            crate::native::mono::specialize_importing(
+                mir,
+                self.package.as_deref().map(|package| &package.bodies),
+                &crate::mir::entry_roots(mir),
+                self.target.as_ref(),
+            )
+        })?
+        .pruned(&self.exports, crate::analysis::eliminate_elaborated_symbols)?;
+        let _passes = self
+            .pre_elaboration
+            .then(|| timing::span("post_elaboration"));
+        concrete.rewritten(|functions, declarations| {
+            self.concrete_pipeline().run(functions, declarations)
+        })
+    }
+
+    /// Resolve the `kgen.source_loc` ops of `concrete`, whose body passes
+    /// have run, and run the pipeline's symbol passes; the optimizing one
+    /// then refuses what LLVM translation rejects.
+    fn finished(&self, concrete: SpecializedProgram) -> Result<SpecializedProgram, MonoError> {
+        let _elaborate = timing::span("elaborate");
+        let _passes = self
+            .pre_elaboration
+            .then(|| timing::span("post_elaboration"));
+        let pipeline = self.concrete_pipeline();
+        let concrete = concrete
+            .rewritten(|functions, _| self.sources.resolve(functions))?
+            .pruned(&self.exports, |program, roots| {
+                pipeline.eliminate_symbols(program, roots);
+            })?;
+        match pipeline {
+            ConcretePipeline::Optimizing => concrete.translated(),
+            ConcretePipeline::Mandatory => Ok(concrete),
+        }
+    }
+
+    /// Record what the elaboration of `concrete` multiplied and what it
+    /// read from the imported package.
+    fn count_elaboration(&self, concrete: &Result<SpecializedProgram, MonoError>) {
+        if let Ok(concrete) = concrete {
+            timing::count(
+                "concrete_functions",
+                concrete.program.functions.len() as u64,
+            );
+            let counts = &concrete.counts;
+            timing::count("concrete_instructions", counts.concrete_instructions as u64);
+            timing::count("generators", counts.generators.len() as u64);
+            timing::count("generator_instances", counts.generator_instances() as u64);
+            timing::count(
+                "generator_instructions",
+                counts.generator_instructions() as u64,
+            );
+            timing::count(
+                "generator_instance_instructions",
+                counts.generator_instance_instructions() as u64,
+            );
+            timing::count("concrete_blocks", counts.concrete_blocks as u64);
+            timing::count("generator_blocks", counts.generator_blocks() as u64);
+            timing::count(
+                "generator_instance_blocks",
+                counts.generator_instance_blocks() as u64,
+            );
+            for row in &counts.generators {
+                timing::note("generator", || {
+                    format!(
+                        "{} {} {} {}",
+                        row.template,
+                        row.instances,
+                        row.template_instructions,
+                        row.instance_instructions
+                    )
+                });
+            }
+        }
+        if let Some(package) = &self.package {
+            timing::count(
+                "package_bodies_decoded",
+                package.bodies.materialized() as u64,
+            );
+            timing::count(
+                "package_units_lowered",
+                package.bodies.units_lowered() as u64,
+            );
+            timing::count(
+                "package_declarations_decoded",
+                package.declarations.decoded() as u64,
+            );
+        }
     }
 }
 /// A program checked against its imports and lowered no further, as
@@ -758,6 +809,7 @@ impl Compiler {
             complete: OnceLock::new(),
             artifact: OnceLock::new(),
             concrete: OnceLock::new(),
+            staged: OnceLock::new(),
             target: self.target.clone(),
             defines: Arc::clone(&self.defines),
             package,

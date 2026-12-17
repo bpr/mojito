@@ -106,6 +106,7 @@ each named by its accessor and each computed once:
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`SpecializedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
 | Concrete MIR | `concrete_mir()` | The elaborator's entry-rooted output, a `SpecializedProgram` whose `mir::ConcreteMir` passed `verify_concrete`, lowered by `lower-memory` at the head of the post-elaboration (or mandatory) pipeline, so its bodies hold stack allocations, GEPs, loads, and stores, never a slot | The VM and the native backend |
+| Concrete MIR before its final passes | `concrete_before_final_passes()` | The same program as its pipeline's body passes leave it (`concrete_pipeline()`), its `kgen.source_loc` ops unresolved and its final symbol passes not run; `concrete_mir()` starts from it once computed | The lowering through the dialects, which runs the rest over `kgen.func` (`pliron::compile_staged`) |
 
 ### The Bundled Library Is An Imported Package
 
@@ -10049,7 +10050,7 @@ elaborator emits; the VM runs it as it stands, and Pliron lowers it at its
 entry.
 
 After the pipeline, `analysis::FINAL_SYMBOL_PASSES`
-(`eliminate_final_symbols`) runs `dead-argument-elimination` and then
+(`ConcretePipeline::eliminate_symbols`) runs `dead-argument-elimination` and then
 `eliminate-dead-symbols` over the concrete program, as upstream's
 optimizing pipeline ends with `DeadArgumentElimination` and
 `EliminateDeadSymbols` (R2306); upstream's `ArgPromotion`, its later
@@ -10072,7 +10073,8 @@ Mojito's switch for the pre-elaboration pipeline turns both off.
 After the pipeline and the last `eliminate-dead-symbols`, the driver
 refuses what upstream's LLVM translation refuses in the folded program
 (`SpecializedProgram::translated`, `mir::verify::llvm_translation_findings`,
-R1519): an `llvm_intrinsic` call whose `immarg` index no `const` defines,
+R1519; the lowering through the dialects asks the same of its `kgen.func`
+ops, `kgen_to_llvm::translation_check`): an `llvm_intrinsic` call whose `immarg` index no `const` defines,
 or whose index LLVM's verifier rejects. It also refuses a surviving
 function whose signature, call whose result, or other value has no LLVM
 type, with `LowerKGENToLLVM`'s "failed to convert func signature" and
@@ -10292,8 +10294,12 @@ concrete verifier rejects a reference slot read as its handle.
   mandatory lowering, so the pre-elaboration switch keeps them: with it
   off, `CompiledProgram::concrete_mir` runs
   `analysis::eliminate_elaborated_symbols` before `MANDATORY_PIPELINE` and
-  `analysis::eliminate_mandatory_symbols` (`MANDATORY_SYMBOL_PASSES`,
-  `eliminate-dead-symbols` alone) after it (R2799).
+  `analysis::MANDATORY_SYMBOL_PASSES` (`eliminate-dead-symbols` alone)
+  after it (R2799). The lowering through the dialects runs that last
+  `eliminate-dead-symbols` over its `kgen.func` ops instead
+  (`mojito_dialect::transforms::eliminate_dead_symbols`, R3226), reading
+  each type, constant, and declaration as the MIR value it stands for and
+  searching it with the same `mir::SymbolTable`.
 
 - **Duplicate functions.** Before that first dead-symbol run, upstream's
   `EliminateDuplicateFunctions` keeps one of each set of identical
@@ -10383,8 +10389,9 @@ concrete verifier rejects a reference slot read as its handle.
   `SIMD[dtype, width]` result merges whatever its parameters, since every
   instance is register-passable trivial; a register of a parameter type
   (`T`) is never merged, since an instance may own memory.
-- **The seam.** `analysis::post_elaborate_program` runs each pass over
-  every concrete function but `__toplevel__`, on the driver thread after
+- **The seam.** `analysis::ConcretePipeline` is the pipeline the concrete
+  program runs through, `Optimizing` or `Mandatory`, and its `run` runs
+  each body pass over every concrete function but `__toplevel__`, on the driver thread after
   `native::mono` returns (timing counters are thread-local, and the
   elaborator runs on its own deep-stack thread). It runs under the
   `post_elaboration` `--timings` span, nested in `elaborate`, so its
@@ -10397,10 +10404,13 @@ concrete verifier rejects a reference slot read as its handle.
   `automatic-inline` relocates it as MLIR's inliner relocates an op, an
   `@always_inline` or automatic callee's sites gaining the call as their
   next frame, a `nodebug` or `builtin` callee's taking the call's location
-  alone. In the same rewrite as the post-elaboration pipeline, the driver
+  alone. After the pipeline and before its symbol passes, the driver
   resolves each op to the `(line, column, file)` constants of the site its
   `inline_count` names, saturating at the outermost
-  (`mir::resolve_source_locations` against `locations::SourceTexts`). It
+  (`mir::resolve_source_locations` against `locations::SourceTexts`). The
+  lowering through the dialects imports the op with the point of each site
+  beside it and folds it there (`resolve-source-locations`,
+  `mojito_dialect::transforms`, R3226). The resolution
   sits in the driver because only the driver holds source text: a span is
   a byte range, and the entry compiled from memory exists nowhere else.
   The VM evaluates an op a compile-time application meets to the pin's
@@ -10408,7 +10418,7 @@ concrete verifier rejects a reference slot read as its handle.
   one left for Pliron.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed
   the body, `false` being MLIR's `markAllAnalysesPreserved`, and
-  `post_elaborate_program` returns the indices of the functions some pass
+  `ConcretePipeline::run` returns the indices of the functions some pass
   changed (counter `elaborate.post_elaboration.unchanged_functions`).
   `SpecializedProgram::rewritten` runs the rewrite through
   `ConcreteMir::rewrite_bodies`, which hands it the function list as a
@@ -10421,7 +10431,8 @@ concrete verifier rejects a reference slot read as its handle.
   what the backends receive. Every count walks regions
   (`MirFunction::instruction_count`/`block_count`): a region op counts as
   one instruction beside its regions' own. No body is verified after each pass.
-- **Callers.** `CompiledProgram::concrete_mir` (behind the switch),
+- **Callers.** `CompiledProgram::{concrete_mir,
+  concrete_before_final_passes}` (behind the switch),
   `artifact::run_artifact` (`exec`, always), and
   `mojito_pliron::compile_mir` (a scalar entry requested by name, always).
   The compile-time applications the elaborator runs on the VM read the
@@ -10432,7 +10443,7 @@ concrete verifier rejects a reference slot read as its handle.
   both. What the switch never turns off is the symbol passes around the
   pipeline (§Dead symbols) and `MANDATORY_PIPELINE`, which the
   driver runs over the concrete program in their place
-  (`lower_mandatory_program`), before it resolves `kgen.source_loc`:
+  (`ConcretePipeline::Mandatory`), before it resolves `kgen.source_loc`:
   `lower-arg-conventions` (`analysis::LOWER_ARG_CONVENTIONS`), then
   `mem-2-reg` over the temporaries it leaves, as the pin runs `Mem2Reg`
   between `LowerArgConventions` and `AutomaticInline` at every level

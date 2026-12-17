@@ -13,20 +13,21 @@ use mojito::backend::pliron::kgen_to_llvm::lower_control_flow::LowerControlFlowP
 use mojito::backend::pliron::kgen_to_llvm::lower_global_pop_to_llvm::LowerGlobalPopToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_pop_to_llvm::LowerPopToLlvmPass;
-use mojito::backend::pliron::kgen_to_llvm::lower_program_to_llvm;
-use mojito::backend::pliron::kgen_to_llvm::on_each_function;
 use mojito::backend::pliron::kgen_to_llvm::type_converter::TypeConverter;
+use mojito::backend::pliron::kgen_to_llvm::{import_staged, lower_to_llvm, on_each_function};
 use mojito::backend::pliron::{
-    CompileOptions, NativeLowering, NativeModule, NativeTarget, OptLevel, PlironError, compile_mir,
+    CompileOptions, NativeLowering, NativeModule, NativeTarget, OptLevel, PlironError,
+    StagedProgram, compile_mir,
 };
-use mojito::dialect::import::import_concrete_for_lowering;
 use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+use mojito::dialect::pliron::builtin::ops::ModuleOp;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::linked_list::ContainsLinkedList;
 use mojito::dialect::pliron::op::Op;
 use mojito::dialect::pliron::operation::Operation;
 use mojito::dialect::pliron::pass::{AnalysisManager, Pass, Passes};
 use mojito::dialect::pliron::printable::Printable;
+use mojito::token::SourceSpan;
 use mojito::{CompiledProgram, Compiler};
 
 /// Lower the program at `path` through the dialects, and print the module
@@ -47,15 +48,29 @@ fn lower_source(source: &str) -> Result<String, PlironError> {
     lower_compiled(&compiled)
 }
 
+/// Import `compiled` into `ctx` and run its final passes over the
+/// `kgen.func` ops.
+fn import(ctx: &mut Context, compiled: &CompiledProgram) -> Result<ModuleOp, PlironError> {
+    mojito::dialect::register(ctx).expect("the dialects register");
+    let locate = |span: &SourceSpan| compiled.source_point(span);
+    let staged = StagedProgram {
+        program: compiled
+            .concrete_before_final_passes()
+            .expect("the program elaborates"),
+        pipeline: compiled.concrete_pipeline(),
+        exports: compiled.exports(),
+        locate: &locate,
+    };
+    import_staged(ctx, &staged, &locate).map(|(module, _)| module)
+}
+
 /// Lower `compiled` through the dialects, and print the module it lowers
 /// to.
 fn lower_compiled(compiled: &CompiledProgram) -> Result<String, PlironError> {
-    let concrete = compiled.concrete_mir().expect("the program elaborates");
-    let lowered =
-        mojito::mir::lower_memory(concrete.program.clone()).expect("the program lowers its memory");
     let target = NativeTarget::host().expect("the host is a native target");
-    let (ctx, module) =
-        lower_program_to_llvm(&lowered, &|span| compiled.source_point(span), &target, &[])?;
+    let mut ctx = Context::new();
+    let module = import(&mut ctx, compiled)?;
+    lower_to_llvm(&mut ctx, module, &target, &[])?;
     let names: Vec<String> = module
         .get_body(&ctx, 0)
         .deref(&ctx)
@@ -229,15 +244,9 @@ fn convert_through(path: &str, last: Through) -> Result<String, String> {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .expect("the program compiles");
-    let concrete = compiled.concrete_mir().expect("the program elaborates");
-    let lowered =
-        mojito::mir::lower_memory(concrete.program.clone()).expect("the program lowers its memory");
     let target = NativeTarget::host().expect("the host is a native target");
     let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let module =
-        import_concrete_for_lowering(&mut ctx, &lowered, &|span| compiled.source_point(span))
-            .expect("the program imports");
+    let module = import(&mut ctx, &compiled).expect("the program imports");
     let converter = Rc::new(
         TypeConverter::from_module(&ctx, module, &target).expect("the declarations convert"),
     );

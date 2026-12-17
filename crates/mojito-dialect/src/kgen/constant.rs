@@ -39,11 +39,10 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_common::token::SourceSpan;
 use mojito_mir::mir::Const;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::param_expr::ParamKind;
-use mojito_types::types::Ty;
+use mojito_types::types::{Ty, is_nominal_instance};
 
 use super::conformance::ATTR_KEY_VALUE;
 use super::param::value::{PayloadValue, export_value, import_value};
@@ -383,7 +382,7 @@ impl SourceLocOp {
     pub fn new(
         ctx: &mut Context,
         inline_count: Constant,
-        sites: &[SourceSpan],
+        sites: SourceSitesAttr,
         result: TypeHandle,
     ) -> Self {
         let op: Self = new_op(ctx, vec![result], Vec::new(), 0);
@@ -394,10 +393,10 @@ impl SourceLocOp {
             &ATTR_KEY_MOJITO_INLINE_COUNT_FORM,
             inline_count,
         );
-        op.get_operation().deref_mut(ctx).attributes.set(
-            ATTR_KEY_MOJITO_SOURCE_SITES.clone(),
-            SourceSitesAttr::import(sites),
-        );
+        op.get_operation()
+            .deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_SOURCE_SITES.clone(), sites);
         op
     }
 
@@ -651,7 +650,8 @@ fn is_array(ctx: &Context, ty: TypeHandle) -> bool {
     })
 }
 
-/// Whether `ty` is `Tuple[index, index, !kgen.string]`.
+/// Whether `ty` is `Tuple[index, index, !kgen.string]`, by its template's
+/// name or by a concrete instance's.
 fn is_location_tuple(ctx: &Context, ty: TypeHandle) -> bool {
     let Some(tuple) = read::<StructType>(ctx, ty) else {
         return false;
@@ -664,7 +664,7 @@ fn is_location_tuple(ctx: &Context, ty: TypeHandle) -> bool {
     else {
         return false;
     };
-    tuple.symbol == "Tuple"
+    is_nominal_instance(&tuple.symbol, LangItem::Tuple.linked())
         && line.deref(ctx).is::<IndexType>()
         && column.deref(ctx).is::<IndexType>()
         && read::<StringType>(ctx, *file).is_some()

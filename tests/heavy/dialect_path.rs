@@ -16,7 +16,7 @@ use std::path::Path;
 
 use mojito::Compiler;
 use mojito::backend::pliron::{
-    self as native, CompileOptions, DebugInfo, NativeLowering, OptLevel,
+    self as native, CompileOptions, DebugInfo, NativeLowering, OptLevel, StagedProgram,
 };
 
 use crate::support::{fixture_stdin, host_target, parallel_map, run_executable};
@@ -154,7 +154,7 @@ fn run_through_dialects(rel: &str, status: &str) -> Outcome {
         Ok(compiled) => compiled,
         Err(error) => return Outcome::Refused(format!("does not compile: {error}")),
     };
-    let concrete = match compiled.concrete_mir() {
+    let concrete = match compiled.concrete_before_final_passes() {
         Ok(concrete) => concrete,
         Err(error) => return Outcome::Refused(format!("does not elaborate: {error}")),
     };
@@ -170,7 +170,13 @@ fn run_through_dialects(rel: &str, status: &str) -> Outcome {
         trace_lifecycle: false,
         lowering: NativeLowering::Dialects,
     };
-    let mut module = match native::compile(concrete, &options) {
+    let staged = StagedProgram {
+        program: concrete,
+        pipeline: compiled.concrete_pipeline(),
+        exports: compiled.exports(),
+        locate: &|span| compiled.source_point(span),
+    };
+    let mut module = match native::compile_staged(&staged, &options) {
         Ok(module) => module,
         Err(error) => return Outcome::Refused(error.display_with_sources(&options.sources)),
     };

@@ -19,6 +19,7 @@ use crate::mir::{
 };
 use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::member_table_name;
+use mojito_types::ct::CtValue;
 use mojito_types::symbol_ref::{SYMBOL_REF, SymbolRef};
 use mojito_types::types::{Ty, mentions};
 use serde::Serialize;
@@ -98,6 +99,45 @@ impl<'t> SymbolTable<'t> {
         uses
     }
 
+    /// The symbols the constant `k` names, the functions a closed value
+    /// holds included.
+    pub fn constant_uses(&self, k: &Const) -> Vec<&'t str> {
+        let mut uses = self.uses(k);
+        if let Const::Value(value) = k {
+            uses.extend(self.closed_function_uses(value));
+        }
+        uses
+    }
+
+    /// The symbols the struct `declaration` names: in its declaration, and
+    /// in the types of its fields, as a body's register types name theirs,
+    /// so a field's closed `SIMD` keeps its member table.
+    pub fn struct_uses(&mut self, declaration: &MirStructDeclaration) -> Vec<&'t str> {
+        let mut uses = self.uses(declaration);
+        for (_, ty) in &declaration.fields {
+            uses.extend(self.type_uses(ty));
+        }
+        uses
+    }
+
+    /// The symbols the type `ty` names, walked once per table.
+    pub fn type_uses(&mut self, ty: &Ty) -> &[&'t str] {
+        if !self.types.contains_key(ty) {
+            let mut uses = self.uses(ty);
+            uses.extend(self.member_table_uses(ty));
+            self.types.insert(ty.clone(), uses);
+        }
+        &self.types[ty]
+    }
+
+    /// The table's symbol `name`, when it holds one.
+    pub fn lookup(&self, name: &str) -> Option<&'t str> {
+        if self.lengths & length_bit(name) == 0 {
+            return None;
+        }
+        self.names.get(name).copied()
+    }
+
     /// The functions the closed constants of `block`, its regions
     /// included, hold: a constant aggregate's leaf, and a static array of a
     /// function type (a pack of callables' values, a `pop.global_constant`
@@ -118,12 +158,7 @@ impl<'t> SymbolTable<'t> {
                 ..
             } = &**instruction
             {
-                uses.extend(
-                    value
-                        .func_symbols()
-                        .into_iter()
-                        .filter_map(|function| self.lookup(&function.symbol)),
-                );
+                uses.extend(self.closed_function_uses(value));
             }
             for region in crate::mir::instruction_regions(instruction) {
                 self.function_list_uses(region, uses);
@@ -131,25 +166,13 @@ impl<'t> SymbolTable<'t> {
         }
     }
 
-    /// The symbols the struct `declaration` names: in its declaration, and
-    /// in the types of its fields, as a body's register types name theirs,
-    /// so a field's closed `SIMD` keeps its member table.
-    pub fn struct_uses(&mut self, declaration: &MirStructDeclaration) -> Vec<&'t str> {
-        let mut uses = self.uses(declaration);
-        for (_, ty) in &declaration.fields {
-            uses.extend(self.type_uses(ty));
-        }
-        uses
-    }
-
-    /// The symbols the type `ty` names, walked once per table.
-    fn type_uses(&mut self, ty: &Ty) -> &[&'t str] {
-        if !self.types.contains_key(ty) {
-            let mut uses = self.uses(ty);
-            uses.extend(self.member_table_uses(ty));
-            self.types.insert(ty.clone(), uses);
-        }
-        &self.types[ty]
+    /// The functions the closed value `value` holds, each a symbol constant
+    /// it spells as its name.
+    fn closed_function_uses(&self, value: &CtValue) -> impl Iterator<Item = &'t str> {
+        value
+            .func_symbols()
+            .into_iter()
+            .filter_map(|function| self.lookup(&function.symbol))
     }
 
     /// The member-table declarations the closed `SIMD` types, the string
@@ -177,13 +200,6 @@ impl<'t> SymbolTable<'t> {
             .filter_map(|name| self.lookup(&name))
             .chain(template)
             .collect()
-    }
-
-    fn lookup(&self, name: &str) -> Option<&'t str> {
-        if self.lengths & length_bit(name) == 0 {
-            return None;
-        }
-        self.names.get(name).copied()
     }
 }
 

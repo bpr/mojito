@@ -38,12 +38,14 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_common::token::SourceSpan;
+use mojito_mir::mir::SourcePoint;
 
 use super::OptionalName;
 use crate::hlcf::ops::new_op;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::SimdType;
 use crate::lit::types::{RefType, StructType};
+use crate::location::Locate;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::read;
 
@@ -94,9 +96,11 @@ pub enum PayloadConstForm {
 
 /// `mojito.source_sites<[…]>`: a `kgen.source_loc`'s call-site chain.
 ///
-/// The chain is innermost first, as MIR's `SourceLoc::location` holds it. Upstream's
-/// chain is the op's `callsite(callee at caller)` location; a Pliron op's
-/// location here is its result register's span, as every op's is.
+/// The chain is innermost first, as MIR's `SourceLoc::location` holds it,
+/// each site with the point it reports. Upstream's chain is the op's
+/// `callsite(callee at caller)` location, whose `FileLineColLoc`s are the
+/// points; a Pliron op's location here is its result register's span, as
+/// every op's is.
 #[pliron_attr(
     name = "mojito.source_sites",
     format = "`<[` vec($0, CharSpace(`,`)) `]>`",
@@ -108,12 +112,13 @@ pub enum PayloadConstForm {
 pub struct SourceSitesAttr(pub Vec<PayloadSite>);
 
 impl SourceSitesAttr {
-    /// The chain `sites`.
-    pub fn import(sites: &[SourceSpan]) -> Self {
+    /// The chain `sites`, each at the point `locate` places it.
+    pub fn import(sites: &[SourceSpan], locate: Locate<'_>) -> Self {
         Self(
             sites
                 .iter()
                 .map(|site| PayloadSite {
+                    point: PayloadPoint::import(locate(site)),
                     path: site.source.as_deref().map_or(OptionalName::Absent, |path| {
                         OptionalName::Some(path.to_string())
                     }),
@@ -124,8 +129,8 @@ impl SourceSitesAttr {
         )
     }
 
-    /// The chain, as MIR spells it; `None` when an offset does not fit
-    /// the host.
+    /// The chain, as MIR spells it, its points dropped; `None` when an
+    /// offset does not fit the host.
     pub fn export(&self) -> Option<Vec<SourceSpan>> {
         self.0
             .iter()
@@ -146,13 +151,51 @@ impl SourceSitesAttr {
     }
 }
 
-/// One call site: its file, when MIR names one, and its byte offsets.
-#[format("`<` $path `, ` $start `, ` $end `>`")]
+/// One call site: its file, when MIR names one, its byte offsets, and the
+/// point it reports.
+#[format("`<` $path `, ` $start `, ` $end `, ` $point `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct PayloadSite {
     pub path: OptionalName,
     pub start: u64,
     pub end: u64,
+    pub point: PayloadPoint,
+}
+
+/// The point a call site reports ([`SourcePoint`]), or that no source text
+/// places it.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub enum PayloadPoint {
+    Unplaced,
+    #[format("`<` $line `, ` $column `, ` $file `>`")]
+    At {
+        line: i64,
+        column: i64,
+        file: String,
+    },
+}
+
+impl PayloadPoint {
+    /// The payload of `point`.
+    pub fn import(point: Option<SourcePoint>) -> Self {
+        point.map_or(Self::Unplaced, |SourcePoint { line, column, file }| {
+            Self::At { line, column, file }
+        })
+    }
+
+    /// The point the site reports, [`SourcePoint::unknown`] when none
+    /// places it.
+    pub fn reported(&self) -> SourcePoint {
+        match self {
+            Self::Unplaced => SourcePoint::unknown(),
+            Self::At { line, column, file } => SourcePoint {
+                line: *line,
+                column: *column,
+                file: file.clone(),
+            },
+        }
+    }
 }
 
 /// `mojito.store_to_mem`: move operand 0 into compile-time memory and
