@@ -248,7 +248,7 @@ pub fn lower_ty(
 
 /// The address-space slot of a `Pointer`, a `!kgen.pointer`, a `!lit.ref`,
 /// or a reference.
-pub(super) fn address_space_slot(ty: &Ty) -> Option<AddressSpaceSlot> {
+pub fn address_space_slot(ty: &Ty) -> Option<AddressSpaceSlot> {
     match ty.kind() {
         TyKind::Ref(reference) => Some(reference.address_space.clone()),
         kind => kind.pointer_address_space(),

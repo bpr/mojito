@@ -3,7 +3,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::{SimdDtype, SimdWidth};
 
 impl FnLowering<'_> {
     /// The bound operand value of one argument at its expected lowered type.
@@ -601,17 +600,5 @@ impl FnLowering<'_> {
         let storage = self.value_storage(ctx, ty, *layout);
         self.copy_value(ctx, storage, value, ty, *layout, dest);
         storage
-    }
-}
-
-/// The lane type and width of a value that lowers to a whole LLVM vector,
-/// a `SIMD` read as its `!kgen.simd` storage as LLVM translation sees it:
-/// width-one aliases are scalars and never take the vector-storage path.
-fn multi_lane_simd(ty: &Ty) -> Option<(Dtype, usize)> {
-    match mojito_types::types::kgen_simd_slots(mojito_types::types::storage_ty(ty).kind()) {
-        Some((SimdDtype::Known(dtype), SimdWidth::Known(width))) if width > 1 => {
-            Some((dtype, width as usize))
-        }
-        _ => None,
     }
 }

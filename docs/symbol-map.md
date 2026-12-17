@@ -2965,8 +2965,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`CompileOptions::lowering`, the CLI's `--native-lowering`), exporting
   every entry but the `main` and `__toplevel__` the executable wrapper
   calls, and `tests/heavy/dialect_path.rs` runs the parity manifest's
-  fixtures through it, under the `DIALECT_RUNS` ratchet and the
-  `REFUSALS` causes, each owned by an open entry; `lower_kgen_to_llvm::{LowerKgenToLlvmPass,
+  fixtures through it, under the `DIALECT_RUNS` ratchet, the
+  `REFUSALS` causes, and the `DIVERGENCES` fixtures, each owned by an
+  open entry; `lower_kgen_to_llvm::{LowerKgenToLlvmPass,
   PASS_NAME}` is upstream's `lower-kgen-to-llvm`,
   `lower_global_pop_to_llvm::{LowerGlobalPopToLlvmPass, PASS_NAME}` its
   `lower-global-pop-to-llvm`, which lowers `pop.global_constant` and the
@@ -2987,7 +2988,19 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   and `lower/ctors.rs` do (`lower_pop_to_llvm/memory.rs`), and the
   `pop.simd` ops, `pop.bitcast`, and the lane ops over multi-lane lanes as
   `lower/simd.rs` does, as LLVM vectors loaded from and stored to the
-  values' storage (`lower_pop_to_llvm/simd.rs`), and
+  values' storage (`lower_pop_to_llvm/simd.rs`, beside
+  `pop.call_llvm_intrinsic`, called as `lower_llvm_intrinsic` calls it),
+  the atomic ops as `lower/atomics.rs` builds LLVM's atomics, over its
+  `lower::{closed_ordering, sync_scope, llvm_ordering, rmw_kind,
+  scalar_bytes, atomic_element}` (`lower_pop_to_llvm/atomics.rs`), and
+  `pop.external_call` as `lower/externs.rs` calls its libc callee, over
+  `lower::{c_function_type, c_result_signed}`, declaring each callee once
+  in the module by `llvm_lowering_utils::declare_function`
+  (`lower_pop_to_llvm/externs.rs`); every pass loads and stores a value
+  through an address by `llvm_lowering_utils::{load_value, store_value}`,
+  which copy it as the MIR lowering's `copy_value` does
+  (`llvm_lowering_utils::copy_value`, a multi-lane SIMD value by
+  `lower::multi_lane_simd` one vector load and store), and
   `lower_control_flow::{LowerControlFlowPass, PASS_NAME}` its
   `lower-control-flow`, which lowers the structured region ops and
   `lit.try` to blocks and branches by `hlcf::control_flow_tree`, copying

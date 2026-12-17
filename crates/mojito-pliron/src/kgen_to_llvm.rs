@@ -26,7 +26,8 @@
 //!    MLIR's `index` ops, the `mojito.not` gap, the scalar and zero-sized
 //!    constants, the memory, address, and `pop.array` ops, and the
 //!    `pop.simd` ops and the lane ops over multi-lane lanes as LLVM
-//!    vectors.
+//!    vectors, the atomic ops, `pop.external_call`, and
+//!    `pop.call_llvm_intrinsic`.
 //! 5. `lower-control-flow` ([`lower_control_flow`]): the structured
 //!    `hlcf` region ops and `lit.try`, with their branching terminators,
 //!    to blocks and branches.

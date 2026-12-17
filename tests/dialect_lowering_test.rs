@@ -86,26 +86,33 @@ fn the_empty_program_lowers_to_llvm() {
     assert!(!module.contains("unrealized_conversion_cast"), "{module}");
 }
 
-/// A program printing a line holds ops no pass converts yet, so it is
-/// refused, naming one; its constants all convert (R3192).
+/// `R3195`'s probe: a program printing a line lowers whole, its atomic
+/// reference counts to `llvm.atomicrmw`.
 #[test]
-fn a_program_that_prints_is_refused_by_name() {
-    let error = lower("assets/ok/hello_world.mojo").unwrap_err();
+fn a_program_that_prints_lowers_to_llvm() {
+    let module = lower("assets/ok/hello_world.mojo").unwrap();
+    assert!(module.contains("llvm.atomicrmw"), "{module}");
+    assert!(!module.contains("unrealized_conversion_cast"), "{module}");
+}
+
+/// A program holding an op no pass converts yet is refused, naming it: a
+/// `Variant`'s ops are R3208's.
+#[test]
+fn a_program_holding_a_variant_is_refused_by_name() {
+    let error = lower_source(VARIANT_PROGRAM).unwrap_err();
     let PlironErrorKind::Unsupported { construct } = &error.kind else {
         panic!("refused other than by name: {error}");
     };
     assert!(
-        construct.starts_with('`')
+        construct.starts_with("`pop.variant_bitcast`")
             && construct.ends_with("`, which no pass of the lowering to LLVM converts"),
         "{error}"
     );
-    for constant in [
-        "`kgen.param_constant`",
-        "`kgen.is_run_in_comptime_interpreter`",
-    ] {
-        assert!(!construct.contains(constant), "{error}");
-    }
 }
+
+/// A program holding a `Variant`, whose ops no pass converts yet (R3208).
+const VARIANT_PROGRAM: &str = "from std.utils import Variant\n\ndef main():\n    \
+    var value = Variant[Int, String](7)\n    print(value[Int])\n";
 
 /// `R3188`'s probe: a call of a function the program defines lowers to an
 /// `llvm.call` of its `llvm.func`, and the casts at both ends reconcile.
@@ -182,8 +189,8 @@ fn a_jit_entry_is_exported_through_the_dialects() {
 /// (decision 8).
 #[test]
 fn a_native_compile_through_the_dialects_refuses_by_name() {
-    let Err(error) = compile_through_dialects("def main():\n    print(1)\n", &["main"]) else {
-        panic!("a program that prints lowers through the dialects");
+    let Err(error) = compile_through_dialects(VARIANT_PROGRAM, &["main"]) else {
+        panic!("a program holding a `Variant` lowers through the dialects");
     };
     assert!(
         error

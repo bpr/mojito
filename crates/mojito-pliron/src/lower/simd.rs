@@ -1857,9 +1857,3 @@ fn lane_mangle(dtype: Dtype, shape: Option<usize>) -> String {
         None => lane_suffix(dtype),
     }
 }
-
-/// LLVM's overloaded-intrinsic suffix for a `<width x lane>` vector
-/// (`v4i32`, `v8f32`, `v16i1`).
-fn simd_mangle(dtype: Dtype, width: usize) -> String {
-    format!("v{width}{}", lane_suffix(dtype))
-}

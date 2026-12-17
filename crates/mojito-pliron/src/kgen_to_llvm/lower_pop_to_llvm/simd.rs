@@ -23,7 +23,14 @@
 //!   `.or` over the lanes, a width-one vector its lane;
 //! - a lane op, `pop.cmp`, `pop.neg`, `mojito.not`, or `pop.cast` computes
 //!   vectors of its result's width ([`Site::lanes`]) by the scalar
-//!   lowering of [`super::arith`].
+//!   lowering of [`super::arith`];
+//! - `pop.call_llvm_intrinsic` calls its intrinsic over each operand's
+//!   vector or lane, its name mangled by the overloaded operands' and
+//!   result's types, as `lower_llvm_intrinsic` calls it: a flag operand is
+//!   the `immarg` `false`, `llvm.donothing`, `llvm.trap`, and
+//!   `llvm.assume` return nothing, and a result LLVM translation sees as a
+//!   literal struct (a `_RegisterPackType`'s) stores each element's vector
+//!   at its offset in fresh storage.
 
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
@@ -36,27 +43,33 @@ use pliron::value::Value;
 use pliron_llvm::attributes::{FCmpPredicateAttr, FastmathFlagsAttr, ICmpPredicateAttr};
 use pliron_llvm::op_interfaces::{AlignableOpInterface, CastOpInterface, FastMathFlags};
 use pliron_llvm::ops::{
-    BitcastOp, CallIntrinsicOp, ExtractElementOp, FCmpOp, FPToSIOp, InsertElementOp, LoadOp,
-    PoisonOp, SelectOp, ShuffleVectorOp, StoreOp,
+    BitcastOp, CallIntrinsicOp, ExtractElementOp, ExtractValueOp, FCmpOp, FPToSIOp,
+    InsertElementOp, LoadOp, PoisonOp, SelectOp, ShuffleVectorOp, StoreOp,
 };
-use pliron_llvm::types::{FuncType, VectorType, VectorTypeKind};
+use pliron_llvm::types::{
+    FuncType, StructLayout, StructType as LlvmStructType, VectorType, VectorTypeKind, VoidType,
+};
 
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_dialect::hlcf::ops::IfOp;
+use mojito_dialect::kgen::constant::export_constant;
 use mojito_dialect::kgen::types::SimdWidthSlot;
+use mojito_dialect::pop::call::CallLlvmIntrinsicOp;
 use mojito_dialect::pop::scalar::{Lanes, simd_lanes};
 use mojito_dialect::pop::simd::{ShuffleOp, export_mask};
+use mojito_mir::mir::Const;
 use mojito_native::native::layout::Layout;
-use mojito_types::types::{LaneMask, canonical_simd_ty};
+use mojito_types::llvm_intrinsic::{LlvmIntrinsic, OverloadSlot};
+use mojito_types::types::{LaneMask, Ty, TyKind, canonical_simd_ty};
 use pliron::builtin::attributes::StringAttr;
 
 use super::super::constants::scalar_constant;
 use super::super::llvm_lowering_utils::{
-    cast, entry_storage, insert, integer, pointer, yielding_block,
+    byte_offset, cast, entry_storage, insert, integer, pointer, yielding_block,
 };
 use super::{Form, Site, i1};
 use crate::TrapCategory;
-use crate::lower::{LowerTy, ScalarTy, lane_suffix};
+use crate::lower::{LowerTy, ScalarTy, lane_suffix, simd_dims, simd_mangle};
 
 impl Site<'_, '_> {
     /// The value a `pop.simd` op or `pop.bitcast` computes.
@@ -76,6 +89,120 @@ impl Site<'_, '_> {
             (Form::Reduce(operator), [vector]) => self.reduce(ctx, operator, *vector),
             _ => Err(self.refuse(ctx, "whose operands its form does not take")),
         }
+    }
+
+    /// `pop.call_llvm_intrinsic` over `args`: the intrinsic's call, its
+    /// result stored as the op's result holds it, `None` for an intrinsic
+    /// that returns nothing.
+    pub(super) fn lower_llvm_intrinsic(
+        &mut self,
+        ctx: &mut Context,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        let intrinsic = Operation::get_op::<CallLlvmIntrinsicOp>(self.op, ctx)
+            .and_then(|call| call.intrinsic(ctx))
+            .map(|name| export_constant(ctx, self.converter.params(), &name))
+            .transpose()?;
+        let Some(intrinsic) = intrinsic.as_ref().and_then(Const::llvm_intrinsic) else {
+            return Err(self.refuse(
+                ctx,
+                &format!("of the LLVM intrinsic `{intrinsic:?}` outside the subset"),
+            ));
+        };
+        let yields = self.op.deref(ctx).get_num_results() == 1;
+        match (intrinsic, args) {
+            (LlvmIntrinsic::Donothing | LlvmIntrinsic::Trap, []) if !yields => {
+                self.call_void(ctx, intrinsic.name(), Vec::new());
+                return Ok(None);
+            }
+            (LlvmIntrinsic::Assume, [condition]) if !yields => {
+                let condition = self.scalar(ctx, *condition, ScalarTy::of_dtype(Dtype::Bool));
+                self.call_void(ctx, intrinsic.name(), vec![condition]);
+                return Ok(None);
+            }
+            _ if !yields => {
+                return Err(self.refuse(ctx, &format!("of `{}` with no result", intrinsic.name())));
+            }
+            _ => {}
+        }
+        let result = self.op.deref(ctx).get_result(0).get_type(ctx);
+        let result_ty = self.converter.ty(ctx, result)?;
+        let elements = match self
+            .converter
+            .declarations()
+            .translated_intrinsic_type(&result_ty)
+            .kind()
+        {
+            TyKind::Tuple(elements) => Some(elements.clone()),
+            _ => None,
+        };
+        let shape = match &elements {
+            Some(elements) => elements.first().and_then(intrinsic_shape),
+            None => intrinsic_shape(&result_ty),
+        };
+        let Some(shape) = shape else {
+            return Err(self.refuse(ctx, "over values no `!kgen.simd` types"));
+        };
+        let mut shapes = Vec::with_capacity(args.len());
+        let mut values = Vec::with_capacity(args.len());
+        for (position, arg) in args.iter().enumerate() {
+            if intrinsic.is_flag(position) {
+                values.push(integer(ctx, self.rewriter, &self.loc, 1, 0));
+                shapes.push(None);
+                continue;
+            }
+            let ty = self.converter.ty(ctx, arg.get_type(ctx))?;
+            let Some((dtype, width)) = intrinsic_shape(&ty) else {
+                return Err(self.refuse(ctx, "over values no `!kgen.simd` types"));
+            };
+            values.push(self.vector_or_lane(ctx, *arg, dtype, width)?);
+            shapes.push(Some((dtype, width)));
+        }
+        let lane_ty = shape_ty(ctx, shape);
+        let return_ty = match &elements {
+            Some(elements) => LlvmStructType::get_unnamed(
+                ctx,
+                (vec![lane_ty; elements.len()], StructLayout::Unpacked),
+            )
+            .into(),
+            None => lane_ty,
+        };
+        let mut name = intrinsic.name().to_string();
+        for slot in intrinsic.overloads() {
+            let overloaded = match slot {
+                OverloadSlot::Result => Some(shape),
+                OverloadSlot::Operand(position) => shapes.get(*position).copied().flatten(),
+            };
+            let Some((dtype, width)) = overloaded else {
+                return Err(self.refuse(
+                    ctx,
+                    &format!("of `{}` overloaded on a flag operand", intrinsic.name()),
+                ));
+            };
+            name.push('.');
+            name.push_str(&if width > 1 {
+                simd_mangle(dtype, width as usize)
+            } else {
+                lane_suffix(dtype)
+            });
+        }
+        let value = self.call(ctx, &name, return_ty, values);
+        if let Some(elements) = elements {
+            return self.store_elements(ctx, &elements, value).map(Some);
+        }
+        if shape.1 == 1 {
+            return Ok(Some(value));
+        }
+        let LowerTy::Aggregate { layout, .. } =
+            self.converter.lower(ctx, &self.function, result)?
+        else {
+            return Err(self.refuse(ctx, "whose multi-lane result no storage holds"));
+        };
+        let entry = self.entry(ctx)?;
+        let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, layout);
+        let align = self.lane_align(ctx, shape.0)?;
+        self.store_at(ctx, value, storage, align);
+        Ok(Some(storage))
     }
 
     /// A lane op over multi-lane lanes: its lanes computed as vectors of
@@ -387,6 +514,51 @@ impl Site<'_, '_> {
         self.push(ctx, op)
     }
 
+    /// The call of the LLVM intrinsic `name` over `operands`, returning
+    /// nothing.
+    fn call_void(&mut self, ctx: &mut Context, name: &str, operands: Vec<Value>) {
+        let params = operands.iter().map(|value| value.get_type(ctx)).collect();
+        let void = VoidType::get(ctx).to_handle();
+        let fn_ty = FuncType::get(ctx, void, params, false);
+        let op = CallIntrinsicOp::new(ctx, StringAttr::new(name.to_string()), fn_ty, operands)
+            .get_operation();
+        insert(ctx, self.rewriter, op, &self.loc);
+    }
+
+    /// Each vector of an intrinsic's literal-struct result `value` stored
+    /// at its offset in fresh storage laid out as `elements`, as
+    /// `store_struct_result` stores them.
+    fn store_elements(
+        &mut self,
+        ctx: &mut Context,
+        elements: &[Ty],
+        value: Value,
+    ) -> Result<Value> {
+        let composed = self
+            .converter
+            .layout()
+            .struct_layout(elements)
+            .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?;
+        let entry = self.entry(ctx)?;
+        let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, composed.layout);
+        for (index, (element, offset)) in elements.iter().zip(&composed.offsets).enumerate() {
+            let Some((dtype, _)) = intrinsic_shape(element) else {
+                return Err(self.refuse(
+                    ctx,
+                    &format!("of a struct result element of type `{element}`"),
+                ));
+            };
+            let position = u32::try_from(index).unwrap_or(u32::MAX);
+            let extract = ExtractValueOp::new(ctx, value, vec![position])
+                .map_err(|error| self.refuse(ctx, &format!("of a struct result ({error})")))?;
+            let lanes = self.push(ctx, extract.get_operation());
+            let address = byte_offset(ctx, self.rewriter, &self.loc, storage, *offset);
+            let align = self.lane_align(ctx, dtype)?;
+            self.store_at(ctx, lanes, address, align);
+        }
+        Ok(storage)
+    }
+
     /// `value`'s lanes as a vector, a width-one value's lane lifted to a
     /// one-lane one, as `simd_operand_vector` reads a shuffle's operand.
     fn vector_operand(
@@ -574,6 +746,25 @@ pub(super) const fn vector_lane(dtype: Dtype) -> ScalarTy {
 /// native ABI holds as its storage's address.
 pub(super) fn is_multi_lane(ctx: &Context, ty: TypeHandle) -> bool {
     simd_lanes(ctx, ty).is_some_and(|(width, _)| width != SimdWidthSlot::Known(1))
+}
+
+/// The dtype and width of an intrinsic's operand or result of type `ty`,
+/// as `lower_llvm_intrinsic` reads a register's: a `!kgen.simd`, or a
+/// `Bool`, `llvm.expect`'s, as one `bool` lane.
+fn intrinsic_shape(ty: &Ty) -> Option<(Dtype, u32)> {
+    simd_dims(ty)
+        .and_then(|(dtype, width)| Some((dtype, u32::try_from(width).ok()?)))
+        .or_else(|| ty.is_bool().then_some((Dtype::Bool, 1)))
+}
+
+/// The LLVM type of an intrinsic's operand or result of `shape`: a vector
+/// of its lanes, or the lane.
+fn shape_ty(ctx: &Context, (dtype, width): (Dtype, u32)) -> TypeHandle {
+    if width > 1 {
+        vector_ty(ctx, dtype, width)
+    } else {
+        ScalarTy::of_dtype(dtype).handle(ctx)
+    }
 }
 
 /// `<width x lane>` of `dtype`'s compute lane.

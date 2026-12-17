@@ -11,7 +11,7 @@
 //! - `pop.load` reads the value its address holds and `pop.store` writes
 //!   one ([`load_value`], [`store_value`]): a scalar loaded or stored, an
 //!   aggregate's bytes copied. An atomic access, one carrying an
-//!   `ordering`, is R3195's and stays for the legality check.
+//!   `ordering`, is [`super::atomics`]'s.
 //! - `pop.array_gep` and `pop.offset` are the address `index` elements on,
 //!   by an `i8` GEP of `index * size`, checking nothing, as upstream's GEP
 //!   does not: an access through a `pop.offset` checks its pointer
@@ -100,6 +100,31 @@ impl Site<'_, '_> {
             _ => return Err(self.refuse(ctx, "whose operands its form does not take")),
         };
         Ok(Some(value))
+    }
+
+    /// `value` cast to the type the converter gives it.
+    pub(super) fn operand(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let ty = self.convert(ctx, value.get_type(ctx))?;
+        Ok(cast(ctx, self.rewriter, &self.loc, value, ty))
+    }
+
+    /// The address `value` holds, cast to its `ptr`.
+    pub(super) fn address(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let address = self.operand(ctx, value)?;
+        if address
+            .get_type(ctx)
+            .deref(ctx)
+            .downcast_ref::<PointerType>()
+            .is_none()
+        {
+            return Err(self.refuse(ctx, "through a value no address holds"));
+        }
+        Ok(address)
+    }
+
+    /// How the native ABI holds a value of the dialect type `ty`.
+    pub(super) fn lowered(&self, ctx: &Context, ty: TypeHandle) -> Result<LowerTy> {
+        self.converter.lower(ctx, &self.function, ty)
     }
 
     /// `pop.stack_allocation`: entry storage of its element's layout.
@@ -244,31 +269,6 @@ impl Site<'_, '_> {
         let address = byte_offset(ctx, self.rewriter, &self.loc, storage, stride * index);
         store_value(ctx, self.rewriter, &self.loc, value, address, &lowered);
         Ok(storage)
-    }
-
-    /// `value` cast to the type the converter gives it.
-    fn operand(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let ty = self.convert(ctx, value.get_type(ctx))?;
-        Ok(cast(ctx, self.rewriter, &self.loc, value, ty))
-    }
-
-    /// The address `value` holds, cast to its `ptr`.
-    fn address(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let address = self.operand(ctx, value)?;
-        if address
-            .get_type(ctx)
-            .deref(ctx)
-            .downcast_ref::<PointerType>()
-            .is_none()
-        {
-            return Err(self.refuse(ctx, "through a value no address holds"));
-        }
-        Ok(address)
-    }
-
-    /// How the native ABI holds a value of the dialect type `ty`.
-    fn lowered(&self, ctx: &Context, ty: TypeHandle) -> Result<LowerTy> {
-        self.converter.lower(ctx, &self.function, ty)
     }
 
     /// How the native ABI holds a value of the MIR type `ty`.

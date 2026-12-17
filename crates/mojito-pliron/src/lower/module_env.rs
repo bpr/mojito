@@ -143,13 +143,7 @@ impl ModuleShared {
         if let Some(ty) = self.extern_types.get(row.name) {
             return *ty;
         }
-        let ret = super::externs::c_type(ctx, row.ret);
-        let params = row
-            .params
-            .iter()
-            .map(|kind| super::externs::c_type(ctx, *kind))
-            .collect();
-        let func_ty = FuncType::get(ctx, ret, params, row.variadic());
+        let func_ty = super::externs::c_function_type(ctx, row);
         let identifier: Identifier = row
             .name
             .try_into()

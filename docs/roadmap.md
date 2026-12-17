@@ -525,6 +525,13 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Lever: make a `pointer.convert` from a pointer to a reference a root
     of its own in `track_offset_results`, the pointer it converts being
     the base its uses check.
+  - The lowering through the dialects has the same gap: its
+    `guard-pointer-offsets` (`kgen_to_llvm/guard_pointer_offsets.rs`)
+    follows the MIR lowering's roots, so the fix makes
+    `mojito.pointer_convert` a root there too.
+  - Probe: the fixture is the one row of `DIVERGENCES` in
+    `tests/heavy/dialect_path.rs`; delete it when the fixture traps
+    through the dialects.
   - An address carried out of its region (a loop argument, an `if`
     result) or returned is not followed either, since a stale one carried
     but never accessed must not trap. A `pop.offset` over it, or a `select`
@@ -1158,25 +1165,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3195 No pass lowers an atomic or a foreign call**
-
-  `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, an atomic `pop.load`
-  or `pop.store`, `pop.external_call`, and `pop.call_llvm_intrinsic` stay
-  in the body.
-  - Convert each as `lower/atomics.rs` and `lower/externs.rs` do, declaring
-    each external symbol once in the module.
-  - Probe: `--native-lowering dialects` refuses 1,950 of the 2,178
-    parity fixtures first for these ops (2026-12-16): `pop.external_call`
-    in 1,082, among them `assets/ok/pointer_address_space_shared.mojo`;
-    `pop.atomic_rmw` in 851, among them `assets/ok/hello_world.mojo`;
-    and `pop.call_llvm_intrinsic` in 17.
-  - Sweep: the `pop.atomic_rmw`, `pop.call_llvm_intrinsic`, and
-    `pop.external_call` rows of `REFUSALS` in
-    `tests/heavy/dialect_path.rs` name this entry. Delete each, and bump
-    `DIALECT_RUNS`, when no fixture is refused for it.
-  - Depends on R3187.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3208 No lowering pass converts a `Variant` op**
 
   `kgen.variant_create`, `kgen.variant_get`, `kgen.variant_is`,
@@ -1196,6 +1184,9 @@ release carries it.
     `kgen.variant_create` in 5, among them
     `assets/ok/variant_nominal_string_payload.mojo`; and
     `mojito.variant_tag` in one.
+  - Probe: after R3195 it refuses 27, the 12 more an atomic or foreign
+    call hid among them, and they are the only parity fixtures that
+    elaborate and are still refused.
   - Sweep: the `pop.variant_bitcast`, `kgen.variant_create`, and
     `mojito.variant_tag` rows of `REFUSALS` in
     `tests/heavy/dialect_path.rs` name this entry. Delete each, and bump

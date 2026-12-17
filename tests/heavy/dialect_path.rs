@@ -7,9 +7,10 @@
 //! `O0` executable, which must run as its row pins the MIR path's: the VM's
 //! stdout and stderr and exit 0, or the VM's trap category and stderr. A
 //! program the pipeline refuses, or one that does not elaborate, must be
-//! refused for a cause [`REFUSALS`] names. Step 3's exit criteria 1 and 2
-//! are met when [`REFUSALS`] is empty and [`DIALECT_RUNS`] counts every
-//! row.
+//! refused for a cause [`REFUSALS`] names. A program that runs other than
+//! its row pins must be one [`DIVERGENCES`] names. Step 3's exit criteria 1
+//! and 2 are met when both lists are empty and [`DIALECT_RUNS`] counts
+//! every row.
 
 use std::path::Path;
 
@@ -23,16 +24,13 @@ use crate::{vm_run, vm_trap};
 
 /// The fixtures whose run through the dialects matches their parity row.
 /// A fixture that starts to lower bumps it.
-const DIALECT_RUNS: usize = 3;
+const DIALECT_RUNS: usize = 2_146;
 
 /// Each cause the pipeline refuses a parity fixture for, as a text its
 /// refusal holds, with the open roadmap entry that owns it. A cause no
 /// fixture is refused for any more fails the sweep until its row is
 /// deleted.
 const REFUSALS: &[(&str, &str)] = &[
-    ("`pop.atomic_rmw`", "R3195"),
-    ("`pop.call_llvm_intrinsic`", "R3195"),
-    ("`pop.external_call`", "R3195"),
     ("`pop.variant_bitcast`", "R3208"),
     ("`kgen.variant_create`", "R3208"),
     ("`mojito.variant_tag`", "R3208"),
@@ -40,6 +38,17 @@ const REFUSALS: &[(&str, &str)] = &[
     ("passes no result slot", "R3180"),
     ("_DictEntryIter", "R3204"),
     ("Span$mono$Vtrue", "R3205"),
+];
+
+/// Each fixture that lowers but runs other than its parity row pins, with
+/// the open roadmap entry that owns the difference. A fixture that runs as
+/// its row pins fails the sweep until its row is deleted.
+const DIVERGENCES: &[(&str, &str)] = &[
+    // Neither native path checks a dereference no `pop.offset` computes.
+    (
+        "assets/runtime_error/allocation_use_after_dealloc.mojo",
+        "R2896",
+    ),
 ];
 
 #[test]
@@ -53,8 +62,17 @@ fn the_parity_manifest_runs_through_the_dialects() {
     let mut causes = vec![false; REFUSALS.len()];
     let mut runs = 0;
     for (rel, outcome) in &outcomes {
+        let diverges = DIVERGENCES.iter().find(|(fixture, _)| fixture == rel);
         match outcome {
-            Outcome::Ran => runs += 1,
+            Outcome::Ran => {
+                runs += 1;
+                if let Some((_, owner)) = diverges {
+                    problems.push(format!(
+                        "{rel} runs as its row pins ({owner}); delete its `DIVERGENCES` row"
+                    ));
+                }
+            }
+            Outcome::Diverged(_) if diverges.is_some() => {}
             Outcome::Diverged(detail) => {
                 problems.push(format!(
                     "{rel}: the run through the dialects diverges: {detail}"

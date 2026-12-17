@@ -160,6 +160,18 @@ pub fn simd_dims(ty: &Ty) -> Option<(Dtype, i64)> {
     }
 }
 
+/// The lane type and width of a value that lowers to a whole LLVM vector,
+/// a `SIMD` read as its `!kgen.simd` storage as LLVM translation sees it:
+/// width-one aliases are scalars and never take the vector-storage path.
+pub fn multi_lane_simd(ty: &Ty) -> Option<(Dtype, usize)> {
+    match mojito_types::types::kgen_simd_slots(mojito_types::types::storage_ty(ty).kind()) {
+        Some((SimdDtype::Known(dtype), SimdWidth::Known(width))) if width > 1 => {
+            Some((dtype, width as usize))
+        }
+        _ => None,
+    }
+}
+
 /// Map a checked type to its scalar lowering, or reject it.
 pub fn scalar_type(
     function: &str,
@@ -271,6 +283,12 @@ pub const fn no_overflow_flags() -> IntegerOverflowFlagsAttr {
         nsw: false,
         nuw: false,
     }
+}
+
+/// LLVM's overloaded-intrinsic suffix for a `<width x lane>` vector
+/// (`v4i32`, `v8f32`, `v16i1`).
+pub fn simd_mangle(dtype: Dtype, width: usize) -> String {
+    format!("v{width}{}", lane_suffix(dtype))
 }
 
 /// LLVM's overloaded-intrinsic suffix for one lane of `dtype`.

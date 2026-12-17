@@ -196,17 +196,16 @@ fn a_leftover_op_is_refused_by_name() {
     let program = structured(
         vec![index()],
         Ty::none(),
-        &[],
-        vec![MirInstr::ExternalCall {
-            dest: None,
-            symbol: "puts".to_string(),
-            args: vec![Reg(0)],
+        &[(1, reference(index()))],
+        vec![MirInstr::StoreToMem {
+            dest: Reg(1),
+            src: Reg(0),
         }],
         MirTerm::Return(None),
     );
     assert_eq!(
         refusal(program),
-        "`pop.external_call`, which no pass of the lowering to LLVM converts"
+        "`mojito.store_to_mem`, which no pass of the lowering to LLVM converts"
     );
 }
 
@@ -1285,6 +1284,211 @@ fn a_shuffle_and_reductions_lower_to_vector_ops() {
     assert!(module.contains("llvm.vector.reduce.and.v8i1"), "{module}");
     let module = lower_scalar(reduce(1));
     assert!(!module.contains("llvm.vector.reduce"), "{module}");
+}
+
+/// A mutable `!lit.ref` to `referent` in the generic address space.
+fn reference(referent: Ty) -> Ty {
+    use mojito_types::origin::{Mutability, Origin, RefTy};
+    Ty::lit_ref(RefTy {
+        referent,
+        origin: Origin::Untracked { mutable: true },
+        mutability: Mutability::Mutable,
+        address_space: AddressSpaceSlot::Known(0),
+    })
+}
+
+/// The `atomic` instruction of `op` at `ordering` through `reference`.
+fn atomic(
+    dest: Option<u32>,
+    op: mojito_types::mlir::AtomicOp,
+    reference: Option<u32>,
+    operands: &[u32],
+    (ordering, failure): (
+        mojito_types::mlir::AtomicOrdering,
+        Option<mojito_types::mlir::AtomicOrdering>,
+    ),
+) -> MirInstr {
+    use mojito_mir::mir::Const;
+    use mojito_types::ct::CtValue;
+    let order = |ordering: mojito_types::mlir::AtomicOrdering| {
+        Const::Value(CtValue::MlirAttr(format!(
+            "#pop.atomic_ordering<{}>",
+            ordering.mnemonic()
+        )))
+    };
+    MirInstr::Atomic {
+        dest: dest.map(Reg),
+        op,
+        reference: reference.map(Reg),
+        operands: operands.iter().copied().map(Reg).collect(),
+        ordering: order(ordering),
+        failure_ordering: failure.map(order),
+        syncscope: None,
+    }
+}
+
+/// R3195's probe: each atomic op is LLVM's atomic through the element's
+/// address, an atomic load and store aligned to the element's width, and a
+/// cmpxchg's pair stored into its result's storage.
+#[test]
+fn the_atomic_ops_lower_to_llvm_atomics() {
+    use mojito_ast::ast::Dtype;
+    use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
+    let element = lane(Dtype::Int64);
+    let pair: Ty = TyKind::Tuple(vec![element.clone(), lane(Dtype::Bool)]).into();
+    let program = structured(
+        vec![reference(element.clone()), element.clone()],
+        element.clone(),
+        &[(2, element.clone()), (3, element), (4, pair)],
+        vec![
+            atomic(
+                Some(2),
+                AtomicOp::Rmw(AtomicBinOp::Add),
+                Some(0),
+                &[1],
+                (AtomicOrdering::SeqCst, None),
+            ),
+            atomic(
+                Some(3),
+                AtomicOp::Load,
+                Some(0),
+                &[],
+                (AtomicOrdering::Acquire, None),
+            ),
+            atomic(
+                None,
+                AtomicOp::Store,
+                Some(0),
+                &[1],
+                (AtomicOrdering::Release, None),
+            ),
+            atomic(
+                None,
+                AtomicOp::Fence,
+                None,
+                &[],
+                (AtomicOrdering::AcqRel, None),
+            ),
+            atomic(
+                Some(4),
+                AtomicOp::Cmpxchg { weak: true },
+                Some(0),
+                &[1, 2],
+                (AtomicOrdering::SeqCst, Some(AtomicOrdering::Monotonic)),
+            ),
+        ],
+        MirTerm::Return(Some(Reg(3))),
+    );
+    let module = lower_scalar(program);
+    for op in [
+        "llvm.atomicrmw",
+        "llvm.atomic_load",
+        "llvm.atomic_store",
+        "llvm.fence",
+        "llvm.cmpxchg",
+        "llvm.extract_value",
+    ] {
+        assert!(module.contains(op), "`{op}` is missing: {module}");
+    }
+}
+
+/// An atomic load at `not_atomic` is the plain load it is.
+#[test]
+fn a_load_at_not_atomic_is_a_plain_load() {
+    use mojito_ast::ast::Dtype;
+    use mojito_types::mlir::{AtomicOp, AtomicOrdering};
+    let element = lane(Dtype::Int64);
+    let program = structured(
+        vec![reference(element.clone())],
+        element.clone(),
+        &[(1, element)],
+        vec![atomic(
+            Some(1),
+            AtomicOp::Load,
+            Some(0),
+            &[],
+            (AtomicOrdering::NotAtomic, None),
+        )],
+        MirTerm::Return(Some(Reg(1))),
+    );
+    let module = lower_scalar(program);
+    assert!(module.contains("llvm.load"), "{module}");
+    assert!(!module.contains("llvm.atomic_load"), "{module}");
+}
+
+/// R3195's probe: a `pop.external_call` calls its libc callee, which the
+/// module declares once by its C prototype, an integer argument resized to
+/// its C kind's width and a pointer passed as its address.
+#[test]
+fn an_external_call_calls_its_declared_callee() {
+    use mojito_ast::ast::Dtype;
+    let close = MirInstr::ExternalCall {
+        dest: None,
+        symbol: "close".to_string(),
+        args: vec![Reg(0)],
+    };
+    let name = Ty::pointer(
+        lane(Dtype::UInt8),
+        mojito_types::origin::Origin::Untracked { mutable: false },
+        &mojito_types::origin::Mutability::Immutable,
+        AddressSpaceSlot::Known(0),
+    );
+    let program = structured(
+        vec![index(), name.clone()],
+        name.clone(),
+        &[(2, name)],
+        vec![
+            close.clone(),
+            close,
+            MirInstr::ExternalCall {
+                dest: Some(Reg(2)),
+                symbol: "getenv".to_string(),
+                args: vec![Reg(1)],
+            },
+        ],
+        MirTerm::Return(Some(Reg(2))),
+    );
+    let module = lower_scalar(program);
+    assert_eq!(module.matches("llvm.func @close").count(), 1, "{module}");
+    assert_eq!(module.matches("llvm.call @close").count(), 2, "{module}");
+    assert!(module.contains("llvm.call @getenv"), "{module}");
+    assert!(module.contains("llvm.trunc"), "{module}");
+}
+
+/// R3195's probe: a `pop.call_llvm_intrinsic` over a multi-lane value
+/// calls the intrinsic mangled for its vector, loading the operand and
+/// storing the result through storage; `llvm.trap` returns nothing.
+#[test]
+fn an_llvm_intrinsic_calls_its_mangled_name() {
+    use mojito_ast::ast::Dtype;
+    use mojito_mir::mir::Const;
+    use mojito_types::ct::CtValue;
+    let intrinsic = |dest: Option<u32>, name: &str, args: Vec<Reg>| MirInstr::CallLlvmIntrinsic {
+        dest: dest.map(Reg),
+        intrinsic: Const::Value(CtValue::KgenString(name.to_string())),
+        has_side_effect: Const::Value(CtValue::Bool(name == "llvm.trap")),
+        args,
+        spread: None,
+    };
+    let vector = lanes(Dtype::Int32, 4);
+    let program = structured(
+        vec![vector.clone()],
+        vector.clone(),
+        &[(1, vector)],
+        vec![
+            intrinsic(Some(1), "llvm.ctpop", vec![Reg(0)]),
+            intrinsic(None, "llvm.trap", Vec::new()),
+        ],
+        MirTerm::Return(Some(Reg(1))),
+    );
+    let module = lower(program).unwrap_or_else(|error| panic!("{error}"));
+    for leftover in ["pop.call_llvm_intrinsic", "unrealized_conversion_cast"] {
+        assert!(!module.contains(leftover), "`{leftover}` is left: {module}");
+    }
+    assert!(module.contains("llvm.ctpop.v4i32"), "{module}");
+    assert!(module.contains("llvm.trap"), "{module}");
+    assert!(module.contains("llvm.load"), "{module}");
+    assert!(module.contains("llvm.store"), "{module}");
 }
 
 /// `program` lowered, asserting no constant op or cast is left.

@@ -36,7 +36,16 @@
 //!   `kgen.is_run_in_comptime_interpreter`, false. A pointer or aggregate
 //!   constant is `lower-global-pop-to-llvm`'s;
 //! - the memory, address, and `pop.array` ops ([`memory`]), each as the
-//!   MIR lowering lowers the MIR form it stands for.
+//!   MIR lowering lowers the MIR form it stands for;
+//! - the atomic ops ([`atomics`]), `pop.atomic_rmw`, `pop.atomic_cmpxchg`,
+//!   `pop.fence`, and an atomic `pop.load` or `pop.store`, LLVM's atomics
+//!   through the element's address as `lower/atomics.rs` builds them;
+//! - `pop.external_call` ([`externs`]), a C call of its libc callee, each
+//!   operand and the result resized to its C kind as `lower/externs.rs`
+//!   resizes them, against an `llvm.func` declared once in the module;
+//! - `pop.call_llvm_intrinsic` ([`simd`]), the intrinsic called as
+//!   `lower_llvm_intrinsic` calls it, its name mangled by its overloaded
+//!   operands' and result's vector or lane types.
 //!
 //! An integer division or remainder that the VM traps on a zero divisor
 //! traps in an `hlcf.if` on that divisor, whose `then` region calls
@@ -44,14 +53,15 @@
 //! turns it into blocks. `mjrt_trap` is declared once in the module.
 //!
 //! A `mojito.operator_call`, an operator through a trait bound that
-//! elaboration resolves to a call, is refused as an elaboration bug. An
-//! atomic `pop.load` or `pop.store` stays for the legality check to name,
-//! as a partial conversion leaves an op no pattern matches (R3195).
+//! elaboration resolves to a call, is refused as an elaboration bug.
 
 mod arith;
+mod atomics;
+mod externs;
 mod memory;
 mod simd;
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use pliron::builtin::op_interfaces::CallOpCallable;
@@ -71,11 +81,12 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
-use pliron::r#type::{TypeHandle, Typed};
+use pliron::r#type::{TypeHandle, Typed, TypedHandle};
 use pliron::value::Value;
 use pliron_llvm::attributes::FastmathFlagsAttr;
 use pliron_llvm::op_interfaces::BinArithOp;
 use pliron_llvm::ops::{CallOp, LoadOp, SelectOp, UndefOp, XorOp};
+use pliron_llvm::types::FuncType;
 
 use mojito_ast::ast::InfixOp;
 use mojito_dialect::hlcf::interfaces::op_name;
@@ -92,7 +103,11 @@ use mojito_dialect::lit::pointer::RefToPointerOp;
 use mojito_dialect::mojito::memory::PointerConvertOp;
 use mojito_dialect::mojito::scalar::{NotOp, OperatorCallOp};
 use mojito_dialect::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
-use mojito_dialect::pop::atomic::is_atomic_access;
+use mojito_dialect::pop::atomic::{
+    AtomicCmpxchgOp as PopAtomicCmpxchgOp, AtomicRmwOp as PopAtomicRmwOp, FenceOp as PopFenceOp,
+    is_atomic_access,
+};
+use mojito_dialect::pop::call::{CallLlvmIntrinsicOp, ExternalCallOp};
 use mojito_dialect::pop::memory::{
     ArrayGepOp, LoadOp as PopLoadOp, PointerBitcastOp, StackAllocLifetimeEndOp,
     StackAllocLifetimeStartOp, StackAllocationOp, StoreOp as PopStoreOp,
@@ -113,8 +128,8 @@ use mojito_types::mlir::{CmpPredicate, PopOp};
 use super::carried;
 use super::constants::{ConstantData, lowers_to_data, materialized, scalar_constant};
 use super::llvm_lowering_utils::{
-    byte_offset, cast, declare_runtime, enclosing_function, entry_block, entry_storage, insert,
-    integer, mem_copy, pointer, runtime_type, symbol_name, yielding_block,
+    byte_offset, cast, declare_function, declare_runtime, enclosing_function, entry_block,
+    entry_storage, insert, integer, mem_copy, pointer, runtime_type, symbol_name, yielding_block,
 };
 use super::type_converter::TypeConverter;
 use crate::lower::{LowerTy, ScalarTy, fastmath_attr};
@@ -154,9 +169,13 @@ impl Pass for LowerPopToLlvmPass {
         let mut conversion = PopToLlvm {
             converter: &self.converter,
             traps: false,
+            externs: BTreeMap::new(),
         };
         let converted = apply_dialect_conversion(ctx, &mut conversion, op)?;
-        let declared = conversion.traps && declare_runtime(ctx, module, TRAP)?;
+        let mut declared = conversion.traps && declare_runtime(ctx, module, TRAP)?;
+        for (symbol, func_ty) in conversion.externs {
+            declared |= declare_function(ctx, module, symbol, func_ty)?;
+        }
         let mut result = PassResult::default();
         result.ir_changed = converted | IRStatus::from(declared);
         Ok(result)
@@ -166,22 +185,27 @@ impl Pass for LowerPopToLlvmPass {
 /// The runtime function a trap calls.
 const TRAP: &str = "mjrt_trap";
 
-/// The conversion of the scalar ops, noting whether one traps.
+/// The external functions a conversion calls, each by its symbol, with
+/// its type, which the module declares once after it.
+type Externs = BTreeMap<&'static str, TypedHandle<FuncType>>;
+
+/// The conversion of the `pop` ops, noting whether one traps and the
+/// external functions they call.
 struct PopToLlvm<'a> {
     converter: &'a TypeConverter,
     traps: bool,
+    externs: Externs,
 }
 
 impl DialectConversion for PopToLlvm<'_> {
-    /// A scalar, vector, or memory op in an `llvm.func`, but an atomic
-    /// access and a constant whose data is a global.
+    /// A scalar, vector, memory, atomic, or foreign op in an `llvm.func`,
+    /// but a constant whose data is a global.
     fn can_convert_op(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
         let Some(func) = enclosing_function(ctx, op) else {
             return false;
         };
         Form::of(ctx, op).is_some_and(|form| match form {
             Form::Constant => !lowers_to_data(ctx, self.converter, &symbol_name(ctx, func), op),
-            Form::Load | Form::Store => !is_atomic_access(ctx, op),
             _ => true,
         })
     }
@@ -208,15 +232,18 @@ impl DialectConversion for PopToLlvm<'_> {
             func,
             op,
             traps: &mut self.traps,
+            externs: &mut self.externs,
             lanes: None,
         };
-        if form.is_memory() {
-            let operands: Vec<Value> = op.deref(ctx).operands().collect();
-            if let Some(value) = site.lower_memory(ctx, form, &operands)? {
-                site.define(ctx, value)?;
-            }
-        } else {
-            let value = site.lower(ctx, form)?;
+        let operands: Vec<Value> = op.deref(ctx).operands().collect();
+        let value = match form {
+            form if form.is_memory() => site.lower_memory(ctx, form, &operands)?,
+            Form::Atomic => site.lower_atomic(ctx, &operands)?,
+            Form::ExternalCall => site.lower_external_call(ctx, &operands)?,
+            Form::LlvmIntrinsic => site.lower_llvm_intrinsic(ctx, &operands)?,
+            form => Some(site.lower(ctx, form)?),
+        };
+        if let Some(value) = value {
             site.define(ctx, value)?;
         }
         site.rewriter.erase_operation(ctx, op);
@@ -279,6 +306,11 @@ enum Form {
     ArrayRepeat,
     ArrayGet,
     ArrayReplace,
+    /// An atomic op: `pop.atomic_rmw`, `pop.atomic_cmpxchg`, `pop.fence`,
+    /// or a `pop.load` or `pop.store` carrying an ordering.
+    Atomic,
+    ExternalCall,
+    LlvmIntrinsic,
 }
 
 /// Whether an operation is of one op.
@@ -367,15 +399,25 @@ const FORMS: &[(IsOp, Form)] = &[
     (Operation::is_op::<ArrayRepeatOp>, Form::ArrayRepeat),
     (Operation::is_op::<ArrayGetOp>, Form::ArrayGet),
     (Operation::is_op::<ArrayReplaceOp>, Form::ArrayReplace),
+    (Operation::is_op::<PopAtomicRmwOp>, Form::Atomic),
+    (Operation::is_op::<PopAtomicCmpxchgOp>, Form::Atomic),
+    (Operation::is_op::<PopFenceOp>, Form::Atomic),
+    (Operation::is_op::<ExternalCallOp>, Form::ExternalCall),
+    (Operation::is_op::<CallLlvmIntrinsicOp>, Form::LlvmIntrinsic),
 ];
 
 impl Form {
-    /// The form of `op`, if the pass converts it.
+    /// The form of `op`, if the pass converts it: a `pop.load` or
+    /// `pop.store` carrying an ordering is an atomic one.
     fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
-        FORMS
+        let form = FORMS
             .iter()
             .find(|(is, _)| is(op, ctx))
-            .map(|(_, form)| *form)
+            .map(|(_, form)| *form);
+        match form {
+            Some(Self::Load | Self::Store) if is_atomic_access(ctx, op) => Some(Self::Atomic),
+            form => form,
+        }
     }
 
     /// Whether the form computes its operands' lanes, rather than moving
@@ -436,6 +478,7 @@ struct Site<'a, 'r> {
     func: Ptr<Operation>,
     op: Ptr<Operation>,
     traps: &'r mut bool,
+    externs: &'r mut Externs,
     lanes: Option<u32>,
 }
 

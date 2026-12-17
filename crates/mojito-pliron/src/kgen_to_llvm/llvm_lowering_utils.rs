@@ -25,14 +25,17 @@ use pliron_llvm::ops::{
     AllocaOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp, StoreOp,
     UndefOp,
 };
-use pliron_llvm::types::{FuncType, PointerType, VoidType};
+use pliron_llvm::types::{FuncType, PointerType, VectorType, VectorTypeKind, VoidType};
 
 use mojito_dialect::hlcf::ops::{YieldOp, new_op};
 use mojito_dialect::mojito::cast::UnrealizedConversionCastOp;
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi;
+use mojito_types::types::Ty;
 
-use crate::lower::{LowerTy, c_abi_type, value_address_space};
+use crate::lower::{
+    LowerTy, ScalarTy, c_abi_type, multi_lane_simd, scalar_bytes, value_address_space,
+};
 
 /// Insert `op` at the rewriter's insertion point, at `loc`.
 pub fn insert(ctx: &Context, rewriter: &mut impl Rewriter, op: Ptr<Operation>, loc: &Location) {
@@ -156,9 +159,9 @@ pub fn mem_copy(
 /// The value at `address` of a value the native ABI holds as `lowered`.
 ///
 /// As the MIR lowering's `load_from` reads it: a scalar loaded, an
-/// aggregate's bytes copied into fresh storage at the start of the entry
-/// block `entry`, and a zero-sized value the `llvm.undef` of its type
-/// `empty`.
+/// aggregate copied into fresh storage at the start of the entry block
+/// `entry` ([`copy_value`]), and a zero-sized value the `llvm.undef` of
+/// its type `empty`.
 pub fn load_value(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
@@ -174,9 +177,9 @@ pub fn load_value(
             insert(ctx, rewriter, load.get_operation(), loc);
             load.get_result(ctx)
         }
-        LowerTy::Aggregate { layout, .. } => {
+        LowerTy::Aggregate { ty, layout } => {
             let storage = entry_storage(ctx, rewriter, entry, loc, *layout);
-            mem_copy(ctx, rewriter, loc, storage, address, layout.size);
+            copy_value(ctx, rewriter, loc, (storage, address), ty, *layout);
             storage
         }
         LowerTy::ZeroSized => {
@@ -190,7 +193,7 @@ pub fn load_value(
 /// Store `value`, a value the native ABI holds as `lowered`, at `address`.
 ///
 /// As the MIR lowering's `store_to` writes it: a scalar stored, an
-/// aggregate's bytes copied from its storage, and nothing for a
+/// aggregate copied from its storage ([`copy_value`]), and nothing for a
 /// zero-sized value.
 pub fn store_value(
     ctx: &mut Context,
@@ -205,11 +208,41 @@ pub fn store_value(
             let store = StoreOp::new(ctx, value, address);
             insert(ctx, rewriter, store.get_operation(), loc);
         }
-        LowerTy::Aggregate { layout, .. } => {
-            mem_copy(ctx, rewriter, loc, address, value, layout.size);
+        LowerTy::Aggregate { ty, layout } => {
+            copy_value(ctx, rewriter, loc, (address, value), ty, *layout);
         }
         LowerTy::ZeroSized => {}
     }
+}
+
+/// A value of type `ty` and layout `layout` copied from `src` to `dest`,
+/// as the MIR lowering's `copy_value` copies it.
+///
+/// A multi-lane `SIMD` value moves as one vector load and store at its
+/// lane's alignment, which touches a `bool` vector's packed bytes alone,
+/// as the pin's `<N x i1>` store does; any other value moves its bytes.
+pub fn copy_value(
+    ctx: &mut Context,
+    rewriter: &mut impl Rewriter,
+    loc: &Location,
+    (dest, src): (Value, Value),
+    ty: &Ty,
+    layout: Layout,
+) {
+    let Some((dtype, width)) = multi_lane_simd(ty) else {
+        mem_copy(ctx, rewriter, loc, dest, src, layout.size);
+        return;
+    };
+    let lane = ScalarTy::of_dtype(dtype);
+    let width = u32::try_from(width).unwrap_or(u32::MAX);
+    let vector: TypeHandle =
+        VectorType::get(ctx, lane.handle(ctx), width, VectorTypeKind::Fixed).into();
+    let load = LoadOp::new(ctx, src, vector);
+    load.set_alignment(ctx, scalar_bytes(lane));
+    insert(ctx, rewriter, load.get_operation(), loc);
+    let store = StoreOp::new(ctx, load.get_result(ctx), dest);
+    store.set_alignment(ctx, scalar_bytes(lane));
+    insert(ctx, rewriter, store.get_operation(), loc);
 }
 
 /// The entry block of the `llvm.func` `func`, if it has one.
@@ -262,6 +295,19 @@ pub fn runtime_type(ctx: &Context, symbol: &str) -> TypedHandle<FuncType> {
 /// Declare the runtime function `symbol` in `module` unless the module
 /// already holds a function of that name, and return whether it did.
 pub fn declare_runtime(ctx: &mut Context, module: ModuleOp, symbol: &str) -> Result<bool> {
+    let func_ty = runtime_type(ctx, symbol);
+    declare_function(ctx, module, symbol, func_ty)
+}
+
+/// Declare the external function `symbol` of type `func_ty` in `module`
+/// unless the module already holds a function of that name, and return
+/// whether it did.
+pub fn declare_function(
+    ctx: &mut Context,
+    module: ModuleOp,
+    symbol: &str,
+    func_ty: TypedHandle<FuncType>,
+) -> Result<bool> {
     let declared = module
         .get_body(ctx, 0)
         .deref(ctx)
@@ -272,7 +318,6 @@ pub fn declare_runtime(ctx: &mut Context, module: ModuleOp, symbol: &str) -> Res
         return Ok(false);
     }
     let name = Identifier::try_from(symbol)?;
-    let func_ty = runtime_type(ctx, symbol);
     let func = FuncOp::new(ctx, name, func_ty);
     module.append_operation(ctx, func.get_operation(), 0);
     Ok(true)

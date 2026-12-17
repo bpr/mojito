@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- No pass of the lowering through the dialects lowered an atomic or a
+  foreign call, so 1,950 of the 2,178 parity fixtures, `hello_world`
+  among them, stopped at an atomic op, `pop.external_call`, or
+  `pop.call_llvm_intrinsic`. `lower-pop-to-llvm` now lowers each as the
+  MIR lowering does: LLVM's atomics through the element's address, a C
+  call of the libc callee declared once in the module, and the
+  intrinsic's call mangled for its vectors or lanes. A store of a `bool`
+  vector through an address now writes its packed bytes alone, as the
+  pin's does, where the path copied its whole layout. 2,146 parity
+  fixtures now run through the dialects as their rows pin (R3195).
+
 - No pass of the lowering through the dialects lowered a vector op, so
   204 parity fixtures stopped at a `pop.simd` op, `pop.bitcast`, or a
   lane op over multi-lane lanes. `lower-pop-to-llvm` now loads each

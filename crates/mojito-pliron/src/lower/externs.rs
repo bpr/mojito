@@ -9,6 +9,38 @@
 use super::*;
 use mojito_types::ffi::{self, CType, FfiCallee};
 
+/// The LLVM function type of the libc callee `row`, by its C prototype.
+pub fn c_function_type(ctx: &Context, row: &FfiCallee) -> TypedHandle<FuncType> {
+    let ret = c_type(ctx, row.ret);
+    let params = row.params.iter().map(|kind| c_type(ctx, *kind)).collect();
+    FuncType::get(ctx, ret, params, row.variadic())
+}
+
+/// The LLVM type of a C parameter/return kind.
+pub fn c_type(ctx: &Context, kind: CType) -> TypeHandle {
+    match kind {
+        CType::Int | CType::UInt => IntegerType::get(ctx, 32, Signedness::Signless).into(),
+        CType::SizeT | CType::SSizeT | CType::OffT => {
+            IntegerType::get(ctx, 64, Signedness::Signless).into()
+        }
+        CType::Double => FP64Type::get(ctx).into(),
+        CType::ConstCharPtr | CType::CharPtr | CType::VoidPtr | CType::IntPtr => {
+            PointerType::get(ctx, 0).into()
+        }
+        CType::Void => VoidType::get(ctx).to_handle(),
+    }
+}
+
+/// Whether the C result kind `kind` is signed, which the result's resize
+/// to its destination's width extends by.
+pub const fn c_result_signed(kind: CType) -> bool {
+    matches!(kind, CType::Int | CType::SSizeT | CType::OffT)
+}
+
+/// Keep the row type nameable from the module-environment declaration
+/// helper without re-importing the table there.
+pub(super) type LibcCallee = FfiCallee;
+
 impl FnLowering<'_> {
     /// Lower the `external_call` op of the C function `symbol` over `args`
     /// (upstream's `pop.external_call`): the result type is the
@@ -173,8 +205,7 @@ impl FnLowering<'_> {
         kind: CType,
         dest: Reg,
     ) -> Result<Value, PlironError> {
-        let signed = matches!(kind, CType::Int | CType::SSizeT | CType::OffT);
-        let from = (kind.bits(), signed);
+        let from = (kind.bits(), c_result_signed(kind));
         let to = match self.func.reg_types.get(&dest.0).map(Ty::kind) {
             Some(kind) if kind.is_int() || kind.is_uint() => 64,
             Some(ty) if let Some(dtype) = scalar_simd_dtype(ty) => {
@@ -196,22 +227,3 @@ impl FnLowering<'_> {
         Ok(self.resize_int(ctx, result, from, to, dest))
     }
 }
-
-/// The LLVM type of a C parameter/return kind.
-pub(super) fn c_type(ctx: &Context, kind: CType) -> TypeHandle {
-    match kind {
-        CType::Int | CType::UInt => IntegerType::get(ctx, 32, Signedness::Signless).into(),
-        CType::SizeT | CType::SSizeT | CType::OffT => {
-            IntegerType::get(ctx, 64, Signedness::Signless).into()
-        }
-        CType::Double => FP64Type::get(ctx).into(),
-        CType::ConstCharPtr | CType::CharPtr | CType::VoidPtr | CType::IntPtr => {
-            PointerType::get(ctx, 0).into()
-        }
-        CType::Void => VoidType::get(ctx).to_handle(),
-    }
-}
-
-/// Keep the row type nameable from the module-environment declaration
-/// helper without re-importing the table there.
-pub(super) type LibcCallee = FfiCallee;
