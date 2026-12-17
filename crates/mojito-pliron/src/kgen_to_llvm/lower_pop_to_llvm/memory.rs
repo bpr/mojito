@@ -156,7 +156,7 @@ impl Site<'_, '_> {
             return Err(self.refuse(ctx, "of storage outside the generic address space"));
         }
         let entry = self.entry(ctx)?;
-        Ok(entry_storage(ctx, self.rewriter, entry, &self.loc, layout))
+        Ok(entry_storage(ctx, self.rewriter, entry, layout))
     }
 
     /// The op's result, the value at `address`, read as its type lowers.
@@ -205,7 +205,7 @@ impl Site<'_, '_> {
             return match self.lowered(ctx, result)? {
                 LowerTy::Aggregate { layout, .. } => {
                     let entry = self.entry(ctx)?;
-                    let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, layout);
+                    let storage = entry_storage(ctx, self.rewriter, entry, layout);
                     mem_copy(ctx, self.rewriter, &self.loc, storage, input, layout.size);
                     Ok(storage)
                 }
@@ -239,7 +239,7 @@ impl Site<'_, '_> {
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?;
         let lowered = self.lowered_ty(&element)?;
         let entry = self.entry(ctx)?;
-        let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, composed.layout);
+        let storage = entry_storage(ctx, self.rewriter, entry, composed.layout);
         for (value, offset) in elements.iter().zip(&composed.offsets) {
             let value = self.operand(ctx, *value)?;
             let address = byte_offset(ctx, self.rewriter, &self.loc, storage, *offset);
@@ -258,7 +258,7 @@ impl Site<'_, '_> {
         let (element, size, stride) = self.array_shape(ctx, result)?;
         let lowered = self.lowered_ty(&element)?;
         let entry = self.entry(ctx)?;
-        let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, layout);
+        let storage = entry_storage(ctx, self.rewriter, entry, layout);
         let value = self.operand(ctx, value)?;
         for at in 0..size {
             let address = byte_offset(ctx, self.rewriter, &self.loc, storage, stride * at);
@@ -278,7 +278,7 @@ impl Site<'_, '_> {
         let (element, stride) = self.array_of_value(ctx, array)?;
         let lowered = self.lowered_ty(&element)?;
         let entry = self.entry(ctx)?;
-        let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, layout);
+        let storage = entry_storage(ctx, self.rewriter, entry, layout);
         let source = self.operand(ctx, array)?;
         mem_copy(ctx, self.rewriter, &self.loc, storage, source, layout.size);
         let value = self.operand(ctx, value)?;

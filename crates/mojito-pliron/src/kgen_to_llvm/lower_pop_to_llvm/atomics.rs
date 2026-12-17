@@ -187,7 +187,7 @@ impl Site<'_, '_> {
             .struct_layout(elements)
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?;
         let entry = self.entry(ctx)?;
-        let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, composed.layout);
+        let storage = entry_storage(ctx, self.rewriter, entry, composed.layout);
         for (index, offset) in composed.offsets.iter().enumerate() {
             let position = u32::try_from(index).unwrap_or(u32::MAX);
             let extract = ExtractValueOp::new(ctx, pair, vec![position])

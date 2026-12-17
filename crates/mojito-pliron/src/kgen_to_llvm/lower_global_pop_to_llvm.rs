@@ -318,7 +318,7 @@ impl DataSite<'_, '_> {
                 let Some(entry) = entry else {
                     return input_err!(self.loc.clone(), "an `llvm.func` has its entry block");
                 };
-                let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, layout);
+                let storage = entry_storage(ctx, self.rewriter, entry, layout);
                 if let ConstantData::Value(value) = data {
                     let image = self.image(ctx, &value, &ty)?;
                     self.store_image(ctx, storage, &image, layout.align)?;

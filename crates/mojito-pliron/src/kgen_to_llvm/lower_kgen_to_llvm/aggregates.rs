@@ -316,7 +316,7 @@ impl AggregateSite<'_, '_> {
                 size: 8 * captures.len() as u64,
                 align: 8,
             };
-            let record = entry_storage(ctx, self.rewriter, self.entry, &self.loc, record);
+            let record = entry_storage(ctx, self.rewriter, self.entry, record);
             for (index, capture) in captures.iter().enumerate() {
                 let slot = byte_offset(ctx, self.rewriter, &self.loc, record, 8 * index as u64);
                 let address = cast(ctx, self.rewriter, &self.loc, *capture, ptr);
@@ -337,7 +337,6 @@ impl AggregateSite<'_, '_> {
             ctx,
             self.rewriter,
             self.entry,
-            &self.loc,
             Layout { size: 16, align: 8 },
         );
         let invoke = AddressOfOp::new(ctx, thunk, 0).get_operation();
@@ -362,7 +361,7 @@ impl AggregateSite<'_, '_> {
         if values.len() != tys.len() {
             return Err(self.refuse(ctx, "of other than one value per field"));
         }
-        let storage = entry_storage(ctx, self.rewriter, self.entry, &self.loc, composed.layout);
+        let storage = entry_storage(ctx, self.rewriter, self.entry, composed.layout);
         for ((value, ty), offset) in values.iter().zip(tys).zip(&composed.offsets) {
             let lowered = self.lowered(ty)?;
             let value = self.operand(ctx, *value)?;

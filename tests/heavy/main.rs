@@ -605,9 +605,10 @@ fn negative_ownership_fixtures_fail_before_the_backend() {
     });
 }
 
-/// Debug information converts corpus-wide: every runnable fixture writes
-/// bitcode with line tables from its op locations, inlined frames
-/// included, and the LLVM verifier, which conversion runs, accepts it.
+/// Debug information converts corpus-wide: every runnable fixture writes,
+/// under each native lowering, bitcode with line tables from its op
+/// locations, inlined frames included, and the LLVM verifier, which
+/// conversion runs, accepts it.
 #[test]
 fn pliron_debug_info_verifies_across_the_corpus() {
     let mut fixtures = fixture_sources("assets/ok");
@@ -620,21 +621,30 @@ fn pliron_debug_info_verifies_across_the_corpus() {
         let Ok(compiled) = compiler.compile_source(&src, Path::new(&rel)) else {
             return None;
         };
-        let options = CompileOptions {
-            entries: vec!["main".to_string()],
-            sources: vec![(rel.clone(), src)],
-            target: host_target(),
-            trace_lifecycle: false,
-            lowering: native::NativeLowering::Mir,
-        };
-        // Ineligible for native compilation (no main); the parity manifest
-        // pins which ones.
-        let module = native::compile_mir(compiled.drop_elaborated_mir(), &options).ok()?;
         let dir = tempfile::tempdir().expect("tempdir");
-        module
-            .write_bitcode(&dir.path().join("debug.bc"), OptLevel::O0, DebugInfo::Lines)
-            .err()
-            .map(|error| format!("{rel}: {error}"))
+        let failures: Vec<String> = [
+            native::NativeLowering::Mir,
+            native::NativeLowering::Dialects,
+        ]
+        .into_iter()
+        .filter_map(|lowering| {
+            let options = CompileOptions {
+                entries: vec!["main".to_string()],
+                sources: vec![(rel.clone(), src.clone())],
+                target: host_target(),
+                trace_lifecycle: false,
+                lowering,
+            };
+            // Ineligible for native compilation (no main); the parity
+            // manifest pins which ones.
+            let module = native::compile_mir(compiled.drop_elaborated_mir(), &options).ok()?;
+            module
+                .write_bitcode(&dir.path().join("debug.bc"), OptLevel::O0, DebugInfo::Lines)
+                .err()
+                .map(|error| format!("{rel} under {lowering:?}: {error}"))
+        })
+        .collect();
+        (!failures.is_empty()).then(|| failures.join("\n"))
     })
     .into_iter()
     .flatten()

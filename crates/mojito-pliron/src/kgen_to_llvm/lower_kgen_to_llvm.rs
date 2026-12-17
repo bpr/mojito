@@ -496,7 +496,7 @@ impl KgenToLlvm<'_> {
                 (ParameterBinding::Value, _, Some(value)) => value,
                 (_, _, None) => {
                     let one_byte = Layout { size: 0, align: 1 };
-                    entry_storage(ctx, rewriter, entry, &loc, one_byte)
+                    entry_storage(ctx, rewriter, entry, one_byte)
                 }
                 (_, _, Some(value)) if by_pointer => value,
                 (_, LowerTy::Scalar(scalar), Some(value)) => {

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects gave its LLVM ops locations the debug
+  information could not use: a standard library span no text places became
+  a line 0 frame in a file named by its absolute build path, and a
+  region's branches and a function's return had no line. Each op now has
+  the one location the MIR lowering gives the same code, call-site chain
+  included, and upstream's `convert-debuginfo-to-llvm` ends the pipeline
+  by handing it to the LLVM conversion, so both native paths emit the same
+  subprograms and inlined frames, and executables built through the
+  dialects hold no build path (R3196).
+
 - No pass of the lowering through the dialects lowered a `Variant` op, so
   27 of the 2,178 parity fixtures stopped at one. `lower-kgen-to-llvm` now
   lowers the `kgen` variant ops and the `mojito.variant_tag`,

@@ -1,7 +1,7 @@
 //! The lowering through the dialects on concrete programs built in code:
 //! each function, its returns, its calls, and its structured control flow
 //! convert, the casts at a function's boundary and along each edge
-//! reconcile, memory, struct, and variant ops lower by the native ABI, an
+//! reconcile, each op keeps its source location, memory, struct, and variant ops lower by the native ABI, an
 //! access through a `pop.offset` checks its pointer, and an op no pass
 //! converts, an error return from the slot of a typed error with fields, a
 //! call that leaves a default, or a compile-time region op, is refused by
@@ -11,6 +11,7 @@ use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
+use pliron::location::{Location, Source};
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass};
@@ -18,6 +19,7 @@ use pliron::printable::Printable;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ResultConvention;
+use mojito_common::token::SourceSpan;
 use mojito_dialect::import::import_concrete_program;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -27,7 +29,7 @@ use mojito_checked::declaration::{
 };
 use mojito_mir::mir::{
     ErrorSlot, LoweredMir, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirProgram, MirTerm, Reg, TryLabel,
+    MirInstr, MirLoc, MirOp, MirProgram, MirTerm, Reg, SourcePoint, TryLabel,
 };
 use mojito_native::native::target::{NativeTarget, Triple};
 use mojito_types::symbol_ref::SymbolRef;
@@ -1768,4 +1770,127 @@ fn a_variant_runs_the_constructors_it_names() {
     let module = copied(&[]);
     assert!(!module.contains("llvm.call @"), "{module}");
     assert_eq!(module.matches("llvm.memcpy").count(), 2, "{module}");
+}
+
+/// `location` as its debug information spells it: `line file`, then each
+/// inlined frame's function and call, or `?`.
+fn spelled(ctx: &Context, location: &Location) -> String {
+    match location {
+        Location::SrcPos {
+            src: Source::File(key),
+            pos,
+        } => format!(
+            "{} {}",
+            pos.line,
+            pliron::uniqued_any::get(ctx, *key).display()
+        ),
+        Location::CallSite { callee, caller } => match callee.as_ref() {
+            Location::Named { name, child_loc } => format!(
+                "{} in {name} at {}",
+                spelled(ctx, child_loc),
+                spelled(ctx, caller)
+            ),
+            other => panic!("an inlined frame is named: {other:?}"),
+        },
+        Location::Unknown => "?".to_string(),
+        other => panic!("a location names one source position: {other:?}"),
+    }
+}
+
+/// R3196's probe: each op lowers at its own location, call-site chain
+/// included, its nearest located region op's, or the register's it defines
+/// or returns; a frame no text places is left out, and an absolute path is
+/// its file name.
+#[test]
+fn each_op_lowers_at_its_source_location() {
+    let span = |source: &str, line| SourceSpan::new(Some(source.to_string()), (line, line));
+    let at = |source: &str, line| MirLoc::from(span(source, line));
+    let here = |line| at("/build/probe.mojo", line);
+    let add = |dest, loc| {
+        MirOp::new(
+            MirInstr::BinOp {
+                op: mojito_ast::ast::InfixOp::Add,
+                dest: Reg(dest),
+                a: Reg(1),
+                b: Reg(2),
+                resolved: None,
+                raises: None,
+                refined_bound: None,
+                fastmath: None,
+            },
+            loc,
+        )
+    };
+    let yielding = |instrs, result| MirBlock {
+        instrs,
+        term: MirTerm::Yield(vec![Reg(result)]),
+    };
+    let branch = choice(
+        3,
+        0,
+        yielding(vec![add(4, Some(here(2).inlined("inner", &here(4))))], 4),
+        yielding(vec![add(5, None)], 5),
+    );
+    let mut program = structured(
+        vec![i1(), index(), index()],
+        index(),
+        &[
+            (3, index()),
+            (4, index()),
+            (5, index()),
+            (6, index()),
+            (7, index()),
+            (8, index()),
+        ],
+        Vec::new(),
+        MirTerm::Return(Some(Reg(6))),
+    );
+    let function = &mut program.functions[0].1;
+    function.body.instrs = vec![
+        MirOp::new(branch, Some(here(3))),
+        add(6, None),
+        add(7, Some(at("elsewhere.mojo", 7).inlined("far", &here(8)))),
+        add(8, Some(at("elsewhere.mojo", 9))),
+    ];
+    function
+        .spans
+        .0
+        .insert(6, (span("/build/probe.mojo", 5), None));
+    let lowered = LoweredMir::verified(program).unwrap();
+    let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
+    let locate = |span: &SourceSpan| {
+        (span.source.as_deref() == Some("/build/probe.mojo")).then(|| SourcePoint {
+            line: i64::try_from(span.span.0).unwrap(),
+            column: 1,
+            file: "/build/probe.mojo".to_string(),
+        })
+    };
+    let (ctx, module) = lower_program_to_llvm(&lowered, &locate, &target, &[]).unwrap();
+    let mut located = Vec::new();
+    for func in module.get_body(&ctx, 0).deref(&ctx).iter(&ctx) {
+        for region in func.deref(&ctx).regions() {
+            for block in region.deref(&ctx).iter(&ctx) {
+                for op in block.deref(&ctx).iter(&ctx) {
+                    let name = Operation::get_opid(op, &ctx).to_string();
+                    let location = spelled(&ctx, op.deref(&ctx).loc());
+                    located.push(format!("{name}: {location}"));
+                }
+            }
+        }
+    }
+    located.sort();
+    assert_eq!(
+        located,
+        [
+            "llvm.add: 2 probe.mojo in inner at 4 probe.mojo",
+            "llvm.add: 3 probe.mojo",
+            "llvm.add: 5 probe.mojo",
+            "llvm.add: 8 probe.mojo",
+            "llvm.add: ?",
+            "llvm.br: 3 probe.mojo",
+            "llvm.br: 3 probe.mojo",
+            "llvm.cond_br: 3 probe.mojo",
+            "llvm.return: 5 probe.mojo",
+        ]
+    );
 }

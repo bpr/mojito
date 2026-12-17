@@ -59,11 +59,12 @@ echo "==> cargo nextest run --features pliron-dialect (dialect round-trip tests)
 # gate step runs it.
 cargo nextest run --no-fail-fast --features pliron-dialect -E 'binary(dialect_test)'
 
-echo "==> cargo nextest run --features backend-pliron,pliron-dialect (dialect lowering tests)"
-# tests/dialect_lowering_test.rs needs both features; no other step enables
-# them together.
+echo "==> cargo nextest run --features backend-pliron,pliron-dialect (dialect lowering and debug tests)"
+# tests/dialect_lowering_test.rs needs both features, and
+# tests/pliron_debug_test.rs covers the lowering through the dialects only
+# under both; no other step enables them together.
 cargo nextest run --no-fail-fast --features backend-pliron,pliron-dialect \
-    -E 'binary(dialect_lowering_test)'
+    -E 'binary(dialect_lowering_test) + binary(pliron_debug_test)'
 
 echo "==> bench smoke (machinery validation only; no performance claims)"
 # Debug builds are fine here: the smoke lane validates the driver, the

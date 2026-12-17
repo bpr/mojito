@@ -3,7 +3,8 @@
 //! them at `O0` and keep useful call-site locations at `release`, non-ASCII
 //! sources survive, no build-tree or temp paths leak into the metadata,
 //! debug info stays byte-deterministic, and every instruction is located
-//! from its op, an inlined plain callee's under its own frame. The
+//! from its op, an inlined plain callee's under its own frame. The tests
+//! of what the locations are run under each lowering the build has. The
 //! corpus-wide sweep that every runnable fixture converts with debug
 //! information is memory-heavy and lives in `tests/heavy/main.rs`.
 
@@ -14,7 +15,7 @@ use std::process::Command;
 
 use mojito::Compiler;
 use mojito::backend::pliron as native;
-use native::{CompileOptions, DebugInfo, NativeModule, NativeTarget, OptLevel};
+use native::{CompileOptions, DebugInfo, NativeLowering, NativeModule, NativeTarget, OptLevel};
 
 const FIXTURE_NAME: &str = "debug_fixture.mojo";
 
@@ -29,6 +30,13 @@ def main():
     print(divide(10, d))
 ";
 
+/// The lowerings this build has, which locate their ops alike.
+const LOWERINGS: &[NativeLowering] = &[
+    NativeLowering::Mir,
+    #[cfg(feature = "pliron-dialect")]
+    NativeLowering::Dialects,
+];
+
 /// The host triple with the `x86-64` baseline CPU, as in
 /// `pliron_support::host_target`.
 const fn host_target() -> NativeTarget {
@@ -39,10 +47,10 @@ const fn host_target() -> NativeTarget {
 }
 
 fn native_compile(src: &str) -> NativeModule {
-    native_compile_labeled(src, FIXTURE_NAME)
+    native_compile_under(src, FIXTURE_NAME, NativeLowering::Mir)
 }
 
-fn native_compile_labeled(src: &str, label: &str) -> NativeModule {
+fn native_compile_under(src: &str, label: &str, lowering: NativeLowering) -> NativeModule {
     let compiler = Compiler::default().with_target(host_target());
     let compiled = compiler
         .compile_source(src, Path::new(label))
@@ -52,7 +60,7 @@ fn native_compile_labeled(src: &str, label: &str) -> NativeModule {
         sources: vec![(label.to_string(), src.to_string())],
         target: host_target(),
         trace_lifecycle: false,
-        lowering: native::NativeLowering::Mir,
+        lowering,
     };
     native::compile_mir(compiled.drop_elaborated_mir(), &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)))
@@ -114,31 +122,33 @@ fn gdb_backtrace(exe: &Path) -> String {
 /// the trap and call-site lines; no absolute or temp path leaks in.
 #[test]
 fn pliron_debug_line_table_names_sources_without_leaking_paths() {
-    let mut module = native_compile(TRAPPER);
-    let dir = tempfile::tempdir().expect("tempdir");
-    let exe = build_exe(&mut module, dir.path(), "trapper", OptLevel::O0);
-    let output = Command::new(dwarfdump())
-        .args(["--debug-line", "--debug-info"])
-        .arg(&exe)
-        .output()
-        .expect("dwarfdump runs");
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains(FIXTURE_NAME), "line table names the fixture");
-    // Our compile units are the DWARF v5 ones (the runtime archive's units
-    // are clang/rustc-produced); check ours for leaked paths.
-    for leak in ["/tmp/", "/home/", ".tmp.bc"] {
+    for &lowering in LOWERINGS {
+        let mut module = native_compile_under(TRAPPER, FIXTURE_NAME, lowering);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = build_exe(&mut module, dir.path(), "trapper", OptLevel::O0);
+        let output = Command::new(dwarfdump())
+            .args(["--debug-line", "--debug-info"])
+            .arg(&exe)
+            .output()
+            .expect("dwarfdump runs");
+        assert!(output.status.success());
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains(FIXTURE_NAME), "line table names the fixture");
+        // Our compile units are the DWARF v5 ones (the runtime archive's units
+        // are clang/rustc-produced); check ours for leaked paths.
+        for leak in ["/tmp/", "/home/", ".tmp.bc"] {
+            assert!(
+                !text.contains(&format!("name: \"{leak}")),
+                "no source name may leak {leak}"
+            );
+        }
+        // Both anchor lines appear as line-table rows.
+        let has_line = |line: &str| text.lines().any(|row| row.contains(line));
         assert!(
-            !text.contains(&format!("name: \"{leak}")),
-            "no source name may leak {leak}"
+            has_line("      2      0      0") || text.contains("   2      "),
+            "trap line present:\n{text}"
         );
     }
-    // Both anchor lines appear as line-table rows.
-    let has_line = |line: &str| text.lines().any(|row| row.contains(line));
-    assert!(
-        has_line("      2      0      0") || text.contains("   2      "),
-        "trap line present:\n{text}"
-    );
 }
 
 /// An absolute CLI source path degrades to its file name in the DWARF —
@@ -146,26 +156,28 @@ fn pliron_debug_line_table_names_sources_without_leaking_paths() {
 /// the input was spelled.
 #[test]
 fn pliron_debug_absolute_source_labels_embed_only_the_file_name() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let label = dir.path().join(FIXTURE_NAME);
-    let mut module = native_compile_labeled(TRAPPER, &label.to_string_lossy());
-    let exe = build_exe(&mut module, dir.path(), "trapper-abs", OptLevel::O0);
-    let output = Command::new(dwarfdump())
-        .args(["--debug-line", "--debug-info"])
-        .arg(&exe)
-        .output()
-        .expect("dwarfdump runs");
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        text.contains(&format!("name: \"{FIXTURE_NAME}\"")),
-        "the file name alone is embedded:\n{text}"
-    );
-    let leaked = format!("name: \"{}", dir.path().display());
-    assert!(
-        !text.contains(&leaked),
-        "the absolute source directory must not be embedded"
-    );
+    for &lowering in LOWERINGS {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let label = dir.path().join(FIXTURE_NAME);
+        let mut module = native_compile_under(TRAPPER, &label.to_string_lossy(), lowering);
+        let exe = build_exe(&mut module, dir.path(), "trapper-abs", OptLevel::O0);
+        let output = Command::new(dwarfdump())
+            .args(["--debug-line", "--debug-info"])
+            .arg(&exe)
+            .output()
+            .expect("dwarfdump runs");
+        assert!(output.status.success());
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains(&format!("name: \"{FIXTURE_NAME}\"")),
+            "the file name alone is embedded:\n{text}"
+        );
+        let leaked = format!("name: \"{}", dir.path().display());
+        assert!(
+            !text.contains(&leaked),
+            "the absolute source directory must not be embedded"
+        );
+    }
 }
 
 /// gdb resolves the trap frame to file and line at `O0`.
@@ -175,18 +187,20 @@ fn pliron_debug_backtrace_names_file_and_line_at_o0() {
         eprintln!("skipping: gdb is not installed");
         return;
     }
-    let mut module = native_compile(TRAPPER);
-    let dir = tempfile::tempdir().expect("tempdir");
-    let exe = build_exe(&mut module, dir.path(), "trapper", OptLevel::O0);
-    let backtrace = gdb_backtrace(&exe);
-    assert!(
-        backtrace.contains(&format!("{FIXTURE_NAME}:2")),
-        "trap frame resolves to the division line:\n{backtrace}"
-    );
-    assert!(
-        backtrace.contains(&format!("{FIXTURE_NAME}:6")),
-        "caller frame resolves to the call site:\n{backtrace}"
-    );
+    for &lowering in LOWERINGS {
+        let mut module = native_compile_under(TRAPPER, FIXTURE_NAME, lowering);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = build_exe(&mut module, dir.path(), "trapper", OptLevel::O0);
+        let backtrace = gdb_backtrace(&exe);
+        assert!(
+            backtrace.contains(&format!("{FIXTURE_NAME}:2")),
+            "trap frame resolves to the division line:\n{backtrace}"
+        );
+        assert!(
+            backtrace.contains(&format!("{FIXTURE_NAME}:6")),
+            "caller frame resolves to the call site:\n{backtrace}"
+        );
+    }
 }
 
 /// Release keeps useful call-site locations (inlining may merge frames; the
@@ -254,7 +268,8 @@ fn pliron_debug_info_is_deterministic() {
 /// callee's code is located at the call.
 #[test]
 fn pliron_debug_locates_every_instruction_and_inlined_frames() {
-    let source = "\
+    for &lowering in LOWERINGS {
+        let source = "\
 @no_inline
 def add(a: Int, b: Int) -> Int:
     return a + b
@@ -281,32 +296,33 @@ def main():
     sink(nd(add(1, 2)))
     sink(plain(add(3, 4)))
 ";
-    let mut module = native_compile(source);
-    let dir = tempfile::tempdir().expect("tempdir");
-    let exe = build_exe(&mut module, dir.path(), "inlined", OptLevel::O0);
-    let dump = |section: &str| {
-        let output = Command::new(dwarfdump())
-            .arg(section)
-            .arg(&exe)
-            .output()
-            .expect("dwarfdump runs");
-        assert!(output.status.success());
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    };
-    let lines = dump("--debug-line");
-    let rows = fixture_line_rows(&lines);
-    for line in [3, 19, 24] {
-        assert!(rows.contains(&line), "a row at line {line}:\n{lines}");
+        let mut module = native_compile_under(source, FIXTURE_NAME, lowering);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = build_exe(&mut module, dir.path(), "inlined", OptLevel::O0);
+        let dump = |section: &str| {
+            let output = Command::new(dwarfdump())
+                .arg(section)
+                .arg(&exe)
+                .output()
+                .expect("dwarfdump runs");
+            assert!(output.status.success());
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let lines = dump("--debug-line");
+        let rows = fixture_line_rows(&lines);
+        for line in [3, 19, 24] {
+            assert!(rows.contains(&line), "a row at line {line}:\n{lines}");
+        }
+        assert!(!rows.contains(&13), "`nd`'s code is at its call:\n{lines}");
+        let info = dump("--debug-info");
+        assert!(
+            info.contains("DW_TAG_inlined_subroutine")
+                && info.contains("\"plain\")")
+                && info.contains("DW_AT_call_line\t(25)"),
+            "`plain` is inlined at line 25:\n{info}"
+        );
+        assert!(!info.contains("\"nd\")"), "`nd` has no frame:\n{info}");
     }
-    assert!(!rows.contains(&13), "`nd`'s code is at its call:\n{lines}");
-    let info = dump("--debug-info");
-    assert!(
-        info.contains("DW_TAG_inlined_subroutine")
-            && info.contains("\"plain\")")
-            && info.contains("DW_AT_call_line\t(25)"),
-        "`plain` is inlined at line 25:\n{info}"
-    );
-    assert!(!info.contains("\"nd\")"), "`nd` has no frame:\n{info}");
 }
 
 /// The lines of the line-table rows of the fixture's own unit.

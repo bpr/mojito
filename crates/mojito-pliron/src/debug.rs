@@ -9,10 +9,13 @@
 //! `@always_inline` or automatically inlined callee brought keeps its own
 //! line, scoped to an inlined subprogram named by the callee, `inlinedAt`
 //! the call, and a `nodebug` callee's code is located at the call. The
+//! lowering through the dialects gives its ops the same locations
+//! (`kgen_to_llvm/debug_info_to_llvm.rs`). The
 //! level is the pin's `-g1`: line tables and inlined frames only.
 
 use std::path::Path;
 
+use pliron::location::Location;
 use pliron_llvm::metadata_conversions::to_llvm_ir::{
     DebugInfoOptions, DwarfEmissionKind, DwarfSourceLanguage,
 };
@@ -49,6 +52,31 @@ pub fn dwarf_file_label(label: &str) -> &str {
     path.file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(label)
+}
+
+/// The location of code at `own`, inlined from the function `callee` at a
+/// call at `caller`: MLIR's `callsite(callee at caller)`, its callee frame
+/// named by the function, which the LLVM conversion scopes to that
+/// function's inlined subprogram. A frame no registered source places is
+/// `None`, and is left out: the code is located at its call.
+pub fn inlined_location(
+    callee: &str,
+    own: Option<Location>,
+    caller: Option<Location>,
+) -> Option<Location> {
+    let Some(caller) = caller else {
+        return own;
+    };
+    let Some(own) = own else {
+        return Some(caller);
+    };
+    Some(Location::CallSite {
+        callee: Box::new(Location::Named {
+            name: callee.to_string(),
+            child_loc: Box::new(own),
+        }),
+        caller: Box::new(caller),
+    })
 }
 
 #[cfg(test)]

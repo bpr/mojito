@@ -2727,7 +2727,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `backend/pliron/debug.rs` (`debug_options`: the pliron-llvm
   `DebugInfoOptions` the conversion emits line tables with, from op
   locations, `inlinedAt` frames included; `dwarf_file_label`, the
-  `DIFile` name `Locator::new` registers a source under),
+  `DIFile` name `Locator::new` registers a source under;
+  `inlined_location`, the call-site chain both lowerings give inlined
+  code),
   `backend/pliron/inspect.rs` (pure-Rust `object`-crate ELF inspection:
   per-section digests and diffs for reproducibility failures, symbol
   surfaces, machine/PIE/exec-stack/DT_NEEDED facts, byte scans),
@@ -3005,8 +3007,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `lower-control-flow`, which lowers the structured region ops and
   `lit.try` to blocks and branches by `hlcf::control_flow_tree`, copying
   an aggregate along each edge as `lower/regions.rs`'s carriers do.
+  `locate_ops::{LocateOpsPass, PASS_NAME}`, run first, gives each op the
+  location `FnLowering::append` gives what it lowers to, over
+  `mojito_dialect::location::{own, value_location}`, and
+  `debug_info_to_llvm::{DebugInfoToLlvmPass, PASS_NAME}`, upstream's
+  `convert-debuginfo-to-llvm`, run last, turns it into the one
+  `lower::Locator` gives, which the debug information comes from.
   `guard_pointer_offsets::{GuardPointerOffsetsPass, PASS_NAME}`, run
-  first, checks each address a `pop.offset` derives by
+  after `locate-ops`, checks each address a `pop.offset` derives by
   `mjrt_pointer_status` before its first access, as the MIR lowering's
   `guard_offset_operands` and `track_offset_results` do. They
   share one `type_converter::{TypeConverter, is_empty, is_llvm_type}`,

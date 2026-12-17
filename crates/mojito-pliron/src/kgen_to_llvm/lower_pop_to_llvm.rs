@@ -718,7 +718,7 @@ impl Site<'_, '_> {
                     self.push(ctx, op)
                 };
                 let entry = self.entry(ctx)?;
-                let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, layout);
+                let storage = entry_storage(ctx, self.rewriter, entry, layout);
                 mem_copy(ctx, self.rewriter, &self.loc, storage, chosen, layout.size);
                 Ok(storage)
             }

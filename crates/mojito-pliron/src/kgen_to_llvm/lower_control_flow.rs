@@ -392,7 +392,7 @@ impl ControlFlowConverter<'_> {
         let held = match carrier {
             Carrier::Value(_) => argument,
             Carrier::Aggregate(layout) => {
-                let fresh = entry_storage(ctx, &mut self.rewriter, self.entry, loc, layout);
+                let fresh = entry_storage(ctx, &mut self.rewriter, self.entry, layout);
                 mem_copy(ctx, &mut self.rewriter, loc, fresh, argument, layout.size);
                 fresh
             }
@@ -420,8 +420,7 @@ impl ControlFlowConverter<'_> {
                     let staged = if let Some(staged) = self.staging.get(&(dest, index)) {
                         *staged
                     } else {
-                        let staged =
-                            entry_storage(ctx, &mut self.rewriter, self.entry, loc, layout);
+                        let staged = entry_storage(ctx, &mut self.rewriter, self.entry, layout);
                         self.staging.insert((dest, index), staged);
                         staged
                     };

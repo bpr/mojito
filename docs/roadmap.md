@@ -785,6 +785,9 @@ change that needs a new `MJRT_ABI_VERSION`.
   - The function half is Mojito's: give each `llvm.func` a `Named`
     location of its source name over its `def` span. pliron-llvm reads it
     as the subprogram's name and line, the symbol as its linkage name.
+  - The lowering through the dialects needs the same: the importer leaves
+    a `kgen.func` unlocated, and `convert-debuginfo-to-llvm` drops a
+    `Named` location outside an inlined frame.
   - The inlined half is pliron-llvm's: `inlined_subprogram` makes the
     subprogram at line 0 without a linkage name. It needs a Pliron change
     and release (`docs/pliron-future.md`, "Pliron-side work").
@@ -1164,18 +1167,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 (pliron#337, merged 2026-12-14), a `DialectLegality` walk of ops, types,
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
-
-- [ ] **R3196 The dialect path emits no debug info**
-
-  The MIR path gives each function a subprogram and each instruction a
-  location (`crates/mojito-pliron/src/debug.rs`). The dialect path drops
-  them.
-  - Carry each op's location, including its call-site chain, to the `llvm`
-    ops a conversion writes, and build each `llvm.func`'s subprogram as the
-    MIR path does.
-  - The heavy lane's debug-correlation premise passes on the dialect path.
-  - Depends on R3189.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3197 Nothing measures what the dialect path costs against the
   MIR-to-LLVM lowering**

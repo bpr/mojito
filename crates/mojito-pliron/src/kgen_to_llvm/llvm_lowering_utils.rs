@@ -103,12 +103,13 @@ pub fn byte_offset(
 ///
 /// The MIR lowering's `entry_alloca` hoists it the same way, so a block
 /// that runs repeatedly reuses one slot; zero-sized storage still takes
-/// one byte for a stable address.
+/// one byte for a stable address. It has no location, as it runs before
+/// the op it is for: a function's first located op, its subprogram's
+/// line, is its body's.
 pub fn entry_storage(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
     entry: Ptr<BasicBlock>,
-    loc: &Location,
     layout: Layout,
 ) -> Value {
     let point = rewriter.get_insertion_point();
@@ -119,8 +120,8 @@ pub fn entry_storage(
     let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
     let alloca = AllocaOp::new(ctx, i8_ty, count.get_result(ctx), 0);
     alloca.set_alignment(ctx, layout.align as u32);
-    insert(ctx, rewriter, alloca.get_operation(), loc);
-    insert(ctx, rewriter, count.get_operation(), loc);
+    rewriter.insert_operation(ctx, alloca.get_operation());
+    rewriter.insert_operation(ctx, count.get_operation());
     rewriter.set_insertion_point(point);
     alloca.get_result(ctx)
 }
@@ -182,7 +183,7 @@ pub fn load_value(
             load.get_result(ctx)
         }
         LowerTy::Aggregate { ty, layout } => {
-            let storage = entry_storage(ctx, rewriter, entry, loc, *layout);
+            let storage = entry_storage(ctx, rewriter, entry, *layout);
             copy_value(ctx, rewriter, loc, (storage, address), ty, *layout);
             storage
         }

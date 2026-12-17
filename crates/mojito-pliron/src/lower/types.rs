@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::debug::dwarf_file_label;
+use crate::debug::{dwarf_file_label, inlined_location};
 use mojito_ast::lang_items::LangItem;
 use mojito_mir::mir::MirLoc;
 use mojito_types::types::{AddressSpaceSlot, ScalarKind, SimdDtype, SimdWidth, TyKind};
@@ -32,29 +32,14 @@ impl Locator {
     }
 
     /// The location of an op at `loc`: its span's source position, or, for
-    /// code inlined at a call, MLIR's `callsite(callee at caller)` with the
-    /// callee frame named by the inlined function, which the LLVM
-    /// conversion scopes to that function's inlined subprogram. A frame
-    /// whose span lies in a source not registered here is left out: the
-    /// code is located at the call it was inlined at.
+    /// code inlined at a call, its call-site chain ([`inlined_location`]).
+    /// A span in a source not registered here has no location.
     pub(super) fn locate(&self, loc: &MirLoc) -> Option<Location> {
         let own = self.locate_span(&loc.span);
         let Some(frame) = &loc.inlined_at else {
             return own;
         };
-        let Some(caller) = self.locate(&frame.call) else {
-            return own;
-        };
-        let Some(own) = own else {
-            return Some(caller);
-        };
-        Some(Location::CallSite {
-            callee: Box::new(Location::Named {
-                name: frame.callee.clone(),
-                child_loc: Box::new(own),
-            }),
-            caller: Box::new(caller),
-        })
+        inlined_location(&frame.callee, own, self.locate(&frame.call))
     }
 
     fn locate_span(&self, span: &SourceSpan) -> Option<Location> {

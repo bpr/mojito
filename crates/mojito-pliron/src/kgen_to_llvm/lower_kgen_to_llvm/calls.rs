@@ -626,5 +626,5 @@ fn entry_alloca(
     else {
         return input_err!(site.loc.clone(), "a call's function has its entry block");
     };
-    Ok(entry_storage(ctx, rewriter, entry, &site.loc, layout))
+    Ok(entry_storage(ctx, rewriter, entry, layout))
 }

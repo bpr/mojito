@@ -199,7 +199,7 @@ impl Site<'_, '_> {
             return Err(self.refuse(ctx, "whose multi-lane result no storage holds"));
         };
         let entry = self.entry(ctx)?;
-        let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, layout);
+        let storage = entry_storage(ctx, self.rewriter, entry, layout);
         let align = self.lane_align(ctx, shape.0)?;
         self.store_at(ctx, value, storage, align);
         Ok(Some(storage))
@@ -346,7 +346,6 @@ impl Site<'_, '_> {
             ctx,
             self.rewriter,
             entry,
-            &self.loc,
             Layout::new(u64::from(width) * align, align),
         );
         let branch = IfOp::new(ctx, any_outside, Vec::new(), 0).get_operation();
@@ -408,7 +407,7 @@ impl Site<'_, '_> {
             return Err(self.refuse(ctx, "whose multi-lane result no storage holds"));
         };
         let entry = self.entry(ctx)?;
-        let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, layout);
+        let storage = entry_storage(ctx, self.rewriter, entry, layout);
         let align = self.lane_align(ctx, dtype)?;
         self.store_at(ctx, vector, storage, align);
         Ok(storage)
@@ -540,7 +539,7 @@ impl Site<'_, '_> {
             .struct_layout(elements)
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?;
         let entry = self.entry(ctx)?;
-        let storage = entry_storage(ctx, self.rewriter, entry, &self.loc, composed.layout);
+        let storage = entry_storage(ctx, self.rewriter, entry, composed.layout);
         for (index, (element, offset)) in elements.iter().zip(&composed.offsets).enumerate() {
             let Some((dtype, _)) = intrinsic_shape(element) else {
                 return Err(self.refuse(

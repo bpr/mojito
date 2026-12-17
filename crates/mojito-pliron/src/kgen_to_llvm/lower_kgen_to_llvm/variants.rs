@@ -192,7 +192,7 @@ impl AggregateSite<'_, '_> {
     /// Fresh storage of a variant laid out as `layout`, holding the tag
     /// `index`.
     fn tagged_storage(&mut self, ctx: &mut Context, index: u32, layout: VariantLayout) -> Value {
-        let storage = entry_storage(ctx, self.rewriter, self.entry, &self.loc, layout.layout);
+        let storage = entry_storage(ctx, self.rewriter, self.entry, layout.layout);
         let tag = integer(ctx, self.rewriter, &self.loc, 32, u64::from(index));
         let store = StoreOp::new(ctx, tag, storage);
         insert(ctx, self.rewriter, store.get_operation(), &self.loc);
