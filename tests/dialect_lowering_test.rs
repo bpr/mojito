@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use mojito::backend::pliron::kgen_to_llvm::lower_control_flow::LowerControlFlowPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_kgen_to_llvm::LowerKgenToLlvmPass;
+use mojito::backend::pliron::kgen_to_llvm::lower_pop_to_llvm::LowerPopToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_program_to_llvm;
 use mojito::backend::pliron::kgen_to_llvm::type_converter::TypeConverter;
 use mojito::backend::pliron::{
@@ -186,19 +187,28 @@ fn a_native_compile_through_the_dialects_refuses_by_name() {
 /// Run `lower-kgen-to-llvm` alone on the program at `path`, and print the
 /// module it converts to, or the error it stops with.
 fn convert(path: &str) -> Result<String, String> {
-    convert_with(path, false)
+    convert_through(path, Through::KgenToLlvm)
 }
 
-/// Run `lower-kgen-to-llvm` and then `lower-control-flow` on each function
-/// of the program at `path`, stopping before the legality check, and print
-/// the module they convert to, or the error they stop with.
+/// Run `lower-kgen-to-llvm`, `lower-pop-to-llvm`, and then
+/// `lower-control-flow` on the program at `path`, stopping before the
+/// legality check, and print the module they convert to, or the error
+/// they stop with.
 fn convert_control_flow(path: &str) -> Result<String, String> {
-    convert_with(path, true)
+    convert_through(path, Through::ControlFlow)
 }
 
-/// Run `lower-kgen-to-llvm` on the program at `path`, then
-/// `lower-control-flow` when `control_flow` holds, and print the module.
-fn convert_with(path: &str, control_flow: bool) -> Result<String, String> {
+/// The last pass of the pipeline [`convert_through`] runs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Through {
+    KgenToLlvm,
+    PopToLlvm,
+    ControlFlow,
+}
+
+/// Run the pipeline's passes on the program at `path` through `last`, in
+/// the pipeline's order, and print the module.
+fn convert_through(path: &str, last: Through) -> Result<String, String> {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .expect("the program compiles");
@@ -215,7 +225,10 @@ fn convert_with(path: &str, control_flow: bool) -> Result<String, String> {
     );
     let mut passes = Passes::default();
     passes.add_pass(LowerKgenToLlvmPass::new(Rc::clone(&converter), Vec::new()));
-    if control_flow {
+    if last >= Through::PopToLlvm {
+        passes.add_pass(LowerPopToLlvmPass::new(Rc::clone(&converter)));
+    }
+    if last >= Through::ControlFlow {
         passes.add_pass(LowerControlFlowPass::nested(converter));
     }
     passes
@@ -303,10 +316,42 @@ fn an_address_bound_parameter_of_no_slot_converts() {
     let body = module
         .split_once(&header)
         .and_then(|(_, rest)| rest.split_once("llvm.return"))
-        .map(|(body, _)| body)
-        .unwrap_or_else(|| panic!("`{symbol}` converts: {module}"));
+        .map_or_else(|| panic!("`{symbol}` converts: {module}"), |(body, _)| body);
     assert!(
         body.contains("llvm.alloca [builtin.integer i8 x") && body.contains("[align : 1]"),
         "{body}"
     );
+}
+
+/// `R3191`'s probe: on a program that prints, the library's scalar ops
+/// (its `Int` arithmetic and compares, `Bool` negation, selects, builtin
+/// and numeric casts, and `!kgen.string` reads) all lower.
+#[test]
+fn a_printing_program_lowers_its_scalar_ops() {
+    let module = convert_through("assets/ok/hello_world.mojo", Through::PopToLlvm).unwrap();
+    for op in [
+        "pop.add",
+        "pop.sub",
+        "pop.mul",
+        "pop.div",
+        "pop.floordiv",
+        "pop.cmp",
+        "pop.select",
+        "pop.shl",
+        "pop.shr",
+        "pop.simd_and",
+        "pop.simd_xor",
+        "pop.abs",
+        "pop.neg",
+        "pop.cast_to_builtin",
+        "pop.cast_from_builtin",
+        "pop.string_size",
+        "pop.string_address",
+        "pop.cast ",
+        " index.",
+        "mojito.not",
+    ] {
+        assert!(!module.contains(op), "`{op}` is left: {module}");
+    }
+    assert!(module.contains("llvm.icmp"), "{module}");
 }

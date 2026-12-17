@@ -105,10 +105,11 @@ production path. Retiring that lowering is step 5's decision.
    until a fixture needs it, and the note says so.
    - After R3187 the pipeline runs `lower-kgen-to-llvm` and
      `reconcile-unrealized-casts`, and after R3190 `lower-control-flow`
-     between them, nested on each `llvm.func` as upstream nests it.
-     `legalize-pop-operations` (R3191, R3194), `lower-global-pop-to-llvm`
-     (R3192), and `lower-pop-to-llvm` (R3191) are left out, and the module
-     doc of `kgen_to_llvm.rs` names the entry that adds each.
+     between them, nested on each `llvm.func` as upstream nests it, and
+     after R3191 `lower-pop-to-llvm` before `lower-control-flow`.
+     `legalize-pop-operations` (R3194) and `lower-global-pop-to-llvm`
+     (R3192) are left out, and the module doc of `kgen_to_llvm.rs` names
+     the entry that adds each.
 4. **Types lower by the native ABI.** `lower-kgen-to-llvm` reuses the
    layout `crates/mojito-pliron/src/lower/types.rs` and `abi.rs` compute
    from `mojito-native-core`, so both paths give every function the same
@@ -257,7 +258,7 @@ Depends.
 | Calls | R3188 (landed 2026-12-16) | `kgen.call` and `kgen.call_indirect` in `lower-kgen-to-llvm` (`lower_kgen_to_llvm/calls.rs`), by the callee's native signature or the value's contract (`lower::contract_abi`), with the raise edge; a `kgen.call_param` or `mojito.call_method` left in a concrete body refused as an elaboration bug, and a raise edge into a typed error's slot naming R3209, until it landed. Run alone over 396 fixtures (the focused list and every eighth `assets/ok` one, out-pointer returns stubbed), it converted every call but the three fixtures' raise edges into a `StopIteration` slot. |
 | Differential path | R3189 (landed 2026-12-16) | `CompileOptions::lowering` and `--native-lowering dialects`, which compile through the dialects whole or refuse by name; the heavy sweep `tests/heavy/dialect_path.rs` against the parity manifest, under `DIALECT_RUNS` (1 of 2,178) and `REFUSALS` (R3192, R3193, and the three entries whose fixtures do not elaborate). |
 | Control flow | R3190 (landed 2026-12-16) | `lower-control-flow`: the `hlcf` region ops and `lit.try` to LLVM CFGs, by upstream's `ControlFlowTree` (`hlcf::control_flow_tree`), aggregates copied along each edge. |
-| Scalars | R3191 | `lower-pop-to-llvm` for the `pop` lane, compare, select, cast, and string ops, and the `index` ops. |
+| Scalars | R3191 (landed 2026-12-16) | `lower-pop-to-llvm` (`kgen_to_llvm/lower_pop_to_llvm.rs`): the `pop` lane, compare, select, cast, string, and `dtype` ops over width-one lanes, the `index` ops, and `mojito.not`, by the lanes' `ScalarTy` as the MIR lowering computes each MIR form (`lower_pop_to_llvm/arith.rs`); an integer zero divisor traps through `mjrt_trap` in an `hlcf.if`, which `lower-control-flow` lowers. A census of every `assets/ok` and `assets/runtime_error` concrete program found the scalar ops in 2,116 of them, a lane op over multi-lane lanes in 55 (left for the legality check, R3194), and `mojito.operator_call` in none (refused as an elaboration bug). |
 | Constants | R3192 | `kgen.param_constant` and its kin, and `lower-global-pop-to-llvm` for global data. |
 | Memory and aggregates | R3193 | The `pop` and `kgen` memory ops, `kgen.struct` ops, and `pop.array` ops. |
 | SIMD | R3194 | The `pop.simd` ops. |

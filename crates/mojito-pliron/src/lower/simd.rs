@@ -1863,18 +1863,3 @@ fn lane_mangle(dtype: Dtype, shape: Option<usize>) -> String {
 fn simd_mangle(dtype: Dtype, width: usize) -> String {
     format!("v{width}{}", lane_suffix(dtype))
 }
-
-/// LLVM's overloaded-intrinsic suffix for one lane of `dtype`.
-fn lane_suffix(dtype: Dtype) -> String {
-    match dtype {
-        Dtype::Float16 => "f16".to_string(),
-        Dtype::Float32 => "f32".to_string(),
-        Dtype::Float64 => "f64".to_string(),
-        Dtype::Bool => "i1".to_string(),
-        integer => {
-            let (bits, _) =
-                mojito_vm::runtime::integer_dtype_bits(integer).expect("integer SIMD dtype");
-            format!("i{bits}")
-        }
-    }
-}

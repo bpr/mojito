@@ -64,7 +64,6 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
-use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
 use pliron::identifier::Identifier;
 use pliron::input_err;
@@ -86,8 +85,8 @@ use pliron::value::Value;
 use pliron_llvm::attributes::LinkageAttr;
 use pliron_llvm::llvm_attrs::{LlvmAttrValue, LlvmAttributesAttr};
 use pliron_llvm::ops::{
-    AddressOfOp, AllocaOp, CallIntrinsicOp, FuncOp, GepIndex, GetElementPtrOp, LoadOp, ReturnOp,
-    StoreOp, UndefOp, UnreachableOp,
+    AddressOfOp, AllocaOp, CallIntrinsicOp, FuncOp, LoadOp, ReturnOp, StoreOp, UndefOp,
+    UnreachableOp,
 };
 use pliron_llvm::types::{FuncType, VoidType};
 
@@ -107,7 +106,9 @@ use mojito_native::native::rt_abi::{MJ_TAG_ERR, MJ_TAG_OK};
 use mojito_types::types::{Ty, TyKind};
 
 use super::carried;
-use super::llvm_lowering_utils::{cast, entry_storage, insert, integer, mem_copy, pointer};
+use super::llvm_lowering_utils::{
+    byte_offset, cast, entry_storage, insert, integer, mem_copy, pointer,
+};
 use super::type_converter::{TypeConverter, is_empty};
 use crate::lower::{
     FnSignature, LowerTy, OutcomeAbi, ScalarTy, lower_ty, native_signature, string_global,
@@ -766,24 +767,6 @@ fn enclosing_function(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation
     .find(|parent| {
         Operation::is_op::<KgenFuncOp>(*parent, ctx) || Operation::is_op::<FuncOp>(*parent, ctx)
     })
-}
-
-/// The address `offset` bytes past `base`.
-fn byte_offset(
-    ctx: &mut Context,
-    rewriter: &mut DialectConversionRewriter,
-    loc: &Location,
-    base: Value,
-    offset: u64,
-) -> Value {
-    if offset == 0 {
-        return base;
-    }
-    let index = integer(ctx, rewriter, loc, 64, offset);
-    let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
-    let gep = GetElementPtrOp::new(ctx, base, vec![GepIndex::Value(index)], i8_ty);
-    insert(ctx, rewriter, gep.get_operation(), loc);
-    gep.get_result(ctx)
 }
 
 /// The refusal of `construct` in the function `function`, at `loc`.

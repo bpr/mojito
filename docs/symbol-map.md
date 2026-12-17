@@ -2967,16 +2967,24 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   calls, and `tests/heavy/dialect_path.rs` runs the parity manifest's
   fixtures through it, under the `DIALECT_RUNS` ratchet and the
   `REFUSALS` causes, each owned by an open entry; `lower_kgen_to_llvm::{LowerKgenToLlvmPass,
-  PASS_NAME}` is upstream's `lower-kgen-to-llvm` and
+  PASS_NAME}` is upstream's `lower-kgen-to-llvm`,
+  `lower_pop_to_llvm::{LowerPopToLlvmPass, PASS_NAME}` its
+  `lower-pop-to-llvm`, which lowers the scalar `pop` ops, the `index`
+  ops, and `mojito.not` by the `lower::ScalarTy` of their operands as
+  `lower/binops.rs`, `lower/arith.rs`, `FnLowering::lower_pop`,
+  `lower_simd_cast`, and `lower_select` do (`lower_pop_to_llvm/arith.rs`), trapping a zero
+  divisor in an `hlcf.if` that calls `mjrt_trap`, and
   `lower_control_flow::{LowerControlFlowPass, PASS_NAME}` its
   `lower-control-flow`, which lowers the structured region ops and
   `lit.try` to blocks and branches by `hlcf::control_flow_tree`, copying
-  an aggregate along each edge as `lower/regions.rs`'s carriers do. Both
+  an aggregate along each edge as `lower/regions.rs`'s carriers do. They
   share one `type_converter::{TypeConverter, is_empty, is_llvm_type}`,
   which `lower_to_llvm` builds from the module's declarations before the
   first pass, and the builders of `llvm_lowering_utils` (upstream's
   `LLVMLoweringUtils`: `insert`, `cast`, `pointer`, `integer`,
-  `entry_storage`, `mem_copy`); `legality::{LlvmOps, LlvmLegality}` are
+  `byte_offset`, `entry_storage`, `mem_copy`, `yielding_block`);
+  `lower::lane_suffix` names an intrinsic's lane for both lowerings;
+  `legality::{LlvmOps, LlvmLegality}` are
   the checks before and after the reconciliation. Its signatures come from `lower::native_signature`,
   which `declare_function` shares, fed by
   `mir::{Signature::param_ty_with, parameter_bindings_of,

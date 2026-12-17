@@ -870,3 +870,212 @@ fn a_compile_time_region_op_is_refused_by_name() {
     );
     assert_eq!(error.function.as_deref(), Some("mj_f"));
 }
+
+/// A width-one `!kgen.simd` of `dtype`, a scalar lane.
+fn lane(dtype: mojito_ast::ast::Dtype) -> Ty {
+    lanes(dtype, 1)
+}
+
+/// A `!kgen.simd` of `width` lanes of `dtype`.
+fn lanes(dtype: mojito_ast::ast::Dtype, width: i64) -> Ty {
+    use mojito_types::types::{SimdDtype, SimdWidth};
+    TyKind::KgenSimd {
+        dtype: SimdDtype::Known(dtype),
+        width: SimdWidth::Known(width),
+    }
+    .into()
+}
+
+/// `binary` of `op` over registers 0 and 1, both `operand`, into
+/// register 2 of `result`, returned, its flags `fastmath`.
+fn binary(
+    op: mojito_ast::ast::InfixOp,
+    operand: Ty,
+    result: Ty,
+    fastmath: Option<mojito_mir::mir::Const>,
+) -> MirProgram {
+    structured(
+        vec![operand.clone(), operand],
+        result.clone(),
+        &[(2, result)],
+        vec![MirInstr::BinOp {
+            op,
+            dest: Reg(2),
+            a: Reg(0),
+            b: Reg(1),
+            resolved: None,
+            raises: None,
+            refined_bound: None,
+            fastmath,
+        }],
+        MirTerm::Return(Some(Reg(2))),
+    )
+}
+
+/// `program` lowered, asserting no scalar op or cast is left.
+fn lower_scalar(program: MirProgram) -> String {
+    let module = lower(program).unwrap_or_else(|error| panic!("{error}"));
+    for leftover in ["pop.", "index.", "mojito.", "hlcf.", "kgen."] {
+        assert!(!module.contains(leftover), "`{leftover}` is left: {module}");
+    }
+    module
+}
+
+/// R3191's probe: `index` arithmetic lowers to wrapping integer ops and
+/// its casts reconcile.
+#[test]
+fn an_index_sum_lowers_to_an_add() {
+    let module = lower_scalar(binary(
+        mojito_ast::ast::InfixOp::Add,
+        index(),
+        index(),
+        None,
+    ));
+    assert!(module.contains("llvm.add"), "{module}");
+}
+
+/// An `Int` lane's `/` traps on a zero divisor through `mjrt_trap`, which
+/// the module declares, and divides the overflowing `MIN / -1` by one.
+#[test]
+fn an_int_division_traps_on_a_zero_divisor() {
+    use mojito_ast::ast::{Dtype, InfixOp};
+    let int = lane(Dtype::Int);
+    let module = lower_scalar(binary(InfixOp::Div, int.clone(), int, None));
+    assert!(module.contains("llvm.sdiv"), "{module}");
+    assert!(module.contains("llvm.call @mjrt_trap"), "{module}");
+    assert!(module.contains("llvm.func @mjrt_trap"), "{module}");
+    assert_eq!(module.matches("llvm.cond_br").count(), 1, "{module}");
+    assert!(module.contains("llvm.select"), "{module}");
+}
+
+/// A sized integer lane's `//` floors, and a zero divisor yields zero
+/// rather than trapping.
+#[test]
+fn a_sized_floor_division_selects_zero_for_a_zero_divisor() {
+    use mojito_ast::ast::{Dtype, InfixOp};
+    let int8 = lane(Dtype::Int8);
+    let module = lower_scalar(binary(InfixOp::FloorDiv, int8.clone(), int8, None));
+    assert!(module.contains("llvm.sdiv"), "{module}");
+    assert!(!module.contains("mjrt_trap"), "{module}");
+    assert!(module.contains("builtin.integer i8"), "{module}");
+}
+
+/// A `Float32` sum computes at `f64` under its fast-math flags and rounds
+/// once to the lane.
+#[test]
+fn a_narrow_float_sum_computes_at_f64_under_its_flags() {
+    use mojito_ast::ast::{Dtype, InfixOp};
+    use mojito_types::ct::CtValue;
+    let float32 = lane(Dtype::Float32);
+    let flags = mojito_mir::mir::Const::Value(CtValue::MlirAttr("#pop.fmf<nnan>".to_string()));
+    let module = lower_scalar(binary(InfixOp::Add, float32.clone(), float32, Some(flags)));
+    assert!(module.contains("llvm.fpext"), "{module}");
+    assert!(module.contains("llvm.fadd"), "{module}");
+    assert!(module.contains("<NNAN>"), "{module}");
+    assert!(module.contains("llvm.fptrunc"), "{module}");
+}
+
+/// A float compare is an ordered `fcmp`, into a `bool` lane.
+#[test]
+fn a_float_compare_lowers_to_an_fcmp() {
+    use mojito_ast::ast::{Dtype, InfixOp};
+    let module = lower_scalar(binary(
+        InfixOp::Lt,
+        lane(Dtype::Float64),
+        lane(Dtype::Bool),
+        None,
+    ));
+    assert!(module.contains("llvm.fcmp"), "{module}");
+    assert!(module.contains("<OLT>"), "{module}");
+}
+
+/// An unsigned `index` compare (`pop ult`) is an unsigned `icmp`.
+#[test]
+fn an_unsigned_index_compare_lowers_to_an_unsigned_icmp() {
+    use mojito_types::mlir::PopOp;
+    let program = structured(
+        vec![index(), index()],
+        i1(),
+        &[(2, i1())],
+        vec![MirInstr::Pop {
+            dest: Reg(2),
+            op: PopOp::Ult,
+            operands: vec![Reg(0), Reg(1)],
+            fastmath: None,
+        }],
+        MirTerm::Return(Some(Reg(2))),
+    );
+    let module = lower_scalar(program);
+    assert!(module.contains("llvm.icmp"), "{module}");
+    assert!(module.contains("<ULT>"), "{module}");
+}
+
+/// `not` is the condition `xor` true, and a `select` of two scalars an
+/// `llvm.select`.
+#[test]
+fn not_and_select_lower_to_their_llvm_ops() {
+    use mojito_ast::ast::PrefixOp;
+    let program = structured(
+        vec![i1(), index(), index()],
+        index(),
+        &[(3, i1()), (4, index())],
+        vec![
+            MirInstr::UnOp {
+                op: PrefixOp::Not,
+                dest: Reg(3),
+                a: Reg(0),
+                raises: None,
+            },
+            MirInstr::Select {
+                dest: Reg(4),
+                condition: Reg(3),
+                on_true: Reg(1),
+                on_false: Reg(2),
+            },
+        ],
+        MirTerm::Return(Some(Reg(4))),
+    );
+    let module = lower_scalar(program);
+    assert!(module.contains("llvm.xor"), "{module}");
+    assert!(module.contains("llvm.select"), "{module}");
+}
+
+/// A `pop.cast` of a `Float32` lane to `Int` truncates toward zero at
+/// `i128`, saturating, before it wraps, and one to `Bool` takes the low
+/// bit of its `Int64` cast.
+#[test]
+fn a_float_cast_to_an_integer_saturates_at_i128() {
+    use mojito_ast::ast::Dtype;
+    use mojito_types::types::{SimdDtype, SimdWidth};
+    let cast = |dest, value, dtype| MirInstr::SimdCast {
+        dest: Reg(dest),
+        value: Reg(value),
+        dtype: SimdDtype::Known(dtype),
+        width: SimdWidth::Known(1),
+        fastmath: None,
+    };
+    let program = structured(
+        vec![lane(Dtype::Float32)],
+        lane(Dtype::Int),
+        &[(1, lane(Dtype::Int)), (2, lane(Dtype::Bool))],
+        vec![cast(1, 0, Dtype::Int), cast(2, 0, Dtype::Bool)],
+        MirTerm::Return(Some(Reg(1))),
+    );
+    let module = lower_scalar(program);
+    assert!(module.contains("llvm.fpext"), "{module}");
+    assert!(module.contains("llvm.fptosi.sat.i128.f64"), "{module}");
+    assert!(module.contains("llvm.trunc"), "{module}");
+}
+
+/// A lane op over a multi-lane `!kgen.simd`, held as its storage's
+/// address, stays for the legality check to name.
+#[test]
+fn a_multi_lane_sum_is_left_for_the_legality_check() {
+    use mojito_ast::ast::{Dtype, InfixOp};
+    let vector = lanes(Dtype::Int32, 4);
+    let construct = refusal(binary(InfixOp::Add, vector.clone(), vector, None));
+    assert_eq!(
+        construct,
+        "`pop.add`, which no pass of the lowering to LLVM converts"
+    );
+}

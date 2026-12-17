@@ -79,7 +79,7 @@ impl ScalarTy {
     pub(super) const PTR: Self = Self::Ptr(0);
 
     /// The scalar lowering of a width-1 SIMD dtype.
-    pub(super) const fn of_dtype(dtype: Dtype) -> Self {
+    pub(crate) const fn of_dtype(dtype: Dtype) -> Self {
         match dtype {
             Dtype::Int => Self::Int,
             Dtype::UInt => Self::UInt,
@@ -92,7 +92,7 @@ impl ScalarTy {
     /// An integer scalar's `(bits, signed)` lane shape — `Int`/`UInt` are
     /// 64-bit signed/unsigned, sized integers use the VM's lane table — or
     /// `None` for floats, `Bool`, and `Ptr`.
-    pub(super) const fn int_shape(self) -> Option<(u32, bool)> {
+    pub(crate) const fn int_shape(self) -> Option<(u32, bool)> {
         match self {
             Self::Int => Some((64, true)),
             Self::UInt => Some((64, false)),
@@ -131,7 +131,7 @@ impl ScalarTy {
         }
     }
 
-    pub(super) fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Int => ScalarKind::Int.name(),
             Self::UInt => ScalarKind::UInt.name(),

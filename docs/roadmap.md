@@ -1158,18 +1158,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3191 `lower-pop-to-llvm` converts no scalar op**
-
-  The `pop` lane, compare, select, cast, string, and dtype ops, and MLIR's
-  `index` ops, stay in the body.
-  - Convert each to its `llvm` ops as `lower/arith.rs`, `lower/binops.rs`,
-    and `lower/pointers.rs` lower the MIR forms, with the fast-math flags
-    the op carries.
-  - Lower `mojito.not` and `mojito.operator_call` where a concrete body
-    still holds them, or refuse them by name if elaboration removes them.
-  - Depends on R3187.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3192 No pass lowers a constant or global data**
 
   `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`,
@@ -1226,6 +1214,15 @@ release carries it.
   `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`,
   `pop.simd.reduce_and`, and `pop.simd.reduce_or` stay in the body.
   - Convert each to its `llvm` vector ops as `lower/simd.rs` does.
+  - A lane op, `pop.cmp`, or `pop.neg` over a multi-lane `!kgen.simd`
+    stays too: the native ABI holds the value as its storage's address,
+    so its lanes load as an LLVM vector, compute, and store into fresh
+    storage, as `FnLowering::lower_pop` and `lower_simd_binop` do.
+    `lower-pop-to-llvm` leaves it for the legality check, which names it
+    (`can_convert_op` in `kgen_to_llvm/lower_pop_to_llvm.rs`).
+  - Probe: 55 `assets/ok` concrete programs hold a lane op over multi-lane
+    lanes (census planning R3191), among them
+    `assets/ok/simd_wide_widths.mojo` and `assets/ok/float16_semantics.mojo`.
   - Depends on R3191.
   - Model: Opus, Not Planned.
 

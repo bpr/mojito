@@ -56,6 +56,12 @@ impl TypeConverter {
         &self.declarations
     }
 
+    /// The parameter context the module's types and constants export
+    /// under.
+    pub const fn params(&self) -> &ParamContext {
+        &self.params
+    }
+
     /// The layout context of the module's struct types on its target.
     pub const fn layout(&self) -> LayoutCx<'_> {
         LayoutCx {

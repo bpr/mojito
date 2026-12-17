@@ -21,8 +21,8 @@ use pliron_llvm::ops::{CallOp, LoadOp};
 
 use mojito_types::types::Ty;
 
-use super::{FunctionAbi, KgenToLlvm, byte_offset, refusal};
-use crate::kgen_to_llvm::llvm_lowering_utils::insert;
+use super::{FunctionAbi, KgenToLlvm, refusal};
+use crate::kgen_to_llvm::llvm_lowering_utils::{byte_offset, insert};
 use crate::lower::LowerTy;
 
 impl KgenToLlvm<'_> {

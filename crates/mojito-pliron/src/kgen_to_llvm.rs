@@ -14,9 +14,10 @@
 //!
 //! 1. `lower-kgen-to-llvm` ([`lower_kgen_to_llvm`]): functions, their
 //!    signatures, their returns, and their calls.
-//! 2. `legalize-pop-operations`: left out (R3191, R3194).
+//! 2. `legalize-pop-operations`: left out (R3194).
 //! 3. `lower-global-pop-to-llvm`: left out (R3192).
-//! 4. `lower-pop-to-llvm`: left out (R3191).
+//! 4. `lower-pop-to-llvm` ([`lower_pop_to_llvm`]): the scalar `pop` ops,
+//!    MLIR's `index` ops, and the `mojito.not` gap.
 //! 5. `lower-control-flow` ([`lower_control_flow`]): the structured
 //!    `hlcf` region ops and `lit.try`, with their branching terminators,
 //!    to blocks and branches.
@@ -34,6 +35,7 @@ pub mod legality;
 pub mod llvm_lowering_utils;
 pub mod lower_control_flow;
 pub mod lower_kgen_to_llvm;
+pub mod lower_pop_to_llvm;
 pub mod type_converter;
 
 use std::collections::HashMap;
@@ -63,6 +65,7 @@ use crate::{CompileOptions, FnMeta, NativeModule, PlironError, PlironErrorKind, 
 use legality::{LlvmLegality, LlvmOps};
 use lower_control_flow::LowerControlFlowPass;
 use lower_kgen_to_llvm::LowerKgenToLlvmPass;
+use lower_pop_to_llvm::LowerPopToLlvmPass;
 use type_converter::TypeConverter;
 
 /// Lower `module`, a concrete program's `builtin.module` of `kgen.func`
@@ -91,6 +94,7 @@ pub fn lower_to_llvm(
         Rc::clone(&converter),
         exported.iter().map(ToString::to_string).collect(),
     ));
+    passes.add_pass(LowerPopToLlvmPass::new(Rc::clone(&converter)));
     passes.add_pass(LowerControlFlowPass::nested(converter));
     passes.add_pass(LegalityCheckPass::new(legality::OPS_PASS_NAME, LlvmOps));
     passes.add_pass(ReconcileUnrealizedCastsPass);

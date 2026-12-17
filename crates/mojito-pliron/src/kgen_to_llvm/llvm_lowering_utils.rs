@@ -15,9 +15,10 @@ use pliron::r#type::TypeHandle;
 use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron_llvm::op_interfaces::AlignableOpInterface;
-use pliron_llvm::ops::{AllocaOp, CallIntrinsicOp, ConstantOp};
+use pliron_llvm::ops::{AllocaOp, CallIntrinsicOp, ConstantOp, GepIndex, GetElementPtrOp};
 use pliron_llvm::types::{FuncType, PointerType, VoidType};
 
+use mojito_dialect::hlcf::ops::{YieldOp, new_op};
 use mojito_dialect::mojito::cast::UnrealizedConversionCastOp;
 use mojito_native::native::layout::Layout;
 
@@ -58,6 +59,24 @@ pub fn integer(
     let constant = ConstantOp::new(ctx, Box::new(attr));
     insert(ctx, rewriter, constant.get_operation(), loc);
     constant.get_result(ctx)
+}
+
+/// The address `offset` bytes past `base`.
+pub fn byte_offset(
+    ctx: &mut Context,
+    rewriter: &mut impl Rewriter,
+    loc: &Location,
+    base: Value,
+    offset: u64,
+) -> Value {
+    if offset == 0 {
+        return base;
+    }
+    let index = integer(ctx, rewriter, loc, 64, offset);
+    let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
+    let gep = GetElementPtrOp::new(ctx, base, vec![GepIndex::Value(index)], i8_ty);
+    insert(ctx, rewriter, gep.get_operation(), loc);
+    gep.get_result(ctx)
 }
 
 /// Fresh byte storage of `layout` at the start of the entry block
@@ -114,4 +133,21 @@ pub fn mem_copy(
         vec![dest, src, length, volatile],
     );
     insert(ctx, rewriter, memcpy.get_operation(), loc);
+}
+
+/// Give region `index` of `op` one block ending in `hlcf.yield`, and
+/// return the yield.
+pub fn yielding_block(
+    ctx: &mut Context,
+    op: Ptr<Operation>,
+    index: usize,
+    loc: &Location,
+) -> Ptr<Operation> {
+    let region = op.deref(ctx).get_region(index);
+    let block = BasicBlock::new(ctx, None, Vec::new());
+    block.insert_at_back(region, ctx);
+    let yield_op = new_op::<YieldOp>(ctx, Vec::new(), Vec::new(), 0).get_operation();
+    yield_op.deref_mut(ctx).set_loc(loc.clone());
+    yield_op.insert_at_back(block, ctx);
+    yield_op
 }

@@ -33,7 +33,6 @@
 //! does. A raise edge into the slot of a typed error with fields is
 //! refused naming its owner (R2093).
 
-use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::{CallOpCallable, OneResultInterface};
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
@@ -52,7 +51,7 @@ use pliron_llvm::attributes::ICmpPredicateAttr;
 use pliron_llvm::ops::{CallOp, FuncOp, ICmpOp, LoadOp, UndefOp};
 use pliron_llvm::types::FuncType;
 
-use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
+use mojito_dialect::hlcf::ops::IfOp;
 use mojito_dialect::kgen::call::{
     CallIndirectOp, CallOp as KgenCallOp, CallOpInterface, CallOperands, CallParamOp,
     RaiseEdgeInterface,
@@ -65,10 +64,10 @@ use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::MJ_TAG_ERR;
 use mojito_types::types::{Ty, TyKind};
 
-use super::{HeldError, KgenToLlvm, byte_offset, enclosing_function};
+use super::{HeldError, KgenToLlvm, enclosing_function};
 use crate::kgen_to_llvm::carried;
 use crate::kgen_to_llvm::llvm_lowering_utils::{
-    cast, entry_storage, insert, integer, mem_copy, pointer,
+    byte_offset, cast, entry_storage, insert, integer, mem_copy, pointer, yielding_block,
 };
 use crate::lower::{LowerTy, OutcomeAbi, ScalarTy, contract_abi};
 use crate::{PlironError, PlironErrorKind};
@@ -628,21 +627,4 @@ fn entry_alloca(
         return input_err!(site.loc.clone(), "a call's function has its entry block");
     };
     Ok(entry_storage(ctx, rewriter, entry, &site.loc, layout))
-}
-
-/// Give region `index` of `op` one block ending in `hlcf.yield`, and
-/// return the yield.
-fn yielding_block(
-    ctx: &mut Context,
-    op: Ptr<Operation>,
-    index: usize,
-    loc: &Location,
-) -> Ptr<Operation> {
-    let region = op.deref(ctx).get_region(index);
-    let block = BasicBlock::new(ctx, None, Vec::new());
-    block.insert_at_back(region, ctx);
-    let yield_op = new_op::<YieldOp>(ctx, Vec::new(), Vec::new(), 0).get_operation();
-    yield_op.deref_mut(ctx).set_loc(loc.clone());
-    yield_op.insert_at_back(block, ctx);
-    yield_op
 }

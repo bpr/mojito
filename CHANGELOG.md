@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- No pass of the lowering through the dialects lowered a scalar op, so
+  every `pop` lane op, compare, select, cast, and string read, every MLIR
+  `index` op, and `mojito.not` was left for the legality check to refuse.
+  `lower-pop-to-llvm` now lowers each over width-one lanes to the `llvm`
+  ops the MIR lowering emits for the same MIR form, trapping an integer
+  zero divisor through `mjrt_trap` and keeping a `pop` op's fast-math
+  flags; a lane op over multi-lane lanes stays for the vector lowering
+  (R3194), and a `mojito.operator_call` is refused as an elaboration bug
+  (R3191).
+
 - No pass of the lowering through the dialects lowered structured
   control flow, so every `hlcf.if`, `hlcf.loop`, `hlcf.match`, and
   `lit.try` was left for the legality check to refuse. `lower-control-flow`
