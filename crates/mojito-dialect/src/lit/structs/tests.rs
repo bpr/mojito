@@ -25,6 +25,7 @@ use pliron::printable::Printable;
 use super::*;
 use crate::export::export_program;
 use crate::import::import_program;
+use crate::types::ExportContext;
 
 fn context() -> Context {
     let mut ctx = Context::new();
@@ -199,7 +200,7 @@ fn a_struct_declaration_round_trips_prints_and_parses() {
     plain.transparent_wrapper = false;
     plain.register_passable = false;
     let input = program(vec![declaration(), plain]);
-    let exported = export_program(&ctx, &ParamContext::detached(), module, &|_| None).unwrap();
+    let exported = export_program(&ctx, &ExportContext::default(), module, &|_| None).unwrap();
     assert_eq!(
         disassemble(&exported).unwrap(),
         disassemble(&input).unwrap()
@@ -213,6 +214,30 @@ fn a_struct_declaration_round_trips_prints_and_parses() {
         operation_hash(&other, parsed, &IGNORE_LOC_NAMES),
         operation_hash(&ctx, module.get_operation(), &IGNORE_LOC_NAMES)
     );
+}
+
+/// What a value of the type needs exports as the whole declaration has it,
+/// and nothing else does.
+#[test]
+fn a_struct_s_type_exports_without_its_members() {
+    let mut ctx = context();
+    let (_, structure) = imported(&mut ctx);
+    let params = ExportContext::default();
+    let whole = export_struct(&ctx, &params, structure).unwrap();
+    let held = StructDeclaration {
+        module: String::new(),
+        explicit_destructors: HashMap::new(),
+        provided_defaults: Vec::new(),
+        explicit_destroy: None,
+        associated_types: Vec::new(),
+        parameterized_associated_types: Vec::new(),
+        associated_values: Vec::new(),
+        parameterized_associated_values: Vec::new(),
+        witness_tables: Vec::new(),
+        ..whole
+    };
+    let exported = export_struct_type(&ctx, &params, structure).unwrap();
+    assert_eq!(format!("{exported:?}"), format!("{held:?}"));
 }
 
 #[test]

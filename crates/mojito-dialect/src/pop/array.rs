@@ -25,7 +25,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::TyKind;
 
 use super::memory::accessible_as;
@@ -37,7 +36,7 @@ use crate::kgen::aggregate::index_value;
 use crate::kgen::constant::{Constant, constant_of, set_constant};
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
-use crate::types::{export_type, read};
+use crate::types::{ExportContext, export_type, read};
 
 /// `pop.array.create`: an array of known size from one value per element,
 /// in order.
@@ -306,7 +305,7 @@ fn verify_elements(
 
 /// The element count of the `!pop.array` `ty`, once it is known.
 fn known_size(ctx: &Context, ty: TypeHandle) -> Option<u64> {
-    export_type(ctx, &ParamContext::detached(), ty)
+    export_type(ctx, &ExportContext::default(), ty)
         .ok()
         .and_then(|ty| match ty.kind() {
             TyKind::PopArray { size, .. } => size.known(),

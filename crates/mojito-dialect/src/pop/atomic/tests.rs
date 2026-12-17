@@ -27,7 +27,7 @@ use super::{
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{body, crosses, first, invalid, module, program, refused};
 use crate::pop::memory::{LoadOp, StoreOp};
-use crate::types::import_type;
+use crate::types::{ExportContext, import_type};
 
 fn element() -> Ty {
     storage_ty(&Ty::int())
@@ -288,7 +288,11 @@ fn orderings_cross() {
     let ordering = Ordering::import(&ctx, &closed).unwrap();
     assert_eq!(ordering, Ordering::Known(AtomicOrdering::AcqRel));
     assert_eq!(
-        spelled(&ordering.export(&ctx, &params).unwrap()),
+        spelled(
+            &ordering
+                .export(&ctx, &ExportContext::from(params.clone()))
+                .unwrap()
+        ),
         spelled(&closed)
     );
     let deferred = MetaTy::value(Ty::new(TyKind::KgenDeferred));
@@ -296,7 +300,11 @@ fn orderings_cross() {
     let ordering = Ordering::import(&ctx, &template).unwrap();
     assert!(ordering.known().is_none());
     assert_eq!(
-        spelled(&ordering.export(&ctx, &params).unwrap()),
+        spelled(
+            &ordering
+                .export(&ctx, &ExportContext::from(params.clone()))
+                .unwrap()
+        ),
         spelled(&template)
     );
 }

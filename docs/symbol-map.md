@@ -2820,8 +2820,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   import_arg_default, export_arg_default}` holds an argument default and
   `ConstraintOwner` a function-level `where` clause.
   `lit::structs::{StructDeclOp, StructFieldOp, AliasDeclOp,
-  TypeConventionAttr, import_struct, export_struct}` maps a
-  `StructDeclaration` to and from its `lit.struct_decl`, whose
+  TypeConventionAttr, import_struct, export_struct, export_struct_type}`
+  maps a `StructDeclaration` to and from its `lit.struct_decl`
+  (`export_struct_type` the part a value of it needs), whose
   conformance tables are `kgen::conformance::{ConformanceOp, WitnessOp}`.
   `lit::traits::{TraitDeclOp, FnOp, import_trait, export_trait}` maps a
   `TraitDeclaration` to and from its `lit.trait_decl`, its parents a
@@ -2960,8 +2961,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `dialect_legality::{DialectLegality, AttrContainer, DialectLegalityErr,
   check_dialect_legality, LegalityCheckPass}` ports pliron#337's legality
   check until a release carries it (R3199), and
-  `export::export_declarations` reads a module's declarations without its
-  bodies, sharing `export_items`' per-op dispatch (`export_item`).
+  `export::{export_type_declarations, export_function_declaration}` read a
+  concrete module's struct and trait declarations, and one function's, for
+  the lowering. Every export goes through a `types::ExportContext`: the
+  `ParamContext` its expressions rebuild in, and each type and expression
+  already exported from the one Pliron context it serves.
   `mojito-pliron`'s `kgen_to_llvm` (feature `dialect`, the root's
   `pliron-dialect` beside `backend-pliron`) is the lowering through the
   dialects (`docs/notes/dialect-lowering.md`): `lower_to_llvm` runs the
@@ -3029,8 +3033,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `mjrt_pointer_status` before its first access, as the MIR lowering's
   `guard_offset_operands` and `track_offset_results` do. They
   share one `type_converter::{TypeConverter, is_empty, is_llvm_type}`,
-  which `lower_to_llvm` builds from the module's declarations before the
-  first pass, and the builders of `llvm_lowering_utils` (upstream's
+  which `lower_to_llvm` builds from the module's struct and trait
+  declarations before the first pass, and the builders of `llvm_lowering_utils` (upstream's
   `LLVMLoweringUtils`: `insert`, `cast`, `pointer`, `integer`,
   `byte_offset`, `entry_storage`, `mem_copy`, `load_value`,
   `store_value`, `entry_block`, `yielding_block`, `enclosing_function`,

@@ -29,6 +29,7 @@ use crate::export::{Packages, export_program};
 use crate::import::{STD_PACKAGE, import_concrete_program, import_program};
 use crate::kgen::call::verify_symbol_uses;
 use crate::location::Locate;
+use crate::types::ExportContext;
 
 /// What a round trip measured: the module's op count and its hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +152,13 @@ pub(crate) fn export(
     module: ModuleOp,
     packages: Packages<'_>,
 ) -> Result<MirProgram, RoundTripError> {
-    export_program(ctx, &ParamContext::new(), module, packages).map_err(|error| refused(&error))
+    export_program(
+        ctx,
+        &ExportContext::from(ParamContext::new()),
+        module,
+        packages,
+    )
+    .map_err(|error| refused(&error))
 }
 
 /// `op`'s structural hash, locations and value names ignored.
@@ -239,8 +246,9 @@ mod tests {
     use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
     use pliron::common_traits::Named;
 
+    use crate::export::{export_function_declaration, export_type_declarations};
     use crate::import::import_concrete_for_lowering;
-    use crate::kgen::ops::FuncOp;
+    use crate::kgen::ops::{FuncOp, Signature};
     use crate::location::location_span;
     use mojito_ast::ast::ArgConvention;
     use mojito_checked::checked::{CheckedConst, ResultConvention};
@@ -583,28 +591,37 @@ mod tests {
         );
     }
 
-    /// The declarations export without the bodies, in either shadow.
+    /// Each function's declaration exports at its own op, in either shadow,
+    /// and the types' declarations without them.
     #[test]
     fn a_module_s_declarations_export_without_its_bodies() {
-        let params = ParamContext::detached();
+        fn functions(ctx: &Context, module: ModuleOp) -> Vec<String> {
+            let params = ExportContext::default();
+            let types = export_type_declarations(ctx, &params, module).unwrap();
+            assert!(types.functions.is_empty());
+            let block = module.get_body(ctx, 0);
+            block
+                .deref(ctx)
+                .iter(ctx)
+                .filter_map(|op| {
+                    let signature = Signature::of(ctx, op).unwrap();
+                    export_function_declaration(ctx, &params, op, &signature).unwrap()
+                })
+                .map(|declaration| format!("{declaration:?}"))
+                .collect()
+        }
+        let declared = |program: &MirProgram| -> Vec<String> {
+            let functions = &program.declarations.functions;
+            functions.iter().map(|it| format!("{it:?}")).collect()
+        };
         let ctx = &mut Context::new();
         crate::register(ctx).unwrap();
         let elaborated = program();
         let module = import_program(ctx, &elaborated, &unplaced).unwrap();
-        let declarations =
-            crate::export::export_declarations(ctx, &params, module, &|_| None).unwrap();
-        assert_eq!(
-            format!("{:?}", declarations.functions),
-            format!("{:?}", elaborated.declarations.functions)
-        );
+        assert_eq!(functions(ctx, module), declared(&elaborated));
         let lowered = lowered(concrete());
         let module = import_concrete_program(ctx, &lowered, &unplaced).unwrap();
-        let declarations =
-            crate::export::export_declarations(ctx, &params, module, &|_| None).unwrap();
-        assert_eq!(
-            format!("{:?}", declarations.functions),
-            format!("{:?}", lowered.declarations.functions)
-        );
+        assert_eq!(functions(ctx, module), declared(&lowered));
     }
 
     #[test]

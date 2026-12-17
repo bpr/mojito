@@ -3,7 +3,7 @@ use mojito_checked::checked::CheckedConst;
 use mojito_checked::declaration::{TraitDeclaration, TraitRequirement};
 use mojito_mir::mir::text::disassemble;
 use mojito_mir::mir::{MirDeclarations, MirProgram};
-use mojito_types::param_expr::{ParamContext, ParamId};
+use mojito_types::param_expr::ParamId;
 use mojito_types::types::{ParamDecl, Ty};
 use pliron::builtin::attributes::TypeAttr;
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
@@ -22,7 +22,7 @@ use super::*;
 use crate::export::export_program;
 use crate::import::import_program;
 use crate::kgen::ops::ATTR_KEY_FUNCTION_TYPE;
-use crate::types::import_type;
+use crate::types::{ExportContext, import_type};
 
 fn context() -> Context {
     let mut ctx = Context::new();
@@ -135,7 +135,7 @@ fn a_trait_declaration_round_trips_prints_and_parses() {
     let mut ctx = context();
     let (module, _) = imported(&mut ctx);
     verify_operation(module.get_operation(), &ctx).unwrap();
-    let exported = export_program(&ctx, &ParamContext::detached(), module, &|_| None).unwrap();
+    let exported = export_program(&ctx, &ExportContext::default(), module, &|_| None).unwrap();
     assert_eq!(exported.declarations.traits, traits());
     assert_eq!(
         disassemble(&exported).unwrap(),
@@ -263,7 +263,7 @@ fn a_raising_requirement_does_not_export() {
         .unwrap()
         .values;
     signature.set(&ctx, function.get_operation(), values);
-    let error = export_program(&ctx, &ParamContext::detached(), module, &|_| None).unwrap_err();
+    let error = export_program(&ctx, &ExportContext::default(), module, &|_| None).unwrap_err();
     assert!(
         error.err.to_string().contains("neither raises"),
         "{}",

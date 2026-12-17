@@ -54,7 +54,6 @@ use pliron::verify_err;
 use mojito_ast::ast::Dtype;
 use mojito_mir::mir::core::Effects;
 use mojito_types::mlir::{CmpPredicate, LaneKinds};
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{SimdDtype, SimdWidth, Ty, TyKind, storage_ty};
 
 use crate::hlcf::interfaces::op_name;
@@ -65,7 +64,7 @@ use crate::kgen::types::{
 };
 use crate::mojito::scalar::ATTR_KEY_MOJITO_FASTMATH_FORM;
 use crate::pop::memory::pointer_struct;
-use crate::types::{PayloadDtype, export_type, import_type, read};
+use crate::types::{ExportContext, PayloadDtype, export_type, import_type, read};
 
 pliron::dict_key!(
     /// The key of a compare's predicate ([`CmpPredAttr`], or
@@ -601,7 +600,7 @@ fn verify_string_address(op: StringAddressOp, ctx: &Context) -> Result<()> {
         .map(|pointer| pointer.element)
         .or_else(|| pointer_struct(ctx, result).map(|pointer| pointer.element));
     let byte = element
-        .and_then(|element| export_type(ctx, &ParamContext::detached(), element).ok())
+        .and_then(|element| export_type(ctx, &ExportContext::default(), element).ok())
         .is_some_and(|element| {
             matches!(
                 storage_ty(&element).kind(),

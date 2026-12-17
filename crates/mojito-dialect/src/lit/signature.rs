@@ -25,11 +25,10 @@ use mojito_types::origin::{
     CallableEnvironment, CaptureAccess, CaptureOrigin, CaptureOriginSet, RefSig, SigMutability,
     SigOrigin,
 };
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{TransferEffect, TransferSet};
 
 use super::origin::{OriginKey, PayloadSeg, binder_slot as slot, export_origin, import_origin};
-use crate::types::{PayloadAddressSpace, export_type, import_type};
+use crate::types::{ExportContext, PayloadAddressSpace, export_type, import_type};
 
 /// One contract origin's node in a Pliron context.
 pub type SigKey = Uniqued<SigPayload>;
@@ -73,22 +72,26 @@ impl FnOriginMetadata {
         })
     }
 
-    pub fn environment(&self, ctx: &Context, params: &ParamContext) -> Result<CallableEnvironment> {
+    pub fn environment(
+        &self,
+        ctx: &Context,
+        params: &ExportContext,
+    ) -> Result<CallableEnvironment> {
         self.environment.export(ctx, params)
     }
 
-    pub fn ref_params(&self, ctx: &Context, params: &ParamContext) -> Result<Vec<Option<RefSig>>> {
+    pub fn ref_params(&self, ctx: &Context, params: &ExportContext) -> Result<Vec<Option<RefSig>>> {
         self.ref_args
             .iter()
             .map(|sig| sig.export(ctx, params))
             .collect()
     }
 
-    pub fn ref_return(&self, ctx: &Context, params: &ParamContext) -> Result<Option<RefSig>> {
+    pub fn ref_return(&self, ctx: &Context, params: &ExportContext) -> Result<Option<RefSig>> {
         self.ref_result.export(ctx, params)
     }
 
-    pub fn transfers(&self, ctx: &Context, params: &ParamContext) -> Result<TransferSet> {
+    pub fn transfers(&self, ctx: &Context, params: &ExportContext) -> Result<TransferSet> {
         self.transfers
             .iter()
             .map(|transfer| transfer.export(ctx, params))
@@ -130,7 +133,7 @@ impl PayloadEnvironment {
         })
     }
 
-    fn export(&self, ctx: &Context, params: &ParamContext) -> Result<CallableEnvironment> {
+    fn export(&self, ctx: &Context, params: &ExportContext) -> Result<CallableEnvironment> {
         Ok(match self {
             Self::Default => CallableEnvironment::Default,
             Self::Thin => CallableEnvironment::Thin,
@@ -181,7 +184,7 @@ impl PayloadRefArg {
         })
     }
 
-    fn export(&self, ctx: &Context, params: &ParamContext) -> Result<Option<RefSig>> {
+    fn export(&self, ctx: &Context, params: &ExportContext) -> Result<Option<RefSig>> {
         let Self::Ref(sig) = self else {
             return Ok(None);
         };
@@ -255,7 +258,7 @@ impl PayloadTransfer {
         })
     }
 
-    fn export(&self, ctx: &Context, params: &ParamContext) -> Result<TransferEffect> {
+    fn export(&self, ctx: &Context, params: &ExportContext) -> Result<TransferEffect> {
         Ok(TransferEffect {
             dest: export_sig(ctx, params, self.dest)?,
             src: export_sig(ctx, params, self.src)?,
@@ -325,7 +328,7 @@ pub fn import_sig(ctx: &Context, origin: &SigOrigin) -> Result<SigKey> {
 }
 
 /// Rebuild the contract origin `key` names, its expressions into `params`.
-pub fn export_sig(ctx: &Context, params: &ParamContext, key: SigKey) -> Result<SigOrigin> {
+pub fn export_sig(ctx: &Context, params: &ExportContext, key: SigKey) -> Result<SigOrigin> {
     Ok(match key.get(ctx).clone() {
         SigPayload::SelfArg => SigOrigin::Self_,
         SigPayload::ArgSlot(index) => SigOrigin::Param(slot(index)?),

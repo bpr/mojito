@@ -551,9 +551,10 @@ fn cast_source(ctx: &Context, value: Value) -> Value {
 
 /// The input and the output of `op`, if it is a cast of one value to one.
 fn one_to_one_cast(ctx: &Context, op: Ptr<Operation>) -> Option<(Value, Value)> {
-    let cast = Operation::get_op::<UnrealizedConversionCastOp>(op, ctx)?;
-    match (cast.inputs(ctx).as_slice(), cast.outputs(ctx).as_slice()) {
-        ([input], [output]) => Some((*input, *output)),
-        _ => None,
+    if !Operation::is_op::<UnrealizedConversionCastOp>(op, ctx) {
+        return None;
     }
+    let cast = op.deref(ctx);
+    (cast.get_num_operands() == 1 && cast.get_num_results() == 1)
+        .then(|| (cast.get_operand(0), cast.get_result(0)))
 }

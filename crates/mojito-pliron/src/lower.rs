@@ -61,7 +61,8 @@ use mojito_common::literal::FloatLiteral;
 use mojito_common::token::{LineIndex, SourceSpan};
 use mojito_mir::mir::{
     Const as MirConst, ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration,
-    MirHandler, MirInstr, MirStructDeclaration, MirTerm, Raises, Reg, RegionFrame, TryLabel,
+    MirHandler, MirInstr, MirStructDeclaration, MirTerm, ParameterBinding, Raises, Reg,
+    RegionFrame, TryLabel,
 };
 use mojito_types::types::{Ty, canonical_simd_ty, scalar_simd_dtype};
 use mojito_vm::runtime::ExactNum;
@@ -97,6 +98,9 @@ pub struct FnSignature {
     /// pointer to the caller's storage and the callee's slot aliases it
     /// (write-through), so the final value is visible to the caller.
     pub ref_params: Vec<bool>,
+    /// How the body binds each parameter slot
+    /// ([`mojito_mir::mir::parameter_bindings`]).
+    pub bindings: Vec<ParameterBinding>,
     /// Whether the receiver (parameter 0) is a `deinit` destructor receiver —
     /// its final state writes back to the caller's receiver place, exactly
     /// like a `mut` receiver.

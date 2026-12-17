@@ -6,6 +6,7 @@ use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
 use mojito_types::origin::Origin;
+use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{GENERATOR_BINDER_OWNER, OriginKind, ParamDecl, Ty, TyArg, TyKind};
 use pliron::attribute::AttrObj;
 use pliron::irbuild::decontext::{CloneIntoContext, StableHash};
@@ -333,7 +334,7 @@ fn samples(params: &ParamContext) -> Vec<ParamExpr> {
 
 fn round_trip(ctx: &Context, expr: &ParamExpr) -> ParamExpr {
     let attr = import_param(ctx, expr).unwrap_or_else(|error| panic!("imports `{expr}`: {error}"));
-    export_param(ctx, &ParamContext::new(), &attr)
+    export_param(ctx, &ExportContext::default(), &attr)
         .unwrap_or_else(|error| panic!("exports `{expr}`: {error}"))
 }
 
@@ -401,7 +402,7 @@ fn equal_expressions_share_one_key() {
     let value_key = import_param(&ctx, &value).expect("imports");
     let respelled_key = import_param(&ctx, &respelled).expect("imports");
     assert_ne!(value_key, respelled_key);
-    let exported = export_param(&ctx, &ParamContext::new(), &respelled_key).expect("exports");
+    let exported = export_param(&ctx, &ExportContext::default(), &respelled_key).expect("exports");
     assert_eq!(exported.to_string(), "L(n, 0)");
 }
 
@@ -434,7 +435,7 @@ fn cross_context_clone_reinterns() {
         );
         assert_ne!(original.0.key(), copy.0.key(), "`{expr}` re-interned");
         assert_eq!(stable_hash(&source, &attr), stable_hash(&target, &cloned));
-        let exported = export_param(&target, &ParamContext::new(), copy).expect("exports");
+        let exported = export_param(&target, &ExportContext::default(), copy).expect("exports");
         assert_same(&exported, expr);
     }
 }
@@ -453,7 +454,7 @@ fn print_and_parse_agree() {
         let parsed = parsed
             .downcast_ref::<ParamAttr>()
             .expect("a parameter attribute");
-        let exported = export_param(&target, &ParamContext::new(), parsed).expect("exports");
+        let exported = export_param(&target, &ExportContext::default(), parsed).expect("exports");
         assert_same(&exported, expr);
     }
 }
@@ -487,7 +488,8 @@ fn export_refuses_a_non_canonical_operator() {
             },
         },
     ));
-    let error = export_param(&ctx, &params, &stored).expect_err("refused");
+    let error =
+        export_param(&ctx, &ExportContext::from(params.clone()), &stored).expect_err("refused");
     assert!(error.to_string().contains("is not canonical"), "{error}");
 }
 

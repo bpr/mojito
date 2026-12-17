@@ -37,7 +37,6 @@ use pliron::r#type::TypeHandle;
 use mojito_checked::checked::ResultConvention;
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance};
 use mojito_types::origin::CallableEnvironment;
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
 
 use super::func::{
@@ -50,7 +49,7 @@ use super::pog::{
 };
 use super::types::{FuncType, GeneratorType, NoneType};
 use crate::mojito::{FnDeclAttr, OptionalName};
-use crate::types::read;
+use crate::types::{ExportContext, read};
 
 /// The name of a method signature's receiver input.
 pub const RECEIVER: &str = "self";
@@ -266,7 +265,7 @@ pub fn import_declaration(
 /// whether it raises, and its error type.
 pub fn export_undeclared_contract(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     signature: &Signature,
 ) -> Result<(bool, Option<Ty>)> {
     let Some(generator) = read::<GeneratorType>(ctx, signature.func_type_generator) else {
@@ -283,7 +282,7 @@ pub fn export_undeclared_contract(
 /// `params`.
 pub fn export_declaration(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     signature: &Signature,
     extra: &FnDeclAttr,
 ) -> Result<FunctionDeclaration> {
@@ -454,7 +453,7 @@ pub fn export_declaration(
 
 fn region_binders(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     handle: TypeHandle,
 ) -> Result<Vec<mojito_types::types::ParamDecl>> {
     let Some(generator) = read::<GeneratorType>(ctx, handle) else {

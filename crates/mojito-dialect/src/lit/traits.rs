@@ -48,7 +48,6 @@ use pliron::verify_err;
 use mojito_checked::declaration::{
     FunctionDeclaration, FunctionProvenance, InlineLevel, TraitDeclaration, TraitRequirement,
 };
-use mojito_types::param_expr::ParamContext;
 
 use crate::hlcf::ops::{UnreachableOp, new_op};
 use crate::kgen::conformance::{TraitSymbolsAttr, parent_is, string};
@@ -60,7 +59,7 @@ use crate::lit::structs::ATTR_KEY_PARAMS;
 use crate::mojito::{
     ATTR_KEY_MOJITO_SYMBOL, ATTR_KEY_MOJITO_TRAIT_FN, FnDeclAttr, OptionalName, TraitFnAttr,
 };
-use crate::types::read;
+use crate::types::{ExportContext, read};
 
 pliron::dict_key!(
     /// The key of a `lit.trait_decl`'s parents ([`TraitSymbolsAttr`]).
@@ -316,7 +315,7 @@ pub fn import_trait(
 /// The trait declaration `op` stands for, its expressions into `params`.
 pub fn export_trait(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     op: TraitDeclOp,
 ) -> Result<TraitDeclaration> {
     let Some(name) = op.symbol(ctx) else {
@@ -395,7 +394,7 @@ pub(crate) fn requirement_declaration(requirement: &TraitRequirement) -> Functio
 /// read as a method declaration carrying `extra`.
 fn export_requirement(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     name: &str,
     function: FnOp,
     extra: &FnDeclAttr,

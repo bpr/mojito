@@ -941,7 +941,6 @@ mod tests {
 
     fn export_func_ty(ctx: &Context, generator: TypeHandle) -> mojito_types::types::FuncTy {
         let func = signature_func(ctx, generator).unwrap();
-        crate::kgen::func::export_func(ctx, &mojito_types::param_expr::ParamContext::new(), &func)
-            .unwrap()
+        crate::kgen::func::export_func(ctx, &crate::types::ExportContext::default(), &func).unwrap()
     }
 }

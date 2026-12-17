@@ -16,13 +16,13 @@ use pliron::r#type::TypeHandle;
 
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
-use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{GeneratorTy, TyKind};
 
 use super::{ParamKey, export_key, import_key};
 use crate::types::{
-    PayloadDtype, PayloadTyArg, export_ty_args, export_type, import_ty_args, import_type,
+    ExportContext, PayloadDtype, PayloadTyArg, export_ty_args, export_type, import_ty_args,
+    import_type,
 };
 
 /// A closed compile-time value.
@@ -366,7 +366,11 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
 }
 
 /// The value `value` holds, its expressions rebuilt into `params`.
-pub fn export_value(ctx: &Context, params: &ParamContext, value: &PayloadValue) -> Result<CtValue> {
+pub fn export_value(
+    ctx: &Context,
+    params: &ExportContext,
+    value: &PayloadValue,
+) -> Result<CtValue> {
     let list = |values: &[PayloadValue]| {
         values
             .iter()

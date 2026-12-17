@@ -42,7 +42,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::Const;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
-use mojito_types::param_expr::{ParamContext, ParamKind};
+use mojito_types::param_expr::ParamKind;
 use mojito_types::types::Ty;
 
 use super::conformance::ATTR_KEY_VALUE;
@@ -60,7 +60,7 @@ use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_SOURCE_SITES,
     ConstFormAttr, PayloadConstForm, SourceSitesAttr,
 };
-use crate::types::{PayloadDtype, PayloadTyArg, export_type, import_type, read};
+use crate::types::{ExportContext, PayloadDtype, PayloadTyArg, export_type, import_type, read};
 
 pliron::dict_key!(
     /// The key of a `kgen.source_loc`'s inline count ([`ConstantAttr`]).
@@ -168,7 +168,11 @@ pub fn import_constant(ctx: &Context, k: &Const, ty: TypeHandle) -> Result<Const
 }
 
 /// The constant `constant` stands for, the inverse of [`import_constant`].
-pub fn export_constant(ctx: &Context, params: &ParamContext, constant: &Constant) -> Result<Const> {
+pub fn export_constant(
+    ctx: &Context,
+    params: &ExportContext,
+    constant: &Constant,
+) -> Result<Const> {
     let form = constant.form.as_ref().map(|form| &form.0);
     let attr = match &constant.value {
         ConstantAttr::UninitMem(_) => {
@@ -487,7 +491,7 @@ pub fn import_const(ctx: &Context, value: &Const) -> Result<ParamAttr> {
 }
 
 /// The constant `attr` stands for, the inverse of [`import_const`].
-pub fn export_const(ctx: &Context, params: &ParamContext, attr: &ParamAttr) -> Result<Const> {
+pub fn export_const(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> Result<Const> {
     match constant_bool(ctx, attr) {
         Some(value) => Ok(Const::Bool(value)),
         None => export_param(ctx, params, attr).map(Const::Param),

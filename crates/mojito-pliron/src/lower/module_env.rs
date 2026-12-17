@@ -242,7 +242,15 @@ pub fn declare_function(
     let slot_tys: Vec<Option<Ty>> = (0..signature.slot_count())
         .map(|slot| signature.param_ty(slot, func))
         .collect();
-    let native = native_signature(ctx, name, signature, &slot_tys, layout, declarations)?;
+    let native = native_signature(
+        ctx,
+        name,
+        signature,
+        &slot_tys,
+        layout,
+        declarations,
+        &|ty| lower_ty(name, ty, layout, declarations, None),
+    )?;
     let identifier: Identifier = native
         .mangled
         .as_str()
@@ -255,8 +263,9 @@ pub fn declare_function(
 
 /// The native signature of the function `name` of `signature`, its slots
 /// typed by `slot_tys`: the one classification both lowerings give every
-/// function (`docs/notes/dialect-lowering.md`, decision 4). A slot its
-/// entry types by nothing is refused.
+/// function (`docs/notes/dialect-lowering.md`, decision 4). `lower` gives
+/// each type's representation, as [`lower_ty`] does. A slot its entry types
+/// by nothing is refused.
 pub fn native_signature(
     ctx: &Context,
     name: &str,
@@ -264,6 +273,7 @@ pub fn native_signature(
     slot_tys: &[Option<Ty>],
     layout: &LayoutCx<'_>,
     declarations: &MirDeclarations,
+    lower: &dyn Fn(&Ty) -> Result<LowerTy, PlironError>,
 ) -> Result<FnSignature, PlironError> {
     let ret_ty = &signature.ret_ty();
     let (result, returns_value, ret, sret, outcome) = if signature.returns_reference() {
@@ -303,7 +313,7 @@ pub fn native_signature(
         } else {
             ret_ty
         };
-        let ok = lower_ty(name, ret_ty, layout, declarations, None)?;
+        let ok = lower(ret_ty)?;
         let composed = layout.outcome_layout(ret_ty).map_err(|error| PlironError {
             function: Some(name.to_string()),
             kind: PlironErrorKind::Unsupported {
@@ -326,7 +336,7 @@ pub fn native_signature(
             Some(outcome),
         )
     } else {
-        match lower_ty(name, ret_ty, layout, declarations, None)? {
+        match lower(ret_ty)? {
             LowerTy::ZeroSized => (
                 VoidType::get(ctx).to_handle(),
                 false,
@@ -377,7 +387,7 @@ pub fn native_signature(
     // an aggregate one is: its writes reach the caller.
     let result_slot = signature.result_slot();
     for (index, ty) in param_types.iter().enumerate() {
-        let lowered = lower_ty(name, ty, layout, declarations, None)?;
+        let lowered = lower(ty)?;
         if result_slot == Some(index)
             && matches!(lowered, LowerTy::Scalar(_))
             && let Some(result) = ref_params.get_mut(index)
@@ -415,6 +425,7 @@ pub fn native_signature(
             .map(|slot| signature.is_owned(slot) || signature.is_deinit(slot))
             .collect(),
         ref_params,
+        bindings,
         deinit_receiver: signature.is_deinit(0),
         byref_result: result_slot.is_some(),
         result_form: if signature.returns_reference() {

@@ -22,7 +22,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{FieldIndex, is_symbolic};
 
 use super::param::{ParamAttr, export_param, import_param};
@@ -31,7 +30,7 @@ use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::lit::types::StructType as NominalStructType;
 use crate::pop::memory::{accessible_as, index_attr};
-use crate::types::{export_type, read};
+use crate::types::{ExportContext, export_type, read};
 
 pliron::dict_key!(
     /// The key of a `kgen.struct_gep`'s field index.
@@ -56,7 +55,7 @@ impl GepIndex {
     }
 
     /// The field index the attribute stands for.
-    pub fn export(&self, ctx: &Context, params: &ParamContext) -> Result<FieldIndex> {
+    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<FieldIndex> {
         Ok(match self {
             Self::Known(index) => FieldIndex::Known(usize::try_from(*index).map_err(|_| {
                 pliron::input_error_noloc!("field index {index} does not fit the host")
@@ -101,7 +100,7 @@ pub fn gep_index(ctx: &Context, op: Ptr<Operation>) -> Option<GepIndex> {
 /// known until it elaborates (a `!kgen.struct` over a pack, upstream's
 /// struct without `getNumElements`).
 pub fn is_parametric(ctx: &Context, ty: TypeHandle) -> bool {
-    export_type(ctx, &ParamContext::detached(), ty).is_ok_and(|ty| is_symbolic(&ty))
+    export_type(ctx, &ExportContext::default(), ty).is_ok_and(|ty| is_symbolic(&ty))
 }
 
 /// `kgen.struct.gep`: the `!kgen.pointer` to field `index` of the struct

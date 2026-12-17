@@ -44,7 +44,6 @@ use mojito_ast::ast::Dtype;
 use mojito_mir::mir::Const;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
-use mojito_types::param_expr::ParamContext;
 
 use super::memory::{address_element, atomically_held};
 use crate::effects::{MemoryEffectsInterface, side_effects};
@@ -60,7 +59,7 @@ use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_ORDERING_FORM,
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
-use crate::types::{PayloadDtype, read};
+use crate::types::{ExportContext, PayloadDtype, read};
 
 pliron::dict_key!(
     /// The key of an atomic op's ordering ([`Ordering`]): a `pop.load`'s, a
@@ -212,7 +211,7 @@ impl Ordering {
 
     /// The constant this ordering stands for, the inverse of
     /// [`Ordering::import`].
-    pub fn export(&self, ctx: &Context, params: &ParamContext) -> Result<Const> {
+    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<Const> {
         match self {
             Self::Known(ordering) => Ok(Const::Value(CtValue::MlirAttr(format!(
                 "{}{}>",

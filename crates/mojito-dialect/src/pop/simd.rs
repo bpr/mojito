@@ -35,7 +35,7 @@ use pliron::verify_err;
 use mojito_ast::ast::Dtype;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::storage_bits;
-use mojito_types::param_expr::{ParamContext, ParamKind};
+use mojito_types::param_expr::ParamKind;
 use mojito_types::types::{ArraySize, LaneMask, Ty, TyKind};
 
 use super::scalar::index_scalar;
@@ -46,7 +46,7 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::param::value::{export_value, import_value};
 use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode, export_param, import_param};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
-use crate::types::{PayloadDtype, import_type, read};
+use crate::types::{ExportContext, PayloadDtype, import_type, read};
 
 pliron::dict_key!(
     /// The key of a `pop.simd_shuffle`'s lane mask, a `kgen.param_expr`
@@ -495,7 +495,7 @@ pub fn import_mask(ctx: &Context, mask: &LaneMask) -> Result<ParamAttr> {
 }
 
 /// The lane mask `attr` stands for, the inverse of [`import_mask`].
-pub fn export_mask(ctx: &Context, params: &ParamContext, attr: &ParamAttr) -> Result<LaneMask> {
+pub fn export_mask(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> Result<LaneMask> {
     if let Some(lanes) = known_lanes(ctx, attr) {
         return Ok(LaneMask::Known(lanes));
     }
@@ -613,7 +613,7 @@ fn known_lanes(ctx: &Context, attr: &ParamAttr) -> Option<Vec<usize>> {
     let PayloadNode::Constant(value) = &attr.payload(ctx).node else {
         return None;
     };
-    match export_value(ctx, &ParamContext::detached(), value).ok()? {
+    match export_value(ctx, &ExportContext::default(), value).ok()? {
         CtValue::PopArray { elements, .. } => elements
             .iter()
             .map(|lane| match lane {

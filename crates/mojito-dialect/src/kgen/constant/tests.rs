@@ -31,6 +31,7 @@ use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_SOURCE_SITES, ConstFormAttr, LiteralMaterializeOp,
     PayloadConstForm, StoreToMemOp,
 };
+use crate::types::ExportContext;
 
 /// `f() = %r<ret>` over `defined`, holding `instrs`, beside `callees`,
 /// which declare `f` returning `%r<ret>`'s type unless they declare it.
@@ -313,7 +314,8 @@ fn a_value_a_closed_form_spells_keeps_its_form() {
         let ty = crate::types::import_type(&ctx, &Ty::int()).unwrap();
         let constant = super::import_constant(&ctx, &k, ty).unwrap();
         assert!(constant.form.is_some(), "{k:?}");
-        let back = super::export_constant(&ctx, &params, &constant).unwrap();
+        let back =
+            super::export_constant(&ctx, &ExportContext::from(params.clone()), &constant).unwrap();
         assert_eq!(format!("{back:?}"), format!("{k:?}"));
     }
 }

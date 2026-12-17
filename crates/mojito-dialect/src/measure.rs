@@ -25,6 +25,7 @@ use mojito_types::param_expr::ParamContext;
 use crate::export::{ExportedItem, export_items};
 use crate::location::Locate;
 use crate::round_trip::{RoundTripError, context, hash, import, own_package, refused, verify};
+use crate::types::ExportContext;
 
 /// Two modes measured as pairs: what the budgets bound, against what.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,9 +88,14 @@ pub fn shadow(program: &MirProgram, locate: Locate<'_>) -> Result<ShadowRun, Rou
 
     let started = Instant::now();
     let mut bodies = 0;
-    export_items(&ctx, &ParamContext::new(), module, |item| {
-        bodies += usize::from(matches!(item, ExportedItem::Body { .. }));
-    })
+    export_items(
+        &ctx,
+        &ExportContext::from(ParamContext::new()),
+        module,
+        |item| {
+            bodies += usize::from(matches!(item, ExportedItem::Body { .. }));
+        },
+    )
     .map_err(|error| refused(&error))?;
     timed("export", started);
 

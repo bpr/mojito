@@ -34,6 +34,8 @@
 //! An `Overload` has no type: upstream resolves an overload set at its
 //! reference, so import refuses one by name.
 
+use std::cell::RefCell;
+
 use pliron::builtin::types::{IntegerType, Signedness};
 
 use crate::mojito::IndexType;
@@ -42,11 +44,12 @@ use pliron::derive::{CloneIntoContext, StableHash, format};
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{Type, TypeHandle};
+use pliron::utils::table::HMap;
 use pliron::{input_err_noloc, input_error_noloc};
 
 use mojito_ast::ast::Dtype;
 use mojito_types::origin::RefTy;
-use mojito_types::param_expr::ParamContext;
+use mojito_types::param_expr::{ParamContext, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     AddressSpaceSlot, ArraySize, DependentType, OriginKind, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
@@ -212,11 +215,38 @@ pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
     })
 }
 
+/// Where the exports of one Pliron context rebuild: the parameter context
+/// their expressions join, and each type and expression already exported.
+///
+/// A handle is unique to its node in its context, so each exports once
+/// however many ops, declarations, and other nodes name it. An export
+/// context serves the one Pliron context it first exports from.
+#[derive(Default)]
+pub struct ExportContext {
+    pub(crate) params: ParamContext,
+    types: RefCell<HMap<TypeHandle, Ty>>,
+    pub(crate) exprs: RefCell<HMap<ParamKey, ParamExpr>>,
+}
+
+impl From<ParamContext> for ExportContext {
+    fn from(params: ParamContext) -> Self {
+        Self {
+            params,
+            ..Self::default()
+        }
+    }
+}
+
 /// The MIR type `handle` stands for, interned in `params`. Every node below
 /// the root is rebuilt raw ([`Ty::new`]); a Pliron type outside the
 /// vocabulary [`import_type`] produces is refused by name.
-pub fn export_type(ctx: &Context, params: &ParamContext, handle: TypeHandle) -> Result<Ty> {
-    export_raw(ctx, params, handle).map(|ty| params.intern_ty(&ty))
+pub fn export_type(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Result<Ty> {
+    if let Some(exported) = params.types.borrow().get(&handle) {
+        return Ok(exported.clone());
+    }
+    let exported = params.params.intern_ty(&export_raw(ctx, params, handle)?);
+    params.types.borrow_mut().insert(handle, exported.clone());
+    Ok(exported)
 }
 
 /// One argument of a struct type or an associated-type application
@@ -266,7 +296,7 @@ impl PayloadAddressSpace {
         })
     }
 
-    pub(crate) fn export(&self, ctx: &Context, params: &ParamContext) -> Result<AddressSpaceSlot> {
+    pub(crate) fn export(&self, ctx: &Context, params: &ExportContext) -> Result<AddressSpaceSlot> {
         Ok(match self {
             Self::Known(space) => AddressSpaceSlot::Known(*space),
             Self::Expr(key) => AddressSpaceSlot::Expr(export_key(ctx, params, *key)?),
@@ -296,7 +326,7 @@ pub(crate) fn import_ty_args(ctx: &Context, args: &[TyArg]) -> Result<Vec<Payloa
 /// The arguments `args` hold, their expressions rebuilt into `params`.
 pub(crate) fn export_ty_args(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     args: &[PayloadTyArg],
 ) -> Result<Vec<TyArg>> {
     args.iter()
@@ -333,7 +363,7 @@ fn import_width(ctx: &Context, width: &SimdWidth) -> Result<kgen::SimdWidthSlot>
 }
 
 /// The node `handle` stands for, built raw.
-fn export_raw(ctx: &Context, params: &ParamContext, handle: TypeHandle) -> Result<Ty> {
+fn export_raw(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Result<Ty> {
     let ty = |handle: TypeHandle| export_type(ctx, params, handle);
     let types = |handles: &[TypeHandle]| {
         handles

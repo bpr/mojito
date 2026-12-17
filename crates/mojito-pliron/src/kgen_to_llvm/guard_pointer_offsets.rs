@@ -33,7 +33,7 @@
 //! calls `mjrt_trap`. Both runtime functions are declared once in the
 //! module.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use pliron::basic_block::BasicBlock;
@@ -45,12 +45,13 @@ use pliron::input_err;
 use pliron::irbuild::inserter::{Inserter, OpInsertionPoint};
 use pliron::irbuild::listener::Recorder;
 use pliron::irbuild::rewriter::IRRewriter;
-use pliron::linked_list::ContainsLinkedList;
+use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 use pliron::r#type::Typed;
+use pliron::utils::table::HMap;
 use pliron::value::Value;
 use pliron_llvm::attributes::ICmpPredicateAttr;
 use pliron_llvm::op_interfaces::CastOpInterface;
@@ -116,7 +117,7 @@ impl Pass for GuardPointerOffsetsPass {
             let mut guards = Guards {
                 converter: &self.converter,
                 function: symbol,
-                roots: HashMap::new(),
+                roots: HMap::default(),
                 bases: Vec::new(),
                 rewriter: IRRewriter::default(),
                 guarded: false,
@@ -142,7 +143,7 @@ struct Guards<'a> {
     converter: &'a TypeConverter,
     function: String,
     /// The roots, indices into [`Self::bases`], each value derives from.
-    roots: HashMap<Value, Vec<usize>>,
+    roots: HMap<Value, Vec<usize>>,
     /// The pointer of each root `pop.offset`, in the order they ran.
     bases: Vec<Value>,
     rewriter: IRRewriter<Recorder>,
@@ -151,26 +152,23 @@ struct Guards<'a> {
 
 impl Guards<'_> {
     /// Guard the ops of `block`, none of its roots checked at its start.
+    ///
+    /// An op none of whose operands derive from a root checks nothing and
+    /// derives nothing, so its effects are read only where a check earlier
+    /// in the block may end at it.
     fn block(&mut self, ctx: &mut Context, block: Ptr<BasicBlock>) -> Result<()> {
-        let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
-        let terminator = ops.last().copied();
         let mut checked = HashSet::new();
-        for op in ops {
-            let effects = effects(ctx, op);
+        let mut next = block.deref(ctx).get_head();
+        while let Some(op) = next {
+            let roots = self.operand_roots(ctx, op);
+            next = op.deref(ctx).get_next();
+            let effects = if roots.is_empty() && checked.is_empty() {
+                Effects::PURE
+            } else {
+                effects(ctx, op)
+            };
             let speculatable = effects.speculatable();
-            let mut operands: Vec<Value> = op.deref(ctx).operands().collect();
-            if Operation::is_op::<PopStoreOp>(op, ctx) {
-                operands.remove(0);
-            }
-            let mut roots: Vec<usize> = operands
-                .iter()
-                .filter_map(|operand| self.roots.get(operand))
-                .flatten()
-                .copied()
-                .collect();
-            roots.sort_unstable();
-            roots.dedup();
-            if !speculatable && Some(op) != terminator {
+            if !speculatable && next.is_some() {
                 for &root in &roots {
                     if checked.insert(root) {
                         self.check(ctx, op, self.bases[root])?;
@@ -184,7 +182,8 @@ impl Guards<'_> {
                     self.block(ctx, nested)?;
                 }
             }
-            self.track(ctx, op, speculatable, &roots)?;
+            let derived = if speculatable { roots } else { Vec::new() };
+            self.track(ctx, op, derived)?;
             if !regions.is_empty() || effects.contains(Effects::CALLS) {
                 checked.clear();
             }
@@ -192,34 +191,40 @@ impl Guards<'_> {
         Ok(())
     }
 
-    /// Record the roots each result of `op` derives from, once `op`,
-    /// `speculatable` or not, over operands deriving from `roots`,
-    /// defines it.
-    fn track(
-        &mut self,
-        ctx: &Context,
-        op: Ptr<Operation>,
-        speculatable: bool,
-        roots: &[usize],
-    ) -> Result<()> {
-        let own = self.offset_root(ctx, op)?;
-        let results: Vec<Value> = op.deref(ctx).results().collect();
-        for result in results {
-            let mut derived = if speculatable {
-                roots.to_vec()
-            } else {
-                Vec::new()
-            };
-            derived.extend(own);
-            if derived.is_empty() {
-                continue;
-            }
+    /// The roots the operands of `op` derive from, in the order they ran,
+    /// but those of the value a `pop.store` stores.
+    fn operand_roots(&self, ctx: &Context, op: Ptr<Operation>) -> Vec<usize> {
+        if self.roots.is_empty() {
+            return Vec::new();
+        }
+        let carried = usize::from(Operation::is_op::<PopStoreOp>(op, ctx));
+        let mut roots: Vec<usize> = op
+            .deref(ctx)
+            .operands()
+            .skip(carried)
+            .filter_map(|operand| self.roots.get(&operand))
+            .flatten()
+            .copied()
+            .collect();
+        roots.sort_unstable();
+        roots.dedup();
+        roots
+    }
+
+    /// Record that each result of `op` that may hold an address derives
+    /// from `derived`, and from `op` itself when it is a root.
+    fn track(&mut self, ctx: &Context, op: Ptr<Operation>, mut derived: Vec<usize>) -> Result<()> {
+        derived.extend(self.offset_root(ctx, op)?);
+        if derived.is_empty() {
+            return Ok(());
+        }
+        for result in op.deref(ctx).results() {
             let holds_address = self
                 .converter
                 .ty(ctx, result.get_type(ctx))
                 .map_or(true, |ty| !lane_type(&ty));
             if holds_address {
-                self.roots.insert(result, derived);
+                self.roots.insert(result, derived.clone());
             }
         }
         Ok(())

@@ -106,6 +106,7 @@ use pliron_llvm::ops::{
 use pliron_llvm::types::{FuncType, VoidType};
 
 use mojito_checked::declaration::InlineLevel;
+use mojito_dialect::export::export_function_declaration;
 use mojito_dialect::hlcf::ops::{ReturnOp as HlcfReturnOp, UnreachableOp as HlcfUnreachableOp};
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
@@ -114,7 +115,7 @@ use mojito_dialect::lit::ops::ErrorReturnOp;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::traits::TraitDeclOp;
 use mojito_dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
-use mojito_mir::mir::{ParameterBinding, entry_parameter_ty, parameter_bindings_of};
+use mojito_mir::mir::{ParameterBinding, Signature, entry_parameter_ty};
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::{MJ_TAG_ERR, MJ_TAG_OK};
 use mojito_types::types::{Ty, TyKind};
@@ -126,9 +127,7 @@ use super::llvm_lowering_utils::{
 };
 use super::thunks::Thunks;
 use super::type_converter::{TypeConverter, is_empty};
-use crate::lower::{
-    FnSignature, LowerTy, OutcomeAbi, ScalarTy, lower_ty, native_signature, string_global,
-};
+use crate::lower::{FnSignature, LowerTy, OutcomeAbi, ScalarTy, native_signature, string_global};
 use crate::{PlironError, PlironErrorKind};
 
 /// The pass's name, upstream's.
@@ -228,9 +227,6 @@ const TYPED_ERROR_FIELDS: &str = "R2093";
 struct FunctionAbi {
     symbol: String,
     signature: FnSignature,
-    /// How the body binds each parameter slot, as
-    /// [`mojito_mir::mir::parameter_bindings`] gives it.
-    bindings: Vec<ParameterBinding>,
     /// The lowering of the value a return hands back, as the MIR
     /// lowering's `return_value_lower` gives it: `None` for a `None` or
     /// `Never` result.
@@ -245,10 +241,13 @@ impl FunctionAbi {
     /// entry registers.
     fn of(ctx: &Context, converter: &TypeConverter, func: KgenFuncOp) -> Result<Self> {
         let op = func.get_operation();
-        let KgenSignature { symbol, inline, .. } = KgenSignature::of(ctx, op)?;
+        let carried_signature = KgenSignature::of(ctx, op)?;
+        let declaration =
+            export_function_declaration(ctx, converter.params(), op, &carried_signature)?;
+        let signature = Signature::of(declaration.as_ref());
+        let KgenSignature { symbol, inline, .. } = carried_signature;
         let loc = op.deref(ctx).loc().clone();
         let declarations = converter.declarations();
-        let signature = declarations.signature(&symbol);
         let entries = func
             .body(ctx)
             .deref(ctx)
@@ -262,23 +261,29 @@ impl FunctionAbi {
                 })
             })
             .collect();
-        let layout = converter.layout();
-        let native = native_signature(ctx, &symbol, signature, &slot_tys, &layout, declarations)
-            .map_err(|error| carried(loc.clone(), error))?;
+        let lower = |ty: &Ty| converter.lower_mir(&symbol, ty);
+        let native = native_signature(
+            ctx,
+            &symbol,
+            signature,
+            &slot_tys,
+            &converter.layout(),
+            declarations,
+            &lower,
+        )
+        .map_err(|error| carried(loc.clone(), error))?;
         let ret = if signature.returns_reference() {
             Some(LowerTy::Scalar(ScalarTy::Ptr(0)))
         } else {
             let ty = signature.ret_ty();
             (ty != TyKind::None && ty != TyKind::Never)
-                .then(|| lower_ty(&symbol, &ty, &layout, declarations, None))
+                .then(|| lower(&ty))
                 .transpose()
                 .map_err(|error| carried(loc, error))?
         };
-        let bindings = parameter_bindings_of(signature, &slot_tys, declarations);
         Ok(Self {
             symbol,
             signature: native,
-            bindings,
             ret,
             inline,
         })
@@ -476,6 +481,7 @@ impl KgenToLlvm<'_> {
                 entry.deref(ctx).get_argument(next - 1)
             });
             let binding = abi
+                .signature
                 .bindings
                 .get(slot)
                 .copied()

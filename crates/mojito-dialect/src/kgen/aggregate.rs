@@ -40,7 +40,6 @@ use pliron::verify_err;
 use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::struct_instance_in;
 use mojito_mir::mir::verify::types_compatible;
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{Ty, list_spread, literal_struct_elements, pack_spread};
 
 use super::constant::{Constant, ConstantAttr, constant_of, export_constant, set_constant};
@@ -53,7 +52,7 @@ use crate::lit::structs::{StructDeclOp, StructFieldOp};
 use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
 use crate::pop::memory::accessible_as;
-use crate::types::{export_type, import_type, read};
+use crate::types::{ExportContext, export_type, import_type, read};
 
 /// The elements of a literal struct type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -450,7 +449,7 @@ pub(crate) fn index_value(
         );
     }
     Ok(index
-        .and_then(|index| export_constant(ctx, &ParamContext::detached(), &index).ok())
+        .and_then(|index| export_constant(ctx, &ExportContext::default(), &index).ok())
         .and_then(|index| index.index_attribute()))
 }
 
@@ -496,7 +495,7 @@ fn is_open(ctx: &Context, elements: &[TypeHandle]) -> bool {
     let [element] = elements else {
         return false;
     };
-    export_type(ctx, &ParamContext::detached(), *element).is_ok_and(|element| {
+    export_type(ctx, &ExportContext::default(), *element).is_ok_and(|element| {
         pack_spread(std::slice::from_ref(&element)).is_some() || list_spread(&element).is_some()
     })
 }
@@ -505,7 +504,7 @@ fn is_open(ctx: &Context, elements: &[TypeHandle]) -> bool {
 /// `!kgen.struct`'s elements, or a reference to each referent of a
 /// reference pack (`mojito_types::types::literal_struct_elements`).
 fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<Ty>> {
-    export_type(ctx, &ParamContext::detached(), ty)
+    export_type(ctx, &ExportContext::default(), ty)
         .ok()
         .as_ref()
         .and_then(literal_struct_elements)
@@ -553,7 +552,7 @@ fn verify_nominal_creation(
     declared: &HashMap<String, Vec<TypeHandle>>,
     package: Option<&ImportedDeclarations>,
 ) -> Result<()> {
-    let params = ParamContext::detached();
+    let params = ExportContext::default();
     let ty = export_type(ctx, &params, create.result_type(ctx))?;
     let (count, concrete) = if let Some((fields, arguments)) =
         struct_instance_in(&ty, |name| declared.get(name))

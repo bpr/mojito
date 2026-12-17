@@ -349,7 +349,7 @@ at `O0` from both native paths over the chosen fixtures.
 
 | Slice | Entry | Work | Stop condition | Depends |
 |---|---|---|---|---|
-| W1.1 | R3225 | Small programs' fixed cost: export a declaration on demand, then the next costs a profile names. | The sampled fixtures sum to at most 1.15 less the import, or each cause left is filed. | none |
+| W1.1 | R3225 (landed 2026-12-17) | Small programs' fixed cost: export each type once and of a declaration what the lowering reads, then the next costs a profile named. | The sampled fixtures sum to 1.13 less the import, of at most 1.15. | none |
 | W1.2 | R3226 | The seam: split `concrete_mir`, add the `transforms` registry and golden harness, and port the final symbol passes, the source-location resolution, and the translation check. | Import above the final symbol passes. The two source-location fixtures round-trip. | none |
 | W1.3 | R3227 | `cse`. | 9 goldens. Import above the last `cse`. | W1.2 |
 | W1.4 | R3228 | `canonicalize`'s folds of single ops. | Each golden that needs no region fold. The rest are listed by name. | W1.3 |
@@ -383,7 +383,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.32 | R3256 | `pliron` becomes required and `run` uses the dialect path. The commitment point. | The default build has `pliron` and no LLVM. | W1.30, W1.31; waits on the owner's approval of `pliron` as a required dependency of the default build |
 | W1.33 | R3257 | Delete the MIR-to-LLVM lowering, the MIR post-elaboration driver, `mono`'s work on bodies, and the VM's MIR loader. | None has a caller. Function passes stay for W2. | W1.32 |
 
-R3225 (W1.1) is on the `lowering` track, the rest on `waist`.
+R3225 (W1.1) was on the `lowering` track; the rest are on `waist`.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 
@@ -508,7 +508,7 @@ A7's conditions stand, read against the dialects:
 | Framework introspection gaps | a closed inventory cannot be read back from the framework | A1 found no public enumeration of a dialect's operations at the pin, and a string printer its parser cannot read back. Both are worked around; the enumeration is merged upstream (pliron#331). |
 | Op arena doubling | a module passes 262,144 ops | Pliron's op arena doubles there and never shrinks. `trait_defaults` ×16 already peaks near 249,000, and raw instances and the inliner's clones hold more. R3237 (W1.13) records the heap; upstream's order of work, dropping each dead instance before inlining, comes first. |
 | Two copies of a pass | a fix lands in one | From R3227 (W1.3) to R3263 (W2.6) a fix goes in both, and the cases both run catch a miss. |
-| Criterion 3 still unmet without the import | R3251 (W1.27) measures over 1.20 or 1.30 | R3255 (W1.31) waits until it is met, and the MIR path stays in production. Ending the import is not enough on the corpus ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), "Without the import"), so R3225 (W1.1) takes small programs' fixed cost. |
+| Criterion 3 still unmet without the import | R3251 (W1.27) measures over 1.20 or 1.30 | R3255 (W1.31) waits until it is met, and the MIR path stays in production. Less the import, a sample of the corpus sums to 1.13 in time since R3225 (W1.1) ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), "Without the import"). |
 | False Mojo analogy | architecture expands toward GPU goals ahead of their schedule | scope goals explicitly; add hardware dialects only behind demonstrated programs and funding. |
 
 ## Rejected alternatives

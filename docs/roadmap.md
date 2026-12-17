@@ -1217,27 +1217,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3225 A small program's lowering through the dialects pays for
-  declarations it never reads**
-
-  Slice W1.1 of `docs/pliron-backend-pivot-plan.md`.
-  - `TypeConverter::from_module`
-    (`crates/mojito-pliron/src/kgen_to_llvm/type_converter.rs`) exports
-    every declaration of the module back to MIR before any type is lowered.
-    Export one when a type first asks for it.
-  - Then take the next largest costs, `lower-kgen-to-llvm` and
-    `guard-pointer-offsets`, as a profile orders them.
-  - Probe: on `benchmarks/compile/hello.mojo` the converter's copy takes 271
-    KiB of heap, where the whole MIR-to-LLVM lowering takes 442.
-  - Probe: with the import phase subtracted, every twelfth `assets/ok`
-    fixture still sums to 1.245 times the MIR lowering's time. The limit is
-    1.20 (`docs/notes/dialect-lowering.md`, "Without the import").
-  - Measure with `scripts/bench-pliron-dialect run --comparison lowering`,
-    less its `import` phase.
-  - Done when that sum is at most 1.15, or each cause left is filed.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3223 Pliron does not unique locations, so the lowering's ops hold
   `#mojito.uniqued_loc`**
 

@@ -13,9 +13,9 @@
 //! a binder's name, and a type's decorations are all kept, so an export is
 //! the node imported, spelled as it was.
 //!
-//! Construction, folding, and replacement stay with [`ParamContext`].
+//! Construction, folding, and replacement stay with [`ParamContext`](mojito_types::param_expr::ParamContext).
 //! Import saves the node as it is; export rebuilds it raw
-//! ([`ParamContext::decode`], upstream's builder for its generated parser)
+//! ([`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode), upstream's builder for its generated parser)
 //! and folds nothing.
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
@@ -30,8 +30,8 @@ use pliron::uniqued_any::Uniqued;
 use pliron::{input_err_noloc, input_error_noloc};
 
 use mojito_types::param_expr::{
-    HoleKind, MetaTy, PackQuery, ParamContext, ParamExpr, ParamId, ParamKind, ParamOp, ParamRef,
-    ReflectQuery, Spelling, TypeNameForm,
+    HoleKind, MetaTy, PackQuery, ParamExpr, ParamId, ParamKind, ParamOp, ParamRef, ReflectQuery,
+    Spelling, TypeNameForm,
 };
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{PackPredicateRef, TrivialLifecycle};
@@ -40,7 +40,7 @@ use crate::kgen::types::{ParamListType, TypeType};
 use crate::lit::origin::{OriginKey, export_origin, import_origin};
 use crate::mojito::{MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType};
 use crate::spelled::spelled_leaf;
-use crate::types::{export_type, import_type, read};
+use crate::types::{ExportContext, export_type, import_type, read};
 
 pub mod value;
 
@@ -395,7 +395,7 @@ impl PayloadPackQuery {
         })
     }
 
-    fn export(&self, ctx: &Context, params: &ParamContext) -> Result<PackQuery> {
+    fn export(&self, ctx: &Context, params: &ExportContext) -> Result<PackQuery> {
         Ok(match self {
             Self::Length => PackQuery::Length,
             Self::Conforms(name) => PackQuery::Conforms(name.clone()),
@@ -483,11 +483,11 @@ pub fn import_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamAttr> {
 
 /// Rebuild the expression `attr` names into `params`, raw.
 ///
-/// Export goes through [`ParamContext::decode`]: every spelling, binder
+/// Export goes through [`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode): every spelling, binder
 /// name, and decoration survives, and nothing folds. An operator node must be a fixed point of
-/// [`ParamContext::rebuild`], as every node the canonical constructors
+/// [`ParamContext::rebuild`](mojito_types::param_expr::ParamContext::rebuild), as every node the canonical constructors
 /// built is; one that is not is refused rather than given another identity.
-pub fn export_param(ctx: &Context, params: &ParamContext, attr: &ParamAttr) -> Result<ParamExpr> {
+pub fn export_param(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> Result<ParamExpr> {
     export_key(ctx, params, attr.0)
 }
 
@@ -598,7 +598,14 @@ pub(crate) fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {
     Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
 }
 
-pub(crate) fn export_key(ctx: &Context, params: &ParamContext, key: ParamKey) -> Result<ParamExpr> {
+pub(crate) fn export_key(
+    ctx: &Context,
+    params: &ExportContext,
+    key: ParamKey,
+) -> Result<ParamExpr> {
+    if let Some(exported) = params.exprs.borrow().get(&key) {
+        return Ok(exported.clone());
+    }
     let payload = key.get(ctx);
     let meta = export_meta(ctx, params, payload.ty)?;
     let child = |key: &ParamKey| export_key(ctx, params, *key);
@@ -696,9 +703,10 @@ pub(crate) fn export_key(ctx: &Context, params: &ParamContext, key: ParamKey) ->
             token: *token,
         },
     };
-    let decoded = params.decode(meta, kind);
+    let decoded = params.params.decode(meta, kind);
     if let ParamKind::Op { op, operands } = decoded.kind() {
         let rebuilt = params
+            .params
             .rebuild(*op, operands)
             .map_err(|error| input_error_noloc!("`{decoded}` does not rebuild: {error}"))?;
         if rebuilt != decoded {
@@ -708,6 +716,7 @@ pub(crate) fn export_key(ctx: &Context, params: &ParamContext, key: ParamKey) ->
             );
         }
     }
+    params.exprs.borrow_mut().insert(key, decoded.clone());
     Ok(decoded)
 }
 
@@ -715,7 +724,7 @@ fn import_keys(ctx: &Context, exprs: &[ParamExpr]) -> Result<Vec<ParamKey>> {
     exprs.iter().map(|expr| import_key(ctx, expr)).collect()
 }
 
-fn export_keys(ctx: &Context, params: &ParamContext, keys: &[ParamKey]) -> Result<Vec<ParamExpr>> {
+fn export_keys(ctx: &Context, params: &ExportContext, keys: &[ParamKey]) -> Result<Vec<ParamExpr>> {
     keys.iter()
         .map(|key| export_key(ctx, params, *key))
         .collect()
@@ -763,7 +772,7 @@ fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<TypeHandle> {
 
 /// The meta-type `ty` is: the inverse of [`import_meta`], every other type
 /// a value domain.
-fn export_meta(ctx: &Context, params: &ParamContext, ty: TypeHandle) -> Result<MetaTy> {
+fn export_meta(ctx: &Context, params: &ExportContext, ty: TypeHandle) -> Result<MetaTy> {
     let list = |tys: &[TypeHandle]| {
         tys.iter()
             .map(|ty| export_meta(ctx, params, *ty))

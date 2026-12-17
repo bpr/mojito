@@ -18,28 +18,26 @@ use pliron::r#type::{TypeHandle, type_impls};
 use pliron::utils::table::HMap;
 use pliron_llvm::types::{PointerType, StructLayout, StructType};
 
-use mojito_dialect::export::export_declarations;
-use mojito_dialect::types::export_type;
+use mojito_dialect::export::export_type_declarations;
+use mojito_dialect::types::{ExportContext, export_type};
 use mojito_mir::mir::MirDeclarations;
 use mojito_native::native::layout::{LayoutCx, StructFieldIndex};
 use mojito_native::native::target::NativeTarget;
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::Ty;
 
 use crate::PlironError;
 use crate::lower::{LowerTy, lower_ty};
 
-/// The type converter of one module: its declarations, which the layout
-/// of a struct type reads, and the target that lays it out.
+/// The type converter of one module: its struct and trait declarations,
+/// which the layout of a struct type reads, and the target that lays it out.
 ///
 /// Each type exports and lowers once, as MLIR's `TypeConverter` caches its
 /// conversions: a type handle is unique to its type in one context.
 pub struct TypeConverter {
     declarations: MirDeclarations,
-    params: ParamContext,
+    params: ExportContext,
     structs: StructFieldIndex,
     target: NativeTarget,
-    exported: RefCell<HMap<TypeHandle, Ty>>,
     lowered: RefCell<HMap<TypeHandle, LowerTy>>,
     /// The same, by the MIR type a field or a lane has.
     lowered_mir: RefCell<HMap<Ty, LowerTy>>,
@@ -48,37 +46,34 @@ pub struct TypeConverter {
 }
 
 impl TypeConverter {
-    /// The converter of `module`, whose declarations it exports
-    /// ([`export_declarations`]), for `target`. A concrete module imports
-    /// no package.
+    /// The converter of `module`, whose struct and trait declarations it
+    /// exports ([`export_type_declarations`]), for `target`.
     pub fn from_module(
         ctx: &Context,
         module: ModuleOp,
         target: &NativeTarget,
     ) -> pliron::result::Result<Self> {
-        let params = ParamContext::detached();
-        let declarations = export_declarations(ctx, &params, module, &|_| None)?;
+        let params = ExportContext::default();
+        let declarations = export_type_declarations(ctx, &params, module)?;
         let structs = mojito_mir::mir::struct_field_index(&declarations);
         Ok(Self {
             declarations,
             params,
             structs,
             target: target.clone(),
-            exported: RefCell::default(),
             lowered: RefCell::default(),
             lowered_mir: RefCell::default(),
             fields: RefCell::default(),
         })
     }
 
-    /// The module's declarations.
+    /// The module's struct and trait declarations.
     pub const fn declarations(&self) -> &MirDeclarations {
         &self.declarations
     }
 
-    /// The parameter context the module's types and constants export
-    /// under.
-    pub const fn params(&self) -> &ParamContext {
+    /// Where the module's types and constants export, each once.
+    pub const fn params(&self) -> &ExportContext {
         &self.params
     }
 
@@ -92,12 +87,7 @@ impl TypeConverter {
 
     /// The MIR type the dialect type `ty` stands for.
     pub fn ty(&self, ctx: &Context, ty: TypeHandle) -> pliron::result::Result<Ty> {
-        if let Some(exported) = self.exported.borrow().get(&ty) {
-            return Ok(exported.clone());
-        }
-        let exported = export_type(ctx, &self.params, ty)?;
-        self.exported.borrow_mut().insert(ty, exported.clone());
-        Ok(exported)
+        export_type(ctx, &self.params, ty)
     }
 
     /// How the native ABI represents a value of the dialect type `ty` in

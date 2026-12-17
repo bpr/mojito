@@ -591,7 +591,7 @@ impl FnLowering<'_> {
         let params = signature.params.clone();
         let ref_params = signature.ref_params.clone();
         let mut argument = usize::from(signature.sret.is_some() || signature.outcome.is_some());
-        let bindings = mojito_mir::mir::parameter_bindings(self.name, func, self.mir_declarations);
+        let bindings = signature.bindings.clone();
         for (index, param) in params.iter().enumerate() {
             let by_reference = ref_params.get(index).copied().unwrap_or(false);
             let incoming = param.has_slot(by_reference).then(|| {

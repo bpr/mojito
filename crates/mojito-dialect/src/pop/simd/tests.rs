@@ -26,7 +26,7 @@ use super::{
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{body, crosses, first, invalid, module, program, refused};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
-use crate::types::{PayloadDtype, import_type};
+use crate::types::{ExportContext, PayloadDtype, import_type};
 
 fn lanes(dtype: Dtype, width: i64) -> Ty {
     kgen_simd_ty(dtype, width)
@@ -245,10 +245,16 @@ fn a_templates_mask_crosses() {
     let expr = params.decl_ref(ParamId::new("f", 0), "mask", MetaTy::value(ty));
     let mask = LaneMask::Attribute(expr);
     let attr = import_mask(&ctx, &mask).unwrap();
-    assert_eq!(export_mask(&ctx, &params, &attr).unwrap(), mask);
+    assert_eq!(
+        export_mask(&ctx, &ExportContext::from(params.clone()), &attr).unwrap(),
+        mask
+    );
     let known = LaneMask::Known(vec![3, 1]);
     let attr = import_mask(&ctx, &known).unwrap();
-    assert_eq!(export_mask(&ctx, &params, &attr).unwrap(), known);
+    assert_eq!(
+        export_mask(&ctx, &ExportContext::from(params.clone()), &attr).unwrap(),
+        known
+    );
 }
 
 /// A template's mask that is a constant would cross back as a known one.

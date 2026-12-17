@@ -38,7 +38,6 @@ use pliron::verify_err;
 use mojito_ast::lang_items::LangItem;
 use mojito_mir::mir::core::Effects;
 use mojito_types::mlir::AtomicOp;
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{Ty, storage_ty};
 
 use super::atomic::{is_atomic_access, verify_access_ordering};
@@ -50,7 +49,7 @@ use crate::kgen::constant::{Constant, constant_of, set_constant};
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefType, StructType};
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
-use crate::types::{PayloadTyArg, export_type, import_type, read};
+use crate::types::{ExportContext, PayloadTyArg, export_type, import_type, read};
 
 pliron::dict_key!(
     /// The key of a `pop.stack_allocation`'s element count.
@@ -695,7 +694,7 @@ fn verify_lifetime_marker(op: &dyn Op, ctx: &Context, name: &str) -> Result<()> 
 
 /// `found` and `element` as MIR types, when both export.
 fn exported(ctx: &Context, found: TypeHandle, element: TypeHandle) -> Option<(Ty, Ty)> {
-    let params = ParamContext::detached();
+    let params = ExportContext::default();
     export_type(ctx, &params, found)
         .ok()
         .zip(export_type(ctx, &params, element).ok())

@@ -29,7 +29,6 @@ use pliron::verify_err;
 
 use mojito_checked::checked::CheckedResultAdapter;
 use mojito_mir::mir::{MirParamArg, MirRefinedBound, MirResultAdapter, Reg};
-use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
 
 use super::OptionalName;
@@ -40,7 +39,7 @@ use crate::kgen::param::{ParamKey, export_key, import_key};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::GeneratorType;
 use crate::lit::types::RefType;
-use crate::types::{PayloadTyArg, read};
+use crate::types::{ExportContext, PayloadTyArg, read};
 
 pliron::dict_key!(
     /// The key of a `kgen.call`'s [`CallAttr`].
@@ -439,7 +438,7 @@ pub fn import_param_args(
 /// `registers`, which holds exactly one per payload whose `value` is set.
 pub fn export_param_args(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     payloads: &[PayloadParamArg],
     registers: &[Reg],
 ) -> Result<Vec<MirParamArg>> {

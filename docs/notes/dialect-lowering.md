@@ -143,9 +143,11 @@ production, and R3257 (W1.33) deletes the other.
      (`Signature::param_ty_with`, `parameter_bindings_of`).
    - The type converter (`kgen_to_llvm/type_converter.rs`, upstream's
      `POPToLLVMTypeConverter`) exports a type to MIR and lowers it by
-     `lower_ty`, over the declarations `export::export_declarations` reads
-     from the module's `lit.struct_decl` and `lit.trait_decl` ops before
-     `lower-kgen-to-llvm` erases them. A zero-sized type converts to the
+     `lower_ty`, over the declarations `export::export_type_declarations`
+     reads from the module's `lit.struct_decl` and `lit.trait_decl` ops
+     before `lower-kgen-to-llvm` erases them. Since R3225 a struct's is the
+     part a value of it needs, and a function's is read at its own op. A
+     zero-sized type converts to the
      empty struct, which the signature drops, as upstream's
      `dropEmptyStructArguments` does.
    - At the function boundary the pass casts as MLIR's materializations
@@ -368,7 +370,7 @@ Depends.
 | Nested passes | R3221 (landed 2026-12-17) | `lower-pop-to-llvm`, `lower-control-flow`, the op legality check, and `reconcile-unrealized-casts` run as one group on each `llvm.func` (`kgen_to_llvm::on_each_function`), so none changes the module. `pop.external_call` converts in `lower-global-pop-to-llvm` (`lower_global_pop_to_llvm/externs.rs`), as upstream's does, and that pass declares `mjrt_trap` for the checks `lower-pop-to-llvm` will write (`lower_pop_to_llvm::traps`). ×16 lowers in 680 ms rather than 731. The group does not gather a function's ops (§Measurement, "What R3221 saved"). Over 272 programs at `O0` the object files are byte-identical. |
 | One legality walk | R3222 (landed 2026-12-17) | `llvm-legality-ops` is gone: `legality::LeftoverOpFirst` looks for a leftover op only once `reconcile-unrealized-casts` or `llvm-legality` refuses, so a refusal keeps its words. `llvm-legality` runs before `convert-debuginfo-to-llvm`, so it also keeps its source location. ×16 lowers in 657 ms rather than 682 (§Measurement, "What R3222 saved"). |
 | Step 5's stages | R3218 (landed 2026-12-17) | The stages that end the import from MIR, W1 to W5 of `docs/pliron-backend-pivot-plan.md`, filed on the roadmap's `waist` track. The concrete import ends at R3250 (W1.26). |
-| Small programs | R3225 | Export a declaration only when a type asks for it, then the next fixed costs. |
+| Small programs | R3225 (landed 2026-12-17) | One `types::ExportContext` holds each type and expression the lowering exports, so each exports once. The type converter reads the part of a struct declaration a value needs (`lit::structs::export_struct_type`), and `lower-kgen-to-llvm` a function's at its op (`export::export_function_declaration`). `guard-pointer-offsets` reads an op's effects only where a root or a check is in play. Less the import, the sampled fixtures sum to 1.13 times the MIR lowering's time rather than 1.26 (§Measurement, "What R3225 saved"). Over 328 programs at `O0` the object files are byte-identical. |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 | Measure how uniform the hand-written definitions are; decide. |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -378,7 +380,7 @@ Depends.
 R3197 measured exit criterion 3 on 2026-12-17, R3216 again the same day
 after R3214, R3215, and its own changes, and R3219, R3220, and R3221 the
 focused lane after theirs, which is the table below; R3222 measured ×16
-alone. Each used step 2's harness
+alone, and R3225 ×16, the benchmarks, and a sample of the corpus. Each used step 2's harness
 (`hlcf-dialect.md` §Measurement), extended by a second comparison:
 `examples/pliron_dialect.rs`'s `mir` and `dialects` modes and
 `scripts/bench-pliron-dialect run --comparison lowering`.
@@ -432,23 +434,23 @@ time strictly below 1.20, memory strictly below 1.30.
 | `trait_defaults` ×32 | 1,034.5 | 1,461.9 | 1.41 (1.38 to 1.44) | 251,546 / 284,718 | 1.13 | time fail, heap pass |
 | All thirteen, summed per run | 1,718.5 | 2,432.8 | 1.41 (1.41 to 1.42) | 251,546 / 284,718 | 1.13 | time fail, heap pass |
 
-Median phase times on ×16 after R3222, in milliseconds (five runs; 430
+Median phase times on ×16 after R3225, in milliseconds (five runs; 430
 functions; 187,063 imported ops; final modules of 210,037 ops from MIR and
 216,360 through the dialects):
 
 | Phase | Dialects | MIR |
 |---|---|---|
-| `import` | 138 | |
-| `guard-pointer-offsets` | 31 | |
-| `lower-kgen-to-llvm` | 108 | |
-| `lower-global-pop-to-llvm` | 17 | |
-| `lower-pop-to-llvm` | 129 | |
+| `import` | 137 | |
+| `guard-pointer-offsets` | 16 | |
+| `lower-kgen-to-llvm` | 105 | |
+| `lower-global-pop-to-llvm` | 18 | |
+| `lower-pop-to-llvm` | 127 | |
 | `lower-control-flow` | 41 | |
-| `reconcile-unrealized-casts` | 1 | |
+| `reconcile-unrealized-casts` | 2 | |
 | `llvm-legality` | 26 | |
-| `convert-debuginfo-to-llvm` | 24 | |
-| `verify-module` | 138 | 110 |
-| Everything | 657 | 487 |
+| `convert-debuginfo-to-llvm` | 25 | |
+| `verify-module` | 139 | 109 |
+| Everything | 644 | 486 |
 
 ### Corpus lane
 
@@ -699,30 +701,69 @@ On ×16 alone, medians of five alternating runs, with the MIR lowering at
 The walk itself was 6 ms of the 25; the rest is spread over the other
 phases, within a few ms each.
 
+### What R3225 saved
+
+Medians of five runs on the sample (every twelfth `assets/ok` fixture,
+174 inputs, six at a time), summed, and of ×16 alone:
+
+| | Sample before | After | ×16 before | After |
+|---|---|---|---|---|
+| MIR lowering, ms | 1,135 | 1,123 | 489 | 486 |
+| Lowering, ms | 1,851 | 1,685 | 671 | 644 |
+| Time ratio | 1.63 | 1.50 | 1.37 | 1.32 |
+| Time ratio less the import | 1.26 | 1.13 | 1.09 | 1.04 |
+| `guard-pointer-offsets`, ms | 105 | 62 | 31 | 16 |
+| `lower-kgen-to-llvm`, ms | 369 | 316 | 109 | 105 |
+| `lower-pop-to-llvm`, ms | 358 | 332 | 134 | 127 |
+
+Which declarations a lowering reads, counted over 45 programs:
+
+| Declarations | Declared | Read |
+|---|---|---|
+| Structs | 1,561 | 1,420 |
+| Functions | 1,159 | 1,159 |
+| Traits | 1 | 0 |
+
+- **A module declares little it never reads**, so waiting for a type to ask
+  for its struct would save a tenth of the structs at most. A struct still
+  exports before the first pass: `lower-kgen-to-llvm` erases the
+  declarations, as upstream's does, and the passes after it lay structs out.
+- **The cost was exporting the same thing again.** Each declaration rebuilt
+  every type and parameter expression it names, and each op that asked for
+  one rebuilt it too. A Pliron handle is unique to its node in its context,
+  so `ExportContext` keeps what each stands for.
+- **And exporting what no lowering reads**: a struct's associated members,
+  witness tables, and explicit-destroy facts.
+- A function's declaration is read once, by the conversion of its op, and
+  no longer held.
+- The signature's types lower through the converter's cache, and a
+  function's parameter bindings are computed once on both paths.
+- `guard-pointer-offsets` asked for every op's effects. An op that reads no
+  offset pointer needs them only to end a check earlier in its block.
+
 ### Where the rest goes
 
-On ×16 the dialect path takes 170 ms more than the MIR path's 487, 0.35
+On ×16 the dialect path takes 158 ms more than the MIR path's 486, 0.32
 of it, where the budget is 0.20:
 
 | Cause | ms | Share of the MIR lowering | Entry |
 |---|---|---|---|
-| The import from MIR, which upstream's pipeline has no counterpart for | 138 | 0.28 | R3250 (W1.26) |
+| The import from MIR, which upstream's pipeline has no counterpart for | 137 | 0.28 | R3250 (W1.26) |
 | The one legality walk, which the MIR path has no counterpart for | 26 | 0.05 | none: the check of the finished module |
-| The final verification, beyond the MIR path's 110 ms | 28 | 0.06 | none: Pliron's one op arena |
-| `convert-debuginfo-to-llvm` | 24 | 0.05 | R3223 |
-| The conversions, 327 ms with the reconciliation, beyond the 377 ms the MIR path lowers in | -50 | -0.10 | |
+| The final verification, beyond the MIR path's 109 ms | 30 | 0.06 | none: Pliron's one op arena |
+| `convert-debuginfo-to-llvm` | 25 | 0.05 | R3223 |
+| The conversions, 309 ms with the reconciliation, beyond the 377 ms the MIR path lowers in | -68 | -0.14 | |
 
 - **The verification** takes longer over nearly as many ops, 216,360 to
   the MIR path's 210,037. Pliron keeps every op of a context in one arena,
   where MLIR allocates each, so an op a later pass inserts sits far from
   its neighbors, and upstream's nesting does not change that ("What R3221
-  saved"). Copying the module to gather it costs more than the 28 ms it
+  saved"). Copying the module to gather it costs more than the 30 ms it
   saves, so no entry owns the cause.
 - **The import alone is over the budget**, so criterion 3 cannot be met
-  while the path builds its module from MIR. Ending the import is not enough
-  on the corpus ("Without the import").
+  while the path builds its module from MIR ("Without the import").
 
-The rows sum to 166 ms; the rest is between the phases.
+The rows sum to 150 ms; the rest is between the phases.
 
 The heap is 1.13 times the MIR path's on the focused lane, within the
 budget of 1.30:
@@ -732,32 +773,31 @@ budget of 1.30:
   after `lower-global-pop-to-llvm`, and 216,360 at the end. Pliron's op arena doubles as it passes 262,144 slots
   of 256 bytes, and never shrinks, so the peak has to stay under that.
 - Nine of the thirteen inputs are still over 1.30 on their own. In the two
-  looked into, the casts are not the cause. On `hello`, at 2.63, the import
-  takes 605 KiB and the type converter's copy of the module's declarations
-  271, where the whole MIR lowering takes 442 (R3250 and R3225). `trait_defaults`, at
-  1.75, holds 18,190 ops at its peak, 1,377 of them casts, so it would pass
+  looked into, the casts are not the cause. On `hello`, now at 2.47, the
+  import takes 605 KiB where the whole MIR lowering takes 442 (R3250).
+  `trait_defaults`, at 1.72, holds 18,190 ops at its peak, 1,377 of them casts, so it would pass
   the arena's doubling at 16,384 without them.
 
 ### Without the import
 
-R3218's planning ran both paths again on 2026-12-17 and subtracted the
-`import` phase from the dialect path's time. The last column is a projection,
-not a measurement, and its ratios of today's path differ a little from the
-tables above:
+The dialect path's time less its `import` phase, against the MIR
+lowering's, before and after R3225. It projects what ending the import
+leaves; it measures no such path:
 
-| Input | Time ratio | Less the import |
-|---|---|---|
-| `trait_defaults` ×16 | 1.36 | 1.07 |
-| `trait_defaults` ×32 | 1.39 | 1.12 |
-| `hello` | 2.01 | 1.50 |
-| `add` | 1.94 | 1.48 |
-| `stdlib_heavy` | 1.55 | 1.20 |
-| Focused lane, thirteen inputs summed | 1.39 | 1.10 |
-| Every twelfth `assets/ok` fixture, 174 summed | 1.62 | 1.245 |
+| Input | Time ratio | Less the import, before | After |
+|---|---|---|---|
+| `trait_defaults` ×16 | 1.32 | 1.09 | 1.04 |
+| `hello` | 1.85 | 1.51 | 1.34 |
+| `add` | 1.71 | 1.42 | 1.27 |
+| `stdlib_heavy` | 1.50 | 1.22 | 1.13 |
+| The eleven benchmarks summed | 1.40 | 1.15 | 1.06 |
+| Every twelfth `assets/ok` fixture, 174 summed | 1.50 | 1.26 | 1.13 |
 
-- The focused lane would pass the 1.20 limit, and the corpus would not.
-- Only 22 of the 174 would pass on their own, so small programs' fixed cost
-  has an entry apart from the import (R3225).
+- Both sums would pass the 1.20 limit.
+- 106 of the 174 would pass on their own, where 15 did. What is left of a
+  small program's cost is spread over the passes, with no one cause: each
+  op is written, read, and verified as an op of its own.
+- R3251 (W1.27) measures the path once the import has ended.
 
 ### The step 3 decision
 

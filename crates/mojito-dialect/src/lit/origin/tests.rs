@@ -1,11 +1,11 @@
 use super::*;
 use mojito_types::origin::RefTy;
-use mojito_types::param_expr::{MetaTy, ParamExpr, ParamId, ParamRef};
+use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamRef};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 use pliron::parsable::{Parsable, parse_from_str};
 use pliron::printable::Printable;
 
-use crate::types::{export_type, import_type};
+use crate::types::{ExportContext, export_type, import_type};
 
 fn context() -> Context {
     let mut ctx = Context::new();
@@ -110,7 +110,8 @@ fn every_form_round_trips() {
         let key =
             import_origin(&ctx, &origin).unwrap_or_else(|error| panic!("`{origin}`: {error}"));
         assert_eq!(import_origin(&ctx, &origin).expect("imports again"), key);
-        let exported = export_origin(&ctx, &params, key).expect("exports");
+        let exported =
+            export_origin(&ctx, &ExportContext::from(params.clone()), key).expect("exports");
         assert_eq!(exported, origin);
         assert_eq!(exported.to_string(), origin.to_string());
         assert_eq!(import_origin(&ctx, &exported).expect("re-imports"), key);
@@ -147,7 +148,8 @@ fn references_round_trip_through_print_and_parse() {
             let parsed = parse_from_str(TypeHandle::parser(()), &mut target, &text)
                 .unwrap_or_else(|error| panic!("`{text}` does not parse: {error}"));
             assert_eq!(parsed.disp(&target).to_string(), text);
-            let exported = export_type(&target, &params, parsed).expect("exports");
+            let exported = export_type(&target, &ExportContext::from(params.clone()), parsed)
+                .expect("exports");
             assert_eq!(exported, ty, "{text}");
             assert_eq!(exported.to_string(), ty.to_string(), "{text}");
         }
@@ -166,7 +168,9 @@ fn a_reference_holds_its_mutability_as_the_origin_type() {
     assert_ne!(imm.ty, mutable.ty);
     let params = ParamContext::detached();
     assert_eq!(
-        mutable.export(&ctx, &params).expect("exports"),
+        mutable
+            .export(&ctx, &ExportContext::from(params.clone()))
+            .expect("exports"),
         (origin, Mutability::Mutable)
     );
 }
@@ -222,6 +226,6 @@ fn export_refuses_a_bare_static_root() {
             name: "globals".to_string(),
         },
     );
-    assert!(export_origin(&ctx, &params, root).is_err());
-    assert!(export_origin(&ctx, &params, other).is_err());
+    assert!(export_origin(&ctx, &ExportContext::from(params.clone()), root).is_err());
+    assert!(export_origin(&ctx, &ExportContext::from(params.clone()), other).is_err());
 }

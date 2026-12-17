@@ -20,7 +20,7 @@ use crate::export::export_program;
 use crate::kgen::call::tests::{body, crosses, first, invalid, module, program};
 use crate::kgen::constant::{ConstantAttr, bool_scalar, import_constant};
 use crate::kgen::memory::ATTR_KEY_INDEX;
-use crate::types::import_type;
+use crate::types::{ExportContext, import_type};
 
 fn array(size: u64) -> Ty {
     Ty::new(TyKind::PopArray {
@@ -358,7 +358,7 @@ fn a_repeat_of_two_values_is_refused_on_export() {
         let value = op.deref(ctx).get_operand(0);
         Operation::push_operand(op, ctx, value);
     });
-    let error = export_program(&ctx, &ParamContext::detached(), module, &|_| None).unwrap_err();
+    let error = export_program(&ctx, &ExportContext::default(), module, &|_| None).unwrap_err();
     assert!(
         error
             .err

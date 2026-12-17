@@ -21,7 +21,6 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_checked::checked::CheckedConst;
 use mojito_types::ct::FuncSymbolRef;
-use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{CallableDefault, ConstraintOperand, GenericConstraint};
 
@@ -29,7 +28,9 @@ use super::param::value::{PayloadValue, export_value, float_literal, import_valu
 use super::param::{
     ParamKey, PayloadBinder, PayloadLifecycle, PayloadPackPredicate, export_key, import_key,
 };
-use crate::types::{PayloadTyArg, export_ty_args, export_type, import_ty_args, import_type};
+use crate::types::{
+    ExportContext, PayloadTyArg, export_ty_args, export_type, import_ty_args, import_type,
+};
 
 /// One constraint's node in a Pliron context.
 pub type ConstraintKey = Uniqued<ConstraintPayload>;
@@ -380,7 +381,7 @@ pub fn import_constraint(ctx: &Context, constraint: &GenericConstraint) -> Resul
 /// Rebuild the constraint `key` names, its expressions into `params`.
 pub fn export_constraint(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     key: ConstraintKey,
 ) -> Result<GenericConstraint> {
     let operand = |operand: &PayloadOperand| export_operand(ctx, params, operand);
@@ -471,7 +472,7 @@ pub fn import_callable_default(
 /// `params`.
 pub fn export_callable_default(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     key: CallableDefaultKey,
 ) -> Result<CallableDefault> {
     Ok(match key.get(ctx).clone() {
@@ -533,7 +534,7 @@ pub fn import_arg_default(ctx: &Context, default: &CheckedConst) -> Result<ArgDe
 /// `params`.
 pub fn export_arg_default(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     key: ArgDefaultKey,
 ) -> Result<CheckedConst> {
     Ok(match key.get(ctx).clone() {
@@ -585,7 +586,7 @@ fn import_operand(ctx: &Context, operand: &ConstraintOperand) -> Result<PayloadO
 
 fn export_operand(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     operand: &PayloadOperand,
 ) -> Result<ConstraintOperand> {
     let inner = |operands: &[PayloadOperand]| match operands {

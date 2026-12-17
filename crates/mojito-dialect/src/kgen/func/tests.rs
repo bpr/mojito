@@ -16,7 +16,7 @@ use pliron::parsable::{Parsable, parse_from_str};
 use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
-use crate::types::{export_type, import_type};
+use crate::types::{ExportContext, export_type, import_type};
 
 fn context() -> Context {
     let mut ctx = Context::new();
@@ -331,7 +331,7 @@ fn callable_types_round_trip_through_print_and_parse() {
         let parsed = parse_from_str(TypeHandle::parser(()), &mut target, &text)
             .unwrap_or_else(|error| panic!("`{text}` does not parse: {error}"));
         assert_eq!(parsed.disp(&target).to_string(), text);
-        let exported = export_type(&target, &params, parsed)
+        let exported = export_type(&target, &ExportContext::from(params.clone()), parsed)
             .unwrap_or_else(|error| panic!("`{text}` does not export: {error}"));
         assert_eq!(exported, ty, "{text}");
         assert_eq!(exported.to_string(), ty.to_string(), "{text}");
@@ -352,7 +352,7 @@ fn an_origin_only_generic_function_stays_a_runtime_function() {
     .into();
     let handle = import_type(&ctx, &ty).expect("imports");
     assert!(
-        export_type(&ctx, &params, handle)
+        export_type(&ctx, &ExportContext::from(params.clone()), handle)
             .expect("exports")
             .is_runtime_function()
     );
@@ -378,7 +378,10 @@ fn transfers_keep_types_apart() {
     let [plain, decorated] = [plain, decorated]
         .map(|func| import_type(&ctx, &TyKind::Func(Box::new(func)).into()).expect("imports"));
     assert_ne!(plain, decorated);
-    let transfers = |handle| match export_type(&ctx, &params, handle).expect("exports").kind() {
+    let transfers = |handle| match export_type(&ctx, &ExportContext::from(params.clone()), handle)
+        .expect("exports")
+        .kind()
+    {
         TyKind::Func(func) => func.transfers.0.len(),
         _ => unreachable!("a function type"),
     };

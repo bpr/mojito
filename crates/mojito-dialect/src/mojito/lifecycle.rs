@@ -35,7 +35,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_mir::mir::core::{EffectRule, Effects, core_op};
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::ref_pack_pointers;
 
 use crate::effects::side_effects;
@@ -43,7 +42,7 @@ use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::ATTR_KEY_CALLEE;
 use crate::pop::memory::accessible_as;
-use crate::types::export_type;
+use crate::types::{ExportContext, export_type};
 
 /// `mojito.value_copy`: an owned copy of its operand, running the
 /// `__copyinit__` its instance's type decides.
@@ -223,7 +222,7 @@ fn row_effects(mnemonic: &str) -> Effects {
 /// Whether `found` is a `!lit.ref_pack` and `result` the `!kgen.struct` of
 /// pointers it lowers to (`get_as_kgen_pack`).
 fn pack_pointers(ctx: &Context, found: TypeHandle, result: TypeHandle) -> bool {
-    let params = ParamContext::detached();
+    let params = ExportContext::default();
     match (
         export_type(ctx, &params, found),
         export_type(ctx, &params, result),

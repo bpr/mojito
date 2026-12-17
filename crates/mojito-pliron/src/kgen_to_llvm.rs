@@ -381,6 +381,7 @@ fn entry_facts(
                 &slot_tys,
                 &layout,
                 &program.declarations,
+                &|ty| crate::lower::lower_ty(name, ty, &layout, &program.declarations, None),
             )?;
             Ok((name.clone(), FnMeta::of(&native, function)))
         })

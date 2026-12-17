@@ -31,7 +31,6 @@ use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{TyKind, is_nominal_string, is_stdlib_string_span_struct};
 
 use super::constant::{
@@ -40,7 +39,7 @@ use super::constant::{
 use super::param::ParamAttr;
 use super::types::StringType;
 use crate::hlcf::ops::{is_condition, new_op};
-use crate::types::{export_type, read};
+use crate::types::{ExportContext, export_type, read};
 
 pliron::dict_key!(
     /// The key of a `kgen.param_assert`'s condition ([`ParamAttr`]).
@@ -226,7 +225,7 @@ fn is_message(ctx: &Context, ty: TypeHandle) -> bool {
     if read::<StringType>(ctx, ty).is_some() {
         return true;
     }
-    export_type(ctx, &ParamContext::detached(), ty).is_ok_and(|ty| {
+    export_type(ctx, &ExportContext::default(), ty).is_ok_and(|ty| {
         is_nominal_string(&ty)
             || matches!(ty.kind(), TyKind::Struct(name, _) if is_stdlib_string_span_struct(name))
     })

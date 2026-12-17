@@ -36,7 +36,7 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_types::origin::{Mutability, OriginParamId};
-use mojito_types::param_expr::{ParamContext, ParamId};
+use mojito_types::param_expr::ParamId;
 use mojito_types::types::{
     FuncTy, GenericConstraint, LitOriginMut, OriginMutability, ParamDecl, TyKind,
 };
@@ -51,7 +51,7 @@ use crate::kgen::param::{PayloadBinder, export_key, import_key};
 use crate::lit::origin::{binder_slot, export_origin_type, origin_type};
 use crate::lit::signature::FnOriginMetadata;
 use crate::lit::types::{OriginSetType, OriginType, TraitType};
-use crate::types::{export_type, import_type};
+use crate::types::{ExportContext, export_type, import_type};
 
 /// The name upstream gives a raising function's implicit error argument.
 pub const ERROR_ARG: &str = "__error__";
@@ -255,7 +255,7 @@ pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
 }
 
 /// The function type `func` stands for, its expressions into `params`.
-pub fn export_func(ctx: &Context, params: &ParamContext, func: &FuncType) -> Result<FuncTy> {
+pub fn export_func(ctx: &Context, params: &ExportContext, func: &FuncType) -> Result<FuncTy> {
     let (inputs, results) = {
         let values = func.values.deref(ctx);
         let Some(values) = values.downcast_ref::<FunctionType>() else {
@@ -535,7 +535,7 @@ pub fn import_generator(
 /// The declarations `generator` holds, its expressions into `params`.
 pub fn export_generator(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     generator: &GeneratorType,
 ) -> Result<Vec<ParamDecl>> {
     let GeneratorType {
@@ -581,7 +581,7 @@ pub fn export_generator(
 /// `!kgen.func` body, a generator's over any other.
 pub fn export_generator_kind(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     generator: &GeneratorType,
 ) -> Result<TyKind> {
     let decls = export_generator(ctx, params, generator)?;
@@ -624,7 +624,7 @@ const fn decl_passing(decl: &ParamDecl) -> (bool, bool) {
 
 fn export_decl(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     input: TypeHandle,
     pog: &PogMetadata,
     extra: &DeclExtra,

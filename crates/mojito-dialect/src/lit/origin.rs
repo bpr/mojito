@@ -29,11 +29,11 @@ use mojito_types::origin::{
     ElementIndex, InteriorTag, Mutability, Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId,
     ProjectionOperand,
 };
-use mojito_types::param_expr::ParamContext;
 use mojito_types::types::LitOriginMut;
 
 use super::types::{OriginMutSlot, OriginType};
 use crate::kgen::param::{ParamKey, export_key, import_key};
+use crate::types::ExportContext;
 
 /// One origin's node in a Pliron context. Equal keys of one context are
 /// one payload; a clone into another context re-interns.
@@ -126,7 +126,7 @@ impl PayloadIndex {
     }
 
     /// The index this payload holds, its expression rebuilt into `params`.
-    pub fn export(&self, ctx: &Context, params: &ParamContext) -> Result<ElementIndex> {
+    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<ElementIndex> {
         Ok(match self {
             Self::Known(index) => ElementIndex::Known(*index),
             Self::Expr(key) => ElementIndex::Expr(export_key(ctx, params, *key)?),
@@ -146,7 +146,7 @@ impl PayloadTag {
     }
 
     /// The tag this payload holds, its expression rebuilt into `params`.
-    pub fn export(&self, ctx: &Context, params: &ParamContext) -> Result<InteriorTag> {
+    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<InteriorTag> {
         Ok(match self {
             Self::Known(tag) => InteriorTag::Known(tag.clone()),
             Self::Expr(key) => InteriorTag::Expr(export_key(ctx, params, *key)?),
@@ -184,7 +184,7 @@ impl PayloadSeg {
     }
 
     /// The step this payload holds, its expressions rebuilt into `params`.
-    pub fn export(&self, ctx: &Context, params: &ParamContext) -> Result<OriginSeg> {
+    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<OriginSeg> {
         Ok(match self {
             Self::Field(name) => OriginSeg::Field(name.clone()),
             Self::AnyIndex => OriginSeg::AnyIndex,
@@ -220,7 +220,7 @@ impl TypedOrigin {
 
     /// The origin and the reference permission its type holds. A symbolic
     /// type must read a `Bool` binder as [`Mutability::mut_argument`] does.
-    pub fn export(&self, ctx: &Context, params: &ParamContext) -> Result<(Origin, Mutability)> {
+    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<(Origin, Mutability)> {
         let mutability = match export_origin_type(ctx, params, self.ty)? {
             LitOriginMut::Known(mutable) => Mutability::of(mutable),
             LitOriginMut::Expr(read) => match Mutability::of_mut_argument(&read) {
@@ -288,7 +288,7 @@ pub fn import_origin(ctx: &Context, origin: &Origin) -> Result<OriginKey> {
 }
 
 /// Rebuild the origin `key` names, its expressions into `params`, raw.
-pub fn export_origin(ctx: &Context, params: &ParamContext, key: OriginKey) -> Result<Origin> {
+pub fn export_origin(ctx: &Context, params: &ExportContext, key: OriginKey) -> Result<Origin> {
     let origin = |key: &OriginKey| export_origin(ctx, params, *key);
     Ok(match key.get(ctx).clone() {
         OriginPayload::Binder(id) => Origin::Param(OriginParamId(id)),
@@ -354,7 +354,7 @@ pub(crate) fn origin_type(ctx: &Context, mutability: &LitOriginMut) -> Result<Ty
 /// type is refused.
 pub(crate) fn export_origin_type(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     ty: TypeHandle,
 ) -> Result<LitOriginMut> {
     let slot = ty
@@ -410,7 +410,7 @@ fn project(ctx: &Context, base: OriginKey, path: &[OriginSeg]) -> Result<OriginK
 /// The closed mutability of a singleton's `!lit.origin<m>` type.
 fn known_mutability(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     ty: TypeHandle,
     what: &str,
 ) -> Result<bool> {

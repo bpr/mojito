@@ -35,7 +35,6 @@ use pliron::verify_err;
 use mojito_mir::mir::Const;
 use mojito_mir::mir::core::Effects;
 use mojito_types::ct::CtValue;
-use mojito_types::param_expr::ParamContext;
 
 use super::memory::index_attr;
 use crate::effects::{MemoryEffectsInterface, side_effects};
@@ -47,7 +46,7 @@ use crate::kgen::param::value::{export_value, import_value};
 use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode};
 use crate::kgen::types::{StringType, StructType};
 use crate::mojito::foreign::{ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM, ATTR_KEY_MOJITO_INTRIN_FORM};
-use crate::types::read;
+use crate::types::{ExportContext, read};
 
 pliron::dict_key!(
     /// The key of a `pop.external_call`'s callee, a `!kgen.string`
@@ -113,7 +112,7 @@ impl ExternalCallOp {
             PayloadNode::Constant(value) => Some(value.clone()),
             _ => None,
         });
-        match value.map(|value| export_value(ctx, &ParamContext::detached(), &value)) {
+        match value.map(|value| export_value(ctx, &ExportContext::default(), &value)) {
             Some(Ok(CtValue::KgenString(symbol))) => Ok(symbol),
             _ => input_err_noloc!("a `pop.external_call` names its callee by a `!kgen.string`"),
         }
@@ -229,7 +228,7 @@ impl CallLlvmIntrinsicOp {
     }
 
     /// The side-effect flag as the constant MIR spells.
-    pub fn has_side_effect(&self, ctx: &Context, params: &ParamContext) -> Result<Const> {
+    pub fn has_side_effect(&self, ctx: &Context, params: &ExportContext) -> Result<Const> {
         if let Some(flag) = self.known_side_effect(ctx) {
             return Ok(Const::Value(CtValue::Bool(flag)));
         }

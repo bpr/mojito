@@ -1392,7 +1392,7 @@ fn violation_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
 #[cfg(feature = "pliron-dialect")]
 fn round_trip_params(census: &mut Census) {
     use mojito::dialect::kgen::param::{export_param, import_param};
-    use mojito::param_expr::ParamContext;
+    use mojito::dialect::types::ExportContext;
 
     let roots = std::mem::take(&mut census.param_roots);
     if roots.is_empty() {
@@ -1403,7 +1403,7 @@ fn round_trip_params(census: &mut Census) {
         census.param_failures.push(format!("register: {error}"));
         return;
     }
-    let params = ParamContext::detached();
+    let params = ExportContext::default();
     for expr in roots {
         let kind = variant_name(expr.kind());
         // The re-import's key is exact identity: finer than `==`, it keeps
@@ -1442,9 +1442,8 @@ fn round_trip_params(_: &mut Census) {}
 /// the outcome by the root's kind.
 #[cfg(feature = "pliron-dialect")]
 fn round_trip_types(census: &mut Census) {
-    use mojito::dialect::types::{export_type, import_type};
+    use mojito::dialect::types::{ExportContext, export_type, import_type};
     use mojito::origin::encoding_packaged_owners;
-    use mojito::param_expr::ParamContext;
 
     let roots = std::mem::take(&mut census.type_roots);
     if roots.is_empty() {
@@ -1455,7 +1454,7 @@ fn round_trip_types(census: &mut Census) {
         census.type_failures.push(format!("register: {error}"));
         return;
     }
-    let params = ParamContext::detached();
+    let params = ExportContext::default();
     for ty in roots {
         let kind = variant_name(ty.kind());
         // The re-imported handle and the encoding's bytes are exact
@@ -1504,7 +1503,7 @@ fn round_trip_types(_: &mut Census) {}
 #[cfg(feature = "pliron-dialect")]
 fn round_trip_decls(census: &mut Census, program: &MirProgram) {
     use mojito::dialect::kgen::decl::{export_declaration, import_declaration};
-    use mojito::param_expr::ParamContext;
+    use mojito::dialect::types::ExportContext;
 
     if !PROBE_DECLS.load(Ordering::Relaxed) {
         return;
@@ -1514,7 +1513,7 @@ fn round_trip_decls(census: &mut Census, program: &MirProgram) {
         census.decl_failures.push(format!("register: {error}"));
         return;
     }
-    let params = ParamContext::detached();
+    let params = ExportContext::default();
     for declaration in &program.declarations.functions {
         let kind = if declaration.has_receiver {
             "method"
@@ -1607,10 +1606,10 @@ fn round_trip_alone(
     use mojito::dialect::export::export_program;
     use mojito::dialect::import::import_program;
     use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::types::ExportContext;
     use mojito::mir::text::disassemble;
-    use mojito::param_expr::ParamContext;
 
-    let params = ParamContext::detached();
+    let params = ExportContext::default();
     let single = MirProgram {
         functions: Vec::new(),
         declarations,
@@ -1665,14 +1664,13 @@ fn round_trip_alone(
 fn round_trip_headers(census: &mut Census, compiled: &mojito::CompiledProgram) {
     use mojito::dialect::export::export_program;
     use mojito::dialect::import::import_program;
+    use mojito::dialect::types::ExportContext;
     use mojito::mir::{MirDeclarations, MirTerm, retire_unnamed_registers, trim_registers};
-    use mojito::param_expr::ParamContext;
 
     if !PROBE_DECLS.load(Ordering::Relaxed) {
         return;
     }
     let program = compiled.elaborated_mir();
-    let params = ParamContext::detached();
     for (name, function) in &program.functions {
         let mut header = function.clone();
         header.body = MirBlock {
@@ -1698,7 +1696,7 @@ fn round_trip_headers(census: &mut Census, compiled: &mojito::CompiledProgram) {
         let mut ctx = mojito::dialect::pliron::context::Context::new();
         let outcome = mojito::dialect::register(&mut ctx)
             .and_then(|()| import_program(&mut ctx, &single, &|span| compiled.source_point(span)))
-            .and_then(|module| export_program(&ctx, &params, module, &|_| None))
+            .and_then(|module| export_program(&ctx, &ExportContext::default(), module, &|_| None))
             .map_err(|error| format!("`{name}`: {}", error.err))
             .and_then(|exported| {
                 let (_, body) = &exported.functions[0];

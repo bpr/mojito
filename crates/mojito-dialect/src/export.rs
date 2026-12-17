@@ -77,7 +77,7 @@ use mojito_mir::mir::{
     MirInstr, MirOp, MirProgram, MirTerm, MirWitness, Raises, Reg, SpanTable, signature_findings,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
-use mojito_types::param_expr::{ParamContext, ParamId};
+use mojito_types::param_expr::ParamId;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FieldIndex, Ty, TyKind, kgen_simd_slots};
 
@@ -116,7 +116,7 @@ use crate::lit::ops::{
     TryRaiseOp, TryYieldOp, try_label,
 };
 use crate::lit::pointer::RefToPointerOp;
-use crate::lit::structs::{StructDeclOp, export_struct};
+use crate::lit::structs::{StructDeclOp, export_struct, export_struct_type};
 use crate::lit::traits::{TraitDeclOp, export_trait};
 use crate::location::{RegSpan, argument_spans, op_spans};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
@@ -153,7 +153,7 @@ use crate::pop::simd::{
     ShuffleOp, SimdSelectOp, SplatOp, export_mask,
 };
 use crate::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
-use crate::types::{export_ty_args, export_type, read};
+use crate::types::{ExportContext, export_ty_args, export_type, read};
 
 /// The packages a module's link dependencies name, by symbol.
 pub type Packages<'a> = &'a dyn Fn(&str) -> Option<ImportedDeclarations>;
@@ -162,7 +162,7 @@ pub type Packages<'a> = &'a dyn Fn(&str) -> Option<ImportedDeclarations>;
 /// imported package resolved through `packages`.
 pub fn export_program(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     module: ModuleOp,
     packages: Packages<'_>,
 ) -> Result<MirProgram> {
@@ -182,29 +182,45 @@ pub fn export_program(
     })
 }
 
-/// The declarations of the program `module` stands for, without its
-/// bodies.
+/// The struct and trait declarations of the concrete program `module`
+/// stands for, as a lowering to LLVM reads them, their expressions into
+/// `params`.
 ///
-/// Each struct, trait, and function declaration exports, its expressions
-/// into `params`, and its imported package resolves through `packages`.
-pub fn export_declarations(
+/// Each struct holds what a value of its type needs
+/// ([`export_struct_type`]). The functions' declarations are left out, as
+/// each is read at its own op ([`export_function_declaration`]), and a
+/// concrete module imports no package.
+pub fn export_type_declarations(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     module: ModuleOp,
-    packages: Packages<'_>,
 ) -> Result<MirDeclarations> {
-    let mut declarations = MirDeclarations {
-        imported: linked_package(ctx, module, packages)?,
-        ..MirDeclarations::default()
-    };
+    let mut declarations = MirDeclarations::default();
     let block = module.get_body(ctx, 0);
     for op in block.deref(ctx).iter(ctx) {
-        if let Some(item) = export_item(ctx, params, op, Bodies::Declarations)? {
-            declare_item(&mut declarations, item);
+        if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
+            declarations
+                .structs
+                .push(export_struct_type(ctx, params, structure)?);
+        } else if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
+            declarations
+                .traits
+                .push(export_trait(ctx, params, declaration)?);
         }
     }
     declarations.collectors = collector_params(&declarations);
     Ok(declarations)
+}
+
+/// The source declaration the function op `op`, carrying `signature`,
+/// stands for, when MIR declares it, its expressions into `params`.
+pub fn export_function_declaration(
+    ctx: &Context,
+    params: &ExportContext,
+    op: Ptr<Operation>,
+    signature: &Signature,
+) -> Result<Option<FunctionDeclaration>> {
+    function_declaration(ctx, params, op, signature).map(|(_, declaration)| declaration)
 }
 
 /// One item of a program's module, exported.
@@ -227,15 +243,13 @@ pub enum ExportedItem {
 /// need be held.
 pub fn export_items(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     module: ModuleOp,
     mut each: impl FnMut(ExportedItem),
 ) -> Result<()> {
     let block = module.get_body(ctx, 0);
     for op in block.deref(ctx).iter(ctx) {
-        if let Some(item) = export_item(ctx, params, op, Bodies::Export)? {
-            each(item);
-        }
+        each(export_item(ctx, params, op)?);
     }
     Ok(())
 }
@@ -260,34 +274,13 @@ fn declaration_extra(ctx: &Context, op: pliron::context::Ptr<Operation>) -> Opti
         .cloned()
 }
 
-/// Which part of a function op an export reads.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Bodies {
-    /// The body, with its declaration.
-    Export,
-    /// The declaration alone.
-    Declarations,
-}
-
 /// The item the module-level op `op` stands for, its expressions into
-/// `params`. A function op is its body under [`Bodies::Export`] and its
-/// declaration, when MIR declares it, under [`Bodies::Declarations`].
-fn export_item(
-    ctx: &Context,
-    params: &ParamContext,
-    op: Ptr<Operation>,
-    bodies: Bodies,
-) -> Result<Option<ExportedItem>> {
+/// `params`.
+fn export_item(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Result<ExportedItem> {
     let body = Operation::get_op::<GeneratorOp>(op, ctx)
         .map(|generator| generator.body(ctx))
         .or_else(|| Operation::get_op::<FuncOp>(op, ctx).map(|func| func.body(ctx)));
-    Ok(Some(if let Some(block) = body {
-        if bodies == Bodies::Declarations {
-            let signature = Signature::of(ctx, op)?;
-            return Ok(function_declaration(ctx, params, op, &signature)?
-                .1
-                .map(ExportedItem::Declaration));
-        }
+    Ok(if let Some(block) = body {
         let (name, function, declaration) = export_function(ctx, params, op, block)?;
         ExportedItem::Body {
             name,
@@ -311,7 +304,7 @@ fn export_item(
         return input_err_noloc!(
             "a program's module holds generators, concrete functions, traits, and structs alone"
         );
-    }))
+    })
 }
 
 /// Add `item`'s declaration to `declarations`, and return its body, if it
@@ -351,7 +344,7 @@ fn collector_params(declarations: &MirDeclarations) -> CollectorParams {
 /// which it carries exactly when it carries a `mojito.fn_decl`.
 fn function_declaration(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     op: Ptr<Operation>,
     signature: &Signature,
 ) -> Result<(Option<TypeHandle>, Option<FunctionDeclaration>)> {
@@ -390,7 +383,7 @@ fn function_declaration(
 /// import builds from that and its entry ([`concrete_signature`]).
 fn export_function(
     ctx: &Context,
-    params: &ParamContext,
+    params: &ExportContext,
     op: Ptr<Operation>,
     block: Ptr<BasicBlock>,
 ) -> Result<(String, MirFunction, Option<FunctionDeclaration>)> {
@@ -489,7 +482,7 @@ type FamilyExport<'a> = fn(&BodyExport<'a>, Ptr<Operation>, &[Reg]) -> Result<Op
 /// types and spans.
 struct BodyExport<'a> {
     ctx: &'a Context,
-    params: &'a ParamContext,
+    params: &'a ExportContext,
     name: &'a str,
     reg_types: HashMap<u32, Ty>,
     spans: SpanTable,

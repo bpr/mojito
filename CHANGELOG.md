@@ -17,6 +17,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects rebuilt each type and parameter
+  expression every time a declaration or an op named it, and exported parts
+  of each struct declaration no lowering reads. Each now exports once, a
+  function's declaration is read only at its own op, and the pointer checks
+  read an op's effects only where they matter. Less the import from MIR, a
+  sample of the corpus lowers in 1.13 times the MIR-to-LLVM lowering's time
+  rather than 1.26. The object code is unchanged (R3225).
+
 - The lowering through the dialects walked every op for legality before
   its casts were reconciled, so that a leftover op was refused by name, and
   again at the end. It now looks for a leftover op only once a pass
