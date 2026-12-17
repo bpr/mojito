@@ -188,12 +188,19 @@ impl ConcretePipeline {
         run_symbol_passes(self.symbol_passes(), program, exports);
     }
 
-    /// The position of the first of [`Self::final_body_passes`].
+    /// The position of the first of [`Self::final_body_passes`]: the pass
+    /// after the pipeline's call-graph pass, its inliner, which runs over
+    /// MIR alone.
     const fn first_final_pass(self) -> usize {
-        match self {
-            Self::Optimizing => POST_ELABORATION_PIPELINE.len() - 4,
-            Self::Mandatory => MANDATORY_PIPELINE.len() - 2,
+        let passes = self.body_passes();
+        let mut at = 0;
+        while at < passes.len() {
+            if matches!(passes[at], Pass::CallGraph(_)) {
+                return at + 1;
+            }
+            at += 1;
         }
+        passes.len()
     }
 }
 

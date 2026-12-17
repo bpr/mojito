@@ -51,6 +51,7 @@ use mojito_types::types::{
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
+pub mod aggregate_parts;
 pub mod core;
 pub mod fold;
 mod ir;

@@ -21,6 +21,7 @@ pub mod fold_utils;
 pub mod mem_2_reg;
 pub mod pointer_uses;
 pub mod sccp;
+pub mod sroa;
 pub mod trivial_types;
 
 mod symbol_uses;
@@ -44,6 +45,7 @@ use dead_argument_elimination::DeadArgumentEliminationPass;
 use eliminate_dead_symbols::EliminateDeadSymbolsPass;
 use mem_2_reg::Mem2RegPass;
 use sccp::SccpPass;
+use sroa::SroaPass;
 use trivial_types::TrivialTypes;
 
 /// A pass over a program's module, under the name `mojito opt --pass` gives
@@ -149,6 +151,11 @@ const REGISTERED: &[RegisteredPass] = &[
     RegisteredPass {
         name: sccp::PASS_NAME,
         build: |_| Box::new(on_each_function(SccpPass)),
+        generators: true,
+    },
+    RegisteredPass {
+        name: sroa::PASS_NAME,
+        build: |_| Box::new(on_each_function(SroaPass)),
         generators: true,
     },
 ];

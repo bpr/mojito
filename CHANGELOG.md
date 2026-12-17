@@ -24,6 +24,10 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the dialects runs `sroa`, and every body pass
+  behind the inliner, over its own ops instead of over MIR, on both
+  pipelines. Machine code is unchanged (R3232).
+
 - The lowering through the dialects runs the last `mem-2-reg` over its own
   ops instead of over MIR, on both pipelines. Machine code is unchanged
   (R3231).

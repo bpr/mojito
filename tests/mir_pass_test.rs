@@ -174,7 +174,6 @@ mod dialect {
         "lower-lit",
         "remove-unused-params",
         "simplify-cf",
-        "sroa",
         "stack-reuse",
     ];
 
@@ -206,7 +205,9 @@ mod dialect {
             }
         })];
         for (pass, path) in cases {
-            if transforms::pass_named(pass).is_none() {
+            // An error case's input never reaches the pass: its MIR trial
+            // pins the loader's refusal, and there is nothing to import.
+            if transforms::pass_named(pass).is_none() || path.with_extension("error").exists() {
                 continue;
             }
             let (pass, path) = (pass.clone(), path.clone());

@@ -9402,7 +9402,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   cast its operand, and a load or store through a `Pointer` the chain
   reaches accesses its one `!kgen.pointer` field (R2057). The pass repeats until nothing splits, at
   most ten rounds (upstream's `loopLimit`), so a nested struct splits a
-  level a round.
+  level a round. Which parts a type splits into is
+  `mir::aggregate_parts::shape`, which the dialects' copy reads too: the
+  lowering through the dialects runs both of the concrete pipelines'
+  `sroa`s over its `kgen.func` ops instead
+  (`mojito_dialect::transforms::sroa`, R3232), which walks the use lists
+  in preorder and names what it makes in MIR's order.
 - **`mem-2-reg` runs before each round's `canonicalize`**
   (`analysis::MEM_2_REG`, `analysis/mem2reg.rs`, R787, R2868), upstream's
   `Mem2Reg.cpp`. An allocation is promoted when every user is a
@@ -10453,10 +10458,12 @@ concrete verifier rejects a reference slot read as its handle.
   (`ConcretePipeline::{run_before_final, run_final}`). The driver caches the
   program between them (`concrete_before_final_passes`), which the lowering
   through the dialects imports to run the rest itself.
-  `final_body_passes` names the body passes in the second part, the last
-  `mem-2-reg`, `sccp`, `canonicalize`, and `cse` of the optimizing pipeline
-  and the `mem-2-reg` and `canonicalize` that end the mandatory one, and
-  grows upward as more of them are ported.
+  `final_body_passes` names the body passes in the second part, every one
+  after the pipeline's call-graph pass, its inliner: on the optimizing
+  pipeline `sroa`, `mem-2-reg`, and `canonicalize`, then `sroa`,
+  `mem-2-reg`, `sccp`, `canonicalize`, and `cse`, and on the mandatory one
+  `sroa`, `mem-2-reg`, and `canonicalize`. The inliner moves above the cut
+  once it is ported.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed
   the body, `false` being MLIR's `markAllAnalysesPreserved`, and
   `ConcretePipeline::run` returns the indices of the functions some pass

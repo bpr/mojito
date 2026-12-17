@@ -381,6 +381,7 @@ Depends.
 | Folds of regions | R3229 (landed 2026-12-17) | `canonicalize` holds the patterns of `hlcf.if`, `hlcf.loop`, the compile-time `if`, and `lit.try`, so the import sits above the last `canonicalize` of both concrete pipelines. Over 28 programs at `O0` the object files are byte-identical but for the two that read a source location, which now folds before `cse` (§Measurement, "What R3229 moved"). |
 | Sparse constants | R3230 (landed 2026-12-17) | `sccp` runs over `kgen.generator` and `kgen.func`, so the import sits above it on the optimizing pipeline. Over 288 programs at `O0` the machine code is byte-identical (§Measurement, "What R3230 moved"). |
 | Promotion | R3231 (landed 2026-12-17) | `mem-2-reg` runs over `kgen.generator` and `kgen.func`, by upstream's `CFGAnalysis` and the interfaces' `insertVariants` and `insertArgumentToRegion`, so the import sits above the last `mem-2-reg` of both concrete pipelines. The import for the lowering names each `lit.try` handler's error slot as it names the function's. Over 312 programs at `O0` the object files are byte-identical (§Measurement, "What R3231 moved"). |
+| Aggregates | R3232 (landed 2026-12-17) | `sroa` runs over `kgen.generator` and `kgen.func`, sharing with MIR's copy which parts a type splits into (`mir::aggregate_parts`), so the import sits directly behind the inliner of both concrete pipelines. Over 298 programs at `O0` the machine code is unchanged, and the object files byte-identical but for one line of `debug_assert_default_mode`'s line table (§Measurement, "What R3232 moved"). |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -390,9 +391,31 @@ Depends.
 The import sits where `CompiledProgram::concrete_before_final_passes` cuts
 the concrete pipeline, the optimizing one or `MANDATORY_PIPELINE`. What is
 left of it runs over the module's `kgen.func` ops
-(`kgen_to_llvm::import_staged`), in order:
+(`kgen_to_llvm::import_staged`). The import sits directly behind the
+pipeline's inliner, `automatic-inline` or `always-inline`, which still runs
+over MIR. The body passes run in the order the pipeline names them
+(`ConcretePipeline::final_body_passes`):
 
-1. `mem-2-reg` (`transforms::mem_2_reg`), on both pipelines.
+- the optimizing pipeline runs `sroa`, `mem-2-reg`, and `canonicalize`,
+  then `sroa`, `mem-2-reg`, `sccp`, `canonicalize`, and `cse`;
+- the mandatory one runs `sroa`, `mem-2-reg`, and `canonicalize`.
+
+The symbol passes and the translation check follow. Each pass in turn:
+
+1. `sroa` (`transforms::sroa`), on both pipelines.
+   - It is upstream's `SROA`: `ReplaceStructs` and `ReplaceArray` split an
+     aggregate allocation into one per part, and `ReplaceStack`'s
+     `foldRoundTrips` folds a bitcast that only round trips back to an
+     allocation it keeps, at most `loopLimit` rounds.
+   - Which parts a type splits into is
+     `mojito_mir::mir::aggregate_parts`, which MIR's copy reads too. The
+     dialects' copy asks the users through `pointer_uses`, in preorder,
+     since Pliron's use lists keep no program order.
+   - As MIR's copy does, it names what it plans first (the part allocations
+     and part loads) and the extractions of each split store as it rewrites,
+     so both copies leave the same text. An error slot never splits, since
+     `mojito.body` and `lit.try` name theirs by register.
+2. `mem-2-reg` (`transforms::mem_2_reg`), on both pipelines.
    - It is upstream's `Mem2Reg`: a store beneath a region op makes the
      allocation variant across it, and the edges into each region a
      terminator enters, out of the op, and from the op into a region carry
@@ -409,7 +432,7 @@ left of it runs over the module's `kgen.func` ops
      nothing, as MIR's copy erases them. Upstream keeps an empty marker.
    - A `lit.try`'s stub `else`, which stands for none, always takes the
      carried values and passes them on, so export still reads no `else`.
-2. `sccp` (`transforms::sccp`), on the optimizing pipeline alone.
+3. `sccp` (`transforms::sccp`), on the optimizing pipeline alone.
    - It asks each region op and terminator where control goes under the
      constants known so far (`ControlFlowNode::entry_targets`,
      `ControlFlowTerminator::branch_targets`), as upstream's
@@ -418,11 +441,10 @@ left of it runs over the module's `kgen.func` ops
      `OperationFolder` that `canonicalize` uses too
      (`transforms::fold_utils`), over those it made alone.
    - Its walk is the MIR copy's, not upstream's (R1262).
-3. `canonicalize` (`transforms::canonicalize`, §Canonicalization), on both
-   pipelines. The pipeline names its last body passes
-   (`ConcretePipeline::final_body_passes`), and the import builds each by
-   name (`transforms::pass_named`).
-4. `cse` (`transforms::cse`), on the optimizing pipeline alone.
+4. `canonicalize` (`transforms::canonicalize`, §Canonicalization), on both
+   pipelines. The import builds each pass by name
+   (`transforms::pass_named`).
+5. `cse` (`transforms::cse`), on the optimizing pipeline alone.
    - It is nested on each `kgen.generator` and `kgen.func`
      (`transforms::on_each_function`), as upstream nests it on both. The
      module initializer is left as it is, as no MIR pass rewrites one.
@@ -437,14 +459,14 @@ left of it runs over the module's `kgen.func` ops
      upstream keeps in memory.
    - MLIR's pass also erases an op nothing reads. Neither copy does:
      `canonicalize` runs before each.
-5. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
+6. `dead-argument-elimination` (`transforms::dead_argument_elimination`), on
    the optimizing pipeline alone.
    - It changes each function and its calls in place, where upstream builds
      new calls.
    - Whether an op uses what it reads is its declared effects, as for `cse`.
    - It exports, reduces, and imports a function's declaration with MIR's
      `declaration_without_arguments`.
-6. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
+7. `eliminate-dead-symbols` (`transforms::eliminate_dead_symbols`).
    - Upstream follows symbol uses with an `AttrTypeWalker` over every
      attribute and type. Pliron has no walker into a type's or attribute's
      fields, so the pass exports each type, constant, and declaration to the
@@ -452,7 +474,7 @@ left of it runs over the module's `kgen.func` ops
      `SymbolTable`.
    - It runs over the program after elaboration only. R3259 runs it over
      generators.
-7. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
+8. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
    optimizing pipeline alone, as the driver runs
    `SpecializedProgram::translated`.
    - Upstream has no such pass: its conversion to LLVM and LLVM's verifier
@@ -1037,6 +1059,52 @@ the import there sits directly behind `sroa`.
   cleaned** (`MirFunction::fresh_splices`). The last `mem-2-reg` cleans
   them, and on the mandatory pipeline that is now the dialects' copy. The
   round trip still refuses them, since export would not give them back.
+
+### What R3232 moved
+
+`sroa` now runs over the ops, and with it the first `mem-2-reg` and
+`canonicalize` behind the inliner, so the import sits directly behind
+`automatic-inline`, and behind `always-inline` on the mandatory pipeline.
+Medians of five runs of a release build, in ms:
+
+| Phase | `hello_world` before | After | `collections_many` before | After |
+|---|---|---|---|---|
+| `mir-concrete` | 58.2 | 56.4 | 2,144 | 2,041 |
+| its `sroa`s | 0.2 | | 20 | |
+| its `mem-2-reg`s | 0.2 | 0.1 | 13 | 5 |
+| its `canonicalize`s | 0.9 | | 80 | |
+| `pliron-compile` | 6.4 | 7.4 | 361 | 439 |
+| its `import` | 1.1 | 1.1 | 57 | 56 |
+| its `sroa`s | | 0.6 | | 32 |
+| its `mem-2-reg`s | 0.5 | 0.4 | 20 | 29 |
+| its `canonicalize`s | 0.6 | 1.2 | 39 | 78 |
+| The whole compile | 191.1 | 190.4 | 3,265 | 3,235 |
+
+- **The machine code of all 298 programs that compile is unchanged** at
+  `O0`, against a build of the commit before: 261 of every eighth
+  `assets/ok` fixture with the pre-elaboration passes on, and 130 of every
+  sixteenth with them off, of which 93 are refused before and after with
+  the same words, most at `mojito.literal_materialize` (R3090).
+- **One object file differs, in one line number**:
+  `debug_assert_default_mode`, whose LLVM IR is the same but for value
+  names. The `canonicalize` behind the inliner now runs over the ops, where
+  a source location folds on its own op, which MIR's has no fold for, so
+  `main`'s first located op, which gives its subprogram's line (R3163), is
+  another constant, as in "What R3230 moved". It prints what the VM prints.
+- **The two copies leave the same text** for each function of 651 programs
+  staged above each `sroa`: every eighth fixture above the first and
+  above the second on the optimizing pipeline, and every sixteenth above
+  the one on the mandatory pipeline, as for the 24 cases under
+  `tests/mir_passes/sroa` that reach the pass, through `kgen.func` and
+  `kgen.generator` alike.
+- **Those 24 cases are now ones the dialects can import.** Eighteen of
+  them were rewritten: each `+` or `*` on the `Int` struct now computes on
+  its `!kgen.simd` lanes, four declare `SIMD`, and three gained `decls`
+  rows for the functions they call (`forwarded_from_kept_slot` also no
+  longer passes a `String` where a literal's constructor is called). In the
+  four that newly declare `SIMD`, an `Int` allocation now splits into its
+  `_mlir_value`, as a program's does. The 25th, `struct_named_call`, is an
+  error case, whose input the loader refuses before any pass runs.
 
 ### Where the rest goes
 

@@ -27,7 +27,10 @@ does a listed one whose pass has been ported.
 
 A case must be one the dialects can import: a built-in operator takes
 `!kgen.simd` lanes (`kgen_simd { … }`), not the `Int` struct, and every
-callee has a `decls` row.
+callee has a `decls` row. An error case (`<case>.error`) has no dialect
+trial: its input never reaches the pass, as `mlir-opt
+-verify-diagnostics` checks the verifier, and its MIR trial already pins
+the refusal.
 
 ```sh
 cargo nextest run --features backend-pliron,pliron-dialect --test mir_pass_test dialect_pass

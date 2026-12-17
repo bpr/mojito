@@ -40,13 +40,12 @@
 
 use super::pre_elaboration::BodyPass;
 use crate::analysis::pointer_uses::{Census, PointerUse, pointee, typed};
+use mojito_mir::mir::aggregate_parts::{Extract, LOOP_LIMIT, Part, Shape, shape};
 use mojito_mir::mir::{
     Const, MirBlock, MirDeclarations, MirFunction, MirInstr, OpBuilder, Reg, fresh_register,
     instruction_regions_mut, replace_register_reads, resolve_replacements,
 };
-use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, Ty, TyKind, lit_lowered_type, names_any_binder,
-};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type, names_any_binder};
 use std::collections::{HashMap, HashSet};
 
 /// The pass, under upstream's flag spelling.
@@ -91,111 +90,6 @@ pub fn sroa(_name: &str, function: &mut MirFunction, declarations: &MirDeclarati
     changed
 }
 
-/// Upstream's `loopLimit`: the most rounds one run splits.
-const LOOP_LIMIT: usize = 10;
-
-/// The limit on the elements of an array upstream's `SROA` splits, its
-/// `max-num-elements` option's default.
-const MAX_NUM_ELEMENTS: u64 = 256;
-
-/// How upstream's `SROA` treats an allocation of one type.
-enum Shape {
-    /// A struct or array it splits into these parts, if its users allow,
-    /// and, when it is an elaborated instance `shared` its template's
-    /// declaration ([`shares_template_declaration`]), only where its own
-    /// GEPs witness every part's type ([`gep_witnessed`]).
-    Aggregate { parts: Vec<Part>, shared: bool },
-    /// A struct or array it leaves whole: one whose fields or size the
-    /// type's arguments leave open, a runtime pack, or an array of more
-    /// than [`MAX_NUM_ELEMENTS`].
-    Whole,
-    /// Any other type, whose round-trip bitcasts it folds.
-    Scalar,
-}
-
-/// The [`Shape`] of an allocation of `ty`.
-fn shape(ty: &Ty, declarations: &MirDeclarations) -> Shape {
-    if matches!(ty.kind(), TyKind::RuntimePack(_)) {
-        return Shape::Whole;
-    }
-    if let TyKind::PopArray { size, element } = ty.kind() {
-        return match size {
-            ArraySize::Known(size) if *size <= MAX_NUM_ELEMENTS => Shape::Aggregate {
-                parts: (0..*size)
-                    .map(|index| Part {
-                        ty: element.clone(),
-                        label: index.to_string(),
-                        extract: Extract::Element(index as i64),
-                        array: true,
-                    })
-                    .collect(),
-                shared: false,
-            },
-            _ => Shape::Whole,
-        };
-    }
-    let Some(fields) = declarations.struct_gep_fields(ty) else {
-        return Shape::Scalar;
-    };
-    // A runtime pack stays whole, and so does a field list spreading a
-    // pack or list still open (`Tuple[*Ts]`), whose length only
-    // elaboration closes.
-    if fields.iter().any(|field| {
-        matches!(field.kind(), TyKind::RuntimePack(_))
-            || mojito_types::types::pack_spread(std::slice::from_ref(field)).is_some()
-            || mojito_types::types::list_spread(field).is_some()
-    }) {
-        return Shape::Whole;
-    }
-    // A struct whose declaration is not at hand has no field to name, and
-    // only a literal struct's elements extract by index.
-    let names = declarations.field_types(ty);
-    if names.is_none() && mojito_types::types::literal_struct_elements(ty).is_none() {
-        return Shape::Scalar;
-    }
-    let parts = fields
-        .into_iter()
-        .enumerate()
-        .map(|(index, ty)| {
-            let name = names
-                .as_ref()
-                .and_then(|names| names.get(index))
-                .map(|(name, _)| name.clone());
-            Part {
-                ty,
-                label: name.clone().unwrap_or_else(|| index.to_string()),
-                extract: name.map_or(Extract::Element(index as i64), Extract::Field),
-                array: false,
-            }
-        })
-        .collect();
-    Shape::Aggregate {
-        parts,
-        shared: shares_template_declaration(ty, declarations),
-    }
-}
-
-/// One part of a split aggregate: its type, the suffix its allocation's
-/// name takes, how a whole value's part is extracted, and whether the
-/// aggregate is an array.
-#[derive(Clone)]
-struct Part {
-    ty: Ty,
-    label: String,
-    extract: Extract,
-    array: bool,
-}
-
-/// How a part is extracted from a whole value.
-#[derive(Clone)]
-enum Extract {
-    /// `field.get` of a declared struct's field.
-    Field(String),
-    /// `struct.extract` of a literal struct's element, or `pop.array.get`
-    /// of an array's.
-    Element(i64),
-}
-
 /// Whether every user of `allocation`, holding an `element` that splits
 /// into `parts`, is one upstream's `canRun` accepts, and one reads it.
 ///
@@ -228,20 +122,6 @@ fn splittable(
             PointerUse::Lifetime => true,
             _ => false,
         })
-}
-
-/// Whether `ty`, a struct applied to arguments, is an elaborated instance
-/// that keeps its template's name: the elaborator declares one such
-/// instance for every application alike but in pointer element types, so
-/// its fields type no other application's parts exactly. A `SIMD` splits
-/// into its storage, which its own type spells.
-fn shares_template_declaration(ty: &Ty, declarations: &MirDeclarations) -> bool {
-    mojito_types::types::simd_storage(ty).is_none()
-        && declarations
-            .struct_instance(ty)
-            .is_some_and(|(declaration, arguments)| {
-                !arguments.is_empty() && declaration.argument_binders().next().is_none()
-            })
 }
 
 /// Whether the GEPs through `allocation` reach every one of `parts` and

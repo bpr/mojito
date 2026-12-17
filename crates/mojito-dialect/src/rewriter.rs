@@ -167,6 +167,22 @@ impl<'a> PatternRewriter<'a> {
         self.name(ctx, result);
     }
 
+    /// Locate `made` at `op`, its one result without a span, and name that
+    /// result, leaving `made` unlinked: a rewrite may name what it makes in
+    /// one order and place it in another.
+    pub fn define_unspanned(
+        &mut self,
+        ctx: &Context,
+        op: Ptr<Operation>,
+        made: Ptr<Operation>,
+    ) -> Value {
+        let location = self.location(ctx, op, vec![Location::Unknown]);
+        made.deref_mut(ctx).set_loc(location);
+        let result = made.deref(ctx).get_result(0);
+        self.name(ctx, result);
+        result
+    }
+
     /// Locate `made` at `op` and give `old`, a result of `op`, its one
     /// result's place: its name, its span, and its readers.
     pub fn replace_result(
@@ -283,9 +299,13 @@ impl<'a> PatternRewriter<'a> {
         }
     }
 
-    /// The location of an op made at `op`, its results' spans `spans`.
+    /// The location of an op made at `op`, its results' spans `spans`: a
+    /// named allocation's name is its own.
     fn location(&self, ctx: &Context, op: Ptr<Operation>, spans: Vec<Location>) -> Location {
-        let own = op.deref(ctx).loc().clone();
+        let own = match op.deref(ctx).loc().clone() {
+            Location::Named { child_loc, .. } => *child_loc,
+            own => own,
+        };
         if self.next_register.is_some() {
             fused_location(&own, spans)
         } else {

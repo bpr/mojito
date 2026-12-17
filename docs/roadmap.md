@@ -1315,24 +1315,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3232 `sroa` runs on MIR alone, so the dialect path cannot import
-  its module above it**
-
-  Slice W1.8 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `sroa.rs` and what it reads of `scan.rs`
-    (`crates/mojito-analysis/src/analysis`) to
-    `crates/mojito-dialect/src/transforms/`, for `kgen.generator` and
-    `kgen.func` alike, as upstream nests it on both.
-  - The seam then passes four ported passes at once, since `sroa`,
-    `mem-2-reg`, and `canonicalize` run twice behind the inliner.
-  - With the pre-elaboration passes off it sits directly behind
-    `always-inline`.
-  - Done when its 25 cases under `tests/mir_passes/sroa` match through the
-    dialects and the import sits directly behind `automatic-inline`, with
-    the object files unchanged.
-  - Depends on R3231 (W1.7).
-  - Model: Fable, Planned.
-
 - [ ] **R3233 `simplify-cf` and `hoist-trivial-invariants` run on MIR alone,
   so the inliner's nested pipeline cannot run on the dialects**
 

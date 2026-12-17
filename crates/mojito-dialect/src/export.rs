@@ -334,6 +334,14 @@ pub(crate) fn scalar_form(ctx: &Context, op: Ptr<Operation>) -> Option<ScalarFor
     Some(compare_form(compare.predicate(ctx)?.export()))
 }
 
+/// The compile-time parameter a `mojito.body` names by `id`.
+pub(crate) fn param_id(id: &PayloadParamId) -> ParamId {
+    ParamId {
+        owner: id.owner.as_str().into(),
+        slot: id.slot as usize,
+    }
+}
+
 /// The `mojito.fn_decl` an op carries, if any.
 fn declaration_extra(ctx: &Context, op: pliron::context::Ptr<Operation>) -> Option<FnDeclAttr> {
     op.deref(ctx)
@@ -1930,13 +1938,6 @@ fn function_results(ctx: &Context, op: pliron::context::Ptr<Operation>) -> Resul
         || input_err_noloc!("a function op's body type is a `builtin.function`"),
         Ok,
     )
-}
-
-fn param_id(id: &PayloadParamId) -> ParamId {
-    ParamId {
-        owner: id.owner.as_str().into(),
-        slot: id.slot as usize,
-    }
 }
 
 /// The instruction computing a compare under `predicate`: the infix
