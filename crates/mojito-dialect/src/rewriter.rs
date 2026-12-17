@@ -1,0 +1,410 @@
+//! What a canonicalization pattern edits a function with, upstream's
+//! `PatternRewriter`, and the questions every pattern asks of an op.
+//!
+//! A rewrite applies at once, as upstream's does. A value or op it makes is
+//! what the function's import would have made
+//! ([`crate::import::import_concrete_program`] or
+//! [`crate::import::import_concrete_for_lowering`]): in a module the round
+//! trip reads, each value is named after its register and each op's location
+//! fuses its own with one per result; in one for the lowering, no value is
+//! named and an op has one location.
+
+use pliron::basic_block::BasicBlock;
+use pliron::common_traits::Named;
+use pliron::context::{Context, Ptr};
+use pliron::linked_list::{ContainsLinkedList, LinkedList};
+use pliron::location::Location;
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::result::Result;
+use pliron::r#type::{TypeHandle, Typed};
+use pliron::value::Value;
+
+use mojito_ast::ast::Dtype;
+use mojito_mir::mir::Const;
+use mojito_types::ct::{CtLane, CtValue};
+
+use crate::export::value_register;
+use crate::fold::{FoldAdaptor, defined_by, materialize_constant};
+use crate::hlcf::ops::{ComptimeYieldOp, IfOp, YieldOp, new_op};
+use crate::import::register_name;
+use crate::kgen::aggregate::StructCreateOp;
+use crate::kgen::pog::OptionalNumber;
+use crate::location::{
+    fused_location, value_location, without_arguments, without_origin, without_results,
+};
+use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+
+/// A pattern over one op, under its `--timings` counter: it rewrites the op
+/// and returns whether it did.
+pub type Pattern = (
+    &'static str,
+    fn(&mut PatternRewriter<'_>, &mut Context, Ptr<Operation>) -> bool,
+);
+
+/// The edits of one function's patterns.
+pub struct PatternRewriter<'a> {
+    pub adaptor: FoldAdaptor<'a>,
+    /// The register the next value made is named after; `None` in a module
+    /// whose values have no names.
+    next_register: Option<u32>,
+}
+
+impl<'a> PatternRewriter<'a> {
+    /// The rewriter of `function`, whose new values take the registers after
+    /// its last.
+    pub fn new(ctx: &Context, function: Ptr<Operation>, adaptor: FoldAdaptor<'a>) -> Self {
+        let mut values = Vec::new();
+        for op in std::iter::once(function).chain(nested_ops(ctx, function)) {
+            values.extend(results(ctx, op));
+            for block in region_blocks(ctx, op) {
+                values.extend(arguments(ctx, block));
+            }
+        }
+        let registers: Vec<u32> = values
+            .into_iter()
+            .filter_map(|value| value_register(ctx, value).ok())
+            .collect();
+        // An import for the lowering names the function's error slot alone.
+        // One the round trip reads leaves unnamed only what stands for no
+        // register: the arguments of an `else` a `try` does not have.
+        let error_slot = function
+            .deref(ctx)
+            .attributes
+            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+            .map(|body| body.error_slot.clone());
+        let named = registers
+            .iter()
+            .any(|reg| error_slot != Some(OptionalNumber::Some(*reg)));
+        let next_register = registers
+            .iter()
+            .max()
+            .filter(|_| named)
+            .map(|last| last + 1);
+        Self {
+            adaptor,
+            next_register,
+        }
+    }
+
+    /// The `Bool` `value` holds, as `m_Constant` matches one: a constant
+    /// `Bool` or one-lane `bool` storage, or a `Bool` made of either.
+    pub fn constant_bool(&self, ctx: &Context, value: Value) -> Option<bool> {
+        if let Some(create) = defined_by::<StructCreateOp>(ctx, value) {
+            let [field] = operands(ctx, create.get_operation())[..] else {
+                return None;
+            };
+            return self.constant_bool(ctx, field);
+        }
+        match self.adaptor.constant(ctx, value)? {
+            Const::Bool(value) => Some(value),
+            Const::Value(CtValue::Simd {
+                dtype: Dtype::Bool,
+                lanes,
+            }) => match lanes.as_slice() {
+                [CtLane::Bool(value)] => Some(*value),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Put the constant `k` where `op`, whose one result it is, stands.
+    pub fn replace_by_constant(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        k: &Const,
+    ) -> Result<()> {
+        let (result, loc) = (op.deref(ctx).get_result(0), op.deref(ctx).loc().clone());
+        let mut made = Vec::new();
+        let constant = materialize_constant(ctx, k, result.get_type(ctx), &mut |ctx, part| {
+            part.deref_mut(ctx).set_loc(loc.clone());
+            part.insert_before(ctx, op);
+            made.push(part.deref(ctx).get_result(0));
+        })?;
+        for part in made.into_iter().filter(|part| *part != constant) {
+            self.name(ctx, part);
+        }
+        constant.set_name(ctx, result.given_name(ctx));
+        result.replace_all_uses_with(ctx, &constant);
+        Operation::erase(op, ctx);
+        Ok(())
+    }
+
+    /// The constant `k` of the type of `like`, whose span it takes, right
+    /// before `op` and at its location; `None` for a type that holds none.
+    pub fn constant_before(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        k: &Const,
+        like: Value,
+    ) -> Option<Value> {
+        let location = self.location(ctx, op, vec![self.fresh_span(ctx, like)]);
+        let constant = materialize_constant(ctx, k, like.get_type(ctx), &mut |ctx, made| {
+            made.deref_mut(ctx).set_loc(location.clone());
+            made.insert_before(ctx, op);
+        })
+        .ok()?;
+        self.name(ctx, constant);
+        Some(constant)
+    }
+
+    /// Locate `made`, whose one result has the span of `like`, at `op`, and
+    /// name that result.
+    pub fn define_fresh(
+        &mut self,
+        ctx: &Context,
+        op: Ptr<Operation>,
+        made: Ptr<Operation>,
+        like: Value,
+    ) {
+        let location = self.location(ctx, op, vec![self.fresh_span(ctx, like)]);
+        made.deref_mut(ctx).set_loc(location);
+        let result = made.deref(ctx).get_result(0);
+        self.name(ctx, result);
+    }
+
+    /// Locate `made` at `op` and give `old`, a result of `op`, its one
+    /// result's place: its name, its span, and its readers.
+    pub fn replace_result(
+        &self,
+        ctx: &Context,
+        op: Ptr<Operation>,
+        old: Value,
+        made: Ptr<Operation>,
+    ) {
+        let location = self.location(ctx, op, vec![self.span(ctx, old)]);
+        made.deref_mut(ctx).set_loc(location);
+        let new = made.deref(ctx).get_result(0);
+        new.set_name(ctx, old.given_name(ctx));
+        old.replace_all_uses_with(ctx, &new);
+    }
+
+    /// Give `op` results of `types` in place of its own, which nothing
+    /// reads, each with the span of `like`, if any.
+    pub fn new_results(
+        &mut self,
+        ctx: &Context,
+        op: Ptr<Operation>,
+        types: &[TypeHandle],
+        like: Option<Value>,
+    ) -> Vec<Value> {
+        let span = like.map_or(Location::Unknown, |like| self.fresh_span(ctx, like));
+        let count = op.deref(ctx).get_num_results();
+        for index in (0..count).rev() {
+            Operation::remove_result(op, ctx, index);
+        }
+        for ty in types {
+            Operation::push_result(op, ctx, *ty);
+        }
+        let location = self.location(ctx, op, vec![span; types.len()]);
+        op.deref_mut(ctx).set_loc(location);
+        let new = results(ctx, op);
+        for result in &new {
+            self.name(ctx, *result);
+        }
+        new
+    }
+
+    /// A terminator `T` carrying `values`, at the location of `op`.
+    pub fn terminator<T: Op>(
+        &self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        values: Vec<Value>,
+    ) -> Ptr<Operation> {
+        let made = new_op::<T>(ctx, Vec::new(), values, 0).get_operation();
+        // The round trip gives a terminator no location.
+        if self.next_register.is_none() {
+            let location = op.deref(ctx).loc().clone();
+            made.deref_mut(ctx).set_loc(location);
+        }
+        made
+    }
+
+    /// Replace the terminator `old` by an `hlcf.yield` of `values`.
+    pub fn yield_instead(&self, ctx: &mut Context, old: Ptr<Operation>, values: Vec<Value>) {
+        let made = self.terminator::<YieldOp>(ctx, old, values);
+        made.insert_before(ctx, old);
+        Operation::erase(old, ctx);
+    }
+
+    /// Name `value`, which a rewrite made, after a register of its own.
+    fn name(&mut self, ctx: &Context, value: Value) {
+        if let Some(next) = &mut self.next_register {
+            value.set_name(ctx, Some(register_name(*next)));
+            *next += 1;
+        }
+    }
+
+    /// The location of an op made at `op`, its results' spans `spans`.
+    fn location(&self, ctx: &Context, op: Ptr<Operation>, spans: Vec<Location>) -> Location {
+        let own = op.deref(ctx).loc().clone();
+        if self.next_register.is_some() {
+            fused_location(&own, spans)
+        } else {
+            own
+        }
+    }
+
+    /// The span of `value`.
+    fn span(&self, ctx: &Context, value: Value) -> Location {
+        self.next_register
+            .map_or(Location::Unknown, |_| value_location(ctx, value))
+    }
+
+    /// The span a new register takes from `value`'s: the variable a value
+    /// originates in is not the new one's.
+    fn fresh_span(&self, ctx: &Context, value: Value) -> Location {
+        without_origin(self.span(ctx, value))
+    }
+}
+
+/// Upstream's `replaceOpWithRegion`: move the ops of `block`, the one block
+/// of a region of `op`, before `op`, and erase `op`.
+///
+/// A yield gives the results of `op` its values. Any other terminator ends
+/// the block holding `op`, whose ops after it go.
+pub fn replace_with_region(ctx: &mut Context, op: Ptr<Operation>, block: Ptr<BasicBlock>) {
+    let term = terminator(ctx, block);
+    let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
+    for inner in ops {
+        if inner != term {
+            inner.unlink(ctx);
+            inner.insert_before(ctx, op);
+        }
+    }
+    if Operation::is_op::<YieldOp>(term, ctx) || Operation::is_op::<ComptimeYieldOp>(term, ctx) {
+        replace_results(ctx, op, &operands(ctx, term));
+    } else {
+        erase_ops_after(ctx, op);
+        term.unlink(ctx);
+        term.insert_after(ctx, op);
+    }
+    Operation::erase(op, ctx);
+}
+
+/// Give the readers of each result of `op` the one of `values` at its
+/// position.
+pub fn replace_results(ctx: &Context, op: Ptr<Operation>, values: &[Value]) {
+    for (result, value) in results(ctx, op).into_iter().zip(values) {
+        result.replace_all_uses_with(ctx, value);
+    }
+}
+
+/// Upstream's `eraseOpsAfter`: erase each op after `op` in its block, its
+/// terminator too.
+pub fn erase_ops_after(ctx: &mut Context, op: Ptr<Operation>) {
+    for after in ops_after(ctx, op).into_iter().rev() {
+        Operation::erase(after, ctx);
+    }
+}
+
+/// The ops after `op` in its block, in order.
+pub fn ops_after(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
+    std::iter::successors(op.deref(ctx).get_next(), |after| {
+        after.deref(ctx).get_next()
+    })
+    .collect()
+}
+
+/// Remove the results of `op` at the ascending `positions`, which nothing
+/// reads.
+pub fn remove_results(ctx: &Context, op: Ptr<Operation>, positions: &[usize]) {
+    for index in positions.iter().rev() {
+        Operation::remove_result(op, ctx, *index);
+    }
+    let location = without_results(op.deref(ctx).loc().clone(), positions);
+    op.deref_mut(ctx).set_loc(location);
+}
+
+/// Remove the operands of `op` at the ascending `positions`.
+pub fn remove_operands(ctx: &Context, op: Ptr<Operation>, positions: &[usize]) {
+    for index in positions.iter().rev() {
+        Operation::remove_operand(op, ctx, *index);
+    }
+}
+
+/// Remove the arguments of `block` at the ascending `positions`, which
+/// nothing reads.
+pub fn remove_arguments(ctx: &Context, block: Ptr<BasicBlock>, positions: &[usize]) {
+    for index in positions.iter().rev() {
+        BasicBlock::remove_argument(block, ctx, *index);
+    }
+    let location = without_arguments(block.deref(ctx).loc().clone(), positions);
+    block.deref_mut(ctx).set_loc(location);
+}
+
+/// The positions of those of `values` nothing reads.
+pub fn unused(ctx: &Context, values: &[Value]) -> Vec<usize> {
+    values
+        .iter()
+        .enumerate()
+        .filter_map(|(at, value)| (!value.is_used(ctx)).then_some(at))
+        .collect()
+}
+
+/// The one block of region `index` of `op`.
+pub fn region_block(ctx: &Context, op: Ptr<Operation>, index: usize) -> Ptr<BasicBlock> {
+    let region = op.deref(ctx).get_region(index);
+    let block = region.deref(ctx).get_head();
+    block.expect("a region op's regions hold one block each")
+}
+
+/// The terminator of `block`, its last op.
+pub fn terminator(ctx: &Context, block: Ptr<BasicBlock>) -> Ptr<Operation> {
+    let last = block.deref(ctx).get_tail();
+    last.expect("a block ends in a terminator")
+}
+
+/// Whether `block` holds its terminator alone.
+pub fn only_terminates(ctx: &Context, block: Ptr<BasicBlock>) -> bool {
+    block.deref(ctx).get_head() == Some(terminator(ctx, block))
+}
+
+pub fn operands(ctx: &Context, op: Ptr<Operation>) -> Vec<Value> {
+    op.deref(ctx).operands().collect()
+}
+
+pub fn operand_types(ctx: &Context, op: Ptr<Operation>) -> Vec<TypeHandle> {
+    operands(ctx, op)
+        .into_iter()
+        .map(|value| value.get_type(ctx))
+        .collect()
+}
+
+pub fn results(ctx: &Context, op: Ptr<Operation>) -> Vec<Value> {
+    op.deref(ctx).results().collect()
+}
+
+pub fn arguments(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Value> {
+    block.deref(ctx).arguments().collect()
+}
+
+/// Every op in the regions of `op`, at any depth, each before those in its
+/// own.
+pub fn nested_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
+    let mut ops = Vec::new();
+    for block in region_blocks(ctx, op) {
+        for inner in block.deref(ctx).iter(ctx) {
+            ops.push(inner);
+            ops.extend(nested_ops(ctx, inner));
+        }
+    }
+    ops
+}
+
+/// The blocks of `op`'s regions, as the source orders them: the `else` of an
+/// `hlcf.if`, its region 1, follows its elifs.
+pub fn region_blocks(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<BasicBlock>> {
+    let mut regions: Vec<_> = op.deref(ctx).regions().collect();
+    if Operation::is_op::<IfOp>(op, ctx) {
+        regions[1..].rotate_left(1);
+    }
+    regions
+        .into_iter()
+        .flat_map(|region| region.deref(ctx).iter(ctx).collect::<Vec<_>>())
+        .collect()
+}

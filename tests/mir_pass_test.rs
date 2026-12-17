@@ -180,68 +180,11 @@ mod dialect {
         "stack-reuse",
     ];
 
-    /// The `canonicalize` cases a pattern of an `hlcf` region op changes,
-    /// which the pass over `kgen.func` does not hold. The two passes'
-    /// programs differ on each; a case they agree on leaves the list.
-    const REGION_FOLDS: &[&str] = &[
-        "comptime_if_false",
-        "comptime_if_kept_scope",
-        "comptime_if_purged_dead_arm",
-        "comptime_if_true_return",
-        "condition_propagation",
-        "constant_operator",
-        "dead_loop",
-        "dead_loop_outer_break",
-        "dead_loop_with_argument",
-        "elif_unused_operands",
-        "empty_if_to_select",
-        "empty_if_to_select_constants",
-        "empty_if_to_select_two_results",
-        "hoist_break_values",
-        "hoist_conditional_return",
-        "hoist_conditional_return_nested",
-        "hoist_continue_values",
-        "hoist_unconditional_break",
-        "hoist_unconditional_return",
-        "hoist_yield_condition",
-        "hoist_yield_results",
-        "hoist_yield_unread_result",
-        "if_to_select",
-        "if_yield_select",
-        "loop_dead_with_result",
-        "loop_unused_argument",
-        "loop_unused_result",
-        "raise_in_erased_arm_inside_try",
-        "self_comparison",
-        "static_condition_elif_promoted",
-        "static_condition_return",
-        "static_condition_then",
-        "struct_extract_of_create",
-        "trivial_comptime_if",
-        "try_unused_result",
-        "unused_results",
-        "wrapper_field_read_in_arm",
-    ];
-
     /// One trial for each of `cases` a pass over `kgen.func` answers, and a
-    /// guard that every other directory is in [`NOT_PORTED`] and that each
-    /// of [`REGION_FOLDS`] is a case.
+    /// guard that every other directory is in [`NOT_PORTED`].
     pub fn trials(cases: &[(String, PathBuf)]) -> Vec<Trial> {
         let passes: Vec<String> = cases.iter().map(|(pass, _)| pass.clone()).collect();
-        let stems: Vec<String> = cases
-            .iter()
-            .filter(|(pass, _)| pass == "canonicalize")
-            .map(|(_, path)| stem(path))
-            .collect();
         let mut trials = vec![Trial::test("dialect_pass::guard", move || {
-            if let Some(case) = REGION_FOLDS
-                .iter()
-                .find(|case| !stems.iter().any(|stem| stem == *case))
-            {
-                return Err(Failed::from(format!(
-                    "`REGION_FOLDS` lists `{case}`, which is no `canonicalize` case"
-                )));
-            }
             let ported = |pass: &str| transforms::pass_named(pass).is_some();
             let unlisted = passes
                 .iter()
@@ -269,31 +212,19 @@ mod dialect {
                 continue;
             }
             let (pass, path) = (pass.clone(), path.clone());
-            let stem = stem(&path);
-            let differs = pass == "canonicalize" && REGION_FOLDS.contains(&stem.as_str());
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
             trials.push(Trial::test(
                 format!("dialect_pass::{pass}::{stem}"),
-                move || match (differs, run_case(&pass, &path)?) {
-                    (false, Some(difference)) => Err(Failed::from(difference)),
-                    (true, None) => Err(Failed::from(
-                        "the two passes agree; delete the case's `REGION_FOLDS` row",
-                    )),
-                    _ => Ok(()),
-                },
+                move || run_case(&pass, &path),
             ));
         }
         trials
     }
 
-    fn stem(path: &Path) -> String {
-        path.file_stem().unwrap().to_string_lossy().into_owned()
-    }
-
     /// Run the pass `name` over the case at `path` as the module of the
     /// `kgen.func`s it stands for, when it is a concrete program, and as the
     /// module of its `kgen.generator`s, when the pass runs over those too.
-    /// The result is the first difference from what the MIR pass leaves.
-    fn run_case(name: &str, path: &Path) -> Result<Option<String>, Failed> {
+    fn run_case(name: &str, path: &Path) -> Result<(), Failed> {
         let pass = transforms::pass_named(name).ok_or("the pass is registered")?;
         let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
         let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
@@ -312,19 +243,17 @@ mod dialect {
                 "the case is no concrete program, and the pass runs over `kgen.func` alone",
             ));
         }
-        let mut difference = None;
         if concrete {
-            difference = run_over(pass, &expected, |ctx| {
+            run_over(pass, &expected, |ctx| {
                 import_concrete_program(ctx, &lowered, &|_| None)
             })?;
         }
         if pass.generators {
-            let generators = run_over(pass, &expected, |ctx| {
+            run_over(pass, &expected, |ctx| {
                 import_program(ctx, &lowered, &|_| None)
             })?;
-            difference = difference.or(generators);
         }
-        Ok(difference)
+        Ok(())
     }
 
     /// Whether the elaborator could have left `program`: no function has a
@@ -339,15 +268,14 @@ mod dialect {
         })
     }
 
-    /// Run `pass` over the module `import` makes of a case: the first
-    /// difference of the program it exports from `expected`, what the MIR
-    /// pass leaves, whose functions the case's MIR trial compares with its
-    /// `.expected`.
+    /// Run `pass` over the module `import` makes of a case, and compare the
+    /// program it exports with `expected`, what the MIR pass leaves, whose
+    /// functions the case's MIR trial compares with its `.expected`.
     fn run_over(
         pass: &RegisteredPass,
         expected: &MirProgram,
         import: impl FnOnce(&mut Context) -> pliron::result::Result<ModuleOp>,
-    ) -> Result<Option<String>, Failed> {
+    ) -> Result<(), Failed> {
         let ctx = &mut Context::new();
         dialect::register(ctx).map_err(report)?;
         let module = import(ctx).map_err(report)?;
@@ -363,12 +291,14 @@ mod dialect {
         let mut lines = expected.lines().zip(exported.lines());
         if let Some((expected, exported)) = lines.find(|(expected, exported)| expected != exported)
         {
-            return Ok(Some(format!(
+            return Err(Failed::from(format!(
                 "the MIR pass leaves\n{expected}\nand the dialects' pass\n{exported}"
             )));
         }
-        Ok((exported.len() != expected.len())
-            .then(|| "the two passes' programs differ in length".to_string()))
+        if exported.len() != expected.len() {
+            return Err(Failed::from("the two passes' programs differ in length"));
+        }
+        Ok(())
     }
 
     fn verify(ctx: &Context, module: ModuleOp) -> Result<(), Failed> {

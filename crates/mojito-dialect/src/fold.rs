@@ -92,6 +92,11 @@ impl<'a> FoldAdaptor<'a> {
         }
     }
 
+    /// Which of the module's types are register-passable trivial.
+    pub const fn types(&self) -> &'a TrivialTypes {
+        self.types
+    }
+
     /// The module's struct declarations.
     pub const fn declarations(&self) -> &'a MirDeclarations {
         self.types.declarations()

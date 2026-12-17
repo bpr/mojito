@@ -191,8 +191,8 @@ impl ConcretePipeline {
     /// The position of the first of [`Self::final_body_passes`].
     const fn first_final_pass(self) -> usize {
         match self {
-            Self::Optimizing => POST_ELABORATION_PIPELINE.len() - 1,
-            Self::Mandatory => MANDATORY_PIPELINE.len(),
+            Self::Optimizing => POST_ELABORATION_PIPELINE.len() - 2,
+            Self::Mandatory => MANDATORY_PIPELINE.len() - 1,
         }
     }
 }

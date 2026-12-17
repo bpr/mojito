@@ -3627,8 +3627,9 @@ impl MirInstr {
     /// As in MLIR, an instruction that does not declare itself free of
     /// effects has them, and a possible trap is none: a dead built-in
     /// division or remainder goes, as upstream's `pop.div` and `index.divs`
-    /// do, and so does a dead `rebind`, as `kgen.rebind` does before any
-    /// instance judges it. These stay:
+    /// do, so does a dead `variant.get`, whose read of another alternative is
+    /// poison upstream, and so does a dead `rebind`, as `kgen.rebind` does
+    /// before any instance judges it. These stay:
     /// - a copy (`var.use` in copy mode, `value.copy`): it may run
     ///   `__copyinit__`, which only an instance decides; a `value.copy` that
     ///   is the identity is folded instead ([`Self::forwarded_operand`]);
@@ -3668,6 +3669,7 @@ impl MirInstr {
             | Self::GlobalConstant { .. }
             | Self::GetField { .. }
             | Self::ReadRef { .. }
+            | Self::VariantGet { .. }
             | Self::VariantIs { .. }
             | Self::VariantTag { .. }
             | Self::MakeSimd { .. }
@@ -3736,7 +3738,6 @@ impl MirInstr {
             | Self::StoreRef { .. }
             | Self::MakeTuple { .. }
             | Self::MakeVariant { .. }
-            | Self::VariantGet { .. }
             | Self::VariantTake { .. }
             | Self::VariantCopy { .. }
             | Self::Try { .. }
@@ -5064,9 +5065,15 @@ mod tests {
             mode: UseMode::BorrowShared,
             constructor: None,
         };
+        let payload = MirInstr::VariantGet {
+            dest: Reg(3),
+            variant: Reg(2),
+            index: mojito_types::types::VariantIndex::Known(1),
+        };
         let types = HashMap::new();
         assert!(constant.would_be_trivially_dead(&types));
         assert!(borrow.would_be_trivially_dead(&types));
+        assert!(payload.would_be_trivially_dead(&types));
         assert!(!copy.would_be_trivially_dead(&types));
         assert!(
             !MirInstr::DropVar {

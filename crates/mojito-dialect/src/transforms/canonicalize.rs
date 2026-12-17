@@ -18,14 +18,15 @@
 //!   of no bytes;
 //! - the field reads of a `@__transparent_wrapper` value become one, right
 //!   where the value is defined ([`hoist_wrapper_fields`]);
+//! - the patterns of the region ops run, `hlcf.if`'s, `hlcf.loop`'s, and
+//!   `hlcf.comptime_if`'s of upstream's and `lit.try`'s ([`regions`]);
 //! - each op with no effect but reading goes when nothing reads its results.
-//!
-//! The patterns of the `hlcf` region ops are not here: MIR's pass alone
-//! holds them.
+
+mod patterns;
+mod regions;
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::OneResultInterface;
-use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
 use pliron::input_err;
 use pliron::irbuild::IRStatus;
@@ -39,19 +40,15 @@ use pliron::utils::table::{HMap, HSet};
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_common::timing;
-use mojito_mir::mir::Const;
 use mojito_types::types::pointer_struct_pointees;
 
 use super::callees::Callees;
 use super::trivial_types::TrivialTypes;
 use crate::effects::would_be_trivially_dead;
 use crate::export::value_register;
-use crate::fold::{
-    Canonicalize, FoldAdaptor, FoldResult, defined_by, defining_constant, fold,
-    materialize_constant,
-};
+use crate::fold::{Canonicalize, FoldAdaptor, FoldResult, defined_by, defining_constant, fold};
 use crate::hlcf::interfaces::is_branch_input;
-use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
+use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp};
 use crate::kgen::call::{CallIndirectOp, RaiseEdgeInterface};
 use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::{Constant, ParamConstantOp};
@@ -62,6 +59,8 @@ use crate::mojito::aggregate::FieldGetOp;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp};
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use crate::pop::memory::{LoadOp, StoreOp};
+use crate::rewriter::{PatternRewriter, nested_ops, region_blocks};
+use regions::RegionPatterns;
 
 /// The pass's name, MLIR's.
 pub const PASS_NAME: &str = "canonicalize";
@@ -120,18 +119,28 @@ impl Driver<'_> {
     /// Fold, rewrite, and erase until nothing changes; returns whether
     /// anything did.
     ///
-    /// A fold can expose another, a forwarded value among them, and an
-    /// erased op can leave a load right after a store.
+    /// A fold can expose another, a forwarded value among them, or decide an
+    /// `if`, and an erased op can empty an arm or leave a load right after a
+    /// store.
     fn run(&self, ctx: &mut Context) -> Result<bool> {
         let mut constants = 0;
         let mut forwarded = 0;
         let mut callees = 0;
         let mut erased = 0;
+        let mut rewriter = PatternRewriter::new(ctx, self.function, self.adaptor);
+        let mut regions = RegionPatterns::default();
         let mut patterns = self.rewrite::<DropRegOp>(ctx)? + self.rewrite::<ParamAssertOp>(ctx)?;
         loop {
             loop {
-                constants += self.fold_constants(ctx)?;
-                patterns += Constants::materialize(ctx, self.function, self.types)?;
+                loop {
+                    constants += self.fold_constants(ctx, &mut rewriter)?;
+                    patterns += Constants::materialize(ctx, self.function, self.types)?;
+                    let rewritten = regions.apply(ctx, &mut rewriter, self.function);
+                    if rewritten == 0 {
+                        break;
+                    }
+                    patterns += rewritten;
+                }
                 let before = forwarded;
                 loop {
                     let round = self.forward(ctx)
@@ -148,14 +157,27 @@ impl Driver<'_> {
             }
             callees += self.rewrite::<CallIndirectOp>(ctx)?;
             patterns += self.rewrite::<StoreOp>(ctx)?;
-            erased += self.erase_dead(ctx)?;
-            patterns += Constants::materialize(ctx, self.function, self.types)?;
+            loop {
+                let dead = self.erase_dead(ctx)?;
+                let materialized = Constants::materialize(ctx, self.function, self.types)?;
+                erased += dead;
+                patterns += materialized;
+                if dead + materialized == 0 {
+                    break;
+                }
+                let rewritten = regions.apply(ctx, &mut rewriter, self.function);
+                if rewritten == 0 {
+                    break;
+                }
+                patterns += rewritten;
+            }
             let loads = self.rewrite::<LoadOp>(ctx)?;
             if loads == 0 {
                 break;
             }
             forwarded += loads;
         }
+        regions.report();
         timing::count("folded_constants", constants as u64);
         timing::count("forwarded_copies", forwarded as u64);
         timing::count("folded_callees", callees as u64);
@@ -177,13 +199,17 @@ impl Driver<'_> {
 
     /// Replace each op that folds to a constant by it, where the op stands,
     /// until none does; returns how many went.
-    fn fold_constants(&self, ctx: &mut Context) -> Result<usize> {
+    fn fold_constants(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut PatternRewriter<'_>,
+    ) -> Result<usize> {
         let mut folded = 0;
         loop {
             let mut round = 0;
             for op in nested_ops(ctx, self.function) {
                 if let Some(FoldResult::Constant(k)) = fold(ctx, op, &self.adaptor) {
-                    replace_by_constant(ctx, op, &k)?;
+                    rewriter.replace_by_constant(ctx, op, &k)?;
                     round += 1;
                 }
             }
@@ -461,45 +487,6 @@ fn holds_type(ctx: &Context, reader: Ptr<Operation>, value: Value, given: Value)
         || is_branch_input(ctx, reader, value),
         |pointer| !is_reference_pointer(ctx, ty, pointer.result_type(ctx)),
     )
-}
-
-/// Every op in the regions of `op`, at any depth, each before those in its
-/// own.
-fn nested_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
-    let mut ops = Vec::new();
-    for block in region_blocks(ctx, op) {
-        for inner in block.deref(ctx).iter(ctx) {
-            ops.push(inner);
-            ops.extend(nested_ops(ctx, inner));
-        }
-    }
-    ops
-}
-
-/// The blocks of `op`'s regions, as the source orders them: the `else` of an
-/// `hlcf.if`, its region 1, follows its elifs.
-fn region_blocks(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<BasicBlock>> {
-    let mut regions: Vec<_> = op.deref(ctx).regions().collect();
-    if Operation::is_op::<IfOp>(op, ctx) {
-        regions[1..].rotate_left(1);
-    }
-    regions
-        .into_iter()
-        .flat_map(|region| region.deref(ctx).iter(ctx).collect::<Vec<_>>())
-        .collect()
-}
-
-/// Put the constant `k` where `op`, whose one result it is, stands.
-fn replace_by_constant(ctx: &mut Context, op: Ptr<Operation>, k: &Const) -> Result<()> {
-    let (result, loc) = (op.deref(ctx).get_result(0), op.deref(ctx).loc().clone());
-    let constant = materialize_constant(ctx, k, result.get_type(ctx), &mut |ctx, made| {
-        made.deref_mut(ctx).set_loc(loc.clone());
-        made.insert_before(ctx, op);
-    })?;
-    constant.set_name(ctx, result.given_name(ctx));
-    result.replace_all_uses_with(ctx, &constant);
-    Operation::erase(op, ctx);
-    Ok(())
 }
 
 /// Make the reads of each `@__transparent_wrapper` value's field one, right

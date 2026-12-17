@@ -2798,9 +2798,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `eliminate_dead_symbols::EliminateDeadSymbolsPass` is upstream's
   `EliminateDeadSymbols` after elaboration, both reading what each op names
   through the private `symbol_uses::{ModuleSymbols, SymbolUses}`, and
-  `canonicalize::CanonicalizePass` is MLIR's `Canonicalizer` without the
-  patterns of the `hlcf` region ops, over `callees::Callees`, the analysis of
-  the functions a module declares. `fold::{FoldInterface, Canonicalize,
+  `canonicalize::CanonicalizePass` is MLIR's `Canonicalizer`, over
+  `callees::Callees`, the analysis of the functions a module declares. Its
+  patterns over region ops are lists a private `canonicalize::regions` walks:
+  `hlcf::canonicalizers` (upstream's `HLCFOpsCanonicalizers.cpp`),
+  `lit::canonicalizers` (`lit.try`'s), and `canonicalize::patterns` (the ones
+  upstream's `Canonicalizer.cpp` adds), each a `rewriter::Pattern` over the
+  private `rewriter::PatternRewriter`. `fold::{FoldInterface, Canonicalize,
   FoldResult, FoldAdaptor, fold, materialize_constant}` is an op's own fold
   and rewrite, over the rules MIR's instructions also ask
   (`mojito_mir::mir::fold`), and `kgen::constant::resolve_source_loc` the

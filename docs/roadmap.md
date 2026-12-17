@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3297**.
+Next free ID: **R3302**.
 
 ## Ordered Work
 
@@ -1315,29 +1315,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3229 `canonicalize`'s folds of regions run on MIR alone, so the
-  dialect path cannot import its module above it**
-
-  Slice W1.5 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs`: the
-    folds of `hlcf.if`, `hlcf.loop`, `hlcf.match`, the compile-time region
-    ops, and `lit.try`.
-  - The folds and rewrites of single ops are ported
-    (`transforms::canonicalize`, `mojito_dialect::fold`). The cases that
-    still differ are `REGION_FOLDS` in `tests/mir_pass_test.rs`.
-  - Pliron's own SCCP, mem2reg, and CFG simplification work on a CFG, so
-    none of them serves a region.
-  - The dialects keep a pointer conversion that changes an origin where a
-    control-flow edge or a `lit.ref_to_pointer` holds its type, and MIR
-    forwards it. Such conversions are the one difference left, the region
-    folds aside, before `MANDATORY_PIPELINE`'s `canonicalize`.
-  - Once the pass runs in the pipeline it folds a `kgen.source_loc` before
-    `cse`, where MIR resolves one after it.
-  - Done when all 73 cases match with no list left and the import sits above
-    the last `canonicalize`, with the object files unchanged.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3230 `sccp` runs on MIR alone, so the dialect path cannot import
   its module above it**
 
@@ -1348,7 +1325,7 @@ track.
   - Done when its 21 cases under `tests/mir_passes/sccp` match through the
     dialects and the import sits above `sccp`, with the object files
     unchanged.
-  - Depends on R3229 (W1.5).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3231 `mem-2-reg` runs on MIR alone, so the dialect path cannot
@@ -14593,6 +14570,10 @@ follow-ups the landed producer stages filed come last.
     it.
   - Found while landing R3053 (2026-12-11).
   - Probe: the std package's bodies hold 304 more.
+  - Probe: with `MOJITO_PRE_ELABORATION=0`, the lowering through the
+    dialects refuses 25 of 28 programs tried at
+    `mojito.literal_materialize`, which no conversion lowers. The MIR
+    lowering compiles the three of them tried (2026-12-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15214,6 +15195,99 @@ follow-ups the landed producer stages filed come last.
   - Lever: find the pin's spelling of each (`--emit mlir` over a
     signature's `origin_of(x)` of a `ref[o] x` argument, and over an
     element reference at a run-time index), then carry that.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3297 `canonicalize` leaves the results of an `if` with one yielding
+  arm in place, where upstream's `IfYieldSelect` replaces them**
+
+  Where one arm of an `if` without elifs yields and the other leaves, each
+  result is what the one yield hands on. Upstream replaces a result whose
+  yielded value is defined outside the `if` by that value. Both copies of
+  `IfYieldSelect` handle only the half where both arms yield.
+  - Upstream: `IfYieldSelect` in `Mojo/lib/Transforms/Canonicalizer.cpp`,
+    the branch under "If only one branch ends in a yield".
+  - Fix it in both copies: `if_yield_select` in
+    `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs` and in
+    `crates/mojito-dialect/src/transforms/canonicalize/patterns.rs`.
+  - Pin it with a case under `tests/mir_passes/canonicalize`, which both
+    copies run.
+  - Found landing R3229 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3298 `canonicalize` keeps an unread `if` whose elif condition
+  computes anything, where upstream keeps it only for a memory effect**
+
+  `HoistYieldResults` erases an `if` of bare yields that nothing reads.
+  Upstream first walks the elif conditions and keeps the `if` only when one
+  holds an op that is not free of memory effects. Both copies keep it when a
+  condition region holds any op at all.
+  - Upstream: the end of `HoistYieldResults` in
+    `Mojo/lib/HLCFDialect/HLCFOpsCanonicalizers.cpp`.
+  - Fix it in both copies: `hoist_yield_results` in
+    `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs`, over
+    `mir::core::effects`, and the pattern in
+    `crates/mojito-dialect/src/hlcf/canonicalizers.rs`, over
+    `effects::op_effects`.
+  - Found landing R3229 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3299 `canonicalize` folds a `comptime if` on a constant further
+  than upstream's `ComptimeIfOp::canonicalize` does**
+
+  - It hoists a live arm's `return` or raise out of the op and deletes the
+    rest of the block. Upstream hoists only `unreachable`, `break`, and
+    `continue`, and otherwise keeps the op with its dead arm purged.
+  - It still hoists the live arm once the dead arm is purged. Upstream does
+    not match such an op again.
+  - Probe: `tests/mir_passes/canonicalize/comptime_if_true_return.mir` and
+    `comptime_if_purged_dead_arm.mir` pin the two.
+  - Find first what reads the hoisted form, such as a missing-return check
+    or a later pass that expects the block to end there.
+  - Fix it in both copies:
+    `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs` and
+    `crates/mojito-dialect/src/hlcf/canonicalizers.rs`.
+  - Found landing R3229 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3300 `canonicalize` lacks the three comparison patterns of
+  upstream's `Canonicalizer`**
+
+  Upstream's pass adds these to the patterns the ops declare, in
+  `Mojo/lib/Transforms/Canonicalizer.cpp`:
+  - `IndexifyComparison` turns a `pop.cmp` over `index` storage into an
+    `index.cmp`.
+  - `InvertComparison` folds a comparison's negation into the opposite
+    comparison.
+  - `SimplifyCompareSelect` folds `(i < x ? x - i : 0) > 0` to `i < x`, the
+    shape a `for` loop over a range leaves.
+  - Neither MIR's pass nor the one over the dialects holds them. Start from
+    which of the three shapes a concrete program still holds after the last
+    `canonicalize`.
+  - Found landing R3229 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3301 `canonicalize` removes unread `try` values and elif operands,
+  where no pattern of upstream's does**
+
+  Mojito's patterns drop an unread `lit.try` result, an unread handler or
+  `else` argument, and an `hlcf.if.elifcond.yield` operand nothing reads.
+  The pin's output holds none of these either, but its canonicalization
+  patterns for `hlcf` do not remove them and `lit.try` declares none.
+  - Lever: find the pass that keeps them out at the pin. `Mem2Reg` carrying
+    only a value some reader needs is the likely one. Then give Mojito's
+    `mem-2-reg` that rule and delete the patterns.
+  - Sites: the `unused_try_*` and elif operand folds of
+    `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs`, and
+    `crates/mojito-dialect/src/lit/canonicalizers.rs` and
+    `hlcf/canonicalizers.rs`.
+  - Probe: `tests/mir_passes/canonicalize/try_unused_result.mir` and
+    `elif_unused_operands.mir`.
+  - Found landing R3229 (2026-12-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

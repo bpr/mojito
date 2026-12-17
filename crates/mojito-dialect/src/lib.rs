@@ -68,6 +68,7 @@ pub mod types;
 
 pub use pliron;
 
+mod rewriter;
 mod spelled;
 
 use pliron::context::Context;

@@ -16,7 +16,8 @@ use mojito_mir::mir::{
 use mojito_types::ct::CtValue;
 use mojito_types::types::{Ty, TyKind, nominal_type};
 
-use crate::import::import_concrete_for_lowering;
+use crate::export::export_program;
+use crate::import::{import_concrete_for_lowering, import_concrete_program};
 use crate::kgen::call::tests::{body, declared_body, first, program, unplaced};
 use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_constant, resolve_source_loc};
 use crate::transforms::pass_named;
@@ -179,6 +180,38 @@ fn canonicalize_folds_a_location_its_chain_reaches() {
             assert_eq!(constant_values(ctx, *module), folded_by_mir(program));
         }
     }
+}
+
+/// A location folds to several constants and the tuple they make, each named
+/// after a register of its own, so the program exports.
+#[test]
+fn a_folded_location_exports() {
+    let chain = [site("probe.mojo", 34)];
+    let ctx = &mut Context::new();
+    crate::register(ctx).unwrap();
+    let lowered = LoweredMir::verified(read_location(0, &chain)).unwrap();
+    let module = import_concrete_program(ctx, &lowered, &locate).unwrap();
+    let mut pass = (pass_named("canonicalize").unwrap().build)(&[]);
+    pass.run(module.get_operation(), ctx, &mut AnalysisManager::default())
+        .unwrap();
+    let exported = export_program(ctx, &ExportContext::default(), module, &|_| None).unwrap();
+    let (_, function) = &exported.functions[0];
+    assert_eq!(function.n_regs, 5);
+    let constants = function
+        .body
+        .instrs
+        .iter()
+        .filter_map(|op| match &op.instr {
+            MirInstr::Const {
+                k: Const::Value(value),
+                ..
+            } => Some(value.clone()),
+            _ => None,
+        });
+    assert_eq!(
+        constants.collect::<Vec<_>>(),
+        folded_by_mir(located(0, &chain))
+    );
 }
 
 /// [`located`], returning the location, so it is not dead.

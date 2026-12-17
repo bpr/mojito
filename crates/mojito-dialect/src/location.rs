@@ -37,6 +37,7 @@ use pliron::location::{Location, Source};
 use pliron::result::Result;
 use pliron::uniqued_any::{self, Uniqued};
 use pliron::utils::table::HMap;
+use pliron::value::{DefiningEntity, Value};
 
 use mojito_common::token::{SourceSpan, Span};
 use mojito_mir::mir::{InlinedAt, MirLoc, SourcePoint};
@@ -303,6 +304,77 @@ pub fn without_arguments(location: Location, positions: &[usize]) -> Location {
     }
     Location::Fused {
         metadata: None,
+        locations,
+    }
+}
+
+/// `location`, an op's that fuses its own location and one per result
+/// ([`op_location`]), without those of the results at the ascending
+/// `positions`; one that fuses none, a lowering import's, stays.
+pub fn without_results(location: Location, positions: &[usize]) -> Location {
+    let shifted: Vec<usize> = positions.iter().map(|position| position + 1).collect();
+    without_arguments(location, &shifted)
+}
+
+/// The location of an op made at `op`, another op's ([`op_location`]), whose
+/// results have the locations `spans`.
+pub fn fused_location(op: &Location, spans: Vec<Location>) -> Location {
+    let own = match op {
+        Location::Fused {
+            metadata: None,
+            locations,
+        } => locations.first().cloned(),
+        _ => None,
+    };
+    Location::Fused {
+        metadata: None,
+        locations: std::iter::once(own.unwrap_or(Location::Unknown))
+            .chain(spans)
+            .collect(),
+    }
+}
+
+/// The location of `value`'s span, which its op's or its block's fuses: `?`
+/// for a value without one.
+pub fn value_location(ctx: &Context, value: Value) -> Location {
+    let index = value.find_index(ctx);
+    let (location, position) = match value.defining_entity() {
+        DefiningEntity::Op(op) => (op.deref(ctx).loc().clone(), index + 1),
+        DefiningEntity::Block(block) => (block.deref(ctx).loc().clone(), index),
+    };
+    let location = match location {
+        Location::Named { child_loc, .. } => *child_loc,
+        location => location,
+    };
+    match location {
+        Location::Fused {
+            metadata: None,
+            mut locations,
+        } if position < locations.len() => locations.swap_remove(position),
+        _ => Location::Unknown,
+    }
+}
+
+/// A span's `location` ([`span_location`]) without the variable the span
+/// originates in.
+pub fn without_origin(location: Location) -> Location {
+    let Location::Fused {
+        metadata: Some(metadata),
+        locations,
+    } = location
+    else {
+        return location;
+    };
+    let metadata = match metadata.downcast_ref::<SpanAttr>() {
+        Some(span) => SpanAttr {
+            origin: OptionalNumber::Absent,
+            ..span.clone()
+        }
+        .into(),
+        None => metadata,
+    };
+    Location::Fused {
+        metadata: Some(metadata),
         locations,
     }
 }

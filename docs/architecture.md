@@ -9102,7 +9102,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   that `MirInstr::would_be_trivially_dead` declares free of effects but
   reading (MLIR's `wouldOpBeTriviallyDead`): constants, literal
   materialization, layout and name queries, borrows, field and reference
-  reads, plain place reads, variant tests, SIMD value operations, a
+  reads, plain place reads, variant tests and payload reads, SIMD value operations, a
   built-in operator or `pop` op over register-passable storage
   (`mir::core::effects` over the register types; upstream's `index` and
   `pop` ops, R3003), and a value `rebind`, before any instance judges it
@@ -9139,6 +9139,10 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   so its allocation outlives the erasure of every store into it.
   Its `--timings` counters are `folded_constants`, `forwarded_copies`,
   `folded_callees`, and `erased_instructions`.
+  The lowering through the dialects runs the last `canonicalize` of each
+  concrete pipeline over its `kgen.func` ops instead
+  (`mojito_dialect::transforms::canonicalize`, R3228 and R3229), with the
+  same patterns in the same order.
 - **`inline-parametric` opens the second round and runs again in the third**
   (`analysis::INLINE_PARAMETRIC`, `analysis/inline_parametric.rs`, R784),
   upstream's `InlineParametric`. It follows the callees whose declaration's
@@ -10422,8 +10426,10 @@ concrete verifier rejects a reference slot read as its handle.
   `inline_count` names, saturating at the outermost
   (`mir::resolve_source_locations` against `locations::SourceTexts`). The
   lowering through the dialects imports the op with the point of each site
-  beside it, where `lower-kgen-to-llvm` converts it
-  (`mojito_dialect::kgen::constant::resolve_source_loc`). The resolution
+  beside it. Its `canonicalize` folds the op once its chain reaches the
+  frame `inline_count` names, as upstream's does, and `lower-kgen-to-llvm`
+  converts one left (`mojito_dialect::kgen::constant::resolve_source_loc`).
+  The resolution
   sits in the driver because only the driver holds source text: a span is
   a byte range, and the entry compiled from memory exists nowhere else.
   The VM evaluates an op a compile-time application meets to the pin's
@@ -10434,8 +10440,8 @@ concrete verifier rejects a reference slot read as its handle.
   program between them (`concrete_before_final_passes`), which the lowering
   through the dialects imports to run the rest itself.
   `final_body_passes` names the body passes in the second part, the last
-  `cse` of the optimizing pipeline and none of the mandatory one's, and
-  grows upward as more of them are ported.
+  `canonicalize` and `cse` of the optimizing pipeline and the `canonicalize`
+  that ends the mandatory one, and grows upward as more of them are ported.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed
   the body, `false` being MLIR's `markAllAnalysesPreserved`, and
   `ConcretePipeline::run` returns the indices of the functions some pass

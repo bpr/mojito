@@ -24,6 +24,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A dead `variant.get`, and the load that fed it, now go, as upstream's
+  `kgen.variant.get` does, which is `Pure` (R3229).
+
+- The lowering through the dialects runs the last `canonicalize` over its
+  own ops, region folds included, instead of over MIR. It now folds a
+  source location before common subexpressions merge, as upstream does, so
+  a program that reads one compiles to less code. Other programs' machine
+  code is unchanged (R3229).
+
 - `canonicalize` left a register undefined where two reads of a
   `@__transparent_wrapper` field that is itself such a wrapper were each
   read more than once (R3228).
