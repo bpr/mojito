@@ -6,6 +6,15 @@ to evolve under the `0.x` compatibility rules.
 
 ## [Unreleased]
 
+### Planned
+
+- The move of the compiler's internal representation from MIR to the Pliron
+  dialects is staged in `docs/pliron-backend-pivot-plan.md` and filed on the
+  roadmap's `waist` track, one entry per session. The lowering through the
+  dialects stops importing its concrete program from MIR at R3250, and
+  step 3's time limit is judged after it. Only packages need a Pliron
+  bytecode, and they come last. No program compiles differently (R3218).
+
 ### Fixed
 
 - The lowering through the dialects walked every op for legality before

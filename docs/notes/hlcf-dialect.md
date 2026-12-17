@@ -30,7 +30,8 @@ parametric dialect designs its move into a Pliron attribute.
 operation set except as a migration bridge. These dialects are that bridge.
 No phase consumes them, nothing is replaced, and the MIR waist, the
 `CheckedProgram` handoff, and the VM's authority are unchanged until a
-migration stage lands (step 5 of `docs/pliron-future.md`).
+migration stage lands (step 5 of `docs/pliron-future.md`, the roadmap's
+`waist` track).
 
 ## Decisions
 
@@ -54,7 +55,9 @@ migration stage lands (step 5 of `docs/pliron-future.md`).
    - That is generic, structured, drop-elaborated MIR after `lower-lit` and
      the pre-elaboration pipeline: where upstream holds `hlcf`/`kgen`/`lit`/
      `pop` IR before elaboration. A1 shadowed concrete MIR after `mono`.
-   - Package bodies are out of scope; they belong to step 4 (bytecode).
+   - Package bodies are out of scope here. R3240 (W1.16) of
+     [`docs/pliron-backend-pivot-plan.md`](../pliron-backend-pivot-plan.md)
+     imports them on demand, and R3262 (W2.5) moves the shadow point itself.
 3. **Dialect and op names follow upstream.**
    - Dialects: `hlcf`, `kgen`, `lit`, and `pop`, and `interp` for the
      interpreter attribute a constant can be (`#interp.uninitmem`, R3053).
@@ -344,7 +347,7 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
 - `assets/ok/collection_fill_with_raising.mojo` did not compile, a
   checker regression filed as R3063 and since fixed. The census also found
   `generator_runtime_value.mojo` failing, which R3045 fixed.
-- Only a program's own bodies are counted. A std package body is step 4's
+- Only a program's own bodies are counted. A std package body is R3240's
   (decision 2). So no `variant.*` op appears, though 14 fixtures hold a
   `Variant`: the ops that build and read one are in package bodies.
 - `lower-memory` has run on every body. No slot op (`var.*`, `place.*`),
@@ -930,8 +933,9 @@ R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
    inline `PayloadValue` trees inside a uniqued constant node.
    - Upstream has one `KGEN_ExprAttr` class per node kind. Each
      `PayloadNode` variant keeps its `ParamKind` name and documents the
-     class it stands for. The classes arrive as their own attributes at
-     step 5, when the payload replaces `ParamKind`.
+     class it stands for. The classes arrive as their own attributes after
+     step 5's stage W4, when the payload replaces `ParamKind` (R3287
+     plans it).
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's

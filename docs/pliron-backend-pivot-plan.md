@@ -24,46 +24,65 @@ step 2 of `docs/pliron-future.md`, upstream-shaped dialects over generic
 MIR ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)), and this plan's
 stages return as that document's step 5.
 
+**Scheduled, 2026-12-17 (R3218).** Steps 2 and 3 of that document built the
+dialects and a lowering from them to LLVM. Stages A2 to A7 below
+`CheckedProgram` are replaced by W1 to W5 ("Staged migration"), which add the
+parametric layer A2 to A7 lacked and use upstream's dialects in place of
+`mojito.semantic`, `mojito.core`, and `mojito.abi`. Their slices are the
+roadmap's `waist` track. The three questions that plan had to answer:
+
+| Question | Answer |
+|---|---|
+| Which stage ends the import from MIR? | **W1.** At R3250 (W1.26) the elaborator hands the lowering `kgen.func` ops and no concrete body is imported. Generators are still imported, once per template, until W4 builds them from the checked program. |
+| Is exit criterion 3 of `docs/notes/dialect-lowering.md` judged before that? | **No.** It stays recorded as unmet, and R3251 (W1.27) judges it at the same limits. |
+| Which stages need a Pliron bytecode, step 4? | **W5 alone.** Step 4 therefore runs after W4. |
+
 Pliron is capable enough to become Mojito's required IR framework
 below `CheckedProgram` for Mojito's current, CPU-first scope. It is not an MLIR
 replacement in ecosystem breadth, optimizer inventory, target coverage, tooling,
 or organizational maturity, and it cannot give Mojito Mojo's heterogeneous
 compiler stack merely by occupying the same architectural position.
 
-The target architecture is:
+The target architecture is upstream's pipeline below a kept `CheckedProgram`:
 
 ```text
 source -> parse/link/elaborate/check -> CheckedProgram
                                       |
                                       v
-                         mojito.semantic Pliron dialect
+              kgen.generator holding lit, hlcf, kgen, and pop ops
                                       |
-                    ownership, liveness, drop elaboration
-                                      |
-                                      v
-                           mojito.core Pliron dialect
-                          /            |             \
-                 register VM     optimization     inspection
+                  ownership, drop elaboration, lower-lit
                                       |
                                       v
-                           mojito.abi Pliron dialect
+                 kgen.generator holding no lit ownership op
                                       |
-                                      v
-                             Pliron LLVM dialect
+                       pre-elaboration pipeline
                                       |
+                       elaborator (region clone) <--> register VM
+                                      |               (compile time)
                                       v
-                         LLVM IR / object / executable
+                    concrete kgen.func: hlcf, kgen, pop
+                                      |
+                      post-elaboration pipeline
+                          /                        \
+                 register VM (run)        LowerToLLVMPipeline
+                                                    |
+                                                    v
+                                          Pliron LLVM dialect
+                                                    |
+                                                    v
+                                     LLVM IR / object / executable
 ```
 
 `CheckedProgram` remains the language-semantic handoff. Pliron becomes the
 required representation framework below that boundary. The register VM remains
-the executable oracle, but it eventually executes verified `mojito.core` rather
+the executable oracle, but it eventually loads verified `kgen.func` ops rather
 than a parallel Rust MIR object model. Ownership and drop elaboration remain
 Mojito passes; moving their IR storage into Pliron does not move their language
 policy into Pliron.
 
 The current textual `.mir` contract is preserved through migration and then
-versioned into the canonical textual form of `mojito.core`. Existing artifacts
+versioned into the canonical textual form of the dialects. Existing artifacts
 continue to load through a compatibility parser. This stage is not
 Mojo's reported parser-direct-to-MLIR frontend: Mojito retains its AST,
 `CheckedProgram`, and explicit semantic checks, which are useful correctness
@@ -189,43 +208,37 @@ components (or an external tool such as Clang for the current executable path).
 | CFG/terminators | blocks, block arguments, successors, branch/return ops | Normalize structured `Try`; verify successor signatures and cleanup state. |
 | Registers/SSA | SSA results and block arguments | Eliminate register-number maps; preserve stable debug IDs only as attributes. |
 | Variables/places | explicit slot/address ops plus typed projection ops | Keep place identity until ownership/drop passes finish; lower later to addresses/GEPs. |
-| Scalar/literal ops | `mojito.semantic` exact ops, then builtin/LLVM scalar ops | Preserve exact literal and wrapping/trapping semantics before target lowering. |
-| Struct/tuple/variant | nominal Mojito types and aggregate ops | Keep nominal identity and lifecycle interfaces; lower layout through `mojito.abi`. |
-| Calls/generics | symbol calls plus explicit application attributes | Backend monomorphization becomes a Pliron pass; call binding remains pre-IR policy. |
+| Scalar/literal ops | `pop` and `kgen` ops, then LLVM scalar ops | Preserve exact literal and wrapping/trapping semantics before target lowering. |
+| Struct/tuple/variant | nominal Mojito types and aggregate ops | Keep nominal identity and lifecycle interfaces; the type converter of `lower-kgen-to-llvm` gives the layout. |
+| Calls/generics | symbol calls plus explicit application attributes | The elaborator clones generator regions (W1); call binding remains pre-IR policy. |
 | Methods/traits | checked exact symbol plus receiver metadata | No dynamic language re-resolution; devirtualization/retargeting is explicit conversion. |
 | References/pointers | distinct checked reference/place types, later ABI pointers | Origins remain analysis attributes until verification; erase only at ABI lowering. |
 | Ownership/moves | use/copy/move/consume/drop ops and ownership interfaces | Port analyses and drop elaboration; do not encode these initially as LLVM memory ops. |
-| Exceptions/`try` | structured regions in semantic dialect | Lower to explicit outcome CFG before core/ABI legality; preserve `finally` precedence. |
+| Exceptions/`try` | structured `lit.try` regions | `lower-control-flow` lowers them to an explicit outcome CFG; preserve `finally` precedence. |
 | Closures/callables | environment types, closure construction and indirect-call ops | Closure conversion and thunk generation in Mojito passes. |
 | Iteration/collections | semantic protocol/call/subscript ops | Specialize/devirtualize, then lower through ordinary calls/runtime operations. |
 | SIMD | target-independent shaped/vector type and semantic ops | Scalar fallback first; vector lowering needs a Mojito dialect or upstream vector support. |
-| Runtime ABI | `mojito.abi` calls, outcomes, strings and allocation types | Keep `native::{layout,rt_abi,target,mangle}` as normative Rust policy exposed to passes. |
+| Runtime ABI | `llvm` calls, outcomes, strings and allocation types, written by `lower-kgen-to-llvm` | Keep `native::{layout,rt_abi,target,mangle}` as normative Rust policy exposed to passes. |
 | Debug/source provenance | Pliron locations plus stable source/node attributes | Define lossless round-trip rules and test every conversion. |
 
 ## Dialect design
 
-### `mojito.semantic`
+The dialects are upstream's, in `crates/mojito-dialect`, with a `mojito`
+dialect for each MIR form no upstream op names
+([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md), §Gaps). They take the
+place of the three this plan first drew:
 
-This is the first post-`CheckedProgram` IR and the owner of language-shaped
-facts still needed by ownership and specialization. It contains nominal types,
-exact literals, places and projections, checked direct/method/subscript calls,
-structured `try`, closures, reference origins, and explicit use conventions.
-It is not executable until verified.
+| First drawn | Now | Why |
+|---|---|---|
+| `mojito.semantic` | `lit`, beside `hlcf`, `kgen`, and `pop` | Upstream's parser output mixes the four. W3 and W4 add the ownership ops `lit` still lacks. |
+| missing: the parametric layer | `kgen`: `kgen.generator`, parameter-expression attributes, and `hlcf.comptime` ops | It is what A2 to A7 lacked. |
+| `mojito.core` | a concrete `kgen.func` holding `hlcf`, `kgen`, and `pop` ops | Upstream has no separate concrete dialect. It stays structured, where `mojito.core` was a CFG. |
+| `mojito.abi` | none | Upstream goes from `kgen` and `pop` to `llvm` directly. Step 3's passes do, by `mojito_native_core`'s layout. |
 
-### `mojito.core`
-
-This is the new stable executable waist. It is monomorphic, CFG-normalized,
-ownership-verified, and drop-elaborated. It retains explicit lifecycle,
-reference, checked trap, outcome, aggregate, and runtime operations where LLVM
-would erase too much meaning. The VM executes this dialect. Canonical
-`mojito.core` text becomes `.mir` schema version 2.
-
-### `mojito.abi`
-
-This short-lived lowering dialect makes target layout, aggregate passing,
-raising outcomes, runtime calls, wrapper generation, and mangled symbols
-explicit. It is the only layer allowed to depend on `native::target`, layout,
-and runtime ABI decisions. It then converts totally to Pliron LLVM dialect.
+A stage is defined by which ops are legal in it, not by a dialect of its own:
+no ownership op after `lower-lit`, no `kgen.generator` after elaboration, and
+only `llvm` at the end. The check between stages says so, as upstream's
+conversion targets do.
 
 Avoid a dialect per frontend phase. Add a level only when it gives a verifier,
 analysis, optimization, or multiple lowering paths a stable contract.
@@ -246,7 +259,7 @@ analysis, optimization, or multiple lowering paths a stable contract.
 - Roll back to option B if this requires a broad fork or upstream churn consumes
   more maintenance than the native backend itself.
 
-### Stage A1 — shadow `mojito.core` dialect
+### Stage A1 — shadow `mojito.core` dialect (done; rejected, then reopened)
 
 - Define types, attributes, locations, function/module, scalar, CFG, call,
   variable/place, and lifecycle operations with verifiers and textual syntax.
@@ -275,83 +288,195 @@ analysis, optimization, or multiple lowering paths a stable contract.
   both backends run that. It says nothing about the speed of a VM that walks
   core operations.
 
-### Stage A2 — VM consumes Pliron core
+### Stages W1 to W5
 
-- Add a core interpreter adapter using stable op interfaces, not downcasts
-  scattered through the VM.
-- Execute scalar, CFG, call, aggregate, reference, outcome, and lifecycle
-  families incrementally; dual-run against the existing VM after each family.
-- Preserve deterministic ASAP destruction and event ordering exactly.
-- Exit: the full executable corpus has identical output/errors/lifecycle under
-  old-MIR and Pliron-core VM paths, including loaded textual artifacts.
-- Pliron remains optional until the dual path is complete.
+A2 to A7 planned one switch to a monomorphic core. These replace them, from
+the back of the pipeline to the front.
 
-### Stage A3 — port ownership and drop elaboration
+| Stage | What it does | Replaces | Needs bytecode |
+|---|---|---|---|
+| W1 | The post-elaboration passes, the elaborator, and the VM's loader run on `kgen.func` | A2, A4, A5, and part of A6 | no |
+| W2 | The pre-elaboration pipeline runs on `kgen.generator` | the rest of A6, and the missing parametric layer | no |
+| W3 | Ownership, drop elaboration, and `lower-lit` run on `lit` | A3 | no |
+| W4 | The checked program lowers straight to `lit`, and MIR is retired | A7 | no |
+| W5 | Packages hold a `lit.package` | none | **yes** |
 
-- Emit `mojito.semantic` from `CheckedProgram` in shadow mode.
-- Port ownership, liveness, interior-origin, initialization, and drop
-  elaboration into Pliron analyses/passes with explicit preservation rules.
-- Compare analysis facts and final core text against the current pipeline.
-- Exit: positive/negative ownership corpus and source locations are identical;
-  randomized differential generation finds no mismatch; no semantic rule is in
-  a generic Pliron verifier or LLVM lowering.
+#### Decisions
 
-### Stage A4 — make Pliron core the stable waist
+1. **The seam moves up from the back.**
+   - The last pass is ported first, and the import moves above each one as it
+     lands. The dialect path stays whole after every slice, so its object
+     files can be compared with the MIR path's.
+   - Starting behind the elaborator would leave the path broken until the
+     last pass landed.
+   - The seam is a place in both concrete pipelines, the optimizing one and
+     `MANDATORY_PIPELINE`, which runs with the pre-elaboration passes off.
+2. **Ported passes live in `crates/mojito-dialect/src/transforms/`**, beside
+   `reconcile_unrealized_casts`. That needs no new crate edge. One pass serves
+   `kgen.generator` and `kgen.func`, as upstream nests one set of function
+   passes on `GeneratorOp` before elaboration and on `FuncOp` after it
+   (`lib/Compiler/Pipeline/Pipeline.cpp`).
+3. **Each ported pass has two oracles.** Its cases under `tests/mir_passes`
+   hold for import, pass, and export, and its output over the chosen fixtures
+   exports to the MIR pass's.
+4. **The elaborator clones generator regions**, as upstream's does
+   (`lib/Elaborator/Elaborator.cpp`: a new `kgen.func`, then `cloneInto`, then
+   a rewrite of the parameter uses).
+   - Having `mono` emit ops through the import's builders is rejected. It
+     would move the import and not end it.
+   - Importing earlier saves nothing by itself. `trait_defaults` ×16 has 1,271
+     generators (54,200 instructions, 171 ms to import), 1,905 raw instances
+     (178,802, 191 ms), and 430 final functions (162,565).
+   - What `mono` decides without reading a body is shared by both.
+5. **Exit criterion 3 is carried to R3251 (W1.27)** at its limits, 1.20 in time
+   and 1.30 in heap. Step 3 closes on its other criteria.
+6. **Two crate edges need the owner's word first**, as `AGENTS.md` asks of a
+   new one: `mojito-native` to `mojito-dialect` (R3241, W1.17) and `mojito-vm` to
+   `mojito-dialect` (R3252, W1.28). Both point up the crate list, so the DAG
+   allows them. Both are optional, behind a `dialect` feature, until
+   R3256 (W1.32).
+7. **R3256 (W1.32) is the commitment point**, where A4 was. It makes `pliron` a
+   required dependency, and never LLVM. Until then MIR is the waist.
+8. **Nothing found in the code stands in the way of starting.** All 2,086
+   `assets/ok` fixtures that elaborate already import from the elaborator's
+   raw output, and 2,084 of them round-trip (2026-12-17).
 
-- Switch `Compiler` production output to verified `mojito.core`.
-- Make `.mir` v2 canonical Pliron text; retain a v1 reader translating into
-  core, and freeze a compatibility corpus.
-- Remove the Rust MIR execution path only after one release cycle; keep its
-  schema reader until the artifact support policy permits removal.
-- At this point core `pliron` becomes a required dependency, but
-  `pliron-llvm`, `llvm-sys`, and LLVM remain optional.
-- Exit: default VM build contains no LLVM dependencies, corpus parity is exact,
-  artifact compatibility is documented, and rollback remains possible by
-  reverting the producer switch rather than reconstructing deleted semantics.
+"Goldens" in the tables are the cases under `tests/mir_passes`. Every slice
+that moves the import also leaves the object files unchanged: byte-identical
+at `O0` from both native paths over the chosen fixtures.
 
-### Stage A5 — introduce `mojito.abi` and total lowering
+#### W1: the elaborator hands the lowering `kgen.func` ops
 
-- Refactor the existing direct LLVM lowering behind core-to-ABI and ABI-to-LLVM
-  conversions.
-- Establish explicit legality sets and fail if any semantic/core/ABI op remains
-  before LLVM export.
-- Move backend monomorphization, closure conversion, exception CFG expansion,
-  layout, calling convention, wrapper, and runtime-call materialization into
-  ordered passes at the highest level that retains the required facts.
-- Exit: current native parity and sanitizer gates pass at O0/O1; direct MIR-to-
-  LLVM lowering can be deleted; non-LLVM backends can consume core or ABI
-  without importing LLVM concepts.
+| Slice | Entry | Work | Stop condition | Depends |
+|---|---|---|---|---|
+| W1.1 | R3225 | Small programs' fixed cost: export a declaration on demand, then the next costs a profile names. | The sampled fixtures sum to at most 1.15 less the import, or each cause left is filed. | none |
+| W1.2 | R3226 | The seam: split `concrete_mir`, add the `transforms` registry and golden harness, and port the final symbol passes, the source-location resolution, and the translation check. | Import above the final symbol passes. The two source-location fixtures round-trip. | none |
+| W1.3 | R3227 | `cse`. | 9 goldens. Import above the last `cse`. | W1.2 |
+| W1.4 | R3228 | `canonicalize`'s folds of single ops. | Each golden that needs no region fold. The rest are listed by name. | W1.3 |
+| W1.5 | R3229 | `canonicalize`'s folds of regions. | All 71 goldens. Import above the last `canonicalize`. | W1.4 |
+| W1.6 | R3230 | `sccp`. | 21 goldens. Import above `sccp`. | W1.5 |
+| W1.7 | R3231 | `mem-2-reg`. | 36 goldens. Import above the last `mem-2-reg`. | W1.6 |
+| W1.8 | R3232 | `sroa`. | 25 goldens. Import directly behind `automatic-inline`. | W1.7 |
+| W1.9 | R3233 | `simplify-cf` and `hoist-trivial-invariants`. | 13 and 4 goldens. | W1.8 |
+| W1.10 | R3234 | `stack-reuse`. | 12 goldens. | W1.8 |
+| W1.11 | R3235 | The inliner's cost, and its splice of a straight-line callee on `clone_region_into`. | Each callee's cost equals MIR's. Goldens with a straight-line splice. | W1.2 |
+| W1.12 | R3236 | Its splice of regions, early returns, and raising callees. | Every `automatic-inline` golden is spliced alike. | W1.11 |
+| W1.13 | R3237 | `automatic-inline` with its nested pipeline, and `always-inline`. | 13 goldens. Import above it. The ×16 heap is recorded. | W1.9, W1.10, W1.12 |
+| W1.14 | R3238 | `lower-arg-conventions` and the symbol passes before it. `lower-memory` is shown to change nothing there. | 13, 2, and 1 goldens. Import directly behind the elaborator. | W1.13 |
+| W1.15 | R3239 | An op for `ScalarCast`, upstream's `pop.cast`, which a symbolic `Scalar` test keeps in 4 library bodies. | The 4 bodies round-trip. | none |
+| W1.16 | R3240 | Import a package body into a built module on demand. | The 15 bodies that fail alone import beside their callees, or each is explained. | W1.15 |
+| W1.17 | R3241 | The elaborator's scaffold: worklist, instance keys, region clone, direct calls. Every other construct is refused by name. Adds the edge `mojito-native -> mojito-dialect`. | Programs with no parameters match `mono`. A census of refusals corrects W1.18 to W1.25. | W1.16; waits on the owner's approval of the crate edge from `mojito-native` to `mojito-dialect` |
+| W1.18 | R3242 | Parameter uses in types, attributes, and constants. | Generic functions over scalars match. | W1.17 |
+| W1.19 | R3243 | Struct instances and their lifecycle members. | `collections_many` has no such refusal. | W1.18 |
+| W1.20 | R3244 | Compile-time control flow. | `comptime if` and `comptime for` fixtures match. | W1.18 |
+| W1.21 | R3245 | Witness calls, conformances, and `rebind`. | `trait_defaults` matches. | W1.19 |
+| W1.22 | R3246 | Compile-time applications and layout queries. Fragments are exported to MIR for the VM until W1.30. | Compile-time evaluation fixtures match. | W1.18 |
+| W1.23 | R3247 | Packs, spreads, and lane gathers. | Variadic fixtures match. | W1.19 |
+| W1.24 | R3248 | Nested functions, closures, and function values. | Closure fixtures match. | W1.19 |
+| W1.25 | R3249 | Removed arguments, and a failed instance's notes. | Errors have the same text and location. | W1.20, W1.21, W1.22, W1.23, W1.24 |
+| W1.26 | R3250 | Switch `--native-lowering dialects` to the new elaborator. **The concrete import ends.** | No new refusal over the corpus. `import_concrete_for_lowering` is deleted. | W1.14, W1.25 |
+| W1.27 | R3251 | Judge criterion 3 at 1.20 and 1.30, and record the whole paths beside it. | Both lanes recorded. Met, or each cause left is a Depends of W1.31. | W1.1, W1.26 |
+| W1.28 | R3252 | The VM loads a `kgen.func` with no region, as upstream's `FunctionIRBytecode::compile` does. Adds the edge `mojito-vm -> mojito-dialect`. | `Op` streams equal the MIR loader's. | none; waits on the owner's approval of the crate edge from `mojito-vm` to `mojito-dialect` |
+| W1.29 | R3253 | Its regions and vectors. | `Op` streams equal over the chosen fixtures. | W1.28 |
+| W1.30 | R3254 | `run` and compile-time fragments load dialect bodies, behind the feature. | Same output and traps. `run` within 1.10 of today's time. | W1.26, W1.29 |
+| W1.31 | R3255 | The dialect path becomes native production. | Parity through it, with criterion 3 met. | W1.27 |
+| W1.32 | R3256 | `pliron` becomes required and `run` uses the dialect path. The commitment point. | The default build has `pliron` and no LLVM. | W1.30, W1.31; waits on the owner's approval of `pliron` as a required dependency of the default build |
+| W1.33 | R3257 | Delete the MIR-to-LLVM lowering, the MIR post-elaboration driver, `mono`'s work on bodies, and the VM's MIR loader. | None has a caller. Function passes stay for W2. | W1.32 |
 
-### Stage A6 — optimization framework
+R3225 (W1.1) is on the `lowering` track, the rest on `waist`.
 
-- Add canonicalization, SCCP/constant folding, CFG simplification, inlining,
-  devirtualization, dead code, escape-based allocation simplification, and
-  ownership-aware move/drop optimization at core level.
-- Keep LLVM optimization for target-specific cleanup and code generation.
-- Every optimization receives a verifier boundary, pass-pipeline spelling,
-  differential test, and disable switch.
-- Exit: optimized output remains exact, native performance improves materially,
-  compile-time/memory budgets hold, and a pass pipeline can be reproduced from
-  a bug report.
+#### W2: the pre-elaboration pipeline runs on `kgen.generator`
 
-### Stage A7 — required-framework declaration
+| Slice | Entry | Work | Stop condition | Depends |
+|---|---|---|---|---|
+| W2.1 | R3258 | What a generator's body reads of its parameters and arguments. Corrects W2.2 to W2.6 first. | Same answers as on MIR. | W1.33 |
+| W2.2 | R3259 | `remove-unused-params`, and `eliminate-dead-symbols` over generators. | 28 goldens. | W2.1 |
+| W2.3 | R3260 | `inline-parametric`: what it admits, and the substitution of parameters. | The goldens with program callees. | W2.2 |
+| W2.4 | R3261 | Its package callees, cycles, and memo. | All 111 goldens. | W2.3 |
+| W2.5 | R3262 | `PIPELINE` and `run_pipeline` on generators. | Import directly behind `lower-lit`. Objects unchanged. | W2.4 |
+| W2.6 | R3263 | Delete the MIR function passes. Their goldens become dialect text. | No MIR pass after `lower-lit` remains. | W2.5 |
 
-Declare the pivot complete only when:
+#### W3: ownership, drops, and `lower-lit` run on `lit`
+
+The first three slices register every form with no op today
+(`Family::Absent` in `crates/mojito-dialect/src/inventory.rs`), so none is
+found one session at a time.
+
+| Slice | Entry | Work | Stop condition | Depends |
+|---|---|---|---|---|
+| W3.1 | R3264 | Ops for slots and places. Corrects W3.2 to W3.12 first. | Each round-trips, with verifier negatives. | W2.6 |
+| W3.2 | R3265 | Ops for references and loans. | As W3.1. | W3.1 |
+| W3.3 | R3266 | Ops for destruction and ownership markers. | Bodies round-trip before and after drop elaboration. | W3.2 |
+| W3.4 | R3267 | `lower-lit`'s op phase, upstream's `lowerLITOps`. | Same bodies as the MIR phase. | W3.3 |
+| W3.5 | R3268 | Its memory phase for slots and places, upstream's `lowerLITTypes`. | Bodies with no reference match. | W3.4 |
+| W3.6 | R3269 | Its memory phase for references, by-address operands, and result slots. | 2 goldens. Import directly behind drop elaboration. | W3.5 |
+| W3.7 | R3270 | The region walk, and the check of initialization and moves. | Same diagnostics and locations. | W3.3 |
+| W3.8 | R3271 | Loans of places. | As W3.7. | W3.7 |
+| W3.9 | R3272 | Loans in registers, and interior origins. | The whole ownership corpus agrees. | W3.8 |
+| W3.10 | R3273 | Drop elaboration, upstream's `DestructorInsertion`. | The 26 goldens, less those W3.11 owns. | W3.7 |
+| W3.11 | R3274 | Copy elision, and the drops at stores and raises. | All 26 goldens. Same lifecycle order. | W3.10 |
+| W3.12 | R3275 | Move the import above ownership, and delete the MIR analyses. | Nothing analyzes MIR. | W3.6, W3.9, W3.11 |
+
+#### W4: the checked program lowers to `lit`, and MIR is retired
+
+The AST and `CheckedProgram` stay. R3287 (W4.12) plans what that still leaves
+between Mojito and upstream.
+
+| Slice | Entry | Work | Stop condition | Depends |
+|---|---|---|---|---|
+| W4.1 | R3276 | Move what the dialects need of MIR below both crates. Corrects W4.2 to W4.12 first. | Only import and export need `mojito-mir`. | W3.12 |
+| W4.2 | R3277 | Statements and structured control flow. | Export equals the MIR lowering's text. | W4.1 |
+| W4.3 | R3278 | Places, assignments, subscript stores, and `try` regions. | As W4.2. | W4.2 |
+| W4.4 | R3279 | Literals, operators, and conditional expressions. | As W4.2. | W4.3 |
+| W4.5 | R3280 | Accesses, inline MLIR ops, variants, and constructions. | As W4.2. | W4.4 |
+| W4.6 | R3281 | Direct calls and their results. | As W4.2. | W4.5 |
+| W4.7 | R3282 | Method calls, calls through a bound, and variadic collectors. | As W4.2. | W4.6 |
+| W4.8 | R3283 | Omitted arguments. | As W4.2. | W4.7 |
+| W4.9 | R3284 | Nested functions and captures. | As W4.2. | W4.8 |
+| W4.10 | R3285 | `.mir` artifacts become canonical dialect text, with a reader for the old version. | Old and new artifacts run alike. | W4.9 |
+| W4.11 | R3286 | Retire MIR, its import, and its export. | **No import of any kind remains.** | W4.10 |
+| W4.12 | R3287 | Plan what is left above `lit`: types and parameters stored twice, and a checked program upstream has no counterpart for. | Its stages are filed. | W4.11 |
+
+#### W5: packages hold a `lit.package`
+
+Upstream's `.mojoc` holds `lit.package` as MLIR bytecode. Nothing before W5
+reads or writes a package in the dialects. W1 to W3 import each body from
+today's package as the elaboration reaches it, and W4 lowers it from the
+package's checked syntax.
+
+| Slice | Entry | Work | Stop condition | Depends |
+|---|---|---|---|---|
+| W5.1 | R3288 | Write and read a `lit.package` beside today's format. | The standard library round-trips. | W4.11; waits on a Pliron release with a bytecode |
+| W5.2 | R3289 | Load one body on first use. | `hello` reads only the bodies it reaches. | W5.1 |
+| W5.3 | R3290 | Delete the old package format. | One format remains. | W5.2 |
+
+#### What is measured and what is estimated
+
+- The slice sizes of W2 to W5 are estimates from line counts. The first entry
+  of each stage corrects the stage's other entries against the tree it finds.
+- Whether W1.18 to W1.25 divide as drawn is for W1.17's census to say.
+- Pliron's speed at cloning regions and at running these passes is unknown.
+  The passes are outside criterion 3's comparison, so W1.13 and W1.27 also
+  record the whole paths.
+
+### What completes the plan
+
+A7's conditions stand, read against the dialects:
 
 - all post-check production IR uses Pliron;
-- the VM and every backend consume verified `mojito.core`;
-- `.mir` v2 is stable, deterministic, source-located, and backward compatible;
-- ownership/drop semantics have exact differential parity;
+- the VM and every backend consume verified `kgen.func` ops;
+- the new `.mir` text is stable, deterministic, source-located, and backward
+  compatible;
+- ownership and drop semantics have exact differential parity;
 - native parity reaches the roadmap threshold;
 - two Pliron upgrade rehearsals have succeeded without a broad fork;
-- default builds remain LLVM-free and have acceptable compile time/memory;
-- fuzzing covers parser, verifier, conversions, and pass pipelines;
+- default builds remain LLVM-free and have acceptable compile time and memory;
 - crash reports can print a minimized canonical IR and pass pipeline;
 - Mojito has a documented response if Pliron becomes unmaintained.
 
 ## Build and distribution
 
-- Make core `pliron` required only at A4. It is Rust-only and ships in every
+- Make core `pliron` required only at R3256 (W1.32). It is Rust-only and ships in every
   build.
 - Keep `pliron-llvm` and `llvm-sys` under `backend-pliron`; the default VM CLI
   must neither discover nor link LLVM.
@@ -371,16 +496,19 @@ Declare the pivot complete only when:
 |---|---|---|
 | Upstream API churn | repeated expensive 0.x upgrades | adapter boundary, exact pins, scheduled rehearsals; freeze or revert to option B. |
 | Maintainer concentration | prolonged inactivity or incompatible direction | fund/contribute upstream, maintain a small audited patch queue; reject a broad fork. |
-| Missing legality/type conversion | conversions become hand-audited walks | upstream before A4, used from a Pliron release, never a local patch. A legality check after conversion is the maintainer's `check_dialect_legality` (pliron#337, merged 2026-12-14; `docs/pliron-future.md`, "Pliron-side work" item 3); `unrealized_conversion_cast` is still open. |
+| Missing legality/type conversion | conversions become hand-audited walks | upstream, used from a Pliron release, never a local patch; `crates/mojito-dialect` carries stand-ins until then. A legality check after conversion is the maintainer's `check_dialect_legality` (pliron#337, merged 2026-12-14; `docs/pliron-future.md`, "Pliron-side work" item 3); `unrealized_conversion_cast` is still open. |
 | Weak tooling | IR bugs cannot be minimized/reproduced | build printer, pipeline parser, verifier-after-pass, reducer/fuzzer before cutover. |
 | Compile-time/memory regression | Pliron object graph exceeds budgets | benchmark each stage; compact attributes/types, intern aggressively, or retain Rust MIR. |
 | Semantic drift during port | ownership/drop/try behavior differs | dual pipelines, VM differential, lifecycle traces, randomized tests; never delete old path early. |
 | LLVM leakage | default build links/discovers LLVM | dependency-tree guard separating `pliron` from `pliron-llvm`. |
-| LLVM dialect gaps | broad local operation patch set | upstream narrow additions; use `mojito.abi` temporarily; fall back to Cranelift from core. |
+| LLVM dialect gaps | broad local operation patch set | upstream narrow additions; fall back to Cranelift from `kgen.func`. |
 | Artifact instability | canonical text changes across Pliron upgrades | own `.mir` syntax/version adapter or pin printer semantics independent of upstream IDs. A1 found value and block names follow allocation history: its canonical text is printed after a parse into a fresh context, which costs a print and a parse. |
 | Artifact size | core text exceeds twice the v1 text | A1 measured 2.6 to 3.4 times, and 1.56 to 2.00 after its design review. Bytes fell 41% and the text round trip's time about 17%: time follows operation count. |
 | Canonical text cost | printing and re-parsing a module costs more than the budget | Fired. A1's canonical form is a print and a parse into a fresh context, about 0.12 to 0.18 ms per operation in a release build, which alone breaks the 20% budget once a closure reaches several thousand operations. Pliron 0.20.0 needs no parse: clone into a fresh context and print (#309) for text, `operation_hash` for equality; A1's focused lane rerun with a hash per compile passes every row, Gate ×64 1.09 (2026-12-11, `docs/notes/pliron-a1.md` "Focused lane rerun"). |
-| Framework introspection gaps | a closed inventory cannot be read back from the framework | A1 found no public enumeration of a dialect's operations at the pin, and a string printer its parser cannot read back. Both are worked around in the adapter; upstream before A4. |
+| Framework introspection gaps | a closed inventory cannot be read back from the framework | A1 found no public enumeration of a dialect's operations at the pin, and a string printer its parser cannot read back. Both are worked around; the enumeration is merged upstream (pliron#331). |
+| Op arena doubling | a module passes 262,144 ops | Pliron's op arena doubles there and never shrinks. `trait_defaults` ×16 already peaks near 249,000, and raw instances and the inliner's clones hold more. R3237 (W1.13) records the heap; upstream's order of work, dropping each dead instance before inlining, comes first. |
+| Two copies of a pass | a fix lands in one | From R3227 (W1.3) to R3263 (W2.6) a fix goes in both, and the cases both run catch a miss. |
+| Criterion 3 still unmet without the import | R3251 (W1.27) measures over 1.20 or 1.30 | R3255 (W1.31) waits until it is met, and the MIR path stays in production. Ending the import is not enough on the corpus ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), "Without the import"), so R3225 (W1.1) takes small programs' fixed cost. |
 | False Mojo analogy | architecture expands toward GPU goals ahead of their schedule | scope goals explicitly; add hardware dialects only behind demonstrated programs and funding. |
 
 ## Rejected alternatives
@@ -402,7 +530,7 @@ Declare the pivot complete only when:
 
 ## Smallest falsifiable proof
 
-Before approving A4, implement A1 for a deliberately difficult vertical slice:
+Before A4 was approved, A1 was to be implemented for a deliberately difficult vertical slice:
 
 1. one generic struct containing an exact literal and reference field;
 2. a generic method specialized twice;
@@ -445,7 +573,9 @@ Option A is feasible because Mojito's scope is narrower and the existing MIR,
 VM, native ABI, and differential corpus provide unusually strong migration
 oracles. The recommended commitment point is A4, not today: first prove that a
 Pliron `mojito.core` can replace the current MIR representation without losing
-semantic clarity, artifact stability, diagnostics, or build isolation.
+semantic clarity, artifact stability, diagnostics, or build isolation. Since
+2026-12-17 that point is R3256 (W1.32), and what has to be proven first is the rest
+of stage W1.
 
 ## Primary sources
 

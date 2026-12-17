@@ -27,10 +27,10 @@ backends sit below the MIR waist, MIR remains the serialized
 backend-independent handoff, and the VM remains the executable semantic
 oracle. That is where the code stands, not where it is meant to end up:
 `docs/pliron-future.md` assesses what a Pliron-centered architecture would
-cost above the waist, and `docs/pliron-backend-pivot-plan.md` stages one below
-`CheckedProgram`. It stays the rule the code follows until a migration stage
-actually lands. See the `native` track of `docs/roadmap.md` for the
-ordering.
+cost above the waist, and `docs/pliron-backend-pivot-plan.md` stages the move
+below `CheckedProgram`, from the native lowering upward. It stays the rule the
+code follows until a migration stage actually lands. See the `waist` and
+`native` tracks of `docs/roadmap.md` for the ordering.
 
 Read these documents before changing behavior:
 

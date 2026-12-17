@@ -40,7 +40,8 @@ and the slices. The roadmap's `lowering` track schedules the slices.
   dialects begin after Mojito's `lower-lit` (step 2's shadow point is
   `elaborated_mir`). Converting `lit` needs a shadow of the drop-elaborated
   program, whose places, slots, and ownership markers no op holds yet. It
-  belongs to step 5, with the passes above the elaborator.
+  is stage W3 of step 5 (R3264 to R3269,
+  [`docs/pliron-backend-pivot-plan.md`](../pliron-backend-pivot-plan.md)).
 
 ## Where this stands against the architecture
 
@@ -48,7 +49,8 @@ The lowering through the dialects is a second path beside
 `crates/mojito-pliron/src/lower`, chosen by an option and checked against
 it. It is still step 2's migration bridge, not a new waist: MIR stays the
 handoff, the VM stays the oracle, and the MIR-to-LLVM lowering stays the
-production path. Retiring that lowering is step 5's decision.
+production path. Step 5 retires it: R3255 (W1.31) makes the dialect path
+production, and R3257 (W1.33) deletes the other.
 
 ## Decisions
 
@@ -319,8 +321,10 @@ production path. Retiring that lowering is step 5's decision.
 
 ## Exit criteria
 
-Step 3 is done, and step 4 may start once Pliron's bytecode question is
-settled, when:
+Step 3 is done when 1, 2, 4, and 5 hold. Criterion 3 stays recorded as unmet,
+and R3251 (W1.27) judges it at the same limits once the elaborator hands the
+lowering its module. Step 5 comes next, not step 4, and needs none of these
+to start. The criteria:
 
 1. every `assets/ok` fixture with a parity row lowers through the dialect
    pipeline with no named refusal and passes the legality check;
@@ -363,7 +367,8 @@ Depends.
 | Casts between passes | R3220 (landed 2026-12-17) | A value has one cast to each type its readers need, written where the value is defined, as MLIR's driver materializes one, and no cast is of another cast (`llvm_lowering_utils::{cast, replace_uses}`). A reader whose lowering asks no more of an operand than its LLVM type, or its scalar, reads the value itself (`kgen_to_llvm/operand_reads.rs`), where MLIR writes the cast. ×16 peaks at 247,648 ops, 18,117 of them casts, and the focused lane measures 1.53 time and 1.13 heap, so the heap half of criterion 3 is met there. Over 539 programs at `O0` the object files are byte-identical (§Measurement, "What R3220 saved"). |
 | Nested passes | R3221 (landed 2026-12-17) | `lower-pop-to-llvm`, `lower-control-flow`, the op legality check, and `reconcile-unrealized-casts` run as one group on each `llvm.func` (`kgen_to_llvm::on_each_function`), so none changes the module. `pop.external_call` converts in `lower-global-pop-to-llvm` (`lower_global_pop_to_llvm/externs.rs`), as upstream's does, and that pass declares `mjrt_trap` for the checks `lower-pop-to-llvm` will write (`lower_pop_to_llvm::traps`). ×16 lowers in 680 ms rather than 731. The group does not gather a function's ops (§Measurement, "What R3221 saved"). Over 272 programs at `O0` the object files are byte-identical. |
 | One legality walk | R3222 (landed 2026-12-17) | `llvm-legality-ops` is gone: `legality::LeftoverOpFirst` looks for a leftover op only once `reconcile-unrealized-casts` or `llvm-legality` refuses, so a refusal keeps its words. `llvm-legality` runs before `convert-debuginfo-to-llvm`, so it also keeps its source location. ×16 lowers in 657 ms rather than 682 (§Measurement, "What R3222 saved"). |
-| Step 5's stages | R3218 | Plan the stages that end the import from MIR, and file them. |
+| Step 5's stages | R3218 (landed 2026-12-17) | The stages that end the import from MIR, W1 to W5 of `docs/pliron-backend-pivot-plan.md`, filed on the roadmap's `waist` track. The concrete import ends at R3250 (W1.26). |
+| Small programs | R3225 | Export a declaration only when a type asks for it, then the next fixed costs. |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 | Measure how uniform the hand-written definitions are; decide. |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -701,7 +706,7 @@ of it, where the budget is 0.20:
 
 | Cause | ms | Share of the MIR lowering | Entry |
 |---|---|---|---|
-| The import from MIR, which upstream's pipeline has no counterpart for | 138 | 0.28 | R3218 |
+| The import from MIR, which upstream's pipeline has no counterpart for | 138 | 0.28 | R3250 (W1.26) |
 | The one legality walk, which the MIR path has no counterpart for | 26 | 0.05 | none: the check of the finished module |
 | The final verification, beyond the MIR path's 110 ms | 28 | 0.06 | none: Pliron's one op arena |
 | `convert-debuginfo-to-llvm` | 24 | 0.05 | R3223 |
@@ -714,7 +719,8 @@ of it, where the budget is 0.20:
   saved"). Copying the module to gather it costs more than the 28 ms it
   saves, so no entry owns the cause.
 - **The import alone is over the budget**, so criterion 3 cannot be met
-  while the path builds its module from MIR.
+  while the path builds its module from MIR. Ending the import is not enough
+  on the corpus ("Without the import").
 
 The rows sum to 166 ms; the rest is between the phases.
 
@@ -728,9 +734,30 @@ budget of 1.30:
 - Nine of the thirteen inputs are still over 1.30 on their own. In the two
   looked into, the casts are not the cause. On `hello`, at 2.63, the import
   takes 605 KiB and the type converter's copy of the module's declarations
-  271, where the whole MIR lowering takes 442 (R3218). `trait_defaults`, at
+  271, where the whole MIR lowering takes 442 (R3250 and R3225). `trait_defaults`, at
   1.75, holds 18,190 ops at its peak, 1,377 of them casts, so it would pass
   the arena's doubling at 16,384 without them.
+
+### Without the import
+
+R3218's planning ran both paths again on 2026-12-17 and subtracted the
+`import` phase from the dialect path's time. The last column is a projection,
+not a measurement, and its ratios of today's path differ a little from the
+tables above:
+
+| Input | Time ratio | Less the import |
+|---|---|---|
+| `trait_defaults` ×16 | 1.36 | 1.07 |
+| `trait_defaults` ×32 | 1.39 | 1.12 |
+| `hello` | 2.01 | 1.50 |
+| `add` | 1.94 | 1.48 |
+| `stdlib_heavy` | 1.55 | 1.20 |
+| Focused lane, thirteen inputs summed | 1.39 | 1.10 |
+| Every twelfth `assets/ok` fixture, 174 summed | 1.62 | 1.245 |
+
+- The focused lane would pass the 1.20 limit, and the corpus would not.
+- Only 22 of the 174 would pass on their own, so small programs' fixed cost
+  has an entry apart from the import (R3225).
 
 ### The step 3 decision
 
@@ -738,7 +765,7 @@ Exit criterion 3 is **not met**: its memory half is, on the focused lane
 and, by its largest input, on the corpus aggregate, and its time half is
 not, on either lane. It stands as written: the passing whole-compile ratio
 is recorded beside it, not in its place. The time half is out of reach
-until R3218's stages end the import. Without its two stress inputs the
+until R3250 (W1.26) ends the import, and R3251 (W1.27) judges both halves then. Without its two stress inputs the
 corpus was at 1.89 in heap at R3216 and has not been measured since.
 
 ### Reproducing

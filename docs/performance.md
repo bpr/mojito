@@ -2226,4 +2226,4 @@ scalar: 1.50 and 1.14. R3221 ran the three passes upstream nests on one
 function at a time: 1.38 and 1.14. R3222 walked the finished module for
 legality once rather than twice: 1.35 and 1.14, with the focused lane not
 run again. Of what is left, the import from MIR is 0.28 in time, more than
-the budget allows in all (R3218).
+the budget allows in all (R3250 ends it, and R3251 then judges the budget).

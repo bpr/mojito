@@ -616,7 +616,8 @@ goal, pursued in stages over a long horizon
 described in this document are where the code stands, not an argument that
 the distance from Mojo is right. Whether MLIR — or any backend IR — becomes the compiler's
 internal layer is one of those staged questions
-(`docs/pliron-backend-pivot-plan.md`), no longer a standing exclusion.
+(`docs/pliron-backend-pivot-plan.md`, the roadmap's `waist` track), no longer
+a standing exclusion.
 
 What the current pass does not attempt is scope, not architecture: it targets
 single-threaded CPU language semantics and leaves out parallelism, distributed
@@ -697,9 +698,9 @@ source -> Compiler -> ownership-verified, post-drop verified MIR
 Pliron does not replace Mojito MIR in the current architecture: it is an
 optional lowering, verification, transformation, and optimization framework
 below the serialized MIR handoff. Making it a required IR framework is an
-open, staged decision (`docs/pliron-future.md`,
-`docs/pliron-backend-pivot-plan.md`), and until a stage lands the contract
-here is the rule. A backend consumes `MirProgram`; it does not import AST,
+staged decision (`docs/pliron-future.md`,
+`docs/pliron-backend-pivot-plan.md`, the roadmap's `waist` track), and until
+its commitment point lands (R3256) the contract here is the rule. A backend consumes `MirProgram`; it does not import AST,
 HIR, checker, ownership, or call-binding policy. The native interface accepts a
 `&MirProgram`, a target description, and an output kind, and returns textual
 IR, bitcode, an object, or an executable plus structured diagnostics;
@@ -778,9 +779,9 @@ concrete program `mojito_pliron::compile` lowers (each body upstream's
 MIR text, which no phase consumes
 and which replaces nothing until a migration stage lands
 ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). That policy governs
-the backend as it exists. The `mojito.semantic`/`mojito.core`/`mojito.abi` dialects in
-`docs/pliron-backend-pivot-plan.md` would supersede it, and only a landed
-migration stage does so. Every custom operation needs textual syntax, a
+the backend as it exists. The stages of
+`docs/pliron-backend-pivot-plan.md`, which make the same dialects the waist,
+would supersede it, and only a landed stage does so. Every custom operation needs textual syntax, a
 verifier, negative coverage, and a total conversion rule; LLVM
 emission rejects any residual illegal operation. Missing Pliron facilities
 are upstreamed as narrowly scoped patches rather than accumulating an

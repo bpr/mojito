@@ -5,16 +5,17 @@ added 2026-09-16, its generator recommendation revised 2026-09-17, its
 check-order statements brought up to date 2026-09-30, the investigation
 reopened 2026-11-09 (see "Direction" below), and its Pliron-side work
 taken up 2026-12-11 ("Pliron-side work" below). The goal it serves — an implementation that resembles Mojo's
-own — is settled (`docs/architecture.md`); what stays unscheduled is this
-document's particular staging of it. The staging that is scheduled, with MIR
-rather than Pliron as the parametric IR, is
-[`docs/parametric-mir-plan.md`](parametric-mir-plan.md); its tasks are the
-checkboxes in [`docs/roadmap.md`](roadmap.md), track `pmir`.
+own — is settled (`docs/architecture.md`). Its staging is scheduled: the
+`dialect` and `lowering` tracks of [`docs/roadmap.md`](roadmap.md) hold steps 2
+and 3 below, and the `waist` track step 5. The earlier staging, with MIR rather
+than Pliron as the parametric IR, is
+[`docs/parametric-mir-plan.md`](parametric-mir-plan.md), track `pmir`.
 
 **Companion document.**
 [`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md) decides how
 Pliron could become the required IR framework *below* `CheckedProgram`, and
-stages that migration (A0–A7, commitment point A4). This document asks the
+stages that migration (A0 and A1, then W1 to W5, commitment point R3256 (W1.32)).
+This document asks the
 question that plan deliberately leaves out: what would it take for Pliron to be
 to Mojito what MLIR is to Mojo, *including above the waist*, and in what order
 should the work happen. The two agree on keeping the AST and `CheckedProgram`;
@@ -40,7 +41,9 @@ is reopened (2026-11-09).
 The measured obstacle is unchanged: the Stage A1 bridge failed its overhead
 budget on the canonical-text round trip
 ([`docs/non-goals.md`](non-goals.md)). The reopened investigation therefore
-starts there, in this order:
+starts there. The steps run 1, 2, 3, 5, 4: step 5 needs no bytecode until its
+last stage (R3218, 2026-12-17), and the numbers stay because other documents
+cite them.
 
 1. A canonical form without a reparse. Pliron 0.20.0 already has one: clone
    into a fresh context, then print (pliron#309). Equality checks need no text
@@ -71,17 +74,20 @@ starts there, in this order:
    checked against it. Its decisions, exit criteria, and slices are in
    [`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), its
    slices in the roadmap's `lowering` track.
-4. A Pliron bytecode, so packages can hold dialect IR.
-5. Moving the waist, in the stages of
-   [`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md),
-   extended with the parametric layer that plan lacks.
+4. A Pliron bytecode, so packages can hold dialect IR. Stage W5 of step 5 is
+   its only reader, so it comes after the other stages. R3288 (W5.1) waits on a
+   Pliron release that carries one.
+5. Moving the waist, in stages W1 to W5 of
+   [`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md), from the
+   native lowering upward, its parametric layer included. The slices are the
+   roadmap's `waist` track. W1 has the elaborator hand the lowering
+   `kgen.func` ops, which ends step 3's import of concrete bodies.
 
 Data layout without LLVM, object emission through `pliron-llvm`, and tooling
 can proceed in parallel; parallel passes come last. Generic pieces go to
 Pliron upstream as narrow additions rather than a fork; Mojo-specific passes,
-including the elaborator, stay in Mojito. None of this is scheduled until it
-has roadmap entries, and until a stage lands, the MIR waist contract in
-`docs/architecture.md` remains the rule.
+including the elaborator, stay in Mojito. Until R3256 (W1.32) lands, the MIR waist
+contract in `docs/architecture.md` remains the rule.
 
 ### Pliron-side work (taken up 2026-12-11)
 
@@ -803,13 +809,14 @@ alone.
 
 - The pivot plan is right that parser-direct-to-Pliron would discard useful
   seams, and this assessment does not reopen it.
-- The pivot plan's commitment point (A4) is below `CheckedProgram`, so it can
-  proceed without the front-end change, and the front-end change can proceed
-  without it. They are independent, and the front-end change is cheaper.
-- The parametric layer is missing from the pivot plan's dialect design. If the
-  pivot lands first, `mojito.semantic` will need it added rather than designed
-  in, because monomorphization currently happens above the waist in elaboration
-  and below it in `native::mono`.
+- The pivot plan's commitment point, R3256 (W1.32), is below `CheckedProgram`. The
+  front-end change it was independent of has landed, so generators reach the
+  plan parametric.
+- The pivot plan lacked a parametric layer when this was written. Since
+  2026-12-17 it has one: `kgen.generator` bodies, which W1's elaborator clones
+  and W2's passes rewrite, in place of `mojito.semantic` and `mojito.core`.
+- What the pivot plan still leaves between Mojito and upstream, a checked
+  program beside the IR and types stored twice, R3287 (W4.12) plans.
 
 ## Sources
 

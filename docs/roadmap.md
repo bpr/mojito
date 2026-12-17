@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3225**.
+Next free ID: **R3291**.
 
 ## Ordered Work
 
@@ -1202,7 +1202,8 @@ Pliron dialect conversions, from the concrete program as `kgen.func` ops to
 Pliron's `llvm` dialect, beside the MIR-to-LLVM lowering in
 `crates/mojito-pliron/src/lower` and checked against it. The decisions,
 exit criteria, and slices are in `docs/notes/dialect-lowering.md`. The
-MIR-to-LLVM lowering stays the production path; retiring it is step 5's.
+MIR-to-LLVM lowering stays the production path; the `waist` track retires
+it (R3255, R3257).
 
 Where concrete MIR's shape differs from upstream's, a `lowering` session
 carries the difference as a `mojito` op, type, or attribute and lists it in
@@ -1216,31 +1217,26 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3218 The lowering through the dialects imports its module from MIR,
-  where upstream's reads the IR its elaborator built, and no entry owns the
-  stages that would end the import**
+- [ ] **R3225 A small program's lowering through the dialects pays for
+  declarations it never reads**
 
-  The import is work only a path beside MIR does. On `trait_defaults` ×16
-  it takes 138 ms, 0.28 of the whole MIR-to-LLVM lowering, where exit
-  criterion 3 of `docs/notes/dialect-lowering.md` allows the dialect path
-  0.20 over it in all. The criterion cannot be met while the import stays.
-  - `docs/pliron-future.md` makes moving the waist its step 5, in the
-    stages of `docs/pliron-backend-pivot-plan.md`, "extended with the
-    parametric layer that plan lacks". Neither has roadmap entries.
-  - This entry is the planning alone: write that extension, beginning with
-    the stage that has the elaborator hand the lowering `kgen.func` ops,
-    and file each stage as entries of one session each.
-  - The plan says which stage ends the import, and whether criterion 3 is
-    judged before it.
-  - Probe: small programs pay the import in heap too. On
-    `benchmarks/compile/hello.mojo` it takes 605 KiB, and the type
-    converter's copy of the declarations 271, where the whole MIR-to-LLVM
-    lowering takes 442: the program's ratio is 2.63.
-  - Step 4, a Pliron bytecode for packages, comes first in that document.
-    The plan says which stages need it.
-  - Found while landing R3216 (2026-12-17).
+  Slice W1.1 of `docs/pliron-backend-pivot-plan.md`.
+  - `TypeConverter::from_module`
+    (`crates/mojito-pliron/src/kgen_to_llvm/type_converter.rs`) exports
+    every declaration of the module back to MIR before any type is lowered.
+    Export one when a type first asks for it.
+  - Then take the next largest costs, `lower-kgen-to-llvm` and
+    `guard-pointer-offsets`, as a profile orders them.
+  - Probe: on `benchmarks/compile/hello.mojo` the converter's copy takes 271
+    KiB of heap, where the whole MIR-to-LLVM lowering takes 442.
+  - Probe: with the import phase subtracted, every twelfth `assets/ok`
+    fixture still sums to 1.245 times the MIR lowering's time. The limit is
+    1.20 (`docs/notes/dialect-lowering.md`, "Without the import").
+  - Measure with `scripts/bench-pliron-dialect run --comparison lowering`,
+    less its `import` phase.
+  - Done when that sum is at most 1.15, or each cause left is filed.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3223 Pliron does not unique locations, so the lowering's ops hold
   `#mojito.uniqued_loc`**
@@ -1289,6 +1285,932 @@ release carries it.
     `legality.rs`.
   - Waits on a Pliron release carrying #337.
   - Depends on R3187.
+  - Model: Opus, Not Planned.
+
+### Move The Waist To The Dialects
+
+Track: `waist`.
+
+Step 5 of `docs/pliron-future.md`: the passes, the elaborator, the VM, and
+the ownership checks move from MIR to the dialects, from the native lowering
+upward, until the checked program lowers straight to `lit` and nothing is
+imported from MIR. The design, the decisions, and one table per stage are in
+[`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md), and each
+entry names its slice there.
+
+- Stage W1 has the elaborator hand the lowering `kgen.func` ops. The import
+  of concrete bodies ends at R3250, and R3251 then judges step 3's time
+  and heap limits.
+- W2 moves the passes over generators, W3 ownership and drops, and W4 the
+  lowering of the checked program. W5 alone needs a Pliron bytecode.
+- A slice ports one pass or construct and moves the import above it, so the
+  path stays whole and its object files can be compared with the MIR path's.
+  "Unchanged" means byte-identical at `O0` over the session's chosen
+  fixtures. `tests/heavy/dialect_path.rs` covers the corpus in the nightly
+  gate.
+- Two copies of a pass exist from its port to R3263. A fix in between goes
+  in both, and the cases they share catch a miss.
+- MIR stays the waist, and `docs/architecture.md`'s contract the rule, until
+  R3256.
+- R3241, R3252, and R3256 wait on the owner's word for a crate edge
+  or a dependency (`AGENTS.md`, "Workspace Layout"). The owner deletes the
+  bullet to approve it.
+
+A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
+`dialect` track. A change that would close one goes on the `mojo-shape`
+track.
+
+- [ ] **R3226 The dialect path imports the concrete program only after its
+  last MIR pass, so no pass can run on `kgen.func`**
+
+  Slice W1.2 of `docs/pliron-backend-pivot-plan.md`.
+  - `CompiledProgram::concrete_mir` (`src/compiler.rs`) runs the elaborator,
+    the symbol passes, the post-elaboration pipeline, the source-location
+    resolution, and the final checks as one step. Split it so the program
+    before a named pass can be taken, with both the optimizing pipeline and
+    `MANDATORY_PIPELINE`, which runs when the pre-elaboration passes are
+    off.
+  - Give `crates/mojito-dialect/src/transforms/` its pass registry and its
+    test harness: each `tests/mir_passes/<pass>` case is imported, run,
+    exported, and compared with the same `.expected` file.
+  - Port `FINAL_SYMBOL_PASSES` and `MANDATORY_SYMBOL_PASSES`
+    (`dead_arguments.rs` and `dead_symbols.rs` in
+    `crates/mojito-analysis/src/analysis`), the resolution of
+    `kgen.source_loc` (`crates/mojito-mir/src/mir/source_locations.rs`), and
+    the check in `SpecializedProgram::translated`.
+  - Make `import_concrete_for_lowering` and `kgen_to_llvm::lower_native`
+    read the earlier program.
+  - Probe: `assets/ok/debug_assert_default_mode.mojo` and
+    `assets/ok/reflection_source_location.mojo` do not re-import from the
+    elaborator's raw output. The likely cause is a `kgen.source_loc` not yet
+    folded.
+  - Done when the import sits above the final symbol passes, the object
+    files are unchanged, and both probes round-trip.
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3227 `cse` runs on MIR alone, so the dialect path cannot import its
+  module above it**
+
+  Slice W1.3 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `cse.rs` (`crates/mojito-analysis/src/analysis`) to
+    `crates/mojito-dialect/src/transforms/`, for `kgen.generator` and
+    `kgen.func` alike, as upstream nests it on both.
+  - Its effect queries read the effects each dialect op declares
+    (`crates/mojito-dialect/src/effects.rs`).
+  - Done when its 9 cases under `tests/mir_passes/cse` match through the
+    dialects and the import sits above the last `cse`, with the object files
+    unchanged.
+  - Depends on R3226 (W1.2).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3228 `canonicalize`'s folds of single ops run on MIR alone**
+
+  Slice W1.4 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `canonicalize.rs` and `fold.rs`
+    (`crates/mojito-analysis/src/analysis`), less the region folds of
+    `canonicalize/hlcf.rs`, as fold hooks of the ops where upstream has
+    them.
+  - The harness lists by name each of the 71 `tests/mir_passes/canonicalize`
+    cases that needs a region fold. R3229 (W1.5) empties the list.
+  - Done when every case not on that list matches through the dialects.
+  - Depends on R3227 (W1.3).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3229 `canonicalize`'s folds of regions run on MIR alone, so the
+  dialect path cannot import its module above it**
+
+  Slice W1.5 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs`: the
+    folds of `hlcf.if`, `hlcf.loop`, `hlcf.match`, the compile-time region
+    ops, and `lit.try`.
+  - Pliron's own SCCP, mem2reg, and CFG simplification work on a CFG, so
+    none of them serves a region.
+  - Done when all 71 cases match with no list left and the import sits above
+    the last `canonicalize`, with the object files unchanged.
+  - Depends on R3228 (W1.4).
+  - Model: Fable, Planned.
+
+- [ ] **R3230 `sccp` runs on MIR alone, so the dialect path cannot import
+  its module above it**
+
+  Slice W1.6 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `sccp.rs` (`crates/mojito-analysis/src/analysis`) to
+    `crates/mojito-dialect/src/transforms/`, for `kgen.generator` and
+    `kgen.func` alike, as upstream nests it on both.
+  - Done when its 21 cases under `tests/mir_passes/sccp` match through the
+    dialects and the import sits above `sccp`, with the object files
+    unchanged.
+  - Depends on R3229 (W1.5).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3231 `mem-2-reg` runs on MIR alone, so the dialect path cannot
+  import its module above it**
+
+  Slice W1.7 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `mem2reg.rs`, less `lower_arg_conventions`, and the use lists of
+    `pointer_uses.rs` (`crates/mojito-analysis/src/analysis`) to
+    `crates/mojito-dialect/src/transforms/`, for `kgen.generator` and
+    `kgen.func` alike, as upstream nests it on both.
+  - Done when its 36 cases under `tests/mir_passes/mem-2-reg` match through
+    the dialects and the import sits above the last `mem-2-reg`, with the
+    object files unchanged.
+  - Depends on R3230 (W1.6).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3232 `sroa` runs on MIR alone, so the dialect path cannot import
+  its module above it**
+
+  Slice W1.8 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `sroa.rs` and what it reads of `scan.rs`
+    (`crates/mojito-analysis/src/analysis`) to
+    `crates/mojito-dialect/src/transforms/`, for `kgen.generator` and
+    `kgen.func` alike, as upstream nests it on both.
+  - The seam then passes four ported passes at once, since `sroa`,
+    `mem-2-reg`, and `canonicalize` run twice behind the inliner.
+  - With the pre-elaboration passes off it sits directly behind
+    `always-inline`.
+  - Done when its 25 cases under `tests/mir_passes/sroa` match through the
+    dialects and the import sits directly behind `automatic-inline`, with
+    the object files unchanged.
+  - Depends on R3231 (W1.7).
+  - Model: Fable, Planned.
+
+- [ ] **R3233 `simplify-cf` and `hoist-trivial-invariants` run on MIR alone,
+  so the inliner's nested pipeline cannot run on the dialects**
+
+  Slice W1.9 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `simplify_cf.rs` and `hoist_trivial_invariants.rs`
+    (`crates/mojito-analysis/src/analysis`) to
+    `crates/mojito-dialect/src/transforms/`.
+  - Both run only inside `AUTOMATIC_INLINE_PIPELINE`, so the import does not
+    move yet.
+  - Done when their 13 and 4 cases under `tests/mir_passes` match through
+    the dialects.
+  - Depends on R3232 (W1.8).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3234 `stack-reuse` runs on MIR alone, so the inliner's nested
+  pipeline cannot run on the dialects**
+
+  Slice W1.10 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `stack_reuse.rs` (`crates/mojito-analysis/src/analysis`) to
+    `crates/mojito-dialect/src/transforms/`, on the use lists R3231 (W1.7)
+    ported.
+  - It runs only inside `AUTOMATIC_INLINE_PIPELINE`, so the import does not
+    move yet.
+  - Done when its 12 cases under `tests/mir_passes/stack-reuse` match
+    through the dialects.
+  - Depends on R3232 (W1.8).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3235 The inliner prices and splices a callee on MIR alone**
+
+  Slice W1.11 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `inline_cost` and the splice of a straight-line callee from
+    `crates/mojito-analysis/src/analysis/inline_parametric/splice.rs`.
+  - The splice clones the callee's region with Pliron's `clone_region_into`,
+    as upstream's inliner clones it, and locates each op at the call site as
+    today's does.
+  - The harness lists by name each `tests/mir_passes/automatic-inline` case
+    whose splice needs a region, an early return, or an error edge. R3236
+    (W1.12) empties the list.
+  - Done when every callee of the chosen fixtures costs what it costs on MIR
+    and every case not on that list is spliced alike.
+  - Depends on R3226 (W1.2).
+  - Model: Fable, Planned.
+
+- [ ] **R3236 The inliner's splice of a callee with regions, early returns,
+  or a raise runs on MIR alone**
+
+  Slice W1.12 of `docs/pliron-backend-pivot-plan.md`.
+  - Port the rest of
+    `crates/mojito-analysis/src/analysis/inline_parametric/splice.rs`:
+    region callees, the single-exit scope an early return needs, and the
+    edges of a raising callee.
+  - Done when every `tests/mir_passes/automatic-inline` case is spliced
+    alike, with no list left.
+  - Depends on R3235 (W1.11).
+  - Model: Fable, Planned.
+
+- [ ] **R3237 `automatic-inline` runs on MIR alone, so the dialect path
+  cannot import its module above it**
+
+  Slice W1.13 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `crates/mojito-analysis/src/analysis/automatic_inline.rs`: the
+    bottom-up walk of the call graph, the nested
+    `AUTOMATIC_INLINE_PIPELINE`, and `always-inline`, which runs in its
+    place with the pre-elaboration passes off.
+  - Record the heap peak and the pass's time on `trait_defaults` ×16 in
+    `docs/notes/dialect-lowering.md`. Pliron's op arena doubles at 262,144
+    ops, and that input already peaks near 249,000.
+  - If the arena doubles, take upstream's order of work first, which drops
+    each dead instance before the inliner.
+  - Done when its 13 cases match through the dialects and the import sits
+    above it, with the object files unchanged.
+  - Depends on R3233 (W1.9), R3234 (W1.10), R3236 (W1.12).
+  - Model: Fable, Planned.
+
+- [ ] **R3238 The passes between the elaborator and the inliner run on MIR
+  alone, so the import cannot reach the elaborator**
+
+  Slice W1.14 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `lower_arg_conventions` (`mem2reg.rs`) and
+    `ELABORATED_SYMBOL_PASSES` (`duplicate_functions.rs` and
+    `dead_symbols.rs`) from `crates/mojito-analysis/src/analysis`, and
+    `load_register_passable_operands`
+    (`crates/mojito-mir/src/mir/call_addresses.rs`).
+  - `lower-memory` opens both concrete pipelines. Check that it changes no
+    body of the elaborator's output the dialects can hold, and list each one
+    it does change. Do not port it if there is none.
+  - Done when the 13 `lower-arg-conventions`, 2
+    `eliminate-duplicate-functions`, and 1 `eliminate-dead-symbols` cases
+    match through the dialects and the import sits directly behind the
+    elaborator, with the object files unchanged.
+  - Depends on R3237 (W1.13).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3239 `scalar.cast` has no dialect op, so a package body that holds
+  one cannot be imported**
+
+  Slice W1.15 of `docs/pliron-backend-pivot-plan.md`.
+  - `MirInstr::ScalarCast` is `Family::Absent` in
+    `crates/mojito-dialect/src/inventory.rs`, since `lower-lit` writes every
+    other one as its `__bool__` body. The test of a symbolic `Scalar[dtype]`
+    stays for the elaborator.
+  - Upstream inlines a `pop.cast` there (`POPOps.td`, `POP_CastOp`).
+    Register the form in the inventory, the import, and the export.
+  - Probe: 4 of the standard library's 2,451 finished bodies hold one. They
+    refuse 1,985 of 2,086 fixtures when the package each reaches is imported
+    whole.
+  - Done when the four bodies round-trip.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3240 A module holds only a program's own generators, so an
+  elaborator over it finds no package body**
+
+  Slice W1.16 of `docs/pliron-backend-pivot-plan.md`.
+  - `import_function` (`crates/mojito-dialect/src/import.rs`) looks a
+    declaration up in the program's own functions. A package body's is found
+    by `MirDeclarations::function`.
+  - Let a module take one more generator after it is built, so each package
+    body is imported when the elaboration first reaches it, as upstream
+    materializes one on first use.
+  - Probe: 15 library bodies do not disassemble when imported alone,
+    probably for want of their callees.
+  - Done when a package body is imported on demand and the 15 import beside
+    their callees, or each one left is explained.
+  - Depends on R3239 (W1.15).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3241 The elaborator reads and writes MIR, so every instance is
+  built there and imported again**
+
+  Slice W1.17 of `docs/pliron-backend-pivot-plan.md`.
+  - Add `crates/mojito-native/src/native/elaborate.rs`, behind a `dialect`
+    feature: the worklist, instance keys and names, and an instance made as
+    upstream's elaborator makes one, a new `kgen.func` whose body is a clone
+    of the generator's region (`Elaborator.cpp`, `cloneInto`).
+  - It rewrites direct calls and refuses every other construct by name.
+  - Share what `crates/mojito-native/src/native/mono` decides without
+    reading a body: `availability`, `catalog`, `infer`, `instances`,
+    `unify`, `bodies`, and the key, application, and layout tables of
+    `mono.rs`.
+  - Emitting ops from `mono` through the import's builders is rejected. It
+    would move the import and not end it.
+  - Run it over the corpus once, write the census of its refusals into
+    `docs/pliron-backend-pivot-plan.md`, and correct R3242 (W1.18) to R3249
+    (W1.25) from it.
+  - Done when the instances of fixtures with no parameters export to the
+    text `mono` prints and the census is written.
+  - Waits on the owner's approval of the crate edge from `mojito-native` to
+    `mojito-dialect`.
+  - Depends on R3240 (W1.16).
+  - Model: Fable, Planned.
+
+- [ ] **R3242 The elaborator over `kgen.func` refuses a parameter use in a
+  type, an attribute, or a constant**
+
+  Slice W1.18 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `substitute.rs`, `equiv.rs`, and the specializer's
+    `substituted`, `rewrite_blocks`, and `answer_param_constants` in
+    `crates/mojito-native/src/native/mono`.
+  - Rewrite each use on the cloned ops, as upstream rewrites the ops its
+    `ParameterUseDefGraph` lists.
+  - Done when generic functions over scalars elaborate to `mono`'s text.
+  - Depends on R3241 (W1.17).
+  - Model: Fable, Planned.
+
+- [ ] **R3243 The elaborator over `kgen.func` refuses an instance of a
+  struct and its lifecycle members**
+
+  Slice W1.19 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of the specializer's `discover_structs`,
+    `expand_by_type_drops`, and `expand_by_type_copies` in
+    `crates/mojito-native/src/native/mono`.
+  - Done when `benchmarks/compile/collections_many.mojo` has no refusal of
+    this kind.
+  - Depends on R3242 (W1.18).
+  - Model: Fable, Planned.
+
+- [ ] **R3244 The elaborator over `kgen.func` refuses a `comptime if` or
+  `comptime for`**
+
+  Slice W1.20 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `select.rs` and `unroll.rs` in
+    `crates/mojito-native/src/native/mono`.
+  - Done when the `comptime_if` and `comptime_for` fixtures elaborate to
+    `mono`'s text.
+  - Depends on R3242 (W1.18).
+  - Model: Fable, Planned.
+
+- [ ] **R3245 The elaborator over `kgen.func` refuses a call through a
+  trait's requirement and a `rebind`**
+
+  Slice W1.21 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `rebind.rs` and `symbolic.rs`, and the specializer's
+    witness lookups, in `crates/mojito-native/src/native/mono`.
+  - Done when `benchmarks/compile/trait_defaults.mojo` elaborates to
+    `mono`'s text.
+  - Depends on R3243 (W1.19).
+  - Model: Fable, Planned.
+
+- [ ] **R3246 The elaborator over `kgen.func` refuses a compile-time
+  application and a layout query**
+
+  Slice W1.22 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of the specializer's `demand_application`,
+    `lowered_fragment`, `verified_fragment`, and `demand_layout` in
+    `crates/mojito-native/src/native/mono`.
+  - Each fragment is exported to MIR for the VM until R3254 (W1.30).
+  - Done when the compile-time evaluation fixtures elaborate to `mono`'s
+    text.
+  - Depends on R3242 (W1.18).
+  - Model: Fable, Planned.
+
+- [ ] **R3247 The elaborator over `kgen.func` refuses a pack and a spread**
+
+  Slice W1.23 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `spread.rs` and `gather.rs` in
+    `crates/mojito-native/src/native/mono`.
+  - Done when the variadic fixtures elaborate to `mono`'s text.
+  - Depends on R3243 (W1.19).
+  - Model: Fable, Planned.
+
+- [ ] **R3248 The elaborator over `kgen.func` refuses a nested function, a
+  closure, and a function value**
+
+  Slice W1.24 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of the specializer's `instantiate_nested_bodies`,
+    `function_value_instance`, and `apply_nested_generator` in
+    `crates/mojito-native/src/native/mono`.
+  - Done when the closure fixtures elaborate to `mono`'s text.
+  - Depends on R3243 (W1.19).
+  - Model: Fable, Planned.
+
+- [ ] **R3249 The elaborator over `kgen.func` drops no removed argument and
+  reports a failed instance without its notes**
+
+  Slice W1.25 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of the specializer's `drop_removed_arguments`, its erased
+    slots and allocations, and `failure.rs` in
+    `crates/mojito-native/src/native/mono`.
+  - An elaboration error keeps its words, its location, and the
+    instantiation notes `mono` gives it.
+  - Done when no chosen fixture is refused and each failing one reports what
+    `mono` reports.
+  - Depends on R3244 (W1.20), R3245 (W1.21), R3246 (W1.22), R3247 (W1.23),
+    R3248 (W1.24).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3250 The lowering through the dialects still imports its concrete
+  program from MIR**
+
+  Slice W1.26 of `docs/pliron-backend-pivot-plan.md`.
+  - Make `--native-lowering dialects` elaborate the imported generators and
+    run the ported passes on the result, in both pipelines.
+  - Delete `import_concrete_for_lowering`
+    (`crates/mojito-dialect/src/import.rs`), whose phase takes 138 ms on
+    `trait_defaults` ×16 and 605 KiB on `benchmarks/compile/hello.mojo`.
+  - This ends the import of concrete bodies. Generators are still imported,
+    once per template, until W4.
+  - Move the concrete half of `tests/heavy/round_trip.rs` to the
+    elaborator's output.
+  - Done when no fixture of `conformance/pliron-parity.tsv` is refused that
+    the old path lowered and the function has no caller left.
+  - Depends on R3238 (W1.14), R3249 (W1.25).
+  - Model: Fable, Planned.
+
+- [ ] **R3251 Whether the lowering through the dialects meets its time and
+  heap limits is not known without the import**
+
+  Slice W1.27 of `docs/pliron-backend-pivot-plan.md`.
+  - Judge exit criterion 3 of `docs/notes/dialect-lowering.md` at its
+    limits, 1.20 in time and 1.30 in heap, on the focused and corpus lanes.
+  - Compare the module in hand to a verified `llvm` module with
+    `crates/mojito-pliron/src/lower` from its `LoweredMir`.
+  - Record beside it both whole paths from the drop-elaborated program they
+    share, the import of generators included, so no cost is hidden by where
+    the timing starts.
+  - Done when both lanes are recorded there and the criterion is met, or
+    each cause left is filed and named in the Depends bullet of R3255
+    (W1.31).
+  - Depends on R3225 (W1.1), R3250 (W1.26).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3252 The VM loads MIR alone, so no `kgen.func` can run**
+
+  Slice W1.28 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `LoadedProgram::load` and its decoders
+    (`crates/mojito-vm/src/machine/load.rs`) for bodies with no region,
+    behind a `dialect` feature.
+  - It is upstream's `FunctionIRBytecode::compile`, which compiles a
+    `kgen.func`'s region for its interpreter. The VM's own `Op` form does
+    not change.
+  - Done when each such body of the chosen fixtures loads to the `Op`s the
+    MIR loader gives.
+  - Waits on the owner's approval of the crate edge from `mojito-vm` to
+    `mojito-dialect`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3253 The VM's dialect loader refuses a body with regions or
+  vectors**
+
+  Slice W1.29 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `crates/mojito-vm/src/regions.rs`, whose cursor walks
+    `MirBlock`s, and of `crates/mojito-vm/src/machine/vector.rs`.
+  - Done when every body of the chosen fixtures loads to the `Op`s the MIR
+    loader gives.
+  - Depends on R3252 (W1.28).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3254 `run` and every compile-time fragment still execute MIR**
+
+  Slice W1.30 of `docs/pliron-backend-pivot-plan.md`.
+  - Under the `dialect` feature, load the dialect elaborator's output for
+    `run`, and each compile-time application's fragment without exporting
+    it.
+  - Compile-time evaluation runs `Canonicalizer`, `SROA`, `Mem2Reg`, and
+    `CSE` over a fragment upstream at `-O0` (`Elaborator.cpp`,
+    `compileIfNecessary`). Say whether Mojito should.
+  - Done when the chosen fixtures print and trap alike and `run` takes at
+    most 1.10 times as long as today.
+  - Depends on R3250 (W1.26), R3253 (W1.29).
+  - Model: Fable, Planned.
+
+- [ ] **R3255 Native production lowers from MIR, though the dialect path
+  does the same work**
+
+  Slice W1.31 of `docs/pliron-backend-pivot-plan.md`.
+  - Make `NativeLowering::Dialects` the default of `compile` and `run
+    --backend pliron`.
+  - An unmet criterion 3 blocks this on purpose. The MIR lowering stays in
+    production until it is met.
+  - Done when the parity manifest's fixtures run as their rows pin by
+    default.
+  - Depends on R3251 (W1.27).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3256 The default build runs MIR, so the dialects cannot become the
+  waist**
+
+  Slice W1.32 of `docs/pliron-backend-pivot-plan.md`.
+  - This is the plan's commitment point. It makes `pliron` a required
+    dependency, and never `pliron-llvm` or `llvm-sys`.
+  - `run` takes the dialect path by default, and the `dialect` features go.
+  - `tests/backend_isolation_test.rs` then forbids LLVM alone in the default
+    graph.
+  - Rewrite invariant 5 and "Backend direction" in `AGENTS.md`, and the
+    waist contract in `docs/architecture.md`.
+  - Done when the default build holds `pliron` and no LLVM and `run`
+    executes dialect bodies by default.
+  - Waits on the owner's approval of `pliron` as a required dependency of
+    the default build.
+  - Depends on R3254 (W1.30), R3255 (W1.31).
+  - Model: Fable, Planned.
+
+- [ ] **R3257 The MIR half of the elaborator, the native lowering, and the
+  VM's loader have no user left**
+
+  Slice W1.33 of `docs/pliron-backend-pivot-plan.md`.
+  - Delete the MIR-to-LLVM lowering in `crates/mojito-pliron/src/lower`,
+    keeping what `kgen_to_llvm` shares with it: signatures, types, thunks,
+    globals, and the atomic and foreign call helpers.
+  - Delete the post-elaboration driver, `mono`'s work on bodies, and the
+    VM's MIR loader.
+  - The function passes stay, since the pre-elaboration pipeline still runs
+    them on MIR until W2.
+  - Done when nothing of them has a caller and the goldens of the kept
+    passes still run.
+  - Depends on R3256 (W1.32).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3258 Which parameters and arguments a generator's body reads is
+  known of MIR alone**
+
+  Slice W2.1 of `docs/pliron-backend-pivot-plan.md`.
+  - Port what `remove-unused-params` asks of a body: `param_uses.rs`,
+    `unused_args.rs`, and `struct_reads.rs` (`crates/mojito-mir/src/mir`),
+    as upstream's `identifyUnusedArguments` and parameter census read ops.
+  - This entry opens its stage. Check R3259 (W2.2) to R3263 (W2.6) against
+    the tree W1 left, and correct their entries first.
+  - Done when every generator of the chosen fixtures gives the answers it
+    gives on MIR.
+  - Depends on R3257 (W1.33).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3259 `remove-unused-params` and `eliminate-dead-symbols` run over
+  generators in MIR alone**
+
+  Slice W2.2 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `unused_params.rs` (`crates/mojito-analysis/src/analysis`), the
+    clones it makes of a package callee included, and run R3226 (W1.2)'s
+    `eliminate-dead-symbols` over `kgen.generator`s.
+  - Done when the 28 `tests/mir_passes/remove-unused-params` cases match
+    through the dialects.
+  - Depends on R3258 (W2.1).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3260 `inline-parametric` runs on MIR alone**
+
+  Slice W2.3 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `inline_parametric.rs` (`crates/mojito-analysis/src/analysis`):
+    which calls it admits, and the substitution of the callee's parameters,
+    on the splice R3236 (W1.12) ported.
+  - The harness lists by name each case with a package callee. R3261 (W2.4)
+    empties the list.
+  - Done when every `tests/mir_passes/inline-parametric` case with only
+    program callees matches through the dialects.
+  - Depends on R3259 (W2.2).
+  - Model: Fable, Planned.
+
+- [ ] **R3261 The call-graph passes read a package callee's MIR body**
+
+  Slice W2.4 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `Callees` and `Cycles`
+    (`crates/mojito-analysis/src/analysis/pre_elaboration.rs`): the body a
+    package callee has at each pass index, its cycles, and its memo.
+  - Done when all 111 `tests/mir_passes/inline-parametric` cases match with
+    no list left.
+  - Depends on R3260 (W2.3).
+  - Model: Fable, Planned.
+
+- [ ] **R3262 The pre-elaboration pipeline runs before the import, so
+  generators are imported already optimized**
+
+  Slice W2.5 of `docs/pliron-backend-pivot-plan.md`.
+  - Run `PIPELINE` on `kgen.generator`s, and hold a package body's
+    `FinishedPipeline` stages as ops
+    (`crates/mojito-analysis/src/analysis/pre_elaboration.rs`,
+    `run_pipeline`).
+  - Move the shadow point of `docs/notes/hlcf-dialect.md`, decision 2, with
+    it.
+  - Done when the import sits directly behind `lower-lit`, with the object
+    files unchanged.
+  - Depends on R3261 (W2.4).
+  - Model: Fable, Planned.
+
+- [ ] **R3263 The MIR function passes have no user left**
+
+  Slice W2.6 of `docs/pliron-backend-pivot-plan.md`.
+  - Delete each pass after `lower-lit` from `crates/mojito-analysis`.
+  - Rewrite their cases under `tests/mir_passes` in dialect text, inputs and
+    expectations, and `mojito opt` with them.
+  - Done when no MIR pass after `lower-lit` remains and every case runs from
+    dialect text.
+  - Depends on R3262 (W2.5).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3264 A variable slot and a place have no dialect op**
+
+  Slice W3.1 of `docs/pliron-backend-pivot-plan.md`.
+  - Every MIR form upstream's `lit` dialect holds before `LowerLIT` is
+    `Family::Absent` in `crates/mojito-dialect/src/inventory.rs`. This entry
+    and the next two register them all.
+  - Forms: `DeclareVar`, `DefVar`, `UseVar`, `LoadPlace`, `Store`,
+    `MovePlace`, `Index`, `MultiIndex`, `MultiSet`, and `MakeTuple`, each
+    after the upstream op its doc comment names (`lit.var.decl`,
+    `lit.ref.load`, `lit.ref.store`).
+  - This entry opens its stage. Check R3265 (W3.2) to R3275 (W3.12) against
+    the tree W2 left, and correct their entries first.
+  - Done when each form round-trips and each op has a malformed-op test.
+  - Depends on R3263 (W2.6).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3265 A reference and a loan have no dialect op**
+
+  Slice W3.2 of `docs/pliron-backend-pivot-plan.md`.
+  - Forms: `MakeRef`, `ReadRef`, `WriteRef`, `StoreRef`, `EstablishLoans`,
+    `InvalidateInteriors`, `KeepAlive`, `MakeRefPack`, and `ConcatRefPack`.
+  - Upstream has no op for a loan or an interior invalidation, whose state
+    lives inside `CheckLifetimes`. Those two are `mojito` gaps that R3271
+    (W3.8) and R3272 (W3.9) should remove.
+  - Done when each form round-trips and each op has a malformed-op test.
+  - Depends on R3264 (W3.1).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3266 A destruction and an ownership marker have no dialect op**
+
+  Slice W3.3 of `docs/pliron-backend-pivot-plan.md`.
+  - Forms: `DropVar`, `ConsumeVar`, `DropPlace`, `MarkInitialized`,
+    `MarkDestroyed`, `PointerStorageTake`, and `PointerStorageDestroy`,
+    upstream's `lit.ownership` ops and `lit.load.consume`.
+  - `Unsupported` gets no op and stays a named refusal.
+  - Done when every body of the chosen fixtures round-trips before and after
+    drop elaboration.
+  - Depends on R3265 (W3.2).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3267 `lower-lit`'s first phase, which ends the ownership ops, runs
+  on MIR alone**
+
+  Slice W3.4 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `lower_lit.rs` (`crates/mojito-analysis/src/analysis`) up to its
+    memory lowering, with `pointer_consumes.rs`, `scalar_truth.rs`, and
+    `drop_calls.rs` (`crates/mojito-mir/src/mir`): upstream's `lowerLITOps`.
+  - Done when no ownership op is left in any body of the chosen fixtures and
+    each equals the MIR phase's.
+  - Depends on R3266 (W3.3).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3268 `lower-lit`'s memory phase lowers slots and places on MIR
+  alone**
+
+  Slice W3.5 of `docs/pliron-backend-pivot-plan.md`.
+  - Port the slots, places, and drops of
+    `crates/mojito-mir/src/mir/lower_memory.rs`: upstream's `lowerLITTypes`
+    for `lit.var.decl` and `lit.ref.struct.ger`.
+  - Done when every body of the chosen fixtures with no reference or
+    by-address operand equals the MIR phase's.
+  - Depends on R3267 (W3.4).
+  - Model: Fable, Planned.
+
+- [ ] **R3269 `lower-lit`'s memory phase lowers references and by-address
+  operands on MIR alone**
+
+  Slice W3.6 of `docs/pliron-backend-pivot-plan.md`.
+  - Port the rest of `lower_memory.rs`, and `call_addresses.rs` and
+    `call_operands.rs` (`crates/mojito-mir/src/mir`): references, by-address
+    operands, result slots, and error slots.
+  - Done when the 2 `tests/mir_passes/lower-lit` cases match and the import
+    sits directly behind drop elaboration, with the object files unchanged.
+  - Depends on R3268 (W3.5).
+  - Model: Fable, Planned.
+
+- [ ] **R3270 The check of initialization and moves walks MIR**
+
+  Slice W3.7 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `region_walk.rs` and `moves.rs`
+    (`crates/mojito-analysis/src/analysis`), the first half of upstream's
+    `CheckLifetimes`.
+  - The language's rules stay in this analysis, never in an op's verifier.
+  - Done when the `assets/ownership_error` fixtures it owns report the same
+    words at the same locations.
+  - Depends on R3266 (W3.3).
+  - Model: Fable, Planned.
+
+- [ ] **R3271 The check of loans of places walks MIR**
+
+  Slice W3.8 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `loans.rs` (`crates/mojito-analysis/src/analysis`): reaching loans,
+    overlap, and access checks.
+  - Done when the `assets/ownership_error` fixtures it owns report the same
+    words at the same locations.
+  - Depends on R3270 (W3.7).
+  - Model: Fable, Planned.
+
+- [ ] **R3272 The checks of loans in registers and of interior origins walk
+  MIR**
+
+  Slice W3.9 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `register_loans.rs` and `interior.rs`
+    (`crates/mojito-analysis/src/analysis`), with `register_ends.rs`
+    (`crates/mojito-mir/src/mir`).
+  - Done when every `assets/ownership_error` fixture reports the same words
+    at the same locations and every `assets/ownership_ok` one passes.
+  - Depends on R3271 (W3.8).
+  - Model: Fable, Planned.
+
+- [ ] **R3273 Drop elaboration writes its destructors into MIR**
+
+  Slice W3.10 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `drops.rs`, `drop_values.rs`, and `destructor_calls.rs`
+    (`crates/mojito-analysis/src/analysis`), with `teardown_calls.rs` and
+    `pack_drops.rs` (`crates/mojito-mir/src/mir`): upstream's
+    `DestructorInsertion`.
+  - The harness lists by name each case that needs a store, receiver, or
+    copy rewrite. R3274 (W3.11) empties the list.
+  - Done when every `tests/mir_passes/elaborate-drops` case not on that list
+    matches through the dialects.
+  - Depends on R3270 (W3.7).
+  - Model: Fable, Planned.
+
+- [ ] **R3274 Copy elision and the drops at stores and raises rewrite MIR**
+
+  Slice W3.11 of `docs/pliron-backend-pivot-plan.md`.
+  - Port `copy_elision.rs`, `store_drops.rs`, and `receiver_drops.rs`
+    (`crates/mojito-analysis/src/analysis`), with `copy_calls.rs` and
+    `constructor_calls.rs` (`crates/mojito-mir/src/mir`).
+  - Done when all 26 `tests/mir_passes/elaborate-drops` cases match and the
+    chosen fixtures' lifecycle order is unchanged.
+  - Depends on R3273 (W3.10).
+  - Model: Fable, Planned.
+
+- [ ] **R3275 The import sits behind the ownership analyses, and the MIR
+  ones have no user left**
+
+  Slice W3.12 of `docs/pliron-backend-pivot-plan.md`.
+  - Import the MIR lowering's own output, and run ownership, drop
+    elaboration, and `lower-lit` on it.
+  - Delete the MIR analyses. `crates/mojito-analysis` then holds nothing, so
+    delete the crate.
+  - Update the crate list in `AGENTS.md` and `docs/architecture.md`.
+  - Done when nothing analyzes MIR and the whole ownership corpus agrees.
+  - Depends on R3269 (W3.6), R3272 (W3.9), R3274 (W3.11).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3276 The dialects depend on MIR, so the lowering of the checked
+  program cannot build them without it**
+
+  Slice W4.1 of `docs/pliron-backend-pivot-plan.md`.
+  - `crates/mojito-dialect` depends on `crates/mojito-mir` for its
+    declarations, its lang items, and its verifier's facts. Move what it
+    needs below both, `MirDeclarations` first.
+  - This entry opens its stage. Check R3277 (W4.2) to R3287 (W4.12) against
+    the tree W3 left, and correct their entries first.
+  - Done when `mojito-dialect` needs `mojito-mir` for its import and export
+    alone.
+  - Depends on R3275 (W3.12).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3277 Statements and structured control flow lower to MIR, and their
+  ops are imported from it**
+
+  Slice W4.2 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `lower_stmt.rs`'s dispatchers, branches, loops, and
+    returns, and `try_finally.rs` in `crates/mojito-mir/src/mir`, built
+    straight from the checked nodes as `lit`, `hlcf`, `kgen`, and `pop` ops.
+  - A construct not lowered yet is refused by name, and the program takes
+    the import.
+  - Done when the chosen fixtures' ops export to the MIR lowering's text.
+  - Depends on R3276 (W4.1).
+  - Model: Fable, Planned.
+
+- [ ] **R3278 Assignments, subscript stores, and `try` regions lower to MIR,
+  and their ops are imported from it**
+
+  Slice W4.3 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of the rest of `lower_stmt.rs`, `write_back.rs`, and
+    `subscript_calls.rs` in `crates/mojito-mir/src/mir`, built straight from
+    the checked nodes as `lit`, `hlcf`, `kgen`, and `pop` ops.
+  - Done when the chosen fixtures' ops export to the MIR lowering's text.
+  - Depends on R3277 (W4.2).
+  - Model: Fable, Planned.
+
+- [ ] **R3279 Literals, operators, and conditional expressions lower to MIR,
+  and their ops are imported from it**
+
+  Slice W4.4 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `lower_expr/entry.rs`, `lower_expr/expr.rs`, and
+    `lower_expr/ctrl.rs` in `crates/mojito-mir/src/mir`, built straight from
+    the checked nodes as `lit`, `hlcf`, `kgen`, and `pop` ops.
+  - Done when the chosen fixtures' ops export to the MIR lowering's text.
+  - Depends on R3278 (W4.3).
+  - Model: Fable, Planned.
+
+- [ ] **R3280 Accesses, inline MLIR ops, and constructions lower to MIR, and
+  their ops are imported from it**
+
+  Slice W4.5 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `expr_access.rs`, `mlir_op.rs`, `variant_op.rs`, and
+    `address_op.rs` under `lower_expr/`, and `type_construction.rs` in
+    `crates/mojito-mir/src/mir`, built straight from the checked nodes as
+    `lit`, `hlcf`, `kgen`, and `pop` ops.
+  - Done when the chosen fixtures' ops export to the MIR lowering's text.
+  - Depends on R3279 (W4.4).
+  - Model: Fable, Planned.
+
+- [ ] **R3281 Direct calls lower to MIR, and their ops are imported from
+  it**
+
+  Slice W4.6 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `calls.rs`, `lower_expr/calls.rs`,
+    `lower_expr/expr_call.rs`, and `call_results.rs` in
+    `crates/mojito-mir/src/mir`, built straight from the checked nodes as
+    `lit`, `hlcf`, `kgen`, and `pop` ops.
+  - `crates/mojito-ast/src/call.rs` keeps owning how a call binds.
+  - Done when the chosen fixtures' ops export to the MIR lowering's text.
+  - Depends on R3280 (W4.5).
+  - Model: Fable, Planned.
+
+- [ ] **R3282 Method, trait, and variadic calls lower to MIR, and their ops
+  are imported from it**
+
+  Slice W4.7 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `method_calls.rs`, `bound_calls.rs`, `variadics.rs`, and
+    `lower_expr/expr_method.rs` in `crates/mojito-mir/src/mir`, built
+    straight from the checked nodes as `lit`, `hlcf`, `kgen`, and `pop` ops.
+  - Done when the chosen fixtures' ops export to the MIR lowering's text.
+  - Depends on R3281 (W4.6).
+  - Model: Fable, Planned.
+
+- [ ] **R3283 Omitted arguments lower to MIR, and their ops are imported
+  from it**
+
+  Slice W4.8 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `call_defaults.rs` in `crates/mojito-mir/src/mir`, built
+    straight from the checked nodes as `lit`, `hlcf`, `kgen`, and `pop` ops.
+  - Done when the chosen fixtures' ops export to the MIR lowering's text.
+  - Depends on R3282 (W4.7).
+  - Model: Fable, Planned.
+
+- [ ] **R3284 Nested functions and their captures lower to MIR, and their
+  ops are imported from it**
+
+  Slice W4.9 of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `nested.rs` and `callable_values.rs` in
+    `crates/mojito-mir/src/mir`, built straight from the checked nodes as
+    `lit`, `hlcf`, `kgen`, and `pop` ops.
+  - Done when the chosen fixtures' ops export to the MIR lowering's text.
+  - Depends on R3283 (W4.8).
+  - Model: Fable, Planned.
+
+- [ ] **R3285 A `.mir` artifact is MIR text, so MIR cannot be retired**
+
+  Slice W4.10 of `docs/pliron-backend-pivot-plan.md`.
+  - Write an artifact as canonical dialect text, a clone into a fresh
+    context and then one print, and raise its schema version.
+  - Keep a reader of the old text that gives the same ops
+    (`crates/mojito-mir/src/mir/text`, `src/artifact.rs`), and freeze a set
+    of old artifacts for it.
+  - `emit-mir`, `exec`, and `opt` read and write the new form.
+  - Done when the frozen artifacts and their new forms run alike.
+  - Depends on R3284 (W4.9).
+  - Model: Fable, Planned.
+
+- [ ] **R3286 MIR has no user left but the import**
+
+  Slice W4.11 of `docs/pliron-backend-pivot-plan.md`.
+  - Delete the MIR lowering, its verifier, its text but for R3285 (W4.10)'s
+    reader, and the dialects' import and export.
+  - Move the rules of `crates/mojito-mir/src/mir/verify` no op's verifier
+    holds yet first, as a list made before any is moved.
+  - Update `docs/architecture.md`, `docs/symbol-map.md`, and the crate list
+    in `AGENTS.md`.
+  - Done when the compiler builds no MIR and no import of any kind remains.
+  - Depends on R3285 (W4.10).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3287 The checked program is tables of Rust values, where upstream's
+  parser emits `lit` ops and its types and parameters are attributes**
+
+  Slice W4.12 of `docs/pliron-backend-pivot-plan.md`.
+  - After R3286 (W4.11) each lowering still copies every `Ty` and
+    `ParamExpr` into a Pliron type or attribute.
+    `docs/notes/param-expr-attributes.md`, "Re-homing into a parametric
+    dialect", has the mapping.
+  - Upstream has no AST and no checked program beside its IR.
+    `docs/pliron-future.md`, "What survives a rearchitecture", lists what
+    separates Mojito's checked nodes from ops.
+  - This entry is the planning alone: write the stages that close both gaps,
+    and file each as entries of one session each.
+  - Done when the plan is written and its stages are filed.
+  - Depends on R3286 (W4.11).
+  - Model: Fable, Planned.
+
+- [ ] **R3288 A precompiled package holds checked syntax, where upstream's
+  holds its `lit.package` as bytecode**
+
+  Slice W5.1 of `docs/pliron-backend-pivot-plan.md`.
+  - Write and read a `lit.package` op, each body as checked and before the
+    lifetime check, beside today's format (`src/package.rs`).
+  - Text is not a stand-in. Parsing it costs eleven times printing it
+    (`docs/pliron-future.md`, "Pliron-side work").
+  - Done when the standard library round-trips through it.
+  - Waits on a Pliron release with a bytecode.
+  - Depends on R3286 (W4.11).
+  - Model: Fable, Planned.
+
+- [ ] **R3289 A package body is lowered from its syntax when the elaboration
+  first reaches it**
+
+  Slice W5.2 of `docs/pliron-backend-pivot-plan.md`.
+  - Load one body of a `lit.package` on first use, as upstream materializes
+    one, in place of the checked syntax units.
+  - Done when `benchmarks/compile/hello.mojo` reads only the bodies it
+    reaches, in no more time than today.
+  - Depends on R3288 (W5.1).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3290 Two package formats are written and read**
+
+  Slice W5.3 of `docs/pliron-backend-pivot-plan.md`.
+  - Delete the old one, raise the package version, and update
+    `docs/architecture.md`.
+  - Done when one format remains.
+  - Depends on R3289 (W5.2).
   - Model: Opus, Not Planned.
 
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction
