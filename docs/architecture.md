@@ -8870,9 +8870,14 @@ it emits the call (`mir::lower_scalar_truth`, `mir/scalar_truth.rs`):
 `SIMD.__bool__`'s `pop.cmp ne` of the operand's `_mlir_value` against
 `Self(0)`'s, a `binary ne`, and the `struct.create` of the `Bool` from
 that mask; a literal's test, which upstream folds at compile time, as its
-`const`; and a `Bool`'s as a `value.copy` of itself. A test of a
-`Scalar[dtype]` whose `dtype` is symbolic stays in the template, and the
-elaborator lowers it on each instance, beside its consuming pointer loads.
+`const`; and a `Bool`'s as a `value.copy` of itself. A `Scalar[dtype]`
+whose `dtype` is symbolic compares against `Self(0)` as
+`SIMD.__init__(IntLiteral)` writes it, `#pop.int_literal_convert<0>` at
+the symbolic storage (a `literal.materialize`), which each instance
+folds. Only a literal of a symbolic value, whose `IntLiteral.__bool__` is
+a `#pop<int_literal_cmp>` expression MIR has no form for, stays in the
+template, and the elaborator lowers it on each instance, beside its
+consuming pointer loads.
 Concrete verification refuses `scalar.cast`, and neither backend runs one.
 
 - **`eliminate-dead-symbols` runs in each round** (`analysis::ELIMINATE_DEAD_SYMBOLS`,
@@ -9488,7 +9493,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (upstream's `pop.simd.splat`) or one element per lane, each a constant
   lane scalar of the vector's dtype, a scalar's truth test
   (`MirInstr::ScalarCast`, `scalar.cast`, which `lower-lit`, or the
-  elaborator for a symbolic operand, writes as its `__bool__` body, so
+  elaborator for a literal of a symbolic value, writes as its `__bool__` body, so
   only a template body or a pass test still holds one), and an identity
   copy, over values whose constant kind is the one their register's type
   names. A conversion folds by `CtValue::folded_conversion` over

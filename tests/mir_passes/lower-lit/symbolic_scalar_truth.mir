@@ -1,0 +1,35 @@
+mojito-mir 1.290
+artifact {
+  features: [],
+  files: [
+  ],
+  traits: [],
+  structs: [
+    struct { name: Bool, fields: [field { name: _mlir_value, type: kgen_simd { dtype: bool, width: 1 } }], param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: Boolable, conditions: [constraint_bool(true)] }, conformance { trait: Comparable, conditions: [constraint_bool(true)] }, conformance { trait: Defaultable, conditions: [constraint_bool(true)] }, conformance { trait: "__module$std$builtin$enum$like$EnumLike", conditions: [constraint_bool(true)] }, conformance { trait: Floatable, conditions: [constraint_bool(true)] }, conformance { trait: Hashable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: Intable, conditions: [constraint_bool(true)] }, conformance { trait: TrivialRegisterPassable, conditions: [constraint_bool(true)] }, conformance { trait: Writable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], provided_defaults: [provided_default { name: __ne__, arity: 1 }, provided_default { name: __gt__, arity: 1 }, provided_default { name: __le__, arity: 1 }, provided_default { name: __ge__, arity: 1 }, provided_default { name: write_to, arity: 1 }, provided_default { name: write_repr_to, arity: 1 }], register_passable: true, transparent_wrapper: true, module: "std.builtin.bool" },
+    struct { name: SIMD, fields: [field { name: _mlir_value, type: kgen_simd { dtype: ct_expr(param_decl_ref { owner: "SIMD", slot: 0, name: dtype, type: meta_value(struct_type { name: DType, arguments: [] }) }), width: ct_expr(param_decl_ref { owner: "SIMD", slot: 1, name: length, type: meta_value(struct_type { name: SIMDLength, arguments: [] }) }) } }], param_decls: [value_param { owner: "SIMD", slot: 0, name: dtype, type: struct_type { name: DType, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }, value_param { owner: "SIMD", slot: 1, name: length, type: struct_type { name: SIMDLength, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [], associated_types: [], parameterized_associated_types: [], associated_values: [], transparent_wrapper: true, module: "std.simd" }
+  ],
+  decls: [
+    decl { lowered_name: truth, param_names: [x], param_types: [simd { dtype: ct_expr(param_decl_ref { owner: "truth", slot: 0, name: dtype, type: meta_value(struct_type { name: DType, arguments: [] }) }), width: 1 }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [value_param { owner: "truth", slot: 0, name: dtype, type: struct_type { name: DType, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Bool, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: truth,
+        registers: 2,
+        vars: 1,
+        var_names: [x],
+        params: 1,
+        var_types: [var_type { var: $v0, type: simd { dtype: ct_expr(param_decl_ref { owner: "truth", slot: 0, name: dtype, type: meta_value(struct_type { name: DType, arguments: [] }) }), width: 1 } }],
+        register_types: [reg_type { reg: %r0, type: simd { dtype: ct_expr(param_decl_ref { owner: "truth", slot: 0, name: dtype, type: meta_value(struct_type { name: DType, arguments: [] }) }), width: 1 } }, reg_type { reg: %r1, type: Bool }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              var.use { dest: %r0, var: $v0, mode: copy },
+              scalar.cast { dest: %r1, value: %r0, target: Bool }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      }
+  ]
+}

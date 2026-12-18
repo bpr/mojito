@@ -42,7 +42,7 @@
 //! `@always_inline("builtin")` `__bool__` upstream inlines as it emits the
 //! call: this pass writes that body ([`mojito_mir::mir::lower_scalar_truth`]),
 //! a compare against zero, a literal's folded constant, or a `Bool` itself.
-//! A test of a symbolic `Scalar[dtype]` stays for the elaborator, which
+//! A test of a literal of a symbolic value stays for the elaborator, which
 //! lowers it per instance; concrete verification refuses the op.
 //!
 //! `lit.ref.pack.create` becomes the `struct.create` of its element

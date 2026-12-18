@@ -24,6 +24,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `lower-lit` now writes the truth test of a `Scalar[dtype]` whose
+  `dtype` is symbolic as upstream's inlined `SIMD.__bool__`: a compare
+  against `Self(0)`, the zero converted from the literal at the symbolic
+  storage. The four library bodies that kept a `scalar.cast` for the
+  elaborator (`_write_int`, `_powi`, `_powf_scalar`, `_write_scalar`) now
+  hold none, so each crosses into the Pliron dialects and back. Program
+  output is unchanged (R3239).
+
 - The lowering through the Pliron dialects now imports its concrete
   program directly behind the elaborator. The rebind of an instance's
   entry registers moved from `lower-memory` into `lower-arg-conventions`,

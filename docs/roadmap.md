@@ -1305,27 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3239 `scalar.cast` has no dialect op, so a package body that holds
-  one cannot be imported**
-
-  Slice W1.15 of `docs/pliron-backend-pivot-plan.md`.
-  - `MirInstr::ScalarCast` is `Family::Absent` in
-    `crates/mojito-dialect/src/inventory.rs`, since `lower-lit` writes every
-    other one as its `__bool__` body. The test of a symbolic `Scalar[dtype]`
-    stays for the elaborator.
-  - Upstream inlines a `pop.cast` there (`POPOps.td`, `POP_CastOp`).
-    Register the form in the inventory, the import, and the export.
-  - Probe: 4 of the standard library's 2,451 finished bodies hold one. They
-    refuse 1,985 of 2,086 fixtures when the package each reaches is imported
-    whole.
-  - Then add a `tests/mir_passes/sccp` case that folds one. Only
-    `folded_constant_folds_scalar_conversions`
-    (`crates/mojito-mir/src/mir/ir.rs`) pins that now, since a case must
-    cross the dialects.
-  - Done when the four bodies round-trip.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3240 A module holds only a program's own generators, so an
   elaborator over it finds no package body**
 

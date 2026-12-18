@@ -10,9 +10,13 @@
 //! literal's test, which upstream folds at compile time, as its `const`;
 //! and a `Bool`'s, whose `__bool__` returns `self`, as the value itself.
 //!
-//! `lower-lit` runs this on each body. A test whose operand type is not yet
-//! known, a `Scalar[dtype]` of a symbolic `dtype` or a literal of a
-//! symbolic value, stays for the elaborator, which runs this again on each
+//! A `Scalar[dtype]` of a symbolic `dtype` compares against `Self(0)` as
+//! `SIMD.__init__(IntLiteral)` writes it, `#pop.int_literal_convert<0>` at
+//! the operand's storage, a `literal.materialize` each instance folds.
+//!
+//! `lower-lit` runs this on each body. A literal of a symbolic value, whose
+//! `IntLiteral.__bool__` is a `#pop<int_literal_cmp>` expression MIR has no
+//! form for, stays for the elaborator, which runs this again on each
 //! instance. Concrete verification refuses `scalar.cast`.
 
 use super::fold::ct_const;
@@ -53,7 +57,7 @@ fn lower_list(block: &mut MirBlock, function: &mut MirFunction) -> usize {
 }
 
 /// The instructions a truth test lowers to, or `None` for any other
-/// instruction and for a test whose operand type is not yet known.
+/// instruction and for a test of a literal of a symbolic value.
 fn lowered_truth(instruction: &MirInstr, function: &mut MirFunction) -> Option<Vec<MirInstr>> {
     let MirInstr::ScalarCast {
         dest,
@@ -87,27 +91,31 @@ fn lowered_truth(instruction: &MirInstr, function: &mut MirFunction) -> Option<V
     } else {
         simd_storage(&operand)?
     };
-    let Some((SimdDtype::Known(dtype), SimdWidth::Known(1))) = kgen_simd_slots(storage.kind())
-    else {
+    let Some((dtype, SimdWidth::Known(1))) = kgen_simd_slots(storage.kind()) else {
         return None;
     };
-    let lane = CtLane::from_value(&CtValue::IntLiteral(IntLiteral::from(0)), dtype)?;
-    let zero = ct_const(
-        CtValue::Simd {
-            dtype,
-            lanes: vec![lane],
-        },
-        &storage,
-    )?;
+    let zero = match dtype {
+        SimdDtype::Known(dtype) => {
+            let lane = CtLane::from_value(&CtValue::IntLiteral(IntLiteral::from(0)), dtype)?;
+            Some(ct_const(
+                CtValue::Simd {
+                    dtype,
+                    lanes: vec![lane],
+                },
+                &storage,
+            )?)
+        }
+        SimdDtype::Expr(_) => None,
+    };
     let span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
     let mut fresh = |ty: Ty| fresh_register(function, ty, span.as_ref());
     let zero_reg = fresh(storage.clone());
     let mask = fresh(kgen_simd_ty(Dtype::Bool, 1));
-    let mut lowered = Vec::with_capacity(4);
+    let mut lowered = Vec::with_capacity(5);
     let bits = if in_storage {
         value
     } else {
-        let bits = fresh(storage);
+        let bits = fresh(storage.clone());
         lowered.push(MirInstr::GetField {
             dest: bits,
             base: value,
@@ -115,11 +123,29 @@ fn lowered_truth(instruction: &MirInstr, function: &mut MirFunction) -> Option<V
         });
         bits
     };
-    lowered.extend([
-        MirInstr::Const {
+    if let Some(zero) = zero {
+        lowered.push(MirInstr::Const {
             dest: zero_reg,
             k: zero,
-        },
+        });
+    } else {
+        // `Self(0)` at a symbolic `dtype`: `#pop.int_literal_convert<0>`
+        // at the storage, which each instance folds.
+        let literal = IntLiteral::from(0);
+        let literal_reg = fresh(Ty::int_literal_of(&literal));
+        lowered.extend([
+            MirInstr::Const {
+                dest: literal_reg,
+                k: Const::IntLiteral(literal),
+            },
+            MirInstr::MaterializeLiteral {
+                dest: zero_reg,
+                value: literal_reg,
+                target: storage,
+            },
+        ]);
+    }
+    lowered.extend([
         not_equal(mask, bits, zero_reg),
         MirInstr::MakeStruct {
             dest,

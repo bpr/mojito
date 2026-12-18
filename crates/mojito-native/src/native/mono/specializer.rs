@@ -1383,7 +1383,7 @@ impl<'a> Specializer<'a> {
         self.name_lifecycle_calls(&key.template, &mut function)?;
         // An instance's destructor names only a member available in it.
         self.lower_instance_consumes(&mut function);
-        // A symbolic scalar's truth test is its instance's `__bool__` body.
+        // A symbolic literal's truth test is its instance's `__bool__` body.
         mojito_mir::mir::lower_scalar_truth(&mut function);
         // A drop naming no destructor destroys its parts, each by the
         // destructor it names: a lowered body's storage through the
