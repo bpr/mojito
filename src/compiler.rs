@@ -307,9 +307,8 @@ impl CompiledProgram {
         let _passes = self
             .pre_elaboration
             .then(|| timing::span("post_elaboration"));
-        concrete.rewritten(|functions, declarations| {
-            self.concrete_pipeline()
-                .run_before_final(functions, declarations)
+        concrete.rewritten(&self.exports, |program, roots| {
+            self.concrete_pipeline().run_before_final(program, roots)
         })
     }
 
@@ -324,9 +323,9 @@ impl CompiledProgram {
             .then(|| timing::span("post_elaboration"));
         let pipeline = self.concrete_pipeline();
         let concrete = concrete
-            .rewritten(|functions, declarations| {
-                let mut changed = pipeline.run_final(functions, declarations);
-                changed.extend(self.sources.resolve(functions));
+            .rewritten(&self.exports, |program, roots| {
+                let mut changed = pipeline.run_final(program, roots);
+                changed.extend(self.sources.resolve(&mut program.functions));
                 changed
             })?
             .pruned(&self.exports, |program, roots| {

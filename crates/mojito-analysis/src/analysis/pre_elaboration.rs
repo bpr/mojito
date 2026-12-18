@@ -144,6 +144,11 @@ pub struct CallGraphPass {
     /// first rewrites its calls of the package's clones
     /// ([`super::unused_params::rewrite_package_calls`]).
     pub clones: bool,
+    /// Whether the walk ends by erasing each function it left dead, as
+    /// upstream's `AutomaticInline` does
+    /// ([`super::dead_symbols::erase_dead_functions`]): a seam that holds
+    /// the whole program runs that erase once the walk is over.
+    pub erases_dead: bool,
     /// Rewrite the body, and say whether it changed, as [`BodyPass::run`].
     pub run: fn(&str, &mut MirFunction, &MirDeclarations, &Callees<'_>) -> bool,
 }

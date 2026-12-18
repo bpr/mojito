@@ -69,16 +69,20 @@ pub struct SpecializedProgram {
 }
 
 impl SpecializedProgram {
-    /// Run `rewrite` over the concrete program's bodies, re-admit its
-    /// result as concrete, and recount it: the seam a post-elaboration
-    /// pipeline runs at, as upstream nests its per-function pipeline after
+    /// Run `rewrite` over the concrete program, rooted at `exports` and
+    /// every requested entry's instance, re-admit its result as concrete,
+    /// and recount it: the seam a post-elaboration pipeline runs at, as
+    /// upstream nests its per-function pipeline after
     /// `ElaborateGenerators`. `rewrite` returns the index of each body it
-    /// changed, and only those are verified again
-    /// ([`ConcreteMir::rewrite_bodies`]).
+    /// changed, and only those are verified again; it may also remove a
+    /// function no root reaches, as the call-graph pass erases what its
+    /// walk left dead ([`ConcreteMir::rewrite_program`]).
     pub fn rewritten(
         self,
-        rewrite: impl FnOnce(&mut [(String, MirFunction)], &MirDeclarations) -> Vec<usize>,
+        exports: &[String],
+        rewrite: impl FnOnce(&mut MirProgram, &[String]) -> Vec<usize>,
     ) -> Result<Self, MonoError> {
+        let roots = self.roots(exports);
         let Self {
             program,
             entries,
@@ -88,7 +92,7 @@ impl SpecializedProgram {
             compile_time_stderr,
         } = self;
         let program = program
-            .rewrite_bodies(rewrite)
+            .rewrite_program(|program| rewrite(program, &roots))
             .map_err(|findings| MonoError {
                 kind: MonoErrorKind::Unsupported,
                 function: None,
@@ -145,11 +149,7 @@ impl SpecializedProgram {
         exports: &[String],
         eliminate: impl FnOnce(&mut MirProgram, &[String]),
     ) -> Result<Self, MonoError> {
-        let roots: Vec<String> = exports
-            .iter()
-            .chain(self.entries.values())
-            .cloned()
-            .collect();
+        let roots = self.roots(exports);
         let Self {
             program,
             entries,
@@ -177,6 +177,16 @@ impl SpecializedProgram {
             compile_time_output,
             compile_time_stderr,
         })
+    }
+
+    /// `exports` and every requested entry's instance: the roots a symbol
+    /// pass over the program keeps.
+    fn roots(&self, exports: &[String]) -> Vec<String> {
+        exports
+            .iter()
+            .chain(self.entries.values())
+            .cloned()
+            .collect()
     }
 }
 

@@ -10204,6 +10204,26 @@ nested pass (`mir::settle_registers`), so the two copies number what they
 make alike. A function's error slot counts among them whether or not an op
 still defines it (`rewriter::named_register_bound` on the dialects), since
 it stands for upstream's `byref_error` argument, a value of the function.
+- **Erasing what the walk left dead.** Once the walk ends, both copies
+  erase each function upstream's `isFunctionDead` finds, with its
+  declaration and its member-table entries: no entry root or export, a
+  `call` named it when the walk began, nothing but a direct `call` names
+  it (`collectNonCallReferencedSymbols`; a body's drop, copy, or move
+  names the lifecycle member it runs with no call), and no call reaches
+  it from a function that stays (`isAllInlined`, or no root reaches it).
+  MIR's copy is `analysis::erase_dead_functions` over the whole program,
+  which a body pass cannot remove a function from, so the call-graph pass
+  says it ends that way (`CallGraphPass::erases_dead`) and the seams that
+  hold the program run it after the walk: `ConcretePipeline::run*`, under
+  the inliner's timing span, and `opt`. The dialects' copy is
+  `transforms::eliminate_dead_symbols::erase_dead_functions`, which
+  `AutomaticInlinePass` runs at the end of its own `run`, keeping the
+  exports its registration passes it. The uses are the ones
+  `eliminate-dead-symbols` and `dead-argument-elimination` read on either
+  copy, so its later run removes every function erased here, and the
+  objects do not change; the passes between no longer carry the inlined
+  callees (counters `dead_inlined_functions` and, on MIR,
+  `dead_inlined_instructions`).
 - **Hoisting invariants.** `hoist-trivial-invariants`
   (`analysis/hoist_trivial_invariants.rs`) is upstream's
   `HoistTrivialInvariants`: walking outside in, each instruction directly
@@ -10527,11 +10547,12 @@ concrete verifier rejects a reference slot read as its handle.
   `ConcretePipeline::run` returns the indices of the functions some pass
   changed (counter `elaborate.post_elaboration.unchanged_functions`).
   `SpecializedProgram::rewritten` runs the rewrite through
-  `ConcreteMir::rewrite_bodies`, which hands it the function list as a
-  slice and the declarations shared, so neither can change, and re-admits
-  the program by verifying only the changed bodies
+  `ConcreteMir::rewrite_program`, rooted at the compilation's exports and
+  entries, and re-admits the program by verifying only the changed bodies
   (`verify::verify_concrete_function_in`); a debug build re-verifies the
-  whole program. It then recounts the `ElaborationCounts`
+  whole program. The rewrite leaves the declarations of the functions that
+  stay as they were, and removes only what the inliner's walk left dead
+  (below). It then recounts the `ElaborationCounts`
   (`ElaborationCounts::recount`, from each generator's
   `GeneratorCount::instance_names`), so `concrete_instructions` measures
   what the backends receive. Every count walks regions

@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `automatic-inline` and `always-inline` now erase each function their walk
+  left dead once it ends, as upstream's `AutomaticInline` does: a function
+  that is no root or export, that only direct calls name, and whose every
+  call was inlined. Both the MIR copy and the dialects' copy erase the same
+  functions, so the passes after the inliner no longer carry them until
+  `eliminate-dead-symbols`. Object files do not change (R3310).
+
 - The lowering through the Pliron dialects now imports the concrete
   program above its inliner, and runs `automatic-inline` and
   `always-inline`, the same pass at upstream's `-O0`, over the dialects'

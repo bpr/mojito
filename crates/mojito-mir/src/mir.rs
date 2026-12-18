@@ -265,25 +265,22 @@ impl ConcreteMir {
         }
     }
 
-    /// Run `rewrite` over the bodies of the admitted program and re-admit
-    /// it, verifying again only the bodies `rewrite` reports it changed, by
-    /// index into the function list.
+    /// Run `rewrite` over the admitted program and re-admit it, verifying
+    /// again only the bodies `rewrite` reports it changed, by index into the
+    /// function list it leaves.
     ///
-    /// `rewrite` sees the function list as a slice and the declarations
-    /// shared, so neither the list nor the declarations nor an unchanged
-    /// body differs from what was admitted, as an MLIR pass that marks its
-    /// analyses preserved leaves them valid. A debug build re-verifies the
-    /// whole program, which catches a change `rewrite` did not report.
-    pub fn rewrite_bodies(
+    /// `rewrite` rewrites bodies, leaving the declarations of the functions
+    /// that stay as admitted, and may remove a function no remaining body
+    /// names, with its declaration, as [`Self::pruned`]'s symbol pass does:
+    /// the call-graph pass of a pipeline erases each function its walk left
+    /// dead. A debug build re-verifies the whole program, which catches a
+    /// change `rewrite` did not report and a removal a remaining symbol
+    /// still names.
+    pub fn rewrite_program(
         mut self,
-        rewrite: impl FnOnce(&mut [(String, MirFunction)], &MirDeclarations) -> Vec<usize>,
+        rewrite: impl FnOnce(&mut MirProgram) -> Vec<usize>,
     ) -> Result<Self, Vec<String>> {
-        let MirProgram {
-            functions,
-            declarations,
-            ..
-        } = &mut self.0;
-        let changed = rewrite(functions, declarations);
+        let changed = rewrite(&mut self.0);
         if cfg!(debug_assertions) {
             return Self::verified(self.0);
         }

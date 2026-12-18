@@ -135,12 +135,12 @@ impl Guard for OptimizedFunction {
 const REGISTERED: &[RegisteredPass] = &[
     RegisteredPass {
         name: automatic_inline::ALWAYS_INLINE_PASS_NAME,
-        build: |_| Box::new(AutomaticInlinePass::at_level(0)),
+        build: |exports| Box::new(AutomaticInlinePass::at_level(0).exporting(exports)),
         generators: false,
     },
     RegisteredPass {
         name: automatic_inline::PASS_NAME,
-        build: |_| Box::new(AutomaticInlinePass::default()),
+        build: |exports| Box::new(AutomaticInlinePass::default().exporting(exports)),
         generators: false,
     },
     RegisteredPass {

@@ -27,8 +27,8 @@ use copy_elision::elide_dying_copies;
 pub use cse::{CSE, cse};
 pub use dead_arguments::{DEAD_ARGUMENT_ELIMINATION, eliminate_dead_arguments};
 pub use dead_symbols::{
-    ELIMINATE_DEAD_CONCRETE_SYMBOLS, ELIMINATE_DEAD_SYMBOLS, eliminate_dead_concrete_symbols,
-    eliminate_dead_symbols,
+    ELIMINATE_DEAD_CONCRETE_SYMBOLS, ELIMINATE_DEAD_SYMBOLS, called_functions,
+    eliminate_dead_concrete_symbols, eliminate_dead_symbols, erase_dead_functions,
 };
 pub use destructor_calls::name_destructors;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]

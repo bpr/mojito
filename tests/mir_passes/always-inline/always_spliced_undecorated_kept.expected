@@ -1,30 +1,5 @@
   functions: [
       fn {
-        name: add,
-        registers: 7,
-        vars: 0,
-        var_names: [],
-        params: 2,
-        entry_registers: [%r3, %r5],
-        var_types: [],
-        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r4, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r6, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 43, end: 44, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 47, end: 48, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 43, end: 48, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
-        blocks: [
-          bb0 {
-            instructions: [
-              pop.stack_allocation { dest: %r4, name: a },
-              pop.store { value: %r3, pointer: %r4 },
-              pop.stack_allocation { dest: %r6, name: b },
-              pop.store { value: %r5, pointer: %r6 },
-              pop.load { dest: %r0, pointer: %r4 },
-              pop.load { dest: %r1, pointer: %r6 },
-              binary { op: add, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent }
-            ],
-            terminator: return { value: present(%r2) }
-          }
-        ]
-      },
-      fn {
         name: kept,
         registers: 6,
         vars: 0,

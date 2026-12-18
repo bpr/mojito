@@ -1,46 +1,5 @@
   functions: [
       fn {
-        name: "Counter.__init__",
-        registers: 4,
-        vars: 0,
-        var_names: [],
-        params: 1,
-        entry_registers: [%r2],
-        var_types: [],
-        register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 77, end: 78, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
-        blocks: [
-          bb0 {
-            instructions: [
-              const { dest: %r1, value: int(0) },
-              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
-              pop.store { value: %r1, pointer: %r3 }
-            ],
-            terminator: return { value: absent }
-          }
-        ]
-      },
-      fn {
-        name: "Counter.get",
-        registers: 3,
-        vars: 0,
-        var_names: [],
-        params: 1,
-        entry_registers: [%r1],
-        var_types: [],
-        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: true }, mutability: mutability_param(binder { owner: "Counter.get", slot: 0, name: "$self_is_mut" }) } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 137, end: 143, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }],
-        blocks: [
-          bb0 {
-            instructions: [
-              kgen.struct.gep { dest: %r2, container: %r1, index: 0 },
-              pointer.convert { dest: %r0, value: %r2 }
-            ],
-            terminator: return { value: present(%r0) }
-          }
-        ]
-      },
-      fn {
         name: print,
         registers: 1,
         vars: 0,

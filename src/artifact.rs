@@ -42,9 +42,9 @@ pub fn run_artifact(
     .and_then(|concrete| concrete.pruned(&[], crate::analysis::eliminate_elaborated_symbols))
     .and_then(|concrete| {
         let sources = crate::locations::SourceTexts::default();
-        concrete.rewritten(|functions, declarations| {
-            let mut changed = ConcretePipeline::Optimizing.run(functions, declarations);
-            changed.extend(sources.resolve(functions));
+        concrete.rewritten(&[], |program, roots| {
+            let mut changed = ConcretePipeline::Optimizing.run(program, roots);
+            changed.extend(sources.resolve(&mut program.functions));
             changed
         })
     })

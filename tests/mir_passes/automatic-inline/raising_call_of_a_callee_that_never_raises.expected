@@ -18,43 +18,6 @@
         ]
       },
       fn {
-        name: note,
-        registers: 0,
-        vars: 0,
-        var_names: [],
-        params: 0,
-        var_types: [],
-        register_types: [],
-        locations: [],
-        blocks: [
-          bb0 {
-            instructions: [
-            ],
-            terminator: return { value: absent }
-          }
-        ]
-      },
-      fn {
-        name: add,
-        registers: 8,
-        vars: 0,
-        var_names: [],
-        params: 2,
-        entry_registers: [%r3, %r5],
-        var_types: [],
-        error_slot: %r7,
-        register_types: [reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
-        blocks: [
-          bb0 {
-            instructions: [
-              binary { op: add, dest: %r2, a: %r3, b: %r5, resolved: absent, raises: absent }
-            ],
-            terminator: return { value: present(%r2) }
-          }
-        ]
-      },
-      fn {
         name: print,
         registers: 1,
         vars: 0,

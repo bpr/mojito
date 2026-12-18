@@ -2,6 +2,7 @@
 //! named passes over its bodies in order, and verify the program after
 //! each one, in every build.
 
+use super::dead_symbols::{called_functions, erase_dead_functions};
 use super::pre_elaboration::{Pass, pass_finding, run_program_call_graph_pass};
 use mojito_mir::mir::MirProgram;
 use mojito_mir::mir::text::{ArtifactReport, load_artifact};
@@ -63,12 +64,18 @@ pub fn opt(
                 pass.apply(&mut program.functions, &program.declarations);
             }
             Pass::CallGraph(pass) => {
+                let called = pass
+                    .erases_dead
+                    .then(|| called_functions(&program.functions));
                 run_program_call_graph_pass(
                     pass,
                     &mut program.functions,
                     &mut program.declarations,
                     None,
                 );
+                if let Some(called) = called {
+                    erase_dead_functions(&mut program, &called, &[]);
+                }
             }
             Pass::Body(pass) => {
                 let MirProgram {

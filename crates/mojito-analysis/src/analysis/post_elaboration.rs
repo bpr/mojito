@@ -8,16 +8,19 @@
 //! (this one and [`MANDATORY_PIPELINE`]; the elaborator also runs its
 //! caller half, `mojito_mir::mir::load_register_passable_operands`, over each
 //! compile-time application's fragment), and its call-graph pass is
-//! `automatic-inline`, which nests a function pipeline of its own. Unlike that seam, no body is verified after each pass: each pass reports
-//! whether it changed a body, and the caller re-admits the program as
-//! concrete once, verifying only the changed bodies
-//! (`mojito_mir::mir::ConcreteMir::rewrite_bodies`).
+//! `automatic-inline`, which nests a function pipeline of its own and
+//! erases each function its walk left dead. Unlike that seam, no body is
+//! verified after each pass: each pass reports whether it changed a body,
+//! and the caller re-admits the program as concrete once, verifying only
+//! the changed bodies (`mojito_mir::mir::ConcreteMir::rewrite_program`).
 
 use super::automatic_inline::{ALWAYS_INLINE, AUTOMATIC_INLINE};
 use super::canonicalize::CANONICALIZE;
 use super::cse::CSE;
 use super::dead_arguments::DEAD_ARGUMENT_ELIMINATION;
-use super::dead_symbols::ELIMINATE_DEAD_CONCRETE_SYMBOLS;
+use super::dead_symbols::{
+    ELIMINATE_DEAD_CONCRETE_SYMBOLS, called_functions, erase_dead_functions,
+};
 use super::duplicate_functions::ELIMINATE_DUPLICATE_FUNCTIONS;
 use super::lower_lit::LOWER_MEMORY;
 use super::mem2reg::{LOWER_ARG_CONVENTIONS, MEM_2_REG};
@@ -25,7 +28,7 @@ use super::pre_elaboration::{Pass, ProgramPass, run_call_graph_pass};
 use super::sccp::SCCP;
 use super::sroa::SROA;
 use mojito_common::timing;
-use mojito_mir::mir::{MirDeclarations, MirFunction, MirProgram};
+use mojito_mir::mir::MirProgram;
 
 /// The post-elaboration pipeline, in order. It holds no program pass that
 /// removes a function: the symbol passes around it run separately
@@ -101,8 +104,8 @@ pub const FINAL_SYMBOL_PASSES: &[ProgramPass] =
 /// The symbol passes upstream's `-O0` pipeline ends with, in order.
 ///
 /// They run over the concrete program after [`MANDATORY_PIPELINE`], whose
-/// `always-inline` leaves each inlined callee nothing names:
-/// `EliminateDeadSymbols` alone.
+/// `always-inline` has already erased each callee it inlined at every
+/// call: `EliminateDeadSymbols` alone.
 pub const MANDATORY_SYMBOL_PASSES: &[ProgramPass] = &[ELIMINATE_DEAD_CONCRETE_SYMBOLS];
 
 /// The pipeline the elaborator's output runs through, as upstream picks one
@@ -149,38 +152,28 @@ impl ConcretePipeline {
         }
     }
 
-    /// Run [`Self::body_passes`] over every concrete function in
-    /// `functions` but `__toplevel__`, the call-graph passes over them
-    /// callees first.
+    /// Run [`Self::body_passes`] over every concrete function of `program`
+    /// but `__toplevel__`, the call-graph passes over them callees first,
+    /// erasing each function the inliner's walk leaves dead, unless
+    /// `roots` names it.
     ///
     /// Each pass runs under its own timing span. Returns the index of each
-    /// function some pass changed, ascending.
-    pub fn run(
-        self,
-        functions: &mut [(String, MirFunction)],
-        declarations: &MirDeclarations,
-    ) -> Vec<usize> {
-        run_concrete_pipeline(self.body_passes(), functions, declarations)
+    /// function some pass changed, ascending, in the function list the
+    /// passes leave.
+    pub fn run(self, program: &mut MirProgram, roots: &[String]) -> Vec<usize> {
+        run_concrete_pipeline(self.body_passes(), program, roots)
     }
 
     /// [`Self::run`] without [`Self::final_body_passes`].
-    pub fn run_before_final(
-        self,
-        functions: &mut [(String, MirFunction)],
-        declarations: &MirDeclarations,
-    ) -> Vec<usize> {
+    pub fn run_before_final(self, program: &mut MirProgram, roots: &[String]) -> Vec<usize> {
         let (first, _) = self.body_passes().split_at(self.first_final_pass());
-        run_concrete_pipeline(first, functions, declarations)
+        run_concrete_pipeline(first, program, roots)
     }
 
     /// [`Self::run`] of [`Self::final_body_passes`] alone, over bodies
     /// [`Self::run_before_final`] has left.
-    pub fn run_final(
-        self,
-        functions: &mut [(String, MirFunction)],
-        declarations: &MirDeclarations,
-    ) -> Vec<usize> {
-        run_concrete_pipeline(self.final_body_passes(), functions, declarations)
+    pub fn run_final(self, program: &mut MirProgram, roots: &[String]) -> Vec<usize> {
+        run_concrete_pipeline(self.final_body_passes(), program, roots)
     }
 
     /// Run [`Self::symbol_passes`] over the concrete program `program`
@@ -219,18 +212,27 @@ pub fn run_symbol_passes(passes: &[ProgramPass], program: &mut MirProgram, expor
     }
 }
 
-/// Run `pipeline` over every concrete function in `functions` but
+/// Run `pipeline` over every concrete function of `program` but
 /// `__toplevel__`, the call-graph passes over them callees first, each
-/// pass under its own timing span; returns the index of each function some
-/// pass changed, ascending.
+/// pass under its own timing span, and after a call-graph pass that
+/// [`CallGraphPass::erases_dead`] erase each function its walk left dead
+/// that `roots` does not name; returns the index of each function some
+/// pass changed, ascending, in the function list the passes leave.
+///
+/// [`CallGraphPass::erases_dead`]: super::pre_elaboration::CallGraphPass::erases_dead
 fn run_concrete_pipeline(
     pipeline: &[Pass],
-    functions: &mut [(String, MirFunction)],
-    declarations: &MirDeclarations,
+    program: &mut MirProgram,
+    roots: &[String],
 ) -> Vec<usize> {
-    let mut changed = vec![false; functions.len()];
+    let mut changed = vec![false; program.functions.len()];
     for pass in pipeline {
         let _pass = timing::span(pass.name());
+        let MirProgram {
+            functions,
+            declarations,
+            ..
+        } = &mut *program;
         match pass {
             Pass::Program(_) => {}
             Pass::Bodies(pass) => {
@@ -249,8 +251,17 @@ fn run_concrete_pipeline(
                 }
             }
             Pass::CallGraph(pass) => {
+                let called = pass.erases_dead.then(|| called_functions(functions));
                 for row in run_call_graph_pass(pass, functions, declarations, None) {
                     changed[row] = true;
+                }
+                if let Some(called) = called {
+                    let kept = erase_dead_functions(program, &called, roots);
+                    changed = changed
+                        .into_iter()
+                        .zip(kept)
+                        .filter_map(|(changed, kept)| kept.then_some(changed))
+                        .collect();
                 }
             }
         }

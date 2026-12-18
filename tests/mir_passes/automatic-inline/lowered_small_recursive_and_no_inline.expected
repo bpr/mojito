@@ -1,24 +1,5 @@
   functions: [
       fn {
-        name: add,
-        registers: 6,
-        vars: 0,
-        var_names: [],
-        params: 2,
-        entry_registers: [%r3, %r5],
-        var_types: [],
-        register_types: [reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 43, end: 48, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
-        blocks: [
-          bb0 {
-            instructions: [
-              binary { op: add, dest: %r2, a: %r3, b: %r5, resolved: absent, raises: absent }
-            ],
-            terminator: return { value: present(%r2) }
-          }
-        ]
-      },
-      fn {
         name: kept,
         registers: 5,
         vars: 0,

@@ -1305,29 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3310 `automatic-inline` keeps every function it inlined at
-  every call, which upstream's erases after its walk**
-
-  Upstream's `AutomaticInline::runOnOperation` erases each dead function
-  once the walk ends (`isFunctionDead`): one not exported or external,
-  every call of which it inlined (`isAllInlined`) or which no root reaches,
-  and which no non-call user names (`collectNonCallReferencedSymbols`).
-  - Neither copy erases one: MIR's `automatic_inline` and
-    `always-inline`, and the dialects' `AutomaticInlinePass`
-    (`crates/mojito-dialect/src/transforms/automatic_inline.rs`).
-  - The objects do not change, since `eliminate-dead-symbols` removes the
-    same functions later; the work and heap of the passes between do.
-  - Probe: `trait_defaults` ×16 through `--native-lowering dialects`
-    holds 204,055 ops after the inliner and 191,786 after
-    `eliminate-dead-symbols` (`docs/notes/dialect-lowering.md`, "What
-    R3237 moved").
-  - MIR's copy cannot drop a function inside `rewrite_bodies`, so the fix
-    says how its copy matches, for instance as a program pass over the
-    `pruned` seam right after the inliner, and the goldens of both copies
-    lose the erased callees alike.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3311 The dialects' splice locates some ops otherwise than MIR's
   splice and lowering, so DWARF line rows differ**
 
@@ -14620,6 +14597,12 @@ follow-ups the landed producer stages filed come last.
     own site (`mojito_call_site`), which the dialects' splice gives a
     `kgen.source_loc` of the callee, where upstream reads the call op's
     location. It is a second stand-in for the chain, and goes with it.
+  - Probe: run over the concrete program of
+    `assets/ok/reflection_source_location.mojo` the lowering imports, the
+    dialects' `automatic-inline` folds the `field.get` of three of its
+    `kgen.source_loc`s into constants from the sites the op carries, and
+    MIR's keeps them for the driver's resolution, so `main` differs (the
+    inliner's corpus oracle, found while landing R3310, 2026-12-17).
   - Depends on R1074: the call-site chain is a location's.
   - Model: Opus, Not Planned.
 

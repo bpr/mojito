@@ -18,35 +18,6 @@
         ]
       },
       fn {
-        name: pick,
-        registers: 10,
-        vars: 0,
-        var_names: [],
-        params: 1,
-        entry_registers: [%r8],
-        var_types: [],
-        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: bool, width: 1 } }, reg_type { reg: %r3, type: Bool }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r8, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r9, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }],
-        blocks: [
-          bb0 {
-            instructions: [
-              pop.stack_allocation { dest: %r9, name: n },
-              pop.stack_alloc.lifetime.start { values: [%r9] },
-              pop.store { value: %r8, pointer: %r9 },
-              const { dest: %r1, value: int(1) },
-              pop.load { dest: %r0, pointer: %r9 },
-              binary { op: le, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent },
-              struct.create { dest: %r3, fields: [%r2] },
-              if { results: [], condition: %r3, then: [bb0 { instructions: [pop.load { dest: %r4, pointer: %r9 }], terminator: return { value: present(%r4) } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] },
-              const { dest: %r5, value: int(2) },
-              pop.load { dest: %r6, pointer: %r9 },
-              binary { op: mul, dest: %r7, a: %r6, b: %r5, resolved: absent, raises: absent }
-            ],
-            terminator: return { value: present(%r7) }
-          }
-        ]
-      },
-      fn {
         name: print,
         registers: 2,
         vars: 0,

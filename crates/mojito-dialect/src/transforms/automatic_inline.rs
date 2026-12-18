@@ -30,6 +30,11 @@
 //!   [`AUTOMATIC_INLINE_PIPELINE`] runs over the function, inlined into or
 //!   not, as upstream's `completeFunctionProcessing` does, from level 1.
 //!
+//! - **Once the walk ends**, each function it left dead is erased
+//!   (`isFunctionDead`, [`erase_dead_functions`]): no root, called when the
+//!   walk began, named by nothing but a call, and called by no function
+//!   that stays.
+//!
 //! A function that records its callees' removed parameters
 //! (`mojito.body`) gains a record for each function it calls once
 //! something is spliced into it, as MIR's `record_lowered_callees` adds
@@ -58,6 +63,7 @@ use mojito_mir::mir::{Const, MODULE_INITIALIZER};
 use super::callees::Callees;
 use super::canonicalize::CanonicalizePass;
 use super::cse::CsePass;
+use super::eliminate_dead_symbols::erase_dead_functions;
 use super::hoist_trivial_invariants::HoistTrivialInvariantsPass;
 use super::inline_cost::inline_cost;
 use super::inlining_utils::{fold_trivial_loop, inline_region, record_callee_params};
@@ -101,16 +107,31 @@ pub const AUTOMATIC_INLINE_PIPELINE: &[fn() -> Box<dyn Pass>] = &[
 ];
 
 /// `automatic-inline` over a `builtin.module`, at upstream's
-/// `optimization_level` option.
-#[derive(Debug, Clone, Copy)]
+/// `optimization_level` option, keeping the functions it exports.
+#[derive(Debug, Clone)]
 pub struct AutomaticInlinePass {
     optimization_level: u8,
+    exports: Vec<String>,
 }
 
 impl AutomaticInlinePass {
-    /// The pass at `optimization_level`.
+    /// The pass at `optimization_level`, exporting `main` and the module
+    /// initializer alone.
     pub const fn at_level(optimization_level: u8) -> Self {
-        Self { optimization_level }
+        Self {
+            optimization_level,
+            exports: Vec::new(),
+        }
+    }
+
+    /// The pass exporting `exports` beside `main` and the module
+    /// initializer: the walk erases none of them.
+    #[must_use]
+    pub fn exporting(self, exports: &[String]) -> Self {
+        Self {
+            exports: exports.to_vec(),
+            ..self
+        }
     }
 }
 
@@ -148,6 +169,7 @@ impl Pass for AutomaticInlinePass {
         let callees = Callees::compute(op, ctx, analyses)?;
         let level = self.optimization_level;
         let graph = CallGraph::build(ctx, module, level, (&types, &callees))?;
+        let called = graph.called(ctx);
         let walk = bottom_up(&graph.edges, &graph.followed);
         let threshold = automatic_inline_threshold(level);
         let pipeline = if level < 1 {
@@ -171,10 +193,14 @@ impl Pass for AutomaticInlinePass {
             }
         }
         timing::count("inlined_calls", spliced as u64);
+        let erased = erase_dead_functions(ctx, module, &called, &self.exports)?;
         let mut result = PassResult::default();
-        result.ir_changed = IRStatus::from(changed);
-        result.set_preserved::<TrivialTypes>();
-        result.set_preserved::<Callees>();
+        result.ir_changed = IRStatus::from(changed || erased > 0);
+        // An erase drops member-table entries the analyses hold.
+        if erased == 0 {
+            result.set_preserved::<TrivialTypes>();
+            result.set_preserved::<Callees>();
+        }
         Ok(result)
     }
 }
@@ -238,6 +264,22 @@ impl CallGraph {
             followed,
             edges,
         })
+    }
+
+    /// The functions some `kgen.call` of the module names, whichever
+    /// calls the walk follows: those it may leave dead.
+    fn called(&self, ctx: &Context) -> HashSet<String> {
+        let mut called = HashSet::new();
+        for (_, function) in &self.nodes {
+            for op in post_order(ctx, *function) {
+                if let Some(callee) =
+                    Operation::get_op::<CallOp>(op, ctx).and_then(|call| call.callee(ctx))
+                {
+                    called.insert(callee.symbol);
+                }
+            }
+        }
+        called
     }
 
     /// Splice into the function at `row` each call of a callee

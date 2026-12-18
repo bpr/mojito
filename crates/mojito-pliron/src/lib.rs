@@ -186,14 +186,14 @@ pub fn compile_mir(
                 concrete.pruned(&[], mojito_analysis::analysis::eliminate_elaborated_symbols)
             })
             .and_then(|concrete| {
-                concrete.rewritten(|functions, declarations| {
-                    pipeline.run_before_final(functions, declarations)
+                concrete.rewritten(&[], |program, roots| {
+                    pipeline.run_before_final(program, roots)
                 })
             })?;
     match options.lowering {
         NativeLowering::Mir => {
             let specialized = staged
-                .rewritten(|functions, declarations| pipeline.run_final(functions, declarations))?
+                .rewritten(&[], |program, roots| pipeline.run_final(program, roots))?
                 .pruned(&[], |program, roots| {
                     pipeline.eliminate_symbols(program, roots);
                 })?;

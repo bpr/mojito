@@ -108,6 +108,7 @@ pub const REMOVE_UNUSED_PARAMS: CallGraphPass = CallGraphPass {
     cycles: Cycles::Refused,
     reads_bodies: false,
     clones: true,
+    erases_dead: false,
     run: remove_unused_params,
 };
 

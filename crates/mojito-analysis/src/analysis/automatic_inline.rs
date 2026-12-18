@@ -25,6 +25,14 @@
 //! leaves unread stays for the nested pipeline's `canonicalize`, so `sroa`
 //! and `mem-2-reg` see it as upstream's do.
 //!
+//! Once the walk ends, each function it left dead goes, as upstream's
+//! `runOnOperation` erases each its `isFunctionDead` finds: no root,
+//! called when the walk began, named by nothing but a direct call, and
+//! called by no function that stays
+//! ([`super::dead_symbols::erase_dead_functions`]). A body pass cannot
+//! remove a function, so the seam that runs the walk over the whole
+//! program erases them ([`CallGraphPass::erases_dead`]).
+//!
 //! [`inline_cost`]: super::inline_parametric::inline_cost
 
 use super::canonicalize::CANONICALIZE;
@@ -46,6 +54,7 @@ pub const AUTOMATIC_INLINE: CallGraphPass = CallGraphPass {
     cycles: Cycles::CallerComponent,
     reads_bodies: true,
     clones: false,
+    erases_dead: true,
     run: automatic_inline,
 };
 
@@ -69,6 +78,7 @@ pub const ALWAYS_INLINE: CallGraphPass = CallGraphPass {
     cycles: Cycles::CallerComponent,
     reads_bodies: true,
     clones: false,
+    erases_dead: true,
     run: |name, function, declarations, callees| {
         run_automatic_inline(0, name, function, declarations, callees)
     },

@@ -5,10 +5,13 @@
 //! Upstream follows the symbol uses of each live symbol from the exported
 //! ones (`getUsedSymbols`), which [`SymbolUses`] finds.
 //!
-//! Only the run after elaboration is here.
+//! Only the run after elaboration is here, with the erase upstream's
+//! `AutomaticInline` ends its walk with ([`erase_dead_functions`]), which
+//! follows the same uses.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -26,6 +29,7 @@ use mojito_mir::mir::{MODULE_INITIALIZER, relocated_types};
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
 use crate::kgen::ops::FuncOp;
 use crate::lit::structs::{StructDeclOp, export_struct};
+use crate::lit::traits::export_trait;
 use crate::mojito::{ATTR_KEY_MOJITO_STRUCT_DECL, StructDeclAttr};
 use crate::types::ExportContext;
 
@@ -106,6 +110,43 @@ impl Pass for EliminateDeadSymbolsPass {
     }
 }
 
+/// Erase each `kgen.func` of `module` that upstream's `AutomaticInline`
+/// erases once its walk ends (`isFunctionDead`), and each struct's member
+/// table entry for one of them; returns how many it erased.
+///
+/// A function is dead when it is not `main`, the module initializer, or
+/// one of `exports`, a `kgen.call` named it when the walk began
+/// (`called`), nothing but a `kgen.call` names it
+/// (`collectNonCallReferencedSymbols`), and no call reaches it from a
+/// function that stays: every call of it was inlined (`isAllInlined`), or
+/// only dead functions keep one. A value copied with no call naming its
+/// constructor names that constructor, as for [`EliminateDeadSymbolsPass`],
+/// whose later run over the same module erases each function erased here.
+pub fn erase_dead_functions<S: BuildHasher>(
+    ctx: &mut Context,
+    module: ModuleOp,
+    called: &HashSet<String, S>,
+    exports: &[String],
+) -> Result<usize> {
+    let symbols = ModuleSymbols::of(ctx, module)?;
+    let dead = Walk::new(ctx, &symbols).dead_after_inlining(&symbols, called, exports)?;
+    for (_, structure) in &symbols.structs {
+        drop_members(ctx, *structure, &dead);
+    }
+    let erased: Vec<Ptr<Operation>> = symbols
+        .functions
+        .iter()
+        .filter(|(name, _)| dead.contains(name.as_str()))
+        .map(|(_, func)| func.get_operation())
+        .collect();
+    timing::count("dead_inlined_functions", erased.len() as u64);
+    let count = erased.len();
+    for op in erased {
+        Operation::erase(op, ctx);
+    }
+    Ok(count)
+}
+
 /// The liveness walk over a module's symbols.
 struct Walk<'s, 'c> {
     ctx: &'c Context,
@@ -167,6 +208,59 @@ impl<'s, 'c> Walk<'s, 'c> {
             pending.extend(self.uses.calls.drain(..).map(|(callee, _)| callee));
         }
         Ok(live)
+    }
+
+    /// The functions [`erase_dead_functions`] erases, each of which a call
+    /// of `called` named when the walk began.
+    fn dead_after_inlining<S: BuildHasher>(
+        mut self,
+        symbols: &'s ModuleSymbols,
+        called: &HashSet<String, S>,
+        exports: &[String],
+    ) -> Result<HashSet<&'s str>> {
+        let mut callees: HashMap<&'s str, Vec<&'s str>> = HashMap::new();
+        for (name, func) in &symbols.functions {
+            self.uses.function(*func)?;
+            self.name_copy_constructors();
+            let calls = self.uses.calls.drain(..).map(|(callee, _)| callee);
+            callees.insert(name.as_str(), calls.collect());
+        }
+        for (name, _) in &symbols.structs {
+            let declaration =
+                self.structs[name.as_str()].declaration(self.ctx, &self.uses.params)?;
+            self.uses.structure(declaration);
+        }
+        for declaration in &symbols.traits {
+            let declaration = export_trait(self.ctx, &self.uses.params, *declaration)?;
+            self.uses.trait_declaration(&declaration);
+        }
+        let named: HashSet<&str> = self.uses.named.drain(..).collect();
+        let rooted: HashSet<&str> = ["main", MODULE_INITIALIZER]
+            .into_iter()
+            .chain(exports.iter().map(String::as_str))
+            .collect();
+        let candidates: HashSet<&'s str> = callees
+            .keys()
+            .copied()
+            .filter(|name| {
+                called.contains(*name) && !rooted.contains(name) && !named.contains(name)
+            })
+            .collect();
+        let mut pending: Vec<&'s str> = callees
+            .keys()
+            .copied()
+            .filter(|name| !candidates.contains(name))
+            .collect();
+        let mut reached = HashSet::new();
+        while let Some(name) = pending.pop() {
+            pending.extend(
+                callees[name]
+                    .iter()
+                    .copied()
+                    .filter(|callee| candidates.contains(callee) && reached.insert(*callee)),
+            );
+        }
+        Ok(candidates.difference(&reached).copied().collect())
     }
 
     /// Name the copy constructor of every struct the values read since the

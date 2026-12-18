@@ -414,7 +414,12 @@ for every program the pin accepts, since the pin rejects a cycle of
 always-inline calls (R3304). A module imported for the lowering keeps no
 result span, so each `kgen.call` carries its own site
 (`mojito_call_site`), which the splice gives a `kgen.source_loc` of the
-callee, where upstream reads the call op's location (R3092).
+callee, where upstream reads the call op's location (R3092). Once its walk
+ends, the inliner erases each function it left dead, as upstream's
+`isFunctionDead` finds them, and so does MIR's copy
+(`transforms::eliminate_dead_symbols::erase_dead_functions`, R3310): on
+`trait_defaults` ×16 it erases 1,474 functions, and the last
+`eliminate-dead-symbols` erases 1.
 
 The symbol passes and the translation check follow. Each pass in turn:
 

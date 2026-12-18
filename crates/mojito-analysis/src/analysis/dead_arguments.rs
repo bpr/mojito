@@ -29,6 +29,7 @@
 //!
 //! [`Effects::speculatable`]: mojito_mir::mir::core::Effects::speculatable
 
+use super::dead_symbols::symbol_use_counts;
 use super::pre_elaboration::ProgramPass;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
@@ -289,27 +290,7 @@ fn only_called(program: &MirProgram, exports: &[String]) -> HashSet<String> {
         .filter(|name| declared.contains(name))
         .collect();
     let mut table = SymbolTable::new(candidates.iter().copied());
-    let mut named = Vec::new();
-    for (_, function) in &program.functions {
-        named.extend(table.function_uses(function));
-    }
-    for declaration in &program.declarations.functions {
-        named.extend(table.uses(declaration));
-    }
-    for declaration in &program.declarations.structs {
-        named.extend(table.struct_uses(declaration));
-    }
-    named.extend(table.uses(&program.declarations.traits));
-    let mut uses: HashMap<&str, usize> = HashMap::new();
-    for name in named {
-        *uses.entry(name).or_default() += 1;
-    }
-    let mut calls: HashMap<&str, usize> = HashMap::new();
-    for (name, function) in &program.functions {
-        if name != MODULE_INITIALIZER {
-            count_calls(&function.body, &mut calls);
-        }
-    }
+    let (uses, calls) = symbol_use_counts(program, &mut table, Some(MODULE_INITIALIZER));
     let roots: HashSet<String> = entry_roots(program)
         .into_iter()
         .chain(exports.iter().cloned())
@@ -319,16 +300,4 @@ fn only_called(program: &MirProgram, exports: &[String]) -> HashSet<String> {
         .filter(|name| !roots.contains(*name) && calls.get(name) == uses.get(name))
         .map(str::to_string)
         .collect()
-}
-
-/// Count into `calls` each `call` in `block` and its regions, by callee.
-fn count_calls<'p>(block: &'p MirBlock, calls: &mut HashMap<&'p str, usize>) {
-    for instruction in &block.instrs {
-        if let MirInstr::Call { func, .. } = &**instruction {
-            *calls.entry(func.0.as_str()).or_default() += 1;
-        }
-        for region in instruction_regions(instruction) {
-            count_calls(region, calls);
-        }
-    }
 }

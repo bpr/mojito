@@ -8,15 +8,20 @@
 //! roots and the symbols its compilation exports by name (a native entry
 //! a caller compiles, such as a scalar `compute`): every function and
 //! struct nothing reachable from them names goes, its declaration with it.
+//!
+//! The same uses decide which functions upstream's `AutomaticInline`
+//! erases once its walk ends ([`erase_dead_functions`]).
 
 use super::pre_elaboration::ProgramPass;
 use mojito_common::timing;
 use mojito_mir::mir::{
-    LIFECYCLE_MEMBERS, MirFunction, MirFunctionDeclaration, MirProgram, MirStructDeclaration,
-    SymbolTable, destroyed_structs, entry_roots, relocated_structs,
+    LIFECYCLE_MEMBERS, MirBlock, MirFunction, MirFunctionDeclaration, MirInstr, MirProgram,
+    MirStructDeclaration, SymbolTable, destroyed_structs, entry_roots, instruction_regions,
+    relocated_structs,
 };
 use mojito_symbol::symbol::{OV_SEP, split_method_symbol};
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 
 /// The pass, under upstream's flag spelling.
 pub const ELIMINATE_DEAD_SYMBOLS: ProgramPass = ProgramPass {
@@ -63,6 +68,87 @@ pub fn eliminate_dead_concrete_symbols(program: &mut MirProgram, exports: &[Stri
     eliminate(program, exports, Resolution::Concrete);
 }
 
+/// The functions some `call` of `functions` names: those the walk of
+/// upstream's `AutomaticInline` may leave dead, which
+/// [`erase_dead_functions`] reads once it ends.
+pub fn called_functions(functions: &[(String, MirFunction)]) -> HashSet<String> {
+    let mut calls = HashMap::new();
+    for (_, function) in functions {
+        count_calls(&function.body, &mut calls);
+    }
+    calls.into_keys().map(str::to_string).collect()
+}
+
+/// Erase each function of the concrete `program` that upstream's
+/// `AutomaticInline` erases once its walk ends (`isFunctionDead`).
+///
+/// Its declaration and its member-table entries go with it, and the rest
+/// keep their order. Returns, for each function `program` held, whether it
+/// stays.
+///
+/// A function is dead when it is no entry root and no symbol of `roots`,
+/// a `call` named it when the walk began (`called`), nothing but a direct
+/// call names it (`collectNonCallReferencedSymbols`), and no call reaches
+/// it from a function that stays: every call of it was inlined
+/// (`isAllInlined`), or only dead functions keep one. A body's drops,
+/// copies, and moves name the destructor and constructors they run with
+/// no call naming them, as for [`eliminate_dead_concrete_symbols`], whose
+/// later run over the same program removes each function erased here.
+pub fn erase_dead_functions<S: BuildHasher>(
+    program: &mut MirProgram,
+    called: &HashSet<String, S>,
+    roots: &[String],
+) -> Vec<bool> {
+    let dead: HashSet<String> = Symbols::of(program, Resolution::Concrete)
+        .dead_after_inlining(called, roots)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let kept = program
+        .functions
+        .iter()
+        .map(|(name, _)| !dead.contains(name))
+        .collect();
+    let instructions = remove_functions(program, &dead);
+    timing::count("dead_inlined_functions", dead.len() as u64);
+    timing::count("dead_inlined_instructions", instructions as u64);
+    kept
+}
+
+/// How many times `program` names each symbol of `table`, in its bodies
+/// and its function, struct, and trait declarations, and how many of
+/// those names are the callee of a `call` in a function other than
+/// `uncounted`: a symbol whose two counts differ is named otherwise than
+/// by a direct call.
+pub(super) fn symbol_use_counts<'p>(
+    program: &'p MirProgram,
+    table: &mut SymbolTable<'p>,
+    uncounted: Option<&str>,
+) -> (HashMap<&'p str, usize>, HashMap<&'p str, usize>) {
+    let mut named = Vec::new();
+    for (_, function) in &program.functions {
+        named.extend(table.function_uses(function));
+    }
+    for declaration in &program.declarations.functions {
+        named.extend(table.uses(declaration));
+    }
+    for declaration in &program.declarations.structs {
+        named.extend(table.struct_uses(declaration));
+    }
+    named.extend(table.uses(&program.declarations.traits));
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for name in named {
+        *uses.entry(name).or_default() += 1;
+    }
+    let mut calls: HashMap<&str, usize> = HashMap::new();
+    for (name, function) in &program.functions {
+        if uncounted != Some(name.as_str()) {
+            count_calls(&function.body, &mut calls);
+        }
+    }
+    (uses, calls)
+}
+
 /// How a program's calls reach their callees.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Resolution {
@@ -82,29 +168,19 @@ fn eliminate(program: &mut MirProgram, exports: &[String], resolution: Resolutio
         };
         (owned(functions), owned(structs))
     };
-    let mut dead = HashSet::new();
-    let mut instructions = 0;
-    program.functions.retain(|(name, function)| {
-        let keep = live.contains(name);
-        if !keep {
-            instructions += function.instruction_count();
-            dead.insert(name.clone());
-        }
-        keep
-    });
-    let declarations = &mut program.declarations;
-    declarations
+    let dead: HashSet<String> = program
         .functions
-        .retain(|declaration| !dead.contains(&declaration.lowered_name));
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| !live.contains(*name))
+        .cloned()
+        .collect();
+    let instructions = remove_functions(program, &dead);
+    let declarations = &mut program.declarations;
     let structs = declarations.structs.len();
     declarations
         .structs
         .retain(|declaration| live_structs.contains(&declaration.name));
-    for declaration in &mut declarations.structs {
-        declaration
-            .members
-            .retain(|entry| !dead.contains(&entry.symbol));
-    }
     timing::count("dead_functions", dead.len() as u64);
     timing::count("dead_instructions", instructions as u64);
     timing::count(
@@ -221,29 +297,14 @@ impl<'p> Symbols<'p> {
                 && live.insert(name)
             {
                 pending.extend(self.table.function_uses(function));
-                let structs = |name: &str| self.structs.get(name).copied();
-                let fields =
-                    |name: &str| structs(name).map(|declaration| declaration.fields.as_slice());
-                let destroyed = destroyed_structs(function, &fields);
-                let relocated = relocated_structs(function, &structs);
-                if (destroyed.symbolic || relocated.symbolic) && !every_member {
+                let run = self.run_members(function);
+                if run.symbolic && !every_member {
                     every_member = true;
                     for &owner in &live_structs {
                         pending.extend(self.members(owner));
                     }
                 }
-                for (member, structs) in [
-                    ("__deinit__", &destroyed.structs),
-                    ("__copyinit__", &relocated.copied),
-                    ("__moveinit__", &relocated.moved),
-                ] {
-                    pending.extend(structs.iter().filter_map(|ty| match ty.kind() {
-                        struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
-                            self.lifecycle.get(&(name.as_str(), member)).copied()
-                        }
-                        _ => None,
-                    }));
-                }
+                pending.extend(run.members);
                 if let Some(declaration) = self.declarations.get(name) {
                     pending.extend(self.table.uses(*declaration));
                     // The enclosing declaration scopes a nested body's
@@ -281,12 +342,135 @@ impl<'p> Symbols<'p> {
         (live, live_structs)
     }
 
+    /// The functions upstream's `AutomaticInline` erases once its walk
+    /// ends ([`erase_dead_functions`]), each of which a call of `called`
+    /// named when the walk began.
+    fn dead_after_inlining<S: BuildHasher>(
+        mut self,
+        called: &HashSet<String, S>,
+        roots: &[String],
+    ) -> HashSet<&'p str> {
+        let (uses, calls) = symbol_use_counts(self.program, &mut self.table, None);
+        let mut named: HashSet<&'p str> = uses
+            .into_iter()
+            .filter(|(name, count)| calls.get(name) != Some(count))
+            .map(|(name, _)| name)
+            .collect();
+        let mut every_member = self.program.declarations.imported.is_some();
+        for function in self.functions.values() {
+            let run = self.run_members(function);
+            every_member |= run.symbolic;
+            named.extend(run.members);
+        }
+        if every_member {
+            named.extend(self.lifecycle.values().copied());
+        }
+        let entries = entry_roots(self.program);
+        let rooted: HashSet<&str> = entries.iter().chain(roots).map(String::as_str).collect();
+        let candidates: HashSet<&'p str> = self
+            .functions
+            .keys()
+            .copied()
+            .filter(|name| {
+                called.contains(*name) && !rooted.contains(name) && !named.contains(name)
+            })
+            .collect();
+        let mut pending: Vec<&'p str> = self
+            .functions
+            .keys()
+            .copied()
+            .filter(|name| !candidates.contains(name))
+            .collect();
+        let mut reached = HashSet::new();
+        while let Some(name) = pending.pop() {
+            let mut callees = HashMap::new();
+            count_calls(&self.functions[name].body, &mut callees);
+            pending.extend(
+                callees
+                    .into_keys()
+                    .filter(|callee| candidates.contains(callee) && reached.insert(*callee)),
+            );
+        }
+        candidates.difference(&reached).copied().collect()
+    }
+
+    /// The destructor and constructors `function`'s drops, copies, and
+    /// moves run with no call naming them, as its structs' member tables
+    /// name them.
+    fn run_members(&self, function: &MirFunction) -> RunMembers<'p> {
+        let structs = |name: &str| self.structs.get(name).copied();
+        let fields = |name: &str| structs(name).map(|declaration| declaration.fields.as_slice());
+        let destroyed = destroyed_structs(function, &fields);
+        let relocated = relocated_structs(function, &structs);
+        let mut members = Vec::new();
+        for (member, structs) in [
+            ("__deinit__", &destroyed.structs),
+            ("__copyinit__", &relocated.copied),
+            ("__moveinit__", &relocated.moved),
+        ] {
+            members.extend(structs.iter().filter_map(|ty| match ty.kind() {
+                struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
+                    self.lifecycle.get(&(name.as_str(), member)).copied()
+                }
+                _ => None,
+            }));
+        }
+        RunMembers {
+            members,
+            symbolic: destroyed.symbolic || relocated.symbolic,
+        }
+    }
+
     /// The struct `owner`'s destructor, copy, and move constructors.
     fn members(&self, owner: &'p str) -> impl Iterator<Item = &'p str> + '_ {
         LIFECYCLE_MEMBERS
             .iter()
             .filter_map(move |&member| self.lifecycle.get(&(owner, member)).copied())
     }
+}
+
+/// The lifecycle members a body runs with no call naming them.
+struct RunMembers<'p> {
+    members: Vec<&'p str>,
+    /// Whether it drops, copies, or moves a value of a type only an
+    /// instantiation resolves, whose members no walk can name.
+    symbolic: bool,
+}
+
+/// Count into `calls` each `call` in `block` and its regions, by callee.
+fn count_calls<'p>(block: &'p MirBlock, calls: &mut HashMap<&'p str, usize>) {
+    for instruction in &block.instrs {
+        if let MirInstr::Call { func, .. } = &**instruction {
+            *calls.entry(func.0.as_str()).or_default() += 1;
+        }
+        for region in instruction_regions(instruction) {
+            count_calls(region, calls);
+        }
+    }
+}
+
+/// Remove from `program` each function of `dead`, its declaration, and
+/// each member-table entry naming it; returns how many instructions the
+/// removed bodies held.
+fn remove_functions(program: &mut MirProgram, dead: &HashSet<String>) -> usize {
+    let mut instructions = 0;
+    program.functions.retain(|(name, function)| {
+        let keep = !dead.contains(name);
+        if !keep {
+            instructions += function.instruction_count();
+        }
+        keep
+    });
+    let declarations = &mut program.declarations;
+    declarations
+        .functions
+        .retain(|declaration| !dead.contains(&declaration.lowered_name));
+    for declaration in &mut declarations.structs {
+        declaration
+            .members
+            .retain(|entry| !dead.contains(&entry.symbol));
+    }
+    instructions
 }
 
 /// The overload family `name` belongs to: its spelling before the overload

@@ -35,34 +35,6 @@
         ]
       },
       fn {
-        name: checked,
-        registers: 15,
-        vars: 0,
-        var_names: [],
-        params: 1,
-        entry_registers: [%r12],
-        var_types: [],
-        error_slot: %r14,
-        register_types: [reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: Bool }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: struct_type { name: Fail, arguments: [] } }, reg_type { reg: %r7, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r8, type: Bool }, reg_type { reg: %r10, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r11, type: struct_type { name: Fail, arguments: [] } }, reg_type { reg: %r12, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r14, type: kgen_pointer { element: struct_type { name: Fail, arguments: [] } } }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }],
-        blocks: [
-          bb0 {
-            instructions: [
-              const { dest: %r1, value: int(0) },
-              const { dest: %r4, value: int(1), loc: loc { file: file0, start: 100, end: 110 } },
-              const { dest: %r7, value: int(9) },
-              const { dest: %r10, value: int(2), loc: loc { file: file0, start: 200, end: 210 } },
-              pop.stack_allocation { dest: %r14, loc: loc { file: file0, start: 100, end: 110 } },
-              binary { op: lt, dest: %r2, a: %r12, b: %r1, resolved: absent, raises: absent },
-              if { results: [], condition: %r2, then: [bb0 { instructions: [struct.create { dest: %r5, fields: [%r4], loc: loc { file: file0, start: 100, end: 110 } }, pop.store { value: %r5, pointer: %r14, loc: loc { file: file0, start: 100, end: 110 } }], terminator: error_return {} }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }], loc: loc { file: file0, start: 100, end: 110 } },
-              binary { op: gt, dest: %r8, a: %r12, b: %r7, resolved: absent, raises: absent },
-              if { results: [], condition: %r8, then: [bb0 { instructions: [struct.create { dest: %r11, fields: [%r10], loc: loc { file: file0, start: 200, end: 210 } }, pop.store { value: %r11, pointer: %r14, loc: loc { file: file0, start: 200, end: 210 } }], terminator: error_return {} }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }], loc: loc { file: file0, start: 200, end: 210 } }
-            ],
-            terminator: return { value: present(%r12) }
-          }
-        ]
-      },
-      fn {
         name: print,
         registers: 1,
         vars: 0,
