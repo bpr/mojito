@@ -12,6 +12,9 @@
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_alloc.lifetime.start { values: [] },
+              pop.stack_alloc.lifetime.start { values: [] },
+              pop.stack_alloc.lifetime.end { values: [] }
             ],
             terminator: return { value: present(%r2) }
           }

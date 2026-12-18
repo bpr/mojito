@@ -12,13 +12,18 @@
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_alloc.lifetime.start { values: [] },
+              pop.stack_alloc.lifetime.start { values: [] },
+              pop.stack_alloc.lifetime.end { values: [] },
               const { dest: %r2, value: int_literal(1) },
               literal.materialize { dest: %r7, value: %r2, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r3, fields: [%r7] },
               field.get { dest: %r8, base: %r11, field: _mlir_value },
               field.get { dest: %r9, base: %r3, field: _mlir_value },
               binary { op: add, dest: %r10, a: %r8, b: %r9, resolved: absent, raises: absent },
-              struct.create { dest: %r4, fields: [%r10] }
+              struct.create { dest: %r4, fields: [%r10] },
+              pop.stack_alloc.lifetime.start { values: [] },
+              pop.stack_alloc.lifetime.end { values: [] }
             ],
             terminator: return { value: present(%r4) }
           }

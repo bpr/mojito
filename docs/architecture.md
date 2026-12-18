@@ -9107,7 +9107,10 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`mir::core::effects` over the register types; upstream's `index` and
   `pop` ops, R3003), and a value `rebind`, before any instance judges it
   (`kgen.rebind`). A possible trap is no memory effect, so a dead division
-  or remainder goes too, as at the pin (R3004). As in
+  or remainder goes too, as at the pin (R3004). A lifetime marker's effect
+  falls on each allocation it names, as upstream's `getEffects` adds one
+  per operand, so a marker naming none (one `sroa` leaves of a zero-field
+  allocation, or `mem-2-reg` of a promoted one) has none and goes too. As in
   MLIR, anything not declared free of effects stays: a copy that is not the
   identity (it may run `__copyinit__`, which only an instance decides), a
   move, any other operator (a dunder call per instance), a call, every drop, consume, and ownership

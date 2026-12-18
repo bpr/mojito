@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A lifetime marker naming no allocation has no effects, as upstream's
+  `getEffects` adds one per operand, so `canonicalize` erases it as dead on
+  both MIR and the dialects. `mem-2-reg` keeps the marker it empties, as
+  upstream's `Mem2Reg` does, and the other passes erase only a marker they
+  empty themselves. The two copies' nested inliner pipelines now leave the
+  same markers, and no empty marker outlives a pipeline (R3306).
+
 - The dialects' `automatic-inline` splices a callee with regions, early
   returns, or a raise as upstream's whole `inlineRegion` does, every return
   breaking the scope at any depth, with MIR's raise rule beside it: the

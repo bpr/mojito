@@ -430,8 +430,11 @@ The symbol passes and the translation check follow. Each pass in turn:
      value promoted at other origins than the load's makes a
      `lit.ref_to_pointer` whose types differ in origins alone, which its
      verifier allows, as `pop.load`'s does.
-   - A body that promoted anything loses every lifetime marker left naming
-     nothing, as MIR's copy erases them. Upstream keeps an empty marker.
+   - A lifetime marker that loses every allocation stays, empty, as
+     upstream's `Mem2Reg` leaves it (`eraseOperands`), and `canonicalize`
+     erases it: a marker's effects fall on its operands, so one naming none
+     has none and is trivially dead, as MLIR's `wouldOpBeTriviallyDead`
+     finds it.
    - A `lit.try`'s stub `else`, which stands for none, always takes the
      carried values and passes them on, so export still reads no `else`.
 3. `sccp` (`transforms::sccp`), on the optimizing pipeline alone.

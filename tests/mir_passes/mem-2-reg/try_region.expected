@@ -13,6 +13,7 @@
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_alloc.lifetime.start { values: [] },
               pop.stack_allocation { dest: %r12 },
               const { dest: %r1, value: int_literal(0) },
               literal.materialize { dest: %r7, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
@@ -39,9 +40,11 @@
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_alloc.lifetime.start { values: [] },
               pop.stack_allocation { dest: %r19 },
+              pop.stack_alloc.lifetime.start { values: [] },
               pop.stack_allocation { dest: %r18 },
-              try { label: try0, error: present(%r18), results: [%r22], body: [bb0 { instructions: [pop.stack_alloc.lifetime.start { values: [%r19] }, call { dest: %r2, func: risky, raises: present(raises { type: struct_type { name: Error, arguments: [] }, flag: %r8, error: %r19 }), args: [%r14], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }, if { results: [], condition: %r8, then: [bb0 { instructions: [pop.load { dest: %r9, pointer: %r19 }, pop.stack_alloc.lifetime.end { values: [%r19] }, pop.stack_alloc.lifetime.start { values: [%r18] }, pop.store { value: %r9, pointer: %r18 }, const { dest: %r20, value: uninitmem }], terminator: try.raise { label: try0, values: [%r20] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }, field.get { dest: %r11, base: %r2, field: _mlir_value }, field.get { dest: %r12, base: %r14, field: _mlir_value }, binary { op: add, dest: %r13, a: %r11, b: %r12, resolved: absent, raises: absent }, struct.create { dest: %r5, fields: [%r13] }], terminator: return { value: present(%r5) } }], handler_arguments: [%r21], handler: present([bb0 { instructions: [const { dest: %r6, value: int_literal(0) }, literal.materialize { dest: %r10, value: %r6, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r7, fields: [%r10] }], terminator: return { value: present(%r7) } }]), else_arguments: [], orelse: absent }
+              try { label: try0, error: present(%r18), results: [%r22], body: [bb0 { instructions: [pop.stack_alloc.lifetime.start { values: [%r19] }, call { dest: %r2, func: risky, raises: present(raises { type: struct_type { name: Error, arguments: [] }, flag: %r8, error: %r19 }), args: [%r14], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }, if { results: [], condition: %r8, then: [bb0 { instructions: [pop.load { dest: %r9, pointer: %r19 }, pop.stack_alloc.lifetime.end { values: [%r19] }, pop.stack_alloc.lifetime.start { values: [%r18] }, pop.store { value: %r9, pointer: %r18 }, const { dest: %r20, value: uninitmem }], terminator: try.raise { label: try0, values: [%r20] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }, pop.stack_alloc.lifetime.start { values: [] }, pop.stack_alloc.lifetime.end { values: [] }, pop.stack_alloc.lifetime.end { values: [] }, field.get { dest: %r11, base: %r2, field: _mlir_value }, field.get { dest: %r12, base: %r14, field: _mlir_value }, binary { op: add, dest: %r13, a: %r11, b: %r12, resolved: absent, raises: absent }, struct.create { dest: %r5, fields: [%r13] }], terminator: return { value: present(%r5) } }], handler_arguments: [%r21], handler: present([bb0 { instructions: [const { dest: %r6, value: int_literal(0) }, literal.materialize { dest: %r10, value: %r6, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r7, fields: [%r10] }], terminator: return { value: present(%r7) } }]), else_arguments: [], orelse: absent }
             ],
             terminator: return { value: absent }
           }

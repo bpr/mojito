@@ -21,9 +21,9 @@
 //! the function's [`CfgAnalysis`].
 //!
 //! The init operands are made before a region's arguments, as MIR's pass
-//! makes them, so the two name the values they make alike. As MIR's pass
-//! does, a body that promoted an allocation loses each lifetime marker left
-//! naming none, where upstream's keeps the empty marker.
+//! makes them, so the two name the values they make alike. A lifetime
+//! marker loses each promoted allocation, and one left naming none stays
+//! for `canonicalize`, as upstream's does.
 
 use std::rc::Rc;
 
@@ -59,8 +59,7 @@ use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::rewriter::{
-    PatternRewriter, error_slots, indexed_region_blocks, nested_ops, operands, region_blocks,
-    remove_operands,
+    PatternRewriter, error_slots, indexed_region_blocks, operands, region_blocks, remove_operands,
 };
 
 /// The pass's name, upstream's flag spelling.
@@ -118,29 +117,9 @@ fn promote(
         state.process_block(ctx, block)?;
         state.close_scope(ctx);
     }
-    if state.elided > 0 {
-        erase_empty_markers(ctx, function);
-    }
     timing::count("promoted_allocations", state.elided as u64);
     timing::count("erased_allocation_instructions", state.erased as u64);
     Ok(state.elided > 0)
-}
-
-/// Erase each lifetime marker of `function` that names no allocation, as
-/// MIR's pass erases them from a body it promoted in
-/// (`mojito_mir::mir::erase_lifetime_markers`).
-fn erase_empty_markers(ctx: &mut Context, function: Ptr<Operation>) {
-    let empty: Vec<_> = nested_ops(ctx, function)
-        .into_iter()
-        .filter(|&op| {
-            (Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
-                || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx))
-                && op.deref(ctx).get_num_operands() == 0
-        })
-        .collect();
-    for op in empty {
-        Operation::erase(op, ctx);
-    }
 }
 
 /// Upstream's `PromotionState` and the maps `processRegion` threads: the
@@ -186,7 +165,7 @@ impl PromotionState<'_> {
             } else if Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
                 || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx)
             {
-                self.erase_markers(ctx, op);
+                self.remove_promoted_operands(ctx, op);
             } else if Operation::is_op::<StoreOp>(op, ctx) && !atomic {
                 let (value, pointer) = {
                     let store = op.deref(ctx);
@@ -393,19 +372,15 @@ impl PromotionState<'_> {
         Ok(())
     }
 
-    /// Remove each promoted allocation from the lifetime marker `op`, and
-    /// erase the marker when it names no other.
-    fn erase_markers(&self, ctx: &mut Context, op: Ptr<Operation>) {
+    /// Remove each promoted allocation from the lifetime marker `op`
+    /// (`eraseOperands`), keeping a marker left naming none for
+    /// `canonicalize`, as upstream's does.
+    fn remove_promoted_operands(&self, ctx: &Context, op: Ptr<Operation>) {
         let named = operands(ctx, op);
         let promoted: Vec<usize> = (0..named.len())
             .filter(|&index| self.contains(named[index]))
             .collect();
-        if promoted.is_empty() {
-            return;
-        }
-        if promoted.len() == named.len() {
-            Operation::erase(op, ctx);
-        } else {
+        if !promoted.is_empty() {
             remove_operands(ctx, op, &promoted);
         }
     }

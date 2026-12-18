@@ -12,6 +12,7 @@
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_alloc.lifetime.start { values: [] },
               const { dest: %r0, value: param(param_decl_ref { owner: "apply", slot: 0, name: f, type: meta_value(func { environment: default, param_decls: [], params: [Int], names: [arg0], return_type: Int, required: [true], variadic: absent, kw_variadic: absent, positional_only: absent, keyword_only: absent, raises: false, error_type: absent, conventions: [absent], ref_params: [absent], ref_return: absent, transfers: [] }) }) },
               call.indirect { dest: %r2, callee: %r0, resolved: present("__trait_dispatch.__call__$ov$Int"), raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_contract: absent, instantiated_args: [], spread: absent }
             ],
@@ -39,13 +40,17 @@
               const { dest: %r1, value: int_literal(3) },
               literal.materialize { dest: %r11, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r11] },
+              pop.stack_alloc.lifetime.start { values: [] },
+              pop.stack_alloc.lifetime.start { values: [] },
+              pop.stack_alloc.lifetime.start { values: [] },
               pointer.convert { dest: %r9, value: %r16 },
               pop.load { dest: %r8, pointer: %r9 },
               field.get { dest: %r12, base: %r2, field: _mlir_value },
               field.get { dest: %r13, base: %r8, field: _mlir_value },
               binary { op: add, dest: %r14, a: %r12, b: %r13, resolved: absent, raises: absent },
               struct.create { dest: %r3, fields: [%r14] },
-              drop.reg { reg: %r0 }
+              drop.reg { reg: %r0 },
+              pop.stack_alloc.lifetime.end { values: [] }
             ],
             terminator: return { value: present(%r3) }
           }
@@ -64,6 +69,7 @@
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_alloc.lifetime.start { values: [] },
               pointer.convert { dest: %r2, value: %r7 },
               pop.load { dest: %r1, pointer: %r2 },
               field.get { dest: %r4, base: %r8, field: _mlir_value },

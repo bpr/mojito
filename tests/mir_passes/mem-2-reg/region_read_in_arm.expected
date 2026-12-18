@@ -14,6 +14,7 @@
             instructions: [
               pop.load { dest: %r0, pointer: %r6 },
               const { dest: %r1, value: int(1) },
+              pop.stack_alloc.lifetime.start { values: [] },
               if { results: [], condition: %r0, then: [bb0 { instructions: [call { dest: %r3, func: print, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: yield { values: [] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [call { dest: %r5, func: print, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: yield { values: [] } }] }
             ],
             terminator: return { value: absent }

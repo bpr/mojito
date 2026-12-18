@@ -19,7 +19,8 @@
 //! region exit carries converted from an immutable one, whose result's
 //! permission it would exceed; and an instruction
 //! whose results nothing reads goes when it has no effect but reading
-//! ([`MirInstr::would_be_trivially_dead`]), repeated until nothing changes.
+//! ([`MirInstr::would_be_trivially_dead`]), as a lifetime marker naming no
+//! allocation does, repeated until nothing changes.
 //! A `call.indirect` whose callee is defined once by a function constant
 //! or a closure becomes a direct call of that
 //! function, its captured places prepended to the arguments, as KGEN's
@@ -141,13 +142,12 @@ pub fn canonicalize(
         folded_callees += fold_known_callees(function, declarations);
         patterns += erase_noop_stores(function, declarations);
         loop {
-            let before = erased.len();
-            erase_dead_until_none(function, declarations, &mut erased);
+            let dead = erase_dead_until_none(function, declarations, &mut erased);
             let materialized = fold::materialize_constants(function, declarations, None);
-            if erased.len() == before && materialized == 0 {
+            if dead + materialized == 0 {
                 break;
             }
-            patterns += materialized;
+            patterns += dead + materialized;
             let rewritten = hlcf::hlcf_patterns(function, declarations, &mut erased);
             if rewritten == 0 {
                 break;
@@ -970,7 +970,8 @@ impl StructFolds<'_> {
 }
 
 /// Erase the trivially dead instructions of `function` until none is left,
-/// adding their results to `erased`. A `value.copy` that runs no copy
+/// adding their results to `erased`, and return how many went. A
+/// `value.copy` that runs no copy
 /// constructor over a value whose copy is a bit copy (a
 /// [`MirDeclarations::copy_is_identity`] type, or a `!kgen.struct` of
 /// pointers) is free of effects too.
@@ -978,7 +979,8 @@ fn erase_dead_until_none(
     function: &mut MirFunction,
     declarations: &MirDeclarations,
     erased: &mut HashSet<u32>,
-) {
+) -> usize {
+    let mut removed = 0;
     loop {
         let reads = function_register_reads(function);
         let reg_types = &function.reg_types;
@@ -993,9 +995,11 @@ fn erase_dead_until_none(
             }),
             _ => instruction.would_be_trivially_dead(reg_types),
         };
-        if erase_dead(&mut function.body, &reads, &dead, erased) == 0 {
-            break;
+        let count = erase_dead(&mut function.body, &reads, &dead, erased);
+        if count == 0 {
+            return removed;
         }
+        removed += count;
     }
 }
 
@@ -1004,7 +1008,8 @@ fn erase_dead_until_none(
 /// `erased`, and return how many instructions were removed. An instruction
 /// with no results counts as unread, as MLIR's `isOpTriviallyDead` counts
 /// it use-empty: of those, `dead` judges only an LLVM intrinsic call that
-/// yields nothing and is declared free of side effects.
+/// yields nothing and is declared free of side effects, and a lifetime
+/// marker naming no allocation.
 fn erase_dead(
     block: &mut MirBlock,
     reads: &[u32],

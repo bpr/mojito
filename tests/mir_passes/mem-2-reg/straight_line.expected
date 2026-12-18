@@ -12,6 +12,7 @@
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_alloc.lifetime.start { values: [] },
               const { dest: %r1, value: int_literal(2) },
               literal.materialize { dest: %r8, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r8] },
@@ -19,9 +20,11 @@
               field.get { dest: %r11, base: %r2, field: _mlir_value },
               binary { op: mul, dest: %r12, a: %r10, b: %r11, resolved: absent, raises: absent },
               struct.create { dest: %r3, fields: [%r12] },
+              pop.stack_alloc.lifetime.start { values: [] },
               const { dest: %r5, value: int_literal(1) },
               literal.materialize { dest: %r9, value: %r5, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r6, fields: [%r9] },
+              pop.stack_alloc.lifetime.end { values: [] },
               field.get { dest: %r13, base: %r3, field: _mlir_value },
               field.get { dest: %r14, base: %r6, field: _mlir_value },
               binary { op: add, dest: %r15, a: %r13, b: %r14, resolved: absent, raises: absent },

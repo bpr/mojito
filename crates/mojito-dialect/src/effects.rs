@@ -6,8 +6,10 @@
 //! [`Effects`], and [`op_effects`] answers any op's. [`side_effects`] is the
 //! answer Pliron's dead-code pass asks (`pliron::opts::dce::SideEffects`): an
 //! op that writes nothing is dead when its results are, as MLIR's
-//! `wouldOpBeTriviallyDead` reads a read or an allocation.
-//! [`would_be_trivially_dead`] asks it of any op.
+//! `wouldOpBeTriviallyDead` reads a read or an allocation. A lifetime
+//! marker's allocation or free falls on its operands instead, so only a
+//! marker naming none is dead. [`would_be_trivially_dead`] asks it of any
+//! op.
 
 use pliron::context::{Context, Ptr};
 use pliron::derive::op_interface;
@@ -25,7 +27,9 @@ use crate::mojito::aggregate::FieldGetOp;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::variant::VariantCopyOp;
 use crate::pop::call::CallLlvmIntrinsicOp;
-use crate::pop::memory::{LoadOp, StoreOp, access_effects};
+use crate::pop::memory::{
+    LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StoreOp, access_effects,
+};
 use crate::pop::scalar::ScalarEffects;
 
 /// An op whose effects are its core row's fixed effects.
@@ -70,6 +74,12 @@ pub fn op_effects(ctx: &Context, op: Ptr<Operation>) -> Effects {
     }
     if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) {
         return get.effects(ctx);
+    }
+    if let Some(start) = Operation::get_op::<StackAllocLifetimeStartOp>(op, ctx) {
+        return start.effects(ctx);
+    }
+    if let Some(end) = Operation::get_op::<StackAllocLifetimeEndOp>(op, ctx) {
+        return end.effects(ctx);
     }
     if let Some(create) = Operation::get_op::<VariantCreateOp>(op, ctx) {
         return create.effects(ctx);

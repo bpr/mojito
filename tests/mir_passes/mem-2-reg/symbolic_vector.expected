@@ -12,6 +12,7 @@
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_alloc.lifetime.start { values: [] },
               pop.stack_allocation { dest: %r17, name: v },
               const { dest: %r0, value: int_literal(1) },
               literal.materialize { dest: %r11, value: %r0, target: kgen_simd { dtype: int64, width: 1 } },

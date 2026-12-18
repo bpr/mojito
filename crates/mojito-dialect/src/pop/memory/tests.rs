@@ -21,7 +21,7 @@ use super::{
     PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp,
     StoreOp, index_attr,
 };
-use crate::effects::MemoryEffectsInterface;
+use crate::effects::{op_effects, would_be_trivially_dead};
 use crate::kgen::call::tests::{body, crosses, effects_cross, first, invalid, module, program};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{ConstantAttr, import_constant};
@@ -248,10 +248,8 @@ fn each_op_declares_its_core_rows_effects() {
     let (ctx, module) = module(&every_form());
     let root = module.get_operation();
     let effects = |op: Ptr<Operation>| {
+        let declared = op_effects(&ctx, op);
         let op = Operation::get_op_dyn(op, &ctx);
-        let declared = pliron::op::op_cast::<dyn MemoryEffectsInterface>(op.as_ref())
-            .expect("a memory op")
-            .effects();
         let side = pliron::op::op_cast::<dyn SideEffects>(op.as_ref())
             .expect("a dead-code answer")
             .has_side_effects(&ctx);
@@ -284,6 +282,25 @@ fn each_op_declares_its_core_rows_effects() {
     ];
     for (op, declared, side) in expected {
         assert_eq!(effects(op.unwrap()), (declared, side));
+    }
+}
+
+/// A lifetime marker's effects fall on each allocation it names, so one
+/// naming none has none and is dead, as upstream's `getEffects` adds one
+/// per operand.
+#[test]
+fn a_lifetime_marker_naming_no_allocation_is_dead() {
+    let program = memory(&[], vec![start(&[]), end(&[])]);
+    effects_cross(&program);
+    let (ctx, module) = module(&program);
+    let root = module.get_operation();
+    for op in [
+        first::<StackAllocLifetimeStartOp>(&ctx, root),
+        first::<StackAllocLifetimeEndOp>(&ctx, root),
+    ] {
+        let op = op.unwrap();
+        assert_eq!(op_effects(&ctx, op), Effects::PURE);
+        assert!(would_be_trivially_dead(&ctx, op));
     }
 }
 

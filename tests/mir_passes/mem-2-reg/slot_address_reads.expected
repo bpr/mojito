@@ -12,6 +12,7 @@
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_alloc.lifetime.start { values: [] },
               pop.stack_allocation { dest: %r6, name: x },
               pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r4, pointer: %r6 },
@@ -36,6 +37,7 @@
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_alloc.lifetime.start { values: [] },
               pop.stack_allocation { dest: %r11, name: x },
               pop.stack_alloc.lifetime.start { values: [%r11] },
               pop.store { value: %r9, pointer: %r11 },

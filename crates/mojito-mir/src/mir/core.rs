@@ -16,7 +16,7 @@
 //! Terminators are not rows: every `MirTerm` is HLCF's or `lit.try`'s.
 
 use crate::mir::text::instruction_mnemonic;
-use crate::mir::{Const, MirDeclarations, MirFunction, MirInstr, UseMode};
+use crate::mir::{Const, MirDeclarations, MirFunction, MirInstr, UseMode, lifetime_marker_values};
 use mojito_ast::ast::InfixOp;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::PopOp;
@@ -110,6 +110,10 @@ pub enum EffectRule {
     /// An op that may name a constructor: these effects without one, and a
     /// call besides with one.
     Constructor(Effects),
+    /// A lifetime marker: these effects on each allocation it names, and
+    /// none when it names none, as upstream's `getEffects` adds one per
+    /// operand.
+    Markers(Effects),
 }
 
 /// What an op's operands and result must be in concrete MIR.
@@ -327,13 +331,13 @@ pub static CORE_OPS: &[CoreOp] = &[
     core(
         "pop.stack_alloc.lifetime.end",
         "pop.stack_alloc.lifetime.end",
-        fixed(Effects::FREES),
+        EffectRule::Markers(Effects::FREES),
         Typing::Structural,
     ),
     core(
         "pop.stack_alloc.lifetime.start",
         "pop.stack_alloc.lifetime.start",
-        fixed(Effects::ALLOCATES),
+        EffectRule::Markers(Effects::ALLOCATES),
         Typing::Structural,
     ),
     core(
@@ -681,6 +685,13 @@ pub fn effects<S: BuildHasher>(instruction: &MirInstr, reg_types: &HashMap<u32, 
                 effects
             }
         }
+        EffectRule::Markers(effects) => {
+            if lifetime_marker_values(instruction).is_some_and(<[_]>::is_empty) {
+                Effects::PURE
+            } else {
+                effects
+            }
+        }
     }
 }
 
@@ -916,6 +927,13 @@ mod tests {
             &types,
         );
         assert!(!end.free_of_effects() && !end.writes_nothing());
+        let empty = [
+            MirInstr::StackAllocLifetimeStart { values: Vec::new() },
+            MirInstr::StackAllocLifetimeEnd { values: Vec::new() },
+        ];
+        for marker in empty {
+            assert!(effects(&marker, &types).free_of_effects());
+        }
         let geps = [
             MirInstr::StructGep {
                 dest: crate::mir::Reg(1),

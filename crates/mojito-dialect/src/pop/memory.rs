@@ -9,8 +9,9 @@
 //! identifiers.
 //!
 //! Each declares its effects from its MIR core row
-//! ([`MemoryEffectsInterface`]). A `pop.load` or `pop.store` carrying an
-//! `ordering` is MIR's atomic load or store ([`crate::pop::atomic`]),
+//! ([`MemoryEffectsInterface`]), and a lifetime marker's fall on each
+//! allocation it names, so one naming none has none. A `pop.load` or
+//! `pop.store` carrying an `ordering` is MIR's atomic load or store ([`crate::pop::atomic`]),
 //! whose dead-code answer is MIR's `atomic` row's. An address is upstream's `!kgen.pointer`;
 //! as gaps, a load or store also reads through a `!lit.ref` or a `Pointer`
 //! ([`address_element`]), and a bitcast also retypes a `Pointer`, where
@@ -37,7 +38,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_mir::mir::core::Effects;
+use mojito_mir::mir::core::{EffectRule, Effects, core_op};
 use mojito_mir::mir::fold::recursively_empty;
 use mojito_types::mlir::AtomicOp;
 use mojito_types::types::{Ty, storage_ty};
@@ -168,21 +169,22 @@ impl StackAllocLifetimeStartOp {
     pub fn new(ctx: &mut Context, values: Vec<Value>) -> Self {
         new_op(ctx, Vec::new(), values, 0)
     }
-}
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for StackAllocLifetimeStartOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pop.stack_alloc.lifetime.start"
+    /// What the marker does, by MIR's core row
+    /// (`EffectRule::Markers`): an allocation of each operand, and nothing
+    /// when it names none.
+    pub fn effects(&self, ctx: &Context) -> Effects {
+        marker_effects(ctx, self.get_operation(), "pop.stack_alloc.lifetime.start")
     }
 }
 
-/// Its effect is on its operands, which MLIR's `wouldOpBeTriviallyDead`
-/// never discounts: the marker stays.
+/// Its effect falls on each operand, and MLIR's `wouldOpBeTriviallyDead`
+/// never discounts an `Allocate` or `Free` of an operand: a marker naming
+/// none has no effect, and is dead.
 #[op_interface_impl]
 impl SideEffects for StackAllocLifetimeStartOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        true
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        !self.effects(ctx).free_of_effects()
     }
 }
 
@@ -208,20 +210,20 @@ impl StackAllocLifetimeEndOp {
     pub fn new(ctx: &mut Context, values: Vec<Value>) -> Self {
         new_op(ctx, Vec::new(), values, 0)
     }
-}
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for StackAllocLifetimeEndOp {
-    fn core_mnemonic(&self) -> &'static str {
-        "pop.stack_alloc.lifetime.end"
+    /// What the marker does, by MIR's core row
+    /// (`EffectRule::Markers`): a free of each operand, and nothing when it
+    /// names none.
+    pub fn effects(&self, ctx: &Context) -> Effects {
+        marker_effects(ctx, self.get_operation(), "pop.stack_alloc.lifetime.end")
     }
 }
 
 /// As [`StackAllocLifetimeStartOp`]'s.
 #[op_interface_impl]
 impl SideEffects for StackAllocLifetimeEndOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        true
+    fn has_side_effects(&self, ctx: &Context) -> bool {
+        !self.effects(ctx).free_of_effects()
     }
 }
 
@@ -717,6 +719,17 @@ fn verify_accessed(
         );
     }
     Ok(())
+}
+
+/// The effects of the marker `op` standing for the MIR form `mnemonic`: its
+/// core row's on each operand, and none when it has none, as upstream's
+/// `getEffects` adds one per operand.
+fn marker_effects(ctx: &Context, op: Ptr<Operation>, mnemonic: &str) -> Effects {
+    match core_op(mnemonic).map(|row| row.effects) {
+        Some(EffectRule::Markers(_)) if op.deref(ctx).get_num_operands() == 0 => Effects::PURE,
+        Some(EffectRule::Markers(effects)) => effects,
+        _ => Effects::ANY,
+    }
 }
 
 /// A lifetime marker `op`, spelled `name` upstream, as upstream's

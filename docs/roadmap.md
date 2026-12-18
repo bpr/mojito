@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3307**.
+Next free ID: **R3308**.
 
 ## Ordered Work
 
@@ -1348,30 +1348,8 @@ track.
     `LoweredMir::verified`, and compare after renumbering.
   - Done when the 137 programs match after the dialects'
     `automatic-inline`.
-  - Depends on R3306 (its empty markers are among the differences).
-  - Model: Fable, Not Planned.
-
-- [ ] **R3306 An empty lifetime marker survives the dialects' nested pipeline
-  where MIR's erases it**
-
-  Both `sroa` copies split a zero-field allocation's lifetime marker into
-  one naming no part, and only MIR's later passes erase it.
-  - MIR's `erase_lifetime_markers` erases every empty marker in the body it
-    sweeps, and `mem-2-reg` and `stack-reuse` sweep each body they rewrite.
-  - The dialects' copies (`Mem2Reg::erase_markers`,
-    `stack_reuse::erase_from_markers`) erase only the markers they empty.
-  - Splicing a callee with regions brings such markers into callers, as in
-    `SIMD.reduce`'s `func` allocation.
-  - Probe: `simd_abi_crossings` keeps 20 empty markers on the dialects
-    against MIR's 6, `simd_lane_dynamic` 11 against 3, and
-    `template_method_for_loop` (`Shelf.count`) 3 against 2, by R3305's
-    recipe.
-  - Follow upstream: find what erases an empty
-    `pop.stack_alloc.lifetime.start` there (a fold or `SROA` itself) and
-    give both copies that one rule.
-  - Done when the three probes keep the same markers on both copies.
   - Depends on nothing.
-  - Model: Opus, Planned.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3237 `automatic-inline` runs on MIR alone, so the dialect path
   cannot import its module above it**
@@ -1406,7 +1384,7 @@ track.
     above the inliner.
   - Done when its 13 cases match through the dialects and the import sits
     above it, with the object files unchanged.
-  - Depends on R3236 (W1.12), R3305, and R3306.
+  - Depends on R3236 (W1.12) and R3305.
   - Model: Fable, Planned.
 
 - [ ] **R3238 The passes between the elaborator and the inliner run on MIR
@@ -11025,6 +11003,26 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     before and after.
   - Depends on nothing.
   - Model: Opus, Planned.
+
+- [ ] **R3307 `stack-reuse` keeps a lifetime marker that names an elided
+  allocation and others, where upstream erases it whole**
+
+  Upstream's `StackReuse` erases every user of an elided allocation, so a
+  marker naming it goes whole, and `optimizeReadOnlyMemory` drops each
+  marker naming a promoted allocation the same way.
+  - Both copies remove only that operand: MIR's `erase_lifetime_markers`
+    (`stack_reuse.rs`'s two calls) and the dialects'
+    `stack_reuse::erase_from_markers`.
+  - Reachable where `sroa` splits an allocation into parts one marker names
+    and `stack-reuse` elides some of them.
+  - The markers kept feed the lifetime-end check of the next `StackReuse`
+    run (`mostDominatingAlloc`), so the fix may change which allocations
+    elide. Census which corpus programs it changes before and after.
+  - Upstream: `Transforms/StackReuse.cpp:776–786` and `:679–684`.
+  - Done when both copies erase such a marker whole and their
+    `stack-reuse` goldens agree.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R867 A conditional's literal arm reaches its carrier
   unmaterialized**

@@ -12,7 +12,11 @@
         blocks: [
           bb0 {
             instructions: [
-              call.indirect { dest: %r3, callee: %r4, resolved: absent, raises: absent, args: [%r6], capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_contract: absent, instantiated_args: [], spread: absent }
+              pop.stack_alloc.lifetime.start { values: [] },
+              pop.stack_alloc.lifetime.start { values: [] },
+              pop.stack_alloc.lifetime.start { values: [] },
+              call.indirect { dest: %r3, callee: %r4, resolved: absent, raises: absent, args: [%r6], capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_contract: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [] }
             ],
             terminator: return { value: present(%r3) }
           }

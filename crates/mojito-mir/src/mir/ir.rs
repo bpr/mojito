@@ -3663,6 +3663,9 @@ impl MirInstr {
     /// - an operator but a built-in one ([`crate::mir::core::effects`]
     ///   over `reg_types`): a generic operand's becomes a dunder call per
     ///   instance;
+    /// - a lifetime marker naming an allocation, whose start or end falls on
+    ///   it; one naming none has no effect, as upstream's `getEffects` adds
+    ///   one per operand;
     /// - a tuple or variant construction: it takes or copies owned
     ///   operands; a type construction
     ///   runs an initializer;
@@ -3732,7 +3735,12 @@ impl MirInstr {
             // A closure is a struct of pointers to its captured places, as
             // upstream's trivially register-passable closure is.
             Self::MakeClosure { .. } => true,
-            Self::UnOp { .. } | Self::BinOp { .. } => {
+            // A lifetime marker's effects fall on the allocations it names,
+            // so one naming none has none.
+            Self::UnOp { .. }
+            | Self::BinOp { .. }
+            | Self::StackAllocLifetimeStart { .. }
+            | Self::StackAllocLifetimeEnd { .. } => {
                 crate::mir::core::effects(self, reg_types).free_of_effects()
             }
             Self::UseVar { mode, .. } => matches!(mode, UseMode::BorrowShared | UseMode::BorrowMut),
@@ -3743,8 +3751,6 @@ impl MirInstr {
             | Self::MoveValue { .. }
             | Self::WriteRef { .. }
             | Self::PopStore { .. }
-            | Self::StackAllocLifetimeStart { .. }
-            | Self::StackAllocLifetimeEnd { .. }
             | Self::KeepAlive { .. }
             | Self::MovePlace { .. }
             | Self::DefVar { .. }
@@ -4989,22 +4995,19 @@ fn comptime_exits_in(
 }
 
 /// Remove each operand `erased` holds of from the lifetime markers of
-/// `block` and its regions, and each marker left naming none, as
-/// upstream's passes erase the markers of an allocation they erase.
+/// `block` and its regions, and each marker the removal leaves naming none.
+///
+/// Upstream's passes erase the markers of an allocation they erase. A
+/// marker that named none already stays for `canonicalize`.
 pub fn erase_lifetime_markers(block: &mut MirBlock, erased: &dyn Fn(Reg) -> bool) {
-    block.instrs.retain_mut(|instruction| {
-        for region in instruction_regions_mut(instruction) {
-            erase_lifetime_markers(region, erased);
-        }
-        match &mut **instruction {
-            MirInstr::StackAllocLifetimeStart { values }
-            | MirInstr::StackAllocLifetimeEnd { values } => {
-                values.retain(|value| !erased(*value));
-                !values.is_empty()
-            }
-            _ => true,
-        }
-    });
+    edit_lifetime_markers(block, erased, true);
+}
+
+/// Remove each operand `erased` holds of from the lifetime markers of
+/// `block` and its regions, erasing no marker: upstream's `eraseOperands`,
+/// as its `Mem2Reg` leaves a marker naming none for `canonicalize`.
+pub fn remove_lifetime_operands(block: &mut MirBlock, erased: &dyn Fn(Reg) -> bool) {
+    edit_lifetime_markers(block, erased, false);
 }
 
 /// The allocations a lifetime marker names, upstream's
@@ -5065,6 +5068,26 @@ fn error_return_count(block: &MirBlock) -> u32 {
             .sum::<u32>()
 }
 
+/// Remove each operand `erased` holds of from the lifetime markers of
+/// `block` and its regions, and with `erase_emptied` each marker the
+/// removal empties.
+fn edit_lifetime_markers(block: &mut MirBlock, erased: &dyn Fn(Reg) -> bool, erase_emptied: bool) {
+    block.instrs.retain_mut(|instruction| {
+        for region in instruction_regions_mut(instruction) {
+            edit_lifetime_markers(region, erased, erase_emptied);
+        }
+        match &mut **instruction {
+            MirInstr::StackAllocLifetimeStart { values }
+            | MirInstr::StackAllocLifetimeEnd { values } => {
+                let named = values.len();
+                values.retain(|value| !erased(*value));
+                !erase_emptied || named == 0 || !values.is_empty()
+            }
+            _ => true,
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5104,6 +5127,15 @@ mod tests {
             !MirInstr::DropVar {
                 var: 0,
                 destructor: None
+            }
+            .would_be_trivially_dead(&types)
+        );
+        assert!(
+            MirInstr::StackAllocLifetimeEnd { values: Vec::new() }.would_be_trivially_dead(&types)
+        );
+        assert!(
+            !MirInstr::StackAllocLifetimeStart {
+                values: vec![Reg(0)]
             }
             .would_be_trivially_dead(&types)
         );
