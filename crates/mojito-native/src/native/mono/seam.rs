@@ -10,7 +10,10 @@
 //! compile-time application holds it instead ([`Closed::Application`]).
 
 use super::gather;
-use super::specializer::{application_text, declared_operator_receiver};
+use super::specializer::{
+    application_text, declared_operator_receiver, erase_dropped_argument_reads,
+    parameter_argument_regs,
+};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::types::{FieldIndex, LaneMask, VariantIndex};
@@ -24,6 +27,24 @@ pub(in crate::native) enum DirectBinding {
     /// Binding met a compile-time application nothing has run yet, which
     /// only `mono` answers today: no instance is demanded.
     Application,
+}
+
+/// What the construction of a constant came to
+/// ([`Specializer::construct_constant`]).
+pub(in crate::native) enum Construction {
+    /// Its ops, the body of the lowered `fragment` defining the constant's
+    /// register, and the instance each call it makes names, in call order:
+    /// `None` for a callee with no body.
+    Built {
+        fragment: Box<MirFunction>,
+        callees: Vec<Option<String>>,
+    },
+    /// Its call of `callee` binds as no call the elaborator makes
+    /// ([`DirectBinding`]).
+    Unbound {
+        callee: String,
+        binding: DirectBinding,
+    },
 }
 
 /// A use closed under an instance, or the compile-time application only
@@ -467,10 +488,70 @@ impl Specializer<'_> {
         Ok(Closed::Value(lanes))
     }
 
-    /// Whether the closed constant `k` at the type `ty` is built at run
-    /// time, as `mono` builds a reflected name list read at an `Array`.
-    pub(in crate::native) fn constructs_constant(k: &Const, ty: &Ty) -> bool {
-        constructed_parameter_constant(k, ty).is_some()
+    /// The run-time construction `mono` builds in place of the closed
+    /// constant `k` of `template`'s instance, read into `dest` at the type
+    /// `ty`: a reflected name list read at an `Array` is the list-literal
+    /// initializer over its names ([`array_display_construction`]).
+    /// `None` for a constant read as a constant.
+    ///
+    /// The construction's registers count from `first_register`, as `mono`
+    /// mints them past the instance's own. Each call it makes is bound
+    /// under `bindings` and its instance demanded, as `mono`'s call
+    /// rewrite binds it ([`Self::bind_direct_call`]), with the constants
+    /// the construction reads into its compile-time arguments; it keeps
+    /// its template's callee, which the elaborator renames once its ops
+    /// are imported, and the constants only those arguments read are
+    /// erased ([`erase_dropped_argument_reads`]).
+    ///
+    /// # Errors
+    ///
+    /// A construction `mono` fails, or a call that does not bind.
+    pub(in crate::native) fn construct_constant(
+        &mut self,
+        template: &str,
+        (k, ty): (&Const, &Ty),
+        bindings: &Bindings,
+        (dest, first_register): (Reg, u32),
+    ) -> Result<Option<Construction>, MonoError> {
+        let Some(value) = constructed_parameter_constant(k, ty) else {
+            return Ok(None);
+        };
+        let bindings = self.instance_bindings(bindings);
+        let mut fragment = MirFunction {
+            n_regs: first_register,
+            reg_types: HashMap::from([(dest.0, ty.clone())]),
+            ..MirFunction::default()
+        };
+        let lowered = self
+            .functions
+            .get(template)
+            .is_some_and(MirFunction::is_lowered_only);
+        let instrs = array_display_construction(
+            dest,
+            &value,
+            ty,
+            &mut FrameSlots {
+                n_regs: &mut fragment.n_regs,
+                reg_types: &mut fragment.reg_types,
+                n_vars: &mut fragment.n_vars,
+                var_names: &mut fragment.var_names,
+                var_tys: &mut fragment.var_tys,
+                lowered,
+            },
+            (self.construction_decls(), &bindings),
+        )?;
+        fragment.body.instrs = instrs
+            .into_iter()
+            .map(|instr| MirOp { instr, loc: None })
+            .collect();
+        let arguments = parameter_argument_regs(&mut fragment.body);
+        let constants = std::mem::replace(
+            &mut self.constant_values,
+            function_constant_values(&fragment),
+        );
+        let bound = self.bind_construction_calls(template, fragment, &arguments);
+        self.constant_values = constants;
+        bound.map(Some)
     }
 
     /// Decide the `comptime assert` of `template` whose condition is
@@ -619,4 +700,74 @@ impl Specializer<'_> {
 /// substituted by `bindings`, as `mono`'s substitution closes a type.
 fn close_ty(ty: &Ty, bindings: &Bindings, conforms: &ConformsAnswer<'_>) -> Result<Ty, MonoError> {
     substitute_ty(&answer_type_conformances(ty, conforms)?, bindings)
+}
+
+impl Specializer<'_> {
+    /// Bind each call the construction `fragment` makes in `template`'s
+    /// instance, as `mono`'s call rewrite binds a direct call, each call
+    /// keeping its template callee and losing its compile-time arguments,
+    /// then erase the constants only the registers `arguments` read: the
+    /// construction built, or the first call that binds as no call the
+    /// elaborator makes.
+    fn bind_construction_calls(
+        &mut self,
+        template: &str,
+        mut fragment: MirFunction,
+        arguments: &HashSet<u32>,
+    ) -> Result<Construction, MonoError> {
+        let mut body = std::mem::take(&mut fragment.body);
+        let mut callees = Vec::new();
+        let mut unbound = None;
+        for op in &mut body.instrs {
+            let MirInstr::Call {
+                dest,
+                func,
+                args,
+                param_arg_regs,
+                receiver: spelled,
+                instantiated_args,
+                result,
+                ..
+            } = &mut op.instr
+            else {
+                continue;
+            };
+            if !self.functions.contains_key(func.0.as_str()) {
+                callees.push(None);
+                continue;
+            }
+            let out = result.unwrap_or(*dest);
+            let receiver =
+                match self.direct_receiver(&func.0, fragment.reg_types.contains_key(&out.0)) {
+                    Some(DirectReceiver::Out) => Some(out),
+                    Some(DirectReceiver::FirstArgument) => args.first().copied(),
+                    None => None,
+                };
+            let facts = CallFacts {
+                receiver: CallReceiver::of(&fragment, receiver, out, template)?,
+                param_args: std::mem::take(param_arg_regs),
+                instantiated: std::mem::take(instantiated_args),
+                spelled: spelled.take(),
+            };
+            match self.bind_direct_call(template, &func.0, &facts)? {
+                DirectBinding::Bound {
+                    instance,
+                    reduced: false,
+                } => callees.push(Some(instance)),
+                binding => {
+                    unbound = Some((func.0.to_string(), binding));
+                    break;
+                }
+            }
+        }
+        fragment.body = body;
+        if let Some((callee, binding)) = unbound {
+            return Ok(Construction::Unbound { callee, binding });
+        }
+        erase_dropped_argument_reads(&mut fragment, arguments);
+        Ok(Construction::Built {
+            fragment: Box::new(fragment),
+            callees,
+        })
+    }
 }

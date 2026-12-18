@@ -47,7 +47,9 @@ use mojito_types::types::{
 };
 use mojito_vm::backend::{Backend, ConcreteProgram};
 #[cfg(feature = "dialect")]
-pub(in crate::native) use seam::{CallFacts, Closed, DirectBinding, calls_operator_method};
+pub(in crate::native) use seam::{
+    CallFacts, Closed, Construction, DirectBinding, calls_operator_method,
+};
 
 /// A concrete program and the concrete identity of every requested public
 /// entry.

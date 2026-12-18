@@ -44,6 +44,14 @@
 //! (`:913`), and every other attribute (`:327`). Nothing runs: a use only
 //! running a compile-time application closes is refused by name.
 //!
+//! A parameter constant `mono` builds at run time, a reflected name list
+//! read at an `Array`, is that construction instead
+//! ([`Specializer::construct_constant`]): the list-literal initializer's
+//! call over the names, as `mono` builds it, over registers past the
+//! instance's own, each call it makes bound and its instance demanded. Its
+//! ops replace the constant once the walk ends
+//! (`GeneratorModule::import_ops`).
+//!
 //! A struct type an instance holds concretizes to the struct instance the
 //! module declares, as upstream's types name their instance: each accepted
 //! instance seeds `mono`'s struct discovery with its value types, and the
@@ -71,7 +79,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use mojito_common::token::SourceSpan;
-use mojito_dialect::PatternRewriter;
+use mojito_dialect::export::value_register;
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::import::{GeneratorModule, pointer_conversion};
 use mojito_dialect::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
@@ -91,6 +99,7 @@ use mojito_dialect::kgen::pog::{OptionalNumber, OptionalType};
 use mojito_dialect::kgen::types::DeferredType;
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::kgen::variant::VariantCreateOp;
+use mojito_dialect::location::{fused_location, value_location};
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::{CallAttr, export_param_args};
 use mojito_dialect::mojito::foreign::{
@@ -140,15 +149,16 @@ use mojito_dialect::transforms::lifecycle_calls::{
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
+use mojito_dialect::{PatternRewriter, named_register_bound};
 use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{Const, MirDeclarations, MirProgram, SourcePoint};
+use mojito_mir::mir::{Const, MirDeclarations, MirFunction, MirProgram, Reg, SourcePoint};
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
 use mojito_types::types::{LaneMask, Ty, TyKind};
 
 use crate::native::mono::{
-    Bindings, CallFacts, CallReceiver, Closed, DirectBinding, DirectReceiver, MonoError,
-    MonoErrorKind, Specializer, calls_operator_method, on_elaborator_stack,
+    Bindings, CallFacts, CallReceiver, Closed, Construction, DirectBinding, DirectReceiver,
+    MonoError, MonoErrorKind, Specializer, calls_operator_method, on_elaborator_stack,
 };
 
 /// The program `elaborate` made of a module of generators.
@@ -185,10 +195,6 @@ pub enum Construct {
     SubstitutedType,
     /// An attribute holding a parameter no processor closes.
     ParameterAttribute,
-    /// A `kgen.param_constant` closing to a reflected name list read at an
-    /// `Array`, which `mono` builds at run time through the list-literal
-    /// initializer.
-    ReflectedNameList,
     /// An `hlcf.comptime_if` or `hlcf.comptime_for` and their terminators.
     ComptimeControl,
     /// A `kgen.call` passing a compile-time argument in a run-time
@@ -252,11 +258,10 @@ pub enum Construct {
 
 impl Construct {
     /// Every construct, in owner order.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 28] = [
         Self::ParameterConstant,
         Self::SubstitutedType,
         Self::ParameterAttribute,
-        Self::ReflectedNameList,
         Self::ComptimeControl,
         Self::CallParamRegister,
         Self::CallWitness,
@@ -293,7 +298,6 @@ impl Construct {
             Self::DropByParts => "drop-by-parts",
             Self::VariantCopy => "variant-copy",
             Self::ValueParameterRead => "value-parameter-read",
-            Self::ReflectedNameList => "reflected-name-list",
             Self::ComptimeControl => "comptime-control",
             Self::CallParamRegister => "call-param-register",
             Self::CallWitness => "call-witness",
@@ -324,7 +328,6 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::ReflectedNameList => "W1.19b",
             Self::ComptimeControl => "W1.20",
             Self::CallParamRegister
             | Self::CallWitness
@@ -481,6 +484,8 @@ fn elaborate_generators(
             types: HashMap::new(),
             lifecycle: Vec::new(),
             members: Vec::new(),
+            next_register: None,
+            constructions: Vec::new(),
         };
         let made = instance.instantiate(generators, package, &bindings);
         let Instantiation {
@@ -568,6 +573,21 @@ struct Instantiation<'e, 'a> {
     /// Each lifecycle member a `kgen.variant_create` of the instance names,
     /// which it references as a call does its callee.
     members: Vec<String>,
+    /// The register the next construction counts from, once one is built.
+    next_register: Option<u32>,
+    /// Each construction the walk met, built once it ends.
+    constructions: Vec<Built>,
+}
+
+/// The construction `mono` builds in place of a constant
+/// ([`Specializer::construct_constant`]).
+struct Built {
+    constant: ParamConstantOp,
+    /// The register the constant's result is named after.
+    dest: u32,
+    fragment: Box<MirFunction>,
+    /// The instance each call of the fragment names.
+    callees: Vec<Option<String>>,
 }
 
 /// An instance the elaborator made.
@@ -663,6 +683,9 @@ impl Instantiation<'_, '_> {
             }
         };
         self.walk(instance, bindings)?;
+        if self.refusals.is_empty() {
+            self.build_constructions(generators);
+        }
         if self.refusals.is_empty() {
             self.declare(instance, declaration)?;
             self.lower_lifecycle(instance)?;
@@ -1053,7 +1076,9 @@ impl Instantiation<'_, '_> {
     /// and retype its result by it, as upstream's `processParamConstantOp`
     /// does (`Elaborator.cpp:649`): `mono`'s answer for it, or a refusal of
     /// a value only running an application answers, or one the instance
-    /// leaves open. Whether it closed.
+    /// leaves open. A value `mono` builds at run time is its construction
+    /// instead ([`Self::construct_constant`]). Whether it closed to a
+    /// constant.
     fn process_constant(
         &mut self,
         constant: ParamConstantOp,
@@ -1099,12 +1124,8 @@ impl Instantiation<'_, '_> {
             Closed::Value(Some(k)) => k,
         };
         if let Some(ty) = &ty
-            && Specializer::constructs_constant(&k, ty)
+            && self.construct_constant(constant, (&k, ty), bindings)?
         {
-            self.refuse(
-                Construct::ReflectedNameList,
-                format!("`kgen.param_constant` of `{value}` constructs `{ty}`"),
-            );
             return Ok(false);
         }
         match import_constant(self.ctx, &k, result_type) {
@@ -1122,6 +1143,134 @@ impl Instantiation<'_, '_> {
                 );
                 Ok(false)
             }
+        }
+    }
+
+    /// Whether the closed `k` of `constant`, read at the type `ty`, is
+    /// built at run time, as `mono` builds a reflected name list read at an
+    /// `Array` ([`Specializer::construct_constant`]): its construction,
+    /// over registers past the instance's own, waits for the walk to end
+    /// ([`Self::build_constructions`]). A construction whose call binds as
+    /// no direct call the elaborator makes is refused, as that call is.
+    fn construct_constant(
+        &mut self,
+        constant: ParamConstantOp,
+        (k, ty): (&Const, &Ty),
+        bindings: &Bindings,
+    ) -> Result<bool, MonoError> {
+        let ctx = &*self.ctx;
+        let result = constant.get_result(ctx);
+        let Ok(dest) = value_register(ctx, result) else {
+            return Ok(false);
+        };
+        let first_register = self.next_register.unwrap_or_else(|| {
+            let mut function = constant.get_operation();
+            while let Some(parent) = function.deref(ctx).get_parent_op(ctx) {
+                function = parent;
+            }
+            named_register_bound(ctx, function).unwrap_or(0)
+        });
+        let construction = self.specializer.construct_constant(
+            &self.template,
+            (k, ty),
+            bindings,
+            (Reg(dest), first_register),
+        )?;
+        match construction {
+            None => Ok(false),
+            Some(Construction::Built { fragment, callees }) => {
+                self.next_register = Some(fragment.n_regs);
+                self.constructions.push(Built {
+                    constant,
+                    dest,
+                    fragment,
+                    callees,
+                });
+                Ok(true)
+            }
+            Some(Construction::Unbound { callee, binding }) => {
+                let construct = match binding {
+                    DirectBinding::Application => Construct::CallApplication,
+                    DirectBinding::Bound { .. } => Construct::CallRemovedArgument,
+                };
+                self.refuse(
+                    construct,
+                    format!("`kgen.call` of `{callee}` constructing `{ty}`"),
+                );
+                Ok(true)
+            }
+        }
+    }
+
+    /// Build each construction the walk met in place of its constant, as
+    /// `mono` builds it: its ops imported before the constant, each at the
+    /// constant's location and the constant's register's span on the value
+    /// defining it, each call naming the instance it binds, and every use
+    /// of the constant that value's.
+    fn build_constructions(&mut self, generators: &mut GeneratorModule<'_>) {
+        for built in std::mem::take(&mut self.constructions) {
+            let op = built.constant.get_operation();
+            let imported =
+                match generators.import_ops(self.ctx, &self.template, &built.fragment, op) {
+                    Ok(imported) => imported,
+                    Err(error) => {
+                        let detail = error.disp(self.ctx).to_string();
+                        self.refuse(Construct::NotAGeneratorOp, detail);
+                        continue;
+                    }
+                };
+            let ctx = &mut *self.ctx;
+            let result = built.constant.get_result(ctx);
+            let Some(&value) = imported.values.get(&built.dest) else {
+                self.refuse(
+                    Construct::NotAGeneratorOp,
+                    format!("a construction defines no `%r{}`", built.dest),
+                );
+                continue;
+            };
+            let location = op.deref(ctx).loc().clone();
+            let span = value_location(ctx, result);
+            for &new in &imported.ops {
+                let spans = new
+                    .deref(ctx)
+                    .results()
+                    .map(|defined| {
+                        if defined == value {
+                            span.clone()
+                        } else {
+                            Location::Unknown
+                        }
+                    })
+                    .collect();
+                new.deref_mut(ctx).set_loc(fused_location(&location, spans));
+            }
+            let calls = imported
+                .ops
+                .iter()
+                .filter_map(|&new| Operation::get_op::<CallOp>(new, ctx));
+            for (call, instance) in calls.zip(built.callees) {
+                let (Some(instance), Some(callee), Some(gap)) =
+                    (instance, call.callee(ctx), call.gap(ctx))
+                else {
+                    continue;
+                };
+                call.set_callee(
+                    ctx,
+                    FuncSymbolAttr {
+                        symbol: instance.clone(),
+                        arguments: Vec::new(),
+                        signature: callee.signature,
+                    },
+                    CallAttr {
+                        receiver: OptionalType::Absent,
+                        spread: gap.spread,
+                        param_args: Vec::new(),
+                    },
+                );
+                self.calls.push((call, instance));
+            }
+            result.replace_all_uses_with(ctx, &value);
+            Operation::erase(op, ctx);
         }
     }
 

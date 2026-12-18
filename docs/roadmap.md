@@ -1305,24 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3315 The elaborator over `kgen.func` refuses a reflected name list
-  read at an `Array`**
-
-  Slice W1.19b of `docs/pliron-backend-pivot-plan.md`.
-  - A `kgen.param_constant` whose value `constructed_parameter_constant`
-    (`mono/substitute.rs`) reads as a construction, a reflected name list
-    materialized whole, is refused as `reflected-name-list`.
-  - Lever: build the `Array` list-literal initializer's call in place of
-    the constant, as `array_display_construction` builds it: the parts'
-    constants, the variadic list, and a `kgen.call` bound through
-    `bind_direct_call`, so the initializer's instance is demanded.
-  - W1.19's census: 17 instances in 10 fixtures, among them
-    `reflection_list_materialized_whole` and
-    `comptime_for_value_pack_iterator`.
-  - Done when those instances elaborate to `mono`'s text.
-  - Depends on R3243 (W1.19).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3244 The elaborator over `kgen.func` refuses a `comptime if` or
   `comptime for`**
 

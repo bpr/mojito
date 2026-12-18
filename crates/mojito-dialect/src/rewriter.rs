@@ -415,12 +415,11 @@ impl<'a> PatternRewriter<'a> {
     }
 }
 
-/// One past the highest register a value of `function` is named after, or
-/// an error slot it names is, the register the next value made is named
-/// after; `None` in a module whose values have no names, or for a function
-/// with no value.
+/// The register the next value made in `function` is named after.
 ///
-/// A body's error slot stands for upstream's `byref_error` argument, a
+/// It is one past the highest register a value of `function` is named
+/// after, or an error slot it names is; `None` in a module whose values
+/// have no names, or for a function with no value. A body's error slot stands for upstream's `byref_error` argument, a
 /// value of the function op whether or not an op still defines its
 /// register, so it is counted as MIR's `register_bound` counts it.
 pub fn named_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u32> {

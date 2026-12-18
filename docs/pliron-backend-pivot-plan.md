@@ -372,7 +372,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.17 | R3241 (landed 2026-12-18) | The elaborator's scaffold: worklist, instance keys, region clone, direct calls. Every other construct is refused by name. Adds the edge `mojito-native -> mojito-dialect`. Landed as `native::elaborate` behind `mojito-native`'s `dialect` feature, sharing `mono`'s worklist, keys, names, and call binding through `mono/seam.rs`; a refused instance is dropped with its callers, and a census sees past it. | Programs with no parameters match `mono`. A census of refusals corrects W1.18 to W1.25. Every accepted instance of the corpus exports to `mono`'s text, and the census below is written. | W1.16 |
 | W1.18 | R3242 (landed 2026-12-18) | Parametric instances, and parameter uses in types, attributes, and constants. Moves the elaboration onto `mono`'s deep stack. Landed as upstream's `processOp` dispatch over each cloned op: every value type, a `kgen.param_constant` (retyped by its value), a `kgen.param_assert` (erased when it holds, the instance's `constraint failed` when not), a call's facts, a lane mask, a `pointer_convert` re-picked, and every other attribute, each closed by `mono`'s own code through `mono/seam.rs`. A closing that would run an application holds it (`Specializer::holding_applications`) and the use is refused for W1.22; nothing runs. The build, `Context` included, runs on `mono::on_elaborator_stack`. Straight-line asserts moved here from W1.20. | The instances of generic functions over scalars match `mono`, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.17 |
 | W1.19 | R3243 (landed 2026-12-18) | Struct instances and their lifecycle members. Landed as: each accepted instance seeds `mono`'s struct discovery with its value types, and the module declares `mono`'s struct instances in place of its templates (`GeneratorModule::declare_structs`); the lifecycle members a body demands are demanded from the summary `mono` takes; each `mojito.value_copy`, `value_move`, and `drop_reg` becomes the call of the member `mono` names, a forward, or an erasure (`transforms::lifecycle_calls`), and a `kgen.variant_create` names its constructor; a call of an instance passing its result in a slot passes one (`lower_arg_conventions::pass_result_slot`). An array index, a variant index, and a source location's inline count close at the instance too. `mono` now trims its register count after retiring a forwarded register. | `collections_many` has no such refusal, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.18 |
-| W1.19b | R3315 | A reflected name list read whole at an `Array`: build the list-literal initializer's call in place of the constant. | Its 17 instances match `mono`. | W1.19 |
+| W1.19b | R3315 (landed 2026-12-18) | A reflected name list read whole at an `Array`: build the list-literal initializer's call in place of the constant. Landed as: `mono` builds the construction (`Specializer::construct_constant`, over `array_display_construction`) over registers past the instance's own, binds each of its calls through `bind_direct_call` and demands its instance, and the elaborator imports its ops in the constant's place once the walk ends (`GeneratorModule::import_ops`). | No `reflected-name-list` refusal is left, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.19 |
 | W1.20 | R3244 | Compile-time control flow, closed or symbolic. W1.18 decides each straight-line assert; the asserts in a decided arm or an unrolled iteration are processed by W1.18's walk once W1.20 walks those regions. | The instances of the `comptime if` and `comptime for` fixtures match. | W1.18 |
 | W1.21 | R3245 | Witness and method calls, conformances, `rebind`, and `pop`/`index` ops over a struct. | `trait_defaults` matches. | W1.19 |
 | W1.22 | R3246 | Compile-time applications and layout queries: every use W1.18 holds (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Fragments are exported to MIR for the VM until W1.30. | Compile-time evaluation fixtures match. | W1.18 |
@@ -570,6 +570,23 @@ What it changes in W1.20 to W1.25:
   drop tearing its value down field by field) fire nowhere in the corpus,
   so no slice owns them. A future hit is an unowned refusal the census
   lists for the slice that exposes it.
+
+#### W1.19b's census (2026-12-18)
+
+With the construction built, no `reflected-name-list` refusal is left. The
+elaborator accepts 17,337 instances (13,007 parametric), 43 more than at
+W1.19, every one of which still exports to `mono`'s text. Each of the 17
+instances that read a list is now refused only for its other constructs,
+`print`'s `constant-application` and `call-spread` among them, or, if it
+has none, as `callee-refused`. The `Array` list-literal initializer that
+each construction now demands is refused for its own `comptime for`
+(W1.20). This adds 11 instances to `comptime-control` (8,463) and 11 to
+`callee-removed-forwards` (4,291). Of the 21,712 struct instances the
+module declares, 16,330 equal `mono`'s and 4,760 lack only member rows.
+A print-free program whose callers are let through elaborates each
+construction to `mono`'s ops, registers, and spans; the one difference is
+the initializer call's result slot, which is passed once its callee is
+accepted.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 

@@ -1496,9 +1496,8 @@ fn elaborating_refuses_closed_compile_time_ops() {
 
 /// The constructs W1.19 closed, none of which the elaborator refuses any
 /// longer.
-const STRUCT_INSTANCE_CONSTRUCTS: [&str; 6] = [
+const STRUCT_INSTANCE_CONSTRUCTS: [&str; 5] = [
     "drop-by-parts",
-    "reflected-name-list",
     "variant-copy",
     "value-parameter-read",
     "parameter-attribute",
@@ -1559,6 +1558,39 @@ fn elaborates_the_missed_parameter_sites_like_mono() {
 fn elaborates_collections_many_without_w1_19_refusals() {
     let path = "benchmarks/compile/collections_many.mojo";
     assert_no_struct_instance_refusal(path, &elaborate_path_like_mono(path));
+}
+
+/// A reflected field-name list read whole at an `Array` is built as `mono`
+/// builds it, by the list-literal initializer over its names: the
+/// instances the construction calls are demanded and elaborate like
+/// `mono`'s, and the instance reading the list is refused for nothing of
+/// its own, only for calling the initializer, whose `comptime for` W1.20
+/// owns.
+#[test]
+fn elaborates_a_reflected_name_list_read_whole_like_mono() {
+    let elaborated = elaborate_source_like_mono(
+        "@fieldwise_init\nstruct Point:\n    var x: Int\n    var y: Int\n\n\n\
+         def count[T: AnyType]() -> Int:\n    comptime names = reflect[T].field_names()\n\
+         \x20   var all = materialize[names]()\n    return len(all)\n\n\n\
+         def main():\n    _ = count[Point]()\n",
+    );
+    for instance in [
+        "VariadicList.__init__$mono$Vtrue$TString$V2",
+        "NoneType.__init__$ov$None",
+    ] {
+        assert!(
+            elaborated.accepted.iter().any(|name| name == instance),
+            "{instance} is accepted: {:?}",
+            elaborated.accepted
+        );
+    }
+    let reading: Vec<_> = elaborated
+        .refused
+        .iter()
+        .filter(|(_, instance)| instance == "count$mono$TPoint")
+        .map(|(construct, _)| *construct)
+        .collect();
+    assert_eq!(reading, vec!["callee-refused"], "{:?}", elaborated.refused);
 }
 
 /// A generic instance calling through a trait bound is refused for its

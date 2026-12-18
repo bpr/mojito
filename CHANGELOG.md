@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now builds a reflected name list
+  read whole at an `Array`, as `mono` builds it, through the list-literal
+  initializer's call over the names, with each call's instance demanded.
+  No such list is refused any longer. Over `assets/ok` it accepts 17,337
+  of `mono`'s instances, each exporting to `mono`'s text; no program runs
+  differently (R3315).
+
 - The elaborator over the Pliron dialects now builds instances of structs
   and their lifecycle members: the module declares each struct instance as
   `mono` declares it, and each copy, move, and drop becomes the call of the

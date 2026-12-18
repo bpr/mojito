@@ -13,7 +13,10 @@
 //! ([`LinkDependenciesAttr`]), and export reattaches it. Its bodies join
 //! the module one at a time, each when the elaboration first reaches it
 //! ([`GeneratorModule::materialize`]), a generator carrying the package's
-//! declaration.
+//! declaration. A fragment of ops, a block of a body without its
+//! terminator, imports before an op of the module the same way
+//! ([`GeneratorModule::import_ops`]), as the elaborator builds a construction
+//! in place of a constant.
 //!
 //! The lowered concrete program crosses the same way, each body a
 //! `kgen.func` ([`import_concrete_program`]) whose signature is its entry
@@ -430,6 +433,47 @@ impl<'a> GeneratorModule<'a> {
         Ok(op)
     }
 
+    /// Import the ops of `fragment`'s body before `before`, an op of a
+    /// function of the generator `name`, as a body's ops import: each
+    /// value is named after the register it defines, and the body's
+    /// terminator is not imported. The fragment defines every register it
+    /// reads.
+    ///
+    /// # Errors
+    ///
+    /// Every refusal of a body's import.
+    pub fn import_ops(
+        &mut self,
+        ctx: &mut Context,
+        name: &str,
+        fragment: &MirFunction,
+        before: Ptr<Operation>,
+    ) -> Result<ImportedOps> {
+        refuse_unlowered(name, fragment, true)?;
+        let mut body = BodyImport {
+            name,
+            function: fragment,
+            crossing: self.crossing,
+            callees: &mut self.callees,
+            values: HashMap::new(),
+            at: None,
+        };
+        let mut ops = Vec::with_capacity(fragment.body.instrs.len());
+        for instruction in &fragment.body.instrs {
+            body.at = instruction.loc.as_ref();
+            let op = import_instruction(ctx, &mut body, instruction)?;
+            if matches!(body.crossing.detail, Detail::RoundTrip) {
+                locate_op(ctx, &body, op, instruction.loc.as_ref());
+            }
+            op.insert_before(ctx, before);
+            ops.push(op);
+        }
+        Ok(ImportedOps {
+            ops,
+            values: body.values,
+        })
+    }
+
     /// The module standing for `program`, as `crossing` says: its traits,
     /// its structs, a function op for each body, then one for each
     /// declaration without a body.
@@ -499,6 +543,14 @@ impl<'a> GeneratorModule<'a> {
         }
         Ok(built)
     }
+}
+
+/// The ops a fragment imported as ([`GeneratorModule::import_ops`]).
+pub struct ImportedOps {
+    /// The ops, in the fragment's order.
+    pub ops: Vec<Ptr<Operation>>,
+    /// The value each register the fragment defines stands for.
+    pub values: HashMap<u32, Value>,
 }
 
 /// The given name of register `reg`'s value, `r<N>`, which is already an

@@ -5429,6 +5429,46 @@ pub(super) fn proposition_constraint(value: &ParamExpr) -> Option<GenericConstra
     }
 }
 
+/// Every register a compile-time argument slot in `block` holds, their
+/// regions included.
+pub(super) fn parameter_argument_regs(block: &mut MirBlock) -> HashSet<u32> {
+    let mut regs = HashSet::new();
+    for instruction in &mut block.instrs {
+        regs.extend(
+            mojito_mir::mir::instruction_param_args_mut(instruction)
+                .into_iter()
+                .filter_map(|argument| argument.value.map(|reg| reg.0)),
+        );
+        for region in mojito_mir::mir::instruction_regions_mut(instruction) {
+            regs.extend(parameter_argument_regs(region));
+        }
+    }
+    regs
+}
+
+/// Erase the constant each of `arguments` was read into once no
+/// instruction reads it: the call it fed takes its compile-time argument
+/// as an attribute, as upstream's call carries a parameter, so the instance
+/// holds no register for it.
+pub(super) fn erase_dropped_argument_reads(function: &mut MirFunction, arguments: &HashSet<u32>) {
+    if arguments.is_empty() {
+        return;
+    }
+    let mut reads = vec![0; function.n_regs as usize];
+    mojito_mir::mir::count_register_reads(&mut function.body, &mut reads);
+    let dead: HashSet<u32> = arguments
+        .iter()
+        .copied()
+        .filter(|reg| reads.get(*reg as usize) == Some(&0))
+        .collect();
+    let mut erased = HashSet::new();
+    erase_constants(&mut function.body, &dead, &mut erased);
+    for reg in erased {
+        function.reg_types.remove(&reg);
+        function.spans.0.remove(&reg);
+    }
+}
+
 /// Whether `declaration` collects a variadic parameter whose element count a
 /// call site keys (`var *values: T`), rather than a runtime pack or a tuple.
 fn arity_keyed_variadic(declaration: &MirFunctionDeclaration) -> bool {
@@ -5458,46 +5498,6 @@ fn drop_parameter_slots(instruction: &mut MirInstr) {
     };
     if slots.iter().all(|slot| slot.value.is_none()) {
         slots.clear();
-    }
-}
-
-/// Every register a compile-time argument slot in `block` holds, their
-/// regions included.
-fn parameter_argument_regs(block: &mut MirBlock) -> HashSet<u32> {
-    let mut regs = HashSet::new();
-    for instruction in &mut block.instrs {
-        regs.extend(
-            mojito_mir::mir::instruction_param_args_mut(instruction)
-                .into_iter()
-                .filter_map(|argument| argument.value.map(|reg| reg.0)),
-        );
-        for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-            regs.extend(parameter_argument_regs(region));
-        }
-    }
-    regs
-}
-
-/// Erase the constant each of `arguments` was read into once no
-/// instruction reads it: the call it fed takes its compile-time argument
-/// as an attribute, as upstream's call carries a parameter, so the instance
-/// holds no register for it.
-fn erase_dropped_argument_reads(function: &mut MirFunction, arguments: &HashSet<u32>) {
-    if arguments.is_empty() {
-        return;
-    }
-    let mut reads = vec![0; function.n_regs as usize];
-    mojito_mir::mir::count_register_reads(&mut function.body, &mut reads);
-    let dead: HashSet<u32> = arguments
-        .iter()
-        .copied()
-        .filter(|reg| reads.get(*reg as usize) == Some(&0))
-        .collect();
-    let mut erased = HashSet::new();
-    erase_constants(&mut function.body, &dead, &mut erased);
-    for reg in erased {
-        function.reg_types.remove(&reg);
-        function.spans.0.remove(&reg);
     }
 }
 
