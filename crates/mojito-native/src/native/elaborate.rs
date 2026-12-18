@@ -102,7 +102,19 @@
 //! (`mojito_dialect::transforms::lifecycle_calls`): a copy or move calls the
 //! member `mono` names, forwarding where the member runs no code, and a drop
 //! calls the destructor or is erased where none runs. A drop that only
-//! tears its value down field by field is refused by name. Once every
+//! tears its value down field by field is refused by name.
+//!
+//! A destroy through `Deinitable`'s witness, upstream's destructor call
+//! through a bound, is folded before the walk as `mono` folds it at template
+//! time (`fold_destroy_witnesses`), minting its index constant past the
+//! template's registers, so a loop's clones copy it. Its witness type closes
+//! where the walk reaches it, and it lowers with the instance's lifecycle
+//! sites, before the drops, as `mono` lowers it (`lower_instance_consumes`):
+//! by `mono`'s own decision ([`Specializer::destroy_lowering`]) it becomes
+//! its destructor's `kgen.call`, as upstream's `concretizeCallee`
+//! (`KGENOps.cpp:769`) makes it the member's call, on the reference or on the
+//! element read through it, or `none`. One `mono` leaves to destroy by its
+//! parts is refused by name. Once every
 //! instance is built, each call of an instance whose declaration passes its
 //! result in a slot is rewritten to pass one, as upstream's
 //! `LowerArgConventions` rewrites a call by its concrete callee
@@ -115,9 +127,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use mojito_checked::declaration::TraitDeclaration;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::export::{export_body, value_register};
+use mojito_dialect::export::{export_body, mir_ordered_ops, value_register};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::hlcf::ops::{
     ComptimeForOp, ComptimeIfOp, ComptimeYieldOp, INLINED_CF_SCOPE, LoopOp, label,
@@ -189,7 +200,8 @@ use mojito_dialect::pop::scalar::{ATTR_KEY_FASTMATH, set_fastmath};
 use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, export_mask, import_mask};
 use mojito_dialect::transforms::callees::Callees;
 use mojito_dialect::transforms::lifecycle_calls::{
-    copy_source, forward, lower_copy, lower_drop, lower_move, spill_copied_value,
+    Destroy, LoweredDestroy, copy_source, fold_destroy_witness, forward, lower_copy, lower_destroy,
+    lower_drop, lower_move, spill_copied_value,
 };
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
@@ -197,7 +209,10 @@ use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{Const, MirDeclarations, MirFunction, MirProgram, Reg, SourcePoint};
+use mojito_mir::mir::{
+    Const, DestroyLowering, MirDeclarations, MirFunction, MirProgram, Reg, SourcePoint,
+    is_destroy_requirement,
+};
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
 use mojito_types::types::{LaneMask, Ty, TyKind};
@@ -253,9 +268,6 @@ pub enum Construct {
     /// A `kgen.call` passing a compile-time argument in a run-time
     /// register.
     CallParamRegister,
-    /// A `kgen.call_param` of `Deinitable`'s destroy witness, which `mono`
-    /// folds into the destroy of its element.
-    DestroyWitness,
     /// A `kgen.call_param` of an initializer's witness (`T()`,
     /// `T(copy=x)`), which takes no receiver.
     InitializerWitness,
@@ -280,7 +292,8 @@ pub enum Construct {
     CallIndirect,
     /// A `mojito.closure_make`.
     Closure,
-    /// A constant naming a function.
+    /// A constant naming a function, or a `pop.global_constant` holding
+    /// one.
     FunctionValue,
     /// A `kgen.call` of a generator without its unused arguments, whose
     /// call drops the arguments that bound them, and that generator's
@@ -289,8 +302,9 @@ pub enum Construct {
     /// A template whose body forwards a callee's removed arguments or
     /// parameters.
     CalleeRemovedForwards,
-    /// A `mojito.drop_reg` of an owned value whose type names no
-    /// destructor, which `mono` drops by its parts.
+    /// A `mojito.drop_reg` of an owned value, or a destroy through
+    /// `Deinitable`'s witness of an element, whose type names no destructor,
+    /// which `mono` destroys by its parts.
     DropByParts,
     /// A `mojito.variant_copy`, which `mono` copies by its alternatives.
     VariantCopy,
@@ -313,12 +327,11 @@ pub enum Construct {
 
 impl Construct {
     /// Every construct, in owner order.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 23] = [
         Self::ParameterConstant,
         Self::SubstitutedType,
         Self::ParameterAttribute,
         Self::CallParamRegister,
-        Self::DestroyWitness,
         Self::InitializerWitness,
         Self::Rebind,
         Self::MethodCallShape,
@@ -350,7 +363,6 @@ impl Construct {
             Self::VariantCopy => "variant-copy",
             Self::ValueParameterRead => "value-parameter-read",
             Self::CallParamRegister => "call-param-register",
-            Self::DestroyWitness => "destroy-witness",
             Self::InitializerWitness => "initializer-witness",
             Self::Rebind => "rebind",
             Self::MethodCallShape => "method-call-shape",
@@ -375,8 +387,8 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::DestroyWitness => "W1.21c",
             Self::InitializerWitness => "W1.21d",
+            Self::DropByParts => "W1.21e",
             Self::CallSpread | Self::PackConcat => "W1.23",
             Self::CallNested | Self::CallIndirect | Self::Closure | Self::FunctionValue => "W1.24",
             Self::CallRemovedArgument | Self::CalleeRemovedForwards => "W1.25",
@@ -386,7 +398,6 @@ impl Construct {
             | Self::MethodCallShape
             | Self::SubstitutedType
             | Self::ParameterAttribute
-            | Self::DropByParts
             | Self::VariantCopy
             | Self::ValueParameterRead
             | Self::GeneratorImport
@@ -482,7 +493,8 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
             | Site::Assert(_)
             | Site::FieldGet(_)
             | Site::PointerConvert
-            | Site::Lifecycle(_) => {}
+            | Site::Lifecycle(_)
+            | Site::Destroy(_) => {}
         }
     }
     found
@@ -634,6 +646,9 @@ enum Site {
     /// A `mojito.value_copy`, `mojito.value_move`, or `mojito.drop_reg`,
     /// which the instance's member of its type runs.
     Lifecycle(Ptr<Operation>),
+    /// A `kgen.call_param` of `Deinitable.__deinit__`'s witness, a destroy
+    /// the instance's destructor of its element runs.
+    Destroy(CallParamOp),
     Refused(Construct, String),
 }
 
@@ -813,6 +828,7 @@ impl Instantiation<'_, '_, '_, '_> {
                     return Ok(None);
                 }
             };
+        self.fold_destroy_witnesses(instance);
         self.walk(instance, bindings)?;
         if self.refusals.is_empty() {
             self.discharge_rebinds(instance)?;
@@ -841,9 +857,9 @@ impl Instantiation<'_, '_, '_, '_> {
     /// instance the types of `instance`'s values and its signature reach,
     /// and demand the lifecycle members its sites run without naming them,
     /// as `mono` discovers an instance's structs before it names its
-    /// sites: a drop tears its value down, a copy or move relocates its
-    /// result, and a `kgen.variant_create` naming no constructor copies
-    /// its payload in.
+    /// sites: a drop tears its value down, a destroy its element, a copy or
+    /// move relocates its result, and a `kgen.variant_create` naming no
+    /// constructor copies its payload in.
     fn declare(
         &mut self,
         instance: Ptr<Operation>,
@@ -865,10 +881,18 @@ impl Instantiation<'_, '_, '_, '_> {
             }
         }
         let mut seen = std::collections::HashSet::new();
+        // A destroy's element seeds discovery as `mono` seeds the element
+        // its storage intrinsic names (`push_instruction_types`).
+        let destroyed: Vec<Ty> = self
+            .lifecycle
+            .iter()
+            .filter_map(|&site| self.destroyed_element(site))
+            .collect();
         let types: Vec<Ty> = handles
             .into_iter()
             .filter(|handle| seen.insert(*handle))
             .filter_map(|handle| export_type(self.ctx, self.params, handle).ok())
+            .chain(destroyed)
             .collect();
         self.specializer.declare_instance(&self.name, declaration);
         let (template, name) = (self.template.clone(), self.name.clone());
@@ -881,6 +905,10 @@ impl Instantiation<'_, '_, '_, '_> {
         }
         let (mut torn_down, mut copied, mut moved) = (Vec::new(), Vec::new(), Vec::new());
         for &site in &self.lifecycle {
+            if let Some(element) = self.destroyed_element(site) {
+                torn_down.push(element);
+                continue;
+            }
             let operation = site.deref(self.ctx);
             let (value, into) = if Operation::is_op::<DropRegOp>(site, self.ctx) {
                 (operation.get_operand(0), &mut torn_down)
@@ -906,7 +934,9 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// Lower each lifecycle op the walk met to the call of the member its
     /// type names in the instance, as `mono` names and lowers an instance's
-    /// sites: every drop first (`lower_drops`), then every copy and move
+    /// sites: every destroy first, in MIR's order
+    /// (`lower_instance_consumes`), then every drop (`lower_drops`), then
+    /// every copy and move
     /// (`lower_copies_and_moves`), then each copy constructor's call taking
     /// a memory-only value in a register spilled (`address_copied_values`),
     /// then each site whose member runs no code forwarded. A drop the
@@ -948,6 +978,22 @@ impl Instantiation<'_, '_, '_, '_> {
                     .map(|member| member_symbol(self.ctx, member)),
             );
             self.members.extend(member);
+        }
+        let (mut destroys, named): (Vec<_>, Vec<_>) = named
+            .into_iter()
+            .partition(|(site, ..)| Operation::is_op::<CallParamOp>(*site, self.ctx));
+        if !destroys.is_empty() {
+            let order: HashMap<Ptr<Operation>, usize> = mir_ordered_ops(self.ctx, instance)
+                .into_iter()
+                .enumerate()
+                .map(|(position, op)| (op, position))
+                .collect();
+            destroys.sort_by_key(|(site, ..)| order.get(site).copied());
+        }
+        for (site, ty, member) in destroys {
+            if let Some(call) = Operation::get_op::<CallParamOp>(site, self.ctx) {
+                self.lower_destroy_site(&mut rewriter, call, &ty, member);
+            }
         }
         let (drops, uses): (Vec<_>, Vec<_>) = named
             .into_iter()
@@ -1007,11 +1053,29 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// The type of the value the lifecycle op `site` copies, moves, or
-    /// drops, and the member that runs on it, as `mono` names a site: a
-    /// copy's or move's result type, a drop's operand type, and the payload
-    /// a `kgen.variant_create` moves in.
+    /// The type of the value the lifecycle op `site` copies, moves, drops,
+    /// or destroys, and the member that runs on it, as `mono` names a site:
+    /// a copy's or move's result type, a drop's operand type, a destroy's
+    /// witness type, and the payload a `kgen.variant_create` moves in.
     fn lifecycle_site(&mut self, site: Ptr<Operation>) -> Option<(Ty, &'static str)> {
+        if let Some(call) = Operation::get_op::<CallParamOp>(site, self.ctx) {
+            let element = call.callee(self.ctx).map(|witness| witness.type_value);
+            return match element.map(|element| export_type(self.ctx, self.params, element)) {
+                Some(Ok(ty)) => Some((ty, "__deinit__")),
+                Some(Err(error)) => {
+                    let detail = error.disp(self.ctx).to_string();
+                    self.refuse(Construct::NotAGeneratorOp, detail);
+                    None
+                }
+                None => {
+                    self.refuse(
+                        Construct::NotAGeneratorOp,
+                        "a destroy witness call without its witness".to_string(),
+                    );
+                    None
+                }
+            };
+        }
         let operation = site.deref(self.ctx);
         let (value, member) = if Operation::is_op::<DropRegOp>(site, self.ctx) {
             (operation.get_operand(0), "__deinit__")
@@ -1029,6 +1093,55 @@ impl Instantiation<'_, '_, '_, '_> {
                 let detail = error.disp(self.ctx).to_string();
                 self.refuse(Construct::NotAGeneratorOp, detail);
                 None
+            }
+        }
+    }
+
+    /// Lower the destroy `call` of an element of `ty` naming `destructor`,
+    /// or none, as `mono`'s `lower_instance_consumes` decides it
+    /// ([`Specializer::destroy_lowering`]): the destructor's call, `none`,
+    /// or the element read and dropped, its drop lowered as any other
+    /// naming no destructor. One `mono` destroys by its parts is refused.
+    fn lower_destroy_site(
+        &mut self,
+        rewriter: &mut PatternRewriter<'_>,
+        call: CallParamOp,
+        ty: &Ty,
+        destructor: Option<String>,
+    ) {
+        let lowering = self.specializer.destroy_lowering(ty, destructor.as_deref());
+        let destroy = match (lowering, &destructor) {
+            (
+                DestroyLowering::CallReading | DestroyLowering::CallThroughReference,
+                Some(destructor),
+            ) => Destroy::Call {
+                destructor: member_symbol(self.ctx, destructor),
+                reading: lowering == DestroyLowering::CallReading,
+            },
+            (DestroyLowering::Nothing, _) => Destroy::Nothing,
+            (DestroyLowering::ReadAndDrop, _) => Destroy::ReadAndDrop,
+            (DestroyLowering::Stays, _) => {
+                self.refuse(
+                    Construct::DropByParts,
+                    format!("`kgen.call_param` destroying `{ty}` by its parts"),
+                );
+                return;
+            }
+            (lowering, _) => {
+                self.refuse(
+                    Construct::NotAGeneratorOp,
+                    format!("an instance's destroy of `{ty}` lowered as {lowering:?}"),
+                );
+                return;
+            }
+        };
+        match lower_destroy(self.ctx, rewriter, call, destroy) {
+            Ok(LoweredDestroy::Call(call)) => self.calls.extend(destructor.map(|d| (call, d))),
+            Ok(LoweredDestroy::Drop(drop)) => self.lower_drop_site(rewriter, drop, ty, None),
+            Ok(LoweredDestroy::Nothing) => {}
+            Err(error) => {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(Construct::NotAGeneratorOp, detail);
             }
         }
     }
@@ -1106,6 +1219,64 @@ impl Instantiation<'_, '_, '_, '_> {
                 self.refuse(Construct::NotAGeneratorOp, detail);
             }
         }
+    }
+
+    /// Mint the index constant of each destroy through `Deinitable`'s
+    /// witness `instance` holds, in MIR's order, as `mono` folds each at
+    /// template time (`fold_destroy_witnesses`) before it elaborates
+    /// anything: the constants take the registers right past the
+    /// template's, and every register the walk counts follows them.
+    fn fold_destroy_witnesses(&mut self, instance: Ptr<Operation>) {
+        let calls: Vec<CallParamOp> = mir_ordered_ops(self.ctx, instance)
+            .into_iter()
+            .filter_map(|op| destroy_witness(self.ctx, op))
+            .collect();
+        if calls.is_empty() {
+            return;
+        }
+        let types = TrivialTypes::new(MirDeclarations::default());
+        let callees = Callees::default();
+        let constants = |_: &Context, _: Value| None;
+        let adaptor = FoldAdaptor::new(&types, &callees, &constants);
+        let first = named_register_bound(self.ctx, instance);
+        let mut rewriter = PatternRewriter::numbered_from(adaptor, first);
+        for call in calls {
+            if let Err(error) = fold_destroy_witness(self.ctx, &mut rewriter, call) {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(Construct::NotAGeneratorOp, detail);
+            }
+        }
+    }
+
+    /// Close the witness type of the destroy `call` under `bindings`, as
+    /// upstream's `processOp` closes a `kgen.call_param`'s callee, and keep
+    /// the destroy as a lifecycle site, lowered once the instance names its
+    /// destructor.
+    fn process_destroy(&mut self, call: CallParamOp, bindings: &Bindings) -> Result<(), MonoError> {
+        let Some(witness) = call.callee(self.ctx) else {
+            self.refuse(
+                Construct::NotAGeneratorOp,
+                "a destroy witness call without its witness".to_string(),
+            );
+            return Ok(());
+        };
+        match self.close_handle(witness.type_value, bindings)? {
+            Ok(closed) => {
+                if closed != witness.type_value {
+                    call.set_callee_type(self.ctx, closed);
+                }
+                self.lifecycle.push(call.get_operation());
+            }
+            Err((construct, detail)) => self.refuse(construct, detail),
+        }
+        Ok(())
+    }
+
+    /// The element the destroy `site` destroys, as its witness names it;
+    /// `None` for any other site.
+    fn destroyed_element(&self, site: Ptr<Operation>) -> Option<Ty> {
+        let witness = Operation::get_op::<CallParamOp>(site, self.ctx)?.callee(self.ctx)?;
+        export_type(self.ctx, self.params, witness.type_value).ok()
     }
 
     /// Judge and erase every `kgen.rebind` of `instance` once its walk has
@@ -1215,6 +1386,7 @@ impl Instantiation<'_, '_, '_, '_> {
                     self.process_attributes(inner, bindings)?;
                 }
                 Site::Lifecycle(site) => self.lifecycle.push(site),
+                Site::Destroy(call) => self.process_destroy(call, bindings)?,
                 Site::Refused(construct, detail) => self.refuse(construct, detail),
             }
         }
@@ -2100,6 +2272,10 @@ impl Instantiation<'_, '_, '_, '_> {
                     Construct::ParameterAttribute,
                     format!("`{name}`'s `{key}` holds `{open}`"),
                 )),
+                Ok(k) if names_function(&k) => Some((
+                    Construct::FunctionValue,
+                    format!("`{name}`'s `{key}` holds a function symbol"),
+                )),
                 Ok(k) => set_closed_attribute(self.ctx, op, &key, &k)
                     .err()
                     .map(|detail| {
@@ -2693,7 +2869,6 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         | "pop.atomic_cmpxchg"
         | "pop.fence"
         | "pop.external_call"
-        | "pop.global_constant"
         | "pop.select"
         | "kgen.rebind" => Site::Generic,
         "kgen.call" => Operation::get_op::<CallOp>(op, ctx)
@@ -2701,6 +2876,7 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         "mojito.field_get" => Operation::get_op::<FieldGetOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::FieldGet),
         "kgen.param_constant" => classify_constant(ctx, params, op, &name),
+        "pop.global_constant" => classify_global_constant(ctx, params, op),
         "mojito.pointer_convert" => Site::PointerConvert,
         "pop.simd_shuffle" => Operation::get_op::<ShuffleOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Shuffle),
@@ -2735,8 +2911,9 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
 }
 
 /// What the elaborator makes of the `kgen.call_param` `op`: the method call
-/// of its requirement on its receiver, unless it calls `Deinitable`'s
-/// destroy witness or an initializer's, which takes no receiver.
+/// of its requirement on its receiver, the destroy `Deinitable`'s witness
+/// runs, or the refusal of an initializer's witness, which takes no
+/// receiver.
 fn classify_witness_call(ctx: &Context, op: Ptr<Operation>) -> Site {
     let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) else {
         return Site::Refused(Construct::NotAGeneratorOp, "`kgen.call_param`".to_string());
@@ -2748,13 +2925,22 @@ fn classify_witness_call(ctx: &Context, op: Ptr<Operation>) -> Site {
         );
     };
     let detail = || format!("`kgen.call_param` of `{}`", witness.witness_name);
-    if witness.witness_name == TraitDeclaration::deinitializer().dispatch {
-        Site::Refused(Construct::DestroyWitness, detail())
+    if is_destroy_requirement(&witness.witness_name) {
+        Site::Destroy(call)
     } else if !gap.receiver {
         Site::Refused(Construct::InitializerWitness, detail())
     } else {
         Site::MethodCall(op)
     }
+}
+
+/// The `kgen.call_param` of `Deinitable.__deinit__`'s witness `op` is;
+/// `None` for any other op.
+fn destroy_witness(ctx: &Context, op: Ptr<Operation>) -> Option<CallParamOp> {
+    Operation::get_op::<CallParamOp>(op, ctx).filter(|call| {
+        call.callee(ctx)
+            .is_some_and(|witness| is_destroy_requirement(&witness.witness_name))
+    })
 }
 
 /// Whether the witness or method call `op` passes a pack whole, and
@@ -2802,6 +2988,34 @@ fn classify_constant(
             Construct::NotAGeneratorOp,
             format!("`{name}` without a value"),
         ),
+    }
+}
+
+/// What the elaborator makes of the `pop.global_constant` `op`: its value
+/// closes as any op's attributes do, and one holding a function symbol,
+/// which `mono` respells as the instance it names, is refused.
+fn classify_global_constant(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
+    let names_function = Operation::get_op::<GlobalConstantOp>(op, ctx)
+        .and_then(|global| global.constant(ctx))
+        .and_then(|constant| export_constant(ctx, params, &constant).ok())
+        .is_some_and(|k| names_function(&k));
+    if names_function {
+        Site::Refused(
+            Construct::FunctionValue,
+            "`pop.global_constant` holding a function symbol".to_string(),
+        )
+    } else {
+        Site::Generic
+    }
+}
+
+/// Whether the value `k` names a function, a symbol `mono` respells as the
+/// instance it names.
+fn names_function(k: &Const) -> bool {
+    match k {
+        Const::Value(value) => !value.func_symbols().is_empty(),
+        Const::Function(_) | Const::FunctionInstance { .. } => true,
+        _ => false,
     }
 }
 

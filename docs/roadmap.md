@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3323**.
+Next free ID: **R3324**.
 
 ## Ordered Work
 
@@ -1305,37 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3321 The elaborator over `kgen.func` refuses a destroy witness**
-
-  Slice W1.21c of `docs/pliron-backend-pivot-plan.md`.
-  - `mono` folds each `Deinitable.__deinit__` witness at template time
-    (`fold_destroy_witnesses`), minting its index constant before the
-    unroll, so a loop's clones copy it. `lower_instance_consumes` then
-    lowers the destroy by `ConsumeJudge` to a convert, read, and
-    destructor call; a read, drop, and `none`; or `none` alone.
-  - The elaborator folds before its walk, naming the constant from the
-    template's register bound, and lowers at lifecycle time through a
-    seam `consume_judge`; the drop left goes through `lower_drop_site`.
-  - `mono` leaves the folded index constant dead in its text
-    (`List$mono$TInt.__deinit__`); the port reproduces it, and a
-    `mojo-shape` entry erases it in both copies, as upstream folds the
-    witness straight into the call (`KGENOps.cpp:769`).
-  - Every `comptime for` header waits on this: `paramfor_has_next` calls
-    `copy`, a raising `__next__`, and two `Deinitable.__deinit__`
-    witnesses (`stdlib/std/builtin/_stubs.mojo:44`).
-  - Probe: replace `elaborating_runs_a_comptime_fors_header`
-    (`tests/dialect_test.rs`), which now pins the `destroy-witness`
-    refusal at `paramfor_has_next`, with a like-`mono` test over
-    `target/probes/r3317/p1.mojo` and `p2.mojo`.
-  - Probe: run the census and check every unrolled clone against `mono`'s
-    text (R3317's experiment unrolled 3,273 loops with none differing).
-  - Done when no `destroy-witness` refusal is left, `p1` and `p2` elaborate
-    whole and like `mono`, and `benchmarks/compile/trait_defaults.mojo`
-    holds no W1.21 refusal with every accepted instance `mono`'s. Its
-    `call-spread` (R3247) and removed-argument (R3249) refusals stay.
-  - Depends on R3320 (W1.21b).
-  - Model: Fable, Planned.
-
 - [ ] **R3322 The elaborator over `kgen.func` refuses an initializer
   witness**
 
@@ -1355,6 +1324,43 @@ track.
     instance still matches `mono`.
   - Depends on R3320 (W1.21b).
   - Model: Fable, Planned.
+
+- [ ] **R3323 The elaborator over `kgen.func` refuses a destroy by parts**
+
+  Slice W1.21e of `docs/pliron-backend-pivot-plan.md`.
+  - `mono` leaves a destroy of `Variant` storage naming no destructor in
+    place (`mir::DestroyLowering::Stays`). `expand_by_type_drops` then
+    writes it as a load and a `variant.is` arm per alternative that runs
+    code (`destroy_variant`). Each arm holds a `pop.variant_bitcast`, a
+    `pointer.convert`, an index constant, and a fresh destroy, which the
+    second `lower_instance_consumes` lowers.
+  - The elaborator has no by-parts expansion. It refuses such a destroy
+    as `drop-by-parts`, as it refuses a `mojito.drop_reg` naming no
+    destructor whose type runs code (no corpus program reaches that one).
+  - `expand_by_type_drops` runs after the first `lower_instance_consumes`
+    and before `lower_drops`, so its registers follow every destroy's and
+    precede every drop's.
+  - `mono` reaches 34 such destroys: `Variant[Int, String]` (26),
+    `Variant[Tuple$mono, String]` (4), `Variant[D, Int]` (2),
+    `Variant[String, Int]` (1), and `Variant[Bool, String]` (1). W1.21c's
+    census finds 7 instances refused for it, in 7 fixtures.
+  - Probe: replace `elaborating_refuses_a_variant_destroy_by_parts`
+    (`tests/dialect_test.rs`, over `assets/ok/variant_owning_api.mojo`)
+    with a like-`mono` test.
+  - Probe: the `assets/ok` fixtures holding one in `mono`:
+    `container_hashable`, `implicit_conversion_own_parameters`,
+    `pin_window_library_members`, `variadic_pack_forwarding_generic_def`,
+    `variadic_struct_over_variant_method`,
+    `variant_generic_def_operations`, `variant_hash_dict_key`,
+    `variant_init_with_constructor`, `variant_nominal_string_payload`,
+    `variant_owning_api`, `variant_payload_moved_in`,
+    `variant_string_literal_payload`, and
+    `variant_unsafe_get_static_supported`.
+  - Done when no `drop-by-parts` refusal is left and every accepted
+    instance of the corpus still exports to `mono`'s text.
+  - Found landing R3321 (2026-12-18).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3247 The elaborator over `kgen.func` refuses a pack and a spread**
 
@@ -1392,11 +1398,11 @@ track.
     `instantiate_region_references` and `region_generator_slots`). The
     elaborator's unroller (`elaborate/unroll.rs`) refuses them as above
     instead (found while landing R3317, 2026-12-18).
-  - Probe: a function symbol inside a `pop.global_constant`'s array value
-    keeps its generator's name where `mono` names the instance
-    (`assets/ok/callable_param_specialized_function.mojo`,
-    `global_constant$mono$…twice…`). It is neither refused nor renamed;
-    R3317's experiment with running headers reached it.
+  - Probe: a function symbol inside a `pop.global_constant`'s value,
+    which `mono` respells as the instance it names, is refused as
+    `function-value` (`assets/ok/callable_param_specialized_function.mojo`,
+    `global_constant$mono$…twice…`). Loops reached it once they unrolled
+    (R3321).
   - Done when the closure fixtures elaborate to `mono`'s text.
   - Depends on R3243 (W1.19).
   - Model: Fable, Planned.
@@ -1423,8 +1429,8 @@ track.
   - Done when no chosen fixture is refused and each failing one reports what
     `mono` reports.
   - Depends on R3244 (W1.20), R3317 (W1.20b), R3245 (W1.21), R3320
-    (W1.21b), R3321 (W1.21c), R3322 (W1.21d), R3247 (W1.23), R3248
-    (W1.24).
+    (W1.21b), R3321 (W1.21c), R3322 (W1.21d), R3323 (W1.21e), R3247
+    (W1.23), R3248 (W1.24).
   - Model: Opus, Not Planned.
 
 - [ ] **R3250 The lowering through the dialects still imports its concrete
@@ -12548,6 +12554,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     same names in another order, and 627 struct instances over the corpus
     differ from `mono`'s in a field's type this way, 521 of them
     `Pointer`'s, and none otherwise.
+  - Probe: W1.21c's census counts 599 such struct instances. Accepting
+    the unrolled loops met `Tuple$mono$TString$TInt$TString$TStringSpan…`
+    (`assets/ok/codepoint_from_string.mojo`) and
+    `Span$mono$Vfalse$TPointer$Vfalse$Int` (a fixture of
+    `elaborates_the_missed_parameter_sites_like_mono`) first with another
+    origin, so `tests/dialect_test.rs`'s `assert_struct_like_mono`
+    compares fields with their origins erased.
   - Lever: key a declaration by the whole type it declares, as upstream
     keys an instance.
   - Depends on nothing.
@@ -14932,6 +14945,11 @@ follow-ups the landed producer stages filed come last.
     parametric slot's drop, and the elaborator's by-type expansion.
   - Probe: `mir::fold_destroy_witnesses` folds the `Deinitable` witness
     back into an unnamed `pointer.destroy` in each instance.
+  - Probe: both copies keep the fold's index constant dead
+    (`List$mono$TInt.__deinit__`): `mono`'s `fold_destroy_witnesses` and
+    the elaborator's `lifecycle_calls::fold_destroy_witness`, which
+    copies it. The second lever erases it from both, as upstream's
+    `concretizeCallee` folds the witness straight into the call.
   - Lever: lower the discard as `pointer.take` into a discarded owned
     register, which drop elaboration ends with a `drop.reg`.
   - Lever: write the other producers as the destructor's call or the

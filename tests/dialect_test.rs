@@ -1400,7 +1400,9 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
 /// A struct instance the elaborator declares is one `mono` declares, and,
 /// where their member rows agree, `mono`'s declaration. Its rows may lack
 /// those an instance the elaborator refused demands. `Pointer`'s
-/// applications share one declaration, whichever was met first (R3316).
+/// applications share one declaration, whichever was met first, and so do
+/// a struct's applications differing only in an origin, whose fields keep
+/// the origin met first (R3316).
 fn assert_struct_like_mono(
     declaration: &mojito::mir::MirStructDeclaration,
     declarations: &mojito::mir::MirDeclarations,
@@ -1417,6 +1419,9 @@ fn assert_struct_like_mono(
         let unmapped = |declaration: &mojito::mir::MirStructDeclaration| {
             let mut declaration = declaration.clone();
             declaration.explicit_destructors.clear();
+            for (_, ty) in &mut declaration.fields {
+                *ty = mojito::types::erase_origins(ty);
+            }
             format!("{declaration:?}")
         };
         assert_eq!(
@@ -1479,43 +1484,103 @@ fn elaborates_what_it_accepts_of_a_printing_program_like_mono() {
     }
 }
 
-/// A `comptime for`'s header runs where the walk reaches it: its lifted
-/// `__iter__` is demanded and built as a fragment member, and the loop is
-/// refused only when a member is, never for the loop itself. The member
-/// refused is `paramfor_has_next`, which destroys through its witness
-/// (R3321); the lifted `__iter__`'s rebind no longer refuses it.
+/// A `comptime for` unrolls where the walk reaches it, its header's stubs
+/// (`paramfor_has_next`, `paramfor_next_iter`, `paramfor_next_value`) built
+/// as fragment members, each destroy through `Deinitable`'s witness among
+/// them folded and lowered as `mono` lowers it. Loops nested, broken out
+/// of, continued, and returned from elaborate whole, every instance
+/// `mono`'s.
 #[test]
-fn elaborating_runs_a_comptime_fors_header() {
-    let elaborated = elaborate_source_like_mono(
-        "def sum_to[n: Int]() -> Int:\n    var total = 0\n    comptime for i in range(n):\n        total += i\n    return total\n\n\n\
-         def main():\n    var t = sum_to[3]() + sum_to[0]()\n    _ = t\n",
-    );
-    let loops: Vec<_> = elaborated
-        .refused
-        .iter()
-        .filter(|(_, instance)| instance.starts_with("sum_to$mono"))
-        .collect();
-    assert!(!loops.is_empty(), "{:?}", elaborated.refused);
-    assert!(
-        loops
+fn elaborates_comptime_for_loops_like_mono() {
+    for (source, instances) in [
+        (
+            "def sum_to[n: Int]() -> Int:\n    var total = 0\n    comptime for i in range(n):\n        total += i\n    return total\n\n\n\
+             def main():\n    var t = sum_to[3]() + sum_to[0]()\n    _ = t\n",
+            &["sum_to$mono", "main"][..],
+        ),
+        (
+            "def find[n: Int]() -> Int:\n    var found = -1\n    comptime for i in range(n):\n        comptime if i == 2:\n            found = i\n            break\n        comptime for j in range(2):\n            found += j\n            continue\n    return found\n\n\n\
+             def first[n: Int](x: Int) -> Int:\n    comptime for i in range(n):\n        if x == i:\n            return i\n    return -1\n\n\n\
+             def main():\n    var t = find[4]() + find[1]() + first[3](2)\n    _ = t\n",
+            &["find$mono", "first$mono", "main"][..],
+        ),
+    ] {
+        let elaborated = elaborate_source_like_mono(source);
+        assert_eq!(elaborated.refused, Vec::new());
+        for instance in instances
             .iter()
-            .all(|(construct, _)| *construct == "application-refused"),
-        "{loops:?}"
-    );
+            .chain(&["__module$std$builtin$$stubs$paramfor_has_next$mono"])
+        {
+            assert!(
+                elaborated
+                    .accepted
+                    .iter()
+                    .any(|name| name.starts_with(instance)),
+                "`{instance}` among {:?}",
+                elaborated.accepted
+            );
+        }
+    }
+}
+
+/// A destroy through `Deinitable`'s witness is folded before the walk and
+/// lowered by `mono`'s decision: a register-passable element naming its
+/// destructor is read and passed to it (`R`, `D`), a memory-only one is
+/// destroyed through its reference (`_ZeroStartingRange`), and one whose
+/// destroy runs no code is `none` (`Int`). Every accepted instance is
+/// `mono`'s, its dead index constant included.
+#[test]
+fn elaborates_destroy_witnesses_like_mono() {
+    for (path, instances) in [
+        (
+            "assets/ok/register_passable_one_field_lifecycle.mojo",
+            &[
+                "$comptime$Tuple.__deinit__$c0$mono$T$pack$R$Int",
+                "__module$std$builtin$$stubs$paramfor_has_next$mono",
+            ][..],
+        ),
+        (
+            "assets/ok/zero_sized_register_passable_argument.mojo",
+            &["$comptime$Tuple.__deinit__$c0$mono$T$pack$D$D"][..],
+        ),
+        (
+            "benchmarks/compile/trait_defaults.mojo",
+            &["List$mono$TInt.__deinit__"][..],
+        ),
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        assert!(
+            elaborated.refused.iter().all(|(construct, _)| !matches!(
+                *construct,
+                "drop-by-parts" | "not-a-generator-op"
+            )),
+            "{path}: {:?}",
+            elaborated.refused
+        );
+        for instance in instances {
+            assert!(
+                elaborated
+                    .accepted
+                    .iter()
+                    .any(|name| name.starts_with(instance)),
+                "{path}: `{instance}` among {:?}",
+                elaborated.accepted
+            );
+        }
+    }
+}
+
+/// A destroy of `Variant` storage naming no destructor, which `mono`
+/// destroys by its alternatives (`expand_by_type_drops`), is refused by
+/// name, owned by W1.21e.
+#[test]
+fn elaborating_refuses_a_variant_destroy_by_parts() {
+    let elaborated = elaborate_path_like_mono("assets/ok/variant_owning_api.mojo");
     assert!(
         elaborated
             .refused
             .iter()
-            .any(|(construct, instance)| *construct == "destroy-witness"
-                && instance.starts_with("__module$std$builtin$$stubs$paramfor_has_next")),
-        "{:?}",
-        elaborated.refused
-    );
-    assert!(
-        elaborated
-            .refused
-            .iter()
-            .all(|(construct, _)| *construct != "rebind"),
+            .any(|(construct, _)| *construct == "drop-by-parts"),
         "{:?}",
         elaborated.refused
     );
@@ -1705,9 +1770,9 @@ fn elaborate_refusals(compiled: &mojito::compiler::CompiledProgram) -> Vec<(&'st
 }
 
 /// The constructs W1.19 closed, none of which the elaborator refuses any
-/// longer.
-const STRUCT_INSTANCE_CONSTRUCTS: [&str; 5] = [
-    "drop-by-parts",
+/// longer. `drop-by-parts` is W1.21e's: a destroy of `Variant` storage
+/// reaches it ([`elaborating_refuses_a_variant_destroy_by_parts`]).
+const STRUCT_INSTANCE_CONSTRUCTS: [&str; 4] = [
     "variant-copy",
     "value-parameter-read",
     "parameter-attribute",

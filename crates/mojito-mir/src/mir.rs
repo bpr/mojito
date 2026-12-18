@@ -115,8 +115,8 @@ mod drop_calls;
 pub use drop_calls::lower_drops;
 mod pointer_consumes;
 pub use pointer_consumes::{
-    ConsumeJudge, destroy_witness_call, fold_destroy_witnesses, is_destroy_witness,
-    lower_pointer_consumes,
+    ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness_call, fold_destroy_witnesses,
+    is_destroy_requirement, is_destroy_witness, lower_pointer_consumes,
 };
 mod scalar_truth;
 pub use scalar_truth::lower_scalar_truth;

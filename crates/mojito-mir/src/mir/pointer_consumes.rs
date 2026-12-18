@@ -52,6 +52,29 @@ pub struct ConsumeJudge<'p> {
     pub lowered: bool,
 }
 
+/// What a destroy of an element naming a destructor, or none, lowers to
+/// under a [`ConsumeJudge`] ([`destroy_lowering`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestroyLowering {
+    /// The destructor's call on the element read through the reference: a
+    /// register-passable element is passed as the owned value.
+    CallReading,
+    /// The destructor's call on the reference, which consumes a
+    /// memory-only element in place.
+    CallThroughReference,
+    /// `none`: destroying the element runs no code.
+    Nothing,
+    /// An instance's register-passable element read and dropped by its
+    /// type, then `none`.
+    ReadAndDrop,
+    /// An instance's element naming no destructor whose destroy runs code,
+    /// left in place for `expand_by_type_drops` to destroy by its parts.
+    Stays,
+    /// The call of `Deinitable.__deinit__`'s witness, outside an instance
+    /// ([`destroy_witness_call`]).
+    WitnessCall,
+}
+
 /// Lower every `pointer.take` and decidable `pointer.destroy` of
 /// `function`, in its regions too, to a plain load, and each destroy's
 /// destructor to its call. Returns how many went.
@@ -64,6 +87,24 @@ pub fn lower_pointer_consumes(function: &mut MirFunction, judge: &ConsumeJudge<'
     let lowered = lower_list(&mut body, judge, function, &zero);
     function.body = body;
     lowered
+}
+
+/// What a destroy of `element` naming `destructor`, or none, lowers to
+/// under `judge`, as [`lower_pointer_consumes`] lowers it.
+pub fn destroy_lowering(
+    judge: &ConsumeJudge<'_>,
+    element: &Ty,
+    destructor: Option<&str>,
+) -> DestroyLowering {
+    let register_passable = (judge.register_passable)(element);
+    match destructor {
+        Some(_) if register_passable => DestroyLowering::CallReading,
+        Some(_) => DestroyLowering::CallThroughReference,
+        None if (judge.runs_no_code)(element) => DestroyLowering::Nothing,
+        None if judge.instance && register_passable => DestroyLowering::ReadAndDrop,
+        None if judge.instance => DestroyLowering::Stays,
+        None => DestroyLowering::WitnessCall,
+    }
 }
 
 /// The call of `Deinitable.__deinit__`'s witness at `element` on
@@ -100,7 +141,13 @@ pub fn destroy_witness_call(dest: Reg, reference: Reg, element: Ty) -> MirInstr 
 /// Whether `witness` names `Deinitable.__deinit__`, the destroy
 /// [`destroy_witness_call`] writes.
 pub fn is_destroy_witness(witness: &MirWitness) -> bool {
-    witness.requirement.as_str() == TraitDeclaration::deinitializer().dispatch
+    is_destroy_requirement(witness.requirement.as_str())
+}
+
+/// Whether a witness's `requirement` is `Deinitable.__deinit__`'s, the one
+/// a destroy calls ([`destroy_witness_call`]).
+pub fn is_destroy_requirement(requirement: &str) -> bool {
+    requirement == TraitDeclaration::deinitializer().dispatch
 }
 
 /// Fold each destroy witness call of `function` whose type `folds` admits
@@ -194,15 +241,18 @@ fn lowered_consume(
                 .collect(),
         );
     };
-    let register_passable = (judge.register_passable)(element);
-    match destructor {
-        Some(destructor) => {
+    let read_element = |function: &mut MirFunction, reference: Reg| {
+        let value = fresh_register(function, element.clone(), span(function, dest).as_ref());
+        (value, read(judge, value, reference))
+    };
+    match destroy_lowering(judge, element, destructor) {
+        lowering @ (DestroyLowering::CallReading | DestroyLowering::CallThroughReference) => {
+            let destructor = destructor?;
             let (reference, convert) = untracked_reference(function, pointer, element, dest)?;
             let mut lowered: Vec<MirInstr> = convert.into_iter().collect();
-            let recv = if register_passable {
-                let value =
-                    fresh_register(function, element.clone(), span(function, dest).as_ref());
-                lowered.push(read(judge, value, reference));
+            let recv = if lowering == DestroyLowering::CallReading {
+                let (value, load) = read_element(function, reference);
+                lowered.push(load);
                 value
             } else {
                 reference
@@ -222,15 +272,15 @@ fn lowered_consume(
             });
             Some(lowered)
         }
-        None if destructor.is_none() && (judge.runs_no_code)(element) => Some(vec![none]),
-        None if destructor.is_none() && judge.instance && register_passable => {
+        DestroyLowering::Nothing => Some(vec![none]),
+        DestroyLowering::ReadAndDrop => {
             let (reference, convert) = untracked_reference(function, pointer, element, dest)?;
-            let value = fresh_register(function, element.clone(), span(function, dest).as_ref());
+            let (value, load) = read_element(function, reference);
             Some(
                 convert
                     .into_iter()
                     .chain([
-                        read(judge, value, reference),
+                        load,
                         MirInstr::Drop {
                             reg: value,
                             destructor: None,
@@ -240,8 +290,8 @@ fn lowered_consume(
                     .collect(),
             )
         }
-        None if judge.instance => None,
-        None => {
+        DestroyLowering::Stays => None,
+        DestroyLowering::WitnessCall => {
             let (reference, convert) = untracked_reference(function, pointer, element, dest)?;
             Some(
                 convert

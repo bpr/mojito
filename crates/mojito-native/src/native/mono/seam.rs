@@ -404,6 +404,19 @@ impl Specializer<'_> {
         self.source.declarations.register_passable(ty)
     }
 
+    /// What a destroy of an `element` naming `destructor`, or none, lowers
+    /// to in an instance, by the judge `mono` lowers an instance's
+    /// consuming loads with ([`mojito_mir::mir::destroy_lowering`]).
+    pub(in crate::native) fn destroy_lowering(
+        &self,
+        element: &Ty,
+        destructor: Option<&str>,
+    ) -> mojito_mir::mir::DestroyLowering {
+        self.with_instance_consume_judge(|judge| {
+            mojito_mir::mir::destroy_lowering(judge, element, destructor)
+        })
+    }
+
     /// Whether a register of `ty` owns a value whose death a drop ends
     /// ([`mojito_mir::mir::owned_register`]), by the source declarations.
     pub(in crate::native) fn owned_register(&self, ty: &Ty) -> bool {

@@ -24,6 +24,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now folds each destroy through
+  `Deinitable`'s witness before its walk and lowers it to its destructor's
+  call or `none`, as upstream's `concretizeCallee` and `mono` do, so
+  `comptime for` loops unroll; a destroy `mono` takes apart by its parts
+  stays refused until R3323. Over `assets/ok` it accepts 59,855 of
+  `mono`'s instances, each exporting to `mono`'s text; no program runs
+  differently (R3321).
+
 - The elaborator over the Pliron dialects now binds a witness or method
   call with a receiver, and an operator on a struct, as upstream's
   `processCallOp` and `mono` do, making each the call of its member's

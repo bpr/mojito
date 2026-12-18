@@ -5037,20 +5037,28 @@ impl<'a> Specializer<'a> {
     /// ([`mojito_mir::mir::lower_pointer_consumes`]), every destructor it
     /// names available in the instance.
     fn lower_instance_consumes(&self, function: &mut MirFunction) {
-        mojito_mir::mir::lower_pointer_consumes(
-            function,
-            &mojito_mir::mir::ConsumeJudge {
-                register_passable: &|ty| self.source.declarations.register_passable(ty),
-                // A struct element names its `__deinit__` by now when it
-                // has one.
-                runs_no_code: &|ty| {
-                    ty.kind().as_non_simd_struct().is_some()
-                        || self.source.declarations.drop_runs_no_code(ty)
-                },
-                instance: true,
-                lowered: self.lowered_body,
+        self.with_instance_consume_judge(|judge| {
+            mojito_mir::mir::lower_pointer_consumes(function, judge);
+        });
+    }
+
+    /// Run `f` with the judge an instance's consuming loads lower by
+    /// ([`Self::lower_instance_consumes`]).
+    pub(super) fn with_instance_consume_judge<R>(
+        &self,
+        f: impl FnOnce(&mojito_mir::mir::ConsumeJudge<'_>) -> R,
+    ) -> R {
+        f(&mojito_mir::mir::ConsumeJudge {
+            register_passable: &|ty| self.source.declarations.register_passable(ty),
+            // A struct element names its `__deinit__` by now when it has
+            // one.
+            runs_no_code: &|ty| {
+                ty.kind().as_non_simd_struct().is_some()
+                    || self.source.declarations.drop_runs_no_code(ty)
             },
-        );
+            instance: true,
+            lowered: self.lowered_body,
+        })
     }
 
     /// Whether copying a value of the instance type `ty` runs no code: as

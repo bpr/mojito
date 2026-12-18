@@ -17,7 +17,13 @@
 //!   as MIR's rule reads it ([`copy_source`], [`lower_copy`]), a value held
 //!   in a register of a memory-only type spilled to storage the call reads
 //!   ([`spill_copied_value`]);
-//! - a site whose member runs no code is the value itself ([`forward`]).
+//! - a site whose member runs no code is the value itself ([`forward`]);
+//! - a `kgen.call_param` of `Deinitable.__deinit__`'s witness, upstream's
+//!   destructor call through a bound, mints the index constant MIR's fold
+//!   gives its destroy ([`fold_destroy_witness`]), then is its destructor's
+//!   `kgen.call` on the reference or on the element read through it, or
+//!   `none`, as upstream's `concretizeCallee` makes it the member's call
+//!   ([`lower_destroy`]).
 //!
 //! Every op made sits at the site's location, and each value it mints is
 //! named after a fresh register in MIR's minting order, so the instance
@@ -32,13 +38,15 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::addressed_operand;
+use mojito_mir::mir::{Const, addressed_operand};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type};
 
 use crate::effects::op_effects;
-use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr};
+use crate::fold::materialize_constant;
+use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::lit::types::RefType;
 use crate::mojito::call::CallAttr;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
@@ -46,7 +54,7 @@ use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::rewriter::PatternRewriter;
-use crate::types::import_type;
+use crate::types::{import_type, read};
 
 /// What a copy constructor's call passes for the value a
 /// `mojito.value_copy` copies ([`copy_source`]).
@@ -59,6 +67,31 @@ pub enum CopySource {
     /// The `!kgen.pointer` the copied value was loaded from, lent through
     /// an untracked immutable reference.
     Pointer(Value),
+}
+
+/// What a destroy through `Deinitable.__deinit__`'s witness lowers to
+/// ([`lower_destroy`]), as MIR's `lower_pointer_consumes` decides it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Destroy {
+    /// The call of `destructor`, on the reference or, `reading`, on the
+    /// element read through it.
+    Call {
+        destructor: FuncSymbolAttr,
+        reading: bool,
+    },
+    /// `none`: destroying the element runs no code.
+    Nothing,
+    /// The element read through the reference and dropped, then `none`.
+    ReadAndDrop,
+}
+
+/// What [`lower_destroy`] made of a destroy: the destructor's call, or the
+/// drop of the element it read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LoweredDestroy {
+    Call(CallOp),
+    Nothing,
+    Drop(DropRegOp),
 }
 
 /// The call of `destructor` ending the value `op` drops, which it takes as
@@ -82,6 +115,117 @@ pub fn lower_drop(
     call.get_operation().insert_before(ctx, site);
     Operation::erase(site, ctx);
     Ok(call)
+}
+
+/// Mint, right before the destroy witness call `call`, the `Int` 0 that
+/// MIR's `fold_destroy_witnesses` gives the destroy it folds the call to as
+/// its index, its register's span the call result's.
+///
+/// # Errors
+///
+/// When `call` has no result, or the `Int` type does not import.
+pub fn fold_destroy_witness(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    call: CallParamOp,
+) -> Result<()> {
+    let site = call.get_operation();
+    let Some(result) = call.value_result(ctx) else {
+        return pliron::input_err_noloc!("a destroy witness call without its result");
+    };
+    let int = import_type(ctx, &Ty::int())?;
+    let mut made = Vec::new();
+    materialize_constant(ctx, &Const::Int(0), int, &mut |_, op| made.push(op))?;
+    let [constant] = made[..] else {
+        return pliron::input_err_noloc!("an `Int` constant made of several ops");
+    };
+    rewriter.define_fresh(ctx, site, constant, result);
+    constant.insert_before(ctx, site);
+    Ok(())
+}
+
+/// The destroy `call` lowered as `destroy` says, in its place.
+///
+/// `call` is a `kgen.call_param` of `Deinitable.__deinit__`'s witness on
+/// the reference to its element, lowered as MIR's `lower_pointer_consumes`
+/// lowers the destroy it folds to. A destructor's call takes the call's result. A read of the element
+/// through the reference is a `pop.load`, its register minted with the
+/// result's span. `none` stands for the result where no call is made, after
+/// the read element's drop.
+///
+/// # Errors
+///
+/// When the receiver is no `!lit.ref`, or the call has no witness or
+/// result.
+pub fn lower_destroy(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    call: CallParamOp,
+    destroy: Destroy,
+) -> Result<LoweredDestroy> {
+    let site = call.get_operation();
+    let (Some(witness), Some(result), Some(operands)) = (
+        call.callee(ctx),
+        call.value_result(ctx),
+        call.call_operands(ctx),
+    ) else {
+        return pliron::input_err_noloc!("a destroy witness call without its witness or result");
+    };
+    let Some(reference) = operands
+        .leading
+        .filter(|reference| read::<RefType>(ctx, reference.get_type(ctx)).is_some())
+    else {
+        return pliron::input_err_noloc!("a destroy witness call whose receiver is no reference");
+    };
+    let read_element = |ctx: &mut Context, rewriter: &mut PatternRewriter<'_>| {
+        let load = LoadOp::new(ctx, reference, witness.type_value).get_operation();
+        rewriter.define_fresh(ctx, site, load, result);
+        load.insert_before(ctx, site);
+        load.deref(ctx).get_result(0)
+    };
+    let lowered = match destroy {
+        Destroy::Call {
+            destructor,
+            reading,
+        } => {
+            let receiver = if reading {
+                read_element(ctx, rewriter)
+            } else {
+                reference
+            };
+            let call = CallOp::new(
+                ctx,
+                destructor,
+                plain_gap(),
+                vec![receiver],
+                vec![result.get_type(ctx)],
+            );
+            rewriter.replace_result(ctx, site, result, call.get_operation());
+            call.get_operation().insert_before(ctx, site);
+            LoweredDestroy::Call(call)
+        }
+        Destroy::Nothing | Destroy::ReadAndDrop => {
+            let drop = (destroy == Destroy::ReadAndDrop).then(|| {
+                let value = read_element(ctx, rewriter);
+                let drop = DropRegOp::new(ctx, value);
+                rewriter.locate_at(ctx, site, drop.get_operation());
+                drop.get_operation().insert_before(ctx, site);
+                drop
+            });
+            let mut made = Vec::new();
+            materialize_constant(ctx, &Const::None, result.get_type(ctx), &mut |_, op| {
+                made.push(op);
+            })?;
+            let [none] = made[..] else {
+                return pliron::input_err_noloc!("a `None` constant made of several ops");
+            };
+            rewriter.replace_result(ctx, site, result, none);
+            none.insert_before(ctx, site);
+            drop.map_or(LoweredDestroy::Nothing, LoweredDestroy::Drop)
+        }
+    };
+    Operation::erase(site, ctx);
+    Ok(lowered)
 }
 
 /// The call of `constructor` moving the value `op` moves, in place of
@@ -258,7 +402,8 @@ pub fn spill_copied_value(
         .operands()
         .position(|operand| operand == value)
         .unwrap_or_default();
-    Operation::replace_operand(site, ctx, position, convert.deref(ctx).get_result(0));
+    let borrowed = convert.deref(ctx).get_result(0);
+    Operation::replace_operand(site, ctx, position, borrowed);
     let end = StackAllocLifetimeEndOp::new(ctx, vec![address]).get_operation();
     rewriter.locate_at(ctx, site, end);
     end.insert_after(ctx, site);

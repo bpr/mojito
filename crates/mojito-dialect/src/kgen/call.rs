@@ -632,6 +632,16 @@ impl CallParamOp {
             .cloned()
     }
 
+    /// Call the witness of `type_value` instead, as upstream's elaborator
+    /// concretizes the `#kgen.get_witness` type in place.
+    pub fn set_callee_type(&self, ctx: &Context, type_value: TypeHandle) {
+        let attributes = &mut self.get_operation().deref_mut(ctx).attributes;
+        if let Some(mut callee) = attributes.get::<GetWitnessAttr>(&ATTR_KEY_CALLEE).cloned() {
+            callee.type_value = type_value;
+            attributes.set(ATTR_KEY_CALLEE.clone(), callee);
+        }
+    }
+
     /// What the call keeps beyond upstream's slots.
     pub fn gap(&self, ctx: &Context) -> Option<CallParamAttr> {
         self.get_operation()
