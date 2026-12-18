@@ -24,7 +24,9 @@ use crate::types::ExportContext;
 /// when a pass first asks for it.
 ///
 /// A function of the module's imported package, which only a generator's
-/// module has, is not among them, nor is one MIR does not declare.
+/// module has, is not among them, nor is one MIR does not declare. The
+/// default names no function.
+#[derive(Default)]
 pub struct Callees {
     functions: HashMap<String, (Ptr<Operation>, OnceCell<Option<Callee>>)>,
     params: ExportContext,

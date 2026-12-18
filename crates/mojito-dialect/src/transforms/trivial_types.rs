@@ -35,6 +35,15 @@ pub struct TrivialTypes {
 }
 
 impl TrivialTypes {
+    /// The answers `declarations` give, read outside a module's analysis.
+    pub fn new(declarations: MirDeclarations) -> Self {
+        Self {
+            declarations,
+            params: ExportContext::default(),
+            answers: RefCell::default(),
+        }
+    }
+
     /// The module's struct and trait declarations.
     pub const fn declarations(&self) -> &MirDeclarations {
         &self.declarations

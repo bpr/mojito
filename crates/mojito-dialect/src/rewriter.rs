@@ -186,6 +186,36 @@ impl<'a> PatternRewriter<'a> {
         result
     }
 
+    /// Locate `made` at `op`, each result with the whole span of the value
+    /// at its position in `likes`. A result whose value is marked `true`
+    /// stands in for it, taking its name and its readers; every other is
+    /// named after a fresh register, in order, as MIR keeps a register a
+    /// rewrite carries over and mints the rest.
+    pub fn define_standing(
+        &mut self,
+        ctx: &Context,
+        op: Ptr<Operation>,
+        made: Ptr<Operation>,
+        likes: &[(Value, bool)],
+    ) -> Vec<Value> {
+        let spans = likes
+            .iter()
+            .map(|(like, _)| self.span(ctx, *like))
+            .collect();
+        let location = self.location(ctx, op, spans);
+        made.deref_mut(ctx).set_loc(location);
+        let made_results = results(ctx, made);
+        for (result, (like, stands)) in made_results.iter().zip(likes) {
+            if *stands {
+                result.set_name(ctx, like.given_name(ctx));
+                like.replace_all_uses_with(ctx, result);
+            } else {
+                self.name(ctx, *result);
+            }
+        }
+        made_results
+    }
+
     /// Locate `made`, which has no result, at `op`.
     pub fn locate_at(&self, ctx: &Context, op: Ptr<Operation>, made: Ptr<Operation>) {
         let location = self.location(ctx, op, Vec::new());

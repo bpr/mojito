@@ -35,7 +35,7 @@ use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, Held};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::aggregate::index_value;
-use crate::kgen::constant::{Constant, constant_of, set_constant};
+use crate::kgen::constant::{Constant, constant_of, replace_constant, set_constant};
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
 use crate::types::{ExportContext, export_type, read};
@@ -185,6 +185,12 @@ impl ArrayGetOp {
     pub fn index(&self, ctx: &Context) -> Option<Constant> {
         index_of(ctx, self)
     }
+
+    /// Replace the element index and its form gap with `index`, as an
+    /// instance closes a template's.
+    pub fn set_index(&self, ctx: &Context, index: Constant) {
+        replace_index(ctx, self, index);
+    }
 }
 
 #[op_interface_impl]
@@ -258,6 +264,12 @@ impl ArrayReplaceOp {
     /// The replaced element's index and its form gap.
     pub fn index(&self, ctx: &Context) -> Option<Constant> {
         index_of(ctx, self)
+    }
+
+    /// Replace the replaced element's index and its form gap with `index`,
+    /// as an instance closes a template's.
+    pub fn set_index(&self, ctx: &Context, index: Constant) {
+        replace_index(ctx, self, index);
     }
 }
 
@@ -368,6 +380,16 @@ fn verify_bound(
 
 fn set_index(ctx: &Context, op: &dyn Op, index: Constant) {
     set_constant(
+        ctx,
+        op.get_operation(),
+        &ATTR_KEY_INDEX,
+        &ATTR_KEY_MOJITO_INDEX_FORM,
+        index,
+    );
+}
+
+fn replace_index(ctx: &Context, op: &dyn Op, index: Constant) {
+    replace_constant(
         ctx,
         op.get_operation(),
         &ATTR_KEY_INDEX,

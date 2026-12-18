@@ -44,6 +44,25 @@
 //! (`:913`), and every other attribute (`:327`). Nothing runs: a use only
 //! running a compile-time application closes is refused by name.
 //!
+//! A struct type an instance holds concretizes to the struct instance the
+//! module declares, as upstream's types name their instance: each accepted
+//! instance seeds `mono`'s struct discovery with its value types, and the
+//! module's `lit.struct_decl` ops are replaced by `mono`'s declarations of
+//! the instances (`GeneratorModule::declare_structs`). The lifecycle members
+//! a body demands without naming them (a drop's destructor, a copy's or
+//! move's constructor) are demanded from the same summary `mono` takes of
+//! its body.
+//!
+//! A lifecycle op becomes the direct call its witness concretizes to
+//! (`mojito_dialect::transforms::lifecycle_calls`): a copy or move calls the
+//! member `mono` names, forwarding where the member runs no code, and a drop
+//! calls the destructor or is erased where none runs. A drop that only
+//! tears its value down field by field is refused by name. Once every
+//! instance is built, each call of an instance whose declaration passes its
+//! result in a slot is rewritten to pass one, as upstream's
+//! `LowerArgConventions` rewrites a call by its concrete callee
+//! (`lower_arg_conventions::pass_result_slot`).
+//!
 //! The whole build, the generators' module and its `Context` included,
 //! runs on the deep stack `mono` runs on ([`on_elaborator_stack`]), since
 //! parametric instances recurse through types.
@@ -52,12 +71,15 @@ use std::collections::HashMap;
 use std::fmt;
 
 use mojito_common::token::SourceSpan;
+use mojito_dialect::PatternRewriter;
+use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::import::{GeneratorModule, pointer_conversion};
 use mojito_dialect::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
 use mojito_dialect::kgen::comptime::ParamAssertOp;
 use mojito_dialect::kgen::conformance::ATTR_KEY_VALUE;
 use mojito_dialect::kgen::constant::{
-    ParamConstantOp, export_const, export_constant, import_constant,
+    ATTR_KEY_INLINE_COUNT, ParamConstantOp, SourceLocOp, export_const, export_constant,
+    import_constant,
 };
 use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::kgen::memory::{ATTR_KEY_INDEX, GepIndex, StructGepOp, set_gep_index};
@@ -67,14 +89,18 @@ use mojito_dialect::kgen::ops::{
 use mojito_dialect::kgen::param::{ParamAttr, export_param};
 use mojito_dialect::kgen::pog::{OptionalNumber, OptionalType};
 use mojito_dialect::kgen::types::DeferredType;
+use mojito_dialect::kgen::types::NoneType;
+use mojito_dialect::kgen::variant::VariantCreateOp;
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::{CallAttr, export_param_args};
 use mojito_dialect::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_ORDERING_FORM,
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
+use mojito_dialect::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use mojito_dialect::mojito::memory::PointerConvertOp;
 use mojito_dialect::mojito::scalar::ATTR_KEY_MOJITO_FASTMATH_FORM;
+use mojito_dialect::mojito::variant::{constructor, set_constructor};
 use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
 };
@@ -99,6 +125,7 @@ use mojito_dialect::pliron::operation::{Operation, verify_operation};
 use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::{TypeHandle, Typed};
 use mojito_dialect::pliron::value::Value;
+use mojito_dialect::pop::array::{ArrayGetOp, ArrayReplaceOp};
 use mojito_dialect::pop::atomic::{
     ATTR_KEY_FAILURE_ORDERING, ATTR_KEY_ORDERING, ATTR_KEY_SUCCESS_ORDERING, ATTR_KEY_SYNCSCOPE,
     Ordering, import_syncscope, set_ordering, set_syncscope,
@@ -106,13 +133,18 @@ use mojito_dialect::pop::atomic::{
 use mojito_dialect::pop::memory::GlobalConstantOp;
 use mojito_dialect::pop::scalar::{ATTR_KEY_FASTMATH, set_fastmath};
 use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, export_mask, import_mask};
-use mojito_dialect::pop::variant::VariantBitcastOp;
+use mojito_dialect::transforms::callees::Callees;
+use mojito_dialect::transforms::lifecycle_calls::{
+    copy_source, forward, lower_copy, lower_drop, lower_move, spill_copied_value,
+};
+use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
+use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
 use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{Const, MirProgram, SourcePoint};
+use mojito_mir::mir::{Const, MirDeclarations, MirProgram, SourcePoint};
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
-use mojito_types::types::{LaneMask, Ty};
+use mojito_types::types::{LaneMask, Ty, TyKind};
 
 use crate::native::mono::{
     Bindings, CallFacts, CallReceiver, Closed, DirectBinding, DirectReceiver, MonoError,
@@ -153,16 +185,10 @@ pub enum Construct {
     SubstitutedType,
     /// An attribute holding a parameter no processor closes.
     ParameterAttribute,
-    /// A `mojito.value_copy`, `mojito.value_move`, or `mojito.drop_reg`.
-    Lifecycle,
-    /// A `mojito.variant_copy`.
-    VariantCopy,
-    /// A `mojito.field_get` reading a value parameter of its receiver's
-    /// struct.
-    ValueParameterRead,
-    /// A type naming a generic struct's application, which the instance
-    /// names as the struct's instance.
-    StructInstanceType,
+    /// A `kgen.param_constant` closing to a reflected name list read at an
+    /// `Array`, which `mono` builds at run time through the list-literal
+    /// initializer.
+    ReflectedNameList,
     /// An `hlcf.comptime_if` or `hlcf.comptime_for` and their terminators.
     ComptimeControl,
     /// A `kgen.call` passing a compile-time argument in a run-time
@@ -205,6 +231,14 @@ pub enum Construct {
     /// A template whose body forwards a callee's removed arguments or
     /// parameters.
     CalleeRemovedForwards,
+    /// A `mojito.drop_reg` of an owned value whose type names no
+    /// destructor, which `mono` drops by its parts.
+    DropByParts,
+    /// A `mojito.variant_copy`, which `mono` copies by its alternatives.
+    VariantCopy,
+    /// A `mojito.field_get` reading a value parameter of its receiver's
+    /// struct.
+    ValueParameterRead,
     /// A template the module cannot import.
     GeneratorImport,
     /// An op no generator body holds.
@@ -222,10 +256,7 @@ impl Construct {
         Self::ParameterConstant,
         Self::SubstitutedType,
         Self::ParameterAttribute,
-        Self::Lifecycle,
-        Self::VariantCopy,
-        Self::ValueParameterRead,
-        Self::StructInstanceType,
+        Self::ReflectedNameList,
         Self::ComptimeControl,
         Self::CallParamRegister,
         Self::CallWitness,
@@ -244,6 +275,9 @@ impl Construct {
         Self::FunctionValue,
         Self::CallRemovedArgument,
         Self::CalleeRemovedForwards,
+        Self::DropByParts,
+        Self::VariantCopy,
+        Self::ValueParameterRead,
         Self::GeneratorImport,
         Self::NotAGeneratorOp,
         Self::Verifier,
@@ -256,10 +290,10 @@ impl Construct {
             Self::ParameterConstant => "parameter-constant",
             Self::SubstitutedType => "substituted-type",
             Self::ParameterAttribute => "parameter-attribute",
-            Self::Lifecycle => "lifecycle",
+            Self::DropByParts => "drop-by-parts",
             Self::VariantCopy => "variant-copy",
             Self::ValueParameterRead => "value-parameter-read",
-            Self::StructInstanceType => "struct-instance-type",
+            Self::ReflectedNameList => "reflected-name-list",
             Self::ComptimeControl => "comptime-control",
             Self::CallParamRegister => "call-param-register",
             Self::CallWitness => "call-witness",
@@ -290,10 +324,7 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::Lifecycle
-            | Self::VariantCopy
-            | Self::ValueParameterRead
-            | Self::StructInstanceType => "W1.19",
+            Self::ReflectedNameList => "W1.19b",
             Self::ComptimeControl => "W1.20",
             Self::CallParamRegister
             | Self::CallWitness
@@ -310,6 +341,9 @@ impl Construct {
             Self::ParameterConstant
             | Self::SubstitutedType
             | Self::ParameterAttribute
+            | Self::DropByParts
+            | Self::VariantCopy
+            | Self::ValueParameterRead
             | Self::GeneratorImport
             | Self::NotAGeneratorOp
             | Self::Verifier => "none",
@@ -404,7 +438,11 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
                     found.push((Construct::LaneMask, "`pop.simd_shuffle`".to_string()));
                 }
             }
-            Site::Generic | Site::Assert(_) | Site::FieldGet(_) | Site::PointerConvert => {}
+            Site::Generic
+            | Site::Assert(_)
+            | Site::FieldGet(_)
+            | Site::PointerConvert
+            | Site::Lifecycle(_) => {}
         }
     }
     found
@@ -441,6 +479,8 @@ fn elaborate_generators(
             refusals: Vec::new(),
             calls: Vec::new(),
             types: HashMap::new(),
+            lifecycle: Vec::new(),
+            members: Vec::new(),
         };
         let made = instance.instantiate(generators, package, &bindings);
         let Instantiation {
@@ -448,6 +488,7 @@ fn elaborate_generators(
             template,
             refusals: found,
             calls,
+            members,
             ..
         } = instance;
         let made = made?;
@@ -458,10 +499,18 @@ fn elaborate_generators(
                 template,
                 op,
                 calls,
+                members,
             }),
             None => refusals.extend(found),
         }
     }
+    generators
+        .declare_structs(ctx, specializer.output_structs())
+        .map_err(|error| MonoError {
+            kind: MonoErrorKind::Unsupported,
+            function: None,
+            construct: format!("a struct instance does not import: {}", error.disp(ctx)),
+        })?;
     let module = generators.module();
     let instances = rebuild_module(ctx, module, accepted, &mut refusals);
     Ok(Elaborated {
@@ -493,6 +542,9 @@ enum Site {
     /// A `mojito.field_get`, which reads a field unless it names a value
     /// parameter of its receiver's struct.
     FieldGet(FieldGetOp),
+    /// A `mojito.value_copy`, `mojito.value_move`, or `mojito.drop_reg`,
+    /// which the instance's member of its type runs.
+    Lifecycle(Ptr<Operation>),
     Refused(Construct, String),
 }
 
@@ -510,6 +562,12 @@ struct Instantiation<'e, 'a> {
     /// What each type the instance's body holds closes to under its
     /// bindings, or its refusal.
     types: HashMap<TypeHandle, Result<TypeHandle, (Construct, String)>>,
+    /// Each lifecycle op and `kgen.variant_create` the walk met, in body
+    /// order.
+    lifecycle: Vec<Ptr<Operation>>,
+    /// Each lifecycle member a `kgen.variant_create` of the instance names,
+    /// which it references as a call does its callee.
+    members: Vec<String>,
 }
 
 /// An instance the elaborator made.
@@ -518,6 +576,19 @@ struct Accepted {
     template: String,
     op: Ptr<Operation>,
     calls: Vec<(CallOp, String)>,
+    /// The lifecycle members its variant ops name.
+    members: Vec<String>,
+}
+
+impl Accepted {
+    /// Every instance it references: each call's callee and each member a
+    /// variant op names.
+    fn references(&self) -> impl Iterator<Item = &String> {
+        self.calls
+            .iter()
+            .map(|(_, callee)| callee)
+            .chain(&self.members)
+    }
 }
 
 impl Instantiation<'_, '_> {
@@ -593,10 +664,271 @@ impl Instantiation<'_, '_> {
         };
         self.walk(instance, bindings)?;
         if self.refusals.is_empty() {
+            self.declare(instance, declaration)?;
+            self.lower_lifecycle(instance)?;
+        }
+        if self.refusals.is_empty() {
             Ok(Some(instance))
         } else {
             Operation::erase(instance, self.ctx);
             Ok(None)
+        }
+    }
+
+    /// Record the instance's closed `declaration`, declare each struct
+    /// instance the types of `instance`'s values and its signature reach,
+    /// and demand the lifecycle members its sites run without naming them,
+    /// as `mono` discovers an instance's structs before it names its
+    /// sites: a drop tears its value down, a copy or move relocates its
+    /// result, and a `kgen.variant_create` naming no constructor copies
+    /// its payload in.
+    fn declare(
+        &mut self,
+        instance: Ptr<Operation>,
+        declaration: Option<mojito_mir::mir::MirFunctionDeclaration>,
+    ) -> Result<(), MonoError> {
+        let mut handles = Vec::new();
+        for op in std::iter::once(instance).chain(nested_ops(self.ctx, instance)) {
+            let operation = op.deref(self.ctx);
+            handles.extend(operation.results().map(|result| result.get_type(self.ctx)));
+            for region in operation.regions() {
+                for block in region.deref(self.ctx).iter(self.ctx) {
+                    handles.extend(
+                        block
+                            .deref(self.ctx)
+                            .arguments()
+                            .map(|argument| argument.get_type(self.ctx)),
+                    );
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let types: Vec<Ty> = handles
+            .into_iter()
+            .filter(|handle| seen.insert(*handle))
+            .filter_map(|handle| export_type(self.ctx, self.params, handle).ok())
+            .collect();
+        self.specializer.declare_instance(
+            &self.template,
+            &self.name,
+            declaration,
+            types.clone(),
+        )?;
+        let (mut torn_down, mut copied, mut moved) = (Vec::new(), Vec::new(), Vec::new());
+        for &site in &self.lifecycle {
+            let operation = site.deref(self.ctx);
+            let (value, into) = if Operation::is_op::<DropRegOp>(site, self.ctx) {
+                (operation.get_operand(0), &mut torn_down)
+            } else if Operation::is_op::<ValueMoveOp>(site, self.ctx) {
+                (operation.get_result(0), &mut moved)
+            } else if Operation::is_op::<ValueCopyOp>(site, self.ctx) {
+                (operation.get_result(0), &mut copied)
+            } else if constructor(self.ctx, site).is_none() {
+                (operation.get_operand(0), &mut copied)
+            } else {
+                continue;
+            };
+            into.extend(export_type(self.ctx, self.params, value.get_type(self.ctx)).ok());
+        }
+        self.specializer
+            .demand_lifecycle_members(&self.template, torn_down, (copied, moved), types)
+    }
+
+    /// Lower each lifecycle op the walk met to the call of the member its
+    /// type names in the instance, as `mono` names and lowers an instance's
+    /// sites: every drop first (`lower_drops`), then every copy and move
+    /// (`lower_copies_and_moves`), then each copy constructor's call taking
+    /// a memory-only value in a register spilled (`address_copied_values`),
+    /// then each site whose member runs no code forwarded. A drop the
+    /// instance ends by its parts, and a site naming a member it cannot
+    /// call, are refused.
+    fn lower_lifecycle(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
+        let declarations = MirDeclarations::default();
+        let types = TrivialTypes::new(declarations);
+        let callees = Callees::default();
+        let constants = |_: &Context, _: Value| None;
+        let adaptor = FoldAdaptor::new(&types, &callees, &constants);
+        let mut rewriter = PatternRewriter::new(self.ctx, instance, adaptor);
+        let sites = std::mem::take(&mut self.lifecycle);
+        let mut named = Vec::with_capacity(sites.len());
+        for site in sites {
+            let Some((ty, member)) = self.lifecycle_site(site) else {
+                continue;
+            };
+            let instance = self
+                .specializer
+                .lifecycle_member(&self.template, &ty, member)?;
+            named.push((site, ty, instance));
+        }
+        let (creates, named): (Vec<_>, Vec<_>) = named
+            .into_iter()
+            .partition(|(site, ..)| Operation::is_op::<VariantCreateOp>(*site, self.ctx));
+        for (site, _, member) in creates {
+            set_constructor(
+                self.ctx,
+                site,
+                member
+                    .as_deref()
+                    .map(|member| member_symbol(self.ctx, member)),
+            );
+            self.members.extend(member);
+        }
+        let (drops, uses): (Vec<_>, Vec<_>) = named
+            .into_iter()
+            .partition(|(site, ..)| Operation::is_op::<DropRegOp>(*site, self.ctx));
+        for (site, ty, member) in drops {
+            if let Some(drop) = Operation::get_op::<DropRegOp>(site, self.ctx) {
+                self.lower_drop_site(&mut rewriter, drop, &ty, member.as_deref());
+            }
+        }
+        let mut forwarded = Vec::new();
+        for (site, ty, member) in uses {
+            let Some(member) = member else {
+                let forwards = Operation::is_op::<ValueMoveOp>(site, self.ctx)
+                    || self.specializer.copy_runs_no_code(&ty) && same_operand_type(self.ctx, site);
+                if forwards {
+                    forwarded.push(site);
+                }
+                continue;
+            };
+            let callable =
+                self.specializer
+                    .member_declaration(&member)
+                    .is_some_and(|declaration| {
+                        mojito_mir::mir::constructs_from_one_value(&member, declaration)
+                    });
+            if !callable {
+                self.refuse(
+                    Construct::NotAGeneratorOp,
+                    format!(
+                        "`{}` names `{member}`, which takes no one value",
+                        Operation::get_opid(site, self.ctx)
+                    ),
+                );
+                continue;
+            }
+            let callee = member_symbol(self.ctx, &member);
+            let call = if let Some(moved) = Operation::get_op::<ValueMoveOp>(site, self.ctx) {
+                Ok(lower_move(self.ctx, &rewriter, moved, callee))
+            } else if let Some(copied) = Operation::get_op::<ValueCopyOp>(site, self.ctx) {
+                let source = copy_source(self.ctx, &rewriter, copied);
+                lower_copy(self.ctx, &mut rewriter, copied, callee, source)
+            } else {
+                continue;
+            };
+            match call {
+                Ok(call) => self.calls.push((call, member)),
+                Err(error) => {
+                    let detail = error.disp(self.ctx).to_string();
+                    self.refuse(Construct::NotAGeneratorOp, detail);
+                }
+            }
+        }
+        self.address_copied_values(&mut rewriter, instance);
+        for site in forwarded {
+            forward(self.ctx, site);
+        }
+        Ok(())
+    }
+
+    /// The type of the value the lifecycle op `site` copies, moves, or
+    /// drops, and the member that runs on it, as `mono` names a site: a
+    /// copy's or move's result type, a drop's operand type, and the payload
+    /// a `kgen.variant_create` moves in.
+    fn lifecycle_site(&mut self, site: Ptr<Operation>) -> Option<(Ty, &'static str)> {
+        let operation = site.deref(self.ctx);
+        let (value, member) = if Operation::is_op::<DropRegOp>(site, self.ctx) {
+            (operation.get_operand(0), "__deinit__")
+        } else if Operation::is_op::<VariantCreateOp>(site, self.ctx) {
+            (operation.get_operand(0), "__moveinit__")
+        } else if Operation::is_op::<ValueMoveOp>(site, self.ctx) {
+            (operation.get_result(0), "__moveinit__")
+        } else {
+            (operation.get_result(0), "__copyinit__")
+        };
+        drop(operation);
+        match export_type(self.ctx, self.params, value.get_type(self.ctx)) {
+            Ok(ty) => Some((ty, member)),
+            Err(error) => {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(Construct::NotAGeneratorOp, detail);
+                None
+            }
+        }
+    }
+
+    /// Lower the `mojito.drop_reg` `drop` of a value of `ty`: the call of
+    /// its `destructor`, or nothing where its death runs no code; a death
+    /// `mono` ends by the value's parts is refused.
+    fn lower_drop_site(
+        &mut self,
+        rewriter: &mut PatternRewriter<'_>,
+        drop: DropRegOp,
+        ty: &Ty,
+        destructor: Option<&str>,
+    ) {
+        let Some(destructor) = destructor else {
+            if self.specializer.drop_runs_no_code(ty) || !self.specializer.owned_register(ty) {
+                Operation::erase(drop.get_operation(), self.ctx);
+            } else {
+                self.refuse(
+                    Construct::DropByParts,
+                    format!("`mojito.drop_reg` of `{ty}` names no destructor"),
+                );
+            }
+            return;
+        };
+        let callee = member_symbol(self.ctx, destructor);
+        match lower_drop(self.ctx, rewriter, drop, callee) {
+            Ok(call) => self.calls.push((call, destructor.to_string())),
+            Err(error) => {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(Construct::NotAGeneratorOp, detail);
+            }
+        }
+    }
+
+    /// Spill the value each copy constructor's call of `instance` takes in
+    /// a register of a memory-only type that is no reference, as `mono`'s
+    /// `address_copied_values` does.
+    fn address_copied_values(
+        &mut self,
+        rewriter: &mut PatternRewriter<'_>,
+        instance: Ptr<Operation>,
+    ) {
+        let calls: Vec<CallOp> = nested_ops(self.ctx, instance)
+            .into_iter()
+            .filter_map(|op| Operation::get_op::<CallOp>(op, self.ctx))
+            .collect();
+        for call in calls {
+            let copies = call.callee(self.ctx).is_some_and(|callee| {
+                self.specializer
+                    .member_declaration(&callee.symbol)
+                    .is_some_and(|declaration| {
+                        mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
+                            .is_some_and(|(_, member)| member.starts_with("__copyinit__"))
+                            && mojito_mir::mir::returns_out_self(
+                                &declaration.lowered_name,
+                                declaration,
+                            )
+                    })
+            });
+            let [operand] = call.arguments(self.ctx)[..] else {
+                continue;
+            };
+            if !copies {
+                continue;
+            }
+            let Ok(ty) = export_type(self.ctx, self.params, operand.get_type(self.ctx)) else {
+                continue;
+            };
+            if matches!(ty.kind(), TyKind::Ref(_)) || self.specializer.register_passable(&ty) {
+                continue;
+            }
+            if let Err(error) = spill_copied_value(self.ctx, rewriter, call, &ty) {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(Construct::NotAGeneratorOp, detail);
+            }
         }
     }
 
@@ -628,6 +960,9 @@ impl Instantiation<'_, '_> {
                     match classify(self.ctx, self.params, inner) {
                         Site::Generic => {
                             self.process_attributes(inner, bindings)?;
+                            if Operation::is_op::<VariantCreateOp>(inner, self.ctx) {
+                                self.lifecycle.push(inner);
+                            }
                             self.walk(inner, bindings)?;
                         }
                         Site::Call(call) => self.bind_call(call, bindings)?,
@@ -650,6 +985,7 @@ impl Instantiation<'_, '_> {
                             self.check_field_get(field);
                             self.process_attributes(inner, bindings)?;
                         }
+                        Site::Lifecycle(site) => self.lifecycle.push(site),
                         // What follows an undecided `comptime if` whose arm
                         // may leave is undecided too: a taken arm that
                         // leaves ends the block, which `mono` then never
@@ -701,14 +1037,6 @@ impl Instantiation<'_, '_> {
                     format!("`{ty}` applies `{application}`"),
                 )),
                 Ok(Closed::Value(closed)) if closed == ty => Ok(handle),
-                Ok(Closed::Value(closed))
-                    if names_struct_instance(&closed) && !names_struct_instance(&ty) =>
-                {
-                    Err((
-                        Construct::StructInstanceType,
-                        format!("`{ty}` is `{closed}`"),
-                    ))
-                }
                 Ok(Closed::Value(closed)) => import_type(self.ctx, &closed).map_err(|error| {
                     (
                         Construct::SubstitutedType,
@@ -732,14 +1060,23 @@ impl Instantiation<'_, '_> {
         bindings: &Bindings,
     ) -> Result<bool, MonoError> {
         let ctx = &*self.ctx;
-        let Some(Ok(Const::Param(value))) = constant
-            .constant(ctx)
-            .map(|constant| export_constant(ctx, self.params, &constant))
-        else {
-            return Ok(true);
-        };
         let result = constant.get_result(ctx);
         let result_type = result.get_type(ctx);
+        let value = match constant.constant(ctx).map(|value| {
+            (
+                value.value.ty(ctx),
+                export_constant(ctx, self.params, &value),
+            )
+        }) {
+            Some((_, Ok(Const::Param(value)))) => value,
+            // A closed value keeps the type its template spelled it at,
+            // which the instance closes with the result's, as upstream's
+            // `processParamConstantOp` retypes the attribute.
+            Some((ty, Ok(k))) if ty != result_type => {
+                return Ok(self.retype_constant(constant, &k, result_type));
+            }
+            _ => return Ok(true),
+        };
         let ty = export_type(ctx, self.params, result_type).ok();
         let answer =
             self.specializer
@@ -765,7 +1102,7 @@ impl Instantiation<'_, '_> {
             && Specializer::constructs_constant(&k, ty)
         {
             self.refuse(
-                Construct::StructInstanceType,
+                Construct::ReflectedNameList,
                 format!("`kgen.param_constant` of `{value}` constructs `{ty}`"),
             );
             return Ok(false);
@@ -784,6 +1121,31 @@ impl Instantiation<'_, '_> {
                     format!("`kgen.param_constant` of `{value}` closes to `{k:?}`: {detail}"),
                 );
                 Ok(false)
+            }
+        }
+    }
+
+    /// Set the closed `k` back on `constant` at the closed `result_type`,
+    /// or refuse a value the dialects do not hold at it. Whether it
+    /// closed.
+    fn retype_constant(
+        &mut self,
+        constant: ParamConstantOp,
+        k: &Const,
+        result_type: TypeHandle,
+    ) -> bool {
+        match import_constant(self.ctx, k, result_type) {
+            Ok(closed) => {
+                constant.set_constant(self.ctx, closed);
+                true
+            }
+            Err(error) => {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(
+                    Construct::ParameterConstant,
+                    format!("`kgen.param_constant` of `{k:?}`: {detail}"),
+                );
+                false
             }
         }
     }
@@ -1193,11 +1555,20 @@ impl Instantiation<'_, '_> {
             self.refuse(Construct::NotAGeneratorOp, detail);
         }
         let name = Operation::get_opid(op, self.ctx).to_string();
-        let indexed = Operation::is_op::<StructGepOp>(op, self.ctx)
-            || Operation::is_op::<VariantBitcastOp>(op, self.ctx);
+        let property = self.process_property(op, bindings)?;
+        let field_indexed = Operation::is_op::<StructGepOp>(op, self.ctx);
+        let variant_indexed = VARIANT_INDEXED.contains(&name.as_str());
         for (key, expr) in open {
-            if indexed && key == ATTR_KEY_INDEX {
-                match self.specializer.close_index(&expr, bindings) {
+            if property.as_ref() == Some(&key) {
+                continue;
+            }
+            if (field_indexed || variant_indexed) && key == ATTR_KEY_INDEX {
+                let closed = if field_indexed {
+                    self.specializer.close_index(&expr, bindings)
+                } else {
+                    self.specializer.close_variant_index(&expr, bindings)?
+                };
+                match closed {
                     Closed::Value(Some(index)) => {
                         set_gep_index(self.ctx, op, GepIndex::Known(index as u64));
                     }
@@ -1248,6 +1619,77 @@ impl Instantiation<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Close the property constant of `op` an instance answers as a value,
+    /// as `mono`'s `close_property` closes a `pop.array_get`'s or a
+    /// `pop.array_replace`'s index and a `kgen.source_loc`'s inline count:
+    /// a parameter expression, closed or not, is set back as the value it
+    /// evaluates to. Answers the property's key, which no other rule
+    /// closes, when `op` has one.
+    fn process_property(
+        &mut self,
+        op: Ptr<Operation>,
+        bindings: &Bindings,
+    ) -> Result<Option<Identifier>, MonoError> {
+        let ctx = &*self.ctx;
+        let (key, constant) = if let Some(get) = Operation::get_op::<ArrayGetOp>(op, ctx) {
+            (ATTR_KEY_INDEX.clone(), get.index(ctx))
+        } else if let Some(replace) = Operation::get_op::<ArrayReplaceOp>(op, ctx) {
+            (ATTR_KEY_INDEX.clone(), replace.index(ctx))
+        } else if let Some(source) = Operation::get_op::<SourceLocOp>(op, ctx) {
+            (ATTR_KEY_INLINE_COUNT.clone(), source.inline_count(ctx))
+        } else {
+            return Ok(None);
+        };
+        let Some(constant) = constant else {
+            return Ok(Some(key));
+        };
+        let ty = constant.value.ty(ctx);
+        let Ok(Const::Param(expr)) = export_constant(ctx, self.params, &constant) else {
+            return Ok(Some(key));
+        };
+        let name = Operation::get_opid(op, ctx).to_string();
+        let closed =
+            self.specializer
+                .close_attribute(&self.template, Const::Param(expr), bindings)?;
+        let k = match closed {
+            Closed::Application(application) => {
+                self.refuse(
+                    Construct::ConstantApplication,
+                    format!("`{name}`'s `{key}` applies `{application}`"),
+                );
+                return Ok(Some(key));
+            }
+            Closed::Value(Const::Param(open)) if !open.is_closed() => {
+                self.refuse(
+                    Construct::ParameterAttribute,
+                    format!("`{name}`'s `{key}` holds `{open}`"),
+                );
+                return Ok(Some(key));
+            }
+            Closed::Value(k) => k,
+        };
+        match import_constant(self.ctx, &k, ty) {
+            Ok(constant) => {
+                let ctx = &*self.ctx;
+                if let Some(get) = Operation::get_op::<ArrayGetOp>(op, ctx) {
+                    get.set_index(ctx, constant);
+                } else if let Some(replace) = Operation::get_op::<ArrayReplaceOp>(op, ctx) {
+                    replace.set_index(ctx, constant);
+                } else if let Some(source) = Operation::get_op::<SourceLocOp>(op, ctx) {
+                    source.set_inline_count(ctx, constant);
+                }
+            }
+            Err(error) => {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(
+                    Construct::ParameterAttribute,
+                    format!("`{name}`'s `{key}` closes to `{k:?}`: {detail}"),
+                );
+            }
+        }
+        Ok(Some(key))
     }
 
     /// Refuse a `mojito.field_get` that reads a value parameter of its
@@ -1314,13 +1756,39 @@ fn rebuild_module(
                 .map(|declared| (instance.name.clone(), declared))
         })
         .collect();
+    let types = TrivialTypes::new(MirDeclarations::default());
+    let callees = Callees::default();
+    let constants = |_: &Context, _: Value| None;
     for instance in &accepted {
-        for (call, callee) in &instance.calls {
-            if let (Some(signature), Some(mut attr), Some(gap)) =
-                (declared.get(callee), call.callee(ctx), call.gap(ctx))
+        let adaptor = FoldAdaptor::new(&types, &callees, &constants);
+        let mut rewriter = PatternRewriter::new(ctx, instance.op, adaptor);
+        let ops = nested_ops(ctx, instance.op);
+        for op in &ops {
+            let constructor = constructor(ctx, *op).and_then(|mut member| {
+                member.signature = *declared.get(&member.symbol)?;
+                Some(member)
+            });
+            if constructor.is_some() {
+                set_constructor(ctx, *op, constructor);
+            }
+        }
+        let calls: Vec<CallOp> = ops
+            .into_iter()
+            .filter_map(|op| Operation::get_op::<CallOp>(op, ctx))
+            .collect();
+        for call in calls {
+            let signature = call
+                .callee(ctx)
+                .and_then(|callee| declared.get(&callee.symbol).copied());
+            if let Some(signature) = signature
+                && let Err(error) = pass_result_slot(ctx, &mut rewriter, call, signature)
             {
-                attr.signature = *signature;
-                call.set_callee(ctx, attr, gap);
+                refusals.push(Refusal {
+                    instance: instance.name.clone(),
+                    template: instance.template.clone(),
+                    construct: Construct::NotAGeneratorOp,
+                    detail: error.disp(ctx).to_string(),
+                });
             }
         }
     }
@@ -1383,20 +1851,15 @@ fn refuse_callers_of_refused(
             .iter()
             .map(|instance| instance.name.clone())
             .collect();
-        let (kept, dropped): (Vec<_>, Vec<_>) = accepted.into_iter().partition(|instance| {
-            instance
-                .calls
-                .iter()
-                .all(|(_, callee)| names.contains(callee))
-        });
+        let (kept, dropped): (Vec<_>, Vec<_>) = accepted
+            .into_iter()
+            .partition(|instance| instance.references().all(|callee| names.contains(callee)));
         if dropped.is_empty() {
             return kept;
         }
         for instance in dropped {
             let callee = instance
-                .calls
-                .iter()
-                .map(|(_, callee)| callee)
+                .references()
                 .find(|callee| !names.contains(*callee))
                 .cloned()
                 .unwrap_or_default();
@@ -1581,9 +2044,7 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         "mojito.operator_call" => refused(Construct::OperatorOnStruct),
         "kgen.struct_concat" => refused(Construct::PackConcat),
         "mojito.closure_make" => refused(Construct::Closure),
-        "mojito.value_copy" | "mojito.value_move" | "mojito.drop_reg" => {
-            refused(Construct::Lifecycle)
-        }
+        "mojito.value_copy" | "mojito.value_move" | "mojito.drop_reg" => Site::Lifecycle(op),
         "mojito.variant_copy" => refused(Construct::VariantCopy),
         _ if name.starts_with("pop.") || name.starts_with("index.") => {
             if operates_on_struct(ctx, params, op) {
@@ -1597,8 +2058,8 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
 }
 
 /// What the elaborator makes of the `kgen.param_constant` `op`, named
-/// `name`: a closed constant stays, a parameter expression is closed, and
-/// one naming a function is refused.
+/// `name`: its value is closed, a parameter expression's and a closed
+/// value's type alike, and one naming a function is refused.
 fn classify_constant(
     ctx: &Context,
     params: &ExportContext,
@@ -1618,8 +2079,7 @@ fn classify_constant(
         Some(Ok(Const::FunctionInstance { .. })) => {
             Site::Refused(Construct::FunctionValue, format!("`{name}`"))
         }
-        Some(Ok(Const::Param(_))) => Site::Constant(constant_op),
-        Some(Ok(_)) => Site::Generic,
+        Some(Ok(_)) => Site::Constant(constant_op),
         Some(Err(error)) => Site::Refused(Construct::NotAGeneratorOp, error.disp(ctx).to_string()),
         None => Site::Refused(
             Construct::NotAGeneratorOp,
@@ -1627,6 +2087,17 @@ fn classify_constant(
         ),
     }
 }
+
+/// The ops selecting a variant's alternative by an `index` `mono` closes
+/// as a variant index ([`Specializer::close_variant_index`]).
+const VARIANT_INDEXED: [&str; 6] = [
+    "kgen.variant_create",
+    "kgen.variant_is",
+    "kgen.variant_get",
+    "mojito.variant_take",
+    "mojito.variant_copy",
+    "pop.variant_bitcast",
+];
 
 /// Set the closed `k` on `op` as its attribute under `key`, by the rule
 /// the op's importer spells it with: an atomic ordering, a synchronization
@@ -1710,10 +2181,21 @@ fn applies(expr: &ParamExpr) -> bool {
     applies
 }
 
-/// Whether `ty` names a generic struct's instance, whose symbol spells
-/// its arguments (`List$mono$TInt`).
-fn names_struct_instance(ty: &Ty) -> bool {
-    ty.to_string().contains("$mono")
+/// The callee attribute of a call of the lifecycle member `instance`, which
+/// takes its instance's type once the module is rebuilt.
+fn member_symbol(ctx: &Context, instance: &str) -> FuncSymbolAttr {
+    FuncSymbolAttr {
+        symbol: instance.to_string(),
+        arguments: Vec::new(),
+        signature: NoneType::get(ctx).into(),
+    }
+}
+
+/// Whether the copy or move `site`'s operand has its result's type, as MIR
+/// forwards only such a copy.
+fn same_operand_type(ctx: &Context, site: Ptr<Operation>) -> bool {
+    let operation = site.deref(ctx);
+    operation.get_operand(0).get_type(ctx) == operation.get_result(0).get_type(ctx)
 }
 
 /// Whether an operand of the `pop` or `index` op `op` is a struct that is

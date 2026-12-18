@@ -100,13 +100,13 @@ mod copies;
 pub use copies::{Relocated, StructDeclarations, relocated_structs, relocated_types};
 mod copy_calls;
 pub use copy_calls::{
-    FunctionDeclarations, forward_trivial_copies, forward_trivial_lifecycles,
-    forward_unnamed_moves, lower_copies_and_moves,
+    FunctionDeclarations, constructs_from_one_value, forward_trivial_copies,
+    forward_trivial_lifecycles, forward_unnamed_moves, lower_copies_and_moves,
 };
 mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;
 mod destroys;
-pub use destroys::{Destroyed, StructFields, destroyed_structs};
+pub use destroys::{Destroyed, StructFields, close_over_fields, destroyed_structs};
 mod by_type_copies;
 pub use by_type_copies::{CopyParts, expand_by_type_copies};
 mod by_type_drops;

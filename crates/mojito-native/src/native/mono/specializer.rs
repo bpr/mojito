@@ -1442,8 +1442,10 @@ impl<'a> Specializer<'a> {
             ));
         }
         // The ops the instance folded or erased take their registers'
-        // types and spans with them, as MLIR's do.
-        mojito_mir::mir::retire_unnamed_registers(&mut function);
+        // types and spans with them, as MLIR's do, and the instance counts
+        // only the registers it names, as a function op's values are the
+        // ones its ops define.
+        mojito_mir::mir::settle_registers(&mut function);
         ensure_concrete_function(
             &key.template,
             &name,
@@ -4615,6 +4617,18 @@ impl<'a> Specializer<'a> {
         // lifecycle members join the walk even when no register or variable
         // carries the bare element type.
         push_instruction_types(&function.body, &mut seeds);
+        self.discover_struct_types(owner, seeds)?;
+        self.enqueue_lifecycle_members(owner, name, function)
+    }
+
+    /// Declare each struct instance `seeds`, the types an instance of
+    /// `owner` names, reach, and each one its fields reach in turn: a
+    /// `SIMD` and a `StringLiteral` instance among them.
+    pub(super) fn discover_struct_types(
+        &mut self,
+        owner: &str,
+        seeds: Vec<Ty>,
+    ) -> Result<(), MonoError> {
         // Each type beside whether a value of it is held: a struct's
         // argument and a pointee are not laid out by the type naming them.
         let mut types = seeds.into_iter().map(|ty| (ty, true)).collect::<Vec<_>>();
@@ -4717,7 +4731,7 @@ impl<'a> Specializer<'a> {
             let declaration = self.instance_declaration(template, name, fields, &bindings);
             self.declare_output_struct(declaration);
         }
-        self.enqueue_lifecycle_members(owner, name, function)
+        Ok(())
     }
 
     /// Declare the `SIMD` instance the closed `SIMD` type `ty` names
@@ -4903,11 +4917,31 @@ impl<'a> Specializer<'a> {
         let fields = |name: &str| structs(name).map(|declaration| declaration.fields.as_slice());
         let destroyed = destroyed_structs(function, &fields);
         let relocated = relocated_structs(function, &structs);
-        let mut named = Vec::new();
-        if destroyed.symbolic || relocated.symbolic {
+        let types = if destroyed.symbolic || relocated.symbolic {
             let mut types =
                 function_types(function, self.instance_signature(name)).collect::<Vec<_>>();
             push_instruction_types(&function.body, &mut types);
+            types
+        } else {
+            Vec::new()
+        };
+        self.enqueue_lifecycle_demands(owner, destroyed, relocated, types)
+    }
+
+    /// Enqueue the members [`Self::enqueue_lifecycle_members`] demands of
+    /// what an instance of `owner` tears down (`destroyed`) and copies and
+    /// moves (`relocated`) without naming a member; `types`, the types the
+    /// instance holds, name the structs a symbolic teardown, copy, or move
+    /// demands every member of.
+    pub(super) fn enqueue_lifecycle_demands(
+        &mut self,
+        owner: &str,
+        destroyed: Destroyed,
+        relocated: Relocated,
+        mut types: Vec<Ty>,
+    ) -> Result<(), MonoError> {
+        let mut named = Vec::new();
+        if destroyed.symbolic || relocated.symbolic {
             while let Some(ty) = types.pop() {
                 collect_nested_types(&ty, &mut types);
                 if ty.kind().is_non_simd_struct() {
@@ -4949,7 +4983,10 @@ impl<'a> Specializer<'a> {
 
     /// The declaration of the template the instance `instance` is of, or of
     /// `instance` itself where it is a template's own name.
-    fn template_declaration(&self, instance: &str) -> Option<&'a MirFunctionDeclaration> {
+    pub(super) fn template_declaration(
+        &self,
+        instance: &str,
+    ) -> Option<&'a MirFunctionDeclaration> {
         let template = self
             .instance_names
             .get(instance)
@@ -5014,7 +5051,7 @@ impl<'a> Specializer<'a> {
     /// ([`mojito_mir::mir::MirDeclarations::copy_runs_no_code`]), or, for a
     /// struct instance, as its laid-out declaration's `IsTriviallyCopyable`
     /// row holds.
-    fn instance_copy_runs_no_code(&self, ty: &Ty) -> bool {
+    pub(super) fn instance_copy_runs_no_code(&self, ty: &Ty) -> bool {
         self.source.declarations.copy_runs_no_code(ty)
             || ty
                 .kind()
@@ -5073,7 +5110,7 @@ impl<'a> Specializer<'a> {
     /// has none, or when it is a copy or move constructor keeping a
     /// parameter `ty` erased, which no generator copying or moving it
     /// demands ([`Self::enqueue_lifecycle_members`]).
-    fn lifecycle_instance(
+    pub(super) fn lifecycle_instance(
         &mut self,
         owner: &str,
         ty: &Ty,

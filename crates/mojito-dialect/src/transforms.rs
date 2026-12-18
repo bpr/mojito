@@ -23,6 +23,7 @@ pub mod fold_utils;
 pub mod hoist_trivial_invariants;
 pub mod inline_cost;
 pub mod inlining_utils;
+pub mod lifecycle_calls;
 pub mod lower_arg_conventions;
 pub mod mem_2_reg;
 pub mod pointer_uses;

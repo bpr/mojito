@@ -7,8 +7,8 @@
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
 use mojito_mir::mir::{
-    addressed_slots, callable_targets, destroyed_structs, dunder_method_call, nested_instructions,
-    relocated_structs, retire_slots,
+    Destroyed, Relocated, addressed_slots, callable_targets, destroyed_structs, dunder_method_call,
+    nested_instructions, relocated_structs, retire_slots,
 };
 use mojito_types::symbol_ref::SymbolRef;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]

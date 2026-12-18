@@ -371,7 +371,8 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.16 | R3240 (landed 2026-12-18) | Import a package body into a built module on demand. Landed as `import::GeneratorModule`, whose `materialize` imports a package body at the module's end on first reach, carrying the package's declaration. The 15 were `_REMOVED_ARG` clones read without the declaration their finish registered; with it, all 2,451 bodies of `hello_world`'s package import beside their reach, verify, and export to the same text. | The 15 bodies that fail alone import beside their callees, or each is explained. | W1.15 |
 | W1.17 | R3241 (landed 2026-12-18) | The elaborator's scaffold: worklist, instance keys, region clone, direct calls. Every other construct is refused by name. Adds the edge `mojito-native -> mojito-dialect`. Landed as `native::elaborate` behind `mojito-native`'s `dialect` feature, sharing `mono`'s worklist, keys, names, and call binding through `mono/seam.rs`; a refused instance is dropped with its callers, and a census sees past it. | Programs with no parameters match `mono`. A census of refusals corrects W1.18 to W1.25. Every accepted instance of the corpus exports to `mono`'s text, and the census below is written. | W1.16 |
 | W1.18 | R3242 (landed 2026-12-18) | Parametric instances, and parameter uses in types, attributes, and constants. Moves the elaboration onto `mono`'s deep stack. Landed as upstream's `processOp` dispatch over each cloned op: every value type, a `kgen.param_constant` (retyped by its value), a `kgen.param_assert` (erased when it holds, the instance's `constraint failed` when not), a call's facts, a lane mask, a `pointer_convert` re-picked, and every other attribute, each closed by `mono`'s own code through `mono/seam.rs`. A closing that would run an application holds it (`Specializer::holding_applications`) and the use is refused for W1.22; nothing runs. The build, `Context` included, runs on `mono::on_elaborator_stack`. Straight-line asserts moved here from W1.20. | The instances of generic functions over scalars match `mono`, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.17 |
-| W1.19 | R3243 | Struct instances and their lifecycle members. | `collections_many` has no such refusal. | W1.18 |
+| W1.19 | R3243 (landed 2026-12-18) | Struct instances and their lifecycle members. Landed as: each accepted instance seeds `mono`'s struct discovery with its value types, and the module declares `mono`'s struct instances in place of its templates (`GeneratorModule::declare_structs`); the lifecycle members a body demands are demanded from the summary `mono` takes; each `mojito.value_copy`, `value_move`, and `drop_reg` becomes the call of the member `mono` names, a forward, or an erasure (`transforms::lifecycle_calls`), and a `kgen.variant_create` names its constructor; a call of an instance passing its result in a slot passes one (`lower_arg_conventions::pass_result_slot`). An array index, a variant index, and a source location's inline count close at the instance too. `mono` now trims its register count after retiring a forwarded register. | `collections_many` has no such refusal, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.18 |
+| W1.19b | R3315 | A reflected name list read whole at an `Array`: build the list-literal initializer's call in place of the constant. | Its 17 instances match `mono`. | W1.19 |
 | W1.20 | R3244 | Compile-time control flow, closed or symbolic. W1.18 decides each straight-line assert; the asserts in a decided arm or an unrolled iteration are processed by W1.18's walk once W1.20 walks those regions. | The instances of the `comptime if` and `comptime for` fixtures match. | W1.18 |
 | W1.21 | R3245 | Witness and method calls, conformances, `rebind`, and `pop`/`index` ops over a struct. | `trait_defaults` matches. | W1.19 |
 | W1.22 | R3246 | Compile-time applications and layout queries: every use W1.18 holds (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Fragments are exported to MIR for the VM until W1.30. | Compile-time evaluation fixtures match. | W1.18 |
@@ -510,6 +511,65 @@ What it changes in W1.19 to W1.25:
 - W1.25's generators without their unused arguments, which the door hid,
   now refuse 2,949 instances, 2,670 of them beside a struct instance's
   type.
+
+#### W1.19's census (2026-12-18)
+
+The same census, with struct instances declared and lifecycle ops lowered.
+Over the 2,086 fixtures `mono` elaborates, the elaborator accepted 17,294
+instances, 12,974 of them parametric, and every accepted one exports to
+`mono`'s text. No fixture fails in the elaborator, and none of W1.19's
+refusals is left: no `struct-instance-type`, `lifecycle`, `drop-by-parts`,
+`variant-copy`, `value-parameter-read`, `parameter-attribute`, or
+`verifier`. A reflected name list read at an `Array` (17 instances in 10
+fixtures) moves to W1.19b. `collections_many` accepts 127 of its 1,054
+instances and holds none of W1.19's refusals.
+
+| Refusal | Owner | Instances refused | Fixtures | Alone |
+|---|---|---|---|---|
+| `reflected-name-list` | W1.19b | 17 | 10 | 0 |
+| `comptime-control` | W1.20 | 8,452 | 1,543 | 12 |
+| `rebind` | W1.21 | 2,207 | 1,250 | 0 |
+| `call-witness` | W1.21 | 2,915 | 732 | 0 |
+| `operator-on-struct` | W1.21 | 855 | 331 | 0 |
+| `call-method` | W1.21 | 434 | 253 | 0 |
+| `constant-application` | W1.22 | 6,289 | 2,034 | 0 |
+| `type-application` | W1.22 | 185 | 60 | 0 |
+| `call-application` | W1.22 | 46 | 37 | 1 |
+| `call-spread` | W1.23 | 4,019 | 1,950 | 3 |
+| `call-indirect` | W1.24 | 130 | 46 | 0 |
+| `call-nested` | W1.24 | 124 | 47 | 1 |
+| `function-value` | W1.24 | 30 | 24 | 0 |
+| `closure` | W1.24 | 20 | 8 | 0 |
+| `callee-removed-forwards` | W1.25 | 4,280 | 1,395 | 0 |
+| `callee-refused` | its callee's | 4,935 | 890 | 0 |
+
+The census now compares each struct instance the elaborated module
+declares with `mono`'s of the same name. Of 21,672 declared, 16,286 equal
+`mono`'s, and 4,759 lack member rows `mono`'s has and hold none it lacks.
+Each missing row sampled (`SIMD.__abs__`, `write_to`, `String.__deinit__`,
+`write_string`) is demanded by an instance the elaborator refused, `main`
+for a `constant-application` or `comptime-control` among them, so the rows
+arrive with the slices that accept those instances. The other 627 differ
+in a field's type because `mono` declares one instance per name where two
+types share it (R3316): 521 are `Pointer`'s, whose applications keep the
+template's name, and the rest differ only in an origin argument.
+
+What it changes in W1.20 to W1.25:
+
+- With struct types open, the instances behind them now count where they
+  stop. `comptime-control` more than doubles (3,882 to 8,452 instances),
+  `call-witness` grows from 622 to 2,915, `operator-on-struct` from 209 to
+  855, and `call-method` from 39 to 434, so W1.21 is now the widest slice
+  after W1.20.
+- `callee-removed-forwards` grows from 2,949 to 4,280 instances; W1.25's
+  generators without their unused arguments are now met past struct
+  instances too.
+- `Variant` instances open here: a `kgen.variant_create` names its
+  constructor's instance.
+- `variant-copy`, `value-parameter-read`, and the new `drop-by-parts` (a
+  drop tearing its value down field by field) fire nowhere in the corpus,
+  so no slice owns them. A future hit is an unowned refusal the census
+  lists for the slice that exposes it.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 

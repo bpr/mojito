@@ -1327,7 +1327,10 @@ pub(super) fn close_field_index(index: &mut FieldIndex, bindings: &Bindings) {
 /// `_unsafe_get_union_payload[id]`) once it binds the index. A `T` the pack
 /// lacks fails the instance, as upstream's `Variant._check[T]()` does; an
 /// index the bindings leave open stays for the concreteness check to name.
-fn close_variant_index(index: &mut VariantIndex, bindings: &Bindings) -> Result<(), MonoError> {
+pub(super) fn close_variant_index(
+    index: &mut VariantIndex,
+    bindings: &Bindings,
+) -> Result<(), MonoError> {
     let VariantIndex::Expr(expr) = &*index else {
         return Ok(());
     };

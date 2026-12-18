@@ -1293,7 +1293,8 @@ fn a_package_body_materializes_once() {
 /// What the elaborator over `kgen.generator` ops made of a program,
 /// checked against `mono`'s elaboration of the same `elaborated_mir`: each
 /// accepted instance exports to the body and declaration `mono` prints for
-/// it.
+/// it, and each struct instance it declares with `mono`'s member rows is
+/// `mono`'s declaration.
 struct ElaboratedLikeMono {
     /// Each accepted instance's name.
     accepted: Vec<String>,
@@ -1341,13 +1342,17 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
         &ExportContext::from(ParamContext::new()),
         elaborated.module,
         |item| {
-            let ExportedItem::Body {
-                name,
-                function,
-                declaration,
-            } = item
-            else {
-                return;
+            let (name, function, declaration) = match item {
+                ExportedItem::Body {
+                    name,
+                    function,
+                    declaration,
+                } => (name, function, declaration),
+                ExportedItem::Struct(declaration) => {
+                    assert_struct_like_mono(&declaration, &mono.program.declarations);
+                    return;
+                }
+                _ => return,
             };
             let expected = mono
                 .program
@@ -1389,6 +1394,42 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
             .collect(),
         main_callees,
         mono_main_callees,
+    }
+}
+
+/// A struct instance the elaborator declares is one `mono` declares, and,
+/// where their member rows agree, `mono`'s declaration. Its rows may lack
+/// those an instance the elaborator refused demands. `Pointer`'s
+/// applications share one declaration, whichever was met first (R3316).
+fn assert_struct_like_mono(
+    declaration: &mojito::mir::MirStructDeclaration,
+    declarations: &mojito::mir::MirDeclarations,
+) {
+    let expected = declarations
+        .structs
+        .iter()
+        .find(|known| known.name == declaration.name)
+        .unwrap_or_else(|| panic!("`{}` is one of `mono`'s structs", declaration.name));
+    let rows = |declaration: &mojito::mir::MirStructDeclaration| {
+        format!("{:?}{:?}", declaration.members, declaration.witness_tables)
+    };
+    if declaration.name != "Pointer" && rows(declaration) == rows(expected) {
+        let unmapped = |declaration: &mojito::mir::MirStructDeclaration| {
+            let mut declaration = declaration.clone();
+            declaration.explicit_destructors.clear();
+            format!("{declaration:?}")
+        };
+        assert_eq!(
+            unmapped(declaration),
+            unmapped(expected),
+            "`{}` is `mono`'s declaration",
+            declaration.name
+        );
+        assert_eq!(
+            declaration.explicit_destructors, expected.explicit_destructors,
+            "`{}` destroys as `mono`'s does",
+            declaration.name
+        );
     }
 }
 
@@ -1439,20 +1480,85 @@ fn elaborates_what_it_accepts_of_a_printing_program_like_mono() {
 }
 
 /// A closed `comptime if` that inlining spliced into a body is refused by
-/// name, as is a type naming a generic struct's application.
+/// name.
 #[test]
 fn elaborating_refuses_closed_compile_time_ops() {
     let elaborated = elaborate_path_like_mono("assets/ok/hello_world.mojo");
-    for construct in ["comptime-control", "struct-instance-type"] {
+    assert!(
+        elaborated
+            .refused
+            .iter()
+            .any(|(refused, _)| *refused == "comptime-control"),
+        "comptime-control is refused: {:?}",
+        elaborated.refused
+    );
+}
+
+/// The constructs W1.19 closed, none of which the elaborator refuses any
+/// longer.
+const STRUCT_INSTANCE_CONSTRUCTS: [&str; 6] = [
+    "drop-by-parts",
+    "reflected-name-list",
+    "variant-copy",
+    "value-parameter-read",
+    "parameter-attribute",
+    "verifier",
+];
+
+fn assert_no_struct_instance_refusal(path: &str, elaborated: &ElaboratedLikeMono) {
+    let refused: Vec<_> = elaborated
+        .refused
+        .iter()
+        .filter(|(construct, _)| STRUCT_INSTANCE_CONSTRUCTS.contains(construct))
+        .collect();
+    assert_eq!(refused, Vec::<&(&str, String)>::new(), "{path}");
+}
+
+/// Struct instances declare as `mono` declares them, and a body's copies,
+/// moves, and drops of them call the lifecycle members `mono` names, each
+/// call's result slot passed as the member's declaration asks.
+#[test]
+fn elaborates_struct_instances_and_their_lifecycle_like_mono() {
+    for path in [
+        "assets/ok/comptime_template_body_bindings.mojo",
+        "assets/ok/comptime_specialization_call.mojo",
+        "assets/ok/mlir_op_pointer_ops_register_passable.mojo",
+        "assets/ok/mlir_pop_array_operand_bits.mojo",
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        assert_no_struct_instance_refusal(path, &elaborated);
         assert!(
             elaborated
-                .refused
+                .accepted
                 .iter()
-                .any(|(refused, _)| *refused == construct),
-            "{construct} is refused: {:?}",
-            elaborated.refused
+                .any(|name| name.contains("$mono$")),
+            "{path}: {:?}",
+            elaborated.accepted
         );
     }
+}
+
+/// An array index, a variant index, and a source location's inline count
+/// that a parameter names close at the instance, as `mono` closes them.
+#[test]
+fn elaborates_the_missed_parameter_sites_like_mono() {
+    for path in [
+        "assets/ok/reflection_source_location.mojo",
+        "assets/ok/mlir_pop_array_ops.mojo",
+        "assets/ok/variant_owning_api.mojo",
+        "assets/ok/static_tuple.mojo",
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        assert_no_struct_instance_refusal(path, &elaborated);
+    }
+}
+
+/// The compile benchmark's collections elaborate with no refusal W1.19
+/// closed.
+#[test]
+fn elaborates_collections_many_without_w1_19_refusals() {
+    let path = "benchmarks/compile/collections_many.mojo";
+    assert_no_struct_instance_refusal(path, &elaborate_path_like_mono(path));
 }
 
 /// A generic instance calling through a trait bound is refused for its

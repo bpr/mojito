@@ -147,6 +147,17 @@ pub fn forward_trivial_copies(
     })
 }
 
+/// Whether the constructor `symbol`, declared by `declaration`, takes the
+/// value it copies or moves as its one parameter after `out self`,
+/// raising nothing, so a copy or move naming it is its call.
+pub fn constructs_from_one_value(symbol: &str, declaration: &MirFunctionDeclaration) -> bool {
+    super::returns_out_self(symbol, declaration)
+        && !declaration.raises
+        && declaration.variadic.is_none()
+        && declaration.kw_variadic.is_none()
+        && declaration.param_names.len() == 1
+}
+
 /// Which copies and moves [`forward_where`] erases, judged with the
 /// body's register types.
 type Forwarded<'f> = dyn Fn(&MirInstr, &HashMap<u32, Ty>) -> bool + 'f;
@@ -477,19 +488,13 @@ fn constructor_argument(
     applied: bool,
 ) -> Option<ConstructorArgument> {
     let declaration = declarations(symbol)?;
-    let initializer = super::returns_out_self(symbol, declaration)
-        && !declaration.raises
-        && declaration.variadic.is_none()
-        && declaration.kw_variadic.is_none();
     let struct_arguments = if applied {
         restated_arguments(&declaration.param_decls, ty)?
     } else {
         Vec::new()
     };
-    let [_] = declaration.param_names.as_slice() else {
-        return None;
-    };
-    initializer.then_some(ConstructorArgument { struct_arguments })
+    constructs_from_one_value(symbol, declaration)
+        .then_some(ConstructorArgument { struct_arguments })
 }
 
 /// The arguments of the value type `ty` for the struct parameters `decls`

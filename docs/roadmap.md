@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3315**.
+Next free ID: **R3317**.
 
 ## Ordered Work
 
@@ -1305,24 +1305,23 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3243 The elaborator over `kgen.func` refuses an instance of a
-  struct and its lifecycle members**
+- [ ] **R3315 The elaborator over `kgen.func` refuses a reflected name list
+  read at an `Array`**
 
-  Slice W1.19 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of the specializer's `discover_structs`,
-    `expand_by_type_drops`, and `expand_by_type_copies` in
-    `crates/mojito-native/src/native/mono`.
-  - W1.18's census: a struct instance's type is the commonest refusal,
-    14,779 instances in 2,055 fixtures, and the last one left in 1.
-    Lifecycle ops refuse 90 instances and sit in 4,941 ops of 233
-    generators.
-  - A `mojito.field_get` reading a value parameter off its receiver's
-    struct (`value-parameter-read`) is refused here too; no corpus
-    program reaches one yet.
-  - Done when `benchmarks/compile/collections_many.mojo` has no refusal of
-    this kind.
-  - Depends on R3242 (W1.18).
-  - Model: Fable, Planned.
+  Slice W1.19b of `docs/pliron-backend-pivot-plan.md`.
+  - A `kgen.param_constant` whose value `constructed_parameter_constant`
+    (`mono/substitute.rs`) reads as a construction, a reflected name list
+    materialized whole, is refused as `reflected-name-list`.
+  - Lever: build the `Array` list-literal initializer's call in place of
+    the constant, as `array_display_construction` builds it: the parts'
+    constants, the variadic list, and a `kgen.call` bound through
+    `bind_direct_call`, so the initializer's instance is demanded.
+  - W1.19's census: 17 instances in 10 fixtures, among them
+    `reflection_list_materialized_whole` and
+    `comptime_for_value_pack_iterator`.
+  - Done when those instances elaborate to `mono`'s text.
+  - Depends on R3243 (W1.19).
+  - Model: Opus, Not Planned.
 
 - [ ] **R3244 The elaborator over `kgen.func` refuses a `comptime if` or
   `comptime for`**
@@ -12498,6 +12497,29 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     arm name the instance and delete the three arms above.
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3316 `mono` declares one struct instance per name, though two
+  types can share the name**
+
+  `substitute_ty` (`mono/substitute.rs`) names a struct instance by its
+  type and value arguments alone, and keeps a `Pointer` application under
+  the template's name, so two types reach one name and its declaration
+  holds whichever `discover_struct_types` (`mono/specializer.rs`) met
+  first. Upstream declares one instance per type.
+  - `Pointer`'s declaration keeps one application's element type and
+    origin: `Pointer[SIMD]` in one program order, `Pointer[Box]` in
+    another.
+  - A struct whose arguments differ only in an origin keeps the first
+    origin seen: `ThinAllocation[Span[Int, origin_of(xs)]]` is declared
+    with an unbound origin or with `xs`'s place, by order.
+  - Probe: W1.19's census of the elaborator over `kgen.func` meets the
+    same names in another order, and 627 struct instances over the corpus
+    differ from `mono`'s in a field's type this way, 521 of them
+    `Pointer`'s, and none otherwise.
+  - Lever: key a declaration by the whole type it declares, as upstream
+    keys an instance.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R1959 A literal reaches an implicit constructor's parameter
   through a second conversion, where upstream converts once**

@@ -24,6 +24,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now builds instances of structs
+  and their lifecycle members: the module declares each struct instance as
+  `mono` declares it, and each copy, move, and drop becomes the call of the
+  member `mono` names, with result slots passed as the callee's
+  declaration asks. Over `assets/ok` it accepts 17,294 of `mono`'s
+  instances, each exporting to `mono`'s text. `mono` now trims a body's
+  register count once it retires a forwarded register; no program runs
+  differently (R3243).
+
 - The elaborator over the Pliron dialects now builds parametric instances
   too, closing each parameter use on the cloned ops with `mono`'s own
   rules as upstream's elaborator processes each op: types, parameter

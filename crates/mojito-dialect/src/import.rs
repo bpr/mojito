@@ -116,6 +116,7 @@ use crate::mojito::IndexType;
 use pliron::context::{Context, Ptr};
 use pliron::identifier::{Identifier, Legaliser};
 use pliron::input_err_noloc;
+use pliron::linked_list::ContainsLinkedList;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -125,7 +126,7 @@ use pliron::utils::table::HMap;
 use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
+use mojito_checked::declaration::{FunctionDeclaration, InlineLevel, StructDeclaration};
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
@@ -169,7 +170,7 @@ use crate::lit::ops::{
     TryRaiseOp, TryYieldOp,
 };
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
-use crate::lit::structs::import_struct;
+use crate::lit::structs::{StructDeclOp, import_struct};
 use crate::lit::traits::{import_trait, requirement_declaration};
 use crate::location::{Locate, LocationUniquer, arguments_location, op_location, own_location};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
@@ -326,6 +327,35 @@ impl<'a> GeneratorModule<'a> {
     /// The module itself.
     pub const fn module(&self) -> ModuleOp {
         self.module
+    }
+
+    /// Declare `structs` in place of the module's `lit.struct_decl` ops,
+    /// each at the end of its body in order, as upstream's elaborator
+    /// leaves the struct instances a program reaches beside its function
+    /// instances and drops the generators they were made of.
+    ///
+    /// # Errors
+    ///
+    /// Every refusal of a struct declaration's import.
+    pub fn declare_structs(
+        &mut self,
+        ctx: &mut Context,
+        structs: &[StructDeclaration],
+    ) -> Result<()> {
+        let block = self.module.get_body(ctx, 0);
+        let templates: Vec<Ptr<Operation>> = block
+            .deref(ctx)
+            .iter(ctx)
+            .filter(|op| Operation::is_op::<StructDeclOp>(*op, ctx))
+            .collect();
+        for op in templates {
+            Operation::erase(op, ctx);
+        }
+        for declaration in structs {
+            let op = import_struct(ctx, &mut self.legalizer, declaration)?;
+            op.get_operation().insert_at_back(block, ctx);
+        }
+        Ok(())
     }
 
     /// The function op the module holds for `name`, if any: its

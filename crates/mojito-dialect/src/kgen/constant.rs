@@ -443,6 +443,18 @@ impl SourceLocOp {
         )
     }
 
+    /// Replace the inline count and its form gap with `inline_count`, as an
+    /// instance closes a template's.
+    pub fn set_inline_count(&self, ctx: &Context, inline_count: Constant) {
+        replace_constant(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_INLINE_COUNT,
+            &ATTR_KEY_MOJITO_INLINE_COUNT_FORM,
+            inline_count,
+        );
+    }
+
     /// The call-site chain.
     pub fn sites(&self, ctx: &Context) -> Option<SourceSitesAttr> {
         self.get_operation()

@@ -38,7 +38,7 @@
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::IsTerminatorInterface;
 use pliron::context::{Context, Ptr};
-use pliron::linked_list::ContainsLinkedList;
+use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::location::Location;
 use pliron::op::{Op, op_impls};
 use pliron::operation::Operation;
@@ -58,16 +58,21 @@ use super::callees::Callees;
 use super::run_folding;
 use super::trivial_types::TrivialTypes;
 use crate::fold::FoldAdaptor;
-use crate::kgen::call::{CallOp, CallOpInterface};
+use crate::hlcf::ops::IfOp;
+use crate::kgen::call::{
+    CallOp, CallOpInterface, CallOperands, FuncSymbolAttr, RaiseEdgeInterface,
+};
+use crate::kgen::decl::passes_byref_result;
 use crate::kgen::ops::{FuncOp, Signature};
-use crate::mojito::call::spread_position;
+use crate::kgen::types::NoneType;
+use crate::mojito::call::{CallAttr, spread_position};
 use crate::mojito::memory::PointerConvertOp;
 use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
     address_element,
 };
 use crate::rewriter::{PatternRewriter, arguments, nested_ops, operands, remove_arguments};
-use crate::types::import_type;
+use crate::types::{import_type, read};
 
 /// MIR's rule picking a direct call's arguments by its callee's
 /// declaration and their types ([`loaded_call_operands`]).
@@ -94,6 +99,58 @@ impl Pass for LowerArgConventionsPass {
         run_folding(PASS_NAME, op, ctx, analyses, |ctx, types, callees| {
             lower(ctx, op, types, callees)
         })
+    }
+}
+
+/// Retype the `kgen.call` `call` by the `signature` of the instance it
+/// calls, giving it the result slot that signature takes.
+///
+/// This is the caller's half of `LowerArgConventions` the elaborator runs
+/// at each call, as MIR's `pass_result_slots` rewrites a call by its
+/// concrete callee.
+///
+/// A call passing no slot to a callee that takes one passes a fresh
+/// `pop.stack_allocation`, whose value it loads after the call, past the
+/// `hlcf.if` deciding a raising call's flag, its value result `None`. A
+/// call passing a slot to a callee returning its value stores the value
+/// into the slot instead. The slot and the call's new value are named in
+/// that order, after the registers `rewriter` mints, each with the span of
+/// the value it stands beside; every op made is at the call's location.
+///
+/// # Errors
+///
+/// When a slot's type does not import.
+pub fn pass_result_slot(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    call: CallOp,
+    signature: TypeHandle,
+) -> Result<()> {
+    let (Some(mut callee), Some(gap), Some(operands)) =
+        (call.callee(ctx), call.gap(ctx), call.call_operands(ctx))
+    else {
+        return Ok(());
+    };
+    callee.signature = signature;
+    let value = call.value_result(ctx);
+    let returns_none =
+        value.is_none_or(|value| read::<NoneType>(ctx, value.get_type(ctx)).is_some());
+    match (
+        passes_byref_result(ctx, signature),
+        operands.result_slot,
+        value,
+    ) {
+        (true, None, Some(value)) if !returns_none => {
+            pass_slot(ctx, rewriter, call, (callee, gap), operands, value)
+        }
+        (false, Some(slot), Some(value)) => {
+            return_value(ctx, rewriter, call, (callee, gap), operands, (slot, value));
+            Ok(())
+        }
+        _ => {
+            call.set_callee(ctx, callee, gap);
+            Ok(())
+        }
     }
 }
 
@@ -352,4 +409,116 @@ fn spill_argument(
     }
     Operation::replace_operand(op, ctx, position, passed);
     Ok(address)
+}
+
+/// [`pass_result_slot`]'s rewrite of a call passing no slot to a callee
+/// taking one, whose value is `value`.
+fn pass_slot(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    call: CallOp,
+    (callee, gap): (FuncSymbolAttr, CallAttr),
+    operands: CallOperands,
+    value: Value,
+) -> Result<()> {
+    let op = call.get_operation();
+    let value_ty = value.get_type(ctx);
+    let Some(pointee) = rewriter.adaptor.ty(ctx, value) else {
+        call.set_callee(ctx, callee, gap);
+        return Ok(());
+    };
+    let pointer = import_type(ctx, &Ty::kgen_pointer(pointee, AddressSpaceSlot::GENERIC))?;
+    let none = import_type(ctx, &Ty::none())?;
+    let allocation = StackAllocationOp::new(ctx, pointer).get_operation();
+    let slot = rewriter.define_like(ctx, op, allocation, value);
+    let start = StackAllocLifetimeStartOp::new(ctx, vec![slot]).get_operation();
+    rewriter.locate_at(ctx, op, start);
+    let flag = call.raise_flag(ctx);
+    let mut passed = operands.arguments;
+    passed.extend(operands.error_slot);
+    passed.push(slot);
+    passed.extend(operands.registers);
+    let results = flag
+        .map(|flag| flag.get_type(ctx))
+        .into_iter()
+        .chain([none])
+        .collect();
+    let made = CallOp::new(ctx, callee, gap, passed, results).get_operation();
+    let likes: Vec<(Value, bool)> = flag
+        .map(|flag| (flag, true))
+        .into_iter()
+        .chain([(value, false)])
+        .collect();
+    let made_results = rewriter.define_standing(ctx, op, made, &likes);
+    let load = LoadOp::new(ctx, slot, value_ty).get_operation();
+    rewriter.replace_result(ctx, op, value, load);
+    let end = StackAllocLifetimeEndOp::new(ctx, vec![slot]).get_operation();
+    rewriter.locate_at(ctx, op, end);
+    for before in [allocation, start, made] {
+        before.insert_before(ctx, op);
+    }
+    Operation::erase(op, ctx);
+    let resumed = deciding_if(ctx, made, flag.and_then(|_| made_results.first().copied()));
+    load.insert_after(ctx, resumed);
+    end.insert_after(ctx, load);
+    Ok(())
+}
+
+/// [`pass_result_slot`]'s rewrite of a call passing `slot` to a callee
+/// returning its value, `none` being the call's value result.
+fn return_value(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    call: CallOp,
+    (callee, gap): (FuncSymbolAttr, CallAttr),
+    operands: CallOperands,
+    (slot, none): (Value, Value),
+) {
+    let op = call.get_operation();
+    let Some(element) = address_element(ctx, slot.get_type(ctx)) else {
+        call.set_callee(ctx, callee, gap);
+        return;
+    };
+    let flag = call.raise_flag(ctx);
+    let mut passed = operands.arguments;
+    passed.extend(operands.error_slot);
+    passed.extend(operands.registers);
+    let results = flag
+        .map(|flag| flag.get_type(ctx))
+        .into_iter()
+        .chain([element])
+        .collect();
+    let made = CallOp::new(ctx, callee, gap, passed, results).get_operation();
+    let likes: Vec<(Value, bool)> = flag
+        .map(|flag| (flag, true))
+        .into_iter()
+        .chain([(none, false)])
+        .collect();
+    let made_results = rewriter.define_standing(ctx, op, made, &likes);
+    let Some(&value) = made_results.last() else {
+        return;
+    };
+    let store = StoreOp::new(ctx, value, slot).get_operation();
+    rewriter.locate_at(ctx, op, store);
+    made.insert_before(ctx, op);
+    Operation::erase(op, ctx);
+    let resumed = deciding_if(ctx, made, flag.and_then(|_| made_results.first().copied()));
+    store.insert_after(ctx, resumed);
+}
+
+/// The `hlcf.if` after `call` in its block that decides on its raise
+/// `flag`, or `call` itself for a call that does not raise or whose flag
+/// no `hlcf.if` after it decides: what a slot's load follows.
+fn deciding_if(ctx: &Context, call: Ptr<Operation>, flag: Option<Value>) -> Ptr<Operation> {
+    let Some(flag) = flag else {
+        return call;
+    };
+    let mut next = call.deref(ctx).get_next();
+    while let Some(op) = next {
+        if Operation::is_op::<IfOp>(op, ctx) && op.deref(ctx).get_operand(0) == flag {
+            return op;
+        }
+        next = op.deref(ctx).get_next();
+    }
+    call
 }

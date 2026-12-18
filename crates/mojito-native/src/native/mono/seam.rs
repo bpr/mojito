@@ -13,7 +13,7 @@ use super::gather;
 use super::specializer::{application_text, declared_operator_receiver};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::{FieldIndex, LaneMask};
+use mojito_types::types::{FieldIndex, LaneMask, VariantIndex};
 
 /// What binding a direct call came to ([`Specializer::bind_direct_call`]).
 pub(in crate::native) enum DirectBinding {
@@ -116,6 +116,132 @@ impl Specializer<'_> {
     /// The source declaration of `name`, the program's or its package's.
     pub(in crate::native) fn declaration(&self, name: &str) -> Option<&MirFunctionDeclaration> {
         self.declarations.get(name)
+    }
+
+    /// Record `declaration`, the instance `name`'s of `owner`, and declare
+    /// each struct instance its signature and `types`, the types its body
+    /// holds, reach ([`Self::discover_struct_types`]), as `mono` declares a
+    /// materialized instance and discovers its structs.
+    ///
+    /// # Errors
+    ///
+    /// A struct instance whose layout fails, as `mono` fails it.
+    pub(in crate::native) fn declare_instance(
+        &mut self,
+        owner: &str,
+        name: &str,
+        declaration: Option<MirFunctionDeclaration>,
+        types: Vec<Ty>,
+    ) -> Result<(), MonoError> {
+        if let Some(declaration) = declaration {
+            self.output_decl_positions
+                .insert(name.to_string(), self.output_function_decls.len());
+            self.output_function_decls.push(declaration);
+        }
+        let signature = self.instance_signature(name);
+        let mut seeds: Vec<Ty> = (0..signature.slot_count())
+            .filter_map(|slot| signature.param_ty_with(slot, |_| None))
+            .chain(signature.declaration().map(|_| signature.ret_ty()))
+            .chain(signature.error_ty().cloned())
+            .collect();
+        seeds.extend(types);
+        self.discover_struct_types(owner, seeds)
+    }
+
+    /// Enqueue the members an instance of `owner` runs without naming
+    /// them, as `mono` demands an instance's before it names its sites
+    /// ([`Self::enqueue_lifecycle_demands`]): the destructor of each struct
+    /// `torn_down` reaches, the copy constructor of each `copied` reaches,
+    /// and the move constructor of each `moved` reaches, each closed over
+    /// the fields of a struct recording none. `types` are the types the
+    /// instance holds.
+    ///
+    /// # Errors
+    ///
+    /// A member's binding failure, as `mono` raises it.
+    pub(in crate::native) fn demand_lifecycle_members(
+        &mut self,
+        owner: &str,
+        torn_down: Vec<Ty>,
+        (copied, moved): (Vec<Ty>, Vec<Ty>),
+        types: Vec<Ty>,
+    ) -> Result<(), MonoError> {
+        let structs = |name: &str| {
+            self.output_struct_positions
+                .get(name)
+                .map(|&position| &self.output_structs[position])
+        };
+        let fields = |name: &str| structs(name).map(|declaration| declaration.fields.as_slice());
+        let destroyed = mojito_mir::mir::close_over_fields(
+            torn_down.into_iter().map(|ty| (ty, true)).collect(),
+            &fields,
+        );
+        let (copied, copied_symbolic) =
+            mojito_mir::mir::relocated_types(copied, "__copyinit__", &structs);
+        let (moved, moved_symbolic) =
+            mojito_mir::mir::relocated_types(moved, "__moveinit__", &structs);
+        let relocated = mojito_mir::mir::Relocated {
+            copied,
+            moved,
+            symbolic: copied_symbolic || moved_symbolic,
+            named: Vec::new(),
+        };
+        self.enqueue_lifecycle_demands(owner, destroyed, relocated, types)
+    }
+
+    /// The struct instances declared so far, in declaration order, as
+    /// `mono`'s output declares them.
+    pub(in crate::native) fn output_structs(&self) -> &[MirStructDeclaration] {
+        &self.output_structs
+    }
+
+    /// The `member` (`__copyinit__`, `__moveinit__`, or `__deinit__`)
+    /// instance of the struct instance `ty` a site in an instance of
+    /// `owner` runs, demanded, as `mono` names a lifecycle site's call;
+    /// `None` when `ty` names none.
+    ///
+    /// # Errors
+    ///
+    /// The member's binding failure, as `mono` raises it.
+    pub(in crate::native) fn lifecycle_member(
+        &mut self,
+        owner: &str,
+        ty: &Ty,
+        member: &'static str,
+    ) -> Result<Option<String>, MonoError> {
+        self.lifecycle_instance(owner, ty, member)
+    }
+
+    /// Whether copying a value of `ty` runs no code in an instance, as
+    /// `mono` forwards a copy naming no constructor.
+    pub(in crate::native) fn copy_runs_no_code(&self, ty: &Ty) -> bool {
+        self.instance_copy_runs_no_code(ty)
+    }
+
+    /// Whether the death of a value of `ty` runs no code, by the source
+    /// declarations.
+    pub(in crate::native) fn drop_runs_no_code(&self, ty: &Ty) -> bool {
+        self.source.declarations.drop_runs_no_code(ty)
+    }
+
+    /// Whether a value of `ty` passes in a register, by the source
+    /// declarations.
+    pub(in crate::native) fn register_passable(&self, ty: &Ty) -> bool {
+        self.source.declarations.register_passable(ty)
+    }
+
+    /// Whether a register of `ty` owns a value whose death a drop ends
+    /// ([`mojito_mir::mir::owned_register`]), by the source declarations.
+    pub(in crate::native) fn owned_register(&self, ty: &Ty) -> bool {
+        mojito_mir::mir::owned_register(ty, &self.source.declarations)
+    }
+
+    /// The declaration of the template the instance `instance` is of.
+    pub(in crate::native) fn member_declaration(
+        &self,
+        instance: &str,
+    ) -> Option<&MirFunctionDeclaration> {
+        self.template_declaration(instance)
     }
 
     /// The base bindings an instance's own declaration substitutes under,
@@ -278,6 +404,34 @@ impl Specializer<'_> {
             (None, FieldIndex::Known(index)) => Closed::Value(Some(index)),
             (None, FieldIndex::Expr(_)) => Closed::Value(None),
         }
+    }
+
+    /// The alternative index `index` of a variant op in the instance
+    /// `bindings` stand for, as `mono` closes a `variant.make`'s, a
+    /// `variant.is`'s, or a `pop.variant_bitcast`'s: a
+    /// `_get_type_index[T, *Ts]()` is `T`'s position in the bound pack.
+    /// `None` inside when the instance leaves it open.
+    ///
+    /// # Errors
+    ///
+    /// A `T` the pack lacks, `constraint failed`, as `mono` fails it.
+    pub(in crate::native) fn close_variant_index(
+        &mut self,
+        index: &ParamExpr,
+        bindings: &Bindings,
+    ) -> Result<Closed<Option<usize>>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        let mut closed = VariantIndex::Expr(index.clone());
+        let (result, held) =
+            self.holding_applications(|_| close_variant_index(&mut closed, &bindings));
+        if let Some(held) = held {
+            return Ok(Closed::Application(held));
+        }
+        result?;
+        Ok(Closed::Value(match closed {
+            VariantIndex::Known(index) => Some(index),
+            VariantIndex::Expr(_) => None,
+        }))
     }
 
     /// The lanes of a `pop.simd_shuffle`'s `mask` in `template`, closed
