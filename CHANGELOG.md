@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The Pliron dialects now number new values past a function's error slot,
+  as MIR does, even after no op defines the slot's register any more. The
+  slot stands for upstream's `byref_error` argument, a value of the
+  function. A splice after a raising callee therefore numbers its next
+  callee from the same base on both `automatic-inline` copies, and all 137
+  real programs of the inliner's corpus oracle now match in text (R3309).
+
 - A control-flow edge in the Pliron dialects compares its types once their
   origins are erased, as upstream's `verifyTypesAlongEdge` compares the
   types `LowerLIT` leaves, which hold none. So the dialects' `canonicalize`

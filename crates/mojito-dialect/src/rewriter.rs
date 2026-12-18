@@ -305,9 +305,14 @@ impl<'a> PatternRewriter<'a> {
     }
 }
 
-/// One past the highest register a value of `function` is named after, the
-/// register the next value made is named after; `None` in a module whose
-/// values have no names, or for a function with no value.
+/// One past the highest register a value of `function` is named after, or
+/// an error slot it names is, the register the next value made is named
+/// after; `None` in a module whose values have no names, or for a function
+/// with no value.
+///
+/// A body's error slot stands for upstream's `byref_error` argument, a
+/// value of the function op whether or not an op still defines its
+/// register, so it is counted as MIR's `register_bound` counts it.
 pub fn named_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u32> {
     let mut values = Vec::new();
     for op in std::iter::once(function).chain(nested_ops(ctx, function)) {
@@ -323,10 +328,11 @@ pub fn named_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u
     // An import for the lowering names the error slots alone. One the
     // round trip reads leaves unnamed only what stands for no register:
     // the arguments of an `else` a `try` does not have.
-    let slots = error_slots(ctx, function);
+    let slots = error_slot_registers(ctx, function);
     let named = registers.iter().any(|reg| !slots.contains(reg));
     registers
         .iter()
+        .chain(&slots)
         .max()
         .filter(|_| named)
         .map(|last| last + 1)
@@ -477,23 +483,7 @@ pub fn arguments(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Value> {
 /// in `mojito.body`, and each of its `lit.try`s' handlers'. Every import
 /// names these values after their registers.
 pub fn error_slots(ctx: &Context, function: Ptr<Operation>) -> HSet<u32> {
-    let mut named = Vec::new();
-    for op in nested_ops(ctx, function) {
-        if let Some(slots) = Operation::get_op::<TryOp>(op, ctx).and_then(|op| op.error_slots(ctx))
-        {
-            named.extend(slots.0);
-        }
-    }
-    let op = function.deref(ctx);
-    let body = op.attributes.get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY);
-    named.extend(body.map(|body| body.error_slot.clone()));
-    named
-        .into_iter()
-        .filter_map(|slot| match slot {
-            OptionalNumber::Some(slot) => Some(slot),
-            OptionalNumber::Absent => None,
-        })
-        .collect()
+    error_slot_registers(ctx, function).into_iter().collect()
 }
 
 /// Every op in the regions of `op`, at any depth, each before those in its
@@ -538,6 +528,27 @@ pub fn indexed_region_blocks(ctx: &Context, op: Ptr<Operation>) -> Vec<(usize, P
                 .iter(ctx)
                 .map(|block| (index, block))
                 .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// [`error_slots`] in the order `function` names them.
+fn error_slot_registers(ctx: &Context, function: Ptr<Operation>) -> Vec<u32> {
+    let mut named = Vec::new();
+    for op in nested_ops(ctx, function) {
+        if let Some(slots) = Operation::get_op::<TryOp>(op, ctx).and_then(|op| op.error_slots(ctx))
+        {
+            named.extend(slots.0);
+        }
+    }
+    let op = function.deref(ctx);
+    let body = op.attributes.get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY);
+    named.extend(body.map(|body| body.error_slot.clone()));
+    named
+        .into_iter()
+        .filter_map(|slot| match slot {
+            OptionalNumber::Some(slot) => Some(slot),
+            OptionalNumber::Absent => None,
         })
         .collect()
 }

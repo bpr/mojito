@@ -10189,8 +10189,8 @@ scope carries the flag otherwise. An op the region places without a
 location takes its nearest located enclosing op's, as MIR's
 `MirOp::located` locates the body its splice wraps. A raising callee
 called with no edge keeps its call in both copies. Over the 137 real
-programs of the R3305 corpus oracle, the two copies leave every body alike
-but one program's numbering (R3309). After
+programs of the R3305 corpus oracle, the two copies leave every program's
+text alike. After
 elaboration MIR's splice takes a direct `call` alone, as upstream's call
 graph holds no other edge, and adds nothing upstream's `inlineRegion` does
 not: what a splice leaves unread waits for the nested pipeline's
@@ -10199,7 +10199,9 @@ the splices before elaboration and `always-inline`'s erase the caller's
 unread ops at once (`erase_removed_operands`). Each body
 counts only the registers it names before the splices and before each
 nested pass (`mir::settle_registers`), so the two copies number what they
-make alike.
+make alike. A function's error slot counts among them whether or not an op
+still defines it (`rewriter::named_register_bound` on the dialects), since
+it stands for upstream's `byref_error` argument, a value of the function.
 - **Hoisting invariants.** `hoist-trivial-invariants`
   (`analysis/hoist_trivial_invariants.rs`) is upstream's
   `HoistTrivialInvariants`: walking outside in, each instruction directly

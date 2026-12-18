@@ -1305,26 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3309 A splice after `mem-2-reg` numbers its callee one register
-  higher on MIR than on the dialects**
-
-  The two copies' bodies match after renumbering, but MIR names the values
-  a later splice makes from a higher base, so the text differs.
-  - Probe, `main` of `comptime_assert_after_every_arm_leaves`: with the
-    nested pipeline cut after `mem-2-reg`, the callee `breaks$mono$V1` is
-    spliced from a base one higher on MIR (`registers: 2104` against
-    `2103`). Every callee's own text matches.
-  - Unrestricted, the gap grows to four (`registers: 1628` against
-    `1624`). It is the R3305 corpus oracle's one text-only failure.
-  - Lever: compare the base MIR's splice numbers each callee from
-    (`function.n_regs`, grown by each earlier splice of the same
-    `inline_calls`) with the dialects' `named_register_bound`, which counts
-    only the registers the caller names.
-  - Done when that program's text matches after the dialects'
-    `automatic-inline`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3237 `automatic-inline` runs on MIR alone, so the dialect path
   cannot import its module above it**
 
