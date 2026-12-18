@@ -413,6 +413,79 @@ pub fn store_owned_in_memory_operands(
     changed
 }
 
+/// The positions of the operands [`load_register_passable_operands`]
+/// loads at a direct `call` in a lowered body, in its order.
+///
+/// The call is of `declaration`, its operands of types `operand_tys`, its
+/// spread operand at `spread`. They are a `deinit` receiver an instance
+/// makes register-passable, a `read` one it makes register-passable, and
+/// each operand passing a reference where the callee takes the parameter
+/// by value.
+///
+/// It is that pass's rule at a `call`, for a reader of the call's operand
+/// types alone, as `LowerArgConventions` reads a `kgen.call`'s.
+#[must_use]
+pub fn loaded_call_operands(
+    declaration: &MirFunctionDeclaration,
+    operand_tys: &[Ty],
+    spread: Option<usize>,
+    declarations: &MirDeclarations,
+) -> Vec<usize> {
+    let registers = operand_positions(operand_tys.len());
+    let Some(bound) = declared_call(declaration, &registers, spread) else {
+        return Vec::new();
+    };
+    let ty = |register: Reg| &operand_tys[register.0 as usize];
+    let mut loaded = Vec::new();
+    if let Some(receiver) = bound.receiver {
+        let taken = declaration.receiver_convention == Some(ArgConvention::Deinit)
+            && addressed_receiver(ty(receiver))
+                .is_some_and(|reference| declarations.register_passable(&reference.referent));
+        if taken || by_value_receiver(declaration, ty(receiver), declarations) {
+            loaded.push(receiver);
+        }
+    }
+    for &(register, parameter) in &bound.operands {
+        let by_value = parameter
+            .and_then(|parameter| bound.contract.by_value_parameter(parameter, declarations));
+        if by_value
+            .is_some_and(|parameter_ty| addressed_operand(ty(register), parameter_ty).is_some())
+        {
+            loaded.push(register);
+        }
+    }
+    registers_to_positions(&loaded)
+}
+
+/// The positions of the operands [`store_owned_in_memory_operands`]
+/// stores into a temporary of their own at a direct `call`, in its order.
+///
+/// The call is of `declaration`, its operands of types `operand_tys` once
+/// [`loaded_call_operands`] are loaded, its spread operand at `spread`.
+/// They are each owned operand [`owned_in_memory`] keeps in memory, the
+/// receiver first.
+#[must_use]
+pub fn spilled_call_operands(
+    declaration: &MirFunctionDeclaration,
+    operand_tys: &[Ty],
+    spread: Option<usize>,
+    declarations: &MirDeclarations,
+) -> Vec<usize> {
+    let registers = operand_positions(operand_tys.len());
+    let Some(bound) = declared_call(declaration, &registers, spread) else {
+        return Vec::new();
+    };
+    let spilled: Vec<Reg> = bound
+        .owned_registers()
+        .into_iter()
+        .filter(|register| {
+            let ty = &operand_tys[register.0 as usize];
+            ty.kind().address_parts().is_none() && owned_in_memory(ty, declarations)
+        })
+        .collect();
+    registers_to_positions(&spilled)
+}
+
 /// How a method receives its receiver, of type `receiver_ty` at the call,
 /// by address.
 ///
@@ -2332,15 +2405,13 @@ fn store_in_blocks(
         changed |= inserted > 0;
         block.splice_for(index..index, index, stores);
         index += inserted + 1;
-        // The call consumes each temporary, whose value dies there.
+        // The call consumes each temporary, whose value dies there, as the
+        // call's location says.
         if !temporaries.is_empty() {
-            block.instrs.insert(
-                index,
-                MirInstr::StackAllocLifetimeEnd {
-                    values: temporaries,
-                }
-                .into(),
-            );
+            let end = MirInstr::StackAllocLifetimeEnd {
+                values: temporaries,
+            };
+            block.splice_for(index..index, index - 1, [end]);
             index += 1;
         }
     }

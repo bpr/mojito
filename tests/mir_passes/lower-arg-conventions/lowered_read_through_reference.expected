@@ -1,5 +1,23 @@
   functions: [
       fn {
+        name: "SIMD.copy$mono$VDType$2eint$VSIMDLength$281$29",
+        registers: 1,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
+      },
+      fn {
         name: "take$mono$TInt",
         registers: 5,
         vars: 0,
@@ -7,7 +25,7 @@
         params: 1,
         entry_registers: [%r2],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: kgen_simd { dtype: int, width: 1 }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 56, end: 57, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 56, end: 64, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 56, end: 57, origin: absent }) }],
         blocks: [
           bb0 {
@@ -30,7 +48,7 @@
         params: 1,
         entry_registers: [%r2],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: kgen_simd { dtype: int, width: 1 }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 131, end: 132, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 126, end: 133, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 131, end: 132, origin: absent }) }],
         blocks: [
           bb0 {

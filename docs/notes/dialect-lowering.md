@@ -385,6 +385,7 @@ Depends.
 | The inliner's control flow | R3233 (landed 2026-12-17) | `simplify-cf` and `hoist-trivial-invariants` run over `kgen.func` (`transforms::{simplify_cf, hoist_trivial_invariants}`) and leave each of their 13 and 4 goldens as MIR's copies do. Both run only in `automatic-inline`'s nested pipeline, which still runs over MIR, so the import does not move; W1.13 runs them. Their goldens now compute on `!kgen.simd` lanes, and no value leaves a `try` region but by its yield, so the dialects can import them. |
 | Reused allocations | R3234 (landed 2026-12-17) | `stack-reuse` runs over `kgen.func` (`transforms::stack_reuse`) and leaves each of its 12 goldens as MIR's copy does, sharing with it which array constants become globals (`mir::read_only_memory`). It runs only in `automatic-inline`'s nested pipeline, so the import does not move; W1.13 runs it. Four of its goldens now keep `!kgen.simd` lanes in their allocations rather than `Int`, so the dialects can import their additions. |
 | The inliner | R3237 (landed 2026-12-17) | `automatic-inline` runs over `kgen.func`, and `always-inline` is the same pass at upstream's `-O0` (threshold 0, no nested pipeline), so the import sits above the inliner of both concrete pipelines. MIR's splice after elaboration now adds nothing upstream's `inlineRegion` does not on the mandatory pipeline too, and a `kgen.call` imported for the lowering keeps the site its splice gives a `kgen.source_loc`. Over 303 programs at `O0` the machine code is byte-identical. 37 object files differed in DWARF line rows: R3311 fixed the rows in `with` and `try` bodies, and the rest wait on R3161. ×16 peaks at 255,909 live ops, as before the move, under the arena's doubling (§Measurement, "What R3237 moved"). |
+| Argument conventions | R3238 (landed 2026-12-18) | `lower-arg-conventions` runs over `kgen.func` (`transforms::lower_arg_conventions`), the caller half of upstream's `LowerArgConventions` at each `kgen.call`, picking the arguments it loads and spills by MIR's rule (`mir::{loaded_call_operands, spilled_call_operands}`), so the import sits directly behind `lower-memory` in both concrete pipelines. Every op it makes, the lifetime end after the call included, is at the call's location, in both copies. Its 13 goldens now compute on `!kgen.simd` lanes and call methods directly, so the dialects can import them. The machine code of every sampled program is unchanged (§Measurement, "What R3238 moved"). `eliminate-duplicate-functions` (R3312) and `lower-memory`'s rebind of entry registers (R3313) still run on MIR alone. |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -394,15 +395,33 @@ Depends.
 The import sits where `CompiledProgram::concrete_before_final_passes` cuts
 the concrete pipeline, the optimizing one or `MANDATORY_PIPELINE`. What is
 left of it runs over the module's `kgen.func` ops
-(`kgen_to_llvm::import_staged`). The import sits directly above the
-pipeline's inliner, behind the first `mem-2-reg`. The body passes run in
-the order the pipeline names them (`ConcretePipeline::final_body_passes`):
+(`kgen_to_llvm::import_staged`). The import sits directly behind
+`lower-memory`, the pass over every body that opens both pipelines. The
+body passes run in the order the pipeline names them
+(`ConcretePipeline::final_body_passes`):
 
-- the optimizing pipeline runs `automatic-inline`, then `sroa`,
-  `mem-2-reg`, and `canonicalize`, then `sroa`, `mem-2-reg`, `sccp`,
-  `canonicalize`, and `cse`;
-- the mandatory one runs `always-inline`, then `sroa`, `mem-2-reg`, and
-  `canonicalize`.
+- the optimizing pipeline runs `lower-arg-conventions` and `mem-2-reg`,
+  then `automatic-inline`, then `sroa`, `mem-2-reg`, and `canonicalize`,
+  then `sroa`, `mem-2-reg`, `sccp`, `canonicalize`, and `cse`;
+- the mandatory one runs `lower-arg-conventions` and `mem-2-reg`, then
+  `always-inline`, then `sroa`, `mem-2-reg`, and `canonicalize`.
+
+`lower-arg-conventions` (`transforms::lower_arg_conventions`) is the
+caller half of upstream's `LowerArgConventions`. At each `kgen.call` it
+loads an argument passing a `!lit.ref` where the instance's callee takes
+the value, a `deinit` receiver the instance makes register-passable
+included, then stores each owned argument of a type kept in memory into a
+temporary of its own. MIR's copy decides which
+(`mir::{loaded_call_operands, spilled_call_operands}`), from the callee's
+declaration and the arguments' types. After elaboration no other call op
+is rewritten, so it reads `kgen.call` alone.
+
+Above the import, the elaborator's symbol passes and `lower-memory` run on
+MIR alone. `eliminate-duplicate-functions` has no copy over the ops yet
+(R3312). `lower-memory` changes the elaborator's output only by
+rebinding an instance's entry registers, upstream's
+`LowerCallingConventions`, which R3313 ports behind
+`lower-arg-conventions`, where upstream runs it.
 
 The inliner (`transforms::automatic_inline`) is upstream's
 `AutomaticInline` at an optimization level: `automatic-inline` at the
@@ -1195,6 +1214,38 @@ the move and not before:
   a fold whose target `retype_reference_readers` replaced now targets the
   `mojito.pointer_convert` that replaced it. It hit 14 programs with the
   pre-elaboration passes off.
+
+### What R3238 moved
+
+`lower-arg-conventions` now runs over the ops, so the import sits directly
+behind `lower-memory`. Object files at `O0`, against a build of the
+previous tree, with the same caches:
+
+- **With the pre-elaboration passes on**, 260 of the 261 objects of every
+  eighth `assets/ok` fixture are byte-identical through the dialects, and
+  all 65 of every sixteenth through MIR. The machine code of the other,
+  `field_view_beside_field_store`, is unchanged. Two of its line rows
+  went, at line 0: the lifetime end after a call whose owned argument
+  was spilled is now at the call's location, where MIR's copy had left it
+  unlocated. Upstream's pass builds every op it makes at a call site at
+  the call's location, and both copies now do.
+- **With them off**, every sixteenth fixture (131): 40 are byte-identical,
+  89 are refused before and after, at `mojito.literal_materialize`
+  (R3090), and 2 differ in DWARF alone. In those two a function returning
+  a parameter or a local now has a row at the span of the load
+  `mem-2-reg` removes, since the import sits above it. A `MirTerm`
+  carries no location (R3161).
+- **What `lower-memory` changes there.** Over every twelfth fixture (174),
+  run on the VM with a temporary probe, `lower-memory` changed 1,143
+  bodies of the elaborator's output, in 91 programs. Each was its rebind
+  of entry registers. Its slot lowering changed none of the 8,749 bodies
+  it lowered again, and its result slots none. So the import cannot pass
+  above it until that rebind runs over the ops (R3313).
+- **What `lower-arg-conventions` rewrites there.** Over the same programs,
+  its caller half here and over the elaborator's compile-time fragments
+  rewrote only direct calls: 20,079 loads at 19,878 calls, and 2,317
+  calls with temporaries. No call through a bound, a function value, or a
+  method op met it.
 
 ### Where the rest goes
 

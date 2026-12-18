@@ -1,5 +1,24 @@
   functions: [
       fn {
+        name: "R.consume",
+        registers: 2,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: R, arguments: [] } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              field.get { dest: %r1, base: %r0, field: n }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
         name: taken,
         registers: 5,
         vars: 0,
@@ -7,7 +26,7 @@
         params: 1,
         entry_registers: [%r2],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: R, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: R, arguments: [] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: R, arguments: [] } } }, reg_type { reg: %r4, type: struct_type { name: R, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: R, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: struct_type { name: R, arguments: [] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: R, arguments: [] } } }, reg_type { reg: %r4, type: struct_type { name: R, arguments: [] } }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 548, end: 549, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 548, end: 560, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 548, end: 549, origin: absent }) }],
         blocks: [
           bb0 {

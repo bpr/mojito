@@ -168,6 +168,30 @@ impl<'a> PatternRewriter<'a> {
         result
     }
 
+    /// Locate `made` at `op`, its one result with the whole span of `like`,
+    /// and name that result, leaving `made` unlinked, as MIR gives a
+    /// register a pass mints for a value it stands in for the span of that
+    /// value's register.
+    pub fn define_like(
+        &mut self,
+        ctx: &Context,
+        op: Ptr<Operation>,
+        made: Ptr<Operation>,
+        like: Value,
+    ) -> Value {
+        let location = self.location(ctx, op, vec![self.span(ctx, like)]);
+        made.deref_mut(ctx).set_loc(location);
+        let result = made.deref(ctx).get_result(0);
+        self.name(ctx, result);
+        result
+    }
+
+    /// Locate `made`, which has no result, at `op`.
+    pub fn locate_at(&self, ctx: &Context, op: Ptr<Operation>, made: Ptr<Operation>) {
+        let location = self.location(ctx, op, Vec::new());
+        made.deref_mut(ctx).set_loc(location);
+    }
+
     /// Locate `made` at `op` and give `old`, a result of `op`, its one
     /// result's place: its name, its span, and its readers.
     pub fn replace_result(

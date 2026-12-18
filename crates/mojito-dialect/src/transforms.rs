@@ -22,6 +22,7 @@ pub mod fold_utils;
 pub mod hoist_trivial_invariants;
 pub mod inline_cost;
 pub mod inlining_utils;
+pub mod lower_arg_conventions;
 pub mod mem_2_reg;
 pub mod pointer_uses;
 pub mod sccp;
@@ -51,6 +52,7 @@ use cse::CsePass;
 use dead_argument_elimination::DeadArgumentEliminationPass;
 use eliminate_dead_symbols::EliminateDeadSymbolsPass;
 use hoist_trivial_invariants::HoistTrivialInvariantsPass;
+use lower_arg_conventions::LowerArgConventionsPass;
 use mem_2_reg::Mem2RegPass;
 use sccp::SccpPass;
 use simplify_cf::SimplifyCfPass;
@@ -166,6 +168,11 @@ const REGISTERED: &[RegisteredPass] = &[
     RegisteredPass {
         name: hoist_trivial_invariants::PASS_NAME,
         build: |_| Box::new(on_each_function(HoistTrivialInvariantsPass)),
+        generators: false,
+    },
+    RegisteredPass {
+        name: lower_arg_conventions::PASS_NAME,
+        build: |_| Box::new(on_each_function(LowerArgConventionsPass)),
         generators: false,
     },
     RegisteredPass {

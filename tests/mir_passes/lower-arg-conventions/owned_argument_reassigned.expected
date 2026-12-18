@@ -1,30 +1,29 @@
   functions: [
       fn {
         name: owned_argument_reassigned,
-        registers: 9,
+        registers: 8,
         vars: 0,
         var_names: [],
         params: 1,
-        entry_registers: [%r7],
+        entry_registers: [%r6],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1000, end: 1001, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 1000, end: 1001, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 1018, end: 1019, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1000, end: 1001, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 1000, end: 1001, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 1018, end: 1019, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r8, name: n },
-              pop.stack_alloc.lifetime.start { values: [%r8] },
-              pop.store { value: %r7, pointer: %r8 },
-              pop.load { dest: %r0, pointer: %r8 },
-              pop.stack_alloc.lifetime.end { values: [%r8] },
+              pop.stack_allocation { dest: %r7, name: n },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
+              pop.store { value: %r6, pointer: %r7 },
+              pop.load { dest: %r0, pointer: %r7 },
+              pop.stack_alloc.lifetime.end { values: [%r7] },
               const { dest: %r1, value: int_literal(1) },
-              literal.materialize { dest: %r6, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
-              struct.create { dest: %r2, fields: [%r6] },
+              literal.materialize { dest: %r2, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               binary { op: add, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent },
-              pop.stack_alloc.lifetime.start { values: [%r8] },
-              pop.store { value: %r3, pointer: %r8 },
-              pop.load { dest: %r5, pointer: %r8 },
-              pop.stack_alloc.lifetime.end { values: [%r8] }
+              pop.stack_alloc.lifetime.start { values: [%r7] },
+              pop.store { value: %r3, pointer: %r7 },
+              pop.load { dest: %r5, pointer: %r7 },
+              pop.stack_alloc.lifetime.end { values: [%r7] }
             ],
             terminator: return { value: present(%r5) }
           }

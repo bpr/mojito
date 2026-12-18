@@ -178,7 +178,6 @@ mod dialect {
         "eliminate-dead-symbols",
         "eliminate-duplicate-functions",
         "inline-parametric",
-        "lower-arg-conventions",
         "lower-lit",
         "remove-unused-params",
     ];

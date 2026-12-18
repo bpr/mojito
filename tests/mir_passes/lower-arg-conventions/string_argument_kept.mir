@@ -8,7 +8,7 @@ artifact {
   structs: [
   ],
   decls: [
-    decl { lowered_name: string_argument_kept, param_names: [s], param_types: [struct_type { name: "__module$std$string$String", arguments: [] }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [] }
+    decl { lowered_name: string_argument_kept, param_names: [s], param_types: [struct_type { name: "__module$std$string$String", arguments: [] }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: kgen_simd { dtype: int, width: 1 }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [] }
   ],
   functions: [
       fn {
@@ -18,7 +18,7 @@ artifact {
         var_names: [s],
         params: 1,
         var_types: [var_type { var: $v0, type: struct_type { name: "__module$std$string$String", arguments: [] } }],
-        register_types: [reg_type { reg: %r0, type: struct_type { name: "__module$std$string$String", arguments: [] } }, reg_type { reg: %r1, type: Int }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: "__module$std$string$String", arguments: [] } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1077, end: 1078, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1077, end: 1092, origin: absent }) }],
         blocks: [
           bb0 {

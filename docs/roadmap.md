@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3312**.
+Next free ID: **R3314**.
 
 ## Ordered Work
 
@@ -1305,24 +1305,52 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3238 The passes between the elaborator and the inliner run on MIR
+- [ ] **R3312 `eliminate-duplicate-functions` runs on MIR alone, so the
+  import cannot move above the elaborator's symbol passes**
+
+  Slice W1.14b of `docs/pliron-backend-pivot-plan.md`.
+  - Port `duplicate_functions.rs` (`crates/mojito-analysis/src/analysis`)
+    over `kgen.func`. R3238 (W1.14) ported the rest of the slice.
+  - A function's identity is its body by Pliron's `region_eq` (MLIR's
+    `isRegionEquivalentTo`), with value names and locations, and its
+    attributes but its symbol. A recursive call spells its own callee
+    alike, as MIR's copy does.
+  - The merge rewrites every reference MIR's `replace_symbol_uses` reaches:
+    `kgen.call` callees, `mojito.closure_make` functions, and function
+    constants. It redirects each struct's member table entry too.
+  - A function something names another way stays, as MIR's `pinned` keeps
+    it. The private `symbol_uses::SymbolUses` reads those names.
+  - Probe: the 2 cases (`merged_callees`, `struct_methods`) compute on the
+    `Int` struct and so cannot be imported. Rewrite them on `!kgen.simd`
+    lanes first, as R3238 rewrote `lower-arg-conventions`' cases.
+  - Done when both cases match through the dialects.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3313 `lower-memory` rebinds an instance's entry registers on MIR
   alone, so the import cannot reach the elaborator**
 
-  Slice W1.14 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `lower_arg_conventions` (`mem2reg.rs`) and
-    `ELABORATED_SYMBOL_PASSES` (`duplicate_functions.rs` and
-    `dead_symbols.rs`) from `crates/mojito-analysis/src/analysis`, and
-    `load_register_passable_operands`
-    (`crates/mojito-mir/src/mir/call_addresses.rs`).
-  - `lower-memory` opens both concrete pipelines. Check that it changes no
-    body of the elaborator's output the dialects can hold, and list each one
-    it does change. Do not port it if there is none.
-  - Done when the 13 `lower-arg-conventions`, 2
-    `eliminate-duplicate-functions`, and 1 `eliminate-dead-symbols` cases
-    match through the dialects and the import sits directly behind the
-    elaborator, with the object files unchanged.
-  - Depends on R3237 (W1.13).
-  - Model: Opus, Not Planned.
+  Slice W1.14c of `docs/pliron-backend-pivot-plan.md`.
+  - `lower-memory` opens both concrete pipelines. Over 174 sampled
+    programs it changed 1,143 bodies of the elaborator's output, in 91 of
+    them, each by `rebind_entry_registers`
+    (`crates/mojito-mir/src/mir/lower_memory.rs`).
+  - That rebind is upstream's `LowerCallingConventions`, which upstream runs
+    after `LowerArgConventions` (`Pipeline.cpp`, `buildFirstOptPipeline`).
+  - Its slot lowering and `pass_result_slots` changed none of the same
+    bodies. 8,749 bodies it lowered again came out as they went in.
+  - Port the rebind as `lower-calling-conventions` over `kgen.func`. Move
+    it behind `lower-arg-conventions` in both copies, as upstream orders
+    them, and keep `lower-memory` before each backend for fragments.
+  - Then move the import directly behind the elaborator, above
+    `eliminate-duplicate-functions` and `eliminate-dead-symbols`
+    (`ELABORATED_SYMBOL_PASSES`, run in `SpecializedProgram::pruned`).
+  - Probe: whether `LoweredMir::verified` admits the elaborator's output
+    before the rebind, as the import needs.
+  - Done when the import sits directly behind the elaborator in both
+    pipelines, with the machine code unchanged.
+  - Depends on R3312 (the duplicate merge runs above it).
+  - Model: Fable, Not Planned.
 
 - [ ] **R3239 `scalar.cast` has no dialect op, so a package body that holds
   one cannot be imported**
@@ -1497,7 +1525,7 @@ track.
     elaborator's output.
   - Done when no fixture of `conformance/pliron-parity.tsv` is refused that
     the old path lowered and the function has no caller left.
-  - Depends on R3238 (W1.14), R3249 (W1.25).
+  - Depends on R3238 (W1.14), R3249 (W1.25), R3313 (W1.14c).
   - Model: Fable, Planned.
 
 - [ ] **R3251 Whether the lowering through the dialects meets its time and
@@ -1628,6 +1656,10 @@ track.
     `eliminate-dead-symbols` over `kgen.generator`s.
   - Done when the 28 `tests/mir_passes/remove-unused-params` cases match
     through the dialects.
+  - Probe: the 1 `tests/mir_passes/eliminate-dead-symbols` case
+    (`unreached_generics`) is this run over generators, which keeps a live
+    struct's methods and an overload family. R3238 named it, but it runs
+    before elaboration, so it matches through the dialects here.
   - Depends on R3258 (W2.1).
   - Model: Opus, Not Planned.
 
@@ -12166,7 +12198,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
       nested pipeline on the dialects, and after it on MIR, where
       upstream's sits at its `return` statement
       (`mut_parameter_transfer_refilled`'s `twice` and `recover`,
-      `template_method_with_statement`'s `both`).
+      `template_method_with_statement`'s `both`);
+    - since the import sits above the first `mem-2-reg` (R3238), a return
+      of a parameter or a local sits at the span of the load `mem-2-reg`
+      later removes, where MIR's has none. Found with the pre-elaboration
+      passes off in `unused_argument_nested_variadic_instances` (`cap2`'s
+      `c`, `esc`'s `ign`, `fv`, `fw`) and `comptime_call_callee_shapes`
+      (`nested`, whose store into its result slot comes out at line 0).
   - Lever: give each block's terminator a location, set by lowering from
     the HIR terminator's statement (`hir::BasicBlock::statements`), and
     locate the drops before it there.

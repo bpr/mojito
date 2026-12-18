@@ -24,6 +24,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the Pliron dialects now imports its concrete
+  program directly behind `lower-memory` and runs `lower-arg-conventions`
+  over the `kgen.call` ops itself, loading and spilling the arguments MIR's
+  copy picks. Both copies now place the lifetime end after a call whose
+  owned argument went into a temporary at the call, as upstream does, so
+  two line-0 rows go from one sampled object. Machine code is unchanged.
+  The elaborator's duplicate merge and `lower-memory`'s rebind of entry
+  registers still run on MIR alone (R3238).
+
 - The lowering through the Pliron dialects no longer leaves ops spliced
   into `with` and `try` bodies at line 0. When `simplify-cf` removed a
   `try`, the slot that `try` named kept its name. The passes after it then

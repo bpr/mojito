@@ -7,7 +7,7 @@
         params: 1,
         entry_registers: [%r2],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: struct_type { name: "__module$std$string$String", arguments: [] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: "__module$std$string$String", arguments: [] } } }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: "__module$std$string$String", arguments: [] } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: "__module$std$string$String", arguments: [] } } }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1077, end: 1078, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1077, end: 1092, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
         blocks: [
           bb0 {
