@@ -2819,7 +2819,15 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `StackReuse`, the third, which clones a view chain onto the allocation
   it reuses with Pliron's `irbuild::cloning::clone_operation` and asks
   `mojito_mir::mir::read_only_memory::promotable`, as MIR's copy does,
-  which constant to make a global. The canonicalizer's
+  which constant to make a global. `inline_cost::inline_cost` is the
+  inliner's price of a `kgen.func`, upstream's `getNumOperations` as MIR's
+  `analysis::inline_cost` calibrates it once elaborated; both ask
+  `mojito_mir::mir::inline_cost` (the price constants,
+  `AUTOMATIC_INLINE_SIZE_BOUND`, `constant_key`, `struct_create_cost`,
+  `owned_temporary_cost`, `exits_cost`, and the type predicates) and read a
+  call's owned operands by position through
+  `mojito_mir::mir::{owned_operand_positions,
+  owned_signature_operand_positions}`, `owned_operands`' rule. The canonicalizer's
   patterns over region ops are lists a private `canonicalize::regions` walks:
   `hlcf::canonicalizers` (upstream's `HLCFOpsCanonicalizers.cpp`),
   `lit::canonicalizers` (`lit.try`'s), and `canonicalize::patterns` (the ones

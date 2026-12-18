@@ -973,3 +973,98 @@ fn a_linked_struct_creation_unlike_its_package_declaration_is_refused() {
         assert!(message.contains(expected), "`{expected}` not in {message}");
     }
 }
+
+/// Every function of a concrete program costs on its `kgen.func` what MIR's
+/// price gives its body: the walk processes each function before its
+/// callers and nothing rewrites it after, so each body of the concrete
+/// program before its final passes is the one `automatic-inline` priced
+/// as a callee. The fixtures cover raise edges, `try`, result slots, owned
+/// operands, variadic lists and packs, source locations, `match`, atomics,
+/// and closures.
+#[test]
+fn every_function_prices_as_on_mir() {
+    use mojito::dialect::kgen::ops::{FuncOp, Signature};
+    use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+    use mojito::dialect::pliron::linked_list::ContainsLinkedList;
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::operation::Operation;
+    use mojito::dialect::pliron::pass::{Analysis, AnalysisManager};
+    use mojito::dialect::transforms::callees::Callees;
+    use mojito::dialect::transforms::inline_cost::inline_cost;
+    use mojito::dialect::transforms::trivial_types::TrivialTypes;
+    use mojito::mir::{MODULE_INITIALIZER, Signature as MirSignature};
+
+    let mut mismatches = Vec::new();
+    for fixture in PRICED_FIXTURES {
+        let path = format!("assets/ok/{fixture}.mojo");
+        let compiled = Compiler::default()
+            .compile_path(Path::new(&path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let concrete = compiled
+            .concrete_before_final_passes()
+            .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
+        let lowered = mojito::mir::lower_memory(concrete.program.clone())
+            .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
+        let mut ctx = mojito::dialect::pliron::context::Context::new();
+        mojito::dialect::register(&mut ctx).unwrap();
+        let module = mojito::dialect::import::import_concrete_for_lowering(
+            &mut ctx,
+            &lowered,
+            &|_| None,
+            &|_| None,
+        )
+        .unwrap_or_else(|error| panic!("{path} imports: {}", error.err));
+        let mut analyses = AnalysisManager::default();
+        let types = TrivialTypes::compute(module.get_operation(), &ctx, &mut analyses).unwrap();
+        let callees = Callees::compute(module.get_operation(), &ctx, &mut analyses).unwrap();
+        let functions: Vec<_> = module.get_body(&ctx, 0).deref(&ctx).iter(&ctx).collect();
+        for function in functions {
+            if Operation::get_op::<FuncOp>(function, &ctx).is_none() {
+                continue;
+            }
+            let symbol = Signature::of(&ctx, function).unwrap().symbol;
+            if symbol == MODULE_INITIALIZER {
+                continue;
+            }
+            let body = lowered
+                .functions
+                .iter()
+                .find(|(name, _)| *name == symbol)
+                .map(|(_, body)| body)
+                .unwrap_or_else(|| panic!("{path}: `{symbol}` has a MIR body"));
+            let declaration = lowered.declarations.function(&symbol);
+            let on_mir = mojito::analysis::inline_cost(
+                body,
+                MirSignature::of(declaration),
+                &lowered.declarations,
+                true,
+            );
+            let on_dialects =
+                inline_cost(&ctx, function, &types, &callees).map_err(|error| error.to_string());
+            if on_dialects.as_ref() != Ok(&on_mir) {
+                mismatches.push(format!(
+                    "{fixture}: `{symbol}` costs {on_mir} on MIR and {on_dialects:?} on the dialects"
+                ));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+/// The fixtures [`every_function_prices_as_on_mir`] prices.
+const PRICED_FIXTURES: &[&str] = &[
+    "hello_world",
+    "dict_methods_growth",
+    "list_methods_growth",
+    "inplace_raises_try",
+    "explicit_destroy_raise_edges",
+    "init_raise_destroys_initialized_fields",
+    "owned_operand_destroyed_on_later_raise",
+    "atomic_scalar_ops",
+    "reflection_source_location",
+    "match_exits_in_loops",
+    "application_variadic_collector",
+    "string_format_declared",
+    "error_read_in_place",
+    "closure_witness_forwards_owned_argument",
+];

@@ -80,6 +80,7 @@ use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::InlineLevel;
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
+use mojito_mir::mir::inline_cost::COMPTIME_FOR_ITERATIONS;
 use mojito_mir::mir::visit::{
     MutTypeVisitor, ParamArgSite, ParamDeclSite, TySite, walk_function_mut,
 };
@@ -322,75 +323,6 @@ fn name_spliced_lifecycles(function: &mut MirFunction, declarations: &MirDeclara
     pass_result_slots(function, declarations);
     _ = forward_trivial_lifecycles(function, declarations);
 }
-
-/// How many times the pin counts each operation of a `comptime for`'s
-/// body, which elaboration unrolls only later: an empty `comptime for`
-/// holds 21 operations there, the loop and five times the four its body
-/// holds (the `comptime if` on `has_next`, the suite's continue, the stop
-/// arm's break, and the body's terminator), and each operation of the
-/// suite five more, whatever the sequence and its length.
-const COMPTIME_FOR_ITERATIONS: usize = 5;
-
-/// What raising costs a body with no raise out of it at the pin: `pass`
-/// in a raising body holds two operations more there than in a
-/// non-raising one.
-const RAISES_COST: usize = 2;
-
-/// What a raising call costs at the pin beyond the call and the `if` on
-/// its flag with its arms' terminators: `_ = h(x)` over a raising
-/// `@no_inline` `h` holds seven operations more there, in a `try` or out
-/// of a raising body, than the same call of a non-raising `h`, three of
-/// them that `if` and its two terminators.
-const RAISING_CALL_COST: usize = 4;
-
-/// What a `pop.stack_alloc.lifetime.start` of an escaping variable costs
-/// at the pin, the marker `CheckLifetimes` puts at each definition of the
-/// variable's value, so a reassignment `y = s` costs three with its store and
-/// the end of the value it replaces, and `y += 1` through an inlined
-/// `__iadd__` only its store. `var y = x` passed to a `@no_inline` `h(ref
-/// x: Int)` that reads it holds four operations there beside the call,
-/// and so does `x` itself, which the call materializes in a temporary.
-const LIFETIME_START_COST: usize = 1;
-
-/// What a `pop.stack_alloc.lifetime.end` of an escaping variable costs at
-/// the pin, the marker `CheckLifetimes` puts where its value dies, one for
-/// every value that reaches that point, so overwriting `y` in both arms of an `if`
-/// ends its old value once, before the `if`, and reading it in one arm
-/// only ends it in each.
-const LIFETIME_END_COST: usize = 1;
-
-/// What the `VariadicPack` a call builds over its elements' references
-/// costs at the pin: `s += g()` over a `@no_inline` `g[*Ts:
-/// Writable](*xs: *Ts)` that reads its pack holds three operations there
-/// beside the call and the add.
-const VARIADIC_PACK_COST: usize = 3;
-
-/// What a `VariadicPack` holding an element costs at the pin beyond an
-/// empty one, beside the elements' references: `s += g(x)` holds six
-/// operations more there than `s += g()`, four of them `x`'s temporary,
-/// and each further element four more.
-const PACK_ELEMENTS_COST: usize = 2;
-
-/// What the `VariadicList` a call builds costs at the pin beyond the
-/// operations its constructor's body holds here: `s += g()` over a
-/// `@no_inline` `g(*xs: Int)` that reads its list holds fourteen
-/// operations there beside the call and the add, a null reference
-/// constant and thirteen of the inlined `VariadicList.__init__`, where
-/// that body holds five here.
-const VARIADIC_LIST_COST: usize = 8;
-
-/// What the temporary upstream's caller passes an owned (`var`) argument
-/// in costs at the pin beside the argument's value, while the argument is
-/// `owned_in_mem`, before `LowerArgConventions`: its allocation, the store
-/// of the value, and its lifetime start and end. `s += take(x)` over a
-/// `@no_inline` `take(var a: Int)` holds six operations there, the call,
-/// the add, and these four, copied or moved (`take(y^)`) alike, and
-/// `s += take2(x, x)` ten.
-const OWNED_TEMPORARY_COST: usize = 2 + LIFETIME_START_COST + LIFETIME_END_COST;
-
-/// What a `try` costs at the pin beyond its parts: an empty
-/// `try: pass except: pass` holds four operations there.
-const TRY_COST: usize = 4;
 
 /// What a call binds its callee's owner's compile-time parameters to.
 enum Owner<'c> {

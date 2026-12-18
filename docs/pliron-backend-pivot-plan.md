@@ -360,9 +360,10 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.8 | R3232 (landed 2026-12-17) | `sroa`. | 25 goldens. Import directly behind `automatic-inline`. | W1.7 |
 | W1.9 | R3233 (landed 2026-12-17) | `simplify-cf` and `hoist-trivial-invariants`. | 13 and 4 goldens. | W1.8 |
 | W1.10 | R3234 (landed 2026-12-17) | `stack-reuse`. | 12 goldens. | W1.8 |
-| W1.11 | R3235 | The inliner's cost, and its splice of a straight-line callee on `clone_region_into`. | Each callee's cost equals MIR's. Goldens with a straight-line splice. | W1.2 |
-| W1.12 | R3236 | Its splice of regions, early returns, and raising callees. | Every `automatic-inline` golden is spliced alike. | W1.11 |
-| W1.13 | R3237 | `automatic-inline` with its nested pipeline, and `always-inline`. | 13 goldens. Import above it. The ×16 heap is recorded. | W1.9, W1.10, W1.12 |
+| W1.11 | R3235 (landed 2026-12-17) | The inliner's cost over a `kgen.func`, sharing its pricing rule with MIR's. | Each function of 14 fixtures costs what it costs on MIR. 12 of the 13 `automatic-inline` goldens import and price alike; the 13th is generic. | W1.2 |
+| W1.11b | R3303 | The call graph's bottom-up walk, upstream's `inlineRegion` for a straight-line callee, and `automatic-inline` with its nested pipeline. MIR's concrete splice takes direct calls only. | Every golden but those whose splice needs a region, an early return, or an error edge, which are listed by name. | W1.11 |
+| W1.12 | R3236 | Its splice of regions, early returns, and raising callees. | Every `automatic-inline` golden is spliced alike. | W1.11b |
+| W1.13 | R3237 | `always-inline`, the import above the inliner, and the heap record. | 13 goldens. Import above it. The ×16 heap is recorded. | W1.12 |
 | W1.14 | R3238 | `lower-arg-conventions` and the symbol passes before it. `lower-memory` is shown to change nothing there. | 13, 2, and 1 goldens. Import directly behind the elaborator. | W1.13 |
 | W1.15 | R3239 | An op for `ScalarCast`, upstream's `pop.cast`, which a symbolic `Scalar` test keeps in 4 library bodies. | The 4 bodies round-trip. | none |
 | W1.16 | R3240 | Import a package body into a built module on demand. | The 15 bodies that fail alone import beside their callees, or each is explained. | W1.15 |

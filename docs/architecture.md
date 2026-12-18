@@ -10152,7 +10152,10 @@ and `stack-reuse` have copies over `kgen.func` ops
 (`mojito_dialect::transforms::{simplify_cf, hoist_trivial_invariants,
 stack_reuse}`, R3233 and R3234) that leave each pass golden as these do;
 the lowering through the dialects runs them once the inliner moves to the
-ops.
+ops. The inliner's price has a copy over a `kgen.func`
+(`mojito_dialect::transforms::inline_cost`, R3235), and both copies ask
+`mir::inline_cost` what a type, a constant, or a count costs, so a callee
+costs the same on either.
 - **Hoisting invariants.** `hoist-trivial-invariants`
   (`analysis/hoist_trivial_invariants.rs`) is upstream's
   `HoistTrivialInvariants`: walking outside in, each instruction directly

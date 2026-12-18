@@ -82,9 +82,7 @@
 //! whose callee raises where the caller has no error storage to bind it to.
 
 use super::{
-    Admission, Arguments, COMPTIME_FOR_ITERATIONS, Callees, LIFETIME_END_COST, LIFETIME_START_COST,
-    OWNED_TEMPORARY_COST, Owner, PACK_ELEMENTS_COST, PlacedRegion, RAISES_COST, RAISING_CALL_COST,
-    ReturnExit, Returned, TRY_COST, VARIADIC_LIST_COST, VARIADIC_PACK_COST, carried_values,
+    Admission, Arguments, Callees, Owner, PlacedRegion, ReturnExit, Returned, carried_values,
     extend_source_locations, instantiated, merge_callee_removals, owner_instance, peel_refs,
     record_lowered_callees, reduced_generator, references_and_returns, result_of,
     retype_reference_results, scoped_declaration, splice_region, structured_back_edges,
@@ -92,6 +90,11 @@ use super::{
 use mojito_ast::ast::PrefixOp;
 use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::InlineLevel;
+use mojito_mir::mir::inline_cost::{
+    COMPTIME_FOR_ITERATIONS, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST, NULL_REFERENCE,
+    RAISING_CALL_COST, TRY_COST, constant_key, empty_reference_array, exits_cost, is_address,
+    owned_temporary_cost, struct_create_cost,
+};
 use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor, walk_instruction};
@@ -105,9 +108,9 @@ use mojito_mir::mir::{
 };
 use mojito_types::param_expr::{ParamError, ParamExpr, ParamId, ParamRef};
 use mojito_types::types::{
-    ArraySize, FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, TyRewrite, VariantIndex,
-    erase_origins, is_operand_verification_message, is_symbolic, mentions, nominal_parts,
-    referenced_binders, rewrite_ty, struct_template, variadic_list_element,
+    FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, TyRewrite, VariantIndex, erase_origins,
+    is_operand_verification_message, is_symbolic, mentions, nominal_parts, referenced_binders,
+    rewrite_ty, struct_template,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -613,7 +616,7 @@ fn inline_direct_call(
 /// the function's error slot nothing, as it is upstream's error argument.
 /// A raising body that returns a value costs one more, the store into its
 /// `ByRefResult`, and the `true` and `false` flags its exits return cost
-/// what [`exit_flags`] leaves of them. A raising body with no raise out of
+/// what [`exits_cost`] leaves of them. A raising body with no raise out of
 /// it costs [`RAISES_COST`] instead.
 ///
 /// Before elaboration, the bodies spliced into `callee` since its last
@@ -657,15 +660,12 @@ pub(super) fn inline_cost(
             &mut BTreeSet::new(),
         )
         + structured_back_edges(&callee.body)
-        + match (signature.raises(), error_returns) {
-            (false, _) => error_returns,
-            (true, 0) => RAISES_COST,
-            (true, _) => {
-                error_returns
-                    + usize::from(!signature.ret_ty().is_none_type())
-                    + exit_flags(&callee.body, error_returns)
-            }
-        })
+        + exits_cost(
+            signature.raises(),
+            !signature.ret_ty().is_none_type(),
+            error_returns,
+            single_raise_exits(&callee.body),
+        ))
     .saturating_sub(value_offset)
 }
 
@@ -1341,12 +1341,6 @@ impl ClosureWalk {
     }
 }
 
-/// Whether a value of `ty` is an address: a `!kgen.pointer` or a
-/// `!lit.ref`, which a call passes as the address it holds.
-fn is_address(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::KgenPointer { .. } | TyKind::Ref(_))
-}
-
 /// The error region of the raising call whose flag is `flag`, taken out
 /// of `after`, the instructions past the call, when each raise of `body`,
 /// the body inlined at the call, can take it in place, as upstream's
@@ -1435,17 +1429,6 @@ fn renumber(block: &mut MirBlock, map: &[Reg]) {
     }
 }
 
-/// The key [`block_cost`] counts the null reference an empty
-/// `VariadicList` is built over by, one constant however many lists share
-/// it.
-const NULL_REFERENCE: &str = "null reference";
-
-/// What a `not` costs at the pin: what a spliced `Bool.__invert__`
-/// holds, a `pop.simd.xor` of the operand and a `#kgen.simd<true>`, so
-/// `sinkb(not b)` and `sinkb(~b)` cost the same there, and `sinkb(not (x
-/// != x))` two more than `sinkb(x != x)`, whose `SIMD.__ne__` holds one.
-const NOT_COST: usize = 2;
-
 /// What the instructions of `block`, a body of `callee`, and its regions
 /// cost ([`inline_cost`]), beside `facts`, what the pricing reads of
 /// `callee`'s body, and `constants`, the constant values counted so far.
@@ -1513,19 +1496,15 @@ fn block_cost(
                 {
                     0
                 }
-                MirInstr::Const { k, .. } => usize::from(constants.insert(format!("{k:?}"))),
+                MirInstr::Const { k, .. } => usize::from(constants.insert(constant_key(k))),
                 MirInstr::UnOp {
                     op: PrefixOp::Not, ..
                 } => NOT_COST,
-                MirInstr::MakeStruct { dest, .. } if variadic_list(callee.0, *dest) => {
-                    VARIADIC_LIST_COST
+                MirInstr::MakeStruct { dest, .. } => {
+                    callee.0.reg_types.get(&dest.0).map_or(1, |ty| {
+                        struct_create_cost(ty, flattened_singleton(callee, *dest))
+                    })
                 }
-                MirInstr::MakeStruct { dest, .. } => match pack_elements(callee.0, *dest) {
-                    Some(0) => VARIADIC_PACK_COST,
-                    Some(_) => VARIADIC_PACK_COST + PACK_ELEMENTS_COST,
-                    None if flattened_singleton(callee, *dest) => 0,
-                    None => 1,
-                },
                 MirInstr::GetField { base, .. } if flattened_singleton(callee, *base) => 0,
                 MirInstr::GetField { base, .. } | MirInstr::StructExtract { base, .. }
                     if facts.located.contains(&base.0) =>
@@ -1623,12 +1602,14 @@ fn owned_temporaries_cost(
 ) -> usize {
     owned_operands(instruction, callee, declarations)
         .into_iter()
-        .filter(|operand| {
+        .map(|operand| {
             let ty = callee.reg_types.get(&operand.0);
-            !ty.is_some_and(is_address)
-                && (!facts.elaborated || ty.is_none_or(|ty| !declarations.register_passable(ty)))
+            owned_temporary_cost(
+                ty,
+                facts.elaborated && ty.is_some_and(|ty| declarations.register_passable(ty)),
+                facts.in_place.contains(&operand.0),
+            )
         })
-        .map(|operand| OWNED_TEMPORARY_COST - usize::from(facts.in_place.contains(&operand.0)))
         .sum()
 }
 
@@ -1753,21 +1734,11 @@ fn collect_owned_addresses(
     }
 }
 
-/// How many of the `true` and `false` flags a raising body's exits return
-/// stay at the pin, beside the `raises` out of its body.
-///
-/// Upstream's raise out of a function is `hlcf.return %true` and its
-/// normal return `hlcf.return %false`. `HoistConditionalReturn` moves the
-/// code after an `if` whose one arm raises into its other, yielding arm,
-/// which the function's own return then ends; the `if` yields the flag,
-/// and `IfYieldSelect` folds a two-armed one yielding `true` and `false`
-/// to its condition. When each raise ends an arm of such an `if` directly
-/// in the body, the innermost one folds and the rest yield `true` beside
-/// an inner condition, so one flag stays for two or more and none for
-/// one. A raise anywhere else keeps both.
-fn exit_flags(body: &MirBlock, raises: usize) -> usize {
-    let exits = body
-        .instrs
+/// How many raises out of the function end an arm of a two-armed `if` of
+/// `body`'s own block whose other arm yields, the `if` holding no other
+/// ([`exits_cost`]).
+fn single_raise_exits(body: &MirBlock) -> usize {
+    body.instrs
         .iter()
         .filter(|instruction| {
             matches!(&***instruction, MirInstr::If { then, elifs, orelse, .. }
@@ -1779,12 +1750,7 @@ fn exit_flags(body: &MirBlock, raises: usize) -> usize {
                     )
                     && error_returns(then) + error_returns(orelse) == 1)
         })
-        .count();
-    match exits {
-        _ if exits != raises => 2,
-        0 | 1 => 0,
-        _ => 1,
-    }
+        .count()
 }
 
 /// What [`block_cost`] reads of the body it prices beside its
@@ -1904,7 +1870,11 @@ fn allocation_addresses(
     for instruction in &block.instrs {
         match &**instruction {
             MirInstr::StackAllocation { dest, .. } if !error_slots.contains(dest) => {
-                if empty_reference_array(callee, *dest) {
+                if callee
+                    .reg_types
+                    .get(&dest.0)
+                    .is_some_and(empty_reference_array)
+                {
                     facts.empty_lists.insert(dest.0);
                 } else {
                     facts.allocations.insert(dest.0);
@@ -1964,33 +1934,6 @@ fn handler_error_slots(block: &MirBlock, out: &mut Vec<Reg>) {
             handler_error_slots(region, out);
         }
     }
-}
-
-/// Whether `reg` of `callee` addresses a zero-size `!pop.array` of
-/// references.
-fn empty_reference_array(callee: &MirFunction, reg: Reg) -> bool {
-    callee.reg_types.get(&reg.0).is_some_and(|ty| {
-        matches!(ty.kind(), TyKind::KgenPointer { element, .. }
-            if matches!(element.kind(), TyKind::PopArray { size: ArraySize::Known(0), element }
-                if matches!(element.kind(), TyKind::Ref(_))))
-    })
-}
-
-/// Whether `reg` of `callee` holds a `VariadicList`.
-fn variadic_list(callee: &MirFunction, reg: Reg) -> bool {
-    callee
-        .reg_types
-        .get(&reg.0)
-        .is_some_and(|ty| variadic_list_element(ty.kind()).is_some())
-}
-
-/// How many elements the `!lit.ref.pack` `reg` of `callee` holds, `None`
-/// when it holds no reference pack.
-fn pack_elements(callee: &MirFunction, reg: Reg) -> Option<usize> {
-    callee.reg_types.get(&reg.0).and_then(|ty| match ty.kind() {
-        TyKind::LitRefPack { elements, .. } => Some(elements.len()),
-        _ => None,
-    })
 }
 
 /// Add to `located` the number of each register of `block` and its

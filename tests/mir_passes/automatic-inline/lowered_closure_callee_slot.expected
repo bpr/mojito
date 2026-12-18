@@ -1,20 +1,21 @@
   functions: [
       fn {
         name: outer,
-        registers: 20,
+        registers: 23,
         vars: 0,
         var_names: [],
         params: 1,
         entry_registers: [%r4],
         var_types: [],
-        register_types: [reg_type { reg: %r4, type: Int }, reg_type { reg: %r9, type: Int }, reg_type { reg: %r10, type: Int }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }, reg_loc { reg: %r18, location: absent }, reg_loc { reg: %r19, location: absent }],
+        register_types: [reg_type { reg: %r4, type: Int }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r16, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r22, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }, reg_loc { reg: %r18, location: absent }, reg_loc { reg: %r19, location: absent }, reg_loc { reg: %r20, location: absent }, reg_loc { reg: %r21, location: absent }, reg_loc { reg: %r22, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              const { dest: %r9, value: int(1) },
-              binary { op: add, dest: %r10, a: %r4, b: %r9, resolved: absent, raises: absent },
-              unsupported { message: "lower-memory: drop.var, which concrete MIR holds none of" }
+              const { dest: %r11, value: int(1) },
+              field.get { dest: %r22, base: %r4, field: _mlir_value },
+              binary { op: add, dest: %r16, a: %r22, b: %r11, resolved: absent, raises: absent },
+              struct.create { dest: %r10, fields: [%r16] }
             ],
             terminator: return { value: present(%r10) }
           }
@@ -22,19 +23,21 @@
       },
       fn {
         name: "outer$inner",
-        registers: 10,
+        registers: 13,
         vars: 0,
         var_names: [],
         params: 1,
         entry_registers: [%r5],
         var_types: [],
-        register_types: [reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r5, type: Int }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }],
+        register_types: [reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r9, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r12, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              const { dest: %r2, value: int(1) },
-              binary { op: add, dest: %r3, a: %r5, b: %r2, resolved: absent, raises: absent }
+              const { dest: %r4, value: int(1) },
+              field.get { dest: %r12, base: %r5, field: _mlir_value },
+              binary { op: add, dest: %r9, a: %r12, b: %r4, resolved: absent, raises: absent },
+              struct.create { dest: %r3, fields: [%r9] }
             ],
             terminator: return { value: present(%r3) }
           }

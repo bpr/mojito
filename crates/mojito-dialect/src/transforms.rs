@@ -19,6 +19,7 @@ pub mod dead_argument_elimination;
 pub mod eliminate_dead_symbols;
 pub mod fold_utils;
 pub mod hoist_trivial_invariants;
+pub mod inline_cost;
 pub mod mem_2_reg;
 pub mod pointer_uses;
 pub mod sccp;

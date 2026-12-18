@@ -1,0 +1,736 @@
+//! The inliner's price of a callee over a `kgen.func`: upstream's
+//! `KGEN::getNumOperations` (`InliningUtils.cpp`), calibrated against the
+//! pin as MIR's `inline_cost` is.
+//!
+//! It walks the ops MIR's price walks the instructions of, and asks
+//! `mojito_mir::mir::inline_cost` what MIR's asks, so a function costs here
+//! what its body costs on MIR. Each MIR fact the price reads has an op-level
+//! reading:
+//!
+//! - a register the body reads is a value with a use;
+//! - a `kgen.source_loc`'s tuple, and a `mojito.field_get` of it, is
+//!   located, so a field read of it costs nothing;
+//! - an allocation is a `pop.stack_allocation` other than an error slot,
+//!   which `mojito.body` and each `lit.try` name by register; one
+//!   addressing a zero-size array of references, with each pointer
+//!   conversion or bitcast of it, is an empty list's;
+//! - a result slot is a `kgen.call`'s `byref_result` operand, beside the
+//!   value its first `pop.load` reads;
+//! - an in-place result is a `kgen.call`'s value, or its result slot's,
+//!   whose type is not register-passable, but in the arms of an `hlcf.if`
+//!   on a raising call's flag;
+//! - an owned temporary is the source of a pointer conversion an owned
+//!   operand of a call is.
+//!
+//! The price is the elaborated one, which `automatic-inline` reads. A
+//! `kgen.generator` is refused: the price `inline-parametric` reads of a
+//! body before elaboration is not ported.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use pliron::basic_block::BasicBlock;
+use pliron::context::{Context, Ptr};
+use pliron::input_err_noloc;
+use pliron::linked_list::ContainsLinkedList;
+use pliron::op::op_cast;
+use pliron::operation::Operation;
+use pliron::result::Result;
+use pliron::r#type::{TypeHandle, Typed};
+use pliron::value::Value;
+
+use mojito_mir::mir::inline_cost::{
+    COMPTIME_FOR_ITERATIONS, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST, NULL_REFERENCE,
+    RAISING_CALL_COST, TRY_COST, constant_key, empty_reference_array, exits_cost, is_address,
+    owned_temporary_cost, struct_create_cost,
+};
+use mojito_mir::mir::{
+    Signature as MirSignature, owned_operand_positions, owned_signature_operand_positions,
+};
+use mojito_types::types::Ty;
+
+use super::callees::Callees;
+use super::trivial_types::TrivialTypes;
+use crate::export::value_register;
+use crate::hlcf::interfaces::parent_node;
+use crate::hlcf::ops::{
+    BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
+    ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp, MatchNextOp,
+    MatchOp, YieldOp,
+};
+use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
+use crate::kgen::comptime::ParamAssertOp;
+use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_constant};
+use crate::kgen::ops::{FuncOp, Signature};
+use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::lit::ops::{ErrorReturnOp, TryOp};
+use crate::lit::pointer::RefToPointerOp;
+use crate::mojito::aggregate::FieldGetOp;
+use crate::mojito::call::spread_position;
+use crate::mojito::memory::PointerConvertOp;
+use crate::mojito::scalar::NotOp;
+use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use crate::pop::memory::{
+    LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
+    StackAllocationOp, StoreOp,
+};
+use crate::rewriter::{error_slots, operands, region_block, results};
+
+/// The cost of the `kgen.func` `function`, as MIR's `inline_cost` prices
+/// its body once elaborated: what its ops cost, each reached `continue`,
+/// and its exits ([`exits_cost`]).
+///
+/// # Errors
+///
+/// A `kgen.generator`, a function the module's callees do not declare, a
+/// call through a witness or a method, and a type or constant export
+/// refuses.
+pub fn inline_cost(
+    ctx: &Context,
+    function: Ptr<Operation>,
+    types: &TrivialTypes,
+    callees: &Callees,
+) -> Result<usize> {
+    if Operation::get_op::<FuncOp>(function, ctx).is_none() {
+        return input_err_noloc!(
+            "the price of a body before elaboration, a `kgen.generator`'s, is not ported"
+        );
+    }
+    let symbol = Signature::of(ctx, function)?.symbol;
+    let Some(callee) = callees.callee(ctx, &symbol)? else {
+        return input_err_noloc!("`{symbol}` has no declaration to price it by");
+    };
+    let signature = MirSignature::of(Some(&callee.declaration));
+    let body = region_block(ctx, function, 0);
+    let pricing = Pricing {
+        ctx,
+        types,
+        callees,
+        exported: RefCell::default(),
+    };
+    let facts = pricing.body_facts(function, body)?;
+    let error_returns = error_returns(ctx, body);
+    let mut walk = ContinueWalk {
+        ctx,
+        frames: Vec::new(),
+        weight: 1,
+        back_edges: 0,
+    };
+    walk.region(body);
+    Ok(pricing.block_cost(body, &facts, &mut BTreeSet::new())?
+        + walk.back_edges
+        + exits_cost(
+            signature.raises(),
+            !signature.ret_ty().is_none_type(),
+            error_returns,
+            single_raise_exits(ctx, body),
+        ))
+}
+
+/// What the price reads of the module beside the body.
+struct Pricing<'a> {
+    ctx: &'a Context,
+    types: &'a TrivialTypes,
+    callees: &'a Callees,
+    /// Each type exported so far.
+    exported: RefCell<HashMap<TypeHandle, Ty>>,
+}
+
+impl Pricing<'_> {
+    /// What the non-terminator ops of `block` and their regions cost, beside
+    /// `facts` and `constants`, the constant values counted so far in its
+    /// scope.
+    fn block_cost(
+        &self,
+        block: Ptr<BasicBlock>,
+        facts: &BodyFacts,
+        constants: &mut BTreeSet<String>,
+    ) -> Result<usize> {
+        let mut cost = 0;
+        for op in body_ops(self.ctx, block) {
+            cost += self.own_cost(op, facts, constants)?
+                + self.raise_edge_cost(op, facts)
+                + self.owned_temporaries_cost(op, facts)?
+                + self.regions_cost(op, facts, constants)?;
+        }
+        Ok(cost)
+    }
+
+    /// What `op` itself costs, beside its regions.
+    fn own_cost(
+        &self,
+        op: Ptr<Operation>,
+        facts: &BodyFacts,
+        constants: &mut BTreeSet<String>,
+    ) -> Result<usize> {
+        let ctx = self.ctx;
+        let result = || op.deref(ctx).get_result(0);
+        let operand = |index: usize| op.deref(ctx).get_operand(index);
+        let markers = |each: usize| {
+            each * usize::from(operands(ctx, op).iter().any(|value| facts.priced(*value)))
+        };
+        Ok(if Operation::is_op::<StackAllocationOp>(op, ctx) {
+            let dest = result();
+            if facts.result_slots.contains_key(&dest) {
+                0
+            } else if facts.allocations.contains(&dest) {
+                1
+            } else if Some(dest) == facts.own_error_slot {
+                0
+            } else if facts.empty_lists.contains(&dest) {
+                usize::from(constants.insert(NULL_REFERENCE.to_owned()))
+            } else {
+                1
+            }
+        } else if Operation::is_op::<LoadOp>(op, ctx) {
+            usize::from(!facts.result_slots.contains_key(&operand(0)))
+        } else if Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx) {
+            markers(LIFETIME_START_COST)
+        } else if Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx) {
+            markers(LIFETIME_END_COST)
+        } else if Operation::is_op::<StoreOp>(op, ctx) {
+            let (value, pointer) = (operand(0), operand(1));
+            usize::from(
+                !facts.empty_lists.contains(&pointer)
+                    && !((facts.error_slots.contains(&pointer)
+                        || facts.owned_temporaries.contains(&pointer))
+                        && facts.in_place.contains(&value)),
+            )
+        } else if let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx) {
+            let Some(constant) = constant.constant(ctx) else {
+                return input_err_noloc!("a `kgen.param_constant` holds its value");
+            };
+            let k = export_constant(ctx, self.types.params(), &constant)?;
+            usize::from(constants.insert(constant_key(&k)))
+        } else if Operation::is_op::<NotOp>(op, ctx) {
+            NOT_COST
+        } else if Operation::is_op::<StructCreateOp>(op, ctx) {
+            let ty = self.export(result().get_type(ctx))?;
+            let flattened = self.types.declarations().flattened_singleton(&ty);
+            struct_create_cost(&ty, flattened)
+        } else if Operation::is_op::<FieldGetOp>(op, ctx) {
+            let base = operand(0);
+            let flattened = self
+                .types
+                .declarations()
+                .flattened_singleton(&self.export(base.get_type(ctx))?);
+            usize::from(!flattened && !facts.located.contains(&base))
+        } else if Operation::is_op::<StructExtractOp>(op, ctx) {
+            usize::from(!facts.located.contains(&operand(0)))
+        } else if Operation::is_op::<SourceLocOp>(op, ctx)
+            || Operation::is_op::<PointerConvertOp>(op, ctx)
+            || Operation::is_op::<RefToPointerOp>(op, ctx)
+            || Operation::is_op::<PointerBitcastOp>(op, ctx)
+            || Operation::is_op::<ParamAssertOp>(op, ctx)
+            || Operation::is_op::<MatchOp>(op, ctx)
+        {
+            0
+        } else if Operation::is_op::<ComptimeIfOp>(op, ctx) {
+            1 + (0..op.deref(ctx).num_regions())
+                .map(|index| arm_exit_cost(ctx, region_block(ctx, op, index)))
+                .sum::<usize>()
+        } else if Operation::is_op::<ComptimeForOp>(op, ctx) {
+            1
+        } else if Operation::is_op::<TryOp>(op, ctx) {
+            TRY_COST
+        } else if Operation::is_op::<IfOp>(op, ctx) {
+            let regions = op.deref(ctx).num_regions();
+            let arms = std::iter::once(0)
+                .chain(std::iter::once(1))
+                .chain((3..regions).step_by(2));
+            1 + (regions - 2) / 2
+                + arms
+                    .map(|index| arm_exit_cost(ctx, region_block(ctx, op, index)))
+                    .sum::<usize>()
+        } else {
+            1
+        })
+    }
+
+    /// What the regions of `op` cost: a `hlcf.comptime_for`'s body, its
+    /// terminator included, [`COMPTIME_FOR_ITERATIONS`] times, and each arm
+    /// of a `hlcf.comptime_if` and part of a `hlcf.comptime_for` a scope of
+    /// its own for constants, as the folder materializes them there.
+    fn regions_cost(
+        &self,
+        op: Ptr<Operation>,
+        facts: &BodyFacts,
+        constants: &mut BTreeSet<String>,
+    ) -> Result<usize> {
+        let ctx = self.ctx;
+        let regions = op.deref(ctx).num_regions();
+        if Operation::is_op::<ComptimeForOp>(op, ctx) {
+            let (body, orelse) = (region_block(ctx, op, 0), region_block(ctx, op, 1));
+            return Ok(COMPTIME_FOR_ITERATIONS
+                * (self.block_cost(body, facts, &mut BTreeSet::new())?
+                    + arm_exit_cost(ctx, body))
+                + self.block_cost(orelse, facts, &mut BTreeSet::new())?);
+        }
+        let scoped = Operation::is_op::<ComptimeIfOp>(op, ctx);
+        let mut cost = 0;
+        for block in (0..regions).filter_map(|index| region_head(ctx, op, index)) {
+            cost += if scoped {
+                self.block_cost(block, facts, &mut BTreeSet::new())?
+            } else {
+                self.block_cost(block, facts, constants)?
+            };
+        }
+        Ok(cost)
+    }
+
+    /// What `op` costs for its raise edge, beyond its call and the `if` on
+    /// its flag: [`RAISING_CALL_COST`], and one more when the body reads its
+    /// result, the value its result slot holds for a call passing one.
+    fn raise_edge_cost(&self, op: Ptr<Operation>, facts: &BodyFacts) -> usize {
+        let ctx = self.ctx;
+        let dynamic = Operation::get_op_dyn(op, ctx);
+        let Some(call) = op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()) else {
+            return 0;
+        };
+        let Some(flag) = call.raise_flag(ctx) else {
+            return 0;
+        };
+        let slot_value = call
+            .call_operands(ctx)
+            .and_then(|operands| operands.result_slot)
+            .and_then(|slot| facts.result_value(slot));
+        let read = results(ctx, op)
+            .into_iter()
+            .chain(slot_value)
+            .any(|result| result != flag && result.is_used(ctx));
+        RAISING_CALL_COST + usize::from(read)
+    }
+
+    /// What the temporaries upstream's caller materializes for the owned
+    /// operands of `op` cost.
+    fn owned_temporaries_cost(&self, op: Ptr<Operation>, facts: &BodyFacts) -> Result<usize> {
+        let mut cost = 0;
+        for operand in self.owned_operands(op)? {
+            let ty = self.export(operand.get_type(self.ctx))?;
+            cost += owned_temporary_cost(
+                Some(&ty),
+                self.types.declarations().register_passable(&ty),
+                facts.in_place.contains(&operand),
+            );
+        }
+        Ok(cost)
+    }
+
+    /// Each operand the call `op` passes to an owned (`var`) parameter,
+    /// receiver, or keyword collector, as `mir::owned_operands` reads its
+    /// MIR call; none for any other op.
+    fn owned_operands(&self, op: Ptr<Operation>) -> Result<Vec<Value>> {
+        let ctx = self.ctx;
+        let dynamic = Operation::get_op_dyn(op, ctx);
+        let Some(edge) = op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()) else {
+            return Ok(Vec::new());
+        };
+        let Some(split) = edge.call_operands(ctx) else {
+            return Ok(Vec::new());
+        };
+        let arguments = split.arguments;
+        let positions = if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
+            let Some(callee) = call.callee(ctx) else {
+                return Ok(Vec::new());
+            };
+            let Some(callee) = self.callees.callee(ctx, &callee.symbol)? else {
+                return Ok(Vec::new());
+            };
+            let spread = call.gap(ctx).and_then(|gap| spread_position(&gap.spread));
+            owned_operand_positions(&callee.declaration, arguments.len(), spread)
+        } else if let Some(call) = Operation::get_op::<CallIndirectOp>(op, ctx) {
+            let contract = match call.gap(ctx).map(|gap| gap.instantiated_contract) {
+                Some(OptionalType::Some(ty)) => ty,
+                _ => match split.leading {
+                    Some(callee) => callee.get_type(ctx),
+                    None => return Ok(Vec::new()),
+                },
+            };
+            owned_signature_operand_positions(&self.export(contract)?, arguments.len())
+        } else {
+            return input_err_noloc!(
+                "the price of a call through a witness or a method is not ported: a concrete \
+                 program calls a function or a value"
+            );
+        };
+        Ok(positions
+            .into_iter()
+            .filter_map(|position| arguments.get(position).copied())
+            .collect())
+    }
+
+    /// What the price reads of `function`'s body `body` beside its ops.
+    fn body_facts(&self, function: Ptr<Operation>, body: Ptr<BasicBlock>) -> Result<BodyFacts> {
+        let ctx = self.ctx;
+        let named_slots = error_slots(ctx, function);
+        let own_slot = function
+            .deref(ctx)
+            .attributes
+            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+            .and_then(|body| match body.error_slot {
+                OptionalNumber::Some(slot) => Some(slot),
+                OptionalNumber::Absent => None,
+            });
+        let mut facts = BodyFacts::default();
+        let mut conversions = HashMap::new();
+        let mut owned_addresses = Vec::new();
+        for op in nested(ctx, body) {
+            let op_results = results(ctx, op);
+            let operand = |index: usize| op.deref(ctx).get_operand(index);
+            let located = Operation::is_op::<SourceLocOp>(op, ctx)
+                || (Operation::is_op::<FieldGetOp>(op, ctx) && facts.located.contains(&operand(0)));
+            if located {
+                facts.located.extend(op_results.iter().copied());
+            }
+            if Operation::is_op::<StackAllocationOp>(op, ctx) {
+                let dest = op_results[0];
+                let slot = value_register(ctx, dest)
+                    .ok()
+                    .filter(|reg| named_slots.contains(reg));
+                if let Some(reg) = slot {
+                    facts.error_slots.insert(dest);
+                    if Some(reg) == own_slot {
+                        facts.own_error_slot = Some(dest);
+                    }
+                } else if empty_reference_array(&self.export(dest.get_type(ctx))?) {
+                    facts.empty_lists.insert(dest);
+                } else {
+                    facts.allocations.insert(dest);
+                }
+            } else if is_pointer_conversion(ctx, op) {
+                let (dest, source) = (op_results[0], operand(0));
+                if facts.empty_lists.contains(&source) {
+                    facts.empty_lists.insert(dest);
+                }
+                if !Operation::is_op::<PointerBitcastOp>(op, ctx) {
+                    conversions.insert(dest, source);
+                }
+            }
+            if let Some(call) = Operation::get_op::<CallOp>(op, ctx)
+                && let Some(slot) = call
+                    .call_operands(ctx)
+                    .and_then(|operands| operands.result_slot)
+            {
+                facts.result_slots.entry(slot).or_insert(None);
+            } else if Operation::is_op::<LoadOp>(op, ctx)
+                && let Some(value) = facts.result_slots.get_mut(&operand(0))
+            {
+                value.get_or_insert(op_results[0]);
+            }
+            for owned in self.owned_operands(op)? {
+                if is_address(&self.export(owned.get_type(ctx))?) {
+                    owned_addresses.push(owned);
+                }
+            }
+        }
+        facts.owned_temporaries = owned_addresses
+            .into_iter()
+            .filter_map(|operand| conversions.get(&operand).copied())
+            .collect();
+        self.in_place_results(body, &mut facts)?;
+        Ok(facts)
+    }
+
+    /// Add to `facts` the value of each `kgen.call` of `block` and its
+    /// regions whose type is not register-passable, except in a raising
+    /// call's error region: upstream's call takes such a result's storage
+    /// as its `ByRefResult` argument. A call passing its result slot has the
+    /// value the slot holds as its value.
+    fn in_place_results(&self, block: Ptr<BasicBlock>, facts: &mut BodyFacts) -> Result<()> {
+        let ctx = self.ctx;
+        let mut flags = HashSet::new();
+        for op in body_ops(ctx, block) {
+            if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
+                let value = match call.call_operands(ctx).and_then(|split| split.result_slot) {
+                    Some(slot) => facts.result_value(slot),
+                    None => call.value_result(ctx),
+                };
+                if let Some(value) = value
+                    && !self
+                        .types
+                        .declarations()
+                        .register_passable(&self.export(value.get_type(ctx))?)
+                {
+                    facts.in_place.insert(value);
+                }
+            }
+            if Operation::is_op::<IfOp>(op, ctx) && flags.contains(&op.deref(ctx).get_operand(0)) {
+                continue;
+            }
+            let dynamic = Operation::get_op_dyn(op, ctx);
+            if let Some(flag) = op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())
+                .and_then(|call| call.raise_flag(ctx))
+            {
+                flags.insert(flag);
+            }
+            for index in 0..op.deref(ctx).num_regions() {
+                if let Some(region) = region_head(ctx, op, index) {
+                    self.in_place_results(region, facts)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The MIR type `ty` stands for.
+    fn export(&self, ty: TypeHandle) -> Result<Ty> {
+        if let Some(exported) = self.exported.borrow().get(&ty) {
+            return Ok(exported.clone());
+        }
+        let exported = self.types.export(self.ctx, ty)?;
+        self.exported.borrow_mut().insert(ty, exported.clone());
+        Ok(exported)
+    }
+}
+
+/// What the price reads of a body beside its ops ([the module docs](self)).
+#[derive(Default)]
+struct BodyFacts {
+    /// A `kgen.source_loc`'s values and the field reads of them.
+    located: HashSet<Value>,
+    /// The allocations but the error slots and the empty lists' arrays.
+    allocations: HashSet<Value>,
+    /// The addresses of the zero-size arrays empty `VariadicList`s are
+    /// built over.
+    empty_lists: HashSet<Value>,
+    /// The function's and each `lit.try` handler's error slot.
+    error_slots: HashSet<Value>,
+    /// The function's own error slot, upstream's error argument.
+    own_error_slot: Option<Value>,
+    /// The results a call returns in memory.
+    in_place: HashSet<Value>,
+    /// Each result slot a call passes, by the value loaded from it.
+    result_slots: HashMap<Value, Option<Value>>,
+    /// The temporaries an owned operand is stored into, whose address the
+    /// call passes.
+    owned_temporaries: HashSet<Value>,
+}
+
+impl BodyFacts {
+    /// Whether the allocation `value` is priced with its lifetime markers:
+    /// a variable whose address escapes, upstream's `lit.var.decl`.
+    fn priced(&self, value: Value) -> bool {
+        self.allocations.contains(&value) && !self.result_slots.contains_key(&value)
+    }
+
+    /// The value the result slot `slot` holds once its call returns.
+    fn result_value(&self, slot: Value) -> Option<Value> {
+        self.result_slots.get(&slot).copied().flatten()
+    }
+}
+
+/// The walk counting each reached `continue`: the frames enclosing the
+/// region being walked, innermost last, each the loop, `comptime for`, or
+/// `match` it belongs to beside whether a reached terminator leaves it and
+/// whether one resumes it, and how many times they count an op of that
+/// region. A terminator's frame is the node it names (`getParentNode`).
+struct ContinueWalk<'a> {
+    ctx: &'a Context,
+    frames: Vec<(Ptr<Operation>, bool, bool)>,
+    weight: usize,
+    back_edges: usize,
+}
+
+impl ContinueWalk<'_> {
+    /// Walk `block`, a reached region's; returns whether its yield or elif
+    /// condition's end is reached. A block's end is reached when each
+    /// region op before it completes.
+    fn region(&mut self, block: Ptr<BasicBlock>) -> bool {
+        let ctx = self.ctx;
+        if !body_ops(ctx, block)
+            .into_iter()
+            .all(|op| self.completes(op))
+        {
+            return false;
+        }
+        let Some(terminator) = block.deref(ctx).get_terminator(ctx) else {
+            return false;
+        };
+        if let Some(resume) = region_exit(ctx, terminator) {
+            let back_edge = Operation::is_op::<ContinueOp>(terminator, ctx)
+                || Operation::is_op::<ComptimeForContinueOp>(terminator, ctx);
+            if back_edge {
+                self.back_edges += self.weight;
+            }
+            let node = parent_node(ctx, terminator);
+            if let Some((_, left, resumed)) = self
+                .frames
+                .iter_mut()
+                .rev()
+                .find(|(frame, ..)| Some(*frame) == node)
+            {
+                *if resume { resumed } else { left } = true;
+            }
+        }
+        Operation::is_op::<YieldOp>(terminator, ctx)
+            || Operation::is_op::<ComptimeYieldOp>(terminator, ctx)
+            || Operation::is_op::<IfElifCondYieldOp>(terminator, ctx)
+    }
+
+    /// Walk the reached `op`'s regions; returns whether control continues
+    /// after it. An `hlcf.if` or `hlcf.comptime_if` completes when a reached
+    /// arm yields, a loop when a reached `break` leaves it, and an
+    /// `hlcf.match` when a reached case completes or its else region
+    /// yields, a case reached when the one before it reaches
+    /// `hlcf.match_next`.
+    fn completes(&mut self, op: Ptr<Operation>) -> bool {
+        let ctx = self.ctx;
+        let block = |index| region_block(ctx, op, index);
+        let regions = op.deref(ctx).num_regions();
+        if Operation::is_op::<IfOp>(op, ctx) {
+            let mut completes = self.region(block(0));
+            let mut rest = true;
+            for elif in (2..regions).step_by(2) {
+                rest = rest && self.region(block(elif));
+                completes |= rest && self.region(block(elif + 1));
+            }
+            (rest && self.region(block(1))) | completes
+        } else if Operation::is_op::<ComptimeIfOp>(op, ctx) {
+            (0..regions).fold(false, |completes, index| {
+                self.region(block(index)) | completes
+            })
+        } else if Operation::is_op::<LoopOp>(op, ctx) {
+            self.framed(op, block(0), false).0
+        } else if Operation::is_op::<ComptimeForOp>(op, ctx) {
+            self.framed(op, block(0), true).0
+        } else if Operation::is_op::<MatchOp>(op, ctx) {
+            let mut completes = false;
+            for case in 1..regions {
+                let (completed, next) = self.framed(op, block(case), false);
+                completes |= completed;
+                if !next {
+                    return completes;
+                }
+            }
+            self.region(block(0)) | completes
+        } else {
+            true
+        }
+    }
+
+    /// Walk `block` under a fresh frame of `node`, a `comptime for`'s
+    /// (`unrolled`) weighing each op [`COMPTIME_FOR_ITERATIONS`] times more;
+    /// returns whether a reached terminator leaves it and whether one
+    /// resumes it.
+    fn framed(
+        &mut self,
+        node: Ptr<Operation>,
+        block: Ptr<BasicBlock>,
+        unrolled: bool,
+    ) -> (bool, bool) {
+        let weight = self.weight;
+        if unrolled {
+            self.weight *= COMPTIME_FOR_ITERATIONS;
+        }
+        self.frames.push((node, false, false));
+        self.region(block);
+        self.weight = weight;
+        self.frames
+            .pop()
+            .map_or((false, false), |(_, left, resumed)| (left, resumed))
+    }
+}
+
+/// The ops of `block` but its terminator.
+fn body_ops(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Ptr<Operation>> {
+    let terminator = block.deref(ctx).get_terminator(ctx);
+    block
+        .deref(ctx)
+        .iter(ctx)
+        .filter(|op| Some(*op) != terminator)
+        .collect()
+}
+
+/// Every op in `block` and its regions, each before those in its own, as
+/// MIR's walks visit them.
+fn nested(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Ptr<Operation>> {
+    let mut ops = Vec::new();
+    for op in block.deref(ctx).iter(ctx) {
+        ops.push(op);
+        for region in crate::rewriter::region_blocks(ctx, op) {
+            ops.extend(nested(ctx, region));
+        }
+    }
+    ops
+}
+
+/// The block of region `index` of `op`, `None` for a region without one.
+fn region_head(ctx: &Context, op: Ptr<Operation>, index: usize) -> Option<Ptr<BasicBlock>> {
+    op.deref(ctx).get_region(index).deref(ctx).get_head()
+}
+
+/// Whether `op` converts or bitcasts a pointer: its result is its operand's
+/// address.
+fn is_pointer_conversion(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<PointerConvertOp>(op, ctx)
+        || Operation::is_op::<RefToPointerOp>(op, ctx)
+        || Operation::is_op::<PointerBitcastOp>(op, ctx)
+}
+
+/// Whether the terminator `terminator` resumes the frame it names (a
+/// `continue`, `comptime_for_continue`, or `match_next`) or leaves it;
+/// `None` for one naming no frame.
+fn region_exit(ctx: &Context, terminator: Ptr<Operation>) -> Option<bool> {
+    if Operation::is_op::<ContinueOp>(terminator, ctx)
+        || Operation::is_op::<ComptimeForContinueOp>(terminator, ctx)
+        || Operation::is_op::<MatchNextOp>(terminator, ctx)
+    {
+        Some(true)
+    } else if Operation::is_op::<BreakOp>(terminator, ctx)
+        || Operation::is_op::<ComptimeForBreakOp>(terminator, ctx)
+        || Operation::is_op::<MatchCompleteOp>(terminator, ctx)
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// What the terminator ending `arm`, an arm of an `hlcf.if` or
+/// `hlcf.comptime_if` or a `hlcf.comptime_for`'s body, costs: none for a
+/// raise out of the function or a `continue`, which the price counts
+/// apart, else one.
+fn arm_exit_cost(ctx: &Context, arm: Ptr<BasicBlock>) -> usize {
+    arm.deref(ctx).get_terminator(ctx).map_or(1, |terminator| {
+        usize::from(
+            !(Operation::is_op::<ErrorReturnOp>(terminator, ctx)
+                || Operation::is_op::<ContinueOp>(terminator, ctx)
+                || Operation::is_op::<ComptimeForContinueOp>(terminator, ctx)),
+        )
+    })
+}
+
+/// How many raises out of the function, `lit.error_return`s, `block` and
+/// its regions hold.
+fn error_returns(ctx: &Context, block: Ptr<BasicBlock>) -> usize {
+    nested(ctx, block)
+        .into_iter()
+        .filter(|op| Operation::is_op::<ErrorReturnOp>(*op, ctx))
+        .count()
+}
+
+/// How many raises out of the function end an arm of a two-armed
+/// `hlcf.if` of `body`'s own block whose other arm yields, the `if` holding
+/// no other ([`exits_cost`]).
+fn single_raise_exits(ctx: &Context, body: Ptr<BasicBlock>) -> usize {
+    body_ops(ctx, body)
+        .into_iter()
+        .filter(|op| {
+            if !Operation::is_op::<IfOp>(*op, ctx) || op.deref(ctx).num_regions() != 2 {
+                return false;
+            }
+            let (then, orelse) = (region_block(ctx, *op, 0), region_block(ctx, *op, 1));
+            let ends = |block: Ptr<BasicBlock>| block.deref(ctx).get_terminator(ctx);
+            let raises = |terminator: Option<Ptr<Operation>>| {
+                terminator.is_some_and(|op| Operation::is_op::<ErrorReturnOp>(op, ctx))
+            };
+            let yields = |terminator: Option<Ptr<Operation>>| {
+                terminator.is_some_and(|op| Operation::is_op::<YieldOp>(op, ctx))
+            };
+            ((raises(ends(then)) && yields(ends(orelse)))
+                || (yields(ends(then)) && raises(ends(orelse))))
+                && error_returns(ctx, then) + error_returns(ctx, orelse) == 1
+        })
+        .count()
+}

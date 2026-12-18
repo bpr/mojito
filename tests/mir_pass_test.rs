@@ -11,7 +11,8 @@
 //! (`mojito::dialect::transforms`) runs again over the program's `kgen.func`
 //! ops, and over its `kgen.generator` ops when upstream nests the pass on
 //! those too, as `dialect_pass::<pass>::<case>`, against the same
-//! `.expected`. See `tests/mir_passes/README.md`.
+//! `.expected`, and each case of the inliner's directory is priced on both
+//! copies as `dialect_price::<pass>::<case>`. See `tests/mir_passes/README.md`.
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use mojito::analysis::{Pass, opt, pass_named};
@@ -144,21 +145,29 @@ fn functions_section(input: &[u8]) -> Option<&str> {
 #[cfg(feature = "pliron-dialect")]
 mod dialect {
     use libtest_mimic::{Failed, Trial};
-    use mojito::analysis::{opt, pass_named};
+    use mojito::analysis::{inline_cost, opt, pass_named};
     use mojito::dialect;
     use mojito::dialect::export::export_program;
     use mojito::dialect::import::{import_concrete_program, import_program};
     use mojito::dialect::kgen::call::verify_symbol_uses;
+    use mojito::dialect::kgen::ops::Signature;
+    use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
     use mojito::dialect::pliron::context::Context;
+    use mojito::dialect::pliron::linked_list::ContainsLinkedList;
     use mojito::dialect::pliron::op::Op;
     use mojito::dialect::pliron::operation::verify_operation;
+    use mojito::dialect::pliron::pass::Analysis;
     use mojito::dialect::pliron::pass::AnalysisManager;
     use mojito::dialect::pliron::result::Error;
     use mojito::dialect::pliron::{self, builtin::ops::ModuleOp};
+    use mojito::dialect::transforms::callees::Callees;
+    use mojito::dialect::transforms::trivial_types::TrivialTypes;
     use mojito::dialect::transforms::{self, RegisteredPass};
     use mojito::dialect::types::ExportContext;
     use mojito::mir::text::disassemble;
-    use mojito::mir::{LoweredMir, MirProgram, trim_registers};
+    use mojito::mir::{
+        LoweredMir, MODULE_INITIALIZER, MirProgram, Signature as MirSignature, trim_registers,
+    };
     use std::path::{Path, PathBuf};
 
     /// The pass directories no pass over `kgen.func` answers. A pass that
@@ -173,6 +182,10 @@ mod dialect {
         "lower-lit",
         "remove-unused-params",
     ];
+
+    /// The directories whose cases' functions [`price_case`] prices on
+    /// both sides: the inliner's, which prices each callee.
+    const PRICED: &[&str] = &["automatic-inline"];
 
     /// One trial for each of `cases` a pass over `kgen.func` answers, and a
     /// guard that every other directory is in [`NOT_PORTED`].
@@ -202,6 +215,14 @@ mod dialect {
             }
         })];
         for (pass, path) in cases {
+            if PRICED.contains(&pass.as_str()) {
+                let path = path.clone();
+                let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+                trials.push(Trial::test(
+                    format!("dialect_price::{pass}::{stem}"),
+                    move || price_case(&path),
+                ));
+            }
             // An error case's input never reaches the pass: its MIR trial
             // pins the loader's refusal, and there is nothing to import.
             if transforms::pass_named(pass).is_none() || path.with_extension("error").exists() {
@@ -250,6 +271,75 @@ mod dialect {
             })?;
         }
         Ok(())
+    }
+
+    /// Import the case at `path`, a concrete program, check that it exports
+    /// as it came, and price each of its functions on its `kgen.func` as MIR
+    /// prices its body (`transforms::inline_cost`).
+    fn price_case(path: &Path) -> Result<(), Failed> {
+        let name = "automatic-inline";
+        let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
+        let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
+        let passes = super::case_passes(name, &input, mir_pass)?;
+        let program =
+            opt(&input, name, &passes[..passes.len() - 1]).map_err(|error| error.to_string())?;
+        let lowered = LoweredMir::verified(program).map_err(|findings| findings.join("\n"))?;
+        // A case holding a generic body pins the splice MIR's inliners
+        // share on a shape no concrete program holds, which the price of a
+        // `kgen.func` never meets.
+        if !is_concrete(&lowered) {
+            return Ok(());
+        }
+        let ctx = &mut Context::new();
+        dialect::register(ctx).map_err(report)?;
+        let module = import_concrete_program(ctx, &lowered, &|_| None).map_err(report)?;
+        verify(ctx, module)?;
+        let exported =
+            export_program(ctx, &ExportContext::default(), module, &|_| None).map_err(report)?;
+        let mut trimmed = (*lowered).clone();
+        for (_, function) in &mut trimmed.functions {
+            trim_registers(function);
+        }
+        let text = |program| disassemble(program).map_err(|error| error.to_string());
+        if text(&exported)? != text(&trimmed)? {
+            return Err(Failed::from("the case does not export as it was imported"));
+        }
+        let mut analyses = AnalysisManager::default();
+        let operation = module.get_operation();
+        let types = TrivialTypes::compute(operation, ctx, &mut analyses).map_err(report)?;
+        let callees = Callees::compute(operation, ctx, &mut analyses).map_err(report)?;
+        let mut mismatches = Vec::new();
+        for (symbol, body) in &lowered.functions {
+            if symbol == MODULE_INITIALIZER {
+                continue;
+            }
+            let function = module
+                .get_body(ctx, 0)
+                .deref(ctx)
+                .iter(ctx)
+                .find(|op| {
+                    Signature::of(ctx, *op).is_ok_and(|signature| *symbol == signature.symbol)
+                })
+                .ok_or_else(|| format!("`{symbol}` has no `kgen.func`"))?;
+            let on_mir = inline_cost(
+                body,
+                MirSignature::of(lowered.declarations.function(symbol)),
+                &lowered.declarations,
+                true,
+            );
+            let on_dialects = transforms::inline_cost::inline_cost(ctx, function, &types, &callees)
+                .map_err(|error| error.to_string());
+            if on_dialects.as_ref() != Ok(&on_mir) {
+                mismatches.push(format!(
+                    "`{symbol}` costs {on_mir} on MIR and {on_dialects:?} on the dialects"
+                ));
+            }
+        }
+        if mismatches.is_empty() {
+            Ok(())
+        } else {
+            Err(Failed::from(mismatches.join("\n")))
+        }
     }
 
     /// Whether the elaborator could have left `program`: no function has a

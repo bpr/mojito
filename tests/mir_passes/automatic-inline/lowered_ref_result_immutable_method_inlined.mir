@@ -1,4 +1,4 @@
-mojito-mir 1.288
+mojito-mir 1.290
 artifact {
   features: [],
   files: [
@@ -9,9 +9,10 @@ artifact {
     struct { name: Counter, fields: [field { name: n, type: Int }], param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [], associated_types: [], parameterized_associated_types: [], associated_values: [], transparent_wrapper: true }
   ],
   decls: [
-    decl { lowered_name: "Counter.__init__", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(out), param_conventions: [], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: "Counter.__init__", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: struct_type { name: Counter, arguments: [] }, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [], byref_result: true },
     decl { lowered_name: "Counter.get", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(ref), param_conventions: [], return_type: Int, returns_reference: true, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
-    decl { lowered_name: main, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] }
+    decl { lowered_name: main, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: print, param_names: [x], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [], inline: never }
   ],
   functions: [
       fn {
@@ -56,6 +57,24 @@ artifact {
         ]
       },
       fn {
+        name: print,
+        registers: 1,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
         name: main,
         registers: 23,
         vars: 0,
@@ -78,13 +97,13 @@ artifact {
               pop.store { value: %r0, pointer: %r14 },
               const { dest: %r2, value: int(5) },
               pointer.convert { dest: %r4, value: %r14 },
-              call.method { dest: %r5, recv: %r4, method: get, resolved: present("Counter.get"), raises: absent, reference_result: present(ref { referent: Int, origin: origin_place { root: $v131, path: [field(n)] }, mutability: mutable }), result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(ref), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              call { dest: %r5, func: "Counter.get", raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               pop.store { value: %r5, pointer: %r15 },
               pop.load { dest: %r17, pointer: %r15 },
               pointer.convert { dest: %r18, value: %r17 },
               pop.store { value: %r2, pointer: %r18 },
               pointer.convert { dest: %r8, value: %r14 },
-              call.method { dest: %r9, recv: %r8, method: get, resolved: present("Counter.get"), raises: absent, reference_result: present(ref { referent: Int, origin: origin_place { root: $v131, path: [field(n)] }, mutability: mutable }), result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(ref), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              call { dest: %r9, func: "Counter.get", raises: absent, args: [%r8], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               pop.store { value: %r9, pointer: %r16 },
               pop.load { dest: %r19, pointer: %r16 },
               pointer.convert { dest: %r20, value: %r19 },

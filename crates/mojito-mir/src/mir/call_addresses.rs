@@ -915,20 +915,36 @@ pub fn owned_operands(
         return Vec::new();
     }
     let callees = Callees::unindexed(declarations);
-    bound_call(instruction, &callees, &function.reg_types).map_or_else(Vec::new, |bound| {
-        bound
-            .receiver
-            .filter(|_| bound.contract.owned_receiver())
-            .into_iter()
-            .chain(
-                bound
-                    .operands
-                    .iter()
-                    .zip(bound.owned_operands())
-                    .filter_map(|((register, _), owned)| owned.then_some(*register)),
-            )
-            .collect()
+    bound_call(instruction, &callees, &function.reg_types)
+        .map_or_else(Vec::new, |bound| bound.owned_registers())
+}
+
+/// The positions among the `operands` operands of a direct call of the
+/// function `declaration` declares, its spread operand at `spread`, that
+/// [`owned_operands`] gives, for a reader whose operands are no registers.
+#[must_use]
+pub fn owned_operand_positions(
+    declaration: &MirFunctionDeclaration,
+    operands: usize,
+    spread: Option<usize>,
+) -> Vec<usize> {
+    let positions = operand_positions(operands);
+    declared_call(declaration, &positions, spread).map_or_else(Vec::new, |bound| {
+        registers_to_positions(&bound.owned_registers())
     })
+}
+
+/// The positions among the `operands` operands of a call through a value
+/// of type `callee`, a function type through any reference, that
+/// [`owned_operands`] gives for a `call.indirect` without a spread.
+#[must_use]
+pub fn owned_signature_operand_positions(callee: &Ty, operands: usize) -> Vec<usize> {
+    let positions = operand_positions(operands);
+    function_signature(callee)
+        .and_then(|signature| signature_call(signature, &positions))
+        .map_or_else(Vec::new, |bound| {
+            registers_to_positions(&bound.owned_registers())
+        })
 }
 
 /// The declarations of the functions a program calls, by lowered name:
@@ -1229,6 +1245,21 @@ impl BoundCall<'_> {
         self.receiver.is_some() && matches!(instruction, MirInstr::Call { .. })
     }
 
+    /// Each operand passed to an owned (`var`) parameter, receiver, or
+    /// keyword collector, the receiver first ([`owned_operands`]).
+    fn owned_registers(&self) -> Vec<Reg> {
+        self.receiver
+            .filter(|_| self.contract.owned_receiver())
+            .into_iter()
+            .chain(
+                self.operands
+                    .iter()
+                    .zip(self.owned_operands())
+                    .filter_map(|((register, _), owned)| owned.then_some(*register)),
+            )
+            .collect()
+    }
+
     /// Whether each of [`Self::operands`] is owned: it binds an owned
     /// (`var`) regular parameter, or the keyword collector of a callee
     /// that takes it owned (`var **kwargs`).
@@ -1276,41 +1307,21 @@ fn bound_call<'i>(
     match instruction {
         MirInstr::Call {
             func, args, spread, ..
-        } => {
-            let declaration = callees.get(&func.0)?;
-            let parameters = call_operand_parameters(declaration, args.len(), *spread)?;
-            let (receiver, operands) = match args.split_first() {
-                Some((receiver, operands)) if passes_receiver(declaration) => {
-                    (Some(*receiver), operands)
-                }
-                _ => (None, args.as_slice()),
-            };
-            Some(BoundCall {
-                contract: Contract::Declared(declaration),
-                receiver,
-                operands: operand_list(operands, &parameters),
-            })
-        }
+        } => declared_call(callees.get(&func.0)?, args, *spread),
         MirInstr::CallIndirect {
             callee,
             args,
             instantiated_contract,
             spread: None,
             ..
-        } => {
-            let signature = function_signature(
+        } => signature_call(
+            function_signature(
                 instantiated_contract
                     .as_ref()
                     .or_else(|| reg_types.get(&callee.0))?,
-            )?;
-            let contract = Contract::Signature(signature);
-            let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
-            Some(BoundCall {
-                contract,
-                receiver: None,
-                operands: operand_list(args, &parameters),
-            })
-        }
+            )?,
+            args,
+        ),
         MirInstr::MethodCall {
             recv,
             resolved: Some(callee),
@@ -1374,6 +1385,53 @@ fn bound_call<'i>(
             })
         }
     }
+}
+
+/// A direct call of the function `declaration` declares, passing `args`,
+/// its spread operand at `spread`, bound as [`bound_call`] binds a `call`.
+fn declared_call<'i>(
+    declaration: &'i MirFunctionDeclaration,
+    args: &'i [Reg],
+    spread: Option<usize>,
+) -> Option<BoundCall<'i>> {
+    let parameters = call_operand_parameters(declaration, args.len(), spread)?;
+    let (receiver, operands) = match args.split_first() {
+        Some((receiver, operands)) if passes_receiver(declaration) => (Some(*receiver), operands),
+        _ => (None, args),
+    };
+    Some(BoundCall {
+        contract: Contract::Declared(declaration),
+        receiver,
+        operands: operand_list(operands, &parameters),
+    })
+}
+
+/// A call through a value of the function type `signature`, passing
+/// `args`, bound as [`bound_call`] binds a `call.indirect`.
+fn signature_call<'i>(signature: &'i FuncTy, args: &'i [Reg]) -> Option<BoundCall<'i>> {
+    let contract = Contract::Signature(signature);
+    let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
+    Some(BoundCall {
+        contract,
+        receiver: None,
+        operands: operand_list(args, &parameters),
+    })
+}
+
+/// Registers standing for the positions of `operands` operands, operand
+/// `i` register `i`, for a binding read by position.
+fn operand_positions(operands: usize) -> Vec<Reg> {
+    (0..operands)
+        .map(|position| Reg(u32::try_from(position).unwrap_or(u32::MAX)))
+        .collect()
+}
+
+/// The positions [`operand_positions`]' `registers` stand for.
+fn registers_to_positions(registers: &[Reg]) -> Vec<usize> {
+    registers
+        .iter()
+        .map(|register| register.0 as usize)
+        .collect()
 }
 
 /// The function type a callee of type `ty` is called by, through any

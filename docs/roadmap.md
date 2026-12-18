@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3303**.
+Next free ID: **R3304**.
 
 ## Ordered Work
 
@@ -1315,20 +1315,37 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3235 The inliner prices and splices a callee on MIR alone**
+- [ ] **R3303 The inliner's call-graph walk and its splice of a straight-line
+  callee run on MIR alone**
 
-  Slice W1.11 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `inline_cost` and the splice of a straight-line callee from
-    `crates/mojito-analysis/src/analysis/inline_parametric/splice.rs`.
-  - The splice clones the callee's region with Pliron's `clone_region_into`,
-    as upstream's inliner clones it, and locates each op at the call site as
-    today's does.
+  Slice W1.11b of `docs/pliron-backend-pivot-plan.md`, slices 6 to 11 of the
+  R3235 plan.
+  - Move `bottom_up_order`'s walk of strongly connected components
+    (`pre_elaboration.rs`) into `mojito-mir`, so both copies share it.
+  - Port upstream's `inlineRegion` (`InliningUtils.cpp`) as
+    `transforms/inlining_utils.rs`. It builds an `hlcf.loop` labeled
+    `inlined_cf_scope`, clones each op of the callee's one block with
+    `clone_operation` through an `IrMapping` seeded with the call's
+    operands, rewrites each `hlcf.return` as an `hlcf.break`, and folds a
+    single-exit scope (`foldTrivialLoop`).
+  - Do not clone with `clone_region_into`: it maps the block's arguments
+    afresh over the seed, which is upstream's `takeBody` path.
+  - Port `AutomaticInline` as `transforms/automatic_inline.rs`: the walk,
+    `canInlineCallee`, `shouldInlineCallee` over
+    `transforms::inline_cost`, and the nested pipeline of the 13 ported
+    passes.
+  - MIR's concrete splice takes a direct `call` only, since upstream's call
+    graph holds no other edge.
   - The harness lists by name each `tests/mir_passes/automatic-inline` case
     whose splice needs a region, an early return, or an error edge. R3236
     (W1.12) empties the list.
-  - Done when every callee of the chosen fixtures costs what it costs on MIR
-    and every case not on that list is spliced alike.
-  - Depends on R3226 (W1.2).
+  - `ref_result_pointer_binder_inlined` holds a generic body, which
+    `automatic-inline` never meets. Give its point a concrete case, or move
+    it to a directory whose pass runs before elaboration.
+  - Upstream's `AutomaticInline` erases a function inlined at every call site
+    (`isFunctionDead`), and neither copy does. Add that to R3237.
+  - Done when every case not on the list matches through the dialects.
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 - [ ] **R3236 The inliner's splice of a callee with regions, early returns,
@@ -1341,17 +1358,17 @@ track.
     edges of a raising callee.
   - Done when every `tests/mir_passes/automatic-inline` case is spliced
     alike, with no list left.
-  - Depends on R3235 (W1.11).
+  - Depends on R3303 (W1.11b).
   - Model: Fable, Planned.
 
 - [ ] **R3237 `automatic-inline` runs on MIR alone, so the dialect path
   cannot import its module above it**
 
   Slice W1.13 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `crates/mojito-analysis/src/analysis/automatic_inline.rs`: the
-    bottom-up walk of the call graph, the nested
-    `AUTOMATIC_INLINE_PIPELINE`, and `always-inline`, which runs in its
-    place with the pre-elaboration passes off.
+  - Port `always-inline` from
+    `crates/mojito-analysis/src/analysis/automatic_inline.rs`, which runs in
+    `automatic-inline`'s place with the pre-elaboration passes off. R3303
+    (W1.11b) ports the walk and the nested pipeline.
   - Record the heap peak and the pass's time on `trait_defaults` ×16 in
     `docs/notes/dialect-lowering.md`. Pliron's op arena doubles at 262,144
     ops, and that input already peaks near 249,000.
@@ -1359,7 +1376,7 @@ track.
     each dead instance before the inliner.
   - Done when its 13 cases match through the dialects and the import sits
     above it, with the object files unchanged.
-  - Depends on R3233 (W1.9), R3234 (W1.10), R3236 (W1.12).
+  - Depends on R3236 (W1.12).
   - Model: Fable, Planned.
 
 - [ ] **R3238 The passes between the elaborator and the inliner run on MIR
@@ -1694,6 +1711,11 @@ track.
   - Port `inline_parametric.rs` (`crates/mojito-analysis/src/analysis`):
     which calls it admits, and the substitution of the callee's parameters,
     on the splice R3236 (W1.12) ported.
+  - Port the price of a body before elaboration, which
+    `transforms::inline_cost` refuses: the fresh-splice surcharge,
+    `open_condition` and `closed_condition`, `untouched_slots`,
+    `register_results`, `binder_rebinds`, and the value offset
+    (`inline_parametric/splice.rs`).
   - The harness lists by name each case with a package callee. R3261 (W2.4)
     empties the list.
   - Done when every `tests/mir_passes/inline-parametric` case with only

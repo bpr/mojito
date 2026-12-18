@@ -54,6 +54,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 pub mod aggregate_parts;
 pub mod core;
 pub mod fold;
+pub mod inline_cost;
 mod ir;
 pub use ir::*;
 pub mod read_only_memory;
@@ -72,11 +73,12 @@ pub use call_addresses::{
     address_parameters, address_parameters_of, addressed_operand, addressed_receiver,
     addressed_registers, by_address_parameter, by_address_receiver, call_by_address_operands,
     call_operand_parameters, is_initializer, load_register_passable_operands,
-    method_operand_parameters, names_initializer, owned_in_memory, owned_operands,
-    parameter_bindings, parameter_bindings_of, passes_receiver, passes_result_slot,
-    read_addressed_operands, receiver_value_ty, requirement_by_address_parameter,
-    requirement_by_address_receiver, requirement_operand_parameters, signature_by_address_operands,
-    signature_operand_parameters, store_owned_in_memory_operands, subscript_operand_parameters,
+    method_operand_parameters, names_initializer, owned_in_memory, owned_operand_positions,
+    owned_operands, owned_signature_operand_positions, parameter_bindings, parameter_bindings_of,
+    passes_receiver, passes_result_slot, read_addressed_operands, receiver_value_ty,
+    requirement_by_address_parameter, requirement_by_address_receiver,
+    requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
+    store_owned_in_memory_operands, subscript_operand_parameters,
     subscript_requirement_operand_parameters,
 };
 mod call_operands;

@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The inliner's price of a callee has a copy over a `kgen.func` that gives
+  each function what MIR's price gives its body, both reading one shared
+  rule, for `automatic-inline` to move to the dialects. The
+  `automatic-inline` goldens now compute on `!kgen.simd` lanes, declare
+  the `print` they call, and call a method directly, so the dialects can
+  import them (R3235).
+
 - `stack-reuse` has a copy over the dialects' ops that leaves each of its
   pass goldens as MIR's does, sharing with it which array constants become
   globals, for the lowering through the dialects to run once the inliner

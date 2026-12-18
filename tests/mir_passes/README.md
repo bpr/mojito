@@ -27,7 +27,16 @@ does a listed one whose pass has been ported.
 
 A case must be one the dialects can import: a built-in operator takes
 `!kgen.simd` lanes (`kgen_simd { … }`), not the `Int` struct, and every
-callee has a `decls` row. An error case (`<case>.error`) has no dialect
+callee has a `decls` row and a body, as the elaborator leaves every concrete
+callee (a `print` a case keeps as a call is declared `inline: never`). A
+method is called by a direct `call` of it, receiver first, as the
+elaborator leaves a resolved method call.
+
+Each case of the inliner's directory, `automatic-inline`, is also imported,
+checked to export as it came, and priced function by function on its
+`kgen.func` as MIR prices its body (`dialect_price::<pass>::<case>`,
+`mojito::dialect::transforms::inline_cost`). A case holding a generic body,
+which no concrete program does, is not priced. An error case (`<case>.error`) has no dialect
 trial: its input never reaches the pass, as `mlir-opt
 -verify-diagnostics` checks the verifier, and its MIR trial already pins
 the refusal.

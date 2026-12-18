@@ -26,6 +26,7 @@ use super::pre_elaboration::{BodyPass, CallGraphPass, Callees, Cycles};
 use super::simplify_cf::SIMPLIFY_CF;
 use super::sroa::SROA;
 use super::stack_reuse::STACK_REUSE;
+pub use mojito_mir::mir::inline_cost::AUTOMATIC_INLINE_SIZE_BOUND;
 use mojito_mir::mir::{MirDeclarations, MirFunction};
 
 pub const AUTOMATIC_INLINE: CallGraphPass = CallGraphPass {
@@ -56,18 +57,6 @@ pub const ALWAYS_INLINE: CallGraphPass = CallGraphPass {
         inline_calls(name, function, declarations, callees, Admission::Mandatory)
     },
 };
-
-/// The [`inline_cost`] from which an undecorated callee keeps its calls.
-///
-/// Upstream's `shouldInlineCallee` compares `getNumOperations`, every op
-/// of the callee after its nested pipeline, against `getInlineThreshold`'s
-/// 50 at `-O3`, its default level; `inline_cost` leaves out the three
-/// operations every body holds there, as [`INLINE_SIZE_BOUND`] does for
-/// `InlineParametric`'s 35.
-///
-/// [`inline_cost`]: super::inline_parametric::inline_cost
-/// [`INLINE_SIZE_BOUND`]: super::inline_parametric::INLINE_SIZE_BOUND
-pub const AUTOMATIC_INLINE_SIZE_BOUND: usize = 47;
 
 /// The function pipeline upstream's `AutomaticInline` nests, in order, as
 /// Mojito adopts it.

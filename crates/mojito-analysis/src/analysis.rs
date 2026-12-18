@@ -37,7 +37,9 @@ use drop_values::*;
 use drops::*;
 pub use duplicate_functions::{ELIMINATE_DUPLICATE_FUNCTIONS, eliminate_duplicate_functions};
 pub use hoist_trivial_invariants::{HOIST_TRIVIAL_INVARIANTS, hoist_trivial_invariants};
-pub use inline_parametric::{INLINE_PARAMETRIC, inline_parametric, is_inlined_before_elaboration};
+pub use inline_parametric::{
+    INLINE_PARAMETRIC, inline_cost, inline_parametric, is_inlined_before_elaboration,
+};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use interior::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
