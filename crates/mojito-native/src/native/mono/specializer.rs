@@ -3321,94 +3321,101 @@ impl<'a> Specializer<'a> {
         reg_types: &HashMap<u32, Ty>,
         block: &mut MirBlock,
     ) -> Result<(), MonoError> {
+        for instruction in &mut block.instrs {
+            self.name_nested_value(owner, reg_types, instruction)?;
+            for region in mojito_mir::mir::instruction_regions_mut(instruction) {
+                self.instantiate_nested_bodies(owner, reg_types, region)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::instantiate_nested_bodies`] at the one `instruction`, a
+    /// constant or closure naming a body nested in `owner`; any other is
+    /// left.
+    pub(super) fn name_nested_value(
+        &mut self,
+        owner: &str,
+        reg_types: &HashMap<u32, Ty>,
+        instruction: &mut MirInstr,
+    ) -> Result<(), MonoError> {
         // A clone without unused arguments declares its generator's
         // nested bodies.
         let generator = mojito_symbol::symbol::removed_argument_generator(owner);
-        for instruction in &mut block.instrs {
-            match &mut **instruction {
-                MirInstr::Const {
-                    dest,
-                    k:
-                        Const::FunctionInstance {
-                            function: target,
-                            arguments,
-                            receiver: None,
-                        },
-                } if self.is_nested(target)
-                    && reg_types
-                        .get(&dest.0)
-                        .is_some_and(|ty| matches!(ty.kind(), TyKind::GenericFunc(_)))
-                    && self.nested_application_scope(target).len() == arguments.len() =>
-                {
-                    let mut generator = target.clone();
-                    self.apply_nested_generator(owner, &mut generator, arguments)?;
-                    **instruction = MirInstr::Const {
-                        dest: *dest,
-                        k: Const::Function(generator),
-                    };
-                }
-                // A bracket binding a generic nested body's own parameters
-                // (`inner[1]`, or only its origin binders as in
-                // `borrow[origin_of(x)]`) makes the closure of that instance.
-                MirInstr::MakeClosure {
-                    function: target,
-                    arguments,
-                    ..
-                } if !arguments.is_empty()
-                    && self
-                        .declarations
-                        .get(target.as_str())
-                        .is_some_and(|declaration| {
-                            declaration.enclosing.as_deref() == Some(generator)
-                        }) =>
-                {
-                    *target = SymbolRef::new(self.nested_value_instance(owner, target, arguments)?);
-                    arguments.clear();
-                }
-                MirInstr::MakeClosure {
-                    function: target, ..
-                }
-                | MirInstr::Const {
-                    k: Const::Function(target),
-                    ..
-                } if self
-                    .declarations
-                    .get(target.as_str())
-                    .is_some_and(|declaration| {
-                        declaration.enclosing.as_deref() == Some(generator)
-                            && declaration.argument_binders().next().is_none()
-                    }) =>
-                {
-                    let (bindings, arguments) =
-                        self.nested_bindings(target, &self.enclosing, false)?;
-                    *target = SymbolRef::new(self.enqueue(target, bindings, arguments)?);
-                }
-                MirInstr::MakeClosure {
-                    function: target, ..
-                }
-                | MirInstr::Const {
-                    k: Const::Function(target),
-                    ..
-                } if self
+        match instruction {
+            MirInstr::Const {
+                dest,
+                k:
+                    Const::FunctionInstance {
+                        function: target,
+                        arguments,
+                        receiver: None,
+                    },
+            } if self.is_nested(target)
+                && reg_types
+                    .get(&dest.0)
+                    .is_some_and(|ty| matches!(ty.kind(), TyKind::GenericFunc(_)))
+                && self.nested_application_scope(target).len() == arguments.len() =>
+            {
+                let mut generator = target.clone();
+                self.apply_nested_generator(owner, &mut generator, arguments)?;
+                *instruction = MirInstr::Const {
+                    dest: *dest,
+                    k: Const::Function(generator),
+                };
+            }
+            // A bracket binding a generic nested body's own parameters
+            // (`inner[1]`, or only its origin binders as in
+            // `borrow[origin_of(x)]`) makes the closure of that instance.
+            MirInstr::MakeClosure {
+                function: target,
+                arguments,
+                ..
+            } if !arguments.is_empty()
+                && self
                     .declarations
                     .get(target.as_str())
                     .is_some_and(|declaration| {
                         declaration.enclosing.as_deref() == Some(generator)
                     }) =>
-                {
-                    let (bindings, arguments) =
-                        self.nested_bindings(target, &self.enclosing, false)?;
-                    if arguments.is_empty() && bindings.self_instance.is_none() {
-                        continue;
-                    }
+            {
+                *target = SymbolRef::new(self.nested_value_instance(owner, target, arguments)?);
+                arguments.clear();
+            }
+            MirInstr::MakeClosure {
+                function: target, ..
+            }
+            | MirInstr::Const {
+                k: Const::Function(target),
+                ..
+            } if self
+                .declarations
+                .get(target.as_str())
+                .is_some_and(|declaration| {
+                    declaration.enclosing.as_deref() == Some(generator)
+                        && declaration.argument_binders().next().is_none()
+                }) =>
+            {
+                let (bindings, arguments) = self.nested_bindings(target, &self.enclosing, false)?;
+                *target = SymbolRef::new(self.enqueue(target, bindings, arguments)?);
+            }
+            MirInstr::MakeClosure {
+                function: target, ..
+            }
+            | MirInstr::Const {
+                k: Const::Function(target),
+                ..
+            } if self
+                .declarations
+                .get(target.as_str())
+                .is_some_and(|declaration| declaration.enclosing.as_deref() == Some(generator)) =>
+            {
+                let (bindings, arguments) = self.nested_bindings(target, &self.enclosing, false)?;
+                if !arguments.is_empty() || bindings.self_instance.is_some() {
                     *target = SymbolRef::new(self.nested_generator(target, bindings, &arguments));
                 }
-                instruction => {
-                    for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-                        self.instantiate_nested_bodies(owner, reg_types, region)?;
-                    }
-                }
             }
+            _ => {}
         }
         Ok(())
     }
@@ -3459,17 +3466,28 @@ impl<'a> Specializer<'a> {
             for region in mojito_mir::mir::instruction_regions_mut(instruction) {
                 self.name_function_value_instances(owner, region)?;
             }
-            if let MirInstr::Const { k, .. } = &mut **instruction
-                && let Const::FunctionInstance {
-                    function,
-                    arguments,
-                    receiver,
-                } = k
-            {
-                let instance =
-                    self.function_value_instance(owner, function, arguments, receiver.as_ref())?;
-                *k = Const::Function(SymbolRef::new(instance));
-            }
+            self.name_function_value(owner, instruction)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::name_function_value_instances`] at the one `instruction`, a
+    /// generic function's value; any other is left.
+    pub(super) fn name_function_value(
+        &mut self,
+        owner: &str,
+        instruction: &mut MirInstr,
+    ) -> Result<(), MonoError> {
+        if let MirInstr::Const { k, .. } = instruction
+            && let Const::FunctionInstance {
+                function,
+                arguments,
+                receiver,
+            } = k
+        {
+            let instance =
+                self.function_value_instance(owner, function, arguments, receiver.as_ref())?;
+            *k = Const::Function(SymbolRef::new(instance));
         }
         Ok(())
     }
@@ -3558,7 +3576,7 @@ impl<'a> Specializer<'a> {
     /// inflated function type's callee) as that generator under the
     /// instance they spell ([`Self::nested_generator`]), its own arguments
     /// left for the call to bind.
-    fn apply_nested_generator(
+    pub(super) fn apply_nested_generator(
         &mut self,
         owner: &str,
         target: &mut SymbolRef,
@@ -4279,52 +4297,15 @@ impl<'a> Specializer<'a> {
                         *target = SymbolRef::new(contract);
                     }
                 }
-                // A retained callable names its lifted body on the
-                // instruction; enqueue it so the reachable graph carries
-                // the compiled target the thunk will call. A body nested
-                // in this one already names its instance
-                // ([`Self::instantiate_nested_bodies`]). A generic nested
-                // `def` is no body of its own: each call site binding its
-                // parameters enqueues an instance.
-                MirInstr::MakeClosure {
-                    function: target, ..
-                }
+                site @ (MirInstr::MakeClosure { .. }
                 | MirInstr::Const {
-                    k: Const::Function(target),
-                    ..
-                } => {
-                    if let Some(instance) = self.enqueue_function_value(target)? {
-                        *target = SymbolRef::new(instance);
-                    }
-                }
-                // A closed constant's function symbols (an `OptionalReg`
-                // of a function, frozen, or a pack of callables' static
-                // array) are function values the instance reaches, each
-                // named at its instance.
-                MirInstr::Const {
-                    k: Const::Value(value),
+                    k: Const::Function(_) | Const::Value(_),
                     ..
                 }
                 | MirInstr::GlobalConstant {
-                    value: Const::Value(value),
+                    value: Const::Value(_),
                     ..
-                } => value.visit_func_symbols_mut(&mut |target| {
-                    if target.is_bare() && !self.is_nested(&target.symbol) {
-                        if let Some(instance) = self.enqueue_function_value(&target.symbol)? {
-                            target.symbol = SymbolRef::new(instance);
-                        }
-                        Ok::<_, MonoError>(())
-                    } else {
-                        let instance = self.function_value_instance(
-                            owner,
-                            &target.symbol,
-                            &target.arguments,
-                            None,
-                        )?;
-                        *target = FuncSymbolRef::bare(instance);
-                        Ok(())
-                    }
-                })?,
+                }) => self.name_reached_value(owner, site)?,
                 // A value-parameter read (`Self.length`) resolves to
                 // the bound constant carried by the receiver instance's
                 // type arguments — the VM's `get_field` value-parameter
@@ -4568,6 +4549,63 @@ impl<'a> Specializer<'a> {
         }
         self.enqueue(target, self.base_bindings(), Vec::new())
             .map(Some)
+    }
+
+    /// Name the instance the function value `instruction` reaches, as
+    /// [`Self::rewrite_blocks`] names each: a retained callable names its
+    /// lifted body on the instruction, enqueued so the reachable graph
+    /// carries the compiled target the thunk will call. A body nested in
+    /// this one already names its instance
+    /// ([`Self::instantiate_nested_bodies`]). A generic nested `def` is no
+    /// body of its own: each call site binding its parameters enqueues an
+    /// instance. A closed constant's function symbols (an `OptionalReg` of
+    /// a function, frozen, or a pack of callables' static array) are
+    /// function values the instance reaches, each named at its instance.
+    /// Any other instruction is left.
+    pub(super) fn name_reached_value(
+        &mut self,
+        owner: &str,
+        instruction: &mut MirInstr,
+    ) -> Result<(), MonoError> {
+        match instruction {
+            MirInstr::MakeClosure {
+                function: target, ..
+            }
+            | MirInstr::Const {
+                k: Const::Function(target),
+                ..
+            } => {
+                if let Some(instance) = self.enqueue_function_value(target)? {
+                    *target = SymbolRef::new(instance);
+                }
+                Ok(())
+            }
+            MirInstr::Const {
+                k: Const::Value(value),
+                ..
+            }
+            | MirInstr::GlobalConstant {
+                value: Const::Value(value),
+                ..
+            } => value.visit_func_symbols_mut(&mut |target| {
+                if target.is_bare() && !self.is_nested(&target.symbol) {
+                    if let Some(instance) = self.enqueue_function_value(&target.symbol)? {
+                        target.symbol = SymbolRef::new(instance);
+                    }
+                    Ok::<_, MonoError>(())
+                } else {
+                    let instance = self.function_value_instance(
+                        owner,
+                        &target.symbol,
+                        &target.arguments,
+                        None,
+                    )?;
+                    *target = FuncSymbolRef::bare(instance);
+                    Ok(())
+                }
+            }),
+            _ => Ok(()),
+        }
     }
 
     /// The signature of the output instance `name`, read from the

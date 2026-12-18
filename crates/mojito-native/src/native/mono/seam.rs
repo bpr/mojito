@@ -493,16 +493,22 @@ impl Specializer<'_> {
         callee: &str,
         facts: &CallFacts,
     ) -> Result<DirectBinding, MonoError> {
-        let enclosing = self.enclosing.clone();
+        // A generic nested body's generator, under the instance or the
+        // unrolled region copy it is declared in, binds as its template
+        // under that scope's bindings.
+        let (callee, scope) = match self.nested_generators.get(callee) {
+            Some((template, bindings)) => (template.clone(), bindings.clone()),
+            None => (callee.to_string(), self.enclosing.clone()),
+        };
         let closed = self.closing(|this| {
             let (target, bindings, arguments) = this.answering(owner, |this| {
                 this.infer_call(
                     owner,
-                    callee,
+                    &callee,
                     facts.receiver.as_ref(),
                     &facts.param_args,
                     &facts.instantiated,
-                    Some(&enclosing),
+                    Some(&scope),
                     facts.spelled.as_ref(),
                 )
             })?;
@@ -513,6 +519,142 @@ impl Specializer<'_> {
         Ok(match closed {
             Closed::Value(binding) => binding,
             Closed::Blocked(blocker) => DirectBinding::Blocked(blocker),
+        })
+    }
+
+    /// Bind the direct call of `callee`, a body nested in `owner`'s
+    /// `comptime for` region, in the clone `iteration` binds, as `mono`
+    /// names each region copy's call ([`Self::region_reference`]): the
+    /// instance of a body of no parameters of its own, `reduced` when the
+    /// call stops passing its unused arguments, or a generic body's
+    /// generator under the copy, bound from `facts`
+    /// ([`Self::bind_direct_call`]). `None` when `callee` is no such body
+    /// or `iteration` leaves its region's binders open.
+    pub(in crate::native) fn bind_region_call(
+        &mut self,
+        owner: &str,
+        callee: &str,
+        facts: &CallFacts,
+        iteration: &Bindings,
+    ) -> Result<Option<DirectBinding>, MonoError> {
+        let named = self.closing(|this| {
+            let mut target = SymbolRef::new(callee);
+            let reduced = this.region_reference(owner, &mut target, true, iteration)?;
+            Ok(reduced.map(|reduced| (target.to_string(), reduced)))
+        })?;
+        match named {
+            Closed::Blocked(blocker) => Ok(Some(DirectBinding::Blocked(blocker))),
+            Closed::Value(None) => Ok(None),
+            Closed::Value(Some((generator, _)))
+                if self.nested_generators.contains_key(&generator) =>
+            {
+                self.bind_direct_call(owner, &generator, facts).map(Some)
+            }
+            Closed::Value(Some((instance, reduced))) => {
+                Ok(Some(DirectBinding::Bound { instance, reduced }))
+            }
+        }
+    }
+
+    /// Bind the direct call of the nested body `callee` a `def(...)`
+    /// bound's `__call__` on its inflated function type makes in `owner`,
+    /// as `mono`'s `call` rewrite binds it: its leading solved arguments,
+    /// over the view of its declared list its generator scope binds, apply
+    /// its generator to the instance it is declared in
+    /// ([`Self::apply_nested_generator`]), and the call binds that
+    /// generator from the rest ([`Self::bind_direct_call`]).
+    ///
+    /// # Errors
+    ///
+    /// A callee binding fewer arguments than its enclosing binders, or a
+    /// binding that fails, as `mono` raises them.
+    pub(in crate::native) fn bind_nested_bound_call(
+        &mut self,
+        owner: &str,
+        callee: &str,
+        facts: &CallFacts,
+    ) -> Result<DirectBinding, MonoError> {
+        let applied = self.closing(|this| {
+            let mut instantiated = facts.instantiated.clone();
+            if let Some(declaration) = this.declarations.get(callee) {
+                instantiated =
+                    ParamDecl::argument_view_arguments(&declaration.param_decls, &instantiated);
+            }
+            let mut generator = SymbolRef::new(callee);
+            this.apply_nested_generator(owner, &mut generator, &mut instantiated)?;
+            Ok((generator.to_string(), instantiated))
+        })?;
+        match applied {
+            Closed::Blocked(blocker) => Ok(DirectBinding::Blocked(blocker)),
+            Closed::Value((generator, instantiated)) => self.bind_direct_call(
+                owner,
+                &generator,
+                &CallFacts {
+                    instantiated,
+                    ..facts.clone()
+                },
+            ),
+        }
+    }
+
+    /// Name the instances the function value `instruction` of `owner` names
+    /// in the clone `iteration` binds, as `mono` names it: a body nested in
+    /// a `comptime for` region under the copy's iteration
+    /// ([`Self::region_reference`]), then a body nested in `owner` under
+    /// its instance ([`Self::name_nested_value`]), then a generic
+    /// function's value at its bracket's arguments
+    /// ([`Self::name_function_value`]), then a concrete body or a closed
+    /// constant's symbols ([`Self::name_reached_value`]). `reg_types` types
+    /// its result. Answers the instruction renamed, and each instance it
+    /// now names.
+    ///
+    /// # Errors
+    ///
+    /// A binding that fails, as `mono` raises it.
+    pub(in crate::native) fn name_value(
+        &mut self,
+        owner: &str,
+        instruction: &MirInstr,
+        reg_types: &HashMap<u32, Ty>,
+        iteration: &Bindings,
+    ) -> Result<Closed<(MirInstr, Vec<String>)>, MonoError> {
+        self.closing(|this| {
+            let mut named = instruction.clone();
+            if let MirInstr::MakeClosure {
+                function: target, ..
+            }
+            | MirInstr::Const {
+                k: Const::Function(target),
+                ..
+            } = &mut named
+            {
+                this.region_reference(owner, target, false, iteration)?;
+            }
+            this.name_nested_value(owner, reg_types, &mut named)?;
+            this.name_function_value(owner, &mut named)?;
+            this.name_reached_value(owner, &mut named)?;
+            let mut symbols = Vec::new();
+            match &mut named {
+                MirInstr::MakeClosure { function, .. }
+                | MirInstr::Const {
+                    k: Const::Function(function),
+                    ..
+                } => symbols.push(function.to_string()),
+                MirInstr::Const {
+                    k: Const::Value(value),
+                    ..
+                }
+                | MirInstr::GlobalConstant {
+                    value: Const::Value(value),
+                    ..
+                } => value.visit_func_symbols_mut(&mut |target| {
+                    symbols.push(target.symbol.to_string());
+                    Ok::<_, MonoError>(())
+                })?,
+                _ => {}
+            }
+            symbols.retain(|symbol| this.instance_names.contains_key(symbol));
+            Ok((named, symbols))
         })
     }
 

@@ -142,6 +142,19 @@
 //! `processCallOp` reaches it (`concretizeCallee`, `KGENOps.cpp:769`); the
 //! gap is R3324.
 //!
+//! A function value is named at its instance where the walk reaches it,
+//! as upstream's `processParamConstantOp` (`:649`) concretizes each bound
+//! symbol within a value (`concretizeSymbolsWithin`, `:598`), by `mono`'s
+//! own per-site steps in `mono`'s order ([`function_values`]): a
+//! `kgen.param_constant` naming a function, a `pop.global_constant`'s
+//! symbols, and a `mojito.closure_make`'s callee. Each instance named is a
+//! reference of the instance, which is refused once that one is. A direct
+//! call of a body nested in the template binds under the instance, one
+//! nested in a `comptime for`'s region under its clone's iteration, and a
+//! generic nested body's generator as its template under that scope.
+//! Upstream promotes a nested `def` to a function of the module instead
+//! (R1431), whose value is its symbol's constant, not a closure (R1947).
+//!
 //! Once every instance is built, each call of an instance whose declaration
 //! passes its result in a slot is rewritten to pass one, as upstream's
 //! `LowerArgConventions` rewrites a call by its concrete callee
@@ -182,7 +195,7 @@ use mojito_dialect::kgen::types::DeferredType;
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::kgen::variant::VariantCreateOp;
 use mojito_dialect::location::{fused_location, value_location};
-use mojito_dialect::mojito::aggregate::FieldGetOp;
+use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use mojito_dialect::mojito::call::{CallAttr, CallMethodOp, export_param_args};
 use mojito_dialect::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_ORDERING_FORM,
@@ -251,6 +264,7 @@ use crate::native::mono::{
 };
 
 mod by_parts;
+mod function_values;
 mod initializers;
 mod method_calls;
 mod spreads;
@@ -307,15 +321,8 @@ pub enum Construct {
     /// literals, a receiver of no nominal type, a method with no body, or
     /// a result adapter's postlude that opens or enters an arm.
     MethodCallShape,
-    /// A `kgen.call` of a function nested in another.
-    CallNested,
     /// A `kgen.call_indirect`.
     CallIndirect,
-    /// A `mojito.closure_make`.
-    Closure,
-    /// A constant naming a function, or a `pop.global_constant` holding
-    /// one.
-    FunctionValue,
     /// A `kgen.call` of a generator without its unused arguments, whose
     /// call drops the arguments that bound them, and that generator's
     /// instance.
@@ -348,17 +355,14 @@ pub enum Construct {
 
 impl Construct {
     /// Every construct, in owner order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 17] = [
         Self::ParameterConstant,
         Self::SubstitutedType,
         Self::ParameterAttribute,
         Self::CallParamRegister,
         Self::Rebind,
         Self::MethodCallShape,
-        Self::CallNested,
         Self::CallIndirect,
-        Self::Closure,
-        Self::FunctionValue,
         Self::CallRemovedArgument,
         Self::CalleeRemovedForwards,
         Self::DropByParts,
@@ -383,10 +387,7 @@ impl Construct {
             Self::CallParamRegister => "call-param-register",
             Self::Rebind => "rebind",
             Self::MethodCallShape => "method-call-shape",
-            Self::CallNested => "call-nested",
             Self::CallIndirect => "call-indirect",
-            Self::Closure => "closure",
-            Self::FunctionValue => "function-value",
             Self::CallRemovedArgument => "call-removed-argument",
             Self::CalleeRemovedForwards => "callee-removed-forwards",
             Self::GeneratorImport => "generator-import",
@@ -402,7 +403,7 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::CallNested | Self::CallIndirect | Self::Closure | Self::FunctionValue => "W1.24",
+            Self::CallIndirect => "W1.24b",
             Self::CallRemovedArgument | Self::CalleeRemovedForwards => "W1.25",
             Self::ParameterConstant
             | Self::DropByParts
@@ -498,7 +499,9 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
             | Site::PointerConvert
             | Site::Lifecycle(_)
             | Site::Destroy(_)
-            | Site::Initializer(_) => {}
+            | Site::Initializer(_)
+            | Site::GlobalConstant(_)
+            | Site::Closure(_) => {}
         }
     }
     found
@@ -585,7 +588,7 @@ fn build(
         calls: Vec::new(),
         types: HashMap::new(),
         lifecycle: Vec::new(),
-        members: Vec::new(),
+        references: Vec::new(),
         next_register: None,
         constructions: Vec::new(),
         pending: Vec::new(),
@@ -598,7 +601,7 @@ fn build(
         template,
         refusals: found,
         calls,
-        members,
+        references,
         ..
     } = instance;
     let made = made?;
@@ -611,7 +614,7 @@ fn build(
                 template,
                 op,
                 calls,
-                members,
+                references,
             });
         }
         None => shared.refusals.extend(found),
@@ -631,9 +634,14 @@ enum Site {
     /// operator on a struct, which the elaborator binds as the method call
     /// it is (`processCallOp`).
     MethodCall(Ptr<Operation>),
-    /// A `kgen.param_constant` holding a parameter expression
-    /// (`processParamConstantOp`).
+    /// A `kgen.param_constant` holding a parameter expression or naming a
+    /// function (`processParamConstantOp`).
     Constant(ParamConstantOp),
+    /// A `pop.global_constant` whose closed value names a function, each
+    /// symbol named at its instance (`concretizeSymbolsWithin`).
+    GlobalConstant(GlobalConstantOp),
+    /// A `mojito.closure_make`, whose callee is named at its instance.
+    Closure(ClosureMakeOp),
     /// A `kgen.param_assert` (`processParamAssertOp`).
     Assert(ParamAssertOp),
     /// An `hlcf.comptime_if` (`processComptimeIfOp`).
@@ -711,8 +719,9 @@ struct Instantiation<'e, 'a, 's, 'g> {
     /// order.
     lifecycle: Vec<Ptr<Operation>>,
     /// Each lifecycle member a `kgen.variant_create` of the instance names,
-    /// which it references as a call does its callee.
-    members: Vec<String>,
+    /// and each instance a function value, a global constant, or a closure
+    /// of it names, which it references as a call does its callee.
+    references: Vec<String>,
     /// The register the next construction counts from, once one is built
     /// or a `comptime if` spliced ([`Self::prime_registers`]).
     next_register: Option<u32>,
@@ -758,18 +767,19 @@ struct Accepted {
     template: String,
     op: Ptr<Operation>,
     calls: Vec<(CallOp, String)>,
-    /// The lifecycle members its variant ops name.
-    members: Vec<String>,
+    /// The lifecycle members its variant ops name, and the instances its
+    /// function values, global constants, and closures name.
+    references: Vec<String>,
 }
 
 impl Accepted {
-    /// Every instance it references: each call's callee and each member a
-    /// variant op names.
-    fn references(&self) -> impl Iterator<Item = &String> {
+    /// Every instance it references: each call's callee, each member a
+    /// variant op names, and each instance a function value names.
+    fn referenced(&self) -> impl Iterator<Item = &String> {
         self.calls
             .iter()
             .map(|(_, callee)| callee)
-            .chain(&self.members)
+            .chain(&self.references)
     }
 }
 
@@ -1007,7 +1017,7 @@ impl Instantiation<'_, '_, '_, '_> {
                     .as_deref()
                     .map(|member| member_symbol(self.ctx, member)),
             );
-            self.members.extend(member);
+            self.references.extend(member);
         }
         let (mut destroys, named): (Vec<_>, Vec<_>) = named
             .into_iter()
@@ -1439,6 +1449,10 @@ impl Instantiation<'_, '_, '_, '_> {
                         self.process_attributes(inner, bindings)?;
                     }
                 }
+                Site::GlobalConstant(global) => {
+                    self.process_global_constant(global, bindings)?;
+                }
+                Site::Closure(closure) => self.process_closure(closure, bindings)?,
                 Site::Assert(assert) => self.process_assert(assert, bindings)?,
                 Site::ComptimeIf(op) => {
                     if self.process_comptime_if(op, bindings)? == Flow::Ends {
@@ -1662,6 +1676,9 @@ impl Instantiation<'_, '_, '_, '_> {
             )
         }) {
             Some((_, Ok(Const::Param(value)))) => value,
+            Some((_, Ok(k))) if names_function(&k) => {
+                return self.set_function_value(constant, k, bindings);
+            }
             // A closed value keeps the type its template spelled it at,
             // which the instance closes with the result's, as upstream's
             // `processParamConstantOp` retypes the attribute.
@@ -1689,6 +1706,9 @@ impl Instantiation<'_, '_, '_, '_> {
                     format!("`kgen.param_constant` of `{value}` stays open"),
                 );
                 return Ok(false);
+            }
+            Ok(Some(k)) if names_function(&k) => {
+                return self.set_function_value(constant, k, bindings);
             }
             Ok(Some(k)) => k,
         };
@@ -2136,13 +2156,6 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(());
         }
-        if self.specializer.is_nested(&callee.symbol) {
-            self.refuse(
-                Construct::CallNested,
-                format!("`kgen.call` of `{}`", callee.symbol),
-            );
-            return Ok(());
-        }
         let operands = call.call_operands(ctx);
         let out = operands
             .as_ref()
@@ -2189,13 +2202,20 @@ impl Instantiation<'_, '_, '_, '_> {
                 format!("`kgen.call` of `{}`", callee.symbol),
             );
         }
+        // A body nested in a `comptime for`'s region is named under the
+        // clone's iteration, as `mono` names each region copy's calls; any
+        // other callee, a body nested in this one among them, binds under
+        // the instance.
         let binding = self.answered(|specializer| {
-            Ok(
-                match specializer.bind_direct_call(&template, &callee.symbol, &facts)? {
-                    DirectBinding::Blocked(blocker) => Closed::Blocked(blocker),
-                    bound @ DirectBinding::Bound { .. } => Closed::Value(bound),
-                },
-            )
+            let binding =
+                match specializer.bind_region_call(&template, &callee.symbol, &facts, bindings)? {
+                    Some(binding) => binding,
+                    None => specializer.bind_direct_call(&template, &callee.symbol, &facts)?,
+                };
+            Ok(match binding {
+                DirectBinding::Blocked(blocker) => Closed::Blocked(blocker),
+                bound @ DirectBinding::Bound { .. } => Closed::Value(bound),
+            })
         })?;
         match binding {
             Err((construct, detail)) => self.refuse(
@@ -2334,10 +2354,17 @@ impl Instantiation<'_, '_, '_, '_> {
                     Construct::ParameterAttribute,
                     format!("`{name}`'s `{key}` holds `{open}`"),
                 )),
-                Ok(k) if names_function(&k) => Some((
-                    Construct::FunctionValue,
-                    format!("`{name}`'s `{key}` holds a function symbol"),
-                )),
+                Ok(k) if names_function(&k) => match self.name_global_value(k, bindings)? {
+                    Some(k) => set_closed_attribute(self.ctx, op, &key, &k)
+                        .err()
+                        .map(|detail| {
+                            (
+                                Construct::ParameterAttribute,
+                                format!("`{name}`'s `{key}` names `{k:?}`: {detail}"),
+                            )
+                        }),
+                    None => None,
+                },
                 Ok(k) => set_closed_attribute(self.ctx, op, &key, &k)
                     .err()
                     .map(|detail| {
@@ -2700,13 +2727,13 @@ fn refuse_callers_of_refused(
             .collect();
         let (kept, dropped): (Vec<_>, Vec<_>) = accepted
             .into_iter()
-            .partition(|instance| instance.references().all(|callee| names.contains(callee)));
+            .partition(|instance| instance.referenced().all(|callee| names.contains(callee)));
         if dropped.is_empty() {
             return kept;
         }
         for instance in dropped {
             let callee = instance
-                .references()
+                .referenced()
                 .find(|callee| !names.contains(*callee))
                 .cloned()
                 .unwrap_or_default();
@@ -2996,7 +3023,8 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         "kgen.call_indirect" => refused(Construct::CallIndirect),
         "kgen.call_param" => classify_witness_call(ctx, op),
         "mojito.call_method" | "mojito.operator_call" => Site::MethodCall(op),
-        "mojito.closure_make" => refused(Construct::Closure),
+        "mojito.closure_make" => Operation::get_op::<ClosureMakeOp>(op, ctx)
+            .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Closure),
         "mojito.value_copy" | "mojito.value_move" | "mojito.drop_reg" => Site::Lifecycle(op),
         "mojito.variant_copy" => refused(Construct::VariantCopy),
         _ if name.starts_with("pop.") || name.starts_with("index.") => {
@@ -3056,7 +3084,7 @@ fn passes_parameter_registers(ctx: &Context, op: Ptr<Operation>) -> bool {
 
 /// What the elaborator makes of the `kgen.param_constant` `op`, named
 /// `name`: its value is closed, a parameter expression's and a closed
-/// value's type alike, and one naming a function is refused.
+/// value's type alike, and a function it names is named at its instance.
 fn classify_constant(
     ctx: &Context,
     params: &ExportContext,
@@ -3070,12 +3098,6 @@ fn classify_constant(
         .constant(ctx)
         .map(|constant| export_constant(ctx, params, &constant));
     match constant {
-        Some(Ok(Const::Function(symbol))) => {
-            Site::Refused(Construct::FunctionValue, format!("`{name}` of `{symbol}`"))
-        }
-        Some(Ok(Const::FunctionInstance { .. })) => {
-            Site::Refused(Construct::FunctionValue, format!("`{name}`"))
-        }
         Some(Ok(_)) => Site::Constant(constant_op),
         Some(Err(error)) => Site::Refused(Construct::NotAGeneratorOp, error.disp(ctx).to_string()),
         None => Site::Refused(
@@ -3086,20 +3108,17 @@ fn classify_constant(
 }
 
 /// What the elaborator makes of the `pop.global_constant` `op`: its value
-/// closes as any op's attributes do, and one holding a function symbol,
-/// which `mono` respells as the instance it names, is refused.
+/// closes as any op's attributes do, and a closed one naming a function
+/// names each symbol's instance, as `mono` respells it.
 fn classify_global_constant(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
-    let names_function = Operation::get_op::<GlobalConstantOp>(op, ctx)
+    let global = Operation::get_op::<GlobalConstantOp>(op, ctx);
+    let names_function = global
         .and_then(|global| global.constant(ctx))
         .and_then(|constant| export_constant(ctx, params, &constant).ok())
         .is_some_and(|k| names_function(&k));
-    if names_function {
-        Site::Refused(
-            Construct::FunctionValue,
-            "`pop.global_constant` holding a function symbol".to_string(),
-        )
-    } else {
-        Site::Generic
+    match global {
+        Some(global) if names_function => Site::GlobalConstant(global),
+        _ => Site::Generic,
     }
 }
 

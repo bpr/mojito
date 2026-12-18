@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3326**.
+Next free ID: **R3327**.
 
 ## Ordered Work
 
@@ -1305,29 +1305,40 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3248 The elaborator over `kgen.func` refuses a nested function, a
-  closure, and a function value**
+- [ ] **R3326 The elaborator over `kgen.func` refuses an indirect call**
 
-  Slice W1.24 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of the specializer's `instantiate_nested_bodies`,
-    `function_value_instance`, and `apply_nested_generator` in
-    `crates/mojito-native/src/native/mono`.
-  - W1.17's census: 40 instances hold an indirect call, 27 a nested call,
-    27 a function value, and 8 a closure. A nested call is the last
-    refusal left in 1 fixture.
-  - A body nested in a `comptime for`'s region is a generator over the
-    loop's binder, so each unrolled clone binds its calls, closures, and
-    function values of it under its own iteration (`mono`'s
-    `instantiate_region_references` and `region_generator_slots`). The
-    elaborator's unroller (`elaborate/unroll.rs`) refuses them as above
-    instead (found while landing R3317, 2026-12-18).
-  - Probe: a function symbol inside a `pop.global_constant`'s value,
-    which `mono` respells as the instance it names, is refused as
-    `function-value` (`assets/ok/callable_param_specialized_function.mojo`,
-    `global_constant$mono$…twice…`). Loops reached it once they unrolled
-    (R3321).
-  - Done when the closure fixtures elaborate to `mono`'s text.
-  - Depends on R3243 (W1.19).
+  Slice W1.24b of `docs/pliron-backend-pivot-plan.md`.
+  - `kgen.call_indirect` is refused as `call-indirect`: 6,263 instances in
+    1,938 fixtures (W1.24's census). Most are `print`'s `process_digits`,
+    integer formatting, so nearly every fixture reaches one.
+  - Counterpart of the known-callee branch of `rewrite_blocks`'
+    `CallIndirect` arm in `crates/mojito-native/src/native/mono/specializer.rs`:
+    the `nested_generators` lookup, `witness_arguments`, the receiver rule
+    (`passes_receiver`, `returns_out_self`), `infer_call`, then `enqueue`.
+    Factor it into one function both copies call, as W1.24 did for
+    function values (`Specializer::name_value`).
+  - Build the direct `kgen.call` with a helper factored out of
+    `CallIndirectOp::canonicalize` (`mojito-dialect/src/kgen/call.rs`).
+  - A call that stays indirect is rewritten as `mono` rewrites it: an
+    origin-only contract cleared, a `__trait_dispatch.` target made
+    `callable_contract_target`. 36 instances keep one.
+  - A `deinit` receiver is spilled first (`address_deinit_receiver`,
+    reached by `instance_method_value`'s `main`). Mint it in the same
+    queue as the method-call postludes (`mint_postludes`), since `mono`
+    mints both in its `rewrite_blocks` walk.
+  - Callable definitions nothing reads once the calls fold are erased
+    (`erase_folded_generic_callees`). Give it a counterpart over
+    `!kgen.generator` values, run once the walk ends.
+  - Every devirtualized callee in the corpus is a constant or a closure
+    defined directly. One reached through `callable_targets`' copies or
+    allocations is refused by name, owned by `none`.
+  - Upstream emits `kgen.call` for a callee that is a compile-time value
+    (`UncheckedCallEmission.cpp:2038`) and `CallIndirectOp` only for a
+    dynamic one. Mojito spells both as `call.indirect` and devirtualizes.
+    File that gap on the `mojo-shape` track when this lands.
+  - Done when no `call-indirect` refusal is left and the closure fixtures
+    elaborate to `mono`'s text.
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 - [ ] **R3249 The elaborator over `kgen.func` drops no removed argument and
@@ -1353,7 +1364,7 @@ track.
     `mono` reports.
   - Depends on R3244 (W1.20), R3317 (W1.20b), R3245 (W1.21), R3320
     (W1.21b), R3321 (W1.21c), R3322 (W1.21d), R3323 (W1.21e), R3247
-    (W1.23), R3248 (W1.24).
+    (W1.23), R3248 (W1.24), R3326 (W1.24b).
   - Model: Opus, Not Planned.
 
 - [ ] **R3250 The lowering through the dialects still imports its concrete
@@ -13303,6 +13314,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `Optional.__init__$ov$None` on `Tuple.__init__()`'s `init_with`
     lambda. MIR's direct call of a nested body binds its enclosing
     binders from the caller's instance, so only the elaborator folds it.
+  - Both elaborators name a nested body's instance and generator by the
+    same per-site code (`Specializer::name_nested_value`,
+    `region_reference`, `bind_nested_bound_call`, through
+    `Specializer::name_value` for the dialects). Promoting the body
+    retires each of them once, for both.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13407,6 +13423,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     symbol, as upstream's `kgen.param_constant` is, and delete
     `MirInstr::MakeClosure` with the `mojito.closure_make` gap (19 in 8
     fixtures on 2026-12-14, none in the std package).
+  - The elaborator over the dialects names a closure's callee by building
+    the `MakeClosure` it stands for (`elaborate/function_values.rs`,
+    `Instantiation::process_closure`). A function value of a symbol
+    constant goes through `set_function_value` instead.
   - Depends on R1946.
   - Model: Opus, Not Planned.
 

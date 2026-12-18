@@ -491,37 +491,54 @@ impl Specializer<'_> {
                     continue;
                 }
             };
-            let Some(generic) = self
-                .region_binders_up_to(target, template)
-                .filter(|binders| {
-                    !binders.is_empty()
-                        && binders
-                            .iter()
-                            .all(|binder| iteration.values.contains_key(binder))
-                })
-                .and_then(|_| self.declarations.get(target.as_str()))
-                .map(|declaration| declaration.argument_binders().next().is_some())
-            else {
-                continue;
-            };
-            if generic {
-                let (bindings, arguments) = self.nested_bindings(target, iteration, false)?;
-                *target = SymbolRef::new(self.nested_generator(target, bindings, &arguments));
-                continue;
-            }
-            let reduced = call.is_some()
-                && self
-                    .functions
-                    .get(target.as_str())
-                    .is_some_and(|function| !function.removed_args.is_empty());
-            let (bindings, arguments) = self.nested_bindings(target, iteration, reduced)?;
-            let instance = self.enqueue(target, bindings, arguments)?;
-            let generator = std::mem::replace(target, SymbolRef::new(instance));
-            if reduced && let Some(operands) = call {
+            let generator = target.clone();
+            if self.region_reference(template, target, call.is_some(), iteration)? == Some(true)
+                && let Some(operands) = call
+            {
                 dropped.extend(self.drop_removed_call_arguments(&generator, operands));
             }
         }
         Ok(())
+    }
+
+    /// [`Self::instantiate_region_references`] at the one `target`, named
+    /// by a direct call when `call`: `None` when it names no body nested in
+    /// `template`'s region whose binders `iteration` binds, else whether
+    /// it now names the instance of the generator without the body's
+    /// unused arguments, whose call stops passing them.
+    pub(super) fn region_reference(
+        &mut self,
+        template: &str,
+        target: &mut SymbolRef,
+        call: bool,
+        iteration: &Bindings,
+    ) -> Result<Option<bool>, MonoError> {
+        let Some(generic) = self
+            .region_binders_up_to(target, template)
+            .filter(|binders| {
+                !binders.is_empty()
+                    && binders
+                        .iter()
+                        .all(|binder| iteration.values.contains_key(binder))
+            })
+            .and_then(|_| self.declarations.get(target.as_str()))
+            .map(|declaration| declaration.argument_binders().next().is_some())
+        else {
+            return Ok(None);
+        };
+        if generic {
+            let (bindings, arguments) = self.nested_bindings(target, iteration, false)?;
+            *target = SymbolRef::new(self.nested_generator(target, bindings, &arguments));
+            return Ok(Some(false));
+        }
+        let reduced = call
+            && self
+                .functions
+                .get(target.as_str())
+                .is_some_and(|function| !function.removed_args.is_empty());
+        let (bindings, arguments) = self.nested_bindings(target, iteration, reduced)?;
+        *target = SymbolRef::new(self.enqueue(target, bindings, arguments)?);
+        Ok(Some(reduced))
     }
 
     /// The binders of the regions body `target` and each body it is nested

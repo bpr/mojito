@@ -197,6 +197,14 @@ impl ClosureMakeOp {
             .get::<FuncSymbolAttr>(&ATTR_KEY_CALLEE)
             .cloned()
     }
+
+    /// Make the closure one of `callee`.
+    pub fn set_callee(&self, ctx: &Context, callee: FuncSymbolAttr) {
+        self.get_operation()
+            .deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_CALLEE.clone(), callee);
+    }
 }
 
 #[op_interface_impl]

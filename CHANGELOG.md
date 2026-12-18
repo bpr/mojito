@@ -24,6 +24,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now names function values,
+  closures, and nested functions at their instances, by the same per-site
+  code `mono` names them with: a constant or global constant naming a
+  function, a closure's callee, a nested body's direct call (under each
+  `comptime for` iteration where it is nested in the loop), and a bound's
+  `__call__` of a nested lambda. Over `assets/ok` it accepts 136,060 of
+  `mono`'s instances, each exporting to `mono`'s text; indirect calls stay
+  refused, and no program runs differently (R3248).
+
 - The elaborator over the Pliron dialects now passes a pack whole in a
   call, keeps a witness or method call's spread when it becomes its
   member's call, and expands each instance's pack concatenations,

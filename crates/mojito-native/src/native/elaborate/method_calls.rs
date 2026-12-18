@@ -522,10 +522,6 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(());
         }
-        if self.specializer.is_nested(&symbol) {
-            self.refuse(Construct::CallNested, detail);
-            return Ok(());
-        }
         let mut param_args = facts.param_args;
         if let Some(declaration) = self.specializer.declaration(&symbol) {
             mojito_mir::mir::witness_arguments(
@@ -573,13 +569,19 @@ impl Instantiation<'_, '_, '_, '_> {
         if self.specializer.removes_arguments(&symbol) {
             self.refuse(Construct::CallRemovedArgument, detail.clone());
         }
+        // A nested callee's leading arguments apply its generator to the
+        // instance it is declared in, which the call then binds.
+        let nested = self.specializer.is_nested(&symbol);
         let binding = self.answered(|specializer| {
-            Ok(
-                match specializer.bind_direct_call(&template, &symbol, &facts)? {
-                    DirectBinding::Blocked(blocker) => Closed::Blocked(blocker),
-                    bound @ DirectBinding::Bound { .. } => Closed::Value(bound),
-                },
-            )
+            let binding = if nested {
+                specializer.bind_nested_bound_call(&template, &symbol, &facts)?
+            } else {
+                specializer.bind_direct_call(&template, &symbol, &facts)?
+            };
+            Ok(match binding {
+                DirectBinding::Blocked(blocker) => Closed::Blocked(blocker),
+                bound @ DirectBinding::Bound { .. } => Closed::Value(bound),
+            })
         })?;
         match binding {
             Err((construct, refused)) => self.refuse(construct, format!("{detail}: {refused}")),

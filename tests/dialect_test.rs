@@ -1617,6 +1617,55 @@ fn elaborates_a_variant_destroy_by_parts_like_mono() {
     }
 }
 
+/// A nested body's direct call, one nested in a `comptime for`'s region
+/// under each clone's iteration, a function value, and a `def(...)`
+/// bound's `__call__` of a nested callee each name the instance `mono`
+/// names, which the elaborator builds as `mono` does.
+#[test]
+fn elaborates_nested_bodies_and_function_values_like_mono() {
+    let elaborated = elaborate_source_like_mono(
+        "def outer[n: Int]() -> Int:\n    def inner() -> Int:\n        return n * 2\n\n    \
+         return inner()\n\n\n\
+         def looped[n: Int]() -> Int:\n    var total = 0\n    comptime for i in range(n):\n\n        \
+         def step() -> Int:\n            return i + 1\n\n        total += step()\n    \
+         return total\n\n\n\
+         def main():\n    var t = outer[3]() + looped[2]()\n    _ = t\n",
+    );
+    assert_eq!(elaborated.refused, Vec::new());
+    let nested = |prefix: &str| {
+        elaborated
+            .accepted
+            .iter()
+            .filter(|name| name.starts_with(prefix))
+            .count()
+    };
+    assert_eq!(nested("outer$inner"), 1, "{:?}", elaborated.accepted);
+    assert_eq!(nested("looped$step"), 2, "{:?}", elaborated.accepted);
+    let elaborated = elaborate_source_like_mono(
+        "def main():\n    var v = SIMD[DType.int32, 4](1, 2, 3, 4)\n    var t = v.reduce_add()\n    \
+         _ = t\n",
+    );
+    assert!(
+        elaborated
+            .accepted
+            .iter()
+            .any(|name| name.contains("reduce_add") && name.contains("add_fn")),
+        "{:?}",
+        elaborated.accepted
+    );
+    // A `pop.global_constant` holding a specialized function's symbol
+    // names its instance.
+    let elaborated = elaborate_path_like_mono("assets/ok/callable_param_specialized_function.mojo");
+    assert!(
+        elaborated
+            .accepted
+            .iter()
+            .any(|name| name.starts_with("__module$std$builtin$globals$global_constant$mono")),
+        "{:?}",
+        elaborated.accepted
+    );
+}
+
 /// Each instance's `kgen.rebind`s are judged and erased as `mono` judges
 /// them: an alias of its operand, a chain root only rebinds read retyped
 /// to the type it is read at (an entry argument and a `!kgen.simd`
