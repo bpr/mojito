@@ -9154,7 +9154,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `mojito.pointer_convert` of the same address it then is
   (`retype_reference_readers`), as upstream's `LowerLIT` lowers
   `lit.ref.to_pointer` to its operand, so the chain forwards as MIR's one
-  `pointer.convert` does.
+  `pointer.convert` does. A fold to a value of another type stays only
+  where a control-flow edge carries the result and the edge's rule tells
+  the two types apart (`hlcf::interfaces::alike_along_edge`: identity once
+  origins are erased, as upstream compares the types `LowerLIT` leaves).
+  The one such fold the corpus reaches is MIR's carried rule: a
+  reference made mutable that a region exit carries.
 - **`inline-parametric` opens the second round and runs again in the third**
   (`analysis::INLINE_PARAMETRIC`, `analysis/inline_parametric.rs`, R784),
   upstream's `InlineParametric`. It follows the callees whose declaration's
@@ -10185,7 +10190,7 @@ location takes its nearest located enclosing op's, as MIR's
 `MirOp::located` locates the body its splice wraps. A raising callee
 called with no edge keeps its call in both copies. Over the 137 real
 programs of the R3305 corpus oracle, the two copies leave every body alike
-but one function's (R3308) and one program's numbering (R3309). After
+but one program's numbering (R3309). After
 elaboration MIR's splice takes a direct `call` alone, as upstream's call
 graph holds no other edge, and adds nothing upstream's `inlineRegion` does
 not: what a splice leaves unread waits for the nested pipeline's

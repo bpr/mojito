@@ -2856,7 +2856,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`mojito_mir::mir::fold`), and `kgen::constant::resolve_source_loc` the
   constants a `kgen.source_loc` no fold resolved converts to.
   `hlcf::interfaces::is_branch_input` answers whether a control-flow edge
-  carries a value. `hlcf::ops::enclosing_function` finds the generator or
+  carries a value, and `hlcf::interfaces::alike_along_edge` whether two
+  types are one along an edge (identity once origins are erased, upstream's
+  `verifyTypesAlongEdge` over the types `LowerLIT` leaves), which both the
+  verifier and `canonicalize`'s held folds ask. `hlcf::ops::enclosing_function` finds the generator or
   `kgen.func` a return sits in, and `inventory::{Shadow,
   shadow_refusal}` words a refusal for the shadow it is in. A body's structured regions are
   `hlcf::ops` (`IfOp`, `LoopOp`, `MatchOp`, `ComptimeIfOp`,
@@ -2869,7 +2872,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `try_label_name`), checked by
   `hlcf::interfaces::{ControlFlowNode, ControlFlowTerminator,
   ReturnLikeInterface, ControlFlowTarget, verify_control_flow,
-  parent_node}` (upstream's `HLCFInterfaces`; `entry_targets` and
+  alike_along_edge, parent_node}` (upstream's `HLCFInterfaces`; `entry_targets` and
   `branch_targets` take the constants the operands hold, and
   `insert_variants` and `insert_argument_to_region` add what `mem-2-reg`
   carries along an edge), whose edges `hlcf::cfg::CfgAnalysis` (upstream's
@@ -3186,7 +3189,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   round-trips the corpus's parameter expressions, types, declarations,
   body headers, and programs through them, `--concrete` round-trips
   each lowered concrete program, `--regions` checks every
-  region edge's types by identity, `--calls` round-trips every body's
+  region edge's types by the edge rule
+  (`hlcf::interfaces::alike_along_edge`), `--calls` round-trips every body's
   registered part, and `tests/dialect_test.rs`
   (feature `pliron-dialect`) pins the whole-program round trip.
 - `machine/` owns the register VM, `backend::VmBackend`

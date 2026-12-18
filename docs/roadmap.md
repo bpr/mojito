@@ -121,16 +121,6 @@ the `pmir` track, staged in
     `canonicalize`'s round-trip fold take an erased instance and one it
     agrees with (`mir::verify::erased_instance_of`) as one type.
   - Found while landing R2893 (2026-12-06).
-  - Probe: in the concrete dialect round trip, an `hlcf.yield` passes the
-    erased `StringSpan[_REMOVED_ARG]`'s field type, `Pointer[mut =
-    StringSpan's mut binder]`, where its region yields the concrete
-    `Pointer[mut = False]`, which the edge refuses by identity:
-    `string_format_declared.mojo`, `string_literal_construction_copy.mojo`,
-    and `writable_trait_library.mojo` (`dialect_census --concrete`,
-    2026-12-16).
-  - Sweep: 3 `NOT_CONCRETE_ROUND_TRIPPED` rows of
-    `tests/heavy/round_trip.rs` name this entry. Delete them and
-    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1315,32 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3308 The dialects' `canonicalize` keeps a fold MIR makes when the
-  value it forwards reaches a branch edge under another origin**
-
-  Upstream's `LowerLIT` lowers a `Pointer` to a `!kgen.pointer`, which has
-  no origin, so a value its inliner's `Canonicalizer` forwards along an
-  `hlcf` edge already has the edge's type.
-  - Mojito's dialect register types keep origins, and
-    `verify_types_along_edge` (`crates/mojito-dialect/src/hlcf/interfaces.rs`)
-    compares the types along an edge by identity.
-  - So `Driver::forward`'s `holds_type`
-    (`crates/mojito-dialect/src/transforms/canonicalize.rs`) keeps a fold
-    whose value is the same `Pointer` under another origin wherever a
-    yield carries the result. MIR forwards it, and its verifier accepts
-    the forwarded value there.
-  - Probe, `expandvars` of `os_path_functions`: a `field.get` of a
-    `StringSpan`'s `_data`, read from its `struct.create` and yielded,
-    stays on the dialects, so the creation stays too. It is the one
-    function the R3305 corpus oracle still finds different after
-    renumbering. `canonicalize` alone shows it, on the program's state
-    after `mem-2-reg`.
-  - The oracle is slice 5 of `R3305-the-dialects-automatic-inline-leaves-real-plan.md`
-    (inputs and tools under `target/probes/r3305/`).
-  - Done when the two copies' `canonicalize` leaves `expandvars` alike.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R3309 A splice after `mem-2-reg` numbers its callee one register
   higher on MIR than on the dialects**
 
@@ -1395,7 +1359,7 @@ track.
     above the inliner.
   - Done when its 13 cases match through the dialects and the import sits
     above it, with the object files unchanged.
-  - Depends on R3236 (W1.12), R3305, R3308, and R3309.
+  - Depends on R3236 (W1.12), R3305, and R3309.
   - Model: Fable, Planned.
 
 - [ ] **R3238 The passes between the elaborator and the inliner run on MIR
@@ -14711,16 +14675,13 @@ follow-ups the landed producer stages filed come last.
     `inline_parametric/splice.rs`, or a temporary it synthesizes), and
     substitute the call's origin arguments into their types.
   - Found while landing R3054 (2026-12-11).
-  - Probe: in the concrete dialect round trip, an `hlcf.yield` or
+  - Probe: in the concrete program, an `hlcf.yield` or
     `hlcf.match_complete` passes a `Pointer` whose origin is projected
     twice (`Interior<Interior<Binder(1), "bytes">, "bytes">`) where its
-    region yields `Interior<Binder(2), "bytes">`, which the edge refuses by
-    identity: `os_path_functions.mojo` and
-    `match_sequence_star_sequence_pattern.mojo` (`"element"` there). The
-    double projection is absent from `elaborated_mir` (2026-12-16).
-  - Sweep: 2 `NOT_CONCRETE_ROUND_TRIPPED` rows of
-    `tests/heavy/round_trip.rs` name this entry. Delete them and
-    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
+    region yields `Interior<Binder(2), "bytes">`: `os_path_functions.mojo`
+    and `match_sequence_star_sequence_pattern.mojo` (`"element"` there).
+    The double projection is absent from `elaborated_mir`. The edge
+    erases origins, so the round trip no longer shows it (2026-12-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -14781,6 +14742,11 @@ follow-ups the landed producer stages filed come last.
     and the dialect's atomic ops admit it by the element's storage
     (`verify::atomic_holds`, `pop::memory::atomically_held`), a relation
     the lowered types make identity.
+  - Probe: a control-flow edge compares its types once their origins are
+    erased (`hlcf::interfaces::alike_along_edge`), as upstream compares
+    its lowered types. It still tells a reference's mutability apart, and
+    a `!lit.ref` from a `!kgen.pointer`, which upstream's lowered types do
+    not, since MIR's edge check (`types_compatible`) does too.
   - Lever: give `lower-memory` a type-lowering step that retypes each
     reference register as its pointer and each struct as its fields'
     storage, as `LowerLIT`'s type converter does. This likely needs a

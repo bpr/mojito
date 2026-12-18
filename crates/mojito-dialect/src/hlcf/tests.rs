@@ -16,8 +16,9 @@ use mojito_mir::mir::{
     MirProgram, MirTerm, Reg, TryLabel,
 };
 use mojito_types::ct::CtValue;
+use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
-use mojito_types::types::Ty;
+use mojito_types::types::{AddressSpaceSlot, Ty, storage_ty};
 
 use super::control_flow_tree::ControlFlowTree;
 use super::ops::{IfOp, UnreachableOp, YieldOp, loop_label, loop_label_name, new_op};
@@ -463,6 +464,72 @@ fn a_yield_of_the_wrong_count_or_type_is_refused() {
     );
     refused(
         function(&entry, &[(2, Ty::int())], block(vec![test], ret(Some(2)))),
+        "`hlcf.yield` branch input #0 has type",
+    );
+}
+
+/// An edge compares its types once their origins are erased, as upstream's
+/// compares the types `LowerLIT` leaves, which hold none: a `Pointer` of
+/// one origin flows into the same `Pointer` under another.
+#[test]
+fn a_yield_of_another_origin_crosses() {
+    let element = storage_ty(&Ty::int());
+    let pointer = |origin| {
+        Ty::pointer(
+            element.clone(),
+            origin,
+            &Mutability::Immutable,
+            AddressSpaceSlot::Known(0),
+        )
+    };
+    let untracked = pointer(Origin::Untracked { mutable: false });
+    let entry = [
+        (0, Ty::bool()),
+        (1, pointer(Origin::Static)),
+        (2, untracked.clone()),
+    ];
+    let test = if_op(
+        &[3],
+        0,
+        block(Vec::new(), MirTerm::Yield(regs(&[1]))),
+        block(Vec::new(), MirTerm::Yield(regs(&[2]))),
+    );
+    crosses(function(
+        &entry,
+        &[(3, untracked)],
+        block(vec![test], ret(None)),
+    ));
+}
+
+/// The edge still tells a reference's mutability apart, as MIR's verifier
+/// does: an immutable reference does not flow into a mutable one.
+#[test]
+fn a_yield_of_an_immutable_reference_into_a_mutable_one_is_refused() {
+    let reference = |origin, mutability| {
+        Ty::lit_ref(RefTy {
+            referent: storage_ty(&Ty::int()),
+            origin,
+            mutability,
+            address_space: AddressSpaceSlot::Known(0),
+        })
+    };
+    let mutable = reference(Origin::Untracked { mutable: true }, Mutability::Mutable);
+    let entry = [
+        (0, Ty::bool()),
+        (
+            1,
+            reference(Origin::Untracked { mutable: false }, Mutability::Immutable),
+        ),
+        (2, mutable.clone()),
+    ];
+    let test = if_op(
+        &[3],
+        0,
+        block(Vec::new(), MirTerm::Yield(regs(&[1]))),
+        block(Vec::new(), MirTerm::Yield(regs(&[2]))),
+    );
+    refused(
+        function(&entry, &[(3, mutable)], block(vec![test], ret(None))),
         "`hlcf.yield` branch input #0 has type",
     );
 }

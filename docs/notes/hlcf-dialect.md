@@ -452,6 +452,7 @@ MIR form.
 | A requirement's `lit.fn` without `throws` or `defaultedTraitFn` | both | 6 raising and about 48 defaulted requirements | R3083 |
 | A callee typed by its declaration | by its instantiation | 69,757 calls in 1,860 unlike it; every `kgen.call` of a concrete body, checked against its callee's `mojito_declaration` | R3085 |
 | Element types alike once origins erase | identity after `LowerLIT` | 26,041 `pop.store`s and 1,218 `pop.load`s | R3094 |
+| Edge types alike once origins erase, reference mutability and `!lit.ref` against `!kgen.pointer` still apart | identity after `LowerLIT` | every region edge (`alike_along_edge`) | R3096 |
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
 | Untyped origin nodes | `!lit.origin<m>` on each | most origin nodes | R3068 |
 | `origin_of(o)` and the identity-free index step | no attribute | §Origin attributes | R3157 |
@@ -1351,7 +1352,11 @@ tree analysis (`hlcf::control_flow_tree`).
   `FunctionLikeInterface` (upstream's `KGEN::FunctionLike`), it walks the
   tree with a scope stack, resolves each terminator to its nearest node
   for which `is_parent_node` holds, and compares the types along each edge
-  by identity (`verifyTypesAlongEdge`). `ReturnLikeInterface` is MLIR's
+  as `verifyTypesAlongEdge` compares the types `LowerLIT` leaves: by
+  identity once their origins are erased (`alike_along_edge`), since MIR's
+  types keep the origins upstream's lowered types do not hold (R3096).
+  `canonicalize` holds a fold at an edge by the same rule.
+  `ReturnLikeInterface` is MLIR's
   `ReturnLike`. Every region op has single-block regions
   (`SingleBlockRegionInterface`, upstream's `SizedRegion<1>`), and every
   terminator `IsTerminatorInterface`. No region op declares `SideEffects`
@@ -1386,8 +1391,10 @@ tree analysis (`hlcf::control_flow_tree`).
   `try_raise` names an enclosing `try` (`getMatchingTry`) and a handler in
   range; `try_yield` sits directly in a `lit.try`; `error_return` takes
   no operand and sits in a generator or `kgen.func` whose signature throws.
-- **Where MIR's checks differ.** Edges compare types by identity, where
-  `verify/structure.rs` uses `types_compatible`. A compile-time loop exit
+- **Where MIR's checks differ.** Edges compare types by identity once
+  their origins are erased, where `verify/structure.rs` uses
+  `types_compatible`; every pair the edge takes as one, MIR's check
+  accepts too. A compile-time loop exit
   may cross an `hlcf.loop`, as upstream's `isParentNode` lets it.
   `hlcf.return` still sits beneath a generator with its operand unchecked
   against the result.
@@ -1399,7 +1406,8 @@ terminator without its node. Two flows differed by identity, both in
 `sliced` (`compile_time_parameter_origin_binders.mojo`): the arms of its
 bracket conditional were applications typed in compile-time memory and
 the result the binding's place. Since R3082 none of the 105,950 flows
-differs. All 657
+differs. The census now asks the verifier's own edge rule
+(`alike_along_edge`). All 657
 `error_return`s sit in bodies declared raising. The census also counted
 43,961 non-local `break`s of 58,348, 47 `inlined_cf_scope` breaks that
 skip a nearer loop, 695 `try`s without an `else`, and one raise that

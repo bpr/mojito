@@ -346,6 +346,14 @@ pub(crate) fn export_ty_args(
         .collect()
 }
 
+/// `a` and `b` as MIR types, when both export.
+pub(crate) fn export_pair(ctx: &Context, a: TypeHandle, b: TypeHandle) -> Option<(Ty, Ty)> {
+    let params = ExportContext::default();
+    export_type(ctx, &params, a)
+        .ok()
+        .zip(export_type(ctx, &params, b).ok())
+}
+
 /// The `T` `handle` is, when it is one.
 pub(crate) fn read<T: Type + Clone>(ctx: &Context, handle: TypeHandle) -> Option<T> {
     handle.deref(ctx).downcast_ref::<T>().cloned()

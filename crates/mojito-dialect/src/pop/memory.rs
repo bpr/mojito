@@ -53,7 +53,7 @@ use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp, constant_of
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefType, StructType};
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
-use crate::types::{ExportContext, PayloadTyArg, export_type, import_type, read};
+use crate::types::{PayloadTyArg, export_pair, import_type, read};
 
 pliron::dict_key!(
     /// The key of a `pop.stack_allocation`'s element count.
@@ -650,7 +650,7 @@ pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
 /// (the note's §Memory).
 pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
     found == element
-        || exported(ctx, found, element).is_some_and(|(found, element)| {
+        || export_pair(ctx, found, element).is_some_and(|(found, element)| {
             mojito_mir::mir::verify::accessible_as(&found, &element)
         })
 }
@@ -664,7 +664,7 @@ pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> b
 /// `_mlir_value` through a pointer to the `Scalar`.
 pub fn atomically_held(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
     accessible_as(ctx, found, element)
-        || exported(ctx, found, element)
+        || export_pair(ctx, found, element)
             .is_some_and(|(found, element)| mojito_mir::mir::verify::atomic_holds(&found, &element))
 }
 
@@ -759,14 +759,6 @@ fn verify_lifetime_marker(op: &dyn Op, ctx: &Context, name: &str) -> Result<()> 
         }
     }
     Ok(())
-}
-
-/// `found` and `element` as MIR types, when both export.
-fn exported(ctx: &Context, found: TypeHandle, element: TypeHandle) -> Option<(Ty, Ty)> {
-    let params = ExportContext::default();
-    export_type(ctx, &params, found)
-        .ok()
-        .zip(export_type(ctx, &params, element).ok())
 }
 
 #[cfg(test)]

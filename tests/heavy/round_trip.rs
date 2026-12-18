@@ -36,7 +36,7 @@ const ROUND_TRIPS: usize = 2089;
 /// The `assets/ok` fixtures whose lowered concrete program round-trips:
 /// the folder less [`NOT_CONCRETE_ROUND_TRIPPED`]. A new fixture bumps it,
 /// or lists itself there with its owner.
-const CONCRETE_ROUND_TRIPS: usize = 2080;
+const CONCRETE_ROUND_TRIPS: usize = 2085;
 
 /// The `assets/ok` fixtures whose lowered concrete program does not
 /// round-trip, or that do not elaborate, by file stem, each with the open
@@ -45,12 +45,7 @@ const NOT_CONCRETE_ROUND_TRIPPED: &[(&str, &str)] = &[
     ("initializer_value", "R3180"),
     ("iterator_bounds", "R3204"),
     ("list_from_iterable", "R3204"),
-    ("match_sequence_star_sequence_pattern", "R3094"),
-    ("os_path_functions", "R3094"),
     ("span_mutable_converts_to_immutable_view", "R3205"),
-    ("string_format_declared", "R2895"),
-    ("string_literal_construction_copy", "R2895"),
-    ("writable_trait_library", "R2895"),
 ];
 
 #[test]

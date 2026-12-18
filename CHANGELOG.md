@@ -24,6 +24,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A control-flow edge in the Pliron dialects compares its types once their
+  origins are erased, as upstream's `verifyTypesAlongEdge` compares the
+  types `LowerLIT` leaves, which hold none. So the dialects' `canonicalize`
+  forwards a value along a branch edge under another origin as MIR's does,
+  the two `automatic-inline` copies now leave `expandvars` alike, and five
+  more fixtures' concrete programs round-trip through the dialects
+  (R3308).
+
 - The two copies of `automatic-inline` now leave 135 of the 137 real
   programs of its corpus oracle alike in text, against 2 before, and 136
   after renumbering registers, against 61. MIR's splice
@@ -35,8 +43,7 @@ to evolve under the `0.x` compatibility rules.
   location takes its enclosing op's on both copies.
   `is_run_in_comptime_interpreter` has any effects, as upstream's op
   declares none, so no pass erases, merges, or moves it on either copy.
-  One function and one program's numbering still differ (R3308, R3309;
-  R3305).
+  One program's numbering still differs (R3309; R3305).
 
 - A lifetime marker naming no allocation has no effects, as upstream's
   `getEffects` adds one per operand, so `canonicalize` erases it as dead on

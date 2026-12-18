@@ -9,8 +9,9 @@
 //!   constant becomes one, and each constant moves to its region's entry,
 //!   once per value ([`OperationFolder`]), as the driver's leaves it;
 //! - each op whose fold is a value gives its readers that value, unless one
-//!   of them holds the result to a type the value does not have
-//!   ([`holds_type`]);
+//!   of them holds the result to a type the value does not have: an edge
+//!   whose types differ once their origins are erased, or a
+//!   `lit.ref_to_pointer` ([`holds_type`]);
 //! - the rewrites of one op ([`Canonicalize`]) run: a drop that runs no code
 //!   and an assertion of `True` go first, then a load right after a store
 //!   through its pointer, a call through a known function value, and a store
@@ -44,7 +45,7 @@ use super::trivial_types::TrivialTypes;
 use crate::effects::would_be_trivially_dead;
 use crate::export::value_register;
 use crate::fold::{Canonicalize, FoldAdaptor, FoldResult, defined_by, defining_constant, fold};
-use crate::hlcf::interfaces::is_branch_input;
+use crate::hlcf::interfaces::{alike_along_edge, is_branch_input};
 use crate::kgen::call::{CallIndirectOp, RaiseEdgeInterface};
 use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::ParamConstantOp;
@@ -234,9 +235,10 @@ impl Driver<'_> {
             }
         }
         retype_reference_readers(ctx, &folds, &forwarded);
-        // A fold whose value takes another type than the result's, as an
-        // address under another origin does, stays where a reader holds the
-        // result to its type. One that stays ends the chains through it.
+        // A fold whose value takes another type than the result's, as a
+        // reference converted from immutable to mutable does, stays where a
+        // reader holds the result to its type. One that stays ends the
+        // chains through it.
         loop {
             let before = forwarded.len();
             let erased: HSet<_> = forwarded.iter().map(|(op, _)| *op).collect();
@@ -401,16 +403,17 @@ fn retype_reference_readers(
 
 /// Whether `reader`, an op that reads `value`, requires its type where
 /// `given`, the value to take its place, has another: along a control-flow
-/// edge, or as the reference whose pointer `lit.ref_to_pointer` yields,
-/// which [`retype_reference_readers`] leaves only where the reader's own
-/// result forwards.
+/// edge whose rule tells the two types apart ([`alike_along_edge`]), or as
+/// the reference whose pointer `lit.ref_to_pointer` yields, which
+/// [`retype_reference_readers`] leaves only where the reader's own result
+/// forwards.
 fn holds_type(ctx: &Context, reader: Ptr<Operation>, value: Value, given: Value) -> bool {
     let ty = given.get_type(ctx);
     if ty == value.get_type(ctx) {
         return false;
     }
     Operation::get_op::<RefToPointerOp>(reader, ctx).map_or_else(
-        || is_branch_input(ctx, reader, value),
+        || is_branch_input(ctx, reader, value) && !alike_along_edge(ctx, ty, value.get_type(ctx)),
         |pointer| !is_reference_pointer(ctx, ty, pointer.result_type(ctx)),
     )
 }

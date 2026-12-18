@@ -10,7 +10,9 @@
 //! branches in that node. [`verify_control_flow`], run from a
 //! `kgen.generator`'s `FunctionLike` verifier, walks the tree with a scope
 //! stack, resolves each terminator to its nearest valid node, and compares
-//! the types along each edge by identity, as `verifyTypesAlongEdge` does.
+//! the types along each edge as `verifyTypesAlongEdge` compares the types
+//! `LowerLIT` leaves: by identity, once their origins are erased
+//! ([`alike_along_edge`]).
 //!
 //! Both take the constant each operand holds, where one is known, as
 //! upstream's take the operands' attributes for its interpreter and for
@@ -32,8 +34,10 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_mir::mir::Const;
+use mojito_types::types::erase_origins;
 
 use crate::kgen::ops::FunctionLikeInterface;
+use crate::types::export_pair;
 
 /// Where a control-flow edge goes, upstream's `ControlFlowTarget`: the
 /// start of region `region` of the node, or after the node (`None`), with
@@ -225,6 +229,21 @@ pub fn is_branch_input(ctx: &Context, op: Ptr<Operation>, value: Value) -> bool 
     targets.iter().any(|target| target.inputs.contains(&value))
 }
 
+/// Whether a value of type `found` may flow along a control-flow edge into
+/// a value of type `expected` (`verifyTypesAlongEdge`).
+///
+/// Upstream compares the types `LowerLIT` leaves by identity, and those
+/// hold no origins. The dialects' types are MIR's, which keep their
+/// origins (R3096), so the edge compares them with their origins erased.
+/// It does not compare them as `LowerLIT` lowers them in full: MIR's edge
+/// check still tells a reference's mutability apart, and a reference from
+/// a pointer.
+pub fn alike_along_edge(ctx: &Context, found: TypeHandle, expected: TypeHandle) -> bool {
+    found == expected
+        || export_pair(ctx, found, expected)
+            .is_some_and(|(found, expected)| erase_origins(&found) == erase_origins(&expected))
+}
+
 /// The node `terminator` belongs to: its nearest ancestor for which
 /// `is_parent_node` holds (`getParentNode`).
 pub fn parent_node(ctx: &Context, terminator: Ptr<Operation>) -> Option<Ptr<Operation>> {
@@ -363,7 +382,8 @@ fn is_node(ctx: &Context, op: Ptr<Operation>) -> bool {
 }
 
 /// `verifyTypesAlongEdge`: the edge from `source` carries as many values
-/// as `arguments`, each of the same type.
+/// as `arguments`, each of a type alike along the edge
+/// ([`alike_along_edge`]).
 fn verify_types_along_edge(
     ctx: &Context,
     target: &ControlFlowTarget,
@@ -386,7 +406,7 @@ fn verify_types_along_edge(
     }
     for (index, (input, argument)) in target.inputs.iter().zip(arguments).enumerate() {
         let (found, expected) = (input.get_type(ctx), argument.get_type(ctx));
-        if found != expected {
+        if !alike_along_edge(ctx, found, expected) {
             return verify_err!(
                 loc,
                 "`{}` branch input #{index} has type {} but target expected {} along the control-flow edge {edge}",

@@ -56,12 +56,13 @@
 //!
 //! `--regions`, in the same build, walks every region edge of every body
 //! as `verify/structure.rs` resolves it and compares each value's type with
-//! the type it defines by imported Pliron handle, upstream's
-//! `verifyTypesAlongEdge` identity, which the `hlcf` and `lit` region ops
-//! check. It counts the edges and flows, the flows whose types differ, the
-//! terminators that leave more than their own region, the loop labels,
-//! the `comptime if` values, and the `try` shapes, and keeps the first
-//! mismatches.
+//! the type it defines by imported Pliron handle under the edge rule the
+//! `hlcf` and `lit` region ops check
+//! (`mojito_dialect::hlcf::interfaces::alike_along_edge`, upstream's
+//! `verifyTypesAlongEdge` identity once origins are erased). It counts the
+//! edges and flows, the flows the rule refuses, the terminators that leave
+//! more than their own region, the loop labels, the `comptime if` values,
+//! and the `try` shapes, and keeps the first refusals.
 //!
 //! `--calls`, in the same build, round-trips each body's registered part
 //! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
@@ -338,7 +339,7 @@ struct Census {
     program_failures: Vec<String>,
     /// The first failures of the `--concrete` round trip.
     concrete_failures: Vec<String>,
-    /// The first region flows whose types differ by identity.
+    /// The first region flows the edge rule refuses.
     region_failures: Vec<String>,
     /// The first failures of the `--calls` round trip.
     call_failures: Vec<String>,
@@ -1926,6 +1927,7 @@ impl RegionWalk<'_> {
 
     /// One edge of kind `what`: `values` define `targets`.
     fn edge(&mut self, what: &str, values: &[Reg], targets: &[Reg]) {
+        use mojito::dialect::hlcf::interfaces::alike_along_edge;
         use mojito::dialect::types::import_type;
         self.add(format!("edge: {what}"));
         if values.len() != targets.len() {
@@ -1943,8 +1945,10 @@ impl RegionWalk<'_> {
                 import_type(&self.ctx, found),
                 import_type(&self.ctx, expected),
             ) {
-                (Ok(found_handle), Ok(expected_handle)) if found_handle != expected_handle => {
-                    self.add(format!("identity mismatch: {what}"));
+                (Ok(found_handle), Ok(expected_handle))
+                    if !alike_along_edge(&self.ctx, found_handle, expected_handle) =>
+                {
+                    self.add(format!("refused by the edge rule: {what}"));
                     if self.census.region_failures.len() < 3 {
                         self.census.region_failures.push(format!(
                             "{} `{}`: %r{} {found} for %r{} {expected}",
