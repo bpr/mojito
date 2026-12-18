@@ -155,6 +155,17 @@
 //! Upstream promotes a nested `def` to a function of the module instead
 //! (R1431), whose value is its symbol's constant, not a closure (R1947).
 //!
+//! A call through a function value is bound where the walk reaches it
+//! ([`indirect_calls`]): through a value a constant or closure of the
+//! instance names, it is the `kgen.call` of the instance that value's body
+//! binds to, as upstream's call through a compile-time callee is the
+//! callee's `kgen.call` (`processCallOp`, `:913`); through any other it
+//! stays indirect. Both are decided by `mono`'s own code
+//! ([`Specializer::bind_known_callee`]). A `deinit` receiver it takes is
+//! spilled among the method-call postludes, and each generic function's
+//! value no op reads once they are minted is erased. Mojito makes the first
+//! call indirect where upstream never does (R3327).
+//!
 //! Once every instance is built, each call of an instance whose declaration
 //! passes its result in a slot is rewritten to pass one, as upstream's
 //! `LowerArgConventions` rewrites a call by its concrete callee
@@ -176,7 +187,7 @@ use mojito_dialect::hlcf::ops::{
 use mojito_dialect::import::{GeneratorModule, pointer_conversion};
 use mojito_dialect::kgen::aggregate::StructExtractOp;
 use mojito_dialect::kgen::call::{
-    CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface,
+    CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface,
 };
 use mojito_dialect::kgen::comptime::ParamAssertOp;
 use mojito_dialect::kgen::conformance::ATTR_KEY_VALUE;
@@ -265,6 +276,7 @@ use crate::native::mono::{
 
 mod by_parts;
 mod function_values;
+mod indirect_calls;
 mod initializers;
 mod method_calls;
 mod spreads;
@@ -321,7 +333,10 @@ pub enum Construct {
     /// literals, a receiver of no nominal type, a method with no body, or
     /// a result adapter's postlude that opens or enters an arm.
     MethodCallShape,
-    /// A `kgen.call_indirect`.
+    /// A `kgen.call_indirect` through a function value `mono` reaches
+    /// through a copy, a variable, or a generic allocation, or kept
+    /// indirect binding a parameter that is no origin, which no program
+    /// reaches.
     CallIndirect,
     /// A `kgen.call` of a generator without its unused arguments, whose
     /// call drops the arguments that bound them, and that generator's
@@ -403,9 +418,9 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::CallIndirect => "W1.24b",
             Self::CallRemovedArgument | Self::CalleeRemovedForwards => "W1.25",
-            Self::ParameterConstant
+            Self::CallIndirect
+            | Self::ParameterConstant
             | Self::DropByParts
             | Self::CallParamRegister
             | Self::Rebind
@@ -490,6 +505,7 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
                 }
             }
             Site::Generic
+            | Site::CallIndirect(_)
             | Site::Constant(_)
             | Site::Shuffle(_)
             | Site::ComptimeIf(_)
@@ -594,6 +610,7 @@ fn build(
         pending: Vec::new(),
         initializers: Vec::new(),
         postludes: Vec::new(),
+        callables: HashMap::new(),
     };
     let made = instance.instantiate(&bindings);
     let Instantiation {
@@ -630,6 +647,9 @@ enum Site {
     Generic,
     /// A `kgen.call` the elaborator binds (`processCallOp`).
     Call(CallOp),
+    /// A `kgen.call_indirect`, the direct call of the body its callee value
+    /// names, or kept.
+    CallIndirect(CallIndirectOp),
     /// A `kgen.call_param` with a receiver, a `mojito.call_method`, or an
     /// operator on a struct, which the elaborator binds as the method call
     /// it is (`processCallOp`).
@@ -733,10 +753,13 @@ struct Instantiation<'e, 'a, 's, 'g> {
     /// Each initializer witness call the walk of the clone it is in has
     /// met, folded once that walk ends ([`Self::fold_clone_initializers`]).
     initializers: Vec<PendingInitializer>,
-    /// Each call whose result adapter reads the reference its member
-    /// returns, with the element's type, whose postlude is minted once the
-    /// constructions are ([`Self::mint_postludes`]).
-    postludes: Vec<(CallOp, Ty)>,
+    /// Each postlude a call the walk bound needs, minted once the
+    /// constructions are ([`Self::mint_postludes`]): a result adapter's read
+    /// of the reference its member returns, and a `deinit` receiver's spill.
+    postludes: Vec<method_calls::Postlude>,
+    /// The body each function value the walk named stands for, which a call
+    /// through it calls ([`Self::process_call_indirect`]).
+    callables: HashMap<Value, String>,
 }
 
 /// A constant `mono` builds at run time, met by the walk, whose
@@ -880,6 +903,7 @@ impl Instantiation<'_, '_, '_, '_> {
             self.mint_postludes(instance);
         }
         if self.refusals.is_empty() {
+            self.erase_unread_generic_callees(instance);
             self.declare(instance, declaration)?;
             self.lower_lifecycle(instance)?;
         }
@@ -1439,6 +1463,7 @@ impl Instantiation<'_, '_, '_, '_> {
             match classify(self.ctx, self.params, inner) {
                 Site::Generic => self.process_generic(inner, bindings)?,
                 Site::Call(call) => self.bind_call(call, bindings)?,
+                Site::CallIndirect(call) => self.process_call_indirect(call, bindings)?,
                 Site::MethodCall(op) => {
                     if !self.process_method_call(op, bindings)? {
                         self.process_generic(op, bindings)?;
@@ -3020,7 +3045,8 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
             }
         }
         "kgen.struct_load_indirect" | "kgen.struct_concat" => Site::Generic,
-        "kgen.call_indirect" => refused(Construct::CallIndirect),
+        "kgen.call_indirect" => Operation::get_op::<CallIndirectOp>(op, ctx)
+            .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::CallIndirect),
         "kgen.call_param" => classify_witness_call(ctx, op),
         "mojito.call_method" | "mojito.operator_call" => Site::MethodCall(op),
         "mojito.closure_make" => Operation::get_op::<ClosureMakeOp>(op, ctx)

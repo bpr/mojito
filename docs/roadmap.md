@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3327**.
+Next free ID: **R3328**.
 
 ## Ordered Work
 
@@ -1304,42 +1304,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3326 The elaborator over `kgen.func` refuses an indirect call**
-
-  Slice W1.24b of `docs/pliron-backend-pivot-plan.md`.
-  - `kgen.call_indirect` is refused as `call-indirect`: 6,263 instances in
-    1,938 fixtures (W1.24's census). Most are `print`'s `process_digits`,
-    integer formatting, so nearly every fixture reaches one.
-  - Counterpart of the known-callee branch of `rewrite_blocks`'
-    `CallIndirect` arm in `crates/mojito-native/src/native/mono/specializer.rs`:
-    the `nested_generators` lookup, `witness_arguments`, the receiver rule
-    (`passes_receiver`, `returns_out_self`), `infer_call`, then `enqueue`.
-    Factor it into one function both copies call, as W1.24 did for
-    function values (`Specializer::name_value`).
-  - Build the direct `kgen.call` with a helper factored out of
-    `CallIndirectOp::canonicalize` (`mojito-dialect/src/kgen/call.rs`).
-  - A call that stays indirect is rewritten as `mono` rewrites it: an
-    origin-only contract cleared, a `__trait_dispatch.` target made
-    `callable_contract_target`. 36 instances keep one.
-  - A `deinit` receiver is spilled first (`address_deinit_receiver`,
-    reached by `instance_method_value`'s `main`). Mint it in the same
-    queue as the method-call postludes (`mint_postludes`), since `mono`
-    mints both in its `rewrite_blocks` walk.
-  - Callable definitions nothing reads once the calls fold are erased
-    (`erase_folded_generic_callees`). Give it a counterpart over
-    `!kgen.generator` values, run once the walk ends.
-  - Every devirtualized callee in the corpus is a constant or a closure
-    defined directly. One reached through `callable_targets`' copies or
-    allocations is refused by name, owned by `none`.
-  - Upstream emits `kgen.call` for a callee that is a compile-time value
-    (`UncheckedCallEmission.cpp:2038`) and `CallIndirectOp` only for a
-    dynamic one. Mojito spells both as `call.indirect` and devirtualizes.
-    File that gap on the `mojo-shape` track when this lands.
-  - Done when no `call-indirect` refusal is left and the closure fixtures
-    elaborate to `mono`'s text.
-  - Depends on nothing.
-  - Model: Fable, Planned.
 
 - [ ] **R3249 The elaborator over `kgen.func` drops no removed argument and
   reports a failed instance without its notes**
@@ -14460,6 +14424,34 @@ follow-ups the landed producer stages filed come last.
     `kgen.func`'s `mojito_declaration`, not its concrete signature (R3203).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3327 A call through a compile-time function value is an
+  indirect call both elaborators devirtualize, where upstream emits a
+  direct call**
+
+  Upstream emits a call whose callee is a compile-time value as that
+  callee's `kgen.call` (`UncheckedCallEmission.cpp:2038`), which
+  `processCallOp` concretizes (`Elaborator.cpp:913`). It emits
+  `CallIndirectOp` only for a dynamic callee (`:2077`).
+  - MIR spells both calls as `call.indirect` over a `const` or
+    `closure.make` register. `mono`'s `rewrite_blocks` and the
+    elaborator's `process_call_indirect` turn the first into a direct
+    call, by `Specializer::bind_known_callee`
+    (`crates/mojito-native/src/native/mono/indirect.rs`).
+  - Probe: 15,231 devirtualized calls in 1,965 fixtures, 14,940 of them
+    `print`'s `process_digits` through `get_digit_value` (W1.24b's
+    census, `docs/pliron-backend-pivot-plan.md`).
+  - Probe: `mojito emit-mir assets/ok/instance_method_value.mojo` shows
+    `call.indirect` through `const` registers naming `S.get` and
+    `S.take`.
+  - Lever: lower a call through a compile-time callee as `call` with the
+    callee as its attribute, then delete `bind_known_callee`,
+    `callable_targets`, and `erase_folded_generic_callees` from both
+    copies.
+  - Related: R3088 (generic binding on the call), R1947 (closure
+    captures), R1431 (promoted nested functions).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3088 An indirect call binds a generic callable's parameters
   itself, where upstream binds them first**

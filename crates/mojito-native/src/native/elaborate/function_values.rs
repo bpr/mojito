@@ -37,7 +37,7 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::Ty;
 
 use super::{Construct, Instantiation};
-use crate::native::mono::{Bindings, MonoError};
+use crate::native::mono::{Bindings, MonoError, NamedValue};
 
 impl Instantiation<'_, '_, '_, '_> {
     /// Set the closed `k` of `constant`, which names a function, as the
@@ -182,7 +182,8 @@ impl Instantiation<'_, '_, '_, '_> {
     /// `instruction`, the function value an `op` stands for, its result
     /// typed by `result`'s closed type, with each instance it names under
     /// `bindings` named ([`Specializer::name_value`]) and recorded as a
-    /// reference; `None` when a compile-time application its naming runs
+    /// reference, and the body a call through `result` calls recorded as
+    /// its callable; `None` when a compile-time application its naming runs
     /// reaches a refused instance.
     fn name_function_values(
         &mut self,
@@ -198,9 +199,16 @@ impl Instantiation<'_, '_, '_, '_> {
         match self.answered(|specializer| {
             specializer.name_value(&template, instruction, &reg_types, bindings)
         })? {
-            Ok((named, instances)) => {
+            Ok(NamedValue {
+                instruction,
+                instances,
+                callable,
+            }) => {
                 self.references.extend(instances);
-                Ok(Some(named))
+                if let (Some(result), Some(callable)) = (result, callable) {
+                    self.callables.insert(result, callable);
+                }
+                Ok(Some(instruction))
             }
             Err((construct, detail)) => {
                 self.refuse(construct, format!("`{op}`: {detail}"));

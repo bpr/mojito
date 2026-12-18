@@ -25,6 +25,7 @@ use unify::*;
 
 use availability::Availability;
 use catalog::{Catalog, StructCatalog};
+pub(in crate::native) use indirect::{KnownCallee, kept_indirect_call};
 pub(in crate::native) use infer::CallReceiver;
 use infer::{DroppedOperands, ReceiverCall};
 #[cfg(feature = "dialect")]
@@ -50,8 +51,8 @@ use mojito_types::types::{
 use mojito_vm::backend::{Backend, ConcreteProgram};
 #[cfg(feature = "dialect")]
 pub(in crate::native) use seam::{
-    Blocker, CallFacts, Closed, Construction, DirectBinding, InitializerSite, StorageDestroy,
-    StorageDestruction, calls_operator_method,
+    Blocker, CallFacts, Closed, Construction, DirectBinding, InitializerSite, NamedValue,
+    StorageDestroy, StorageDestruction, calls_operator_method,
 };
 
 /// A concrete program and the concrete identity of every requested public
@@ -952,6 +953,7 @@ mod catalog;
 mod equiv;
 mod failure;
 mod gather;
+mod indirect;
 mod infer;
 mod instances;
 mod method_call;

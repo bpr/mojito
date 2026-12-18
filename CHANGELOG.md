@@ -24,6 +24,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now binds a call through a
+  function value as `mono` does, by the code the two now share: through a
+  constant or closure naming a known body it is that instance's direct
+  call, a memory-only `deinit` receiver spilled first, and through any
+  other value it stays indirect. Over `assets/ok` no `call-indirect`
+  refusal is left, and it accepts 142,239 of `mono`'s instances, each
+  exporting to `mono`'s text; no program runs differently (R3326).
+
 - The elaborator over the Pliron dialects now names function values,
   closures, and nested functions at their instances, by the same per-site
   code `mono` names them with: a constant or global constant naming a

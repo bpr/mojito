@@ -383,7 +383,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.22 | R3246 (landed 2026-12-18) | Compile-time applications: every use W1.18 held (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Layout queries already answered, through `mono`'s struct discovery. Fragments are exported to MIR for the VM until W1.30. Landed as upstream's one evaluator with skip-and-revisit: each application runs on `mono`'s `demand_application`, and under `Specializer::elaborating` a fragment member the elaborator has not built, or not yet exported, raises a `mono::Blocker` it answers (building the member, or exporting its body with `export::export_body` into `Specializer::record_body`) before the closing runs again; a member it refused refuses the use as `application-refused`, once the closure past it is built as `mono` builds it. Each closer answers the applications `mono`'s body substitution answers and no others, so no instance `mono` lacks is demanded. | Compile-time evaluation fixtures match (census below). | W1.18 |
 | W1.23 | R3247 (landed 2026-12-18) | Packs, spreads, and lane gathers. Landed as: a call that passes a pack whole is bound like any other, and a witness or method call keeps its spread when it becomes its member's call, one past the receiver it now passes (`transforms::method_calls::concretize_callee`). Once an instance's walk ends, and before its rebinds are discharged, its packs are expanded where `mono`'s `expand_pack_spreads` expands them (`Instantiation::expand_pack_spreads`, `transforms::pack_spreads`): each `kgen.struct_concat` of closed structs and each `kgen.struct_load_indirect` of a struct of pointers as upstream's `LowerCallingConventions` rewrites them, and each pack an LLVM intrinsic call spreads as `getCallLikeOperands` passes its elements, every site by the decision both copies share (`mir::spread_expansion`, `mir::concat_operand_elements`). An expanded intrinsic call is checked once it takes its elements. After the rebinds, `gather.rs`'s instance checks run over each shuffle and array index through the seam (`Specializer::check_shuffle`, `check_array_index`), failing the run in `mono`'s words. `call-spread` and `pack-concat` are gone from `Construct`. Upstream expands the three ops after elaboration; the gap is R3325. | No `call-spread` or `pack-concat` refusal is left, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.19 |
 | W1.24 | R3248 (landed 2026-12-18) | Nested functions, closures, and function values. Landed in `native/elaborate/function_values.rs`: a `kgen.param_constant` naming a function (a parameter closing to one included), a `pop.global_constant` holding function symbols, and a `mojito.closure_make` are each named at their instances where the walk reaches them, as upstream's `processParamConstantOp` concretizes each symbol within a value (`concretizeSymbolsWithin`). Each site runs `mono`'s own per-site steps in `mono`'s order (`Specializer::name_value`): a body nested in a `comptime for` region under the clone's iteration (`region_reference`), then a body nested in the template under the instance (`name_nested_value`), then a generic function's value at its bracket's arguments (`name_function_value`), then a concrete body or a closed value's symbols (`name_reached_value`); `mono`'s whole-body passes now call the same steps. Each instance named is a reference of the instance, refused with it. A direct call of a nested body binds under the instance or its clone's iteration (`bind_region_call`), a generic one's generator as its template under that scope, and a `def(...)` bound's `__call__` of a nested callee applies its generator first (`bind_nested_bound_call`). `call-nested`, `closure`, and `function-value` are gone from `Construct`. The census found indirect calls a slice of their own: W1.24b. The gaps to upstream's promoted closures are R1431 and R1947. | No `call-nested`, `closure`, or `function-value` refusal is left, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.19 |
-| W1.24b | R3326 | Indirect calls: `rewrite_blocks`' `CallIndirect` arm, devirtualizing a call through a known function value, the `deinit` receiver's spill, and the erasure of callable definitions nothing reads. | Closure fixtures match. | W1.24 |
+| W1.24b | R3326 (landed 2026-12-18) | Indirect calls. Landed in `native/elaborate/indirect_calls.rs`: a `kgen.call_indirect` through a value a `kgen.param_constant` or a `mojito.closure_make` of the instance names is the `kgen.call` of the instance that value's body binds to (`CallIndirectOp::replace_with_call`), as upstream emits a call through a compile-time callee as its `kgen.call` and `processCallOp` concretizes it; any other stays indirect, its contract of origins cleared and its `__trait_dispatch.` target named for the callee's concrete type. Both decisions are `mono`'s own, factored out of `rewrite_blocks`' `CallIndirect` arm into `mono/indirect.rs` (`Specializer::bind_known_callee`, `kept_indirect_call`), and `name_value` now answers the body `callable_targets` reads. A memory-only `deinit` receiver is spilled among the method-call postludes (`spill_deinit_receiver`), and each unread generic function's value is erased after them, as `erase_folded_generic_callees` erases it. A call through a value `mono` reaches through a copy, a variable, or a generic allocation, and a kept call binding a parameter that is no origin, stay refused as `call-indirect` (owner `none`); no program reaches either. The gap to upstream's direct `kgen.call` is R3327. | No `call-indirect` refusal is left, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.24 |
 | W1.25 | R3249 | Removed arguments, and a failed instance's notes. The census found no plain body that needs it, so it stays last. | Errors have the same text and location. | W1.20, W1.20b, W1.21, W1.21b, W1.21c, W1.21d, W1.21e, W1.22, W1.23, W1.24, W1.24b |
 | W1.26 | R3250 | Switch `--native-lowering dialects` to the new elaborator. **The concrete import ends.** | No new refusal over the corpus. `import_concrete_for_lowering` is deleted. | W1.14c, W1.25 |
 | W1.27 | R3251 | Judge criterion 3 at 1.20 and 1.30, and record the whole paths beside it. | Both lanes recorded. Met, or each cause left is a Depends of W1.31. | W1.1, W1.26 |
@@ -970,6 +970,32 @@ work of their own. The one whole fixture is still
 `call-indirect`. The struct declarations differing from `mono`'s beyond
 their member rows are 1,647, up with the declarations whose rows now
 agree; the sampled ones are R3316's origin and `Pointer` cases, as before.
+
+#### W1.24b's census (2026-12-18)
+
+No `call-indirect` refusal is left, and the generators `mono`'s output
+reaches hold no op the census counts. No fixture fails at the elaborator,
+and every accepted instance still exports to `mono`'s text; 3 fixtures
+fail at `mono` itself. The elaborator now accepts 142,239 instances
+(124,395 parametric), up from 136,060. `print`'s integer formatting
+(`process_digits` through `get_digit_value`'s instance) binds as a direct
+call, so W1.25's removed forwards now stop nearly every fixture alone.
+
+| Refusal | Owner | Instances | Fixtures |
+|---|---|---|---|
+| `call-removed-argument` | W1.25 | 360 | 183 |
+| `callee-removed-forwards` | W1.25 | 20,368 | 2,085 |
+| `not-a-generator-op` | none | 7 | 4 |
+| `callee-refused` | callee | 61,706 | 2,085 |
+| `application-refused` | callee | 2,099 | 673 |
+
+The one whole fixture is still `origin_delegated_call_with_arguments`. The
+7 `not-a-generator-op` refusals are those of the earlier censuses. The
+struct declarations differing from `mono`'s beyond their member rows are
+847; the sampled ones are R3316's origin and `Pointer` cases, as before.
+The one `deinit` receiver the corpus spills (`instance_method_value`'s
+`main`) is in an instance W1.25 still refuses for its reduced calls, so
+`tests/dialect_test.rs`' `elaborates_indirect_calls_like_mono` pins it.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 

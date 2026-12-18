@@ -424,12 +424,8 @@ impl<'a> Specializer<'a> {
         operand: Option<&mut Reg>,
     ) -> Option<Vec<MirInstr>> {
         let operand = operand?;
-        self.template_declaration(target).filter(|declaration| {
-            mojito_mir::mir::passes_receiver(declaration)
-                && declaration.receiver_convention == Some(mojito_ast::ast::ArgConvention::Deinit)
-        })?;
         let ty = function.reg_types.get(&operand.0)?.clone();
-        if matches!(ty.kind(), TyKind::Ref(_)) || self.source.declarations.register_passable(&ty) {
+        if !self.spills_deinit_receiver(target, &ty) {
             return None;
         }
         let handle = TyKind::Ref(mojito_types::origin::RefTy {
@@ -3752,7 +3748,7 @@ impl<'a> Specializer<'a> {
 
     /// Whether the declaration `target` is nested, at any depth, in the
     /// declaration `scope`.
-    fn nested_within(&self, target: &str, scope: &str) -> bool {
+    pub(super) fn nested_within(&self, target: &str, scope: &str) -> bool {
         std::iter::successors(Some(target), |name| {
             self.declarations
                 .get(name)
@@ -4182,78 +4178,39 @@ impl<'a> Specializer<'a> {
                                 .collect();
                             preludes.push((index, loads));
                         }
-                        // A generic nested body's value is named as its
-                        // generator under the instance or unrolled
-                        // region copy it is declared in.
-                        // One with no generator is declared under no
-                        // binders, or in this body: a callable parameter
-                        // reaches a body nested elsewhere, which inherits
-                        // nothing from this instance.
-                        let (target, region) = match self.nested_generators.get(&target) {
-                            Some((template, bindings)) => {
-                                (template.clone(), Some(bindings.clone()))
-                            }
-                            None => (target, None),
+                        let first = args.first().copied();
+                        let out = *dest;
+                        let caller = &*function;
+                        let receiver = |receiver: DirectReceiver| {
+                            let register = match receiver {
+                                DirectReceiver::FirstArgument => first,
+                                DirectReceiver::Out => {
+                                    caller.reg_types.contains_key(&out.0).then_some(out)
+                                }
+                            };
+                            CallReceiver::of(caller, register, out, owner)
                         };
-                        let scope = region.as_ref().or_else(|| {
-                            self.nested_within(&target, owner)
-                                .then_some(&self.enclosing)
-                        });
-                        // A closure over folded value parameters already
-                        // names its lifted body's instance.
-                        let concrete = if self.functions.contains_key(target.as_str()) {
-                            // The call carries the contract's solved
-                            // arguments, as `#kgen.bind_params` does: they
-                            // bind the implementation's binders by position.
-                            let contract_values = instantiated_args.clone();
-                            if let Some(declaration) = self.declarations.get(target.as_str()) {
-                                mojito_mir::mir::witness_arguments(
-                                    contract,
-                                    &declaration.param_decls,
-                                    param_arg_regs,
-                                );
+                        let concrete = match self.bind_known_callee(
+                            owner,
+                            &target,
+                            contract,
+                            (param_arg_regs, instantiated_args),
+                            &receiver,
+                        )? {
+                            KnownCallee::Bound {
+                                template,
+                                instance,
+                                reduced,
+                            } => {
+                                if reduced {
+                                    self.drop_removed_call_arguments(
+                                        &template,
+                                        mojito_mir::mir::CallOperands { args, spread },
+                                    );
+                                }
+                                instance
                             }
-                            // An instance method's value takes its
-                            // receiver as its first argument, which the
-                            // direct call passes as its operand 0. An
-                            // initializer read as a value returns the
-                            // struct its `out self` initializes, so the
-                            // call is that construction. A `def` nested in
-                            // an initializer is spelled under it but
-                            // declares no receiver.
-                            let declaration = self.declarations.get(target.as_str());
-                            let receiver =
-                                if declaration.is_some_and(mojito_mir::mir::passes_receiver) {
-                                    args.first().copied()
-                                } else {
-                                    (declaration.is_some_and(|declaration| {
-                                        mojito_mir::mir::returns_out_self(&target, declaration)
-                                    }) && function.reg_types.contains_key(&dest.0))
-                                    .then_some(*dest)
-                                };
-                            // A generic `def` nested in this body binds
-                            // this instance's binders beside its own.
-                            let receiver = CallReceiver::of(function, receiver, *dest, owner)?;
-                            let (target, bindings, arguments) = self.infer_call(
-                                owner,
-                                &target,
-                                receiver.as_ref(),
-                                param_arg_regs,
-                                &contract_values,
-                                scope.cloned().as_ref(),
-                                None,
-                            )?;
-                            let reduced = bindings.reduced;
-                            let concrete = self.enqueue(&target, bindings, arguments)?;
-                            if reduced {
-                                self.drop_removed_call_arguments(
-                                    &target,
-                                    mojito_mir::mir::CallOperands { args, spread },
-                                );
-                            }
-                            concrete
-                        } else {
-                            target
+                            KnownCallee::Named(concrete) => concrete,
                         };
                         if let Some(address) =
                             self.address_deinit_receiver(&concrete, function, args.first_mut())
@@ -4274,27 +4231,19 @@ impl<'a> Specializer<'a> {
                         };
                         continue;
                     }
-                    // A runtime value's generator declares origins alone,
-                    // which erase: the call through it binds nothing the
-                    // instance keeps.
-                    if contract.iter().all(ParamDecl::is_origin) {
+                    let kept = kept_indirect_call(
+                        contract,
+                        resolved.as_deref(),
+                        function.reg_types.get(&callee.0),
+                    );
+                    if kept.clears_contract {
                         param_arg_regs.clear();
                         instantiated_args.clear();
                         contract.clear();
                         *instantiated_contract = None;
                     }
-                    let Some(receiver) = function.reg_types.get(&callee.0) else {
-                        continue;
-                    };
-                    // A callable contract's dispatch symbol spells its
-                    // parameter types, so a contract over the template's
-                    // binders names the instance's concrete ones.
-                    if let Some(target) = resolved.as_mut()
-                        && target.starts_with("__trait_dispatch.")
-                        && let Some(contract) =
-                            mojito_symbol::symbol::callable_contract_target(receiver)
-                    {
-                        *target = SymbolRef::new(contract);
+                    if let Some(target) = kept.resolved {
+                        *resolved = Some(SymbolRef::new(target));
                     }
                 }
                 site @ (MirInstr::MakeClosure { .. }

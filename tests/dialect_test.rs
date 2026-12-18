@@ -1666,6 +1666,58 @@ fn elaborates_nested_bodies_and_function_values_like_mono() {
     );
 }
 
+/// A call through a function value naming a known body is that body's
+/// direct call, its instance bound as `mono`'s `CallIndirect` rewrite binds
+/// it: a function's and a method's value, a `deinit` receiver spilled to
+/// storage the call consumes, a generic function's value bound at the call
+/// and its unread constant erased, and a nested body's generator. A call
+/// through a run-time value stays indirect, its origin contract cleared.
+/// Every accepted instance is `mono`'s, and none is refused for a call
+/// through a value.
+#[test]
+fn elaborates_indirect_calls_like_mono() {
+    let elaborated = elaborate_source_like_mono(
+        "struct S(Copyable):\n    var x: Int\n\n    def __init__(out self, x: Int):\n        \
+         self.x = x\n\n    def get(self) -> Int:\n        return self.x\n\n    \
+         def take(deinit self) -> Int:\n        return self.x\n\n\n\
+         def seven() -> Int:\n    return 7\n\n\n\
+         def twice[T: Intable](x: T) -> Int:\n    return Int(x) * 2\n\n\n\
+         def apply(f: def(Int) thin -> Int, x: Int) -> Int:\n    return f(x)\n\n\n\
+         def main():\n    var h = seven\n    var g = S.get\n    var t = S.take\n    \
+         var w = twice[Int]\n    var s = S(3)\n    \
+         var n = h() + g(s) + t(S(7)) + w(4) + apply(twice[Int], 5)\n    _ = n\n",
+    );
+    assert_eq!(elaborated.refused, Vec::new());
+    assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
+    assert!(
+        elaborated
+            .main_callees
+            .iter()
+            .any(|callee| callee.contains("take")),
+        "{:?}",
+        elaborated.main_callees
+    );
+    for path in [
+        "assets/ok/instance_method_value.mojo",
+        "assets/ok/writable_trait_library.mojo",
+        "assets/ok/lambda_generic_comptime.mojo",
+        "assets/ok/lambda_hof.mojo",
+        "assets/ok/origin_only_function_type_runtime_parameter.mojo",
+        "assets/ok/callable_pack_cases.mojo",
+        "assets/ok/generic_function_value_binder.mojo",
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        assert!(
+            elaborated
+                .refused
+                .iter()
+                .all(|(construct, _)| *construct != "call-indirect"),
+            "{path}: {:?}",
+            elaborated.refused
+        );
+    }
+}
+
 /// Each instance's `kgen.rebind`s are judged and erased as `mono` judges
 /// them: an alias of its operand, a chain root only rebinds read retyped
 /// to the type it is read at (an entry argument and a `!kgen.simd`

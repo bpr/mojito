@@ -13,13 +13,14 @@
 //! `copy_builtin_receivers`, and the arms of its `rewrite_blocks`, whose
 //! questions both copies ask of `mono`'s shared method call code
 //! ([`Specializer::resolve_method_call`]). A result adapter keeping the
-//! member's reference is read and copied after the call
-//! ([`Instantiation::mint_postludes`]), its registers minted once the
-//! instance's constructions are, as `mono` mints them in `rewrite_blocks`.
+//! member's reference is read and copied after the call, and a `deinit`
+//! receiver a call through a method's value takes is spilled before it
+//! ([`Instantiation::mint_postludes`]), their registers minted once the
+//! instance's constructions are, as `mono` mints both in `rewrite_blocks`.
 
 use mojito_dialect::export::{binary_operator, mir_ordered_ops, prefix_operator};
 use mojito_dialect::fold::FoldAdaptor;
-use mojito_dialect::kgen::call::{CallParamOp, RaiseEdgeInterface};
+use mojito_dialect::kgen::call::{CallOp, CallParamOp, RaiseEdgeInterface};
 use mojito_dialect::kgen::func::export_generator;
 use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::kgen::types::GeneratorType;
@@ -34,6 +35,7 @@ use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::{TypeHandle, Typed};
 use mojito_dialect::pliron::value::Value;
 use mojito_dialect::transforms::callees::Callees;
+use mojito_dialect::transforms::lifecycle_calls::spill_deinit_receiver;
 use mojito_dialect::transforms::method_calls::{
     Placement, builtin_copy, concretize_callee, postlude_placement, read_reference_result,
 };
@@ -48,6 +50,26 @@ use crate::native::mono::{
     Bindings, CallFacts, CallReceiver, Closed, DirectBinding, DirectReceiver, MethodCallSite,
     MonoError, copies_builtin_receiver,
 };
+
+/// What a call the walk bound needs minted once the instance's
+/// constructions are ([`Instantiation::mint_postludes`]).
+pub(super) enum Postlude {
+    /// The read and copy of the reference the call's member returns, an
+    /// element of the type it holds, which its result adapter keeps.
+    ResultAdapter(CallOp, Ty),
+    /// The spill of the call's `deinit` receiver, of the type it holds, to
+    /// storage the call consumes.
+    DeinitReceiver(CallOp, Ty),
+}
+
+impl Postlude {
+    /// The call it follows or precedes.
+    pub(super) const fn call(&self) -> CallOp {
+        match self {
+            Self::ResultAdapter(call, _) | Self::DeinitReceiver(call, _) => *call,
+        }
+    }
+}
 
 impl Instantiation<'_, '_, '_, '_> {
     /// Bind the method call, witness call, or operator `op` under
@@ -141,11 +163,12 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(true)
     }
 
-    /// Read and copy the reference each call the walk left to `postludes`
-    /// returns, in the order `mono`'s `rewrite_blocks` visits the final
-    /// body, over registers past the instance's and its constructions'
-    /// ([`read_reference_result`]); each copy is a lifecycle site. A
-    /// postlude `mono` puts into an arm is refused.
+    /// Mint each postlude the walk left to `postludes`, in the order
+    /// `mono`'s `rewrite_blocks` visits the final body, over registers past
+    /// the instance's and its constructions': read and copy the reference a
+    /// call returns ([`read_reference_result`]), each copy a lifecycle
+    /// site, and spill a call's `deinit` receiver ([`spill_deinit_receiver`]).
+    /// A result adapter's postlude `mono` puts into an arm is refused.
     pub(super) fn mint_postludes(&mut self, instance: Ptr<Operation>) {
         if self.postludes.is_empty() {
             return;
@@ -157,14 +180,24 @@ impl Instantiation<'_, '_, '_, '_> {
                 .enumerate()
                 .map(|(position, op)| (op, position))
                 .collect();
-        pending.sort_by_key(|(call, _)| order.get(&call.get_operation()).copied());
+        pending.sort_by_key(|postlude| order.get(&postlude.call().get_operation()).copied());
         let types = TrivialTypes::new(MirDeclarations::default());
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
         let first = named_register_bound(self.ctx, instance).max(self.next_register);
         let mut rewriter = PatternRewriter::numbered_from(adaptor, first);
-        for (call, referent) in pending {
+        for postlude in pending {
+            let (call, referent) = match postlude {
+                Postlude::ResultAdapter(call, referent) => (call, referent),
+                Postlude::DeinitReceiver(call, ty) => {
+                    if let Err(error) = spill_deinit_receiver(self.ctx, &mut rewriter, call, &ty) {
+                        let detail = error.disp(self.ctx).to_string();
+                        self.refuse(Construct::NotAGeneratorOp, detail);
+                    }
+                    continue;
+                }
+            };
             let after = match postlude_placement(self.ctx, call) {
                 Placement::After(after) => after,
                 placement => {
@@ -450,7 +483,7 @@ impl Instantiation<'_, '_, '_, '_> {
         let made = concretize_callee(self.ctx, op, callee, arguments, spread);
         self.calls.push((made, bound.instance));
         if let Some(referent) = referent {
-            self.postludes.push((made, referent));
+            self.postludes.push(Postlude::ResultAdapter(made, referent));
         }
         Ok(())
     }

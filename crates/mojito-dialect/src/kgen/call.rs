@@ -411,6 +411,50 @@ impl CallIndirectOp {
             .get::<CallIndirectAttr>(&ATTR_KEY_MOJITO_CALL_INDIRECT)
             .cloned()
     }
+
+    /// Set what the call keeps beyond upstream's slots to `gap`.
+    pub fn set_gap(&self, ctx: &Context, gap: CallIndirectAttr) {
+        self.get_operation()
+            .deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_CALL_INDIRECT.clone(), gap);
+    }
+
+    /// Replace the call with the `kgen.call` of `callee` carrying `gap`,
+    /// over every operand but the callee value, as upstream emits a call
+    /// through a compile-time callee as that callee's `kgen.call`
+    /// (`UncheckedCallEmission.cpp:2038`) and its elaborator concretizes
+    /// the callee (`concretizeCallee`): its results are the call's, with
+    /// their types, names, and readers, at the call's location.
+    pub fn replace_with_call(
+        &self,
+        ctx: &mut Context,
+        callee: FuncSymbolAttr,
+        gap: CallAttr,
+    ) -> CallOp {
+        let op = self.get_operation();
+        let (arguments, results, loc) = {
+            let op = op.deref(ctx);
+            let arguments = op.operands().skip(1).collect();
+            (
+                arguments,
+                op.results().collect::<Vec<_>>(),
+                op.loc().clone(),
+            )
+        };
+        let types = results.iter().map(|result| result.get_type(ctx)).collect();
+        let call = CallOp::new(ctx, callee, gap, arguments, types);
+        let made = call.get_operation();
+        made.deref_mut(ctx).set_loc(loc);
+        made.insert_before(ctx, op);
+        for (index, result) in results.iter().enumerate() {
+            let direct = made.deref(ctx).get_result(index);
+            direct.set_name(ctx, result.given_name(ctx));
+            result.replace_all_uses_with(ctx, &direct);
+        }
+        Operation::erase(op, ctx);
+        call
+    }
 }
 
 /// `CallParamOp::canonicalize` and `CallIndirectOp::canonicalize`: a call
@@ -444,16 +488,6 @@ impl Canonicalize for CallIndirectOp {
         {
             return Ok(false);
         }
-        let op = self.get_operation();
-        let (arguments, results, loc) = {
-            let op = op.deref(ctx);
-            let arguments = op.operands().skip(1).collect();
-            (
-                arguments,
-                op.results().collect::<Vec<_>>(),
-                op.loc().clone(),
-            )
-        };
         let callee = FuncSymbolAttr {
             symbol,
             arguments: Vec::new(),
@@ -464,16 +498,7 @@ impl Canonicalize for CallIndirectOp {
             spread: OptionalNumber::Absent,
             param_args: Vec::new(),
         };
-        let types = results.iter().map(|result| result.get_type(ctx)).collect();
-        let call = CallOp::new(ctx, callee, gap, arguments, types).get_operation();
-        call.deref_mut(ctx).set_loc(loc);
-        call.insert_before(ctx, op);
-        for (index, result) in results.iter().enumerate() {
-            let direct = call.deref(ctx).get_result(index);
-            direct.set_name(ctx, result.given_name(ctx));
-            result.replace_all_uses_with(ctx, &direct);
-        }
-        Operation::erase(op, ctx);
+        self.replace_with_call(ctx, callee, gap);
         Ok(true)
     }
 }

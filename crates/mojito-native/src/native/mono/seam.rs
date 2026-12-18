@@ -95,6 +95,18 @@ pub(in crate::native) enum Construction {
     },
 }
 
+/// A function value named at the instances it names
+/// ([`Specializer::name_value`]).
+pub(in crate::native) struct NamedValue {
+    /// The value's instruction, renamed.
+    pub(in crate::native) instruction: MirInstr,
+    /// Each instance it names.
+    pub(in crate::native) instances: Vec<String>,
+    /// The body a call through a closure's or a function constant's value
+    /// calls, before its instance is named.
+    pub(in crate::native) callable: Option<String>,
+}
+
 /// A use closed under an instance, or the blocker a compile-time
 /// application it ran met.
 pub(in crate::native) enum Closed<T> {
@@ -605,8 +617,10 @@ impl Specializer<'_> {
     /// function's value at its bracket's arguments
     /// ([`Self::name_function_value`]), then a concrete body or a closed
     /// constant's symbols ([`Self::name_reached_value`]). `reg_types` types
-    /// its result. Answers the instruction renamed, and each instance it
-    /// now names.
+    /// its result. Answers the instruction renamed, each instance it now
+    /// names, and the body a call through a closure's or a function
+    /// constant's value calls: its symbol before the instance is named,
+    /// which `mono`'s `callable_targets` reads before its walk names it.
     ///
     /// # Errors
     ///
@@ -617,7 +631,7 @@ impl Specializer<'_> {
         instruction: &MirInstr,
         reg_types: &HashMap<u32, Ty>,
         iteration: &Bindings,
-    ) -> Result<Closed<(MirInstr, Vec<String>)>, MonoError> {
+    ) -> Result<Closed<NamedValue>, MonoError> {
         self.closing(|this| {
             let mut named = instruction.clone();
             if let MirInstr::MakeClosure {
@@ -632,6 +646,14 @@ impl Specializer<'_> {
             }
             this.name_nested_value(owner, reg_types, &mut named)?;
             this.name_function_value(owner, &mut named)?;
+            let callable = match &named {
+                MirInstr::MakeClosure { function, .. }
+                | MirInstr::Const {
+                    k: Const::Function(function),
+                    ..
+                } => Some(function.to_string()),
+                _ => None,
+            };
             this.name_reached_value(owner, &mut named)?;
             let mut symbols = Vec::new();
             match &mut named {
@@ -654,8 +676,46 @@ impl Specializer<'_> {
                 _ => {}
             }
             symbols.retain(|symbol| this.instance_names.contains_key(symbol));
-            Ok((named, symbols))
+            Ok(NamedValue {
+                instruction: named,
+                instances: symbols,
+                callable,
+            })
         })
+    }
+
+    /// Bind the call in an instance of `owner` through a value naming the
+    /// known body `callable`, whose function type declares `contract`, from
+    /// its closed `facts` ([`Self::close_indirect_facts`]) and demand the
+    /// instance it names, as `mono`'s `CallIndirect` rewrite does
+    /// ([`Self::bind_known_callee`]); `receiver` types the receiver operand
+    /// the callee binds.
+    ///
+    /// # Errors
+    ///
+    /// A binding that fails, as `mono` raises it.
+    pub(in crate::native) fn bind_indirect_call(
+        &mut self,
+        owner: &str,
+        callable: &str,
+        contract: &[ParamDecl],
+        facts: &CallFacts,
+        receiver: &dyn Fn(DirectReceiver) -> Result<Option<CallReceiver>, MonoError>,
+    ) -> Result<Closed<KnownCallee>, MonoError> {
+        self.closing(|this| {
+            this.bind_known_callee(
+                owner,
+                callable,
+                contract,
+                (&facts.param_args, &facts.instantiated),
+                receiver,
+            )
+        })
+    }
+
+    /// Whether `name` is an instance's name.
+    pub(in crate::native) fn names_instance(&self, name: &str) -> bool {
+        self.instance_names.contains_key(name)
     }
 
     /// Bind the method call `site` in the instance of `owner` from its
@@ -1233,6 +1293,25 @@ impl Specializer<'_> {
             );
         }
         self.close_erased_facts(template, &facts, &bindings)
+    }
+
+    /// The facts of a call through a function value in `template` closed
+    /// under the instance `bindings` stand for, as `mono` closes them
+    /// before binding: as [`Self::close_call_facts`] closes a direct call's,
+    /// but erasing no argument, since `mono` erases none of an indirect
+    /// call's.
+    ///
+    /// # Errors
+    ///
+    /// The substitution's failure.
+    pub(in crate::native) fn close_indirect_facts(
+        &mut self,
+        template: &str,
+        facts: &CallFacts,
+        bindings: &Bindings,
+    ) -> Result<Closed<CallFacts>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        self.close_erased_facts(template, facts, &bindings)
     }
 
     /// The facts of the method call `site` in `template` closed under the

@@ -376,38 +376,28 @@ pub fn spill_copied_value(
     call: CallOp,
     ty: &Ty,
 ) -> Result<()> {
-    let site = call.get_operation();
-    let Some(&value) = call.arguments(ctx).first() else {
-        return Ok(());
-    };
-    let reference = import_type(ctx, &immutable_reference(ty.clone()))?;
-    let pointer = import_type(
-        ctx,
-        &Ty::kgen_pointer(ty.clone(), AddressSpaceSlot::GENERIC),
-    )?;
-    let allocation = StackAllocationOp::new(ctx, pointer).get_operation();
-    let address = allocation.deref(ctx).get_result(0);
-    let convert = PointerConvertOp::new(ctx, address, reference).get_operation();
-    rewriter.define_fresh(ctx, site, convert, value);
-    rewriter.define_fresh(ctx, site, allocation, value);
-    let start = StackAllocLifetimeStartOp::new(ctx, vec![address]).get_operation();
-    rewriter.locate_at(ctx, site, start);
-    let store = StoreOp::new(ctx, value, address).get_operation();
-    rewriter.locate_at(ctx, site, store);
-    for made in [allocation, start, store, convert] {
-        made.insert_before(ctx, site);
-    }
-    let position = site
-        .deref(ctx)
-        .operands()
-        .position(|operand| operand == value)
-        .unwrap_or_default();
-    let borrowed = convert.deref(ctx).get_result(0);
-    Operation::replace_operand(site, ctx, position, borrowed);
-    let end = StackAllocLifetimeEndOp::new(ctx, vec![address]).get_operation();
-    rewriter.locate_at(ctx, site, end);
-    end.insert_after(ctx, site);
-    Ok(())
+    spill_first_argument(ctx, rewriter, call, ty, Mutability::Immutable)
+}
+
+/// Spill the `deinit` receiver of type `ty` the method's `call` takes in a
+/// register to fresh storage, and pass an untracked mutable reference to it.
+///
+/// The receiver is the owned value a call through the method's value
+/// passed, and upstream's call consumes the storage its `DeinitMem` operand
+/// names. The specializer's `address_deinit_receiver` does this for a memory-only
+/// value. The ops are [`spill_copied_value`]'s but the lifetime's end: the
+/// call ends the storage.
+///
+/// # Errors
+///
+/// When the reference's or the storage's type does not import.
+pub fn spill_deinit_receiver(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    call: CallOp,
+    ty: &Ty,
+) -> Result<()> {
+    spill_first_argument(ctx, rewriter, call, ty, Mutability::Mutable)
 }
 
 /// Erase the copy or move `op`, its result read as its operand, as MIR's
@@ -441,4 +431,60 @@ pub(crate) fn immutable_reference(referent: Ty) -> Ty {
         mutability: Mutability::Immutable,
         address_space: AddressSpaceSlot::GENERIC,
     }))
+}
+
+/// Spill the first argument of `call`, of type `ty`, to fresh storage and
+/// pass an untracked reference of `mutability` to it: an immutable one, a
+/// copy's source, whose storage ends after the call; a mutable one, a
+/// `deinit` receiver, whose storage the call ends.
+fn spill_first_argument(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    call: CallOp,
+    ty: &Ty,
+    mutability: Mutability,
+) -> Result<()> {
+    let site = call.get_operation();
+    let Some(&value) = call.arguments(ctx).first() else {
+        return Ok(());
+    };
+    let consumed = mutability == Mutability::Mutable;
+    let reference = import_type(
+        ctx,
+        &Ty::from(TyKind::Ref(RefTy {
+            referent: ty.clone(),
+            origin: Origin::Untracked { mutable: consumed },
+            mutability,
+            address_space: AddressSpaceSlot::GENERIC,
+        })),
+    )?;
+    let pointer = import_type(
+        ctx,
+        &Ty::kgen_pointer(ty.clone(), AddressSpaceSlot::GENERIC),
+    )?;
+    let allocation = StackAllocationOp::new(ctx, pointer).get_operation();
+    let address = allocation.deref(ctx).get_result(0);
+    let convert = PointerConvertOp::new(ctx, address, reference).get_operation();
+    rewriter.define_fresh(ctx, site, convert, value);
+    rewriter.define_fresh(ctx, site, allocation, value);
+    let start = StackAllocLifetimeStartOp::new(ctx, vec![address]).get_operation();
+    rewriter.locate_at(ctx, site, start);
+    let store = StoreOp::new(ctx, value, address).get_operation();
+    rewriter.locate_at(ctx, site, store);
+    for made in [allocation, start, store, convert] {
+        made.insert_before(ctx, site);
+    }
+    let position = site
+        .deref(ctx)
+        .operands()
+        .position(|operand| operand == value)
+        .unwrap_or_default();
+    let borrowed = convert.deref(ctx).get_result(0);
+    Operation::replace_operand(site, ctx, position, borrowed);
+    if !consumed {
+        let end = StackAllocLifetimeEndOp::new(ctx, vec![address]).get_operation();
+        rewriter.locate_at(ctx, site, end);
+        end.insert_after(ctx, site);
+    }
+    Ok(())
 }
