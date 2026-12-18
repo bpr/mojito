@@ -1305,23 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3240 A module holds only a program's own generators, so an
-  elaborator over it finds no package body**
-
-  Slice W1.16 of `docs/pliron-backend-pivot-plan.md`.
-  - `import_function` (`crates/mojito-dialect/src/import.rs`) looks a
-    declaration up in the program's own functions. A package body's is found
-    by `MirDeclarations::function`.
-  - Let a module take one more generator after it is built, so each package
-    body is imported when the elaboration first reaches it, as upstream
-    materializes one on first use.
-  - Probe: 15 library bodies do not disassemble when imported alone,
-    probably for want of their callees.
-  - Done when a package body is imported on demand and the 15 import beside
-    their callees, or each one left is explained.
-  - Depends on R3239 (W1.15).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3241 The elaborator reads and writes MIR, so every instance is
   built there and imported again**
 

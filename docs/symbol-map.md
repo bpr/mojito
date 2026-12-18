@@ -2774,7 +2774,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   declaration a `kgen.extern_generator`
   (`kgen::ops::{GeneratorOp, ExternGeneratorOp, Signature,
   signature_func, function_type, body_function_type}`), the imported package named by
-  `kgen::module::LinkDependenciesAttr`. `import::import_concrete_program`
+  `kgen::module::LinkDependenciesAttr`. `import::GeneratorModule` is that
+  module as the elaboration builds it: `GeneratorModule::materialize`
+  imports a package body (`PackageBodies::get`) at the module's end the
+  first time it is reached, a `kgen.generator` carrying the package's
+  declaration (`MirDeclarations::function`), and `function` finds the op a
+  symbol names. `import::import_concrete_program`
   maps the lowered concrete program (`LoweredMir`) the same way, each body
   a `kgen.func` (`kgen::ops::{FuncOp, concrete_signature}`) carrying its
   source declaration's signature under `mojito::ATTR_KEY_MOJITO_DECLARATION`,

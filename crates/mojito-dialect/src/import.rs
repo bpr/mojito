@@ -10,7 +10,10 @@
 //! `lit.struct_decl`, in `structs` order ([`crate::lit::structs`]), before
 //! the generators. An imported
 //! package crosses by reference: the module names it
-//! ([`LinkDependenciesAttr`]), and export reattaches it.
+//! ([`LinkDependenciesAttr`]), and export reattaches it. Its bodies join
+//! the module one at a time, each when the elaboration first reaches it
+//! ([`GeneratorModule::materialize`]), a generator carrying the package's
+//! declaration.
 //!
 //! The lowered concrete program crosses the same way, each body a
 //! `kgen.func` ([`import_concrete_program`]) whose signature is its entry
@@ -124,6 +127,7 @@ use pliron::value::Value;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
 use mojito_mir::mir::text::instruction_mnemonic;
+use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
     Const, ErrorSlot, LoweredMir, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
     MirInstr, MirLoc, MirProgram, MirTerm, MirWitness, Raises, Reg,
@@ -217,17 +221,15 @@ pub const STD_PACKAGE: &str = "std";
 /// The module standing for `program` in `ctx`, its locations placed by
 /// `locate`. A form no op holds yet, and a shape export would not give
 /// back, are refused by name.
+///
+/// It holds the program's own bodies alone; [`GeneratorModule`] also
+/// takes its package's as they are reached.
 pub fn import_program(
     ctx: &mut Context,
     program: &MirProgram,
     locate: Locate<'_>,
 ) -> Result<ModuleOp> {
-    let crossing = Crossing {
-        locate,
-        shadow: Shadow::Elaborated,
-        detail: Detail::RoundTrip,
-    };
-    import_module(ctx, program, crossing)
+    GeneratorModule::new(ctx, program, locate).map(|built| built.module())
 }
 
 /// The module standing for the lowered concrete `program`, its locations
@@ -281,6 +283,192 @@ pub fn import_concrete_for_lowering(
         types: RefCell::default(),
     };
     import_concrete(ctx, program, locate_site, Detail::Lowering(&built))
+}
+
+/// A program's module of `kgen.generator` ops ([`import_program`]) that
+/// takes one more generator after it is built.
+///
+/// Each body of the package it links is imported at the module's end
+/// when the elaboration first reaches it ([`Self::materialize`]), as
+/// upstream materializes a package's generator on its first use.
+///
+/// A package body's generator carries the package's declaration, as an
+/// own body's carries the program's, so a pass reads either alike; export
+/// declares it as the program's own.
+pub struct GeneratorModule<'a> {
+    module: ModuleOp,
+    declarations: &'a MirDeclarations,
+    crossing: Crossing<'a>,
+    legalizer: Legaliser,
+    callees: Callees<'a>,
+    /// The function op each symbol names: a body's generator, or a
+    /// bodiless declaration's `kgen.extern_generator`.
+    symbols: HashMap<String, Ptr<Operation>>,
+}
+
+impl<'a> GeneratorModule<'a> {
+    /// The module standing for `program`, its locations placed by
+    /// `locate`, holding the program's own generators, as
+    /// [`import_program`] builds it.
+    ///
+    /// # Errors
+    ///
+    /// Every refusal of [`import_program`].
+    pub fn new(ctx: &mut Context, program: &'a MirProgram, locate: Locate<'a>) -> Result<Self> {
+        let crossing = Crossing {
+            locate,
+            shadow: Shadow::Elaborated,
+            detail: Detail::RoundTrip,
+        };
+        Self::build(ctx, program, crossing)
+    }
+
+    /// The module itself.
+    pub const fn module(&self) -> ModuleOp {
+        self.module
+    }
+
+    /// The function op the module holds for `name`, if any: its
+    /// `kgen.generator`, or its `kgen.extern_generator`.
+    pub fn function(&self, name: &str) -> Option<Ptr<Operation>> {
+        self.symbols.get(name).copied()
+    }
+
+    /// The function op standing for `name`: the module's own, or, the
+    /// first time the elaboration reaches it, the body `bodies` holds for
+    /// it, imported at the module's end ([`Self::import_package_body`]).
+    /// `None` when neither the module nor the package holds a body for it.
+    ///
+    /// # Errors
+    ///
+    /// When the package body failed its verification, which
+    /// [`PackageBodies::findings`] reports, or does not import.
+    pub fn materialize(
+        &mut self,
+        ctx: &mut Context,
+        bodies: &PackageBodies,
+        name: &str,
+    ) -> Result<Option<Ptr<Operation>>> {
+        if let Some(op) = self.function(name) {
+            return Ok(Some(op));
+        }
+        let Some(function) = bodies.get(name) else {
+            return Ok(None);
+        };
+        if let Some(finding) = bodies.findings(name).first() {
+            return input_err_noloc!("the package body `{name}` does not verify: {finding}");
+        }
+        self.import_package_body(ctx, name, function).map(Some)
+    }
+
+    /// Import the body `function` of the linked package's function `name`
+    /// at the module's end, a `kgen.generator` carrying the package's
+    /// declaration of it.
+    ///
+    /// # Errors
+    ///
+    /// When the module links no package, or already holds `name`, or the
+    /// package declares no `name`; and every refusal of a body's import.
+    pub fn import_package_body(
+        &mut self,
+        ctx: &mut Context,
+        name: &str,
+        function: &MirFunction,
+    ) -> Result<Ptr<Operation>> {
+        if self.declarations.imported.is_none() {
+            return input_err_noloc!(
+                "a module linking no package imports no package body `{name}`"
+            );
+        }
+        if self.symbols.contains_key(name) {
+            return input_err_noloc!("the module already holds `{name}`");
+        }
+        let Some(declaration) = self.declarations.function(name) else {
+            return input_err_noloc!("the linked package declares no `{name}`");
+        };
+        let op = import_function(
+            ctx,
+            self.crossing,
+            &mut self.legalizer,
+            &mut self.callees,
+            name,
+            function,
+            Some(declaration),
+        )?;
+        op.insert_at_back(self.module.get_body(ctx, 0), ctx);
+        self.symbols.insert(name.to_string(), op);
+        Ok(op)
+    }
+
+    /// The module standing for `program`, as `crossing` says: its traits,
+    /// its structs, a function op for each body, then one for each
+    /// declaration without a body.
+    fn build(ctx: &mut Context, program: &'a MirProgram, crossing: Crossing<'a>) -> Result<Self> {
+        if let Some(finding) = program.invariant_errors.first() {
+            return input_err_noloc!("a program with an invariant error does not cross: {finding}");
+        }
+        let declarations = &program.declarations;
+        let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
+        if declarations.imported.is_some() {
+            module.get_operation().deref_mut(ctx).attributes.set(
+                ATTR_KEY_DEPENDENCIES.clone(),
+                LinkDependenciesAttr(vec![STD_PACKAGE.to_string()]),
+            );
+        }
+        let block = module.get_body(ctx, 0);
+        let mut legalizer = Legaliser::default();
+        for declaration in &declarations.traits {
+            let op = import_trait(ctx, &mut legalizer, declaration)?;
+            op.get_operation().insert_at_back(block, ctx);
+        }
+        for declaration in &declarations.structs {
+            let op = import_struct(ctx, &mut legalizer, declaration)?;
+            op.get_operation().insert_at_back(block, ctx);
+        }
+        let declared: HashMap<&str, &FunctionDeclaration> = declarations
+            .functions
+            .iter()
+            .map(|declaration| (declaration.lowered_name.as_str(), declaration))
+            .collect();
+        let mut built = Self {
+            module,
+            declarations,
+            crossing,
+            legalizer,
+            callees: Callees {
+                declarations,
+                signatures: HashMap::new(),
+            },
+            symbols: HashMap::new(),
+        };
+        for (name, function) in &program.functions {
+            let op = import_function(
+                ctx,
+                crossing,
+                &mut built.legalizer,
+                &mut built.callees,
+                name,
+                function,
+                declared.get(name.as_str()).copied(),
+            )?;
+            op.insert_at_back(block, ctx);
+            built.symbols.insert(name.clone(), op);
+        }
+        for declaration in &declarations.functions {
+            if built.symbols.contains_key(&declaration.lowered_name) {
+                continue;
+            }
+            let (signature, extra) = import_declaration(ctx, declaration)?;
+            let name = built.legalizer.legalise(&declaration.lowered_name);
+            let op = ExternGeneratorOp::new(ctx, name, &signature)?.get_operation();
+            op.deref_mut(ctx)
+                .attributes
+                .set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
+            op.insert_at_back(block, ctx);
+            built.symbols.insert(declaration.lowered_name.clone(), op);
+        }
+        Ok(built)
+    }
 }
 
 /// The given name of register `reg`'s value, `r<N>`, which is already an
@@ -358,75 +546,7 @@ fn import_concrete(
         shadow: Shadow::Concrete,
         detail,
     };
-    import_module(ctx, program, crossing)
-}
-
-/// The module standing for `program`, as `crossing` says.
-fn import_module(
-    ctx: &mut Context,
-    program: &MirProgram,
-    crossing: Crossing<'_>,
-) -> Result<ModuleOp> {
-    if let Some(finding) = program.invariant_errors.first() {
-        return input_err_noloc!("a program with an invariant error does not cross: {finding}");
-    }
-    let declarations = &program.declarations;
-    let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
-    if declarations.imported.is_some() {
-        module.get_operation().deref_mut(ctx).attributes.set(
-            ATTR_KEY_DEPENDENCIES.clone(),
-            LinkDependenciesAttr(vec![STD_PACKAGE.to_string()]),
-        );
-    }
-    let block = module.get_body(ctx, 0);
-    let mut legalizer = Legaliser::default();
-    for declaration in &declarations.traits {
-        let op = import_trait(ctx, &mut legalizer, declaration)?;
-        op.get_operation().insert_at_back(block, ctx);
-    }
-    for declaration in &declarations.structs {
-        let op = import_struct(ctx, &mut legalizer, declaration)?;
-        op.get_operation().insert_at_back(block, ctx);
-    }
-    let declared: HashMap<&str, &FunctionDeclaration> = declarations
-        .functions
-        .iter()
-        .map(|declaration| (declaration.lowered_name.as_str(), declaration))
-        .collect();
-    let bodies: HashSet<&str> = program
-        .functions
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
-    let mut callees = Callees {
-        declarations,
-        signatures: HashMap::new(),
-    };
-    for body in &program.functions {
-        let op = import_function(
-            ctx,
-            crossing,
-            &mut legalizer,
-            &mut callees,
-            body,
-            declared.get(body.0.as_str()).copied(),
-        )?;
-        op.insert_at_back(block, ctx);
-    }
-    for declaration in &declarations.functions {
-        if bodies.contains(declaration.lowered_name.as_str()) {
-            continue;
-        }
-        let (signature, extra) = import_declaration(ctx, declaration)?;
-        let name = legalizer.legalise(&declaration.lowered_name);
-        let op = ExternGeneratorOp::new(ctx, name, &signature)?;
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
-        op.get_operation().insert_at_back(block, ctx);
-    }
-    Ok(module)
+    GeneratorModule::build(ctx, program, crossing).map(|built| built.module)
 }
 
 /// The function op standing for the body `function` named `name`,
@@ -437,10 +557,10 @@ fn import_function(
     crossing: Crossing<'_>,
     legalizer: &mut Legaliser,
     callees: &mut Callees<'_>,
-    (name, function): &(String, MirFunction),
+    name: &str,
+    function: &MirFunction,
     declaration: Option<&FunctionDeclaration>,
 ) -> Result<Ptr<Operation>> {
-    let name = name.as_str();
     let round_trip = matches!(crossing.detail, Detail::RoundTrip);
     refuse_unlowered(name, function, round_trip)?;
     if round_trip {

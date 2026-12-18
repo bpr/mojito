@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A program's module in the Pliron dialects can now take a body of the
+  package it links after it is built, imported when the elaboration first
+  reaches it, as upstream materializes a package's generator on first use.
+  Every package body, the `_REMOVED_ARG` clones that did not cross alone
+  included, now imports beside the bodies it reaches, verifies, and
+  exports to the same text. No program compiles differently (R3240).
+
 - `lower-lit` now writes the truth test of a `Scalar[dtype]` whose
   `dtype` is symbolic as upstream's inlined `SIMD.__bool__`: a compare
   against `Self(0)`, the zero converted from the literal at the symbolic

@@ -1139,3 +1139,153 @@ fn a_lowering_module_keeps_its_locations_through_its_final_passes() {
     walk(&ctx, module.get_operation(), &mut found);
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
+
+/// The package bodies `path`'s elaboration could reach from `roots`,
+/// each imported into the program's module of generators when first
+/// reached, as upstream materializes a package's generator on its first
+/// use: the module verifies, and it exports to the program with those
+/// bodies joined to it.
+fn materializes_on_demand(
+    path: &str,
+    roots: impl FnOnce(&mojito::mir::MirProgram) -> Vec<String>,
+) -> usize {
+    use mojito::dialect::export::export_program;
+    use mojito::dialect::import::GeneratorModule;
+    use mojito::dialect::kgen::call::FuncSymbolAttr;
+    use mojito::dialect::pliron::context::Context;
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::operation::verify_operation;
+    use mojito::dialect::pliron::printable::Printable;
+    use mojito::dialect::types::ExportContext;
+    use mojito::mir::text::disassemble;
+    use mojito::param_expr::ParamContext;
+
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+    let program = compiled.elaborated_mir();
+    let bodies = &compiled.imported_package().expect("links std").bodies;
+    let imported = program.declarations.imported.clone();
+    let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).unwrap();
+    let locate = |span: &_| compiled.source_point(span);
+    let mut module = GeneratorModule::new(&mut ctx, program, &locate).unwrap();
+    let mut reached = Vec::new();
+    let mut work = roots(program);
+    let mut seen = std::collections::HashSet::new();
+    while let Some(name) = work.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let known = module.function(&name).is_some();
+        let Some(op) = module
+            .materialize(&mut ctx, bodies, &name)
+            .unwrap_or_else(|error| panic!("`{name}` materializes: {}", error.err))
+        else {
+            continue;
+        };
+        if !known {
+            reached.push(name);
+        }
+        for inner in every_op(&ctx, op) {
+            for attribute in inner.deref(&ctx).attributes.0.values() {
+                if let Some(callee) = attribute.downcast_ref::<FuncSymbolAttr>() {
+                    work.push(callee.symbol.clone());
+                }
+            }
+        }
+    }
+    let module = module.module();
+    verify_operation(module.get_operation(), &ctx)
+        .unwrap_or_else(|error| panic!("{path}'s module verifies: {}", error.disp(&ctx)));
+    symbol_uses(&ctx, module, imported.as_ref()).unwrap();
+    let exported = export_program(
+        &ctx,
+        &ExportContext::from(ParamContext::new()),
+        module,
+        &packages,
+    )
+    .unwrap_or_else(|error| panic!("{path}'s module exports: {}", error.err));
+    // Export declares a package body's generator as the program's own.
+    let mut joined = program.clone();
+    joined.declarations = exported.declarations.clone();
+    for name in &reached {
+        joined
+            .functions
+            .push((name.clone(), bodies.get(name).unwrap().clone()));
+    }
+    assert_eq!(
+        disassemble(&exported).unwrap(),
+        disassemble(&joined).unwrap()
+    );
+    reached.len()
+}
+
+/// Each package body a program's own bodies reach imports into its
+/// module on first use.
+#[test]
+fn a_programs_package_bodies_materialize_on_demand() {
+    let reached = materializes_on_demand("assets/ok/hello_world.mojo", |program| {
+        program
+            .functions
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    });
+    assert!(reached > 0);
+}
+
+/// A `_REMOVED_ARG` clone a package body's finish made, which reads its
+/// struct's parameters by the declaration the package registered for it,
+/// imports beside the bodies it reaches.
+#[test]
+fn a_package_clone_materializes_beside_its_callees() {
+    let reached = materializes_on_demand("assets/ok/hello_world.mojo", |_| {
+        vec!["TypeList.copy$REMOVED$ARG".to_string()]
+    });
+    assert!(reached > 0);
+}
+
+/// A name the module holds is its own op, a name the package has no body
+/// for materializes nothing, and a package body imports once.
+#[test]
+fn a_package_body_materializes_once() {
+    use mojito::dialect::import::GeneratorModule;
+    use mojito::dialect::pliron::context::Context;
+
+    let compiled = Compiler::default()
+        .compile_path(Path::new("assets/ok/hello_world.mojo"))
+        .unwrap();
+    let program = compiled.elaborated_mir();
+    let bodies = &compiled.imported_package().unwrap().bodies;
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).unwrap();
+    let locate = |span: &_| compiled.source_point(span);
+    let mut module = GeneratorModule::new(&mut ctx, program, &locate).unwrap();
+    let main = module.function("main").expect("the program's own body");
+    assert_eq!(
+        module.materialize(&mut ctx, bodies, "main").unwrap(),
+        Some(main)
+    );
+    assert_eq!(
+        module
+            .materialize(&mut ctx, bodies, "no$such$body")
+            .unwrap(),
+        None
+    );
+    let name = "TypeList.copy$REMOVED$ARG";
+    let op = module.materialize(&mut ctx, bodies, name).unwrap().unwrap();
+    assert_eq!(
+        module.materialize(&mut ctx, bodies, name).unwrap(),
+        Some(op)
+    );
+    let error = module
+        .import_package_body(&mut ctx, name, bodies.get(name).unwrap())
+        .unwrap_err();
+    assert!(
+        error.err.to_string().contains("already holds"),
+        "{}",
+        error.err
+    );
+}
