@@ -63,6 +63,12 @@ impl<'a> PatternRewriter<'a> {
         }
     }
 
+    /// Whether the function's values are named after their registers, as
+    /// in a module the round trip reads.
+    pub const fn names_values(&self) -> bool {
+        self.next_register.is_some()
+    }
+
     /// The `Bool` `value` holds, as `m_Constant` matches one: a constant
     /// `Bool` or one-lane `bool` storage, or a `Bool` made of either.
     pub fn constant_bool(&self, ctx: &Context, value: Value) -> Option<bool> {
@@ -336,6 +342,22 @@ pub fn named_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u
         .max()
         .filter(|_| named)
         .map(|last| last + 1)
+}
+
+/// Unname each value of `function`, a function of a module for the
+/// lowering, that is named after a register no error slot is: the slot of a
+/// `lit.try` a pass removed, which nothing names as a slot any longer. The
+/// function then names its error slots alone, as the import names them and
+/// [`named_register_bound`] reads a module for the lowering.
+pub fn forget_removed_slots(ctx: &Context, function: Ptr<Operation>) {
+    let slots = error_slot_registers(ctx, function);
+    for op in nested_ops(ctx, function) {
+        for value in results(ctx, op) {
+            if value_register(ctx, value).is_ok_and(|reg| !slots.contains(&reg)) {
+                value.set_name(ctx, None);
+            }
+        }
+    }
 }
 
 /// One past the highest register any value of `function` is named after,

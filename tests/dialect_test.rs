@@ -1068,3 +1068,74 @@ const PRICED_FIXTURES: &[&str] = &[
     "error_read_in_place",
     "closure_witness_forwards_owned_argument",
 ];
+
+/// A module imported for the lowering keeps one location per op, and names
+/// nothing but error slots, through the inliner and every pass after it.
+/// `simplify-cf`, in the inliner's function pipeline, removes a `with`'s
+/// `lit.try` once its body can no longer raise into it; the slot that `try`
+/// named then loses its name too, so no later pass reads the function as one
+/// the round trip reads, which would fuse the locations of what it makes and
+/// leave spliced ops unlocated.
+#[test]
+fn a_lowering_module_keeps_its_locations_through_its_final_passes() {
+    use mojito::dialect::pliron::common_traits::Named;
+    use mojito::dialect::pliron::context::{Context, Ptr};
+    use mojito::dialect::pliron::linked_list::ContainsLinkedList;
+    use mojito::dialect::pliron::location::Location;
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::operation::Operation;
+    use mojito::dialect::pliron::pass::AnalysisManager;
+    use mojito::dialect::pliron::printable::Printable;
+    use mojito::dialect::transforms::pass_named;
+
+    fn walk(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<String>) {
+        let held = op.deref(ctx);
+        let name = Operation::get_opid(op, ctx).to_string();
+        if matches!(held.loc(), Location::Fused { metadata: None, .. }) {
+            out.push(format!(
+                "`{name}` fuses its location: {}",
+                held.loc().disp(ctx)
+            ));
+        }
+        for result in held.results() {
+            if result.given_name(ctx).is_some() && name != "pop.stack_allocation" {
+                out.push(format!("`{name}` names its result"));
+            }
+        }
+        for region in held.regions() {
+            for block in region.deref(ctx).iter(ctx) {
+                for inner in block.deref(ctx).iter(ctx) {
+                    walk(ctx, inner, out);
+                }
+            }
+        }
+    }
+
+    let path = "assets/ok/with_statement.mojo";
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+    let concrete = compiled
+        .concrete_before_final_passes()
+        .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
+    let lowered = mojito::mir::lower_memory(concrete.program.clone())
+        .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).unwrap();
+    let locate = |span: &_| compiled.source_point(span);
+    let module =
+        mojito::dialect::import::import_concrete_for_lowering(&mut ctx, &lowered, &locate, &locate)
+            .unwrap_or_else(|error| panic!("{path} imports: {}", error.err));
+    let roots: Vec<String> = concrete.entries.values().cloned().collect();
+    let mut analyses = AnalysisManager::default();
+    for pass in compiled.concrete_pipeline().final_body_passes() {
+        let registered = pass_named(pass.name())
+            .unwrap_or_else(|| panic!("the dialects hold `{}`", pass.name()));
+        (registered.build)(&roots)
+            .run(module.get_operation(), &mut ctx, &mut analyses)
+            .unwrap_or_else(|error| panic!("{path} runs `{}`: {}", pass.name(), error.err));
+    }
+    let mut found = Vec::new();
+    walk(&ctx, module.get_operation(), &mut found);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}

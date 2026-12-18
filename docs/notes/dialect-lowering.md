@@ -384,7 +384,7 @@ Depends.
 | Aggregates | R3232 (landed 2026-12-17) | `sroa` runs over `kgen.generator` and `kgen.func`, sharing with MIR's copy which parts a type splits into (`mir::aggregate_parts`), so the import sits directly behind the inliner of both concrete pipelines. Over 298 programs at `O0` the machine code is unchanged, and the object files byte-identical but for one line of `debug_assert_default_mode`'s line table (§Measurement, "What R3232 moved"). |
 | The inliner's control flow | R3233 (landed 2026-12-17) | `simplify-cf` and `hoist-trivial-invariants` run over `kgen.func` (`transforms::{simplify_cf, hoist_trivial_invariants}`) and leave each of their 13 and 4 goldens as MIR's copies do. Both run only in `automatic-inline`'s nested pipeline, which still runs over MIR, so the import does not move; W1.13 runs them. Their goldens now compute on `!kgen.simd` lanes, and no value leaves a `try` region but by its yield, so the dialects can import them. |
 | Reused allocations | R3234 (landed 2026-12-17) | `stack-reuse` runs over `kgen.func` (`transforms::stack_reuse`) and leaves each of its 12 goldens as MIR's copy does, sharing with it which array constants become globals (`mir::read_only_memory`). It runs only in `automatic-inline`'s nested pipeline, so the import does not move; W1.13 runs it. Four of its goldens now keep `!kgen.simd` lanes in their allocations rather than `Int`, so the dialects can import their additions. |
-| The inliner | R3237 (landed 2026-12-17) | `automatic-inline` runs over `kgen.func`, and `always-inline` is the same pass at upstream's `-O0` (threshold 0, no nested pipeline), so the import sits above the inliner of both concrete pipelines. MIR's splice after elaboration now adds nothing upstream's `inlineRegion` does not on the mandatory pipeline too, and a `kgen.call` imported for the lowering keeps the site its splice gives a `kgen.source_loc`. Over 303 programs at `O0` the machine code is byte-identical, and 37 object files differ in DWARF line rows (R3311). ×16 peaks at 255,909 live ops, as before the move, under the arena's doubling (§Measurement, "What R3237 moved"). |
+| The inliner | R3237 (landed 2026-12-17) | `automatic-inline` runs over `kgen.func`, and `always-inline` is the same pass at upstream's `-O0` (threshold 0, no nested pipeline), so the import sits above the inliner of both concrete pipelines. MIR's splice after elaboration now adds nothing upstream's `inlineRegion` does not on the mandatory pipeline too, and a `kgen.call` imported for the lowering keeps the site its splice gives a `kgen.source_loc`. Over 303 programs at `O0` the machine code is byte-identical. 37 object files differed in DWARF line rows: R3311 fixed the rows in `with` and `try` bodies, and the rest wait on R3161. ×16 peaks at 255,909 live ops, as before the move, under the arena's doubling (§Measurement, "What R3237 moved"). |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -547,7 +547,10 @@ upstream's `ConvertKGENSourceLoc` converts one its fold left.
   it. MIR's pass leaves a hoisted terminator without one.
 - **New results are named only in a module that exports.** A lowering import
   names the error slots alone (`rewriter::error_slots`), so `PatternRewriter`
-  names nothing there. A `try` without an `else` has unnamed values in either module.
+  names nothing there. A `try` that `simplify-cf` removes there takes its
+  slot's name with it (`rewriter::forget_removed_slots`). Otherwise every
+  later pass would read the function as an exporting one and fuse the
+  locations of the ops it makes (R3311). A `try` without an `else` has unnamed values in either module.
 - **A value takes an op's place only at the op's type** where a control-flow
   edge or a `lit.ref_to_pointer` reads that type, since the dialect verifier
   holds each to it, as MLIR's holds every fold. MIR's types differ by origin
@@ -1162,12 +1165,23 @@ the move and not before:
   and after with the same words, at `mojito.literal_materialize` (R3090).
   `debug_assert_default_mode`'s object, one line apart since R3232, is
   now byte-identical: its source location keeps its call site.
-- **37 object files differ in DWARF alone**, 27 in the line table and 10
-  also in their `DW_TAG_inlined_subroutine` ranges. The dialects' splice
-  places the branch into a call's error region, which a raise spliced in
-  place takes, at the call (`template_method_raises`, a `for` loop's exit
-  through `__next__`), and leaves some spliced ops in `with` and `try`
-  bodies at line 0. R3311 holds each class with upstream's rule.
+- **37 object files differed in DWARF alone**, 27 in the line table and 10
+  also in their `DW_TAG_inlined_subroutine` ranges. R3311 found two causes.
+  - In `with` and `try` bodies, `simplify-cf` left a removed `try`'s slot
+    named. Every later pass then read the function as an exporting one,
+    fused the locations of the ops it made, and left them at line 0. The
+    slot now loses its name with the `try`.
+  - The rest come from MIR. On the dialects, the branch into a call's error
+    region, which a raise spliced in place takes, keeps the caller's
+    location, as upstream's caller ops do (`template_method_raises`, a
+    `for` loop's exit through `__next__`). MIR's lowering locates it from
+    the enclosing op instead. A function's `hlcf.return` keeps the location
+    it was imported with, where MIR's lowering locates it from the register
+    it returns after the nested pipeline. Both happen because a `MirTerm`
+    carries no location (R3161).
+  - Over every sixteenth `assets/ok` fixture since then, 121 of 131 objects
+    are byte-identical with the seam unmoved, and the other 10 differ only
+    in those rows.
 - **MIR's mandatory splice is upstream's.** It no longer erases the
   caller's unread ops after a splice, walks a spliced body again, splices
   a call other than a direct one, names spliced lifecycles, or records a

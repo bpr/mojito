@@ -2817,7 +2817,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `simplify_cf::SimplifyCfPass` is upstream's `SimplifyCF` and
   `hoist_trivial_invariants::HoistTrivialInvariantsPass` its
   `HoistTrivialInvariants`, the two passes of `AutomaticInline`'s nested
-  pipeline that only it runs. `stack_reuse::StackReusePass` is upstream's
+  pipeline that only it runs. In a module for the lowering, a `lit.try`
+  `simplify-cf` removes takes its slot's name with it
+  (`rewriter::forget_removed_slots`, when
+  `rewriter::PatternRewriter::names_values` says the function names no
+  value), so the passes after it still read the function as one that names
+  its error slots alone. `stack_reuse::StackReusePass` is upstream's
   `StackReuse`, the third, which clones a view chain onto the allocation
   it reuses with Pliron's `irbuild::cloning::clone_operation` and asks
   `mojito_mir::mir::read_only_memory::promotable`, as MIR's copy does,

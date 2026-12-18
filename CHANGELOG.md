@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the Pliron dialects no longer leaves ops spliced
+  into `with` and `try` bodies at line 0. When `simplify-cf` removed a
+  `try`, the slot that `try` named kept its name. The passes after it then
+  read the function as one the round trip exports, and fused the locations
+  of the ops they made. The slot now loses its name with the `try`. Machine
+  code does not change (R3311).
+
 - `automatic-inline` and `always-inline` now erase each function their walk
   left dead once it ends, as upstream's `AutomaticInline` does: a function
   that is no root or export, that only direct calls name, and whose every

@@ -1305,36 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3311 The dialects' splice locates some ops otherwise than MIR's
-  splice and lowering, so DWARF line rows differ**
-
-  With the import above the inliner, 37 of 303 sampled objects at `O0`
-  differ in DWARF alone (27 in the line table, 10 also in
-  `DW_TAG_inlined_subroutine` ranges); machine code is byte-identical.
-  Upstream's rules decide each class: a scope `hlcf.loop` at the call, an
-  `hlcf.break` at the return it replaces, every clone of a `nodebug` or
-  `builtin` callee at the call, and a caller's ops keeping their own.
-  - Probe: a raise spliced in place takes the call's error region at the
-    call's location on the dialects, where MIR's lowering leaves the
-    branch at the raise's line or unlocated:
-    `assets/ok/template_method_raises.mojo` (rows at `59:15`, `63:15`,
-    `67:15` between the callee's).
-  - Probe: a `for` loop's exit through `__next__`'s raise is located at
-    the loop's line on the dialects and at line 0 on MIR:
-    `pliron_iter_range`, `reversed_iteration`,
-    `always_inline_result_runs_no_move`, `for_destructuring_targets`.
-  - Probe: inside `with` and `try`/`finally` bodies the dialects leave
-    some spliced ops at line 0 between rows at the call:
-    `with_statement`, `try_finally_break_value_read_after`,
-    `try_nested_finally_break_destroys`, `try_region_shadowed_binding`.
-  - Method: compare `llvm-objdump -d -l` of the object from
-    `--native-lowering dialects` against `--native-lowering mir`, then
-    find the op in `inlining_utils` whose location differs from
-    upstream's rule. Keep the dialects' row where it is upstream's, and
-    fix `inlining_utils.rs` where it is not.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3238 The passes between the elaborator and the inliner run on MIR
   alone, so the import cannot reach the elaborator**
 
@@ -12183,6 +12153,20 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `assets/ok/type_param_copy_construction_addressed_source.mojo`).
   - Probe: the dialect gives every terminator an unknown location, and
     natively a `ret` or branch has none.
+  - Probe: the lowering's import locates a terminator from its enclosing
+    op, or from the register it returns. So the dialects' path and MIR's
+    path give it different DWARF rows once a splice or the nested pipeline
+    moves it, and neither row is upstream's (found landing R3311):
+    - a call's error region, which a raise spliced in place takes, ends
+      at the caller's line on the dialects and at the callee's enclosing
+      op on MIR (`template_method_raises`, and a `for` loop's exit through
+      `__next__` in `pliron_iter_range`, `reversed_iteration`,
+      `for_destructuring_targets`, `list_element_view_method_result`);
+    - a function's return sits at the returned value's span before the
+      nested pipeline on the dialects, and after it on MIR, where
+      upstream's sits at its `return` statement
+      (`mut_parameter_transfer_refilled`'s `twice` and `recover`,
+      `template_method_with_statement`'s `both`).
   - Lever: give each block's terminator a location, set by lowering from
     the HIR terminator's statement (`hir::BasicBlock::statements`), and
     locate the drops before it there.

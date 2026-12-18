@@ -17,7 +17,10 @@
 //!   preorder, by its `try` region and, when that ends in `lit.try_yield`,
 //!   its `else` region, the yield's values standing for the `else`'s
 //!   arguments, and the `else`'s yield's for the op's results; a part that
-//!   leaves instead ends the enclosing block.
+//!   leaves instead ends the enclosing block. In a module for the lowering,
+//!   which names the error slots alone, a removed `try`'s slot is then
+//!   named no longer ([`forget_removed_slots`]), so the passes after it
+//!   still read the function as one for the lowering.
 //! - **Implied conditions** (`propagateImpliedCondition`). After an
 //!   `hlcf.if` whose condition no `kgen.param_constant` defines and whose
 //!   `then` region cannot fall through (it ends in `hlcf.return`,
@@ -50,8 +53,8 @@ use crate::hlcf::ops::{BreakOp, ContinueOp, IfOp, LoopOp, ReturnOp, UnreachableO
 use crate::kgen::constant::ParamConstantOp;
 use crate::lit::ops::{ELSE_REGION, ErrorReturnOp, TRY_REGION, TryOp, TryRaiseOp, TryYieldOp};
 use crate::rewriter::{
-    PatternRewriter, arguments, erase_ops_after, nested_ops, operands, ops_after, region_block,
-    region_blocks, replace_results, terminator,
+    PatternRewriter, arguments, erase_ops_after, forget_removed_slots, nested_ops, operands,
+    ops_after, region_block, region_blocks, replace_results, terminator,
 };
 
 /// The pass's name, upstream's flag spelling.
@@ -94,6 +97,9 @@ fn simplify_cf(
     let census = Census::of(ctx, function);
     let erased_loops = census.remove_loops(ctx, function);
     let erased_tries = census.remove_tries(ctx, function);
+    if erased_tries > 0 && !rewriter.names_values() {
+        forget_removed_slots(ctx, function);
+    }
     let mut implication = Implication {
         rewriter: &mut rewriter,
         implied: 0,
