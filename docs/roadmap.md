@@ -1305,28 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3312 `eliminate-duplicate-functions` runs on MIR alone, so the
-  import cannot move above the elaborator's symbol passes**
-
-  Slice W1.14b of `docs/pliron-backend-pivot-plan.md`.
-  - Port `duplicate_functions.rs` (`crates/mojito-analysis/src/analysis`)
-    over `kgen.func`. R3238 (W1.14) ported the rest of the slice.
-  - A function's identity is its body by Pliron's `region_eq` (MLIR's
-    `isRegionEquivalentTo`), with value names and locations, and its
-    attributes but its symbol. A recursive call spells its own callee
-    alike, as MIR's copy does.
-  - The merge rewrites every reference MIR's `replace_symbol_uses` reaches:
-    `kgen.call` callees, `mojito.closure_make` functions, and function
-    constants. It redirects each struct's member table entry too.
-  - A function something names another way stays, as MIR's `pinned` keeps
-    it. The private `symbol_uses::SymbolUses` reads those names.
-  - Probe: the 2 cases (`merged_callees`, `struct_methods`) compute on the
-    `Int` struct and so cannot be imported. Rewrite them on `!kgen.simd`
-    lanes first, as R3238 rewrote `lower-arg-conventions`' cases.
-  - Done when both cases match through the dialects.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3313 `lower-memory` rebinds an instance's entry registers on MIR
   alone, so the import cannot reach the elaborator**
 
@@ -1347,6 +1325,9 @@ track.
     (`ELABORATED_SYMBOL_PASSES`, run in `SpecializedProgram::pruned`).
   - Probe: whether `LoweredMir::verified` admits the elaborator's output
     before the rebind, as the import needs.
+  - Probe: whether both copies of `eliminate-duplicate-functions` merge the
+    same sets over the corpus. MIR's identity also counts a body's
+    registers, which a module does not (`docs/notes/dialect-lowering.md`).
   - Done when the import sits directly behind the elaborator in both
     pipelines, with the machine code unchanged.
   - Depends on R3312 (the duplicate merge runs above it).

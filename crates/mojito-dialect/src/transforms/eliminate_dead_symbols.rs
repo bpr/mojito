@@ -204,6 +204,7 @@ impl<'s, 'c> Walk<'s, 'c> {
                 let declaration = structure.declaration(self.ctx, &self.uses.params)?;
                 self.uses.structure(declaration);
             }
+            pending.append(&mut self.uses.referenced);
             pending.append(&mut self.uses.named);
             pending.extend(self.uses.calls.drain(..).map(|(callee, _)| callee));
         }
@@ -234,7 +235,12 @@ impl<'s, 'c> Walk<'s, 'c> {
             let declaration = export_trait(self.ctx, &self.uses.params, *declaration)?;
             self.uses.trait_declaration(&declaration);
         }
-        let named: HashSet<&str> = self.uses.named.drain(..).collect();
+        let named: HashSet<&str> = self
+            .uses
+            .referenced
+            .drain(..)
+            .chain(self.uses.named.drain(..))
+            .collect();
         let rooted: HashSet<&str> = ["main", MODULE_INITIALIZER]
             .into_iter()
             .chain(exports.iter().map(String::as_str))

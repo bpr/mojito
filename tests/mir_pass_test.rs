@@ -176,7 +176,6 @@ mod dialect {
     const NOT_PORTED: &[&str] = &[
         "elaborate-drops",
         "eliminate-dead-symbols",
-        "eliminate-duplicate-functions",
         "inline-parametric",
         "lower-lit",
         "remove-unused-params",

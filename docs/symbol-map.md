@@ -2800,7 +2800,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `EliminateDeadSymbols` after elaboration, and
   `eliminate_dead_symbols::erase_dead_functions` the erase upstream's
   `AutomaticInline` ends its walk with, both reading what each op names
-  through the private `symbol_uses::{ModuleSymbols, SymbolUses}`, and
+  through the private `symbol_uses::{ModuleSymbols, SymbolUses}`,
+  `eliminate_duplicate_functions::EliminateDuplicateFunctionsPass` is
+  upstream's `EliminateDuplicateFunctions`, comparing bodies by Pliron's
+  `region_eq` and merging through the private
+  `symbol_uses::replace_symbol_uses` (the references MIR's
+  `replace_symbol_uses` reaches, which `SymbolUses::referenced` reads),
+  and
   `canonicalize::CanonicalizePass` is MLIR's `Canonicalizer`, over
   `callees::Callees`, the analysis of the functions a module declares.
   `sccp::SccpPass` is upstream's `SCCP`, and

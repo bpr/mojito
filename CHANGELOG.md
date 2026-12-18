@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `eliminate-duplicate-functions`, the elaborator's merge of identical
+  instances, now has a copy over the Pliron dialects' `kgen.func` ops. It
+  compares bodies by Pliron's `region_eq` and rewrites every reference
+  MIR's copy rewrites, so each of its 3 cases merges alike on both copies.
+  The copy runs only in the pass tests until `lower-memory`'s rebind of
+  entry registers moves too, so no program compiles differently (R3312).
+
 - The lowering through the Pliron dialects now imports its concrete
   program directly behind `lower-memory` and runs `lower-arg-conventions`
   over the `kgen.call` ops itself, loading and spilling the arguments MIR's

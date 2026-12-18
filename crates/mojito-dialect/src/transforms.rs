@@ -18,6 +18,7 @@ pub mod control_flow_utils;
 pub mod cse;
 pub mod dead_argument_elimination;
 pub mod eliminate_dead_symbols;
+pub mod eliminate_duplicate_functions;
 pub mod fold_utils;
 pub mod hoist_trivial_invariants;
 pub mod inline_cost;
@@ -51,6 +52,7 @@ use canonicalize::CanonicalizePass;
 use cse::CsePass;
 use dead_argument_elimination::DeadArgumentEliminationPass;
 use eliminate_dead_symbols::EliminateDeadSymbolsPass;
+use eliminate_duplicate_functions::EliminateDuplicateFunctionsPass;
 use hoist_trivial_invariants::HoistTrivialInvariantsPass;
 use lower_arg_conventions::LowerArgConventionsPass;
 use mem_2_reg::Mem2RegPass;
@@ -163,6 +165,11 @@ const REGISTERED: &[RegisteredPass] = &[
     RegisteredPass {
         name: "eliminate-dead-concrete-symbols",
         build: |exports| Box::new(EliminateDeadSymbolsPass::new(exports)),
+        generators: false,
+    },
+    RegisteredPass {
+        name: eliminate_duplicate_functions::PASS_NAME,
+        build: |exports| Box::new(EliminateDuplicateFunctionsPass::new(exports)),
         generators: false,
     },
     RegisteredPass {

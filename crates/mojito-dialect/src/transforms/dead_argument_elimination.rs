@@ -220,6 +220,7 @@ fn call_graph<'s>(
         let declaration = export_trait(ctx, &uses.params, *declaration)?;
         uses.trait_declaration(&declaration);
     }
+    kept.extend(uses.referenced);
     kept.extend(uses.named);
     let reducible = symbols
         .functions

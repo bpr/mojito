@@ -15,32 +15,40 @@
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
+use pliron::identifier::Identifier;
 use pliron::input_err;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
+use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HSet;
 
 use mojito_checked::declaration::{StructDeclaration, TraitDeclaration};
-use mojito_mir::mir::SymbolTable;
+use mojito_mir::mir::{Const, SymbolTable};
 use mojito_types::types::Ty;
 
 use crate::export::export_function_declaration;
-use crate::kgen::call::{CallIndirectOp, CallOp, callee_symbol};
-use crate::kgen::constant::{Constant, ParamConstantOp, export_constant};
+use crate::kgen::call::{ATTR_KEY_CALLEE, CallIndirectOp, CallOp, FuncSymbolAttr, callee_symbol};
+use crate::kgen::conformance::ATTR_KEY_VALUE;
+use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp, export_constant};
 use crate::kgen::func::export_generator;
 use crate::kgen::ops::{FuncOp, Signature};
-use crate::kgen::param::ParamKey;
+use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::{ParamAttr, ParamKey, ParamPayload, PayloadNode};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::GeneratorType;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
-use crate::mojito::call::{OptionalParam, PayloadParamArg, name_of};
+use crate::mojito::OptionalName;
+use crate::mojito::aggregate::ClosureMakeOp;
+use crate::mojito::call::{ATTR_KEY_MOJITO_CALL_INDIRECT, OptionalParam, PayloadParamArg, name_of};
+use crate::mojito::constant::PayloadConstForm;
 use crate::mojito::lifecycle::ValueCopyOp;
-use crate::mojito::scalar::OperatorCallOp;
+use crate::mojito::scalar::{ATTR_KEY_MOJITO_OPERATOR_CALL, OperatorCallOp};
+use crate::mojito::variant::ATTR_KEY_MOJITO_CONSTRUCTOR;
 use crate::pop::memory::GlobalConstantOp;
 use crate::types::{ExportContext, PayloadTyArg, export_ty_args, export_type, read};
 
@@ -84,6 +92,34 @@ impl ModuleSymbols {
     }
 }
 
+/// Rewrite, through `replace`, each reference an op nested in `op` holds
+/// that MIR's `replace_symbol_uses` reaches, MLIR's
+/// `SymbolTable::replaceAllSymbolUses` over the references an op holds
+/// directly: a `kgen.call`'s and a `mojito.closure_make`'s callee, a
+/// variant op's constructor, a `kgen.param_constant`'s function, and an
+/// operator call's or indirect call's resolved method. `replace` answers a
+/// symbol's new name, if it has one. Returns whether one was rewritten.
+///
+/// [`SymbolUses`] reads each of these as a call or in
+/// [`SymbolUses::referenced`], and every other use in
+/// [`SymbolUses::named`].
+pub fn replace_symbol_uses(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    replace: &mut dyn FnMut(&str) -> Option<String>,
+) -> bool {
+    let mut changed = false;
+    for region in op.deref(ctx).regions() {
+        for block in region.deref(ctx).iter(ctx) {
+            for inner in block.deref(ctx).iter(ctx) {
+                changed |= replace_held(ctx, inner, replace);
+                changed |= replace_symbol_uses(ctx, inner, replace);
+            }
+        }
+    }
+    changed
+}
+
 /// The uses found of a table's symbols, by the ops and declarations read
 /// so far. A reader takes what it has read from the lists.
 pub struct SymbolUses<'s, 'c> {
@@ -93,6 +129,11 @@ pub struct SymbolUses<'s, 'c> {
     table: SymbolTable<'s>,
     /// Each `kgen.call` read, with the symbol it calls.
     pub calls: Vec<(&'s str, CallOp)>,
+    /// The symbols an op other than a `kgen.call` holds as a reference
+    /// [`replace_symbol_uses`] rewrites: a closure's function, a variant's
+    /// constructor, a function constant's function, and an operator's or
+    /// indirect call's resolved method.
+    pub referenced: Vec<&'s str>,
     /// The symbols anything else names, a call's compile-time arguments
     /// among them.
     pub named: Vec<&'s str>,
@@ -113,6 +154,7 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
             params: ExportContext::default(),
             table: SymbolTable::new(names),
             calls: Vec::new(),
+            referenced: Vec::new(),
             named: Vec::new(),
             copied: Vec::new(),
             value_types: HSet::default(),
@@ -184,17 +226,17 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
                     self.param_args(&gap.param_args)?;
                 }
             } else {
-                self.named.extend(symbol);
+                self.referenced.extend(symbol);
             }
         } else if let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx) {
-            self.constant(constant.constant(ctx))?;
+            self.constant(constant.constant(ctx), true)?;
         } else if let Some(constant) = Operation::get_op::<GlobalConstantOp>(op, ctx) {
-            self.constant(constant.constant(ctx))?;
+            self.constant(constant.constant(ctx), false)?;
         } else if let Some(gap) =
             Operation::get_op::<CallIndirectOp>(op, ctx).and_then(|call| call.gap(ctx))
         {
             if let Some(resolved) = name_of(&gap.resolved) {
-                self.named.extend(self.table.lookup(&resolved));
+                self.referenced.extend(self.table.lookup(&resolved));
             }
             if let Some(generator) = read::<GeneratorType>(ctx, gap.param_decls) {
                 let binders = export_generator(ctx, &self.params, &generator)?;
@@ -206,7 +248,7 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
         } else if let Some(gap) =
             Operation::get_op::<OperatorCallOp>(op, ctx).and_then(|call| call.gap(ctx))
         {
-            self.named.extend(self.table.lookup(&gap.resolved));
+            self.referenced.extend(self.table.lookup(&gap.resolved));
         } else if Operation::is_op::<ValueCopyOp>(op, ctx) {
             let copy = op.deref(ctx).get_result(0).get_type(ctx);
             self.copied.push(export_type(ctx, &self.params, copy)?);
@@ -217,11 +259,24 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
         Ok(())
     }
 
-    fn constant(&mut self, constant: Option<Constant>) -> Result<()> {
-        if let Some(constant) = constant {
-            let constant = export_constant(self.ctx, &self.params, &constant)?;
-            self.named.extend(self.table.constant_uses(&constant));
+    /// Read `constant`, whose function, when `referenced` and it is a
+    /// function constant, is a reference [`replace_symbol_uses`] rewrites.
+    fn constant(&mut self, constant: Option<Constant>, referenced: bool) -> Result<()> {
+        let Some(constant) = constant else {
+            return Ok(());
+        };
+        let constant = export_constant(self.ctx, &self.params, &constant)?;
+        let mut uses = self.table.constant_uses(&constant);
+        let function = match &constant {
+            Const::Function(function) | Const::FunctionInstance { function, .. } if referenced => {
+                self.table.lookup(function.as_str())
+            }
+            _ => None,
+        };
+        if let Some(at) = function.and_then(|function| uses.iter().position(|&s| s == function)) {
+            self.referenced.push(uses.swap_remove(at));
         }
+        self.named.append(&mut uses);
         Ok(())
     }
 
@@ -279,4 +334,100 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
         }
         Ok(())
     }
+}
+
+/// [`replace_symbol_uses`] over the references `op` itself holds.
+fn replace_held(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    replace: &mut dyn FnMut(&str) -> Option<String>,
+) -> bool {
+    let mut changed = false;
+    if Operation::is_op::<CallOp>(op, ctx) || Operation::is_op::<ClosureMakeOp>(op, ctx) {
+        changed |= replace_function(ctx, op, &ATTR_KEY_CALLEE, replace);
+    }
+    changed |= replace_function(ctx, op, &ATTR_KEY_MOJITO_CONSTRUCTOR, replace);
+    if let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx) {
+        changed |= replace_constant(ctx, constant, replace);
+    } else if let Some(mut gap) =
+        Operation::get_op::<CallIndirectOp>(op, ctx).and_then(|call| call.gap(ctx))
+        && let Some(resolved) = name_of(&gap.resolved).and_then(|name| replace(&name))
+    {
+        gap.resolved = OptionalName::Some(resolved);
+        let attributes = &mut op.deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_MOJITO_CALL_INDIRECT.clone(), gap);
+        changed = true;
+    } else if let Some(mut gap) =
+        Operation::get_op::<OperatorCallOp>(op, ctx).and_then(|call| call.gap(ctx))
+        && let Some(resolved) = replace(&gap.resolved)
+    {
+        gap.resolved = resolved;
+        let attributes = &mut op.deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_MOJITO_OPERATOR_CALL.clone(), gap);
+        changed = true;
+    }
+    changed
+}
+
+/// Rewrite the function the `#kgen.func.symbol` `op` holds under `key`
+/// names, when `replace` answers one.
+fn replace_function(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    key: &Identifier,
+    replace: &mut dyn FnMut(&str) -> Option<String>,
+) -> bool {
+    let held = op.deref(ctx).attributes.get::<FuncSymbolAttr>(key).cloned();
+    let Some(mut function) = held else {
+        return false;
+    };
+    let Some(symbol) = replace(&function.symbol) else {
+        return false;
+    };
+    function.symbol = symbol;
+    op.deref_mut(ctx).attributes.set(key.clone(), function);
+    true
+}
+
+/// Rewrite the function `constant` holds when it is a function constant,
+/// MIR's `Const::Function` or `Const::FunctionInstance`, and `replace`
+/// answers one.
+fn replace_constant(
+    ctx: &Context,
+    constant: ParamConstantOp,
+    replace: &mut dyn FnMut(&str) -> Option<String>,
+) -> bool {
+    let Some(Constant {
+        value: ConstantAttr::Param(attr),
+        form,
+    }) = constant.constant(ctx)
+    else {
+        return false;
+    };
+    if !matches!(
+        form.map(|form| form.0),
+        None | Some(PayloadConstForm::FunctionInstance(_))
+    ) {
+        return false;
+    }
+    let payload = attr.payload(ctx).clone();
+    let PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments }) = payload.node else {
+        return false;
+    };
+    let Some(symbol) = replace(&symbol) else {
+        return false;
+    };
+    let node = PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments });
+    let value = ParamAttr(Uniqued::new(
+        ctx,
+        ParamPayload {
+            ty: payload.ty,
+            node,
+        },
+    ));
+    let op = constant.get_operation();
+    op.deref_mut(ctx)
+        .attributes
+        .set(ATTR_KEY_VALUE.clone(), value);
+    true
 }

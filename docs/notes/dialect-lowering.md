@@ -386,6 +386,7 @@ Depends.
 | Reused allocations | R3234 (landed 2026-12-17) | `stack-reuse` runs over `kgen.func` (`transforms::stack_reuse`) and leaves each of its 12 goldens as MIR's copy does, sharing with it which array constants become globals (`mir::read_only_memory`). It runs only in `automatic-inline`'s nested pipeline, so the import does not move; W1.13 runs it. Four of its goldens now keep `!kgen.simd` lanes in their allocations rather than `Int`, so the dialects can import their additions. |
 | The inliner | R3237 (landed 2026-12-17) | `automatic-inline` runs over `kgen.func`, and `always-inline` is the same pass at upstream's `-O0` (threshold 0, no nested pipeline), so the import sits above the inliner of both concrete pipelines. MIR's splice after elaboration now adds nothing upstream's `inlineRegion` does not on the mandatory pipeline too, and a `kgen.call` imported for the lowering keeps the site its splice gives a `kgen.source_loc`. Over 303 programs at `O0` the machine code is byte-identical. 37 object files differed in DWARF line rows: R3311 fixed the rows in `with` and `try` bodies, and the rest wait on R3161. ×16 peaks at 255,909 live ops, as before the move, under the arena's doubling (§Measurement, "What R3237 moved"). |
 | Argument conventions | R3238 (landed 2026-12-18) | `lower-arg-conventions` runs over `kgen.func` (`transforms::lower_arg_conventions`), the caller half of upstream's `LowerArgConventions` at each `kgen.call`, picking the arguments it loads and spills by MIR's rule (`mir::{loaded_call_operands, spilled_call_operands}`), so the import sits directly behind `lower-memory` in both concrete pipelines. Every op it makes, the lifetime end after the call included, is at the call's location, in both copies. Its 13 goldens now compute on `!kgen.simd` lanes and call methods directly, so the dialects can import them. The machine code of every sampled program is unchanged (§Measurement, "What R3238 moved"). `eliminate-duplicate-functions` (R3312) and `lower-memory`'s rebind of entry registers (R3313) still run on MIR alone. |
+| Duplicate functions | R3312 (landed 2026-12-18) | `eliminate-duplicate-functions` runs over `kgen.func` (`transforms::eliminate_duplicate_functions`) and merges each of its 3 goldens as MIR's copy does, the 2 old ones rewritten on `!kgen.simd` lanes and a recursive pair added. It runs above `lower-memory`, so the import does not move; R3313 moves it. |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
@@ -417,11 +418,27 @@ declaration and the arguments' types. After elaboration no other call op
 is rewritten, so it reads `kgen.call` alone.
 
 Above the import, the elaborator's symbol passes and `lower-memory` run on
-MIR alone. `eliminate-duplicate-functions` has no copy over the ops yet
-(R3312). `lower-memory` changes the elaborator's output only by
-rebinding an instance's entry registers, upstream's
-`LowerCallingConventions`, which R3313 ports behind
-`lower-arg-conventions`, where upstream runs it.
+MIR. `lower-memory` changes the elaborator's output only by rebinding an
+instance's entry registers, upstream's `LowerCallingConventions`, which
+R3313 ports behind `lower-arg-conventions`, where upstream runs it.
+
+`eliminate-duplicate-functions` has a copy over the ops
+(`transforms::eliminate_duplicate_functions`), which the pass goldens
+run and R3313 puts on the path. Two `kgen.func`s are duplicates when
+their bodies are equivalent by Pliron's `region_eq`, MLIR's
+`isRegionEquivalentTo`, locations and value names included, and their
+ops carry the same location and attributes but their symbol. While the
+pass compares, each function spells its references to itself as no
+symbol is spelled, so a recursive function matches its duplicate, as
+MIR's copy does. A merge rewrites each reference MIR's
+`replace_symbol_uses` reaches (`symbol_uses::replace_symbol_uses`): a
+`kgen.call`'s and a `mojito.closure_make`'s callee, a variant op's
+constructor, a function constant, and an operator call's or indirect
+call's resolved method. It also redirects each struct's member table. A
+function anything else names stays (`SymbolUses::named`), as MIR's
+`pinned` keeps it. MIR's identity also counts a body's registers, which
+a module does not, so this copy could merge two bodies MIR keeps apart
+for their counts alone. R3313 checks that over the corpus.
 
 The inliner (`transforms::automatic_inline`) is upstream's
 `AutomaticInline` at an optimization level: `automatic-inline` at the
