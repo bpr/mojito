@@ -176,7 +176,7 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(None);
         };
-        locate_imported(ctx, &imported.ops, op, (result, value));
+        locate_imported(ctx, &imported.ops, op, Some((result, value)));
         result.replace_all_uses_with(ctx, &value);
         Operation::erase(op, ctx);
         Ok(Some(Folded {

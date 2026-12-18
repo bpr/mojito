@@ -1570,20 +1570,51 @@ fn elaborates_destroy_witnesses_like_mono() {
     }
 }
 
-/// A destroy of `Variant` storage naming no destructor, which `mono`
-/// destroys by its alternatives (`expand_by_type_drops`), is refused by
-/// name, owned by W1.21e.
+/// A destroy of `Variant` storage naming no destructor is destroyed by its
+/// parts as `mono` destroys it (`mir::destroy_storage_by_parts`): its
+/// storage read and each payload whose destroy runs code destroyed under
+/// its tag, through the payload's destructor. Every accepted instance is
+/// `mono`'s, and no corpus instance holding one is refused for it.
 #[test]
-fn elaborating_refuses_a_variant_destroy_by_parts() {
-    let elaborated = elaborate_path_like_mono("assets/ok/variant_owning_api.mojo");
-    assert!(
-        elaborated
+fn elaborates_a_variant_destroy_by_parts_like_mono() {
+    let quiet = |name: &str| {
+        format!(
+            "struct {name}(Movable):\n    var v: Int\n\n    def __init__(out self, v: Int):\n        \
+             self.v = v\n\n    def __deinit__(deinit self):\n        _ = self.v\n\n\n"
+        )
+    };
+    let elaborated = elaborate_source_like_mono(&format!(
+        "from std.utils import Variant\n\n\n{}{}def main():\n    var x = Variant[D, Int](D(1))\n    \
+         x.set[D](D(2))\n    _ = x^\n    var y = Variant[D, E](E(3))\n    y.set[D](D(4))\n    \
+         _ = y^\n",
+        quiet("D"),
+        quiet("E")
+    ));
+    assert_eq!(elaborated.refused, Vec::new());
+    for instance in [
+        "__module$std$utils$variant$Variant$mono$TD$TInt.set$ov$T$Movable$mono$TD",
+        "__module$std$utils$variant$Variant$mono$TD$TE.set$ov$T$Movable$mono$TD",
+    ] {
+        assert!(
+            elaborated.accepted.iter().any(|name| name == instance),
+            "`{instance}` among {:?}",
+            elaborated.accepted
+        );
+    }
+    for path in [
+        "assets/ok/variant_owning_api.mojo",
+        "assets/ok/variant_payload_moved_in.mojo",
+        "assets/ok/implicit_conversion_own_parameters.mojo",
+        "assets/ok/io_error_kind.mojo",
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        let refused: Vec<_> = elaborated
             .refused
             .iter()
-            .any(|(construct, _)| *construct == "drop-by-parts"),
-        "{:?}",
-        elaborated.refused
-    );
+            .filter(|(construct, _)| matches!(*construct, "drop-by-parts" | "not-a-generator-op"))
+            .collect();
+        assert_eq!(refused, Vec::<&(&str, String)>::new(), "{path}");
+    }
 }
 
 /// Each instance's `kgen.rebind`s are judged and erased as `mono` judges
@@ -1770,8 +1801,9 @@ fn elaborate_refusals(compiled: &mojito::compiler::CompiledProgram) -> Vec<(&'st
 }
 
 /// The constructs W1.19 closed, none of which the elaborator refuses any
-/// longer. `drop-by-parts` is W1.21e's: a destroy of `Variant` storage
-/// reaches it ([`elaborating_refuses_a_variant_destroy_by_parts`]).
+/// longer. `drop-by-parts` now names only a `mojito.drop_reg` no corpus
+/// program reaches; a destroy of `Variant` storage is destroyed by its
+/// parts ([`elaborates_a_variant_destroy_by_parts_like_mono`]).
 const STRUCT_INSTANCE_CONSTRUCTS: [&str; 4] = [
     "variant-copy",
     "value-parameter-read",

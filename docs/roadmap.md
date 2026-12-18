@@ -1305,43 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3323 The elaborator over `kgen.func` refuses a destroy by parts**
-
-  Slice W1.21e of `docs/pliron-backend-pivot-plan.md`.
-  - `mono` leaves a destroy of `Variant` storage naming no destructor in
-    place (`mir::DestroyLowering::Stays`). `expand_by_type_drops` then
-    writes it as a load and a `variant.is` arm per alternative that runs
-    code (`destroy_variant`). Each arm holds a `pop.variant_bitcast`, a
-    `pointer.convert`, an index constant, and a fresh destroy, which the
-    second `lower_instance_consumes` lowers.
-  - The elaborator has no by-parts expansion. It refuses such a destroy
-    as `drop-by-parts`, as it refuses a `mojito.drop_reg` naming no
-    destructor whose type runs code (no corpus program reaches that one).
-  - `expand_by_type_drops` runs after the first `lower_instance_consumes`
-    and before `lower_drops`, so its registers follow every destroy's and
-    precede every drop's.
-  - `mono` reaches 34 such destroys: `Variant[Int, String]` (26),
-    `Variant[Tuple$mono, String]` (4), `Variant[D, Int]` (2),
-    `Variant[String, Int]` (1), and `Variant[Bool, String]` (1). W1.21c's
-    census finds 7 instances refused for it, in 7 fixtures.
-  - Probe: replace `elaborating_refuses_a_variant_destroy_by_parts`
-    (`tests/dialect_test.rs`, over `assets/ok/variant_owning_api.mojo`)
-    with a like-`mono` test.
-  - Probe: the `assets/ok` fixtures holding one in `mono`:
-    `container_hashable`, `implicit_conversion_own_parameters`,
-    `pin_window_library_members`, `variadic_pack_forwarding_generic_def`,
-    `variadic_struct_over_variant_method`,
-    `variant_generic_def_operations`, `variant_hash_dict_key`,
-    `variant_init_with_constructor`, `variant_nominal_string_payload`,
-    `variant_owning_api`, `variant_payload_moved_in`,
-    `variant_string_literal_payload`, and
-    `variant_unsafe_get_static_supported`.
-  - Done when no `drop-by-parts` refusal is left and every accepted
-    instance of the corpus still exports to `mono`'s text.
-  - Found landing R3321 (2026-12-18).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R3247 The elaborator over `kgen.func` refuses a pack and a spread**
 
   Slice W1.23 of `docs/pliron-backend-pivot-plan.md`.
@@ -12988,6 +12951,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     poison on a wrong tag.
   - The `enum` storage's own intrinsic is R1408, which ports
     `__UnionStorage`.
+  - Probe: a destroy of the storage naming no destructor is destroyed by
+    its parts in compiler code, `mir::destroy_storage_by_parts`, which
+    `mono` and the elaborator over the dialects both call. Upstream's
+    `_DefaultVariantStorage.__deinit__` makes the same tag tests in library
+    code; once it is ported, that function has no `Variant` input.
   - Found landing R3202 (2026-12-16).
   - Depends on nothing.
   - Model: Fable, Planned.

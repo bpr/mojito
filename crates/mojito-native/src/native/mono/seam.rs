@@ -132,6 +132,29 @@ pub(in crate::native) struct InitializerSite<'s> {
     pub(in crate::native) first_register: u32,
 }
 
+/// One destroy an instance leaves to destroy by its parts
+/// ([`mojito_mir::mir::DestroyLowering::Stays`]), as the elaborator holds
+/// it for [`Specializer::destroy_storage_by_parts`].
+pub(in crate::native) struct StorageDestroy {
+    /// The reference to the storage, its register and type as the body
+    /// holds them.
+    pub(in crate::native) pointer: (Reg, Ty),
+    /// The type of the storage it addresses.
+    pub(in crate::native) element: Ty,
+}
+
+/// The ops `mono` writes in place of a [`StorageDestroy`]: the destroy by
+/// its parts, each part's destroy lowered to its destructor's call.
+pub(in crate::native) struct StorageDestruction {
+    /// The ops, as a fragment whose register count is the instance's past
+    /// them.
+    pub(in crate::native) fragment: Box<MirFunction>,
+    /// The destructor instance each call of the fragment makes, in
+    /// [`mojito_mir::mir::nested_instructions`]' order; each call names
+    /// that instance's template, which a body's import signs.
+    pub(in crate::native) callees: Vec<String>,
+}
+
 /// Whether an operator over a `ty` operand, a reference's referent
 /// included, is its operator method's call, as `mono` rewrites it.
 pub(in crate::native) fn calls_operator_method(ty: &Ty) -> bool {
@@ -823,6 +846,39 @@ impl Specializer<'_> {
         })
     }
 
+    /// The ops `mono` writes in place of each destroy of `sites`, in the
+    /// MIR order of an instance of `owner`, that it destroys by its parts
+    /// ([`mojito_mir::mir::destroy_storage_by_parts`]), each part's
+    /// destructor demanded; `None` for a site one of whose parts names
+    /// nothing, which `mono` leaves in place.
+    ///
+    /// The registers count from `first_register` in `mono`'s order: every
+    /// site's expansion, then every part's destroy lowered
+    /// (`lower_instance_consumes`).
+    ///
+    /// # Errors
+    ///
+    /// A destructor's binding failure, as `mono` raises it.
+    pub(in crate::native) fn destroy_storage_by_parts(
+        &mut self,
+        owner: &str,
+        sites: &[StorageDestroy],
+        first_register: u32,
+    ) -> Result<Closed<Vec<Option<StorageDestruction>>>, MonoError> {
+        let fragments = match self
+            .closing(|this| this.expand_storage_destroys(owner, sites, first_register))?
+        {
+            Closed::Value(fragments) => fragments,
+            Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
+        };
+        Ok(Closed::Value(
+            fragments
+                .into_iter()
+                .map(|fragment| fragment.map(|fragment| self.storage_destruction(fragment)))
+                .collect(),
+        ))
+    }
+
     /// The failure of an initializer witness call of `witness` that
     /// `template`'s instance left unfolded, as `mono` fails it.
     pub(in crate::native) fn unconstructed(template: &str, witness: &MirWitness) -> MonoError {
@@ -1242,6 +1298,27 @@ impl Specializer<'_> {
     /// then erase the constants only the registers `arguments` read: the
     /// construction built, or the first call that binds as no call the
     /// elaborator makes.
+    /// `fragment`, a destroy by its parts, with each call naming its
+    /// destructor instance's template, as a body's import signs it, and
+    /// the instances in walk order.
+    fn storage_destruction(&self, mut fragment: Box<MirFunction>) -> StorageDestruction {
+        fn retarget(block: &mut MirBlock, this: &Specializer<'_>, callees: &mut Vec<String>) {
+            for op in &mut block.instrs {
+                if let MirInstr::Call { func, .. } = &mut op.instr {
+                    let template = this.instance_template(func.0.as_str()).to_string();
+                    callees
+                        .push(std::mem::replace(&mut func.0, SymbolRef::new(template)).to_string());
+                }
+                for region in mojito_mir::mir::instruction_regions_mut(&mut op.instr) {
+                    retarget(region, this, callees);
+                }
+            }
+        }
+        let mut callees = Vec::new();
+        retarget(&mut fragment.body, self, &mut callees);
+        StorageDestruction { fragment, callees }
+    }
+
     fn bind_construction_calls(
         &mut self,
         template: &str,

@@ -110,7 +110,7 @@ pub use destroys::{Destroyed, StructFields, close_over_fields, destroyed_structs
 mod by_type_copies;
 pub use by_type_copies::{CopyParts, expand_by_type_copies};
 mod by_type_drops;
-pub use by_type_drops::{DropParts, expand_by_type_drops};
+pub use by_type_drops::{DropParts, destroy_storage_by_parts, expand_by_type_drops};
 mod drop_calls;
 pub use drop_calls::lower_drops;
 mod pointer_consumes;

@@ -4994,13 +4994,17 @@ impl<'a> Specializer<'a> {
         &self,
         instance: &str,
     ) -> Option<&'a MirFunctionDeclaration> {
-        let template = self
-            .instance_names
+        self.declarations.get(self.instance_template(instance))
+    }
+
+    /// The template the instance `instance` is of, or `instance` itself
+    /// where it is a template's own name.
+    pub(super) fn instance_template<'n>(&'n self, instance: &'n str) -> &'n str {
+        self.instance_names
             .get(instance)
             .map(|&index| self.instances[index].0.template.as_str())
             .or_else(|| mojito_symbol::symbol::specialization_template(instance))
-            .unwrap_or(instance);
-        self.declarations.get(template)
+            .unwrap_or(instance)
     }
 
     /// Name, at each drop of `function`, the `__deinit__` instance of the
@@ -5100,6 +5104,57 @@ impl<'a> Specializer<'a> {
         };
         mojito_mir::mir::expand_by_type_drops(function, &mut parts);
         parts.error.map_or(Ok(()), Err)
+    }
+
+    /// The ops destroying each of `sites` by its parts in an instance of
+    /// `owner`, as [`Self::expand_by_type_drops`] then the second
+    /// [`Self::lower_instance_consumes`] write them, one fragment per site:
+    /// every site's expansion first, then every fragment's destroys
+    /// lowered, the registers counting from `first_register` across them.
+    /// `None` for a site one of whose parts names nothing.
+    #[cfg(feature = "dialect")]
+    pub(super) fn expand_storage_destroys(
+        &mut self,
+        owner: &str,
+        sites: &[super::seam::StorageDestroy],
+        first_register: u32,
+    ) -> Result<Vec<Option<Box<MirFunction>>>, MonoError> {
+        let mut parts = InstanceDropParts {
+            specializer: self,
+            owner,
+            destructors: HashMap::new(),
+            error: None,
+        };
+        let mut next = first_register;
+        let mut fragments: Vec<Option<Box<MirFunction>>> = Vec::with_capacity(sites.len());
+        for site in sites {
+            let (pointer, pointer_ty) = &site.pointer;
+            let mut fragment = MirFunction {
+                n_regs: next,
+                reg_types: HashMap::from([(pointer.0, pointer_ty.clone())]),
+                ..MirFunction::default()
+            };
+            let expansion = mojito_mir::mir::destroy_storage_by_parts(
+                &mut fragment,
+                *pointer,
+                &site.element,
+                &mut parts,
+            );
+            next = fragment.n_regs;
+            fragments.push(expansion.map(|instrs| {
+                fragment.body.instrs = mojito_mir::mir::unlocated(instrs);
+                Box::new(fragment)
+            }));
+        }
+        if let Some(error) = parts.error {
+            return Err(error);
+        }
+        for fragment in fragments.iter_mut().flatten() {
+            fragment.n_regs = next;
+            self.lower_instance_consumes(fragment);
+            next = fragment.n_regs;
+        }
+        Ok(fragments)
     }
 
     /// Write every copy of `Variant` storage in `function`, an instance of

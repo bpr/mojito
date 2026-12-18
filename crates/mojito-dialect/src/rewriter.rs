@@ -84,6 +84,15 @@ impl<'a> PatternRewriter<'a> {
         self.next_register
     }
 
+    /// Name the next value made after `register` at the least, once values
+    /// made outside the rewriter have taken the registers before it; a
+    /// module whose values have no names keeps none.
+    pub fn resume_numbering_at(&mut self, register: u32) {
+        if let Some(next) = &mut self.next_register {
+            *next = (*next).max(register);
+        }
+    }
+
     /// The `Bool` `value` holds, as `m_Constant` matches one: a constant
     /// `Bool` or one-lane `bool` storage, or a `Bool` made of either.
     pub fn constant_bool(&self, ctx: &Context, value: Value) -> Option<bool> {

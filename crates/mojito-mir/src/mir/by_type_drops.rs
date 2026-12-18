@@ -51,6 +51,40 @@ pub fn expand_by_type_drops(function: &mut MirFunction, parts: &mut dyn DropPart
     function.body = body;
 }
 
+/// The named drops destroying, part by part, the storage of type `element`
+/// that the reference `pointer` addresses; `None` when a part cannot be
+/// named.
+///
+/// It is how `expand_by_type_drops` writes an unnamed `pointer.destroy`: a
+/// `pointer.convert` of the reference to a `!kgen.pointer`, then `Variant`
+/// storage's tag tests, each destroying its payload as
+/// `_DefaultVariantStorage.__deinit__` does. Every register is minted in
+/// `function`, the address's first.
+pub fn destroy_storage_by_parts(
+    function: &mut MirFunction,
+    pointer: Reg,
+    element: &Ty,
+    parts: &mut dyn DropParts,
+) -> Option<Vec<MirInstr>> {
+    let address = fresh_register(
+        function,
+        Ty::kgen_pointer(element.clone(), AddressSpaceSlot::GENERIC),
+        None,
+    );
+    let mut expansion = vec![MirInstr::PointerConvert {
+        dest: address,
+        value: pointer,
+    }];
+    destroy(
+        Target::Address(address),
+        element,
+        function,
+        parts,
+        &mut expansion,
+    )
+    .then_some(expansion)
+}
+
 /// What a drop destroys: a whole slot, a part of one, an owned register,
 /// or the storage a `!kgen.pointer` addresses in a lowered body.
 #[derive(Clone)]
@@ -144,25 +178,9 @@ fn expand_block(
                 destructor: None,
                 ..
             } if zero.contains(&index.0) => {
-                let address = fresh_register(
-                    function,
-                    Ty::kgen_pointer(element.clone(), AddressSpaceSlot::GENERIC),
-                    None,
-                );
-                let mut expansion = vec![MirInstr::PointerConvert {
-                    dest: address,
-                    value: *pointer,
-                }];
-                if destroy(
-                    Target::Address(address),
-                    element,
-                    function,
-                    parts,
-                    &mut expansion,
-                ) {
-                    block.instrs.extend(instruction.replacing(expansion));
-                } else {
-                    block.instrs.push(instruction);
+                match destroy_storage_by_parts(function, *pointer, element, parts) {
+                    Some(expansion) => block.instrs.extend(instruction.replacing(expansion)),
+                    None => block.instrs.push(instruction),
                 }
                 continue;
             }
@@ -529,6 +547,49 @@ mod tests {
             panic!("one field drop: {instructions:?}");
         };
         assert!(matches!(place.proj.as_slice(), [Proj::Field(field)] if field == "noisy"));
+    }
+
+    #[test]
+    fn storage_through_a_reference_drops_its_payload_under_its_tag() {
+        let element: Ty = TyKind::Variant(vec![Ty::int(), structure("Noisy")]).into();
+        let mut function = MirFunction {
+            n_regs: 1,
+            reg_types: HashMap::from([(0, mutable_reference(&element))]),
+            ..MirFunction::default()
+        };
+        let expansion = destroy_storage_by_parts(&mut function, Reg(0), &element, &mut Parts)
+            .expect("every part is named");
+        let [
+            MirInstr::PointerConvert { .. },
+            MirInstr::PopLoad { .. },
+            MirInstr::VariantIs { index, .. },
+            MirInstr::If { then, .. },
+        ] = expansion.as_slice()
+        else {
+            panic!("a read, one tag test and its arm: {expansion:?}");
+        };
+        assert_eq!(index.known(), Some(1));
+        let [
+            MirInstr::VariantBitcast { .. },
+            MirInstr::PointerConvert { .. },
+            MirInstr::Const {
+                k: Const::Int(0), ..
+            },
+            MirInstr::PointerStorageDestroy {
+                destructor: Some(destructor),
+                ..
+            },
+        ] = then
+            .instrs
+            .iter()
+            .map(|op| &op.instr)
+            .collect::<Vec<_>>()
+            .as_slice()
+        else {
+            panic!("the payload's destroy: {then:?}");
+        };
+        assert_eq!(destructor.as_str(), "Noisy.__deinit__");
+        assert_eq!(function.n_regs, 8);
     }
 
     #[test]

@@ -7813,7 +7813,11 @@ storage's elements, and `Variant` storage's active payload, under a
 drop of the `Proj::Variant` payload place. A struct instance whose
 `IsTriviallyDeinitable` row holds calls nothing, as upstream calls no
 destructor whose `__unsafe_is_trivially_deinitable` witness holds, and a
-drop no part of which names a destructor is erased. `lower_drops` then
+drop no part of which names a destructor is erased. An unnamed
+destroy of storage through a reference is expanded by the per-site step
+of the same pass (`mir::destroy_storage_by_parts`), which the elaborator
+over the dialects also calls on each destroy `mono` leaves in place
+(`DestroyLowering::Stays`), importing the ops in its place. `lower_drops` then
 writes the named parts as their calls, so concrete MIR holds no `drop.*` op: the concrete
 verifier refuses one, and neither backend runs a drop by type. A `drop.reg`
 is the death of an

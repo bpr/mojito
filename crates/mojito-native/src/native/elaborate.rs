@@ -101,8 +101,9 @@
 //! A lifecycle op becomes the direct call its witness concretizes to
 //! (`mojito_dialect::transforms::lifecycle_calls`): a copy or move calls the
 //! member `mono` names, forwarding where the member runs no code, and a drop
-//! calls the destructor or is erased where none runs. A drop that only
-//! tears its value down field by field is refused by name.
+//! calls the destructor or is erased where none runs. A drop of a register
+//! whose type names no destructor yet runs code, which no corpus program
+//! reaches, is refused by name.
 //!
 //! A destroy through `Deinitable`'s witness, upstream's destructor call
 //! through a bound, is folded before the walk as `mono` folds it at template
@@ -114,7 +115,12 @@
 //! its destructor's `kgen.call`, as upstream's `concretizeCallee`
 //! (`KGENOps.cpp:769`) makes it the member's call, on the reference or on the
 //! element read through it, or `none`. One `mono` leaves to destroy by its
-//! parts is refused by name.
+//! parts, of `Variant` storage, is written as `mono` writes it, by its own
+//! code ([`Specializer::destroy_storage_by_parts`], [`by_parts`]): once
+//! every destroy is lowered and before the drops, its storage is read and
+//! each payload whose destroy runs code is destroyed under a `variant.is`
+//! test, through its destructor's call. Upstream makes those tests in
+//! library code (`_DefaultVariantStorage.__deinit__`); the gap is R3206.
 //!
 //! A construction through an initializer's witness (`T()`, `Ts[i]()`,
 //! `T(copy=x)`) is folded as `mono` folds it, by its own code
@@ -235,6 +241,7 @@ use crate::native::mono::{
     on_elaborator_stack,
 };
 
+mod by_parts;
 mod initializers;
 mod method_calls;
 mod unroll;
@@ -312,9 +319,9 @@ pub enum Construct {
     /// A template whose body forwards a callee's removed arguments or
     /// parameters.
     CalleeRemovedForwards,
-    /// A `mojito.drop_reg` of an owned value, or a destroy through
-    /// `Deinitable`'s witness of an element, whose type names no destructor,
-    /// which `mono` destroys by its parts.
+    /// A `mojito.drop_reg` of an owned value whose type names no destructor
+    /// and whose death runs code, which `mono` would destroy by its parts
+    /// and no corpus program reaches.
     DropByParts,
     /// A `mojito.variant_copy`, which `mono` copies by its alternatives.
     VariantCopy,
@@ -395,11 +402,11 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::DropByParts => "W1.21e",
             Self::CallSpread | Self::PackConcat => "W1.23",
             Self::CallNested | Self::CallIndirect | Self::Closure | Self::FunctionValue => "W1.24",
             Self::CallRemovedArgument | Self::CalleeRemovedForwards => "W1.25",
             Self::ParameterConstant
+            | Self::DropByParts
             | Self::CallParamRegister
             | Self::Rebind
             | Self::MethodCallShape
@@ -963,13 +970,15 @@ impl Instantiation<'_, '_, '_, '_> {
     /// Lower each lifecycle op the walk met to the call of the member its
     /// type names in the instance, as `mono` names and lowers an instance's
     /// sites: every destroy first, in MIR's order
-    /// (`lower_instance_consumes`), then every drop (`lower_drops`), then
+    /// (`lower_instance_consumes`), then each one `mono` destroys by its
+    /// parts (`expand_by_type_drops`, [`Self::destroy_by_parts`]), then
+    /// every drop (`lower_drops`), then
     /// every copy and move
     /// (`lower_copies_and_moves`), then each copy constructor's call taking
     /// a memory-only value in a register spilled (`address_copied_values`),
-    /// then each site whose member runs no code forwarded. A drop the
-    /// instance ends by its parts, and a site naming a member it cannot
-    /// call, are refused.
+    /// then each site whose member runs no code forwarded. A drop of a
+    /// register the instance ends by its parts, and a site naming a member
+    /// it cannot call, are refused.
     fn lower_lifecycle(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         let declarations = MirDeclarations::default();
         let types = TrivialTypes::new(declarations);
@@ -1018,11 +1027,13 @@ impl Instantiation<'_, '_, '_, '_> {
                 .collect();
             destroys.sort_by_key(|(site, ..)| order.get(site).copied());
         }
+        let mut by_parts = Vec::new();
         for (site, ty, member) in destroys {
             if let Some(call) = Operation::get_op::<CallParamOp>(site, self.ctx) {
-                self.lower_destroy_site(&mut rewriter, call, &ty, member);
+                self.lower_destroy_site(&mut rewriter, call, (ty, member), &mut by_parts);
             }
         }
+        self.destroy_by_parts(&mut rewriter, by_parts)?;
         let (drops, uses): (Vec<_>, Vec<_>) = named
             .into_iter()
             .partition(|(site, ..)| Operation::is_op::<DropRegOp>(*site, self.ctx));
@@ -1129,14 +1140,17 @@ impl Instantiation<'_, '_, '_, '_> {
     /// or none, as `mono`'s `lower_instance_consumes` decides it
     /// ([`Specializer::destroy_lowering`]): the destructor's call, `none`,
     /// or the element read and dropped, its drop lowered as any other
-    /// naming no destructor. One `mono` destroys by its parts is refused.
+    /// naming no destructor. One `mono` destroys by its parts joins
+    /// `by_parts`, destroyed once every destroy is lowered
+    /// ([`Self::destroy_by_parts`]).
     fn lower_destroy_site(
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
         call: CallParamOp,
-        ty: &Ty,
-        destructor: Option<String>,
+        (ty, destructor): (Ty, Option<String>),
+        by_parts: &mut Vec<(CallParamOp, Ty)>,
     ) {
+        let ty = &ty;
         let lowering = self.specializer.destroy_lowering(ty, destructor.as_deref());
         let destroy = match (lowering, &destructor) {
             (
@@ -1148,11 +1162,8 @@ impl Instantiation<'_, '_, '_, '_> {
             },
             (DestroyLowering::Nothing, _) => Destroy::Nothing,
             (DestroyLowering::ReadAndDrop, _) => Destroy::ReadAndDrop,
-            (DestroyLowering::Stays, _) => {
-                self.refuse(
-                    Construct::DropByParts,
-                    format!("`kgen.call_param` destroying `{ty}` by its parts"),
-                );
+            (DestroyLowering::Stays, None) => {
+                by_parts.push((call, ty.clone()));
                 return;
             }
             (lowering, _) => {
@@ -1176,7 +1187,8 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// Lower the `mojito.drop_reg` `drop` of a value of `ty`: the call of
     /// its `destructor`, or nothing where its death runs no code; a death
-    /// `mono` ends by the value's parts is refused.
+    /// `mono` ends by the value's parts, which no corpus program reaches,
+    /// is refused.
     fn lower_drop_site(
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
@@ -1779,7 +1791,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 );
                 continue;
             };
-            locate_imported(ctx, &imported.ops, op, (result, value));
+            locate_imported(ctx, &imported.ops, op, Some((result, value)));
             let calls = imported
                 .ops
                 .iter()
@@ -2677,29 +2689,34 @@ fn refuse_callers_of_refused(
 
 /// Locate each op of `imported`, the construction standing for `op`, at
 /// `op`'s location, as `mono` locates the instructions it splices in for
-/// one: the value standing for `op`'s `result` keeps that result's span,
-/// and every other value has none.
+/// one: the value standing for `op`'s result, when `kept` pairs them,
+/// keeps that result's span, and every other value has none. An op the
+/// regions of an imported op hold takes its enclosing op's location, as
+/// `mono` locates an op it builds with its regions (`MirOp::located`).
 fn locate_imported(
     ctx: &Context,
     imported: &[Ptr<Operation>],
     op: Ptr<Operation>,
-    (result, value): (Value, Value),
+    kept: Option<(Value, Value)>,
 ) {
     let location = op.deref(ctx).loc().clone();
-    let span = value_location(ctx, result);
+    let kept = kept.map(|(result, value)| (value_location(ctx, result), value));
     for &new in imported {
         let spans = new
             .deref(ctx)
             .results()
-            .map(|defined| {
-                if defined == value {
-                    span.clone()
-                } else {
-                    Location::Unknown
-                }
+            .map(|defined| match &kept {
+                Some((span, value)) if defined == *value => span.clone(),
+                _ => Location::Unknown,
             })
             .collect();
-        new.deref_mut(ctx).set_loc(fused_location(&location, spans));
+        let located = fused_location(&location, spans);
+        let own = match &located {
+            Location::Fused { locations, .. } => locations.first().cloned(),
+            _ => None,
+        };
+        new.deref_mut(ctx).set_loc(located);
+        locate_unlocated(ctx, new, own.as_ref());
     }
 }
 

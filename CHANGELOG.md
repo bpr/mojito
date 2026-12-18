@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now destroys `Variant` storage
+  by its parts, as `mono` does and by the same code: the storage read, and
+  each payload whose destroy runs code destroyed under its tag through its
+  destructor's call. No `drop-by-parts` refusal is left over `assets/ok`,
+  every accepted instance still exports to `mono`'s text, and no program
+  runs differently (R3323).
+
 - The elaborator over the Pliron dialects now folds each initializer
   witness call (`T()`, `Ts[i]()`, `T(copy=x)`) into a scalar's zero, its
   member's call, or a value copy, by the code `mono` folds it with and at
