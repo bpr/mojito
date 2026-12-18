@@ -24,6 +24,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now binds a witness or method
+  call with a receiver, and an operator on a struct, as upstream's
+  `processCallOp` and `mono` do, making each the call of its member's
+  instance; destroy and initializer witnesses stay refused until R3321 and
+  R3322. Over `assets/ok` it accepts 48,838 of `mono`'s instances, each
+  exporting to `mono`'s text; a builtin receiver's `copy()` keeps its
+  call's location, and no program runs differently (R3320).
+
 - The elaborator over the Pliron dialects now judges and erases each
   instance's `rebind`s as upstream's `processRebindOp` and `mono` do,
   failing a mismatch in the pin's words, and no longer refuses a `select`

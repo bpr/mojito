@@ -1482,8 +1482,8 @@ fn elaborates_what_it_accepts_of_a_printing_program_like_mono() {
 /// A `comptime for`'s header runs where the walk reaches it: its lifted
 /// `__iter__` is demanded and built as a fragment member, and the loop is
 /// refused only when a member is, never for the loop itself. The member
-/// refused is `paramfor_has_next`, which calls through its witnesses
-/// (R3320, R3321); the lifted `__iter__`'s rebind no longer refuses it.
+/// refused is `paramfor_has_next`, which destroys through its witness
+/// (R3321); the lifted `__iter__`'s rebind no longer refuses it.
 #[test]
 fn elaborating_runs_a_comptime_fors_header() {
     let elaborated = elaborate_source_like_mono(
@@ -1506,7 +1506,7 @@ fn elaborating_runs_a_comptime_fors_header() {
         elaborated
             .refused
             .iter()
-            .any(|(construct, instance)| *construct == "call-witness"
+            .any(|(construct, instance)| *construct == "destroy-witness"
                 && instance.starts_with("__module$std$builtin$$stubs$paramfor_has_next")),
         "{:?}",
         elaborated.refused
@@ -1655,7 +1655,7 @@ fn elaborates_comptime_ifs_like_mono() {
 
 /// A fixture's `comptime if`s are decided, none refused as such: what
 /// keeps its `main` from elaborating, a `comptime for`'s header among it
-/// (R3320), is owned by later slices.
+/// (R3321), is owned by later slices.
 #[test]
 fn elaborating_takes_a_comptime_ifs_arm() {
     for path in [
@@ -1803,10 +1803,12 @@ fn elaborates_a_reflected_name_list_read_whole_like_mono() {
     assert_eq!(reading, vec!["callee-refused"], "{:?}", elaborated.refused);
 }
 
-/// A generic instance calling through a trait bound is refused for its
-/// witness call, and its caller with it, which calls it.
+/// A generic instance calling through a trait bound binds its witness
+/// call to the member the receiver's conformance records, as upstream's
+/// `processCallOp` concretizes a `kgen.call_param`, and elaborates with its
+/// caller like `mono`'s.
 #[test]
-fn elaborating_refuses_a_generic_instance_and_its_callers() {
+fn elaborates_witness_calls_like_mono() {
     let elaborated = elaborate_source_like_mono(
         "trait Shifted:\n    def shift(self, x: Int) -> Int:\n        ...\n\n\n\
          struct S(Shifted):\n    var n: Int\n\n    def __init__(out self, n: Int):\n        self.n = n\n\n\
@@ -1814,11 +1816,34 @@ fn elaborating_refuses_a_generic_instance_and_its_callers() {
          def through[U: Shifted](u: U) -> Int:\n    return u.shift(4)\n\n\n\
          def main():\n    _ = through(S(3))\n",
     );
+    assert_eq!(elaborated.refused, Vec::new());
+    for instance in ["through$mono", "main"] {
+        assert!(
+            elaborated
+                .accepted
+                .iter()
+                .any(|name| name.starts_with(instance)),
+            "{instance} is accepted: {:?}",
+            elaborated.accepted
+        );
+    }
+    assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
+}
+
+/// A generic instance calling an initializer's witness is refused for it,
+/// and its caller with it, which calls it.
+#[test]
+fn elaborating_refuses_a_generic_instance_and_its_callers() {
+    let elaborated = elaborate_source_like_mono(
+        "def make[T: Defaultable]() -> T:\n    return T()\n\n\n\
+         def main():\n    _ = make[Int]()\n",
+    );
     assert!(
         elaborated
             .refused
             .iter()
-            .any(|(construct, _)| *construct == "call-witness"),
+            .any(|(construct, instance)| *construct == "initializer-witness"
+                && instance.starts_with("make$mono")),
         "{:?}",
         elaborated.refused
     );
@@ -1829,6 +1854,54 @@ fn elaborating_refuses_a_generic_instance_and_its_callers() {
         "{:?}",
         elaborated.refused
     );
+}
+
+/// Method calls through a bound, a `def(...)` bound's `__call__` through
+/// its struct's callable witness, a raising call keeping its flag and
+/// error slot, and operators on structs, a comparison's `pop.cmp` and a
+/// resolved operator's `mojito.operator_call`, each bind the member the
+/// receiver's type records and elaborate like `mono`'s, none refused as a
+/// method call's shape.
+#[test]
+fn elaborates_method_and_operator_calls_like_mono() {
+    for path in [
+        "assets/ok/bool_declared_operators.mojo",
+        "assets/ok/bound_operator_requirement_call.mojo",
+        "assets/ok/auto_parameterized_arguments.mojo",
+        "assets/ok/sized_library_traits.mojo",
+        "assets/ok/traits.mojo",
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        let shapes: Vec<_> = elaborated
+            .refused
+            .iter()
+            .filter(|(construct, _)| *construct == "method-call-shape")
+            .collect();
+        assert_eq!(shapes, Vec::<&(&str, String)>::new(), "{path}");
+        assert!(
+            elaborated
+                .accepted
+                .iter()
+                .any(|name| name.contains("$mono$")),
+            "{path}: {:?}",
+            elaborated.accepted
+        );
+    }
+}
+
+/// A result adapter whose member returns a reference is the call of that
+/// reference, then its read and copy after the call, minted past the
+/// instance's registers as `mono` mints them.
+#[test]
+fn elaborates_a_result_adapter_like_mono() {
+    let elaborated =
+        elaborate_path_like_mono("assets/ok/copyable_iterator_reference_aggregate.mojo");
+    let shapes: Vec<_> = elaborated
+        .refused
+        .iter()
+        .filter(|(construct, _)| *construct == "method-call-shape")
+        .collect();
+    assert_eq!(shapes, Vec::<&(&str, String)>::new());
 }
 
 /// A call of a nested `def` calls its environment's storage method, an

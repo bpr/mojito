@@ -303,6 +303,8 @@ impl Instantiation<'_, '_, '_, '_> {
         self.calls
             .retain(|(call, _)| !erased.contains(&call.get_operation()));
         self.lifecycle.retain(|site| !erased.contains(site));
+        self.postludes
+            .retain(|(call, _)| !erased.contains(&call.get_operation()));
         self.constructions
             .retain(|built| !erased.contains(&built.constant.get_operation()));
         self.pending

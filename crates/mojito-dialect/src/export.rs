@@ -303,6 +303,42 @@ pub fn defined_values(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Value> {
     values
 }
 
+/// The ops `op` holds, below it, in the order MIR lists the instructions
+/// they stand for.
+///
+/// Each comes before the ops its regions hold, regions in MIR's order
+/// ([`mir_regions`]), as MIR's pre-order walk of a body visits them.
+pub fn mir_ordered_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
+    let mut ops = Vec::new();
+    push_mir_ordered_ops(ctx, op, &mut ops);
+    ops
+}
+
+/// The binary operator the scalar op `op` applies, MIR's `binary`: a `pop`
+/// or `index` arithmetic, bitwise, or compare op, or a
+/// `mojito.operator_call`; `None` for any other op.
+pub fn binary_operator(ctx: &Context, op: Ptr<Operation>) -> Option<InfixOp> {
+    match scalar_form(ctx, op)? {
+        ScalarForm::Binary(operator) => Some(operator),
+        ScalarForm::Operator => {
+            let gap = Operation::get_op::<OperatorCallOp>(op, ctx)?.gap(ctx)?;
+            InfixOp::ALL
+                .into_iter()
+                .find(|operator| operator.symbol() == gap.operator)
+        }
+        _ => None,
+    }
+}
+
+/// The prefix operator the scalar op `op` applies, MIR's `unary`; `None`
+/// for any other op.
+pub fn prefix_operator(ctx: &Context, op: Ptr<Operation>) -> Option<PrefixOp> {
+    match scalar_form(ctx, op)? {
+        ScalarForm::Unary(operator) => Some(operator),
+        _ => None,
+    }
+}
+
 /// The MIR instruction a scalar op stands for.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ScalarForm {
@@ -1987,6 +2023,20 @@ fn push_defined_values(ctx: &Context, block: Ptr<BasicBlock>, out: &mut Vec<Valu
             let blocks: Vec<Ptr<BasicBlock>> = region.deref(ctx).iter(ctx).collect();
             for inner in blocks {
                 push_defined_values(ctx, inner, out);
+            }
+        }
+    }
+}
+
+/// Push the ops of [`mir_ordered_ops`] onto `out`.
+fn push_mir_ordered_ops(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<Ptr<Operation>>) {
+    for region in mir_regions(ctx, op) {
+        let blocks: Vec<Ptr<BasicBlock>> = region.deref(ctx).iter(ctx).collect();
+        for block in blocks {
+            let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
+            for inner in ops {
+                out.push(inner);
+                push_mir_ordered_ops(ctx, inner, out);
             }
         }
     }

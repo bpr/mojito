@@ -1,6 +1,7 @@
 //! The specialization driver: the worklist, instance naming and
 //! materialization, block rewriting, and struct discovery.
 
+use super::method_call::MethodCallSite;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
@@ -3767,7 +3768,7 @@ impl<'a> Specializer<'a> {
     /// numeric literal's calls it only where the bundled library declares
     /// it: `FloatLiteral` declares no `__pos__`, as upstream's does not, so
     /// `+2.5` keeps the compiler's operator.
-    fn declares_prefix_dunder(&self, ty: &Ty, dunder: &str) -> bool {
+    pub(super) fn declares_prefix_dunder(&self, ty: &Ty, dunder: &str) -> bool {
         declared_operator_receiver(ty)
             && (!ty.is_numeric_literal()
                 || mojito_types::types::nominal_parts(ty).is_some_and(|(name, _)| {
@@ -3787,19 +3788,11 @@ impl<'a> Specializer<'a> {
         function: &MirFunction,
         instruction: &MirInstr,
     ) -> Option<Vec<bool>> {
-        let MirInstr::MethodCall {
-            recv,
-            resolved: Some(dispatch),
-            ..
-        } = instruction
-        else {
+        let MirInstr::MethodCall { recv, resolved, .. } = instruction else {
             return None;
         };
-        if !mojito_symbol::symbol::is_trait_dispatch_symbol(dispatch) {
-            return None;
-        }
-        let receiver = peel_refs(function.reg_types.get(&recv.0)?);
-        if receiver.kind().is_non_simd_struct() || self.declares_witness(receiver, dispatch) {
+        let receiver = function.reg_types.get(&recv.0)?;
+        if !self.answers_requirement_itself(resolved.as_deref(), receiver) {
             return None;
         }
         Some(
@@ -3905,8 +3898,7 @@ impl<'a> Specializer<'a> {
                 && function
                     .reg_types
                     .get(&a.0)
-                    .map(peel_refs)
-                    .is_some_and(|ty| self.declares_prefix_dunder(ty, op.dunder()))
+                    .is_some_and(|ty| self.prefix_calls_dunder(ty, op.dunder()))
             {
                 let raises = raises.take();
                 **instruction =
@@ -3923,8 +3915,7 @@ impl<'a> Specializer<'a> {
                 && !function
                     .reg_types
                     .get(&a.0)
-                    .map(peel_refs)
-                    .is_some_and(|ty| self.witness_operator_receiver(ty, dispatch))
+                    .is_some_and(|ty| self.keeps_operator_dispatch(ty, dispatch))
             {
                 *resolved = None;
             }
@@ -3949,13 +3940,7 @@ impl<'a> Specializer<'a> {
                 && function
                     .reg_types
                     .get(&a.0)
-                    .map(peel_refs)
-                    .is_some_and(|ty| {
-                        resolved.as_deref().map_or_else(
-                            || declared_operator_receiver(ty),
-                            |dispatch| self.witness_operator_receiver(ty, dispatch),
-                        )
-                    })
+                    .is_some_and(|ty| self.operator_calls_method(ty, resolved.as_deref()))
             {
                 let (resolved, raises) = (resolved.take(), raises.take());
                 **instruction = dunder_method_call(*dest, *a, method, resolved, raises, vec![*b]);
@@ -3973,18 +3958,12 @@ impl<'a> Specializer<'a> {
                 raises,
                 ..
             } = &mut **instruction
-                && resolved
-                    .as_deref()
-                    .is_some_and(mojito_symbol::symbol::is_trait_dispatch_symbol)
                 && let [other] = args.as_slice()
                 && let Some(op) = comparison_of_dunder(method)
-                && !(function.reg_types.get(&recv.0).map(peel_refs)).is_none_or(|ty| {
-                    ty.kind().is_non_simd_struct()
-                        || ty.is_simd()
-                        || resolved
-                            .as_deref()
-                            .is_some_and(|dispatch| self.declares_witness(ty, dispatch))
-                })
+                && function
+                    .reg_types
+                    .get(&recv.0)
+                    .is_some_and(|ty| self.compares_as_builtin(method, resolved.as_deref(), 1, ty))
             {
                 **instruction = MirInstr::BinOp {
                     op,
@@ -4103,84 +4082,39 @@ impl<'a> Specializer<'a> {
                         }
                         continue;
                     }
-                    // A borrowed receiver dispatches on its referent.
-                    let Some((receiver_name, _)) =
-                        mojito_types::types::nominal_parts(peel_refs(receiver))
+                    let receiver = CallReceiver {
+                        ty: receiver.clone(),
+                        result_slot: *recv == *dest,
+                    };
+                    let site = MethodCallSite {
+                        method,
+                        resolved: resolved.as_deref(),
+                        arguments: args.len(),
+                        param_decls,
+                    };
+                    let Some(bound) = self.resolve_method_call(
+                        owner,
+                        &receiver,
+                        site,
+                        param_arg_regs,
+                        instantiated_args,
+                    )?
                     else {
                         continue;
                     };
-                    // Source methods are declared under the template name;
-                    // an instance-named receiver (`List$mono$TInt`) still
-                    // resolves against `List.*` and gets its instance
-                    // identity from `infer_call`'s receiver binding.
-                    let target =
-                        match resolved.as_deref().filter(|symbol| {
-                            mojito_symbol::symbol::is_trait_dispatch_symbol(symbol)
-                        }) {
-                            // A `def(...)` bound spelled over the callee's
-                            // binders names its requirement under a
-                            // signature the struct's table never spells:
-                            // its conformance answers it.
-                            Some(dispatch) => self
-                                .witness(owner, receiver_name, dispatch)
-                                .or_else(|missing| {
-                                    if mojito_symbol::symbol::is_callable_contract_dispatch(
-                                        dispatch,
-                                    ) {
-                                        self.callable_witness(owner, receiver_name)
-                                    } else {
-                                        Err(missing)
-                                    }
-                                })?,
-                            None => mojito_symbol::symbol::resolve_method_symbol(
-                                &self.functions,
-                                nominal_template(receiver_name),
-                                method,
-                                resolved.as_deref(),
-                                args.len(),
-                            ),
-                        };
-                    if !self.functions.contains_key(target.as_str()) {
-                        continue;
-                    }
-                    // A witness binds the requirement's arguments by
-                    // position in its own parameter list.
-                    if resolved
-                        .as_deref()
-                        .is_some_and(mojito_symbol::symbol::is_trait_dispatch_symbol)
-                        && let Some(declaration) = self.declarations.get(target.as_str())
-                    {
-                        mojito_mir::mir::witness_arguments(
-                            param_decls,
-                            &declaration.param_decls,
-                            param_arg_regs,
-                        );
-                    }
                     // The adapter copies the element out of a reference
                     // the method returns: one that returns the element
                     // itself needs none.
-                    if !self
-                        .declarations
-                        .get(target.as_str())
-                        .is_some_and(|declaration| declaration.returns_reference)
-                    {
+                    if !bound.returns_reference {
                         *result_adapter = None;
                     }
-                    let receiver = CallReceiver::of(function, Some(*recv), *dest, owner)?;
-                    let (target, bindings, arguments) = self.infer_call(
-                        owner,
-                        &target,
-                        receiver.as_ref(),
-                        param_arg_regs,
-                        instantiated_args,
-                        None,
-                        None,
-                    )?;
-                    let reduced = bindings.reduced;
-                    let concrete = self.enqueue(&target, bindings, arguments)?;
-                    *resolved = Some(SymbolRef::new(concrete));
-                    let postlude =
-                        self.method_call_as_call(&target, reduced, function, instruction);
+                    *resolved = Some(SymbolRef::new(bound.instance));
+                    let postlude = self.method_call_as_call(
+                        &bound.target,
+                        bound.reduced,
+                        function,
+                        instruction,
+                    );
                     if !postlude.is_empty() {
                         postludes.push((index, postlude));
                     }
@@ -5542,6 +5476,14 @@ pub(super) fn erase_dropped_argument_reads(function: &mut MirFunction, arguments
     }
 }
 
+/// The comparison operator whose dunder `method` is.
+pub(super) fn comparison_of_dunder(method: &str) -> Option<mojito_ast::ast::InfixOp> {
+    use mojito_ast::ast::InfixOp::{Eq, Ge, Gt, Le, Lt, Ne};
+    [Eq, Ne, Lt, Le, Gt, Ge]
+        .into_iter()
+        .find(|op| op.dunder() == Some(method))
+}
+
 /// Whether `declaration` collects a variadic parameter whose element count a
 /// call site keys (`var *values: T`), rather than a runtime pack or a tuple.
 fn arity_keyed_variadic(declaration: &MirFunctionDeclaration) -> bool {
@@ -6014,14 +5956,6 @@ fn for_each_lifecycle_site_mut(
         }
     }
     Ok(())
-}
-
-/// The comparison operator whose dunder `method` is.
-fn comparison_of_dunder(method: &str) -> Option<mojito_ast::ast::InfixOp> {
-    use mojito_ast::ast::InfixOp::{Eq, Ge, Gt, Le, Lt, Ne};
-    [Eq, Ne, Lt, Le, Gt, Ge]
-        .into_iter()
-        .find(|op| op.dunder() == Some(method))
 }
 
 /// Whether `arg` is a type naming an instance of the struct `owner`.

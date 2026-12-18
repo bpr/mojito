@@ -27,6 +27,8 @@ use availability::Availability;
 use catalog::{Catalog, StructCatalog};
 pub(in crate::native) use infer::CallReceiver;
 use infer::{DroppedOperands, ReceiverCall};
+#[cfg(feature = "dialect")]
+pub(in crate::native) use method_call::{MethodCallSite, copies_builtin_receiver};
 use mojito_checked::checked::CheckedConst;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
@@ -951,6 +953,7 @@ mod failure;
 mod gather;
 mod infer;
 mod instances;
+mod method_call;
 mod rebind;
 #[cfg(feature = "dialect")]
 mod seam;

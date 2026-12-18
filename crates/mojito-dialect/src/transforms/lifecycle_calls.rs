@@ -279,7 +279,7 @@ pub fn forward(ctx: &mut Context, op: Ptr<Operation>) {
 
 /// The gap of a lifecycle member's call: no receiver, spread, or
 /// compile-time argument, as an instance is its generator applied.
-const fn plain_gap() -> CallAttr {
+pub(crate) const fn plain_gap() -> CallAttr {
     CallAttr {
         receiver: OptionalType::Absent,
         spread: OptionalNumber::Absent,
@@ -289,7 +289,7 @@ const fn plain_gap() -> CallAttr {
 
 /// An untracked immutable reference to `referent`, as a copy borrows its
 /// source.
-fn immutable_reference(referent: Ty) -> Ty {
+pub(crate) fn immutable_reference(referent: Ty) -> Ty {
     Ty::from(TyKind::Ref(RefTy {
         referent,
         origin: Origin::Untracked { mutable: false },

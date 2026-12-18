@@ -115,6 +115,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use mojito_checked::declaration::TraitDeclaration;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::export::{export_body, value_register};
 use mojito_dialect::fold::FoldAdaptor;
@@ -123,7 +124,9 @@ use mojito_dialect::hlcf::ops::{
 };
 use mojito_dialect::import::{GeneratorModule, pointer_conversion};
 use mojito_dialect::kgen::aggregate::StructExtractOp;
-use mojito_dialect::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
+use mojito_dialect::kgen::call::{
+    CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface,
+};
 use mojito_dialect::kgen::comptime::ParamAssertOp;
 use mojito_dialect::kgen::conformance::ATTR_KEY_VALUE;
 use mojito_dialect::kgen::constant::{
@@ -142,7 +145,7 @@ use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::kgen::variant::VariantCreateOp;
 use mojito_dialect::location::{fused_location, value_location};
 use mojito_dialect::mojito::aggregate::FieldGetOp;
-use mojito_dialect::mojito::call::{CallAttr, export_param_args};
+use mojito_dialect::mojito::call::{CallAttr, CallMethodOp, export_param_args};
 use mojito_dialect::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_ORDERING_FORM,
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
@@ -205,6 +208,7 @@ use crate::native::mono::{
     on_elaborator_stack,
 };
 
+mod method_calls;
 mod unroll;
 
 /// The program `elaborate` made of a module of generators.
@@ -249,16 +253,21 @@ pub enum Construct {
     /// A `kgen.call` passing a compile-time argument in a run-time
     /// register.
     CallParamRegister,
-    /// A `kgen.call_param`, a call through a trait's requirement.
-    CallWitness,
-    /// A `mojito.call_method`.
-    CallMethod,
+    /// A `kgen.call_param` of `Deinitable`'s destroy witness, which `mono`
+    /// folds into the destroy of its element.
+    DestroyWitness,
+    /// A `kgen.call_param` of an initializer's witness (`T()`,
+    /// `T(copy=x)`), which takes no receiver.
+    InitializerWitness,
     /// A `kgen.rebind` of a shape no program reaches: of a constant other
     /// ops read, or retyping a value a `pop.load` reads.
     Rebind,
-    /// A `mojito.operator_call`, or a `pop` or `index` op over a struct
-    /// operand, which `mono` makes its operator method's call.
-    OperatorOnStruct,
+    /// A method call, a witness call, or an operator on a struct whose
+    /// shape no program reaches: a builtin receiver answering a comparison
+    /// or a requirement itself, a prefix dunder, an operator over numeric
+    /// literals, a receiver of no nominal type, a method with no body, or
+    /// a result adapter's postlude that opens or enters an arm.
+    MethodCallShape,
     /// A `kgen.call` or `pop.call_llvm_intrinsic` passing a pack whole, or
     /// the `kgen.struct_load_indirect` of a pack's elements, which `mono`
     /// expands with the spread.
@@ -274,7 +283,8 @@ pub enum Construct {
     /// A constant naming a function.
     FunctionValue,
     /// A `kgen.call` of a generator without its unused arguments, whose
-    /// call drops the arguments that bound them.
+    /// call drops the arguments that bound them, and that generator's
+    /// instance.
     CallRemovedArgument,
     /// A template whose body forwards a callee's removed arguments or
     /// parameters.
@@ -308,10 +318,10 @@ impl Construct {
         Self::SubstitutedType,
         Self::ParameterAttribute,
         Self::CallParamRegister,
-        Self::CallWitness,
-        Self::CallMethod,
+        Self::DestroyWitness,
+        Self::InitializerWitness,
         Self::Rebind,
-        Self::OperatorOnStruct,
+        Self::MethodCallShape,
         Self::CallSpread,
         Self::PackConcat,
         Self::CallNested,
@@ -340,10 +350,10 @@ impl Construct {
             Self::VariantCopy => "variant-copy",
             Self::ValueParameterRead => "value-parameter-read",
             Self::CallParamRegister => "call-param-register",
-            Self::CallWitness => "call-witness",
-            Self::CallMethod => "call-method",
+            Self::DestroyWitness => "destroy-witness",
+            Self::InitializerWitness => "initializer-witness",
             Self::Rebind => "rebind",
-            Self::OperatorOnStruct => "operator-on-struct",
+            Self::MethodCallShape => "method-call-shape",
             Self::CallSpread => "call-spread",
             Self::PackConcat => "pack-concat",
             Self::CallNested => "call-nested",
@@ -365,14 +375,15 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            // A destroy witness is W1.21c's, an initializer witness W1.21d's.
-            Self::CallWitness | Self::CallMethod | Self::OperatorOnStruct => "W1.21b",
+            Self::DestroyWitness => "W1.21c",
+            Self::InitializerWitness => "W1.21d",
             Self::CallSpread | Self::PackConcat => "W1.23",
             Self::CallNested | Self::CallIndirect | Self::Closure | Self::FunctionValue => "W1.24",
             Self::CallRemovedArgument | Self::CalleeRemovedForwards => "W1.25",
             Self::ParameterConstant
             | Self::CallParamRegister
             | Self::Rebind
+            | Self::MethodCallShape
             | Self::SubstitutedType
             | Self::ParameterAttribute
             | Self::DropByParts
@@ -450,6 +461,17 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
                 }
                 if gap.is_some_and(|gap| gap.param_args.iter().any(|argument| argument.value)) {
                     found.push((Construct::CallParamRegister, detail()));
+                }
+            }
+            Site::MethodCall(op) => {
+                if let Some((spread, registers)) = method_call_gap(ctx, op) {
+                    let detail = || format!("`{}`", Operation::get_opid(op, ctx));
+                    if spread {
+                        found.push((Construct::CallSpread, detail()));
+                    }
+                    if registers {
+                        found.push((Construct::CallParamRegister, detail()));
+                    }
                 }
             }
             Site::Generic
@@ -551,6 +573,7 @@ fn build(
         next_register: None,
         constructions: Vec::new(),
         pending: Vec::new(),
+        postludes: Vec::new(),
     };
     let made = instance.instantiate(&bindings);
     let Instantiation {
@@ -587,6 +610,10 @@ enum Site {
     Generic,
     /// A `kgen.call` the elaborator binds (`processCallOp`).
     Call(CallOp),
+    /// A `kgen.call_param` with a receiver, a `mojito.call_method`, or an
+    /// operator on a struct, which the elaborator binds as the method call
+    /// it is (`processCallOp`).
+    MethodCall(Ptr<Operation>),
     /// A `kgen.param_constant` holding a parameter expression
     /// (`processParamConstantOp`).
     Constant(ParamConstantOp),
@@ -661,6 +688,10 @@ struct Instantiation<'e, 'a, 's, 'g> {
     /// Each construction the walk of the body or clone it is in has met,
     /// minted once that walk ends ([`Self::mint_constructions`]).
     pending: Vec<Pending>,
+    /// Each call whose result adapter reads the reference its member
+    /// returns, with the element's type, whose postlude is minted once the
+    /// constructions are ([`Self::mint_postludes`]).
+    postludes: Vec<(CallOp, Ty)>,
 }
 
 /// A constant `mono` builds at run time, met by the walk, whose
@@ -746,6 +777,15 @@ impl Instantiation<'_, '_, '_, '_> {
                 "`mojito.body` lists a callee's removed arguments".to_string(),
             );
         }
+        if self
+            .specializer
+            .instance_removes_arguments(&self.template, bindings)
+        {
+            self.refuse(
+                Construct::CallRemovedArgument,
+                format!("`{}` without its unused arguments", self.template),
+            );
+        }
         let declaration = match self.specializer.declaration(&self.template).cloned() {
             Some(declaration) => {
                 let (template, name) = (self.template.clone(), self.name.clone());
@@ -781,6 +821,9 @@ impl Instantiation<'_, '_, '_, '_> {
         self.mint_constructions(pending)?;
         if self.refusals.is_empty() {
             self.build_constructions();
+        }
+        if self.refusals.is_empty() {
+            self.mint_postludes(instance);
         }
         if self.refusals.is_empty() {
             self.declare(instance, declaration)?;
@@ -1135,14 +1178,13 @@ impl Instantiation<'_, '_, '_, '_> {
                 self.close_value_type(result, bindings)?;
             }
             match classify(self.ctx, self.params, inner) {
-                Site::Generic => {
-                    self.process_attributes(inner, bindings)?;
-                    if Operation::is_op::<VariantCreateOp>(inner, self.ctx) {
-                        self.lifecycle.push(inner);
-                    }
-                    self.walk(inner, bindings)?;
-                }
+                Site::Generic => self.process_generic(inner, bindings)?,
                 Site::Call(call) => self.bind_call(call, bindings)?,
+                Site::MethodCall(op) => {
+                    if !self.process_method_call(op, bindings)? {
+                        self.process_generic(op, bindings)?;
+                    }
+                }
                 Site::Constant(constant) => {
                     if self.process_constant(constant, bindings)? {
                         self.process_attributes(inner, bindings)?;
@@ -1177,6 +1219,21 @@ impl Instantiation<'_, '_, '_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Close the types and attributes of `op` and walk its regions, as
+    /// upstream's `processGenericOp` does; a `kgen.variant_create` is a
+    /// lifecycle site.
+    fn process_generic(
+        &mut self,
+        op: Ptr<Operation>,
+        bindings: &Bindings,
+    ) -> Result<(), MonoError> {
+        self.process_attributes(op, bindings)?;
+        if Operation::is_op::<VariantCreateOp>(op, self.ctx) {
+            self.lifecycle.push(op);
+        }
+        self.walk(op, bindings)
     }
 
     /// Decide the `comptime if` `op` under `bindings` and splice its taken
@@ -2660,22 +2717,61 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         },
         "kgen.struct_load_indirect" => refused(Construct::CallSpread),
         "kgen.call_indirect" => refused(Construct::CallIndirect),
-        "kgen.call_param" => refused(Construct::CallWitness),
-        "mojito.call_method" => refused(Construct::CallMethod),
-        "mojito.operator_call" => refused(Construct::OperatorOnStruct),
+        "kgen.call_param" => classify_witness_call(ctx, op),
+        "mojito.call_method" | "mojito.operator_call" => Site::MethodCall(op),
         "kgen.struct_concat" => refused(Construct::PackConcat),
         "mojito.closure_make" => refused(Construct::Closure),
         "mojito.value_copy" | "mojito.value_move" | "mojito.drop_reg" => Site::Lifecycle(op),
         "mojito.variant_copy" => refused(Construct::VariantCopy),
         _ if name.starts_with("pop.") || name.starts_with("index.") => {
             if operates_on_struct(ctx, params, op) {
-                refused(Construct::OperatorOnStruct)
+                Site::MethodCall(op)
             } else {
                 Site::Generic
             }
         }
         _ => refused(Construct::NotAGeneratorOp),
     }
+}
+
+/// What the elaborator makes of the `kgen.call_param` `op`: the method call
+/// of its requirement on its receiver, unless it calls `Deinitable`'s
+/// destroy witness or an initializer's, which takes no receiver.
+fn classify_witness_call(ctx: &Context, op: Ptr<Operation>) -> Site {
+    let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) else {
+        return Site::Refused(Construct::NotAGeneratorOp, "`kgen.call_param`".to_string());
+    };
+    let (Some(witness), Some(gap)) = (call.callee(ctx), call.gap(ctx)) else {
+        return Site::Refused(
+            Construct::NotAGeneratorOp,
+            "a `kgen.call_param` without its witness".to_string(),
+        );
+    };
+    let detail = || format!("`kgen.call_param` of `{}`", witness.witness_name);
+    if witness.witness_name == TraitDeclaration::deinitializer().dispatch {
+        Site::Refused(Construct::DestroyWitness, detail())
+    } else if !gap.receiver {
+        Site::Refused(Construct::InitializerWitness, detail())
+    } else {
+        Site::MethodCall(op)
+    }
+}
+
+/// Whether the witness or method call `op` passes a pack whole, and
+/// whether it passes a compile-time argument in a run-time register;
+/// `None` for an operator.
+fn method_call_gap(ctx: &Context, op: Ptr<Operation>) -> Option<(bool, bool)> {
+    let (spread, param_args) = if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
+        let gap = call.gap(ctx)?;
+        (gap.spread, gap.param_args)
+    } else {
+        let gap = Operation::get_op::<CallMethodOp>(op, ctx)?.gap(ctx)?;
+        (gap.spread, gap.param_args)
+    };
+    Some((
+        spread != OptionalNumber::Absent,
+        param_args.iter().any(|argument| argument.value),
+    ))
 }
 
 /// What the elaborator makes of the `kgen.param_constant` `op`, named

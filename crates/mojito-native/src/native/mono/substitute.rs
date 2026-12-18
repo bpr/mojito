@@ -1,6 +1,7 @@
 //! Binding substitution over functions, declarations, instructions,
 //! places, and types.
 
+use super::method_call::copies_builtin_receiver;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::{LangItem, LangMethod};
@@ -132,8 +133,9 @@ pub(super) type ConformsAnswer<'a> = dyn Fn(&ParamExpr, &str) -> Option<bool> + 
 /// built-in with a value-read copy into that value copy. `Copyable.copy` is
 /// `Self(copy=self)`, so at such a `Self` it is the [`MirInstr::CopyValue`]
 /// [`mojito_mir::mir::construct_type_parameters`] writes for `T(copy=x)`,
-/// or the [`MirInstr::PopLoad`] of a receiver passed by address.
-/// The copy is no call, so a binding of its result is no longer in place.
+/// or the [`MirInstr::PopLoad`] of a receiver passed by address, at the
+/// call's location. The copy is no call, so a binding of its result is no
+/// longer in place.
 pub(super) fn copy_builtin_receivers(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) {
     let mut copied = HashSet::new();
     for instruction in &mut block.instrs {
@@ -143,31 +145,31 @@ pub(super) fn copy_builtin_receivers(block: &mut MirBlock, reg_types: &HashMap<u
                 recv,
                 method,
                 resolved,
-                raises: None,
+                raises,
                 args,
                 ..
-            } if method == "copy"
-                && args.is_empty()
-                && resolved
-                    .as_deref()
-                    .is_none_or(|target| target.starts_with("__trait_dispatch."))
-                && let Some(by_reference) =
-                    reg_types.get(&recv.0).and_then(builtin_copy_receiver) =>
+            } if let Some(by_reference) = reg_types.get(&recv.0).and_then(|receiver| {
+                copies_builtin_receiver(
+                    method,
+                    resolved.as_deref(),
+                    raises.is_some(),
+                    args.len(),
+                    receiver,
+                )
+            }) =>
             {
                 copied.insert(dest.0);
-                *instruction = if by_reference {
+                **instruction = if by_reference {
                     MirInstr::PopLoad {
                         dest: *dest,
                         pointer: *recv,
                     }
-                    .into()
                 } else {
                     MirInstr::CopyValue {
                         dest: *dest,
                         value: *recv,
                         constructor: None,
                     }
-                    .into()
                 };
             }
             MirInstr::DefVar { src, in_place, .. } if copied.contains(&src.0) => {
@@ -180,6 +182,17 @@ pub(super) fn copy_builtin_receivers(block: &mut MirBlock, reg_types: &HashMap<u
             }
         }
     }
+}
+
+/// How a dispatched `copy()` reaches a receiver operand of type `ty` whose
+/// copy is a value read: `Some(false)` for the value itself, `Some(true)`
+/// for a receiver passed by address, as upstream's `read self` operand
+/// `!lit.ref<Self>` ([`mojito_mir::mir::addressed_receiver`]); `None` for
+/// any other receiver.
+pub(super) fn builtin_copy_receiver(ty: &Ty) -> Option<bool> {
+    let addressed = mojito_mir::mir::addressed_receiver(ty);
+    let value = addressed.map_or(ty, |reference| &reference.referent);
+    mojito_types::types::builtin_copy_is_value_read(value.kind()).then_some(addressed.is_some())
 }
 
 pub(super) fn substitute_declaration(
@@ -1642,17 +1655,6 @@ pub(super) fn unsupported_param(error: &mojito_types::param_expr::ParamError) ->
         function: None,
         construct: error.to_string(),
     }
-}
-
-/// How a dispatched `copy()` reaches a receiver operand of type `ty` whose
-/// copy is a value read: `Some(false)` for the value itself, `Some(true)`
-/// for a receiver passed by address, as upstream's `read self` operand
-/// `!lit.ref<Self>` ([`mojito_mir::mir::addressed_receiver`]); `None` for
-/// any other receiver.
-fn builtin_copy_receiver(ty: &Ty) -> Option<bool> {
-    let addressed = mojito_mir::mir::addressed_receiver(ty);
-    let value = addressed.map_or(ty, |reference| &reference.referent);
-    mojito_types::types::builtin_copy_is_value_read(value.kind()).then_some(addressed.is_some())
 }
 
 /// The pack of the elements a computed list (a call's concatenation) closes

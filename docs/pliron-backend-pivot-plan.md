@@ -376,9 +376,9 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.20 | R3244 (landed 2026-12-18) | Compile-time control flow, closed or symbolic. Landed for `comptime if` as upstream's `processComptimeIfOp`: the walk decides each one it reaches by `mono`'s own test (`Specializer::decide_comptime_if`), walks the taken arm, and splices it where the op stood (`replace_with_region`); an arm that leaves ends the block, whose dead tail's assertions are decided first, as `mono`'s `tail_asserts` judges them. A condition only running decides is refused for W1.22. Every `comptime for` steps its iterator by running applications, so it moved to W1.20b. | The probe instances of symbolic `comptime if`s match `mono`, no `comptime if` is refused but for an application, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.18 |
 | W1.20b | R3317 (landed 2026-12-18) | `comptime for`, unrolled as `processComptimeForOp` and folded as `simplifyParamForLoop`: each iteration's clone walked under its bindings, its registers named as `mono` mints them. Landed in `native/elaborate/unroll.rs`: the header's iterators step on `mono`'s trip (`Specializer::comptime_for_iterators`), each iteration clones the body into a loop under the outer `PARAM_FOR_OUTER` loop with its `has_next` arm taken and its exits retargeted, and its values, constructions, and results are named in `mono`'s order (`export::defined_values`). No corpus loop unrolls yet: every header reaches a W1.21 construct, so each is refused as `application-refused` until R3245. | No `comptime-for` refusal is left, and every accepted instance of the corpus exports to `mono`'s text. | W1.20, W1.22 |
 | W1.21 | R3245 (landed 2026-12-18) | `rebind`, judged and erased as upstream's `processRebindOp` does, by `mono`'s rules (`discharge_rebinds`). Landed as `mojito_dialect::transforms::rebinds`, which the elaborator runs once an instance's walk ends, before its own constructions are minted: every rebind judged in body order by `Specializer::rebind_types_agree` (a mismatch fails the run with `rebind_mismatch`), an address or reference whose pointees `LowerLIT` types apart bitcast, every other rebind an alias, a chain root only its rebinds read retyped to the type it is read at (a `kgen.param_constant` root's value and a retyped entry argument's `kgen.func` type with it, as the import of `mono`'s output types them), and a retyped `kgen.struct_create` passing each element reference as its pointer. A rebind of a shared constant and a retyped root a `pop.load` reads are refused by name, owned by `none`; no corpus program reaches either. `pop.select` over structs is an ordinary op, and `call-param-register`, which no corpus program reaches, is owned by `none`. The rest of the slice is split by the point in `mono`'s pipeline where each mechanism mints its registers: W1.21b, W1.21c, W1.21d. | No `rebind` refusal is left, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.19 |
-| W1.21b | R3320 | Witness and method calls with a receiver, and operators on structs: `witness_calls_as_method_calls`, then `rewrite_blocks`' `MethodCall`, `BinOp`, and `UnOp` arms. | No `call-method` or `operator-on-struct` refusal is left, and `call-witness` only for destroy and initializer witnesses. | W1.21 |
-| W1.21c | R3321 | Destroy witnesses: `fold_destroy_witnesses` at template time, then `lower_instance_consumes`. Every `comptime for` header's `paramfor_has_next` waits on it. | `trait_defaults` holds no W1.21 refusal (its W1.23 and W1.25 ones stay), and the R3317 probe loops elaborate whole like `mono`. | W1.21b |
-| W1.21d | R3322 | Initializer witnesses with no receiver (`T()`, `T(copy=x)`): `construct_type_parameters`. | No `call-witness` refusal is left. | W1.21b |
+| W1.21b | R3320 (landed 2026-12-18) | Witness and method calls with a receiver, and operators on structs: `witness_calls_as_method_calls`, then `rewrite_blocks`' `MethodCall`, `BinOp`, and `UnOp` arms. Landed in `native/elaborate/method_calls.rs`: each `kgen.call_param` with a receiver, `mojito.call_method`, and operator on a struct is bound where the walk reaches it, through the resolver both copies share (`mono/method_call.rs`, `Specializer::resolve_method_call`), and made the `kgen.call` of its member as upstream's `concretizeCallee` makes it (`mojito_dialect::transforms::method_calls`). A builtin receiver's `copy()` becomes its read or value copy, a `def(...)` bound's `__call__` the direct call of its callee, and a result adapter keeping the member's reference is read and copied once the instance's constructions are minted. A shape no corpus program reaches is refused as `method-call-shape`, owned by `none`. | No `call-witness`, `call-method`, or `operator-on-struct` refusal is left; destroy and initializer witnesses are refused by name, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.21 |
+| W1.21c | R3321 | Destroy witnesses, refused as `destroy-witness`: `fold_destroy_witnesses` at template time, then `lower_instance_consumes`. Every `comptime for` header's `paramfor_has_next` waits on it. | `trait_defaults` holds no W1.21 refusal (its W1.23 and W1.25 ones stay), and the R3317 probe loops elaborate whole like `mono`. | W1.21b |
+| W1.21d | R3322 | Initializer witnesses with no receiver (`T()`, `T(copy=x)`), refused as `initializer-witness`: `construct_type_parameters`. | No `initializer-witness` refusal is left. | W1.21b |
 | W1.22 | R3246 (landed 2026-12-18) | Compile-time applications: every use W1.18 held (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Layout queries already answered, through `mono`'s struct discovery. Fragments are exported to MIR for the VM until W1.30. Landed as upstream's one evaluator with skip-and-revisit: each application runs on `mono`'s `demand_application`, and under `Specializer::elaborating` a fragment member the elaborator has not built, or not yet exported, raises a `mono::Blocker` it answers (building the member, or exporting its body with `export::export_body` into `Specializer::record_body`) before the closing runs again; a member it refused refuses the use as `application-refused`, once the closure past it is built as `mono` builds it. Each closer answers the applications `mono`'s body substitution answers and no others, so no instance `mono` lacks is demanded. | Compile-time evaluation fixtures match (census below). | W1.18 |
 | W1.23 | R3247 | Packs, spreads, and lane gathers. | Variadic fixtures match. | W1.19 |
 | W1.24 | R3248 | Nested functions, closures, and function values. | Closure fixtures match. | W1.19 |
@@ -749,6 +749,49 @@ What it changes in W1.21b to W1.25:
   W1.21b and W1.21c land.
 - W1.23 expands intrinsic spreads too, before the rebind discharge, as
   `mono` runs `expand_pack_spreads` first.
+
+#### W1.21b's census (2026-12-18)
+
+No `call-witness`, `call-method`, or `operator-on-struct` refusal is left,
+and `method-call-shape` has no row. The elaborator accepts 48,838
+instances (35,271 parametric), 5,271 more than at W1.21, and every
+accepted one still exports to `mono`'s text; 3 fixtures fail at `mono`
+itself.
+
+| Refusal | Owner | Instances | Fixtures |
+|---|---|---|---|
+| `destroy-witness` | W1.21c | 2,484 | 1,028 |
+| `initializer-witness` | W1.21d | 374 | 134 |
+| `call-spread` | W1.23 | 4,665 | 1,986 |
+| `call-removed-argument` | W1.25 | 212 | 124 |
+| `callee-removed-forwards` | W1.25 | 6,322 | 1,495 |
+| `application-refused` | callee | 3,981 | 947 |
+
+The old `call-witness` row splits by witness: 16,544 destroy-witness ops
+in 199 generators, and 329 initializer-witness ops in 55. A witness or
+method call that passes a pack whole is refused as `call-spread`, which
+grows the construct's reach from 12,751 ops to 17,332.
+
+The method calls exposed two more sites, both now taken as `mono` takes
+them:
+
+- A `def(...)` bound's `__call__` on its `$inflated$` struct is the direct
+  call of the callee it holds (`direct_from_inflated_bound_call`), which
+  46 fixtures reach.
+- The generator a call names without its unused arguments (`_REMOVED_ARG`)
+  is reached through such a call, and its instance is now refused as
+  `call-removed-argument` too, since the elaborator builds the full
+  generator.
+
+`mono` also changed: a builtin receiver's `copy()` keeps the call's
+location, where it had dropped it. The result adapter's postlude is
+minted in two `_MapIterator.__next__` instances.
+
+What it changes in W1.21c to W1.25:
+
+- `destroy-witness` is the refusal at every `comptime for` header's
+  `paramfor_has_next`, so W1.21c is what loops wait on.
+- W1.23's spread expansion also covers witness and method calls.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 

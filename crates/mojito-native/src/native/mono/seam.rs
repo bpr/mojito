@@ -16,6 +16,7 @@
 //! use again ([`Closed::Blocked`]).
 
 use super::gather;
+use super::method_call::ResolvedMethod;
 use super::specializer::{
     declared_operator_receiver, erase_dropped_argument_reads, parameter_argument_regs,
 };
@@ -231,6 +232,17 @@ impl Specializer<'_> {
         self.functions
             .get(callee)
             .is_some_and(|function| !function.removed_args.is_empty())
+    }
+
+    /// Whether the instance of `template` that `bindings` carry is of the
+    /// generator without its unused arguments, upstream's `_REMOVED_ARG`
+    /// clone, whose parameters `mono` drops from the body it instantiates.
+    pub(in crate::native) fn instance_removes_arguments(
+        &self,
+        template: &str,
+        bindings: &Bindings,
+    ) -> bool {
+        self.reduces(template, bindings)
     }
 
     /// The source declaration of `name`, the program's or its package's.
@@ -451,6 +463,31 @@ impl Specializer<'_> {
         Ok(match closed {
             Closed::Value(binding) => binding,
             Closed::Blocked(blocker) => DirectBinding::Blocked(blocker),
+        })
+    }
+
+    /// Bind the method call `site` in the instance of `owner` from its
+    /// closed `facts` and demand the instance it names, as `mono`'s method
+    /// call rewrite does ([`Self::resolve_method_call`]); `None` inside for
+    /// a call `mono` leaves a method call, on a receiver of no nominal
+    /// type or of a method with no body.
+    ///
+    /// # Errors
+    ///
+    /// A receiver whose struct records no witness for the requirement, or
+    /// a binding that fails, as `mono` raises them.
+    pub(in crate::native) fn bind_method_call(
+        &mut self,
+        owner: &str,
+        site: MethodCallSite<'_>,
+        facts: &CallFacts,
+    ) -> Result<Closed<Option<ResolvedMethod>>, MonoError> {
+        let Some(receiver) = facts.receiver.clone() else {
+            return Ok(Closed::Value(None));
+        };
+        self.closing(|this| {
+            let mut param_args = facts.param_args.clone();
+            this.resolve_method_call(owner, &receiver, site, &mut param_args, &facts.instantiated)
         })
     }
 
@@ -878,60 +915,36 @@ impl Specializer<'_> {
                 &bindings,
             );
         }
-        let substituted = self.substituting(template, &bindings, |this| {
-            let conforms = |subject: &ParamExpr, trait_name: &str| {
-                this.subject_conforms(subject, trait_name, &bindings)
-            };
-            let receiver = facts
-                .receiver
-                .clone()
-                .map(|receiver| {
-                    close_ty(&receiver.ty, &bindings, &conforms)
-                        .map(|ty| CallReceiver { ty, ..receiver })
-                })
-                .transpose()?;
-            let spelled = facts
-                .spelled
-                .as_ref()
-                .map(|ty| close_ty(ty, &bindings, &conforms))
-                .transpose()?;
-            let instantiated = facts
-                .instantiated
-                .iter()
-                .map(|argument| {
-                    substitute_arg(&answer_arg_conformances(argument, &conforms)?, &bindings)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok((receiver, spelled, instantiated))
-        })?;
-        let (receiver, spelled, instantiated) = match substituted {
-            Closed::Value(substituted) => substituted,
-            Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
-        };
-        // A call's compile-time arguments are closed past the body's
-        // substitution, as `answer_param_constants` closes them.
-        self.closing(|this| {
-            let mut param_args = facts.param_args.clone();
-            for argument in &mut param_args {
-                if let Some(expr) = &argument.expr {
-                    let expr = ParamContext::detached()
-                        .answer_conformances(expr, &mut |subject, trait_name| {
-                            this.subject_conforms(subject, trait_name, &bindings)
-                        })
-                        .unwrap_or_else(|_| expr.clone());
-                    argument.expr = Some(match symbolic::closed_argument(&expr, &bindings) {
-                        Ok(closed) if symbolic::is_closed_residual(&closed) => closed,
-                        _ => this.applied(template, &expr, &bindings)?,
-                    });
-                }
-            }
-            Ok(CallFacts {
-                receiver: receiver.clone(),
-                param_args,
-                instantiated: instantiated.clone(),
-                spelled: spelled.clone(),
-            })
-        })
+        self.close_erased_facts(template, &facts, &bindings)
+    }
+
+    /// The facts of the method call `site` in `template` closed under the
+    /// instance `bindings` stand for, as [`Self::close_call_facts`] closes a
+    /// direct call's, except that the arguments erased are those binding a
+    /// parameter the symbol the call resolved removed, by the parameters
+    /// the call declares, as `mono` erases a method call's.
+    ///
+    /// # Errors
+    ///
+    /// The substitution's failure.
+    pub(in crate::native) fn close_method_facts(
+        &mut self,
+        template: &str,
+        site: MethodCallSite<'_>,
+        mut facts: CallFacts,
+        bindings: &Bindings,
+    ) -> Result<Closed<CallFacts>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        if let Some(target) = site.resolved {
+            self.erase_valueless_call_arguments(
+                target,
+                site.param_decls,
+                &mut facts.instantiated,
+                None,
+                &bindings,
+            );
+        }
+        self.close_erased_facts(template, &facts, &bindings)
     }
 
     /// The blocker the member at `index` of the fragment of the application
@@ -1064,6 +1077,74 @@ fn close_ty(ty: &Ty, bindings: &Bindings, conforms: &ConformsAnswer<'_>) -> Resu
 }
 
 impl Specializer<'_> {
+    /// The facts of a call whose valueless removed arguments are erased,
+    /// closed under the instance `bindings` stand for
+    /// ([`Self::close_call_facts`]): each type substituted, each solved
+    /// argument and each compile-time argument closed, its conformance
+    /// queries answered.
+    fn close_erased_facts(
+        &mut self,
+        template: &str,
+        facts: &CallFacts,
+        bindings: &Bindings,
+    ) -> Result<Closed<CallFacts>, MonoError> {
+        let bindings = bindings.clone();
+        let substituted = self.substituting(template, &bindings, |this| {
+            let conforms = |subject: &ParamExpr, trait_name: &str| {
+                this.subject_conforms(subject, trait_name, &bindings)
+            };
+            let receiver = facts
+                .receiver
+                .clone()
+                .map(|receiver| {
+                    close_ty(&receiver.ty, &bindings, &conforms)
+                        .map(|ty| CallReceiver { ty, ..receiver })
+                })
+                .transpose()?;
+            let spelled = facts
+                .spelled
+                .as_ref()
+                .map(|ty| close_ty(ty, &bindings, &conforms))
+                .transpose()?;
+            let instantiated = facts
+                .instantiated
+                .iter()
+                .map(|argument| {
+                    substitute_arg(&answer_arg_conformances(argument, &conforms)?, &bindings)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((receiver, spelled, instantiated))
+        })?;
+        let (receiver, spelled, instantiated) = match substituted {
+            Closed::Value(substituted) => substituted,
+            Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
+        };
+        // A call's compile-time arguments are closed past the body's
+        // substitution, as `answer_param_constants` closes them.
+        self.closing(|this| {
+            let mut param_args = facts.param_args.clone();
+            for argument in &mut param_args {
+                if let Some(expr) = &argument.expr {
+                    let expr = ParamContext::detached()
+                        .answer_conformances(expr, &mut |subject, trait_name| {
+                            this.subject_conforms(subject, trait_name, &bindings)
+                        })
+                        .unwrap_or_else(|_| expr.clone());
+                    argument.expr = Some(match symbolic::closed_argument(&expr, &bindings) {
+                        Ok(closed) if symbolic::is_closed_residual(&closed) => closed,
+                        _ => this.applied(template, &expr, &bindings)?,
+                    });
+                }
+            }
+            Ok(CallFacts {
+                receiver: receiver.clone(),
+                param_args,
+                instantiated: instantiated.clone(),
+                spelled: spelled.clone(),
+            })
+        })
+    }
+
     /// Bind each call the construction `fragment` makes in `template`'s
     /// instance, as `mono`'s call rewrite binds a direct call, each call
     /// keeping its template callee and losing its compile-time arguments,

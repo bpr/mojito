@@ -1305,37 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3320 The elaborator over `kgen.func` refuses a witness or method
-  call with a receiver, and an operator on a struct**
-
-  Slice W1.21b of `docs/pliron-backend-pivot-plan.md`.
-  - Upstream's `processCallOp` folds a `#kgen.get_witness` callee, and
-    `CallParamOp::concretizeCallee` makes the op a `kgen.call`.
-    `mojito.call_method` and `mojito.operator_call` are `mojito` gap ops
-    for MIR's `MethodCall` and resolved `BinOp`, and become the same call.
-  - `mono`'s counterpart is `witness_calls_as_method_calls`, then the
-    `MethodCall`, `BinOp`, and `UnOp` arms of `rewrite_blocks`. Factor
-    the `MethodCall` arm into one resolver both copies call (witness
-    lookup, `resolve_method_symbol`, `witness_arguments`, `infer_call`,
-    `enqueue`).
-  - R3245's census: 3,797 instances refused for `call-witness`, 510 for
-    `call-method`, 24 for `operator-on-struct` (45 `pop.cmp` and 13
-    `mojito.operator_call` ops).
-  - A raising `__next__` keeps its flag result and error slot.
-  - The result adapter's postlude (`read_reference_result`, 340 sites) is
-    minted after the instance's constructions, as `mono` mints it.
-  - `copy()` on a builtin receiver (16 sites) is a `pop.load`.
-  - A reduced binding (432 sites) stays refused as `call-removed-argument`
-    (R3249).
-  - Branches no corpus program reaches (prefix dunder, builtin dispatch
-    by address, comparison to `binary`, resolved `binary` on a builtin)
-    are refused by name, owned by `none`.
-  - Done when no `call-method` or `operator-on-struct` refusal is left,
-    `call-witness` is left only for destroy and initializer witnesses, and
-    every accepted instance still matches `mono`.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3321 The elaborator over `kgen.func` refuses a destroy witness**
 
   Slice W1.21c of `docs/pliron-backend-pivot-plan.md`.
@@ -1355,11 +1324,12 @@ track.
     `copy`, a raising `__next__`, and two `Deinitable.__deinit__`
     witnesses (`stdlib/std/builtin/_stubs.mojo:44`).
   - Probe: replace `elaborating_runs_a_comptime_fors_header`
-    (`tests/dialect_test.rs`) with a like-`mono` test over
+    (`tests/dialect_test.rs`), which now pins the `destroy-witness`
+    refusal at `paramfor_has_next`, with a like-`mono` test over
     `target/probes/r3317/p1.mojo` and `p2.mojo`.
   - Probe: run the census and check every unrolled clone against `mono`'s
     text (R3317's experiment unrolled 3,273 loops with none differing).
-  - Done when no destroy-witness refusal is left, `p1` and `p2` elaborate
+  - Done when no `destroy-witness` refusal is left, `p1` and `p2` elaborate
     whole and like `mono`, and `benchmarks/compile/trait_defaults.mojo`
     holds no W1.21 refusal with every accepted instance `mono`'s. Its
     `call-spread` (R3247) and removed-argument (R3249) refusals stay.
@@ -1381,7 +1351,7 @@ track.
   - `mono` adds that `copy=` read before its rebind discharge, which counts
     reads to retype a chain root. The elaborator's discharge
     (`transforms::rebinds`) must still see it first.
-  - Done when no `call-witness` refusal is left and every accepted
+  - Done when no `initializer-witness` refusal is left and every accepted
     instance still matches `mono`.
   - Depends on R3320 (W1.21b).
   - Model: Fable, Planned.
@@ -1399,6 +1369,9 @@ track.
     `numerics.isnan`, `sys.intrinsics.likely`). `mono` expands them in
     `expand_pack_spreads`, before its rebind discharge, so the expansion
     mints its registers before `transforms::rebinds` does (R3245).
+  - A witness or method call that passes a pack whole is refused as
+    `call-spread` too, since `expand_pack_spreads` leaves it spreading
+    (R3320's census: the construct's reach grew from 12,751 ops to 17,332).
   - Done when the variadic fixtures elaborate to `mono`'s text.
   - Depends on R3243 (W1.19).
   - Model: Fable, Planned.
@@ -14576,6 +14549,8 @@ follow-ups the landed producer stages filed come last.
     `inline_parametric::fold_witnesses` from that form.
   - Then delete `mojito.operator_call` and its attribute. What
     `mojito.call_method` still holds is R3155's.
+  - The elaborator over the dialects binds both forms as `mono` does
+    (`native/elaborate/method_calls.rs`), so the fix lands in both copies.
   - Found while landing R3087 (2026-12-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -15202,6 +15177,9 @@ follow-ups the landed producer stages filed come last.
   - Lever: find how the pin binds such a witness (`--emit mlir` of a
     conformer whose `__next__` returns a reference), and copy there
     rather than at each call.
+  - The elaborator over the dialects mints the same postlude as `mono`
+    (`transforms::method_calls::read_reference_result`), so the fix lands
+    in both copies.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 

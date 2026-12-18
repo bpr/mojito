@@ -1,0 +1,241 @@
+//! A call through a receiver made the call of the member it binds.
+//!
+//! Upstream's elaborator concretizes a `kgen.call_param` of
+//! `#kgen.get_witness` once its receiver's type is closed
+//! (`CallParamOp::concretizeCallee`, `KGENOps.cpp:769`: the `kgen.call` of
+//! the member over the same operands and result types).
+//!
+//! The elaborator binds the member and names its instance; each function
+//! here rewrites one op once it has:
+//!
+//! - a `kgen.call_param` with a receiver, a `mojito.call_method`, or a
+//!   binary operator on a struct, which upstream spells
+//!   `kgen.call_param` too, is the `kgen.call` of the member, the receiver
+//!   its operand 0 ([`concretize_callee`]);
+//! - a dispatched `copy()` of a builtin receiver is no call: the read of a
+//!   receiver passed by address, or the copy of one passed by value
+//!   ([`builtin_copy`]), as `mono`'s `copy_builtin_receivers` writes it;
+//! - a `__next__` whose result adapter copies the element out of the
+//!   reference the member returns calls for that reference, then reads and
+//!   copies it after the error region that decides it defined
+//!   ([`read_reference_result`], placed by [`postlude_placement`]), as
+//!   `mono`'s `read_reference_result` writes it.
+//!
+//! Every op made sits at the call's location, and each value it mints is
+//! named after a fresh register in `mono`'s minting order, so the instance
+//! exports to `mono`'s text.
+
+use pliron::common_traits::Named;
+use pliron::context::{Context, Ptr};
+use pliron::linked_list::ContainsLinkedList;
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::result::Result;
+use pliron::r#type::Typed;
+use pliron::value::Value;
+
+use mojito_types::types::Ty;
+
+use crate::hlcf::ops::IfOp;
+use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::mojito::lifecycle::ValueCopyOp;
+use crate::pop::memory::LoadOp;
+use crate::rewriter::{PatternRewriter, ops_after};
+use crate::transforms::lifecycle_calls::{immutable_reference, plain_gap};
+use crate::types::import_type;
+
+/// Where the postlude of a call's result adapter goes
+/// ([`postlude_placement`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Right after this op: the call, or the `hlcf.if` on its raise flag
+    /// that decides its result defined.
+    After(Ptr<Operation>),
+    /// Into the `else` of the `hlcf.if` on the flag, which reads the
+    /// result: a region handing the result on.
+    Orelse,
+    /// Inside an `hlcf.if` of its own on the flag, the block's terminator
+    /// carrying the flag.
+    NormalArm,
+}
+
+/// The `kgen.call` of `callee` over `arguments` in place of `op`.
+///
+/// The arguments are the receiver first, then the run-time arguments, then
+/// the error slot of a raising call, as upstream's `concretizeCallee`
+/// replaces a `kgen.call_param` with the call of its witness's member: its results
+/// are `op`'s, with their types, names, readers, and spans, at `op`'s
+/// location. Its gap holds no receiver, spread, or compile-time argument.
+pub fn concretize_callee(
+    ctx: &mut Context,
+    op: Ptr<Operation>,
+    callee: FuncSymbolAttr,
+    arguments: Vec<Value>,
+) -> CallOp {
+    let (results, location) = {
+        let operation = op.deref(ctx);
+        let results: Vec<Value> = operation.results().collect();
+        (results, operation.loc().clone())
+    };
+    let types = results.iter().map(|result| result.get_type(ctx)).collect();
+    let call = CallOp::new(ctx, callee, plain_gap(), arguments, types);
+    let made = call.get_operation();
+    made.deref_mut(ctx).set_loc(location);
+    let made_results: Vec<Value> = made.deref(ctx).results().collect();
+    for (old, new) in results.into_iter().zip(made_results) {
+        new.set_name(ctx, old.given_name(ctx));
+        old.replace_all_uses_with(ctx, &new);
+    }
+    made.insert_before(ctx, op);
+    Operation::erase(op, ctx);
+    call
+}
+
+/// The copy a dispatched `copy()` of `receiver` is, in place of the call `op`.
+///
+/// A builtin receiver's copy reads its value: the `pop.load` of a
+/// `receiver` passed by address (`by_reference`), else its
+/// `mojito.value_copy`, whose member the instance names. Its result is the
+/// call's, at the call's location.
+pub fn builtin_copy(
+    ctx: &mut Context,
+    op: Ptr<Operation>,
+    receiver: Value,
+    by_reference: bool,
+) -> Ptr<Operation> {
+    let (result, location) = {
+        let operation = op.deref(ctx);
+        let result = operation.get_result(operation.get_num_results() - 1);
+        (result, operation.loc().clone())
+    };
+    let ty = result.get_type(ctx);
+    let made = if by_reference {
+        LoadOp::new(ctx, receiver, ty).get_operation()
+    } else {
+        ValueCopyOp::new(ctx, receiver, ty).get_operation()
+    };
+    made.deref_mut(ctx).set_loc(location);
+    let copied = made.deref(ctx).get_result(0);
+    copied.set_name(ctx, result.given_name(ctx));
+    result.replace_all_uses_with(ctx, &copied);
+    made.insert_before(ctx, op);
+    Operation::erase(op, ctx);
+    made
+}
+
+/// Where the postlude of `call`'s result adapter goes, as `mono` places it.
+///
+/// A raising call's goes after the first later `hlcf.if` of its block on
+/// its raise flag, which decides its result defined, or into that `if`'s
+/// `else` where it reads the result; a raising call with no such `if`
+/// whose block's terminator carries the flag, but not the result, in a
+/// normal arm of its own; any other right after the call.
+pub fn postlude_placement(ctx: &Context, call: CallOp) -> Placement {
+    let site = call.get_operation();
+    let Some(flag) = call.raise_flag(ctx) else {
+        return Placement::After(site);
+    };
+    let value = call.value_result(ctx);
+    let after = ops_after(ctx, site);
+    let region = after.iter().copied().find(|&op| {
+        Operation::is_op::<IfOp>(op, ctx) && op.deref(ctx).operands().next() == Some(flag)
+    });
+    if let Some(region) = region {
+        let orelse = region.deref(ctx).regions().nth(1);
+        let reads = value
+            .zip(orelse)
+            .is_some_and(|(value, orelse)| region_reads(ctx, orelse, value));
+        return if reads {
+            Placement::Orelse
+        } else {
+            Placement::After(region)
+        };
+    }
+    let carried: Vec<Value> = after
+        .last()
+        .map_or_else(Vec::new, |term| term.deref(ctx).operands().collect());
+    if carried.contains(&flag) && value.is_none_or(|value| !carried.contains(&value)) {
+        Placement::NormalArm
+    } else {
+        Placement::After(site)
+    }
+}
+
+/// Call for the reference the member `call` names returns, then read it
+/// and copy the element out right after `after` ([`postlude_placement`]).
+///
+/// This is how `mono` writes the result adapter of a `__next__` whose
+/// member returns a reference to `referent`.
+///
+/// The call made in place of `call` keeps its raise flag, and its value is
+/// an untracked immutable reference to `referent`, named after a fresh
+/// register; the `pop.load` reading it is named after the next one; the
+/// `mojito.value_copy` of the read, whose member the instance names, takes
+/// the old value's name and readers. Every value has the old value's span.
+/// Answers the call made and the copy.
+///
+/// # Errors
+///
+/// When the reference's type does not import.
+pub fn read_reference_result(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    call: CallOp,
+    referent: &Ty,
+    after: Ptr<Operation>,
+) -> Result<(CallOp, ValueCopyOp)> {
+    let site = call.get_operation();
+    let (Some(callee), Some(gap), Some(value)) =
+        (call.callee(ctx), call.gap(ctx), call.value_result(ctx))
+    else {
+        return pliron::input_err_noloc!("a result adapter's call carries its callee and value");
+    };
+    let flag = call.raise_flag(ctx);
+    let reference = import_type(ctx, &immutable_reference(referent.clone()))?;
+    let value_ty = value.get_type(ctx);
+    let operands: Vec<Value> = site.deref(ctx).operands().collect();
+    let types = flag
+        .map(|flag| flag.get_type(ctx))
+        .into_iter()
+        .chain(std::iter::once(reference))
+        .collect();
+    let made = CallOp::new(ctx, callee, gap, operands, types);
+    let likes: Vec<(Value, bool)> = flag
+        .map(|flag| (flag, true))
+        .into_iter()
+        .chain(std::iter::once((value, false)))
+        .collect();
+    let made_results = rewriter.define_standing(ctx, site, made.get_operation(), &likes);
+    let Some(&made_value) = made_results.last() else {
+        return pliron::input_err_noloc!("a result adapter's call returns its reference");
+    };
+    let load = LoadOp::new(ctx, made_value, value_ty).get_operation();
+    let read = rewriter.define_like(ctx, site, load, value);
+    let copy = ValueCopyOp::new(ctx, read, value_ty);
+    rewriter.replace_result(ctx, site, value, copy.get_operation());
+    made.get_operation().insert_before(ctx, site);
+    let anchor = if after == site {
+        made.get_operation()
+    } else {
+        after
+    };
+    load.insert_after(ctx, anchor);
+    copy.get_operation().insert_after(ctx, load);
+    Operation::erase(site, ctx);
+    Ok((made, copy))
+}
+
+/// Whether an op `region` holds, at any depth, reads `value`.
+fn region_reads(ctx: &Context, region: Ptr<pliron::region::Region>, value: Value) -> bool {
+    let blocks: Vec<_> = region.deref(ctx).iter(ctx).collect();
+    blocks.into_iter().any(|block| {
+        let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
+        ops.into_iter().any(|op| {
+            op.deref(ctx).operands().any(|operand| operand == value) || {
+                op.deref(ctx)
+                    .regions()
+                    .any(|inner| region_reads(ctx, inner, value))
+            }
+        })
+    })
+}
