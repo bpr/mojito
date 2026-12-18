@@ -5,9 +5,9 @@
 //! member, and every reference to the others names it instead.
 //!
 //! Two functions are identical when their bodies are by Pliron's
-//! [`region_eq`], MLIR's `isRegionEquivalentTo`, locations and value names
-//! included, and their ops carry the same location and attributes but
-//! their symbol. A function's references to itself are spelled alike for
+//! [`region_eq`], MLIR's `isRegionEquivalentTo`, locations included but not
+//! value names, which MLIR's IR does not hold, and their ops carry the same
+//! location and attributes but their symbol. A function's references to itself are spelled alike for
 //! the comparison, so a recursive function matches its duplicate. Merging
 //! a set rewrites its callers, which may make them match in turn, so the
 //! pass repeats until no set merges.
@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use pliron::attribute::{AttrObj, AttributeDict};
+use pliron::builtin::attributes::GivenNamesAttr;
 use pliron::builtin::op_interfaces::{ATTR_KEY_SYM_NAME, OneRegionInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -231,11 +232,11 @@ fn identical(ctx: &Context, left: FuncOp, right: FuncOp) -> bool {
     region_eq(ctx, &mut mapping, left, right, &COMPARED) == EqResult::Eq
 }
 
-/// What [`identical`] compares of a body: everything, its locations and
-/// value names included.
+/// What [`identical`] compares of a body: everything but its value names,
+/// its locations included.
 const COMPARED: IgnoreConfig = IgnoreConfig {
     ignore_loc: false,
-    ignore_attr: |_, _| false,
+    ignore_attr: |_, attr| attr.is::<GivenNamesAttr>(),
 };
 
 /// A function op's `attributes` but its symbol, sorted by key.

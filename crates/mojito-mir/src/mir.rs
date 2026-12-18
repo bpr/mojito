@@ -126,8 +126,9 @@ pub mod link;
 mod lower_expr;
 mod lower_memory;
 pub use lower_memory::{
-    lower_functions_memory, lower_memory, lower_parametric_function_memory,
-    lower_parametric_functions_memory, pass_result_slots, spill_to_allocation,
+    EntryRebinding, entry_rebinding, lower_functions_memory, lower_memory,
+    lower_parametric_function_memory, lower_parametric_functions_memory, pass_result_slots,
+    rebind_entry_registers, spill_to_allocation,
 };
 mod lower_stmt;
 mod method_calls;

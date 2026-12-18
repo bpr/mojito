@@ -60,7 +60,8 @@ mod toolchain;
 pub struct StagedProgram<'a> {
     pub program: &'a SpecializedProgram,
     /// The pipeline whose body passes have run over `program`, but the final
-    /// ones ([`ConcretePipeline::final_body_passes`]).
+    /// ones ([`ConcretePipeline::final_body_passes`]); the elaborator's
+    /// symbol passes have not run over it either.
     pub pipeline: ConcretePipeline,
     /// The symbols the compilation exports beside `program`'s entries.
     pub exports: &'a [String],
@@ -183,16 +184,14 @@ pub fn compile_mir(
     let staged =
         mojito_native::native::mono::specialize(program, &options.entries, Some(&options.target))
             .and_then(|concrete| {
-                concrete.pruned(&[], mojito_analysis::analysis::eliminate_elaborated_symbols)
+            concrete.rewritten(&[], |program, roots| {
+                pipeline.run_before_final(program, roots)
             })
-            .and_then(|concrete| {
-                concrete.rewritten(&[], |program, roots| {
-                    pipeline.run_before_final(program, roots)
-                })
-            })?;
+        })?;
     match options.lowering {
         NativeLowering::Mir => {
             let specialized = staged
+                .pruned(&[], mojito_analysis::analysis::eliminate_elaborated_symbols)?
                 .rewritten(&[], |program, roots| pipeline.run_final(program, roots))?
                 .pruned(&[], |program, roots| {
                     pipeline.eliminate_symbols(program, roots);

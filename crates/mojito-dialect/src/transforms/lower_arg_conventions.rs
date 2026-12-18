@@ -1,6 +1,21 @@
-//! `lower-arg-conventions`: the caller half of upstream's
-//! `LowerArgConventions` (`LowerArgConventions.cpp`), which upstream nests
-//! on each `kgen.func` straight after the elaborator's symbol passes.
+//! `lower-arg-conventions`: upstream's `LowerArgConventions`
+//! (`LowerArgConventions.cpp`), nested on each `kgen.func`.
+//!
+//! Upstream runs it straight after the elaborator's symbol passes. Its
+//! callee half (`lowerFuncOp`) runs first, then its caller half, as
+//! `LowerArgConventionsPass::runOnOperation` orders them.
+//!
+//! The callee half rebinds each entry block argument a body lowered before
+//! the elaborator instantiated it binds as its generator did, not as the
+//! instance does ([`entry_rebinding`]). An address the instance passes by
+//! value becomes the value, which the entry stores into a fresh
+//! `pop.stack_allocation` that stands for the old argument (upstream's
+//! `applyPointerTransform`); a value the instance passes by address becomes
+//! the address, which the entry loads the old argument from
+//! (`applyValueTransform`). The function's `funcTypeGenerator` then types
+//! its new arguments. Each prologue op sits at the location of the old
+//! argument's first user that has one, as MIR places it
+//! ([`mojito_mir::mir::rebind_entry_registers`]).
 //!
 //! At each `kgen.call`, an argument passing a `!lit.ref` where the
 //! instance's callee takes the parameter by value (upstream's `imm_mem`
@@ -12,24 +27,29 @@
 //!
 //! Which arguments are MIR's rule ([`loaded_call_operands`] and
 //! [`spilled_call_operands`]), read from the callee's declaration and the
-//! arguments' types. Every load comes before every temporary, function
-//! wide, as MIR's two walks mint their registers. Every op made is at the
-//! call's location, and each value it makes has the span of the argument
-//! it stands in for.
+//! arguments' types. Every rebound argument comes before every load, and
+//! every load before every temporary, function wide, as MIR's walks mint
+//! their registers. Every op made at a call is at the call's location, and
+//! each value it makes has the span of the argument it stands in for.
 //!
 //! A call through a bound, a function value, or a method op is never
 //! rewritten after elaboration, so only `kgen.call` is read.
 
+use pliron::basic_block::BasicBlock;
+use pliron::builtin::op_interfaces::IsTerminatorInterface;
 use pliron::context::{Context, Ptr};
-use pliron::op::Op;
+use pliron::linked_list::ContainsLinkedList;
+use pliron::location::Location;
+use pliron::op::{Op, op_impls};
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_mir::mir::{
-    MirDeclarations, MirFunctionDeclaration, loaded_call_operands, spilled_call_operands,
+    EntryRebinding, MirDeclarations, MirFunctionDeclaration, entry_parameter_ty, entry_rebinding,
+    loaded_call_operands, parameter_bindings_of, spilled_call_operands,
 };
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
@@ -39,13 +59,14 @@ use super::run_folding;
 use super::trivial_types::TrivialTypes;
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallOp, CallOpInterface};
+use crate::kgen::ops::{FuncOp, Signature};
 use crate::mojito::call::spread_position;
 use crate::mojito::memory::PointerConvertOp;
 use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
     address_element,
 };
-use crate::rewriter::{PatternRewriter, nested_ops};
+use crate::rewriter::{PatternRewriter, arguments, nested_ops, operands, remove_arguments};
 use crate::types::import_type;
 
 /// MIR's rule picking a direct call's arguments by its callee's
@@ -76,8 +97,9 @@ impl Pass for LowerArgConventionsPass {
     }
 }
 
-/// Lower the arguments of each `kgen.call` of `function`; returns whether
-/// any changed.
+/// Rebind `function`'s entry arguments as its instance binds them, then
+/// lower the arguments of each `kgen.call` of it; returns whether any
+/// changed.
 fn lower(
     ctx: &mut Context,
     function: Ptr<Operation>,
@@ -87,12 +109,12 @@ fn lower(
     let constants = |_: &Context, _: Value| None;
     let adaptor = FoldAdaptor::new(types, callees, &constants);
     let mut rewriter = PatternRewriter::new(ctx, function, adaptor);
+    let mut changed = rebind_arguments(ctx, &mut rewriter, function, types)?;
     let calls: Vec<CallOp> = nested_ops(ctx, function)
         .into_iter()
         .filter_map(|op| Operation::get_op::<CallOp>(op, ctx))
         .collect();
     let declarations = types.declarations();
-    let mut changed = false;
     for &call in &calls {
         for position in arguments_by(ctx, &rewriter, call, declarations, loaded_call_operands)? {
             changed |= load_argument(ctx, &mut rewriter, call, position);
@@ -114,6 +136,127 @@ fn lower(
         changed = true;
     }
     Ok(changed)
+}
+
+/// The callee half: rebind each argument of `function`'s entry block that
+/// does not hold its parameter as the instance binds it
+/// ([`entry_rebinding`]), in order; returns whether one was.
+///
+/// The new argument takes the old one's position and a register of its
+/// own, without a span. The op standing for the old argument takes its
+/// name and span.
+fn rebind_arguments(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    function: Ptr<Operation>,
+    types: &TrivialTypes,
+) -> Result<bool> {
+    let Some(func) = Operation::get_op::<FuncOp>(function, ctx) else {
+        return Ok(false);
+    };
+    let symbol = Signature::of(ctx, function)?.symbol;
+    let Some(callee) = rewriter.adaptor.callee(ctx, &symbol)? else {
+        return Ok(false);
+    };
+    let signature = mojito_mir::mir::Signature::of(Some(&callee.declaration));
+    let block = func.body(ctx);
+    let old = arguments(ctx, block);
+    let entry_tys: Vec<Option<Ty>> = old
+        .iter()
+        .map(|argument| rewriter.adaptor.ty(ctx, *argument))
+        .collect();
+    let params: Vec<Option<Ty>> = (0..old.len())
+        .map(|slot| {
+            signature.param_ty_with(slot, |slot| {
+                entry_tys
+                    .get(slot)?
+                    .as_ref()
+                    .map(|ty| entry_parameter_ty(ty).clone())
+            })
+        })
+        .collect();
+    let bindings = parameter_bindings_of(signature, &params, types.declarations());
+    let rebound: Vec<(usize, EntryRebinding, Location)> = bindings
+        .into_iter()
+        .enumerate()
+        .filter_map(|(position, binding)| {
+            let entry = entry_tys[position].as_ref()?;
+            let rebinding = entry_rebinding(entry, params[position].as_ref()?, binding)?;
+            let own = first_use_location(ctx, rewriter, function, old[position]);
+            Some((position, rebinding, own))
+        })
+        .collect();
+    if rebound.is_empty() {
+        return Ok(false);
+    }
+    let Some(first) = block.deref(ctx).get_head() else {
+        return Ok(false);
+    };
+    for (position, rebinding, own) in rebound {
+        let argument = old[position];
+        let made = match rebinding {
+            EntryRebinding::Store { value } => {
+                let value = import_type(ctx, &value)?;
+                let new = new_argument(ctx, rewriter, block, position, value);
+                let allocation =
+                    StackAllocationOp::new(ctx, argument.get_type(ctx)).get_operation();
+                let address = allocation.deref(ctx).get_result(0);
+                let store = StoreOp::new(ctx, new, address).get_operation();
+                rewriter.replace_value_at(ctx, &own, argument, allocation);
+                rewriter.locate_own(ctx, &own, store);
+                vec![allocation, store]
+            }
+            EntryRebinding::Load { pointer } => {
+                let pointer = import_type(ctx, &pointer)?;
+                let new = new_argument(ctx, rewriter, block, position, pointer);
+                let load = LoadOp::new(ctx, new, argument.get_type(ctx)).get_operation();
+                rewriter.replace_value_at(ctx, &own, argument, load);
+                vec![load]
+            }
+        };
+        for op in made {
+            op.insert_before(ctx, first);
+        }
+        remove_arguments(ctx, block, &[position]);
+    }
+    func.retype_arguments(ctx)?;
+    Ok(true)
+}
+
+/// A new argument of `ty` to `block`, after its argument `position`, named
+/// as the rewriter names what it makes.
+fn new_argument(
+    ctx: &Context,
+    rewriter: &mut PatternRewriter<'_>,
+    block: Ptr<BasicBlock>,
+    position: usize,
+    ty: TypeHandle,
+) -> Value {
+    BasicBlock::insert_argument(block, ctx, position + 1, ty);
+    let new = block.deref(ctx).get_argument(position + 1);
+    rewriter.adopt_argument(ctx, new);
+    new
+}
+
+/// The own location of the first op of `function`, in preorder, that reads
+/// `value` and has one, as MIR places an entry's prologue op at its
+/// register's first use; unknown when none does. A terminator, which MIR
+/// holds apart from its ops, is not read.
+fn first_use_location(
+    ctx: &Context,
+    rewriter: &PatternRewriter<'_>,
+    function: Ptr<Operation>,
+    value: Value,
+) -> Location {
+    nested_ops(ctx, function)
+        .into_iter()
+        .filter(|op| {
+            !op_impls::<dyn IsTerminatorInterface>(&*Operation::get_op_dyn(*op, ctx))
+                && operands(ctx, *op).contains(&value)
+        })
+        .map(|op| rewriter.own_location(ctx, op))
+        .find(|own| *own != Location::Unknown)
+        .unwrap_or(Location::Unknown)
 }
 
 /// The rule `rule` of the MIR pass over `call`'s arguments: the positions

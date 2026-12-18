@@ -1,0 +1,22 @@
+  functions: [
+      fn {
+        name: owned_reloaded_argument,
+        registers: 3,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r2],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 64 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 64 } }, reg_type { reg: %r2, type: kgen_pointer { element: kgen_simd { dtype: int, width: 64 } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 920, end: 921, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 938, end: 943, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.load { dest: %r0, pointer: %r2, loc: loc { file: file0, start: 938, end: 943 } },
+              binary { op: add, dest: %r1, a: %r0, b: %r0, resolved: absent, raises: absent, loc: loc { file: file0, start: 938, end: 943 } }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      }
+  ]

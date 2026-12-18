@@ -2392,11 +2392,13 @@ impl<'a> Specializer<'a> {
             },
             invariant_errors: Vec::new(),
         };
-        // The fragment runs as a concrete program, so its calls take the
-        // caller half of `LowerArgConventions` first: an operand an
-        // instance makes register-passable is loaded for its by-value
-        // callee, as the post-elaboration pipeline loads the program's.
-        for (_, function) in &mut program.functions {
+        // The fragment runs as a concrete program, so it takes
+        // `LowerArgConventions` first, as the concrete pipelines do: each
+        // instance's entry registers are rebound as it binds them, then an
+        // operand an instance makes register-passable is loaded for its
+        // by-value callee.
+        for (name, function) in &mut program.functions {
+            mojito_mir::mir::rebind_entry_registers(name, function, &program.declarations);
             mojito_mir::mir::load_register_passable_operands(function, &program.declarations);
             mojito_mir::mir::pass_result_slots(function, &program.declarations);
         }

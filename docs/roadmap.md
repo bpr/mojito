@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3314**.
+Next free ID: **R3315**.
 
 ## Ordered Work
 
@@ -1304,34 +1304,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3313 `lower-memory` rebinds an instance's entry registers on MIR
-  alone, so the import cannot reach the elaborator**
-
-  Slice W1.14c of `docs/pliron-backend-pivot-plan.md`.
-  - `lower-memory` opens both concrete pipelines. Over 174 sampled
-    programs it changed 1,143 bodies of the elaborator's output, in 91 of
-    them, each by `rebind_entry_registers`
-    (`crates/mojito-mir/src/mir/lower_memory.rs`).
-  - That rebind is upstream's `LowerCallingConventions`, which upstream runs
-    after `LowerArgConventions` (`Pipeline.cpp`, `buildFirstOptPipeline`).
-  - Its slot lowering and `pass_result_slots` changed none of the same
-    bodies. 8,749 bodies it lowered again came out as they went in.
-  - Port the rebind as `lower-calling-conventions` over `kgen.func`. Move
-    it behind `lower-arg-conventions` in both copies, as upstream orders
-    them, and keep `lower-memory` before each backend for fragments.
-  - Then move the import directly behind the elaborator, above
-    `eliminate-duplicate-functions` and `eliminate-dead-symbols`
-    (`ELABORATED_SYMBOL_PASSES`, run in `SpecializedProgram::pruned`).
-  - Probe: whether `LoweredMir::verified` admits the elaborator's output
-    before the rebind, as the import needs.
-  - Probe: whether both copies of `eliminate-duplicate-functions` merge the
-    same sets over the corpus. MIR's identity also counts a body's
-    registers, which a module does not (`docs/notes/dialect-lowering.md`).
-  - Done when the import sits directly behind the elaborator in both
-    pipelines, with the machine code unchanged.
-  - Depends on R3312 (the duplicate merge runs above it).
-  - Model: Fable, Not Planned.
 
 - [ ] **R3239 `scalar.cast` has no dialect op, so a package body that holds
   one cannot be imported**
@@ -12151,6 +12123,32 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     region arguments their own locations, and delete the span half of
     the table. The origin variable is R3152's.
   - Found landing R3145 (2026-12-14).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3314 An instance's rebound entry argument is stored or loaded at
+  its first use's location, where upstream's is at the argument's**
+
+  `lower-arg-conventions`' callee half places the prologue it makes for a
+  rebound entry argument at the location of the old argument's first user
+  (`allocation_ops` in `crates/mojito-mir/src/mir/lower_memory.rs`,
+  `first_use_location` in
+  `crates/mojito-dialect/src/transforms/lower_arg_conventions.rs`).
+  - Upstream's `FuncTransform::applyOneToOneTransform` builds the
+    allocation, store, or load at the argument's own location
+    (`addDI(arg.getLoc())`), the parameter's declaration.
+  - MIR keeps that span on the old entry register's `spans` row. The
+    lowering import gives an entry block argument no location, so the
+    dialects' copy cannot read it yet.
+  - Fix: the import for the lowering locates each entry argument at its
+    register's span, and both copies place the prologue there.
+  - Probe: `tests/mir_passes/lower-arg-conventions/generic_read_argument_rebound`
+    places `pop.stack_allocation` and `pop.store` at the first load's
+    span (938..939), not the parameter's (920..921).
+  - Probe: compare the DWARF line rows of `nested_operands_type_once` and
+    `math_divmod_pow_library`, which rebind many instances' arguments,
+    before and after; the machine code must not change.
+  - Found landing R3313 (2026-12-18).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

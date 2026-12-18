@@ -33,7 +33,7 @@ use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TryOp};
 use crate::location::{
-    fused_location, value_location, with_unknown_span, without_arguments, without_origin,
+    value_location, with_unknown_span, with_unknown_span_at, without_arguments, without_origin,
     without_results,
 };
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
@@ -192,6 +192,49 @@ impl<'a> PatternRewriter<'a> {
         made.deref_mut(ctx).set_loc(location);
     }
 
+    /// Locate `made`, which has no result, at `own`, an op's own location
+    /// ([`Self::own_location`]).
+    pub fn locate_own(&self, ctx: &Context, own: &Location, made: Ptr<Operation>) {
+        let location = self.placed(own.clone(), Vec::new());
+        made.deref_mut(ctx).set_loc(location);
+    }
+
+    /// Locate `made` at `own`, an op's own location
+    /// ([`Self::own_location`]), and give `old`, a value it stands in for,
+    /// its one result's place: its name, its span, and its readers.
+    pub fn replace_value_at(
+        &self,
+        ctx: &Context,
+        own: &Location,
+        old: Value,
+        made: Ptr<Operation>,
+    ) {
+        let location = self.placed(own.clone(), vec![self.span(ctx, old)]);
+        made.deref_mut(ctx).set_loc(location);
+        let new = made.deref(ctx).get_result(0);
+        new.set_name(ctx, old.given_name(ctx));
+        old.replace_all_uses_with(ctx, &new);
+    }
+
+    /// The location `op` has of its own, without its results' spans: where
+    /// an op made at it is located.
+    pub fn own_location(&self, ctx: &Context, op: Ptr<Operation>) -> Location {
+        let own = match op.deref(ctx).loc().clone() {
+            Location::Named { child_loc, .. } => *child_loc,
+            own => own,
+        };
+        match own {
+            Location::Fused {
+                metadata: None,
+                locations,
+            } if self.next_register.is_some() => {
+                locations.into_iter().next().unwrap_or(Location::Unknown)
+            }
+            _ if self.next_register.is_some() => Location::Unknown,
+            own => own,
+        }
+    }
+
     /// Locate `made` at `op` and give `old`, a result of `op`, its one
     /// result's place: its name, its span, and its readers.
     pub fn replace_result(
@@ -246,14 +289,16 @@ impl<'a> PatternRewriter<'a> {
         result
     }
 
-    /// Name `argument`, the last argument of its block, which a rewrite
-    /// added, and give it no span.
+    /// Name `argument`, an argument of its block which a rewrite added,
+    /// and give it no span.
     pub fn adopt_argument(&mut self, ctx: &Context, argument: Value) {
         if let (Some(_), DefiningEntity::Block(block)) =
             (self.next_register, argument.defining_entity())
         {
             let position = argument.find_index(ctx);
-            let location = with_unknown_span(block.deref(ctx).loc().clone(), position);
+            let count = block.deref(ctx).get_num_arguments();
+            let location =
+                with_unknown_span_at(block.deref(ctx).loc().clone(), count - 1, position);
             block.deref_mut(ctx).set_loc(location);
         }
         self.name(ctx, argument);
@@ -311,12 +356,17 @@ impl<'a> PatternRewriter<'a> {
     /// The location of an op made at `op`, its results' spans `spans`: a
     /// named allocation's name is its own.
     fn location(&self, ctx: &Context, op: Ptr<Operation>, spans: Vec<Location>) -> Location {
-        let own = match op.deref(ctx).loc().clone() {
-            Location::Named { child_loc, .. } => *child_loc,
-            own => own,
-        };
+        self.placed(self.own_location(ctx, op), spans)
+    }
+
+    /// The location of an op made at `own`, an op's own location, its
+    /// results' spans `spans`.
+    fn placed(&self, own: Location, spans: Vec<Location>) -> Location {
         if self.next_register.is_some() {
-            fused_location(&own, spans)
+            Location::Fused {
+                metadata: None,
+                locations: std::iter::once(own).chain(spans).collect(),
+            }
         } else {
             own
         }

@@ -194,9 +194,12 @@ impl CompiledProgram {
     }
 
     /// The concrete program before the final passes of its pipeline
-    /// ([`Self::concrete_pipeline`]): every body pass after `lower-memory`
-    /// ([`ConcretePipeline::final_body_passes`]), the resolution of its
-    /// `kgen.source_loc` ops, and its symbol passes.
+    /// ([`Self::concrete_pipeline`]): the elaborator's output with its slots
+    /// lowered (`lower-memory`), before the elaborated symbol passes
+    /// ([`crate::analysis::ELABORATED_SYMBOL_PASSES`]), every body pass
+    /// after `lower-memory` ([`ConcretePipeline::final_body_passes`]), the
+    /// resolution of its `kgen.source_loc` ops, and the pipeline's symbol
+    /// passes.
     ///
     /// It is where the lowering through the dialects imports the program,
     /// and runs the rest of the pipeline over the `kgen.func` ops itself.
@@ -289,9 +292,8 @@ impl CompiledProgram {
         }
     }
 
-    /// Elaborate the program from its entry roots, run the symbol passes
-    /// over the elaborator's output, and run the pipeline's body passes but
-    /// the final ones.
+    /// Elaborate the program from its entry roots and lower its slots: the
+    /// pipeline's body passes before the final ones (`lower-memory`).
     fn body_optimized(&self) -> Result<SpecializedProgram, MonoError> {
         let mir = self.elaborated_mir();
         let _elaborate = timing::span("elaborate");
@@ -302,8 +304,7 @@ impl CompiledProgram {
                 &crate::mir::entry_roots(mir),
                 self.target.as_ref(),
             )
-        })?
-        .pruned(&self.exports, crate::analysis::eliminate_elaborated_symbols)?;
+        })?;
         let _passes = self
             .pre_elaboration
             .then(|| timing::span("post_elaboration"));
@@ -313,9 +314,10 @@ impl CompiledProgram {
     }
 
     /// Run the final passes over `concrete`, as [`Self::body_optimized`]
-    /// leaves it: the pipeline's final body passes, the resolution of its
-    /// `kgen.source_loc` ops, and the pipeline's symbol passes; the
-    /// optimizing one then refuses what LLVM translation rejects.
+    /// leaves it: the elaborated symbol passes, the pipeline's final body
+    /// passes, the resolution of its `kgen.source_loc` ops, and the
+    /// pipeline's symbol passes; the optimizing one then refuses what LLVM
+    /// translation rejects.
     fn finished(&self, concrete: SpecializedProgram) -> Result<SpecializedProgram, MonoError> {
         let _elaborate = timing::span("elaborate");
         let _passes = self
@@ -323,6 +325,7 @@ impl CompiledProgram {
             .then(|| timing::span("post_elaboration"));
         let pipeline = self.concrete_pipeline();
         let concrete = concrete
+            .pruned(&self.exports, crate::analysis::eliminate_elaborated_symbols)?
             .rewritten(&self.exports, |program, roots| {
                 let mut changed = pipeline.run_final(program, roots);
                 changed.extend(self.sources.resolve(&mut program.functions));

@@ -24,6 +24,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the Pliron dialects now imports its concrete
+  program directly behind the elaborator. The rebind of an instance's
+  entry registers moved from `lower-memory` into `lower-arg-conventions`,
+  as the callee half upstream's `LowerArgConventions` runs before it walks
+  the calls, on MIR, over the dialects' `kgen.func` ops, and in each
+  compile-time fragment. Both copies of `eliminate-duplicate-functions`
+  now compare bodies regardless of how their values are numbered, as
+  MLIR's region equivalence does, so `if_to_select` merges two functions
+  that differed only in register numbers. Other machine code is
+  unchanged (R3313).
+
 - `eliminate-duplicate-functions`, the elaborator's merge of identical
   instances, now has a copy over the Pliron dialects' `kgen.func` ops. It
   compares bodies by Pliron's `region_eq` and rewrites every reference

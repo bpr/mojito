@@ -320,12 +320,18 @@ pub fn without_results(location: Location, positions: &[usize]) -> Location {
 /// ([`arguments_location`]) that fuses `fused` locations, `?` for none,
 /// with one more, `?`, for a result or argument it gains.
 pub fn with_unknown_span(location: Location, fused: usize) -> Location {
+    with_unknown_span_at(location, fused, fused)
+}
+
+/// [`with_unknown_span`] for an argument or result gained at `position`
+/// of the fused locations, before those after it.
+pub fn with_unknown_span_at(location: Location, fused: usize, position: usize) -> Location {
     match location {
         Location::Fused {
             metadata: None,
             mut locations,
         } => {
-            locations.push(Location::Unknown);
+            locations.insert(position.min(locations.len()), Location::Unknown);
             Location::Fused {
                 metadata: None,
                 locations,

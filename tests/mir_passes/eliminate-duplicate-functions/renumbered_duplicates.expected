@@ -1,0 +1,43 @@
+  functions: [
+      fn {
+        name: pick,
+        registers: 2,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 20, end: 21, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 30, end: 35, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              binary { op: add, dest: %r1, a: %r0, b: %r0, resolved: absent, raises: absent }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: main,
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: None }, reg_type { reg: %r3, type: None }, reg_type { reg: %r4, type: None }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 60, end: 61, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 60, end: 61, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 55, end: 62, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 65, end: 72, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 55, end: 72, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int_literal(1) },
+              literal.materialize { dest: %r1, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
+              call { dest: %r2, func: pick, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r3, func: pick, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              const { dest: %r4, value: none }
+            ],
+            terminator: return { value: present(%r4) }
+          }
+        ]
+      }
+  ]

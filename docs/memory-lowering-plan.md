@@ -521,10 +521,11 @@ Every slice that adds or removes an op bumps the MIR text schema.
     as defined at entry, not as an iteration's registers.
   - An instance of a lowered generator may pass a parameter differently
     than the generator did: a `T` taken by address is an `Int` passed by
-    value. `lower_functions_memory` rebinds such an entry register (a
+    value. `lower-arg-conventions` rebinds such an entry register (a
     value entry stored to a fresh allocation, or an address entry
-    loaded), as upstream's `LowerCallingConventions` rebinds an
-    instance's arguments.
+    loaded) before it walks the calls (`mir::rebind_entry_registers`),
+    as upstream's `LowerArgConventions` rebinds an instance's arguments
+    in `lowerFuncOp` (R3313).
   - What the elaborator writes into an instance of a lowered body is
     lowered ops (R2890): a value it spills to pass by address (a `deinit`
     receiver, a copy's source, a collector's element or array) lies in a

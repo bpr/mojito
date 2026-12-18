@@ -112,6 +112,9 @@ use mojito_dialect::location::{Locate, location_span};
 use mojito_dialect::reconcile_unrealized_casts::{self, ReconcileUnrealizedCastsPass};
 use mojito_dialect::transforms::dead_argument_elimination::{self, DeadArgumentEliminationPass};
 use mojito_dialect::transforms::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
+use mojito_dialect::transforms::eliminate_duplicate_functions::{
+    self, EliminateDuplicateFunctionsPass,
+};
 use mojito_dialect::transforms::pass_named;
 use mojito_mir::mir::{LoweredMir, MirProgram, Signature, struct_field_index};
 use mojito_native::native::layout::LayoutCx;
@@ -232,7 +235,11 @@ pub fn lower_program_to_llvm(
 /// locations placed by `locate`, and run the final passes of its pipeline
 /// over the `kgen.func` ops.
 ///
-/// They are the pipeline's last body passes
+/// The import sits directly behind the elaborator and its `lower-memory`.
+/// The passes are the elaborator's symbol passes, upstream's
+/// `EliminateDuplicateFunctions` and `EliminateDeadSymbols`
+/// ([`mojito_analysis::analysis::ELABORATED_SYMBOL_PASSES`]), the
+/// pipeline's last body passes
 /// ([`ConcretePipeline::final_body_passes`]), each as the dialects hold it
 /// ([`pass_named`]), the symbol passes of
 /// [`ConcretePipeline::symbol_passes`], and, as the driver ends the
@@ -265,6 +272,14 @@ pub fn import_staged(
     })
     .map_err(|error| refusal(ctx, error))?;
     let mut passes = Passes::default();
+    passes.add_pass(timed(
+        eliminate_duplicate_functions::PASS_NAME,
+        EliminateDuplicateFunctionsPass::new(&roots),
+    ));
+    passes.add_pass(timed(
+        eliminate_dead_symbols::PASS_NAME,
+        EliminateDeadSymbolsPass::new(&roots),
+    ));
     for pass in staged.pipeline.final_body_passes() {
         let Some(registered) = pass_named(pass.name()) else {
             return Err(unsupported(&format!(

@@ -39,11 +39,16 @@ pub fn run_artifact(
         &entry_roots(&parsed.program),
         target.as_ref(),
     )
+    .and_then(|concrete| {
+        concrete.rewritten(&[], |program, roots| {
+            ConcretePipeline::Optimizing.run_before_final(program, roots)
+        })
+    })
     .and_then(|concrete| concrete.pruned(&[], crate::analysis::eliminate_elaborated_symbols))
     .and_then(|concrete| {
         let sources = crate::locations::SourceTexts::default();
         concrete.rewritten(&[], |program, roots| {
-            let mut changed = ConcretePipeline::Optimizing.run(program, roots);
+            let mut changed = ConcretePipeline::Optimizing.run_final(program, roots);
             changed.extend(sources.resolve(&mut program.functions));
             changed
         })

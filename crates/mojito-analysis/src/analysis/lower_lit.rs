@@ -65,10 +65,11 @@
 //!
 //! [`LOWER_MEMORY`] is that lowering over concrete MIR, first in the
 //! post-elaboration and mandatory pipelines and again before each backend
-//! ([`mojito_mir::mir::lower_memory`]): it rebinds an instance's entry
-//! registers its concrete types pass otherwise, as upstream's
-//! `LowerCallingConventions` does, lowers the slots the elaborator wrote
-//! into an instance, and lowers each compile-time application's fragment.
+//! ([`mojito_mir::mir::lower_memory`]): it lowers the slots the elaborator
+//! wrote into an instance and each compile-time application's fragment.
+//! An instance's entry registers its concrete types pass otherwise are
+//! `lower-arg-conventions`' to rebind, as upstream's `LowerArgConventions`
+//! rewrites an instance's arguments (`lowerFuncOp`).
 
 use super::pre_elaboration::BodiesPass;
 use mojito_common::timing;
@@ -87,8 +88,8 @@ pub const LOWER_LIT: BodiesPass = BodiesPass {
 
 /// `lower-memory` as a named pass, the first of the concrete pipelines.
 ///
-/// It lowers the slots the elaborator wrote into an instance, and rebinds
-/// each entry register its instance passes otherwise
+/// It lowers the slots the elaborator wrote into an instance, and passes
+/// the result slots a lowered body's calls take
 /// ([`lower_functions_memory`]).
 pub const LOWER_MEMORY: BodiesPass = BodiesPass {
     name: "lower-memory",

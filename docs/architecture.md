@@ -106,7 +106,7 @@ each named by its accessor and each computed once:
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`SpecializedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
 | Concrete MIR | `concrete_mir()` | The elaborator's entry-rooted output, a `SpecializedProgram` whose `mir::ConcreteMir` passed `verify_concrete`, lowered by `lower-memory` at the head of the post-elaboration (or mandatory) pipeline, so its bodies hold stack allocations, GEPs, loads, and stores, never a slot | The VM and the native backend |
-| Concrete MIR before its final passes | `concrete_before_final_passes()` | The same program before its pipeline's final passes (`concrete_pipeline()`): every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`) and the final symbol passes not run, and its `kgen.source_loc` ops unresolved; `concrete_mir()` starts from it once computed | The lowering through the dialects, which runs the rest over `kgen.func` (`pliron::compile_staged`) |
+| Concrete MIR before its final passes | `concrete_before_final_passes()` | The elaborator's output with its slots lowered (`lower-memory`), before its pipeline's final passes (`concrete_pipeline()`): the elaborated symbol passes (`analysis::ELABORATED_SYMBOL_PASSES`), every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`), and the final symbol passes not run, and its `kgen.source_loc` ops unresolved; `concrete_mir()` starts from it once computed | The lowering through the dialects, which runs the rest over `kgen.func` (`pliron::compile_staged`) |
 
 ### The Bundled Library Is An Imported Package
 
@@ -524,9 +524,10 @@ slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, the inliner's binding,
 and `imm-arguments` are gone: no body reaches a pass after `lower-lit` in
 slot form, and a body the lowering could not lower whole would keep its
 slots, untouched by those passes, until the concrete pipelines lower each
-instance. The elaborator rebinds an instance's entry
-registers its concrete types pass differently (`lower_functions_memory`),
-and what it adds to an instance of a lowered body is lowered ops, as
+instance. `lower-arg-conventions` rebinds an instance's entry
+registers its concrete types pass differently, as upstream's
+`LowerArgConventions` does in `lowerFuncOp` (`mir::rebind_entry_registers`),
+and what the elaborator adds to an instance of a lowered body is lowered ops, as
 upstream's elaborator only ever sees lowered memory: a value it spills to
 pass by address lies in a `pop.stack_allocation` of its own, stored and
 converted to the reference the call passes (`mir::spill_to_allocation`),
@@ -10079,7 +10080,12 @@ Upstream's first optimization pipeline after `ElaborateGenerators`
 `SCCP`, `Canonicalizer`, and `CSEPass`. Mojito's is
 `analysis::POST_ELABORATION_PIPELINE`
 (`crates/mojito-analysis/src/analysis/post_elaboration.rs`, R840):
-`lower-arg-conventions`, `mem-2-reg`, `automatic-inline`, `sroa`,
+`lower-memory`, which lowers the slots the elaborator wrote into an
+instance, then the elaborated symbol passes
+(`analysis::ELABORATED_SYMBOL_PASSES`, run by the driver between the two
+parts of the pipeline), then `lower-arg-conventions`, its callee half
+(`lowerFuncOp`, `mir::rebind_entry_registers`) before its caller half,
+`mem-2-reg`, `automatic-inline`, `sroa`,
 `mem-2-reg`, `canonicalize`, `sroa`, `mem-2-reg`, `sccp`, `canonicalize`,
 then `cse`. Upstream's `RaiseForLoops` and `LoopUnrolling` between the
 last two runs are not ported. Every pass reads the structured instance the
@@ -10335,8 +10341,9 @@ upstream's register-passable `VariadicPack` passes as its value.
 `mir::parameter_bindings` binds that parameter to its address, so
 `lower-lit` gives it no entry spill and the body loads its fields through
 the pointer argument; a generic body's parameter of a memory-only type
-parameter is bound so too, and `lower-memory` rebinds an instance that
-closes it register-passable (`rebind_entry_registers`). The pass's caller
+parameter is bound so too, and `lower-arg-conventions`' callee half
+rebinds an instance that closes it register-passable
+(`mir::rebind_entry_registers`), as upstream's `lowerFuncOp` does. The pass's caller
 half (`mir::store_owned_in_memory_operands`) stores each such operand —
 one an owned regular parameter, receiver, or `var **kwargs` collector
 binds — into a temporary of its own and passes that temporary's
@@ -10403,7 +10410,8 @@ concrete verifier rejects a reference slot read as its handle.
   elaborator at `-O0` too, and `EliminateDeadSymbols` again after its
   mandatory lowering, so the pre-elaboration switch keeps them: with it
   off, `CompiledProgram::concrete_mir` runs
-  `analysis::eliminate_elaborated_symbols` before `MANDATORY_PIPELINE` and
+  `analysis::eliminate_elaborated_symbols` after `MANDATORY_PIPELINE`'s
+  `lower-memory` and before the rest of it, and
   `analysis::MANDATORY_SYMBOL_PASSES` (`eliminate-dead-symbols` alone)
   after it (R2799). The lowering through the dialects runs that last
   `eliminate-dead-symbols` over its `kgen.func` ops instead
@@ -10417,7 +10425,9 @@ concrete verifier rejects a reference slot read as its handle.
   (`analysis/duplicate_functions.rs`, R990), the first of
   `analysis::ELABORATED_SYMBOL_PASSES`. Functions are identical when they
   share a `mir::text::package::function_identity`: the body's encoding,
-  with each reference to the function itself spelled alike, its
+  with each reference to the function itself spelled alike and its
+  registers numbered in the order it names them, as MLIR's region
+  equivalence compares values by where they are defined (R3313), its
   registers' source locations, and its declaration's encoding. The first
   of each set stays and every other's references are pointed at it with
   `mir::replace_symbol_uses`, MLIR's `replaceAllSymbolUses` over the
@@ -10535,13 +10545,13 @@ concrete verifier rejects a reference slot read as its handle.
 - **Final passes.** The pipeline runs in two parts
   (`ConcretePipeline::{run_before_final, run_final}`). The driver caches the
   program between them (`concrete_before_final_passes`), which the lowering
-  through the dialects imports to run the rest itself.
-  `final_body_passes` names the body passes in the second part: the
-  pipeline's call-graph pass, its inliner (`automatic-inline` or
-  `always-inline`), and every one after it: on the optimizing pipeline
-  `sroa`, `mem-2-reg`, and `canonicalize`, then `sroa`,
-  `mem-2-reg`, `sccp`, `canonicalize`, and `cse`, and on the mandatory one
-  `sroa`, `mem-2-reg`, and `canonicalize`.
+  through the dialects imports to run the rest itself: the first part is
+  `lower-memory` alone, so the import sits directly behind the elaborator
+  (R3313). The elaborated symbol passes (`ELABORATED_SYMBOL_PASSES`) open
+  the second part, in the driver (`SpecializedProgram::pruned`) and in
+  the dialects alike (`kgen_to_llvm::import_staged`).
+  `final_body_passes` names the body passes in the second part: every
+  pass after `lower-memory`, `lower-arg-conventions` first.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed
   the body, `false` being MLIR's `markAllAnalysesPreserved`, and
   `ConcretePipeline::run` returns the indices of the functions some pass

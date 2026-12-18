@@ -6,15 +6,18 @@
 //! `foo[2]` when a `comptime if` picks the same arm, or when the parameter
 //! only reaches a callee whose instances merged. Each set of functions
 //! whose bodies, declarations, and source locations match, once each spells
-//! its own name alike, keeps its first member, and every reference to the
-//! others names it instead. Merging a set rewrites its callers, which may
+//! its own name alike and numbers its registers in the order it names them,
+//! keeps its first member, and every reference to the others names it
+//! instead. A body's register numbers are no part of its identity, as
+//! MLIR's region equivalence compares values by where they are defined. Merging a set rewrites its callers, which may
 //! make them match in turn, so the pass repeats until no set merges.
 
 use super::pre_elaboration::ProgramPass;
 use mojito_common::timing;
 use mojito_mir::mir::text::package::{FunctionIdentity, function_identity};
 use mojito_mir::mir::{
-    MirFunction, MirProgram, MirStructDeclaration, SymbolTable, entry_roots, replace_symbol_uses,
+    ErrorSlot, MirFunction, MirProgram, MirStructDeclaration, Reg, SymbolTable, entry_roots,
+    for_each_register, replace_symbol_uses, settle_registers,
 };
 use mojito_types::symbol_ref::SymbolRef;
 use std::collections::{HashMap, HashSet};
@@ -174,7 +177,8 @@ fn duplicates(
 }
 
 /// The identity of `program`'s function `name`, with its own name spelled
-/// as no symbol is, so a recursive function matches its duplicate.
+/// as no symbol is, so a recursive function matches its duplicate, and its
+/// registers numbered canonically ([`canonical_registers`]).
 fn identity(program: &MirProgram, name: &str, function: &MirFunction) -> Option<FunctionIdentity> {
     let mut function = function.clone();
     replace_symbol_uses(&mut function.body, &mut |symbol| {
@@ -182,8 +186,49 @@ fn identity(program: &MirProgram, name: &str, function: &MirFunction) -> Option<
             *symbol = SymbolRef::new("");
         }
     });
+    canonical_registers(&mut function);
     let declaration = program.declarations.function(name);
     function_identity(&function, declaration)
+}
+
+/// Number `function`'s registers in the order it first names them: its
+/// entry registers, its error slot's address, then each register its ops
+/// and terminators name, in preorder. Two bodies alike up to the numbers
+/// of their registers are then alike.
+fn canonical_registers(function: &mut MirFunction) {
+    fn number(numbers: &mut HashMap<u32, u32>, reg: &mut Reg) {
+        let next = u32::try_from(numbers.len()).unwrap_or(u32::MAX);
+        reg.0 = *numbers.entry(reg.0).or_insert(next);
+    }
+    settle_registers(function);
+    let mut numbers: HashMap<u32, u32> = HashMap::new();
+    for reg in &mut function.entry_regs {
+        number(&mut numbers, reg);
+    }
+    if let Some(ErrorSlot::Address(reg)) = &mut function.error_slot {
+        number(&mut numbers, reg);
+    }
+    for_each_register(&mut function.body, &mut |reg| number(&mut numbers, reg));
+    let mut rest: Vec<u32> = function
+        .reg_types
+        .keys()
+        .chain(function.spans.0.keys())
+        .copied()
+        .filter(|reg| !numbers.contains_key(reg))
+        .collect();
+    rest.sort_unstable();
+    for reg in rest {
+        number(&mut numbers, &mut Reg(reg));
+    }
+    function.reg_types = std::mem::take(&mut function.reg_types)
+        .into_iter()
+        .map(|(reg, ty)| (numbers[&reg], ty))
+        .collect();
+    function.spans.0 = std::mem::take(&mut function.spans.0)
+        .into_iter()
+        .map(|(reg, span)| (numbers[&reg], span))
+        .collect();
+    function.n_regs = u32::try_from(numbers.len()).unwrap_or(u32::MAX);
 }
 
 /// Point each entry of `declaration`'s member table that names a function

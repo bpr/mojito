@@ -1,8 +1,7 @@
 //! `mem-2-reg`: upstream's `Mem2Reg` (`Mem2Reg.cpp`), which promotes a
 //! stack allocation to SSA values when every user is a load or a store,
-//! and `lower-arg-conventions`, the caller half of upstream's
-//! `LowerArgConventions`. Both run after `lower-lit`, whose allocations are
-//! `pop.stack_allocation`s.
+//! and `lower-arg-conventions`, upstream's `LowerArgConventions`. Both run
+//! after `lower-lit`, whose allocations are `pop.stack_allocation`s.
 //!
 //!
 //! An allocation is promoted when every user is a `pop.load` through it,
@@ -31,8 +30,8 @@ use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     Const, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirInstr, MirTerm, OpBuilder,
     Reg, RegionFrame, instruction_regions, instruction_regions_mut,
-    load_register_passable_operands, loop_continues_mut, match_nexts_mut, region_exit,
-    remove_lifetime_operands, replace_register_reads, resolve_replacements,
+    load_register_passable_operands, loop_continues_mut, match_nexts_mut, rebind_entry_registers,
+    region_exit, remove_lifetime_operands, replace_register_reads, resolve_replacements,
     store_owned_in_memory_operands, try_raises_mut,
 };
 use mojito_types::types::{Ty, ref_pack_pointers};
@@ -158,27 +157,33 @@ pub fn mem_2_reg(_name: &str, function: &mut MirFunction, _declarations: &MirDec
     true
 }
 
-/// The caller half of upstream's `LowerArgConventions` over `function`;
-/// returns whether it loaded or stored any operand.
+/// Upstream's `LowerArgConventions` over `function`, named `name`;
+/// returns whether it rebound an entry register or moved any operand.
 ///
-/// Each call operand passing a reference where the instance's callee takes
+/// It runs the callee half, then the caller half, as upstream's
+/// `LowerArgConventionsPass` runs `lowerFuncOp` before it walks the calls.
+///
+/// The callee half rebinds each entry register a body lowered before the
+/// elaborator instantiated it binds as its generator did, not as the
+/// instance does ([`rebind_entry_registers`]): a value the instance passes
+/// where the generator took an address is stored into an allocation of its
+/// own at the entry, which `sroa` and `mem-2-reg` take from there, and an
+/// address it passes where the generator took the value is loaded from.
+///
+/// In the caller half, each call operand passing a reference where the instance's callee takes
 /// the parameter by value — a `read x: T` at `T = Int` — is loaded through
 /// with a `pop.load` ([`load_register_passable_operands`]), and each owned
 /// operand of a register-passable type over `mem-to-reg-size-limit` is
 /// stored into a temporary whose address it passes
 /// ([`store_owned_in_memory_operands`]).
-///
-/// The callee half is `lower-lit`'s: it stores each by-value entry
-/// register into an allocation of its own at the entry, which `sroa` and
-/// `mem-2-reg` take from there, and binds a parameter kept in memory to
-/// its address.
 pub fn lower_arg_conventions(
-    _name: &str,
+    name: &str,
     function: &mut MirFunction,
     declarations: &MirDeclarations,
 ) -> bool {
+    let rebound = rebind_entry_registers(name, function, declarations);
     let loaded = load_register_passable_operands(function, declarations);
-    store_owned_in_memory_operands(function, declarations) || loaded
+    store_owned_in_memory_operands(function, declarations) || loaded || rebound
 }
 
 /// A location the walk promotes: an allocation, by its register's number.

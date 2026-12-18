@@ -259,15 +259,34 @@ impl FuncOp {
         declared: TypeHandle,
         extra: FnDeclAttr,
     ) -> Result<()> {
-        let op = self.get_operation();
         let block = self.body(ctx);
         for &position in positions.iter().rev() {
             BasicBlock::remove_argument(block, ctx, position);
         }
         let location = without_arguments(block.deref(ctx).loc().clone(), positions);
         block.deref_mut(ctx).set_loc(location);
+        self.type_by_arguments(ctx, Some(declared))?;
+        let attributes = &mut self.get_operation().deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_MOJITO_DECLARATION.clone(), TypeAttr::new(declared));
+        attributes.set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
+        Ok(())
+    }
+
+    /// Type the function by its body's arguments as they now stand, a pass
+    /// having retyped some, keeping its source declaration: its
+    /// `funcTypeGenerator` is again the [`concrete_signature`] of its
+    /// block's arguments.
+    pub fn retype_arguments(&self, ctx: &Context) -> Result<()> {
+        self.type_by_arguments(ctx, self.declared(ctx))
+    }
+
+    /// Set the function's `funcTypeGenerator` to the [`concrete_signature`]
+    /// of its block's arguments under `declared`, its source declaration.
+    fn type_by_arguments(self, ctx: &Context, declared: Option<TypeHandle>) -> Result<()> {
+        let op = self.get_operation();
         let signature = Signature::of(ctx, op)?;
-        let inputs = block
+        let inputs = self
+            .body(ctx)
             .deref(ctx)
             .arguments()
             .map(|argument| argument.get_type(ctx))
@@ -280,19 +299,10 @@ impl FuncOp {
             .is_some_and(|body| body.error_slot != OptionalNumber::Absent);
         let name = signature.symbol.clone();
         Signature {
-            func_type_generator: concrete_signature(
-                ctx,
-                &name,
-                Some(declared),
-                values,
-                error_slot,
-            )?,
+            func_type_generator: concrete_signature(ctx, &name, declared, values, error_slot)?,
             ..signature
         }
         .set_slots(ctx, op);
-        let attributes = &mut op.deref_mut(ctx).attributes;
-        attributes.set(ATTR_KEY_MOJITO_DECLARATION.clone(), TypeAttr::new(declared));
-        attributes.set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
         Ok(())
     }
 }

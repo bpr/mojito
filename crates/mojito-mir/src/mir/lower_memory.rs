@@ -70,9 +70,11 @@ pub fn lower_memory(program: ConcreteMir) -> Result<LoweredMir, Vec<String>> {
 ///
 /// It reads every function's parameter bindings first. It is the
 /// `lower-memory` pass at the head of the concrete pipelines. A lowered
-/// body keeps its ops, so the lowering before each backend admits what
-/// those pipelines already lowered; one lowered before the elaborator
-/// instantiated it has the entry registers its instance binds rebound
+/// body keeps its ops but for the result slots its calls pass
+/// ([`pass_result_slots`]), so the lowering before each backend admits
+/// what those pipelines already lowered. One lowered before the elaborator
+/// instantiated it keeps its generator's entry registers, which
+/// `lower-arg-conventions` rebinds as the instance binds them
 /// ([`rebind_entry_registers`]).
 pub fn lower_functions_memory(
     functions: &mut [(String, MirFunction)],
@@ -87,9 +89,7 @@ pub fn lower_functions_memory(
                 lower_function(name, function, declarations, &bindings, false);
                 return Some(at);
             }
-            let own = bindings.get(name.as_str()).map_or(&[][..], Vec::as_slice);
-            let rebound = rebind_entry_registers(function, declarations.signature(name), own);
-            (pass_result_slots(function, declarations) || rebound).then_some(at)
+            pass_result_slots(function, declarations).then_some(at)
         })
         .collect()
 }
@@ -142,6 +142,126 @@ pub fn lower_parametric_function_memory(
     let [(_, body)] = functions;
     *function = body;
     lowered
+}
+
+/// The callee half of upstream's `LowerArgConventions` (`lowerFuncOp`)
+/// over `function`, named `name`; returns whether an entry register
+/// changed.
+///
+/// It rebinds each entry register of a lowered body that does not hold
+/// its parameter as the instance binds it ([`parameter_bindings`],
+/// [`entry_rebinding`]).
+///
+/// A body lowered before the elaborator instantiated it binds each
+/// parameter as its generator does, which an instance's concrete types may
+/// change. A parameter the generator took by address and the instance by
+/// value gets a value entry register, which the entry stores into storage
+/// the old entry register now allocates; one the generator took by value
+/// and the instance by address gets an address entry register, which the
+/// entry loads the old one from. Each prologue op sits at the location of
+/// the first op using a register it defines. A body in slot form binds no
+/// entry register and is left alone.
+pub fn rebind_entry_registers(
+    name: &str,
+    function: &mut MirFunction,
+    declarations: &MirDeclarations,
+) -> bool {
+    if !function.is_lowered() {
+        return false;
+    }
+    let signature = declarations.signature(name);
+    let bindings = parameter_bindings(name, function, declarations);
+    let params: Vec<Option<Ty>> = (0..bindings.len())
+        .map(|parameter| signature.param_ty(parameter, function))
+        .collect();
+    let mut prologue = Vec::new();
+    for (parameter, &binding) in bindings.iter().enumerate() {
+        let (Some(&entry), Some(param)) = (
+            function.entry_regs.get(parameter),
+            params[parameter].as_ref(),
+        ) else {
+            continue;
+        };
+        let Some(rebinding) = function
+            .reg_types
+            .get(&entry.0)
+            .and_then(|entry_ty| entry_rebinding(entry_ty, param, binding))
+        else {
+            continue;
+        };
+        let fresh = Reg(function.n_regs);
+        match rebinding {
+            EntryRebinding::Store { value } => {
+                function.reg_types.insert(fresh.0, value);
+                prologue.push(MirInstr::StackAllocation {
+                    dest: entry,
+                    name: None,
+                });
+                prologue.push(MirInstr::PopStore {
+                    value: fresh,
+                    pointer: entry,
+                });
+            }
+            EntryRebinding::Load { pointer } => {
+                function.reg_types.insert(fresh.0, pointer);
+                prologue.push(MirInstr::PopLoad {
+                    dest: entry,
+                    pointer: fresh,
+                });
+            }
+        }
+        function.n_regs += 1;
+        function.entry_regs[parameter] = fresh;
+    }
+    let changed = !prologue.is_empty();
+    if changed {
+        let prologue = allocation_ops(prologue, &function.body);
+        function.body.instrs.splice(0..0, prologue);
+    }
+    changed
+}
+
+/// How an entry register of type `entry_ty`, for a parameter of type
+/// `param` an instance binds as `binding`, is rebound
+/// ([`rebind_entry_registers`]); `None` when it holds the parameter as the
+/// instance binds it.
+#[must_use]
+pub fn entry_rebinding(
+    entry_ty: &Ty,
+    param: &Ty,
+    binding: ParameterBinding,
+) -> Option<EntryRebinding> {
+    let same = |a: &Ty, b: &Ty| lit_lowered_type(a) == lit_lowered_type(b);
+    let addresses = matches!(binding, ParameterBinding::Address | ParameterBinding::Out);
+    match entry_ty.kind() {
+        TyKind::KgenPointer { element, .. }
+            if !addresses && !same(entry_ty, param) && same(element, param) =>
+        {
+            Some(EntryRebinding::Store {
+                value: element.clone(),
+            })
+        }
+        _ if addresses && same(entry_ty, param) && !matches!(param.kind(), TyKind::Ref(_)) => {
+            Some(EntryRebinding::Load {
+                pointer: kgen_pointer(entry_ty.clone()),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// How [`rebind_entry_registers`] rebinds one entry register: upstream's
+/// `FuncTransform::applyPointerTransform` and `applyValueTransform`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryRebinding {
+    /// The entry register addresses storage of the value the instance
+    /// passes: the new entry register holds that value, of type `value`,
+    /// which the entry stores into a fresh allocation the old one names.
+    Store { value: Ty },
+    /// The entry register holds the value the instance passes by address:
+    /// the new entry register is that address, of type `pointer`, which the
+    /// entry loads the old one from.
+    Load { pointer: Ty },
 }
 
 /// Give each call of `function`, a lowered body, the result slot its
@@ -365,76 +485,6 @@ pub fn spill_to_allocation(
             },
         ],
     )
-}
-
-/// Rebind each entry register of `function`, a body lowered before the
-/// elaborator instantiated it, that does not hold its parameter as
-/// `bindings` says the instance binds it, as upstream's
-/// `LowerCallingConventions` rewrites an instance's arguments by its
-/// concrete types. Returns whether one changed.
-///
-/// A parameter the generator took by address (its entry register is a
-/// `!kgen.pointer` to the parameter's type) and the instance takes by
-/// value gets a value entry register, which the entry stores into storage
-/// the old entry register now allocates. One the generator took by value
-/// and the instance by address gets an address entry register, which the
-/// entry loads the old one from. `signature` is the body's.
-fn rebind_entry_registers(
-    function: &mut MirFunction,
-    signature: Signature,
-    bindings: &[ParameterBinding],
-) -> bool {
-    let params: Vec<Option<Ty>> = (0..bindings.len())
-        .map(|parameter| signature.param_ty(parameter, function))
-        .collect();
-    let mut prologue = Vec::new();
-    for (parameter, binding) in bindings.iter().enumerate() {
-        let (Some(&entry), Some(param)) = (
-            function.entry_regs.get(parameter),
-            params[parameter].as_ref(),
-        ) else {
-            continue;
-        };
-        let Some(entry_ty) = function.reg_types.get(&entry.0).cloned() else {
-            continue;
-        };
-        let same = |a: &Ty, b: &Ty| lit_lowered_type(a) == lit_lowered_type(b);
-        let addresses = matches!(binding, ParameterBinding::Address | ParameterBinding::Out);
-        let fresh = Reg(function.n_regs);
-        match entry_ty.kind() {
-            TyKind::KgenPointer { element, .. }
-                if !addresses && !same(&entry_ty, param) && same(element, param) =>
-            {
-                function.reg_types.insert(fresh.0, element.clone());
-                prologue.push(MirInstr::StackAllocation {
-                    dest: entry,
-                    name: None,
-                });
-                prologue.push(MirInstr::PopStore {
-                    value: fresh,
-                    pointer: entry,
-                });
-            }
-            _ if addresses && same(&entry_ty, param) && !matches!(param.kind(), TyKind::Ref(_)) => {
-                function
-                    .reg_types
-                    .insert(fresh.0, kgen_pointer(entry_ty.clone()));
-                prologue.push(MirInstr::PopLoad {
-                    dest: entry,
-                    pointer: fresh,
-                });
-            }
-            _ => continue,
-        }
-        function.n_regs += 1;
-        function.entry_regs[parameter] = fresh;
-    }
-    let changed = !prologue.is_empty();
-    if changed {
-        let prologue = allocation_ops(prologue, &function.body);
-        function.body.instrs.splice(0..0, prologue);
-    }
-    changed
 }
 
 /// Lower `function`, named `name`, whose callees bind their parameters as
