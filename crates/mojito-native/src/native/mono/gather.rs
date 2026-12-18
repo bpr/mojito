@@ -41,6 +41,13 @@ impl Specializer<'_> {
     }
 }
 
+/// The lanes of a closed mask attribute `constant`, or the failure of one
+/// that is no list of indices.
+pub(super) fn mask_lanes(constant: &CtValue) -> Result<Vec<usize>, String> {
+    LaneMask::attribute_lanes(constant)
+        .ok_or_else(|| "'pop.simd.shuffle' op expected mask to be a list of indices".to_string())
+}
+
 /// Close the masks of one block list and the regions below it; the first
 /// constraint a gather breaks is returned.
 fn close_blocks(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) -> Result<(), String> {
@@ -58,9 +65,7 @@ fn close_blocks(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) -> Result<()
                 let Some(constant) = attribute.as_constant() else {
                     continue;
                 };
-                let lanes = LaneMask::attribute_lanes(constant).ok_or_else(|| {
-                    "'pop.simd.shuffle' op expected mask to be a list of indices".to_string()
-                })?;
+                let lanes = mask_lanes(constant)?;
                 if other.is_some() {
                     verify_shuffle_op(reg_types, *dest, *value, &lanes)?;
                 }

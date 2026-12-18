@@ -1070,6 +1070,38 @@ pub(super) fn array_display_construction(
     }
     Ok(instrs)
 }
+/// `ty` with each `conforms_to` query it holds answered by `conforms`, as
+/// a substitution answers them before it substitutes the type.
+pub(super) fn answer_type_conformances(
+    ty: &Ty,
+    conforms: &ConformsAnswer<'_>,
+) -> Result<Ty, MonoError> {
+    if ty.is_closed() {
+        return Ok(ty.clone());
+    }
+    ParamContext::detached()
+        .answer_type_conformances(ty, &mut |subject, trait_name| conforms(subject, trait_name))
+        .map_err(|error| unsupported_param(&error))
+}
+
+/// `arg` with each `conforms_to` query its expression holds answered by
+/// `conforms`, as a substitution answers them before it substitutes the
+/// argument.
+pub(super) fn answer_arg_conformances(
+    arg: &TyArg,
+    conforms: &ConformsAnswer<'_>,
+) -> Result<TyArg, MonoError> {
+    let Some(expr) = arg.as_residual() else {
+        return Ok(arg.clone());
+    };
+    ParamContext::detached()
+        .answer_conformances(expr, &mut |subject, trait_name| {
+            conforms(subject, trait_name)
+        })
+        .map(TyArg::expr)
+        .map_err(|error| unsupported_param(&error))
+}
+
 /// `bindings` substituted through every type and parameter site of a body,
 /// as upstream's elaborator substitutes through MLIR's `AttrTypeReplacer`.
 struct Substitution<'b> {
@@ -1081,14 +1113,8 @@ impl MutTypeVisitor for Substitution<'_> {
     type Error = MonoError;
 
     fn visit_ty(&mut self, ty: &mut Ty, site: TySite) -> Result<(), MonoError> {
-        if let Some(conforms) = self.conforms
-            && !ty.is_closed()
-        {
-            *ty = ParamContext::detached()
-                .answer_type_conformances(ty, &mut |subject, trait_name| {
-                    conforms(subject, trait_name)
-                })
-                .map_err(|error| unsupported_param(&error))?;
+        if let Some(conforms) = self.conforms {
+            *ty = answer_type_conformances(ty, conforms)?;
         }
         match (substitute_ty(ty, self.bindings), site) {
             (Ok(closed), _) => *ty = closed,
@@ -1101,13 +1127,8 @@ impl MutTypeVisitor for Substitution<'_> {
     }
 
     fn visit_ty_arg(&mut self, arg: &mut TyArg) -> Result<(), MonoError> {
-        if let (Some(expr), Some(conforms)) = (arg.as_residual(), self.conforms) {
-            let answered = ParamContext::detached()
-                .answer_conformances(expr, &mut |subject, trait_name| {
-                    conforms(subject, trait_name)
-                })
-                .map_err(|error| unsupported_param(&error))?;
-            *arg = TyArg::expr(answered);
+        if let Some(conforms) = self.conforms {
+            *arg = answer_arg_conformances(arg, conforms)?;
         }
         *arg = substitute_arg(arg, self.bindings)?;
         Ok(())
@@ -1135,13 +1156,7 @@ impl MutTypeVisitor for Substitution<'_> {
     /// instance checks the closed mask against its operands
     /// (`close_lane_masks`).
     fn visit_lane_mask(&mut self, mask: &mut LaneMask) -> Result<(), MonoError> {
-        if let LaneMask::Attribute(value) = mask
-            && let Some(constant) = eval_ct(value, self.bindings)
-                .ok()
-                .and_then(|constant| ParamContext::detached().constant(constant).ok())
-        {
-            *value = constant;
-        }
+        close_lane_mask(mask, self.bindings);
         Ok(())
     }
 
@@ -1279,11 +1294,23 @@ fn close_field_step(
     Ok(())
 }
 
+/// Close a template's lane-mask attribute to its constant once the
+/// instance binds it; one the bindings leave open stays.
+pub(super) fn close_lane_mask(mask: &mut LaneMask, bindings: &Bindings) {
+    if let LaneMask::Attribute(value) = mask
+        && let Some(constant) = eval_ct(value, bindings)
+            .ok()
+            .and_then(|constant| ParamContext::detached().constant(constant).ok())
+    {
+        *value = constant;
+    }
+}
+
 /// Close a template's `kgen.struct.gep` index once the instance binds it,
 /// as upstream's elaborator folds the parameter attribute. An index the
 /// bindings leave open stays for the concreteness check to name, and one
 /// out of the struct's range for the verifier.
-fn close_field_index(index: &mut FieldIndex, bindings: &Bindings) {
+pub(super) fn close_field_index(index: &mut FieldIndex, bindings: &Bindings) {
     if let FieldIndex::Expr(expr) = &*index
         && let Some(position) = eval_ct(expr, bindings)
             .ok()
@@ -1606,7 +1633,7 @@ fn fresh_register(ty: Ty, n_regs: &mut u32, reg_types: &mut HashMap<u32, Ty>) ->
 
 /// A parameter expression error a substitution meets as the contextual
 /// unsupported boundary.
-fn unsupported_param(error: &mojito_types::param_expr::ParamError) -> MonoError {
+pub(super) fn unsupported_param(error: &mojito_types::param_expr::ParamError) -> MonoError {
     MonoError {
         kind: MonoErrorKind::Unsupported,
         function: None,

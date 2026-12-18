@@ -59,8 +59,10 @@ which never mixes with `lower/` in one program
 feature, which the root's `pliron-dialect` enables: `native::elaborate`
 there builds a program's instances as `kgen.func` ops cloned from their
 `kgen.generator` ops, sharing `native::mono`'s worklist, instance keys and
-names, and call binding, and refusing by name every construct it has not
-taken yet. No command reaches it until R3250 switches the dialect lowering
+names, and call binding, closing each parameter use of a parametric
+instance with `mono`'s own rules, and refusing by name every construct it
+has not taken yet, a use only running a compile-time application closes
+among them. It runs on `mono`'s elaborator stack. No command reaches it until R3250 switches the dialect lowering
 to it. `crates/mojito-runtime` remains the
 independently versioned native C-ABI runtime, depending on nothing above.
 `mojito-checked` also owns the checked declaration metadata MIR carries

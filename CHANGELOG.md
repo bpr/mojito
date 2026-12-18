@@ -24,6 +24,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now builds parametric instances
+  too, closing each parameter use on the cloned ops with `mono`'s own
+  rules as upstream's elaborator processes each op: types, parameter
+  constants, straight-line `comptime assert`s, call facts, lane masks, and
+  op attributes. A use only running a compile-time application closes is
+  refused rather than run, and the whole build moves onto `mono`'s deep
+  stack. Over `assets/ok` it accepts 5,891 of `mono`'s instances, 2,216 of
+  them parametric, each exporting to `mono`'s text. No program compiles
+  differently (R3242).
+
 - An elaborator over the Pliron dialects now builds each instance a program
   demands as a `kgen.func` whose body is its generator's region cloned, as
   upstream's elaborator does, binding each direct call to the instance it

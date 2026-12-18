@@ -47,7 +47,7 @@ use mojito_types::types::{
 };
 use mojito_vm::backend::{Backend, ConcreteProgram};
 #[cfg(feature = "dialect")]
-pub(in crate::native) use seam::{DirectBinding, calls_operator_method};
+pub(in crate::native) use seam::{CallFacts, Closed, DirectBinding, calls_operator_method};
 
 /// A concrete program and the concrete identity of every requested public
 /// entry.
@@ -388,34 +388,37 @@ pub fn specialize_importing(
     entries: &[String],
     target: Option<&NativeTarget>,
 ) -> Result<SpecializedProgram, MonoError> {
-    // Expanding polymorphic recursion nests each instance's types one level
-    // deeper than the last, and the type walks recurse on that nesting, so
-    // the elaborator runs on a stack deep enough to reach the instance
-    // budget rather than overflow on the way.
-    // The elaboration reads the caller's compile-time defines, on
-    // whichever thread it runs.
+    on_elaborator_stack(|| {
+        Specializer::new(program, target)
+            .importing(package)
+            .run(entries)
+    })
+}
+
+/// Run `elaborate` once on the elaborator's own thread.
+///
+/// Its stack is deep enough to reach the instance budget: expanding
+/// polymorphic recursion nests each instance's types one level deeper than
+/// the last, and the type walks recurse on that nesting. The run reads the
+/// caller's compile-time defines; on a host that spawns no thread it runs
+/// on the caller's, and a panic in it resumes in the caller.
+pub fn on_elaborator_stack<R: Send>(mut elaborate: impl FnMut() -> R + Send) -> R {
     let defines = mojito_types::param_expr::fold::compile_time_defines();
-    let elaborate = || {
-        mojito_types::param_expr::fold::with_compile_time_defines(&defines, || {
-            Specializer::new(program, target)
-                .importing(package)
-                .run(entries)
-        })
-    };
-    std::thread::scope(|scope| {
+    let mut run =
+        || mojito_types::param_expr::fold::with_compile_time_defines(&defines, &mut elaborate);
+    let spawned = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("elaborator".to_string())
             .stack_size(ELABORATOR_STACK_BYTES)
-            .spawn_scoped(scope, elaborate)
-            .map_or_else(
-                |_| elaborate(),
-                |elaborator| {
-                    elaborator
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                },
-            )
-    })
+            .spawn_scoped(scope, &mut run)
+            .ok()
+            .map(|elaborator| {
+                elaborator
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+    });
+    spawned.unwrap_or_else(run)
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -621,6 +624,22 @@ pub(in crate::native) struct Specializer<'a> {
     /// template and the enclosing bindings, which a call binding the body's
     /// own parameters extends.
     nested_generators: HashMap<String, (String, Bindings)>,
+    /// Whether a compile-time application the elaboration meets runs, or
+    /// is held while the elaborator over the dialects closes a use under
+    /// an instance (the seam's `holding_applications`).
+    holding: Hold,
+}
+
+/// Whether a compile-time application runs ([`Specializer::holding`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Hold {
+    /// Each application runs.
+    #[default]
+    Runs,
+    /// None runs, and none has been met.
+    Holds,
+    /// None runs, and this one was met first.
+    Held(String),
 }
 
 /// The most instances one elaboration demands. It is the elaborator's only

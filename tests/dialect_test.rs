@@ -1307,7 +1307,6 @@ struct ElaboratedLikeMono {
 
 fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> ElaboratedLikeMono {
     use mojito::dialect::export::{ExportedItem, export_items};
-    use mojito::dialect::import::GeneratorModule;
     use mojito::dialect::pliron::context::Context;
     use mojito::dialect::types::ExportContext;
     use mojito::mir::text::package::same_body;
@@ -1325,10 +1324,9 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
     let mut ctx = Context::new();
     mojito::dialect::register(&mut ctx).unwrap();
     let locate = |span: &_| compiled.source_point(span);
-    let generators = GeneratorModule::new(&mut ctx, program, &locate).unwrap();
     let elaborated = elaborate(
         &mut ctx,
-        generators,
+        &locate,
         program,
         bodies,
         &entries,
@@ -1457,8 +1455,8 @@ fn elaborating_refuses_closed_compile_time_ops() {
     }
 }
 
-/// A call through a trait bound reaches a generic instance, which is
-/// refused as one, and its caller with it, which calls it.
+/// A generic instance calling through a trait bound is refused for its
+/// witness call, and its caller with it, which calls it.
 #[test]
 fn elaborating_refuses_a_generic_instance_and_its_callers() {
     let elaborated = elaborate_source_like_mono(
@@ -1472,7 +1470,7 @@ fn elaborating_refuses_a_generic_instance_and_its_callers() {
         elaborated
             .refused
             .iter()
-            .any(|(construct, _)| *construct == "parametric-instance"),
+            .any(|(construct, _)| *construct == "call-witness"),
         "{:?}",
         elaborated.refused
     );
@@ -1486,25 +1484,100 @@ fn elaborating_refuses_a_generic_instance_and_its_callers() {
 }
 
 /// A call of a nested `def` calls its environment's storage method, an
-/// instance refused as one, with its callers.
+/// instance of a struct's method, which elaborates with its caller.
 #[test]
-fn elaborating_refuses_a_nested_call() {
+fn elaborates_a_nested_call_like_mono() {
     let elaborated = elaborate_source_like_mono(
         "def counter() -> Int:\n    var total: Int = 0\n    def add(x: Int) {mut total}:\n        total = total + x\n    add(5)\n    return total\n\n\n\
          def main():\n    _ = counter()\n",
     );
-    assert!(
-        elaborated.refused.contains(&(
-            "parametric-instance",
-            "counter$add$__storage.add$mono".to_string()
-        )),
-        "{:?}",
-        elaborated.refused
-    );
+    assert_eq!(elaborated.refused, Vec::new());
+    for instance in ["counter$add$__storage.add$mono", "counter"] {
+        assert!(
+            elaborated.accepted.iter().any(|name| name == instance),
+            "{instance} is accepted: {:?}",
+            elaborated.accepted
+        );
+    }
+}
+
+/// Generic functions over scalars elaborate whole, each parametric
+/// instance closed to `mono`'s: a dtype binding a `Scalar`, a value binding
+/// an `Int`, and both binding a `SIMD`.
+#[test]
+fn elaborates_generic_functions_over_scalars_like_mono() {
+    for (source, generic) in [
+        (
+            "def add[dt: DType](a: Scalar[dt], b: Scalar[dt]) -> Scalar[dt]:\n    return a + b\n\n\n\
+             def main():\n    var x = add[DType.int32](Int32(1), Int32(2))\n    _ = x\n",
+            "add$mono",
+        ),
+        (
+            "def twice[n: Int](x: Int) -> Int:\n    return x * n\n\n\n\
+             def main():\n    _ = twice[3](4)\n",
+            "twice$mono",
+        ),
+        (
+            "def mul[dt: DType, w: Int](a: SIMD[dt, w], b: SIMD[dt, w]) -> SIMD[dt, w]:\n    return a * b\n\n\n\
+             def main():\n    _ = mul[DType.float32, 4](SIMD[DType.float32, 4](1.0), SIMD[DType.float32, 4](2.0))\n",
+            "mul$mono",
+        ),
+    ] {
+        let elaborated = elaborate_source_like_mono(source);
+        assert_eq!(elaborated.refused, Vec::new(), "{source}");
+        assert!(
+            elaborated
+                .accepted
+                .iter()
+                .any(|name| name.starts_with(generic)),
+            "{generic} is accepted: {:?}",
+            elaborated.accepted
+        );
+        assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
+    }
+}
+
+/// The parametric instances of programs generic over scalars elaborate to
+/// `mono`'s, save one only running a compile-time application closes (a
+/// value bound by a constructor's call) and its callers.
+#[test]
+fn elaborates_scalar_generic_fixtures_like_mono() {
+    for path in [
+        "assets/ok/scalar_parameter_dependent_dtype.mojo",
+        "assets/ok/int_literal_parameter_value.mojo",
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        let refused: Vec<_> = elaborated
+            .refused
+            .iter()
+            .filter(|(construct, instance)| {
+                instance.contains("$mono$")
+                    && !instance.contains("__module$std")
+                    && !["constant-application", "callee-refused"].contains(construct)
+            })
+            .collect();
+        assert_eq!(refused, Vec::<&(&str, String)>::new(), "{path}");
+        assert!(
+            elaborated
+                .accepted
+                .iter()
+                .any(|name| name.contains("$mono$")),
+            "{path}: {:?}",
+            elaborated.accepted
+        );
+    }
+}
+
+/// A type whose substitution applies a function only running answers
+/// (`SIMD[DType.int32, h(n)]`) is refused by name, and the run goes on.
+#[test]
+fn elaborating_refuses_an_application_in_a_type() {
+    let elaborated = elaborate_path_like_mono("assets/ok/comptime_call_signature.mojo");
     assert!(
         elaborated
             .refused
-            .contains(&("callee-refused", "counter".to_string())),
+            .iter()
+            .any(|(construct, _)| { ["type-application", "call-application"].contains(construct) }),
         "{:?}",
         elaborated.refused
     );

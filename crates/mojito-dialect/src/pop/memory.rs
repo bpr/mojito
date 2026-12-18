@@ -38,6 +38,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::lang_items::LangItem;
+use mojito_mir::mir::Const;
 use mojito_mir::mir::core::{EffectRule, Effects, core_op};
 use mojito_mir::mir::fold::recursively_empty;
 use mojito_types::mlir::AtomicOp;
@@ -49,7 +50,10 @@ use crate::effects::{MemoryEffectsInterface, core_effects, side_effects};
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::ops::new_op;
 use crate::kgen::conformance::ATTR_KEY_VALUE;
-use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp, constant_of, set_constant};
+use crate::kgen::constant::{
+    Constant, ConstantAttr, ParamConstantOp, constant_of, import_constant, replace_constant,
+    set_constant,
+};
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefType, StructType};
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
@@ -557,6 +561,25 @@ impl GlobalConstantOp {
             &ATTR_KEY_VALUE,
             &ATTR_KEY_MOJITO_CONST_FORM,
         )
+    }
+
+    /// The value attribute standing for `value` on a `pop.global_constant`
+    /// yielding `result`: typed as the element its result addresses.
+    pub fn import_value(ctx: &Context, value: &Const, result: TypeHandle) -> Result<Constant> {
+        let element = read::<PointerType>(ctx, result).map_or(result, |pointer| pointer.element);
+        import_constant(ctx, value, element)
+    }
+
+    /// Replace the value and its form gap with `constant`, as upstream's
+    /// elaborator sets a concretized attribute on the op it processes.
+    pub fn set_constant(&self, ctx: &Context, constant: Constant) {
+        replace_constant(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_VALUE,
+            &ATTR_KEY_MOJITO_CONST_FORM,
+            constant,
+        );
     }
 }
 

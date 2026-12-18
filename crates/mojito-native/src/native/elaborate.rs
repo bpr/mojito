@@ -36,36 +36,59 @@
 //! entry-block argument, read where it was made until R3276 (W4.1) moves
 //! what the dialects need of MIR below both crates.
 //!
-//! The elaboration runs on its caller's thread, as a Pliron `Context`
-//! stays on the thread that made it. Plain bodies do not recurse through
-//! types; R3242 (W1.18), which meets polymorphic recursion, owns moving the
-//! whole build onto the deep stack `mono` runs on.
+//! An instance binding parameters is cloned like any other, then each
+//! parameter use on the cloned ops is closed under its bindings by the code
+//! `mono` closes it with (`mono`'s seam), as upstream's `processOp`
+//! (`:1718`) concretizes each op it lists: every value type, a parameter
+//! constant (`:649`), an assertion (`:265`), a call's compile-time facts
+//! (`:913`), and every other attribute (`:327`). Nothing runs: a use only
+//! running a compile-time application closes is refused by name.
+//!
+//! The whole build, the generators' module and its `Context` included,
+//! runs on the deep stack `mono` runs on ([`on_elaborator_stack`]), since
+//! parametric instances recurse through types.
 
 use std::collections::HashMap;
 use std::fmt;
 
-use mojito_dialect::import::GeneratorModule;
+use mojito_common::token::SourceSpan;
+use mojito_dialect::import::{GeneratorModule, pointer_conversion};
 use mojito_dialect::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
-use mojito_dialect::kgen::constant::{ParamConstantOp, export_constant};
+use mojito_dialect::kgen::comptime::ParamAssertOp;
+use mojito_dialect::kgen::conformance::ATTR_KEY_VALUE;
+use mojito_dialect::kgen::constant::{
+    ParamConstantOp, export_const, export_constant, import_constant,
+};
 use mojito_dialect::kgen::decl::import_declaration;
+use mojito_dialect::kgen::memory::{ATTR_KEY_INDEX, GepIndex, StructGepOp, set_gep_index};
 use mojito_dialect::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature, function_type,
 };
+use mojito_dialect::kgen::param::{ParamAttr, export_param};
 use mojito_dialect::kgen::pog::{OptionalNumber, OptionalType};
+use mojito_dialect::kgen::types::DeferredType;
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::{CallAttr, export_param_args};
+use mojito_dialect::mojito::foreign::{
+    ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_ORDERING_FORM,
+    ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
+};
+use mojito_dialect::mojito::memory::PointerConvertOp;
+use mojito_dialect::mojito::scalar::ATTR_KEY_MOJITO_FASTMATH_FORM;
 use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
 };
 use mojito_dialect::pliron::basic_block::BasicBlock;
 use mojito_dialect::pliron::builtin::attributes::TypeAttr;
 use mojito_dialect::pliron::builtin::op_interfaces::{
-    OneRegionInterface, SingleBlockRegionInterface, SymbolOpInterface,
+    OneRegionInterface, OneResultInterface, SingleBlockRegionInterface, SymbolOpInterface,
 };
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::builtin::type_interfaces::FunctionTypeInterface;
 use mojito_dialect::pliron::builtin::types::FunctionType;
+use mojito_dialect::pliron::common_traits::Named;
 use mojito_dialect::pliron::context::{Context, Ptr};
+use mojito_dialect::pliron::identifier::Identifier;
 use mojito_dialect::pliron::irbuild::cloning::{IrMapping, clone_region_into};
 use mojito_dialect::pliron::irbuild::listener::DummyListener;
 use mojito_dialect::pliron::irbuild::rewriter::IRRewriter;
@@ -76,17 +99,24 @@ use mojito_dialect::pliron::operation::{Operation, verify_operation};
 use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::{TypeHandle, Typed};
 use mojito_dialect::pliron::value::Value;
-use mojito_dialect::pop::simd::{ShuffleOp, export_mask};
+use mojito_dialect::pop::atomic::{
+    ATTR_KEY_FAILURE_ORDERING, ATTR_KEY_ORDERING, ATTR_KEY_SUCCESS_ORDERING, ATTR_KEY_SYNCSCOPE,
+    Ordering, import_syncscope, set_ordering, set_syncscope,
+};
+use mojito_dialect::pop::memory::GlobalConstantOp;
+use mojito_dialect::pop::scalar::{ATTR_KEY_FASTMATH, set_fastmath};
+use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, export_mask, import_mask};
+use mojito_dialect::pop::variant::VariantBitcastOp;
 use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
 use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{Const, MirProgram};
+use mojito_mir::mir::{Const, MirProgram, SourcePoint};
 use mojito_native_core::target::NativeTarget;
-use mojito_types::param_expr::{ParamContext, ParamKind};
-use mojito_types::types::{LaneMask, Ty, TyArg};
+use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
+use mojito_types::types::{LaneMask, Ty};
 
 use crate::native::mono::{
-    Bindings, CallReceiver, DirectBinding, DirectReceiver, InstanceKey, MonoError, Specializer,
-    calls_operator_method,
+    Bindings, CallFacts, CallReceiver, Closed, DirectBinding, DirectReceiver, MonoError,
+    MonoErrorKind, Specializer, calls_operator_method, on_elaborator_stack,
 };
 
 /// The program `elaborate` made of a module of generators.
@@ -115,28 +145,29 @@ pub struct Refusal {
 /// slice of `docs/pliron-backend-pivot-plan.md` ([`Construct::owner`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Construct {
-    /// An instance that binds a type or value parameter, or names an owner
-    /// or the generator without its unused arguments.
-    ParametricInstance,
-    /// A `kgen.call` passing a compile-time argument in a run-time
-    /// register.
-    CallParamRegister,
-    /// A `kgen.param_constant` holding a parameter expression other than
-    /// an application, which `mono` evaluates under the instance.
+    /// A `kgen.param_constant` whose value the instance leaves open, or
+    /// closes to one the dialects do not hold at its type.
     ParameterConstant,
-    /// A `mojito.field_get` reading a value parameter of its receiver's
-    /// struct.
-    ValueParameterRead,
-    /// A `pop.simd_shuffle` whose mask is a template's expression.
-    LaneMask,
+    /// A type whose substitution under the instance fails, or closes to
+    /// one the dialects do not import.
+    SubstitutedType,
+    /// An attribute holding a parameter no processor closes.
+    ParameterAttribute,
     /// A `mojito.value_copy`, `mojito.value_move`, or `mojito.drop_reg`.
     Lifecycle,
     /// A `mojito.variant_copy`.
     VariantCopy,
+    /// A `mojito.field_get` reading a value parameter of its receiver's
+    /// struct.
+    ValueParameterRead,
+    /// A type naming a generic struct's application, which the instance
+    /// names as the struct's instance.
+    StructInstanceType,
     /// An `hlcf.comptime_if` or `hlcf.comptime_for` and their terminators.
     ComptimeControl,
-    /// A `kgen.param_assert`.
-    ComptimeAssert,
+    /// A `kgen.call` passing a compile-time argument in a run-time
+    /// register.
+    CallParamRegister,
     /// A `kgen.call_param`, a call through a trait's requirement.
     CallWitness,
     /// A `mojito.call_method`.
@@ -148,8 +179,14 @@ pub enum Construct {
     OperatorOnStruct,
     /// A `kgen.call` whose binding meets a compile-time application.
     CallApplication,
-    /// A `kgen.param_constant` holding a compile-time application.
+    /// A `kgen.param_constant` or `kgen.param_assert` whose value only
+    /// running a compile-time application answers.
     ConstantApplication,
+    /// A type only running a compile-time application closes.
+    TypeApplication,
+    /// A `pop.simd_shuffle` whose mask only running a compile-time
+    /// application closes.
+    LaneMask,
     /// A `kgen.call` passing a pack whole.
     CallSpread,
     /// A `kgen.struct_concat`.
@@ -177,32 +214,28 @@ pub enum Construct {
     /// An instance calling one that was refused, whose type its call
     /// takes.
     CalleeRefused,
-    /// A type the instance's substitution rewrites other than by naming a
-    /// struct instance.
-    SubstitutedType,
-    /// A type naming a generic struct's application, which the instance
-    /// names as the struct's instance.
-    StructInstanceType,
 }
 
 impl Construct {
     /// Every construct, in owner order.
     pub const ALL: [Self; 29] = [
-        Self::ParametricInstance,
-        Self::CallParamRegister,
         Self::ParameterConstant,
-        Self::ValueParameterRead,
-        Self::LaneMask,
+        Self::SubstitutedType,
+        Self::ParameterAttribute,
         Self::Lifecycle,
         Self::VariantCopy,
+        Self::ValueParameterRead,
+        Self::StructInstanceType,
         Self::ComptimeControl,
-        Self::ComptimeAssert,
+        Self::CallParamRegister,
         Self::CallWitness,
         Self::CallMethod,
         Self::Rebind,
         Self::OperatorOnStruct,
         Self::CallApplication,
         Self::ConstantApplication,
+        Self::TypeApplication,
+        Self::LaneMask,
         Self::CallSpread,
         Self::PackConcat,
         Self::CallNested,
@@ -215,28 +248,28 @@ impl Construct {
         Self::NotAGeneratorOp,
         Self::Verifier,
         Self::CalleeRefused,
-        Self::SubstitutedType,
-        Self::StructInstanceType,
     ];
 
     /// The construct's name, as a census counts it.
     pub const fn name(self) -> &'static str {
         match self {
-            Self::ParametricInstance => "parametric-instance",
-            Self::CallParamRegister => "call-param-register",
             Self::ParameterConstant => "parameter-constant",
-            Self::ValueParameterRead => "value-parameter-read",
-            Self::LaneMask => "lane-mask",
+            Self::SubstitutedType => "substituted-type",
+            Self::ParameterAttribute => "parameter-attribute",
             Self::Lifecycle => "lifecycle",
             Self::VariantCopy => "variant-copy",
+            Self::ValueParameterRead => "value-parameter-read",
+            Self::StructInstanceType => "struct-instance-type",
             Self::ComptimeControl => "comptime-control",
-            Self::ComptimeAssert => "comptime-assert",
+            Self::CallParamRegister => "call-param-register",
             Self::CallWitness => "call-witness",
             Self::CallMethod => "call-method",
             Self::Rebind => "rebind",
             Self::OperatorOnStruct => "operator-on-struct",
             Self::CallApplication => "call-application",
             Self::ConstantApplication => "constant-application",
+            Self::TypeApplication => "type-application",
+            Self::LaneMask => "lane-mask",
             Self::CallSpread => "call-spread",
             Self::PackConcat => "pack-concat",
             Self::CallNested => "call-nested",
@@ -249,30 +282,37 @@ impl Construct {
             Self::NotAGeneratorOp => "not-a-generator-op",
             Self::Verifier => "verifier",
             Self::CalleeRefused => "callee-refused",
-            Self::SubstitutedType => "substituted-type",
-            Self::StructInstanceType => "struct-instance-type",
         }
     }
 
     /// The slice of `docs/pliron-backend-pivot-plan.md` that instantiates
     /// the construct; `callee` for a caller waiting on its callee's, and
-    /// `none` for one no generator body holds.
+    /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::ParametricInstance
-            | Self::CallParamRegister
-            | Self::ParameterConstant
+            Self::Lifecycle
+            | Self::VariantCopy
             | Self::ValueParameterRead
-            | Self::LaneMask
-            | Self::SubstitutedType => "W1.18",
-            Self::Lifecycle | Self::VariantCopy | Self::StructInstanceType => "W1.19",
-            Self::ComptimeControl | Self::ComptimeAssert => "W1.20",
-            Self::CallWitness | Self::CallMethod | Self::Rebind | Self::OperatorOnStruct => "W1.21",
-            Self::CallApplication | Self::ConstantApplication => "W1.22",
+            | Self::StructInstanceType => "W1.19",
+            Self::ComptimeControl => "W1.20",
+            Self::CallParamRegister
+            | Self::CallWitness
+            | Self::CallMethod
+            | Self::Rebind
+            | Self::OperatorOnStruct => "W1.21",
+            Self::CallApplication
+            | Self::ConstantApplication
+            | Self::TypeApplication
+            | Self::LaneMask => "W1.22",
             Self::CallSpread | Self::PackConcat => "W1.23",
             Self::CallNested | Self::CallIndirect | Self::Closure | Self::FunctionValue => "W1.24",
             Self::CallRemovedArgument | Self::CalleeRemovedForwards => "W1.25",
-            Self::GeneratorImport | Self::NotAGeneratorOp | Self::Verifier => "none",
+            Self::ParameterConstant
+            | Self::SubstitutedType
+            | Self::ParameterAttribute
+            | Self::GeneratorImport
+            | Self::NotAGeneratorOp
+            | Self::Verifier => "none",
             Self::CalleeRefused => "callee",
         }
     }
@@ -296,61 +336,20 @@ impl fmt::Display for Construct {
 /// bind.
 pub fn elaborate(
     ctx: &mut Context,
-    mut generators: GeneratorModule<'_>,
+    locate: &(dyn Fn(&SourceSpan) -> Option<SourcePoint> + Sync),
     program: &MirProgram,
     package: Option<&PackageBodies>,
     entries: &[String],
     target: Option<&NativeTarget>,
 ) -> Result<Elaborated, MonoError> {
-    let mut specializer = Specializer::new(program, target).importing(package);
-    let mut entry_map = HashMap::new();
-    for entry in entries {
-        entry_map.insert(entry.clone(), specializer.demand_entry(entry)?);
-    }
-    let params = ExportContext::from(ParamContext::new());
-    let mut accepted = Vec::new();
-    let mut refusals = Vec::new();
-    let mut types = HashMap::new();
-    while let Some((key, bindings)) = specializer.next_pending() {
-        specializer.begin(&key, &bindings);
-        let name = specializer.instance_name(&key).to_string();
-        let template = key.template().to_string();
-        let mut instance = Instantiation {
-            ctx: &mut *ctx,
-            specializer: &mut specializer,
-            params: &params,
-            name,
-            template,
-            refusals: Vec::new(),
-            calls: Vec::new(),
-            types: &mut types,
-        };
-        let made = instance.instantiate(&mut generators, package, &key, &bindings)?;
-        let Instantiation {
-            name,
-            template,
-            refusals: found,
-            calls,
-            ..
-        } = instance;
-        specializer.settle(&key, made.is_some());
-        match made {
-            Some(op) => accepted.push(Accepted {
-                name,
-                template,
-                op,
-                calls,
-            }),
-            None => refusals.extend(found),
-        }
-    }
-    let module = generators.module();
-    let instances = rebuild_module(ctx, module, accepted, &mut refusals);
-    Ok(Elaborated {
-        module,
-        entries: entry_map,
-        instances,
-        refusals,
+    on_elaborator_stack(|| {
+        let mut generators =
+            GeneratorModule::new(ctx, program, locate).map_err(|error| MonoError {
+                kind: MonoErrorKind::Unsupported,
+                function: None,
+                construct: format!("the program does not import: {}", error.disp(ctx)),
+            })?;
+        elaborate_generators(ctx, &mut generators, program, package, entries, target)
     })
 }
 
@@ -385,18 +384,112 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
                     found.push((Construct::CallParamRegister, detail()));
                 }
             }
-            Site::Kept | Site::FieldGet(_) => {}
+            Site::Constant(constant) => {
+                if let Some(Ok(Const::Param(expr))) = constant
+                    .constant(ctx)
+                    .map(|value| export_constant(ctx, &params, &value))
+                    && matches!(expr.kind(), ParamKind::Apply { .. })
+                {
+                    found.push((
+                        Construct::ConstantApplication,
+                        format!("`kgen.param_constant` of `{expr}`"),
+                    ));
+                }
+            }
+            Site::Shuffle(shuffle) => {
+                let templated = shuffle.mask(ctx).is_none_or(|mask| {
+                    !matches!(export_mask(ctx, &params, &mask), Ok(LaneMask::Known(_)))
+                });
+                if templated {
+                    found.push((Construct::LaneMask, "`pop.simd_shuffle`".to_string()));
+                }
+            }
+            Site::Generic | Site::Assert(_) | Site::FieldGet(_) | Site::PointerConvert => {}
         }
     }
     found
 }
 
-/// What the op walk makes of one op.
+/// [`elaborate`] over the module `generators` builds, on the elaborator's
+/// stack.
+fn elaborate_generators(
+    ctx: &mut Context,
+    generators: &mut GeneratorModule<'_>,
+    program: &MirProgram,
+    package: Option<&PackageBodies>,
+    entries: &[String],
+    target: Option<&NativeTarget>,
+) -> Result<Elaborated, MonoError> {
+    let mut specializer = Specializer::new(program, target).importing(package);
+    let mut entry_map = HashMap::new();
+    for entry in entries {
+        entry_map.insert(entry.clone(), specializer.demand_entry(entry)?);
+    }
+    let params = ExportContext::from(ParamContext::new());
+    let mut accepted = Vec::new();
+    let mut refusals = Vec::new();
+    while let Some((key, bindings)) = specializer.next_pending() {
+        let bindings = specializer.begin(&key, &bindings);
+        let name = specializer.instance_name(&key).to_string();
+        let template = key.template().to_string();
+        let mut instance = Instantiation {
+            ctx: &mut *ctx,
+            specializer: &mut specializer,
+            params: &params,
+            name,
+            template,
+            refusals: Vec::new(),
+            calls: Vec::new(),
+            types: HashMap::new(),
+        };
+        let made = instance.instantiate(generators, package, &bindings);
+        let Instantiation {
+            name,
+            template,
+            refusals: found,
+            calls,
+            ..
+        } = instance;
+        let made = made?;
+        specializer.settle(&key, made.is_some());
+        match made {
+            Some(op) => accepted.push(Accepted {
+                name,
+                template,
+                op,
+                calls,
+            }),
+            None => refusals.extend(found),
+        }
+    }
+    let module = generators.module();
+    let instances = rebuild_module(ctx, module, accepted, &mut refusals);
+    Ok(Elaborated {
+        module,
+        entries: entry_map,
+        instances,
+        refusals,
+    })
+}
+
+/// What the op walk makes of one op, by upstream's `processOp` dispatch
+/// (`Elaborator.cpp:1718`).
 enum Site {
-    /// The op stays as the generator holds it.
-    Kept,
-    /// A `kgen.call` the elaborator binds.
+    /// An op whose types and attributes close under the instance
+    /// (`processGenericOp`).
+    Generic,
+    /// A `kgen.call` the elaborator binds (`processCallOp`).
     Call(CallOp),
+    /// A `kgen.param_constant` holding a parameter expression
+    /// (`processParamConstantOp`).
+    Constant(ParamConstantOp),
+    /// A `kgen.param_assert` (`processParamAssertOp`).
+    Assert(ParamAssertOp),
+    /// A `pop.simd_shuffle`, whose mask closes to its lanes.
+    Shuffle(ShuffleOp),
+    /// A `mojito.pointer_convert`, which is `lit.ref_to_pointer` once its
+    /// types close to a reference and its own pointer.
+    PointerConvert,
     /// A `mojito.field_get`, which reads a field unless it names a value
     /// parameter of its receiver's struct.
     FieldGet(FieldGetOp),
@@ -414,9 +507,9 @@ struct Instantiation<'e, 'a> {
     /// Each call the instance makes of an instance, which takes its
     /// callee's type once the module is rebuilt.
     calls: Vec<(CallOp, String)>,
-    /// What each type a plain instance holds substitutes to: `None` when
-    /// it stays itself, else its refusal.
-    types: &'e mut HashMap<TypeHandle, Option<(Construct, String)>>,
+    /// What each type the instance's body holds closes to under its
+    /// bindings, or its refusal.
+    types: HashMap<TypeHandle, Result<TypeHandle, (Construct, String)>>,
 }
 
 /// An instance the elaborator made.
@@ -427,36 +520,16 @@ struct Accepted {
     calls: Vec<(CallOp, String)>,
 }
 
-/// What `mono`'s binding reads of a call, exported from its attributes and
-/// types.
-struct CallFacts {
-    receiver: Option<CallReceiver>,
-    /// Its compile-time arguments.
-    param_args: Vec<mojito_mir::mir::MirParamArg>,
-    /// The arguments the checker solved.
-    instantiated: Vec<TyArg>,
-    /// Its spelled receiver.
-    spelled: Option<Ty>,
-}
-
 impl Instantiation<'_, '_> {
-    /// The instance `key` of its template, demanded under `bindings`, as a
+    /// The instance of its template, demanded under `bindings`, as a
     /// detached `kgen.func`; `None` when it is refused, its refusals
     /// recorded.
     fn instantiate(
         &mut self,
         generators: &mut GeneratorModule<'_>,
         package: Option<&PackageBodies>,
-        key: &InstanceKey,
         bindings: &Bindings,
     ) -> Result<Option<Ptr<Operation>>, MonoError> {
-        if self.specializer.binds_parameters(key, bindings) {
-            self.refuse(
-                Construct::ParametricInstance,
-                format!("`{}` instantiates `{}`", self.name, self.template),
-            );
-            return Ok(None);
-        }
         let generator = match package {
             Some(bodies) => generators.materialize(self.ctx, bodies, &self.template),
             None => Ok(generators.function(&self.template)),
@@ -490,24 +563,31 @@ impl Instantiation<'_, '_> {
             );
         }
         let declaration = match self.specializer.declaration(&self.template).cloned() {
-            Some(declaration) => {
-                let bindings = self.specializer.instance_bindings(bindings);
-                Some(self.specializer.function_instance_declaration(
-                    &self.template,
-                    declaration,
-                    &bindings,
-                    &self.name,
-                )?)
-            }
+            Some(declaration) => match self.specializer.close_declaration(
+                &self.template,
+                declaration,
+                bindings,
+                &self.name,
+            )? {
+                Closed::Value(declaration) => Some(declaration),
+                Closed::Application(application) => {
+                    self.refuse(
+                        Construct::TypeApplication,
+                        format!("the declaration applies `{application}`"),
+                    );
+                    return Ok(None);
+                }
+            },
             None => None,
         };
         let error_slot = body
             .as_ref()
             .map_or(OptionalNumber::Absent, |body| body.error_slot.clone());
-        let instance = match self.instance_op(generator, declaration.as_ref(), error_slot) {
+        let instance = match self.instance_op(generator, declaration.as_ref(), error_slot, bindings)
+        {
             Ok(instance) => instance,
-            Err(detail) => {
-                self.refuse(Construct::GeneratorImport, detail);
+            Err((construct, detail)) => {
+                self.refuse(construct, detail);
                 return Ok(None);
             }
         };
@@ -520,35 +600,66 @@ impl Instantiation<'_, '_> {
         }
     }
 
-    /// Walk the ops the regions of `op` hold, each before its own regions:
-    /// bind each direct call, refuse each other construct, and refuse each
-    /// type the instance's substitution under `bindings` rewrites. A
-    /// refused op's regions are not walked: `mono` elaborates them only
-    /// once it has decided the op (the taken arm of a `comptime if`, each
-    /// iteration of a `comptime for`).
+    /// Walk the ops the regions of `op` hold, each before its own regions,
+    /// as upstream's `specializeGenerator` processes each op it lists
+    /// (`Elaborator.cpp:1914`): close each block argument's and each
+    /// result's type under `bindings`, then process the op by its kind:
+    /// close a parameter constant, decide an assertion, bind a direct call,
+    /// and refuse each other construct. A refused op's regions are not
+    /// walked: `mono` elaborates them only once it has decided the op (the
+    /// taken arm of a `comptime if`, each iteration of a `comptime for`),
+    /// nor is what follows a refused compile-time op one of whose arms may
+    /// leave its block.
     fn walk(&mut self, op: Ptr<Operation>, bindings: &Bindings) -> Result<(), MonoError> {
         let regions: Vec<_> = op.deref(self.ctx).regions().collect();
         for region in regions {
             let blocks: Vec<_> = region.deref(self.ctx).iter(self.ctx).collect();
             for block in blocks {
-                let arguments: Vec<TypeHandle> = block
-                    .deref(self.ctx)
-                    .arguments()
-                    .map(|argument| argument.get_type(self.ctx))
-                    .collect();
-                for ty in arguments {
-                    self.check_type(ty, bindings);
+                let arguments: Vec<Value> = block.deref(self.ctx).arguments().collect();
+                for argument in arguments {
+                    self.close_value_type(argument, bindings);
                 }
                 let ops: Vec<_> = block.deref(self.ctx).iter(self.ctx).collect();
                 for inner in ops {
-                    let results: Vec<TypeHandle> = inner.deref(self.ctx).result_types().collect();
-                    for ty in results {
-                        self.check_type(ty, bindings);
+                    let results: Vec<Value> = inner.deref(self.ctx).results().collect();
+                    for result in results {
+                        self.close_value_type(result, bindings);
                     }
                     match classify(self.ctx, self.params, inner) {
-                        Site::Kept => self.walk(inner, bindings)?,
+                        Site::Generic => {
+                            self.process_attributes(inner, bindings)?;
+                            self.walk(inner, bindings)?;
+                        }
                         Site::Call(call) => self.bind_call(call, bindings)?,
-                        Site::FieldGet(field) => self.check_field_get(field),
+                        Site::Constant(constant) => {
+                            if self.process_constant(constant, bindings)? {
+                                self.process_attributes(inner, bindings)?;
+                            }
+                        }
+                        Site::Assert(assert) => self.process_assert(assert, bindings)?,
+                        Site::Shuffle(shuffle) => {
+                            if self.process_shuffle(shuffle, bindings)? {
+                                self.process_attributes(inner, bindings)?;
+                            }
+                        }
+                        Site::PointerConvert => {
+                            self.process_attributes(inner, bindings)?;
+                            repick_pointer_conversion(self.ctx, inner);
+                        }
+                        Site::FieldGet(field) => {
+                            self.check_field_get(field);
+                            self.process_attributes(inner, bindings)?;
+                        }
+                        // What follows an undecided `comptime if` whose arm
+                        // may leave is undecided too: a taken arm that
+                        // leaves ends the block, which `mono` then never
+                        // elaborates.
+                        Site::Refused(construct @ Construct::ComptimeControl, detail) => {
+                            self.refuse(construct, detail);
+                            if may_leave(self.ctx, inner) {
+                                break;
+                            }
+                        }
                         Site::Refused(construct, detail) => self.refuse(construct, detail),
                     }
                 }
@@ -557,47 +668,274 @@ impl Instantiation<'_, '_> {
         Ok(())
     }
 
-    /// Refuse the type `handle` when the instance's substitution under
-    /// `bindings` rewrites it, as `mono` substitutes every type a body
-    /// holds: a generic struct's application named as its instance, or
-    /// any other type that does not stay itself.
-    fn check_type(&mut self, handle: TypeHandle, bindings: &Bindings) {
-        if let Some(rewritten) = self.types.get(&handle) {
-            if let Some((construct, detail)) = rewritten.clone() {
-                self.refuse(construct, detail);
-            }
-            return;
+    /// Close the type of `value` under `bindings`, as upstream's
+    /// `processGenericOp` concretizes every result and block-argument
+    /// type, or refuse it.
+    fn close_value_type(&mut self, value: Value, bindings: &Bindings) {
+        let handle = value.get_type(self.ctx);
+        match self.close_handle(handle, bindings) {
+            Ok(closed) if closed != handle => value.set_type(self.ctx, closed),
+            Ok(_) => {}
+            Err((construct, detail)) => self.refuse(construct, detail),
         }
-        let rewritten = match export_type(self.ctx, self.params, handle) {
-            Err(error) => Some((Construct::NotAGeneratorOp, error.disp(self.ctx).to_string())),
-            Ok(ty) => match self.specializer.substituted_type(&ty, bindings) {
-                Ok(substituted) if substituted == ty => None,
-                Ok(substituted) => {
-                    let construct =
-                        if names_struct_instance(&substituted) && !names_struct_instance(&ty) {
-                            Construct::StructInstanceType
-                        } else {
-                            Construct::SubstitutedType
-                        };
-                    Some((construct, format!("`{ty}` is `{substituted}`")))
+    }
+
+    /// The type `handle` closes to under `bindings`, as `mono` substitutes
+    /// every type a body holds, or its refusal: an application only
+    /// running answers, or a generic struct's application, which the
+    /// instance names as the struct's instance.
+    fn close_handle(
+        &mut self,
+        handle: TypeHandle,
+        bindings: &Bindings,
+    ) -> Result<TypeHandle, (Construct, String)> {
+        if let Some(closed) = self.types.get(&handle) {
+            return closed.clone();
+        }
+        let closed = match export_type(self.ctx, self.params, handle) {
+            Err(error) => Err((Construct::NotAGeneratorOp, error.disp(self.ctx).to_string())),
+            Ok(ty) => match self.specializer.close_type(&ty, bindings) {
+                Err(error) => Err((Construct::SubstitutedType, format!("`{ty}`: {error}"))),
+                Ok(Closed::Application(application)) => Err((
+                    Construct::TypeApplication,
+                    format!("`{ty}` applies `{application}`"),
+                )),
+                Ok(Closed::Value(closed)) if closed == ty => Ok(handle),
+                Ok(Closed::Value(closed))
+                    if names_struct_instance(&closed) && !names_struct_instance(&ty) =>
+                {
+                    Err((
+                        Construct::StructInstanceType,
+                        format!("`{ty}` is `{closed}`"),
+                    ))
                 }
-                Err(error) => Some((Construct::SubstitutedType, format!("`{ty}`: {error}"))),
+                Ok(Closed::Value(closed)) => import_type(self.ctx, &closed).map_err(|error| {
+                    (
+                        Construct::SubstitutedType,
+                        format!("`{ty}` is `{closed}`: {}", error.disp(self.ctx)),
+                    )
+                }),
             },
         };
-        self.types.insert(handle, rewritten.clone());
-        if let Some((construct, detail)) = rewritten {
-            self.refuse(construct, detail);
+        self.types.insert(handle, closed.clone());
+        closed
+    }
+
+    /// Close the `kgen.param_constant` `constant`'s value under `bindings`
+    /// and retype its result by it, as upstream's `processParamConstantOp`
+    /// does (`Elaborator.cpp:649`): `mono`'s answer for it, or a refusal of
+    /// a value only running an application answers, or one the instance
+    /// leaves open. Whether it closed.
+    fn process_constant(
+        &mut self,
+        constant: ParamConstantOp,
+        bindings: &Bindings,
+    ) -> Result<bool, MonoError> {
+        let ctx = &*self.ctx;
+        let Some(Ok(Const::Param(value))) = constant
+            .constant(ctx)
+            .map(|constant| export_constant(ctx, self.params, &constant))
+        else {
+            return Ok(true);
+        };
+        let result = constant.get_result(ctx);
+        let result_type = result.get_type(ctx);
+        let ty = export_type(ctx, self.params, result_type).ok();
+        let answer =
+            self.specializer
+                .close_constant(&self.template, &value, bindings, ty.as_ref())?;
+        let k = match answer {
+            Closed::Application(application) => {
+                self.refuse(
+                    Construct::ConstantApplication,
+                    format!("`kgen.param_constant` of `{value}` applies `{application}`"),
+                );
+                return Ok(false);
+            }
+            Closed::Value(None) => {
+                self.refuse(
+                    Construct::ParameterConstant,
+                    format!("`kgen.param_constant` of `{value}` stays open"),
+                );
+                return Ok(false);
+            }
+            Closed::Value(Some(k)) => k,
+        };
+        if let Some(ty) = &ty
+            && Specializer::constructs_constant(&k, ty)
+        {
+            self.refuse(
+                Construct::StructInstanceType,
+                format!("`kgen.param_constant` of `{value}` constructs `{ty}`"),
+            );
+            return Ok(false);
         }
+        match import_constant(self.ctx, &k, result_type) {
+            Ok(closed) => {
+                let retyped = closed.value.ty(self.ctx);
+                constant.set_constant(self.ctx, closed);
+                result.set_type(self.ctx, retyped);
+                Ok(true)
+            }
+            Err(error) => {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(
+                    Construct::ParameterConstant,
+                    format!("`kgen.param_constant` of `{value}` closes to `{k:?}`: {detail}"),
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// Close the `pop.simd_shuffle` `shuffle`'s mask under `bindings` to
+    /// its lanes, as `mono` closes a lane mask, or refuse one only running
+    /// an application answers. Whether it closed.
+    fn process_shuffle(
+        &mut self,
+        shuffle: ShuffleOp,
+        bindings: &Bindings,
+    ) -> Result<bool, MonoError> {
+        let ctx = &*self.ctx;
+        let mask = shuffle
+            .mask(ctx)
+            .map(|mask| export_mask(ctx, self.params, &mask));
+        let expr = match mask {
+            Some(Ok(LaneMask::Known(_))) => return Ok(true),
+            Some(Ok(LaneMask::Attribute(expr))) => expr,
+            Some(Err(error)) => {
+                let detail = error.disp(ctx).to_string();
+                self.refuse(Construct::NotAGeneratorOp, detail);
+                return Ok(false);
+            }
+            None => {
+                self.refuse(
+                    Construct::NotAGeneratorOp,
+                    "a `pop.simd_shuffle` without its mask".to_string(),
+                );
+                return Ok(false);
+            }
+        };
+        let lanes = match self
+            .specializer
+            .close_mask(&self.template, &expr, bindings)?
+        {
+            Closed::Value(Some(lanes)) => lanes,
+            Closed::Value(None) => {
+                self.refuse(
+                    Construct::ParameterAttribute,
+                    format!("`pop.simd_shuffle`'s `mask` holds `{expr}`"),
+                );
+                return Ok(false);
+            }
+            Closed::Application(application) => {
+                self.refuse(
+                    Construct::LaneMask,
+                    format!("`pop.simd_shuffle`'s `mask` applies `{application}`"),
+                );
+                return Ok(false);
+            }
+        };
+        match import_mask(self.ctx, &LaneMask::Known(lanes)) {
+            Ok(mask) => {
+                shuffle
+                    .get_operation()
+                    .deref_mut(self.ctx)
+                    .attributes
+                    .set(ATTR_KEY_MASK.clone(), mask);
+                Ok(true)
+            }
+            Err(error) => {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(Construct::ParameterAttribute, detail);
+                Ok(false)
+            }
+        }
+    }
+
+    /// Decide the `kgen.param_assert` `assert` under `bindings` and erase
+    /// it when it holds, as upstream's `processParamAssertOp` does
+    /// (`Elaborator.cpp:265`); one that fails fails the instance.
+    fn process_assert(
+        &mut self,
+        assert: ParamAssertOp,
+        bindings: &Bindings,
+    ) -> Result<(), MonoError> {
+        let ctx = &*self.ctx;
+        let cond = assert
+            .cond(ctx)
+            .map(|cond| export_const(ctx, self.params, &cond));
+        let message = assert
+            .message(ctx)
+            .map(|message| export_constant(ctx, self.params, &message))
+            .transpose();
+        let (Some(Ok(cond)), Ok(message)) = (cond, message) else {
+            self.refuse(
+                Construct::NotAGeneratorOp,
+                "a `kgen.param_assert` whose condition or message does not export".to_string(),
+            );
+            return Ok(());
+        };
+        match self.specializer.decide_assertion(
+            &self.template,
+            &cond,
+            message.as_ref(),
+            bindings,
+        )? {
+            Closed::Value(()) => Operation::erase(assert.get_operation(), self.ctx),
+            Closed::Application(application) => self.refuse(
+                Construct::ConstantApplication,
+                format!("`kgen.param_assert` applies `{application}`"),
+            ),
+        }
+        Ok(())
     }
 
     /// The detached `kgen.func` of the instance, whose body is
     /// `generator`'s cloned, declared by `declaration` when its template
-    /// has one, with the error slot `error_slot`.
+    /// has one, with the error slot `error_slot`, each type of its
+    /// generator's `functionType` closed under `bindings`; the refusal of
+    /// one that does not close.
     fn instance_op(
         &mut self,
         generator: Ptr<Operation>,
         declaration: Option<&mojito_mir::mir::MirFunctionDeclaration>,
         error_slot: OptionalNumber,
+        bindings: &Bindings,
+    ) -> Result<Ptr<Operation>, (Construct, String)> {
+        let Some(generator_values) = function_type(self.ctx, generator) else {
+            return Err((
+                Construct::GeneratorImport,
+                format!("`{}` has no `functionType`", self.template),
+            ));
+        };
+        let (inputs, results) = generator_values
+            .deref(self.ctx)
+            .downcast_ref::<FunctionType>()
+            .map_or_else(Default::default, |values| {
+                (values.arg_types(), values.res_types())
+            });
+        let inputs = inputs
+            .into_iter()
+            .map(|input| self.close_handle(input, bindings))
+            .collect::<Result<Vec<_>, _>>()?;
+        let results = results
+            .into_iter()
+            .map(|result| self.close_handle(result, bindings))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.instance_func(generator, declaration, error_slot, inputs, results)
+            .map_err(|detail| (Construct::GeneratorImport, detail))
+    }
+
+    /// The detached `kgen.func` of [`Self::instance_op`], over the closed
+    /// `inputs` and `results` of its generator's `functionType`.
+    fn instance_func(
+        &mut self,
+        generator: Ptr<Operation>,
+        declaration: Option<&mojito_mir::mir::MirFunctionDeclaration>,
+        error_slot: OptionalNumber,
+        inputs: Vec<TypeHandle>,
+        results: Vec<TypeHandle>,
     ) -> Result<Ptr<Operation>, String> {
         let ctx = &mut *self.ctx;
         let detail = |error: mojito_dialect::pliron::result::Error, ctx: &Context| {
@@ -606,14 +944,8 @@ impl Instantiation<'_, '_> {
         let generator_op = Operation::get_op::<GeneratorOp>(generator, ctx)
             .ok_or_else(|| format!("`{}` is no generator", self.template))?;
         let symbol = generator_op.get_symbol_name(ctx);
-        let generator_values = function_type(ctx, generator)
-            .ok_or_else(|| format!("`{}` has no `functionType`", self.template))?;
         let values = match declaration {
             Some(declaration) => {
-                let inputs = generator_values
-                    .deref(ctx)
-                    .downcast_ref::<FunctionType>()
-                    .map_or_default(FunctionType::arg_types);
                 let result = import_type(
                     ctx,
                     &mojito_mir::mir::Signature::of(Some(declaration)).ret_ty(),
@@ -621,7 +953,7 @@ impl Instantiation<'_, '_> {
                 .map_err(|error| detail(error, ctx))?;
                 FunctionType::get(ctx, inputs, vec![result]).into()
             }
-            None => generator_values,
+            None => FunctionType::get(ctx, inputs, results).into(),
         };
         let (signature, declared, extra) = match declaration {
             Some(declaration) => {
@@ -732,50 +1064,30 @@ impl Instantiation<'_, '_> {
                 .map(|value| (value, Some(value) == out)),
             None => None,
         };
-        let exported = self.call_facts(receiver, &callee, &gap);
-        let CallFacts {
-            receiver,
-            param_args,
-            instantiated,
-            spelled,
-        } = match exported {
+        let facts = match self.call_facts(receiver, &callee, &gap) {
             Ok(facts) => facts,
             Err(detail) => {
                 self.refuse(Construct::NotAGeneratorOp, detail);
                 return Ok(());
             }
         };
-        // A binding reads its types as the instance's substitution leaves
-        // them, which `mono` makes before it binds.
-        let substituted = receiver
-            .iter()
-            .map(|receiver| &receiver.ty)
-            .chain(spelled.iter())
-            .chain(instantiated.iter().filter_map(|argument| match argument {
-                TyArg::Ty(ty) => Some(ty),
-                _ => None,
-            }))
-            .find_map(|ty| {
-                self.specializer.substituted_type(ty, bindings).map_or_else(
-                    |_| Some((ty.clone(), None)),
-                    |substituted| (substituted != *ty).then(|| (ty.clone(), Some(substituted))),
-                )
-            });
-        if let Some((ty, substituted)) = substituted {
-            let construct = match &substituted {
-                Some(substituted)
-                    if names_struct_instance(substituted) && !names_struct_instance(&ty) =>
-                {
-                    Construct::StructInstanceType
-                }
-                _ => Construct::SubstitutedType,
-            };
-            self.refuse(
-                construct,
-                format!("`kgen.call` of `{}` binds `{ty}`", callee.symbol),
-            );
-            return Ok(());
-        }
+        // A binding reads the call's facts as the instance closes them,
+        // which `mono` does before it binds.
+        let facts = match self.specializer.close_call_facts(
+            &self.template,
+            &callee.symbol,
+            facts,
+            bindings,
+        )? {
+            Closed::Value(facts) => facts,
+            Closed::Application(application) => {
+                self.refuse(
+                    Construct::CallApplication,
+                    format!("`kgen.call` of `{}` applies `{application}`", callee.symbol),
+                );
+                return Ok(());
+            }
+        };
         // `mono` drops the operands a callee's removed arguments took from
         // every direct call of it, and what computed them.
         if self.specializer.removes_arguments(&callee.symbol) {
@@ -784,14 +1096,9 @@ impl Instantiation<'_, '_> {
                 format!("`kgen.call` of `{}`", callee.symbol),
             );
         }
-        let binding = self.specializer.bind_direct_call(
-            &self.template,
-            &callee.symbol,
-            receiver.as_ref(),
-            &param_args,
-            &instantiated,
-            spelled.as_ref(),
-        )?;
+        let binding = self
+            .specializer
+            .bind_direct_call(&self.template, &callee.symbol, &facts)?;
         match binding {
             DirectBinding::Application => self.refuse(
                 Construct::CallApplication,
@@ -850,6 +1157,97 @@ impl Instantiation<'_, '_> {
             instantiated,
             spelled,
         })
+    }
+
+    /// Close each attribute of `op` that still holds a parameter or a
+    /// compile-time application once its processor has run, as upstream's
+    /// `processGenericOp` concretizes every attribute an op holds
+    /// (`Elaborator.cpp:327`): a `kgen.param_expr` that is not closed or
+    /// applies a function is closed as `mono` closes the op's property
+    /// ([`Specializer::close_attribute`]) and set back by the op's own
+    /// rule. One only running an application answers, one left open, one
+    /// no rule sets back, and a type the instance's substitution under
+    /// `bindings` rewrites are refused.
+    fn process_attributes(
+        &mut self,
+        op: Ptr<Operation>,
+        bindings: &Bindings,
+    ) -> Result<(), MonoError> {
+        let mut open = Vec::new();
+        let mut types = Vec::new();
+        let mut unexported = Vec::new();
+        for (key, attribute) in &op.deref(self.ctx).attributes.0 {
+            if let Some(attribute) = attribute.downcast_ref::<ParamAttr>() {
+                match export_param(self.ctx, self.params, attribute) {
+                    Ok(expr) if expr.is_closed() && !applies(&expr) => {}
+                    Ok(expr) => open.push((key.clone(), expr)),
+                    Err(error) => {
+                        unexported.push(format!("`{key}`: {}", error.disp(self.ctx)));
+                    }
+                }
+            } else if let Some(attribute) = attribute.downcast_ref::<TypeAttr>() {
+                types.push((key.clone(), attribute.get_type(self.ctx)));
+            }
+        }
+        for detail in unexported {
+            self.refuse(Construct::NotAGeneratorOp, detail);
+        }
+        let name = Operation::get_opid(op, self.ctx).to_string();
+        let indexed = Operation::is_op::<StructGepOp>(op, self.ctx)
+            || Operation::is_op::<VariantBitcastOp>(op, self.ctx);
+        for (key, expr) in open {
+            if indexed && key == ATTR_KEY_INDEX {
+                match self.specializer.close_index(&expr, bindings) {
+                    Closed::Value(Some(index)) => {
+                        set_gep_index(self.ctx, op, GepIndex::Known(index as u64));
+                    }
+                    Closed::Value(None) => self.refuse(
+                        Construct::ParameterAttribute,
+                        format!("`{name}`'s `{key}` holds `{expr}`"),
+                    ),
+                    Closed::Application(application) => self.refuse(
+                        Construct::ConstantApplication,
+                        format!("`{name}`'s `{key}` applies `{application}`"),
+                    ),
+                }
+                continue;
+            }
+            let closed =
+                self.specializer
+                    .close_attribute(&self.template, Const::Param(expr), bindings)?;
+            let refusal = match closed {
+                Closed::Application(application) => Some((
+                    Construct::ConstantApplication,
+                    format!("`{name}`'s `{key}` applies `{application}`"),
+                )),
+                Closed::Value(Const::Param(open)) => Some((
+                    Construct::ParameterAttribute,
+                    format!("`{name}`'s `{key}` holds `{open}`"),
+                )),
+                Closed::Value(k) => {
+                    set_closed_attribute(self.ctx, op, &key, &k)
+                        .err()
+                        .map(|detail| {
+                            (
+                                Construct::ParameterAttribute,
+                                format!("`{name}`'s `{key}` closes to `{k:?}`: {detail}"),
+                            )
+                        })
+                }
+            };
+            if let Some((construct, detail)) = refusal {
+                self.refuse(construct, detail);
+            }
+        }
+        for (key, ty) in types {
+            if self.close_handle(ty, bindings) != Ok(ty) {
+                self.refuse(
+                    Construct::ParameterAttribute,
+                    format!("`{name}`'s `{key}` holds `{}`", ty.disp(self.ctx)),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Refuse a `mojito.field_get` that reads a value parameter of its
@@ -1058,6 +1456,24 @@ fn locate_unlocated(ctx: &Context, op: Ptr<Operation>, own: Option<&Location>) {
     }
 }
 
+/// Whether an op the regions of `op` hold may leave the block `op` sits
+/// in: a return, a raise, a loop's break or continue, or an unreachable.
+fn may_leave(ctx: &Context, op: Ptr<Operation>) -> bool {
+    nested_ops(ctx, op).into_iter().any(|inner| {
+        matches!(
+            Operation::get_opid(inner, ctx).to_string().as_str(),
+            "hlcf.return"
+                | "hlcf.break"
+                | "hlcf.continue"
+                | "hlcf.unreachable"
+                | "hlcf.comptime_for_break"
+                | "hlcf.comptime_for_continue"
+                | "lit.try_raise"
+                | "lit.error_return"
+        )
+    })
+}
+
 /// Every op `op` holds, below it, each before the ops its regions hold.
 fn nested_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
     let mut found = Vec::new();
@@ -1121,7 +1537,6 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         | "pop.array_gep"
         | "pop.pointer_bitcast"
         | "lit.ref_to_pointer"
-        | "mojito.pointer_convert"
         | "mojito.store_to_mem"
         | "mojito.literal_materialize"
         | "kgen.is_run_in_comptime_interpreter"
@@ -1142,31 +1557,23 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         | "pop.atomic_cmpxchg"
         | "pop.fence"
         | "pop.external_call"
-        | "pop.call_llvm_intrinsic" => Site::Kept,
+        | "pop.call_llvm_intrinsic"
+        | "pop.global_constant" => Site::Generic,
         "kgen.call" => Operation::get_op::<CallOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Call),
         "mojito.field_get" => Operation::get_op::<FieldGetOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::FieldGet),
         "kgen.param_constant" => classify_constant(ctx, params, op, &name),
-        "pop.global_constant" => refused(Construct::ParameterConstant),
-        "pop.simd_shuffle" => {
-            let templated = Operation::get_op::<ShuffleOp>(op, ctx)
-                .and_then(|shuffle| shuffle.mask(ctx))
-                .is_none_or(|mask| {
-                    !matches!(export_mask(ctx, params, &mask), Ok(LaneMask::Known(_)))
-                });
-            if templated {
-                refused(Construct::LaneMask)
-            } else {
-                Site::Kept
-            }
-        }
+        "mojito.pointer_convert" => Site::PointerConvert,
+        "pop.simd_shuffle" => Operation::get_op::<ShuffleOp>(op, ctx)
+            .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Shuffle),
         "hlcf.comptime_if"
         | "hlcf.comptime_yield"
         | "hlcf.comptime_for"
         | "hlcf.comptime_for_break"
         | "hlcf.comptime_for_continue" => refused(Construct::ComptimeControl),
-        "kgen.param_assert" => refused(Construct::ComptimeAssert),
+        "kgen.param_assert" => Operation::get_op::<ParamAssertOp>(op, ctx)
+            .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Assert),
         "kgen.rebind" => refused(Construct::Rebind),
         "kgen.call_indirect" => refused(Construct::CallIndirect),
         "kgen.call_param" => refused(Construct::CallWitness),
@@ -1182,7 +1589,7 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
             if operates_on_struct(ctx, params, op) {
                 refused(Construct::OperatorOnStruct)
             } else {
-                Site::Kept
+                Site::Generic
             }
         }
         _ => refused(Construct::NotAGeneratorOp),
@@ -1190,16 +1597,19 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
 }
 
 /// What the elaborator makes of the `kgen.param_constant` `op`, named
-/// `name`: a closed constant stays; one naming a function, a parameter
-/// expression, or an application is refused.
+/// `name`: a closed constant stays, a parameter expression is closed, and
+/// one naming a function is refused.
 fn classify_constant(
     ctx: &Context,
     params: &ExportContext,
     op: Ptr<Operation>,
     name: &str,
 ) -> Site {
-    let constant = Operation::get_op::<ParamConstantOp>(op, ctx)
-        .and_then(|constant| constant.constant(ctx))
+    let Some(constant_op) = Operation::get_op::<ParamConstantOp>(op, ctx) else {
+        return Site::Refused(Construct::NotAGeneratorOp, format!("`{name}`"));
+    };
+    let constant = constant_op
+        .constant(ctx)
         .map(|constant| export_constant(ctx, params, &constant));
     match constant {
         Some(Ok(Const::Function(symbol))) => {
@@ -1208,23 +1618,96 @@ fn classify_constant(
         Some(Ok(Const::FunctionInstance { .. })) => {
             Site::Refused(Construct::FunctionValue, format!("`{name}`"))
         }
-        Some(Ok(Const::Param(expr))) if matches!(expr.kind(), ParamKind::Apply { .. }) => {
-            Site::Refused(
-                Construct::ConstantApplication,
-                format!("`{name}` of `{expr}`"),
-            )
-        }
-        Some(Ok(Const::Param(expr))) => Site::Refused(
-            Construct::ParameterConstant,
-            format!("`{name}` of `{expr}`"),
-        ),
-        Some(Ok(_)) => Site::Kept,
+        Some(Ok(Const::Param(_))) => Site::Constant(constant_op),
+        Some(Ok(_)) => Site::Generic,
         Some(Err(error)) => Site::Refused(Construct::NotAGeneratorOp, error.disp(ctx).to_string()),
         None => Site::Refused(
             Construct::NotAGeneratorOp,
             format!("`{name}` without a value"),
         ),
     }
+}
+
+/// Set the closed `k` on `op` as its attribute under `key`, by the rule
+/// the op's importer spells it with: an atomic ordering, a synchronization
+/// scope, fast-math flags, or a global constant's value. Answers why when
+/// no rule sets it back.
+fn set_closed_attribute(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    key: &Identifier,
+    k: &Const,
+) -> Result<(), String> {
+    let shown = |error: mojito_dialect::pliron::result::Error| error.disp(ctx).to_string();
+    let ordering_form = if *key == ATTR_KEY_FAILURE_ORDERING {
+        Some(&ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM)
+    } else if *key == ATTR_KEY_ORDERING || *key == ATTR_KEY_SUCCESS_ORDERING {
+        Some(&ATTR_KEY_MOJITO_ORDERING_FORM)
+    } else {
+        None
+    };
+    if let Some(form) = ordering_form {
+        let ordering = Ordering::import(ctx, k).map_err(shown)?;
+        clear_attribute(ctx, op, form);
+        set_ordering(ctx, op, key, form, ordering);
+    } else if *key == ATTR_KEY_SYNCSCOPE {
+        let scope = import_syncscope(ctx, k).map_err(shown)?;
+        clear_attribute(ctx, op, &ATTR_KEY_MOJITO_SYNCSCOPE_FORM);
+        set_syncscope(ctx, op, scope);
+    } else if *key == ATTR_KEY_FASTMATH {
+        let flags = import_constant(ctx, k, DeferredType::get(ctx).into()).map_err(shown)?;
+        clear_attribute(ctx, op, &ATTR_KEY_MOJITO_FASTMATH_FORM);
+        set_fastmath(ctx, op, flags);
+    } else if let Some(global) = Operation::get_op::<GlobalConstantOp>(op, ctx)
+        && *key == ATTR_KEY_VALUE
+    {
+        let ty = global.get_result(ctx).get_type(ctx);
+        global.set_constant(
+            ctx,
+            GlobalConstantOp::import_value(ctx, k, ty).map_err(shown)?,
+        );
+    } else {
+        return Err("no rule sets it back on its op".to_string());
+    }
+    Ok(())
+}
+
+/// Replace the `mojito.pointer_convert` `op` with the op the importer's
+/// rule picks for its closed types ([`pointer_conversion`]), keeping its
+/// result's name and its location: `lit.ref_to_pointer` from a reference
+/// to its own pointer.
+fn repick_pointer_conversion(ctx: &mut Context, op: Ptr<Operation>) {
+    let (operand, result) = {
+        let operation = op.deref(ctx);
+        match (operation.operands().next(), operation.results().next()) {
+            (Some(operand), Some(result)) => (operand, result),
+            _ => return,
+        }
+    };
+    let picked = pointer_conversion(ctx, operand, result.get_type(ctx));
+    if Operation::get_op::<PointerConvertOp>(picked, ctx).is_some() {
+        Operation::erase(picked, ctx);
+        return;
+    }
+    let location = op.deref(ctx).loc().clone();
+    picked.deref_mut(ctx).set_loc(location);
+    picked.insert_before(ctx, op);
+    let replacement = picked.deref(ctx).get_result(0);
+    replacement.set_name(ctx, result.given_name(ctx));
+    result.replace_all_uses_with(ctx, &replacement);
+    Operation::erase(op, ctx);
+}
+
+/// Remove the attribute `op` holds under `key`, if any.
+fn clear_attribute(ctx: &Context, op: Ptr<Operation>, key: &Identifier) {
+    op.deref_mut(ctx).attributes.0.remove(key);
+}
+
+/// Whether `expr` applies a function anywhere below.
+fn applies(expr: &ParamExpr) -> bool {
+    let mut applies = false;
+    expr.visit(&mut |node| applies |= matches!(node.kind(), ParamKind::Apply { .. }));
+    applies
 }
 
 /// Whether `ty` names a generic struct's instance, whose symbol spells

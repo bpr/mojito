@@ -1,12 +1,19 @@
 //! What the elaborator over `kgen.generator` ops (`native::elaborate`)
 //! asks of the specializer beside its worklist: an instance begun and
-//! settled outside [`Specializer::materialize`], whether it binds a
-//! parameter, and a direct call bound and its instance demanded from the
-//! facts a `kgen.call` holds.
+//! settled outside [`Specializer::materialize`], each parameter use of a
+//! cloned body closed under the instance, and a direct call bound and its
+//! instance demanded from the facts a `kgen.call` holds.
+//!
+//! Each use is closed by the code `mono` closes it with, as upstream's
+//! elaborator has one evaluator (`IREvaluator::concretizeParameterExpr`)
+//! for every op it processes. Nothing is run: a closing that would run a
+//! compile-time application holds it instead ([`Closed::Application`]).
 
-use super::specializer::declared_operator_receiver;
+use super::gather;
+use super::specializer::{application_text, declared_operator_receiver};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::types::{FieldIndex, LaneMask};
 
 /// What binding a direct call came to ([`Specializer::bind_direct_call`]).
 pub(in crate::native) enum DirectBinding {
@@ -17,6 +24,26 @@ pub(in crate::native) enum DirectBinding {
     /// Binding met a compile-time application nothing has run yet, which
     /// only `mono` answers today: no instance is demanded.
     Application,
+}
+
+/// A use closed under an instance, or the compile-time application only
+/// running answers, which the closing held.
+pub(in crate::native) enum Closed<T> {
+    Value(T),
+    /// The application, as text.
+    Application(String),
+}
+
+/// What a direct call holds for its binding, closed under the instance
+/// it is bound in ([`Specializer::close_call_facts`]).
+pub(in crate::native) struct CallFacts {
+    pub(in crate::native) receiver: Option<CallReceiver>,
+    /// Its compile-time arguments.
+    pub(in crate::native) param_args: Vec<mojito_mir::mir::MirParamArg>,
+    /// The arguments the checker solved.
+    pub(in crate::native) instantiated: Vec<TyArg>,
+    /// Its spelled receiver.
+    pub(in crate::native) spelled: Option<Ty>,
 }
 
 /// Whether an operator over a `ty` operand, a reference's referent
@@ -35,14 +62,17 @@ impl InstanceKey {
 impl Specializer<'_> {
     /// Begin the instance `key` outside [`Self::materialize`]: it is
     /// active, the calls bound in it bind under `bindings`, and the
-    /// instances they demand are its references.
-    pub(in crate::native) fn begin(&mut self, key: &InstanceKey, bindings: &Bindings) {
+    /// instances they demand are its references. Answers the bindings its
+    /// body substitutes under, as `materialize` substitutes it.
+    pub(in crate::native) fn begin(&mut self, key: &InstanceKey, bindings: &Bindings) -> Bindings {
         let index = self.instance_index[key];
         self.states[index] = InstanceState::Active;
         self.reference_frames.push(Vec::new());
-        self.enclosing.clone_from(bindings);
+        let body = self.body_bindings(key, bindings);
+        self.enclosing.clone_from(&body);
         self.constant_values.clear();
         self.callable_targets.clear();
+        body
     }
 
     /// Settle the instance `key` begun by [`Self::begin`]: completed when
@@ -55,25 +85,6 @@ impl Specializer<'_> {
         } else {
             InstanceState::Failed
         };
-    }
-
-    /// Whether the instance `key`, demanded under `bindings`, binds a
-    /// parameter or removes one: one whose name spells arguments, an owner,
-    /// or the generator without its unused arguments, or whose bindings
-    /// bind a binder or a receiver.
-    pub(in crate::native) fn binds_parameters(
-        &self,
-        key: &InstanceKey,
-        bindings: &Bindings,
-    ) -> bool {
-        !key.arguments.is_empty()
-            || key.owner.is_some()
-            || key.reduced
-            || !bindings.types.is_empty()
-            || !bindings.values.is_empty()
-            || bindings.self_instance.is_some()
-            || !self.removed_params(&key.template, key.reduced).is_empty()
-            || self.instance_name(key) != key.template
     }
 
     /// Whether `name` has a body the elaboration can instantiate: the
@@ -92,16 +103,6 @@ impl Specializer<'_> {
         dest: Option<&Ty>,
     ) -> bool {
         self.value_param_constant(receiver, field, dest).is_some()
-    }
-
-    /// `ty` as the instance `bindings` stand for substitutes it, as `mono`
-    /// substitutes every type a body holds.
-    pub(in crate::native) fn substituted_type(
-        &self,
-        ty: &Ty,
-        bindings: &Bindings,
-    ) -> Result<Ty, MonoError> {
-        substitute_ty(ty, &self.instance_bindings(bindings))
     }
 
     /// Whether the generator `callee` removed an unused argument, whose
@@ -140,28 +141,21 @@ impl Specializer<'_> {
         &mut self,
         owner: &str,
         callee: &str,
-        receiver: Option<&CallReceiver>,
-        param_args: &[mojito_mir::mir::MirParamArg],
-        instantiated: &[TyArg],
-        static_receiver: Option<&Ty>,
+        facts: &CallFacts,
     ) -> Result<DirectBinding, MonoError> {
-        let outer = std::mem::take(&mut *self.applications.pending.borrow_mut());
-        let inferred = self.infer_call(
-            owner,
-            callee,
-            receiver,
-            param_args,
-            instantiated,
-            Some(&self.enclosing),
-            static_receiver,
-        );
-        let pending = {
-            let mut pending = self.applications.pending.borrow_mut();
-            let met = !pending.is_empty();
-            *pending = outer;
-            met
-        };
-        if pending {
+        let enclosing = self.enclosing.clone();
+        let (inferred, held) = self.holding_applications(|this| {
+            this.infer_call(
+                owner,
+                callee,
+                facts.receiver.as_ref(),
+                &facts.param_args,
+                &facts.instantiated,
+                Some(&enclosing),
+                facts.spelled.as_ref(),
+            )
+        });
+        if held.is_some() {
             return Ok(DirectBinding::Application);
         }
         let (target, bindings, arguments) = inferred?;
@@ -169,4 +163,306 @@ impl Specializer<'_> {
         let instance = self.enqueue(&target, bindings, arguments)?;
         Ok(DirectBinding::Bound { instance, reduced })
     }
+
+    /// `ty` closed under the instance `bindings` stand for, as `mono`
+    /// substitutes every type a body holds: each conformance it asks
+    /// answered, then substituted.
+    ///
+    /// # Errors
+    ///
+    /// The substitution's failure.
+    pub(in crate::native) fn close_type(
+        &mut self,
+        ty: &Ty,
+        bindings: &Bindings,
+    ) -> Result<Closed<Ty>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        let (closed, held) = self.holding_applications(|this| {
+            close_ty(ty, &bindings, &|subject, trait_name| {
+                this.subject_conforms(subject, trait_name, &bindings)
+            })
+        });
+        held.map_or_else(
+            || closed.map(Closed::Value),
+            |held| Ok(Closed::Application(held)),
+        )
+    }
+
+    /// The parameter constant `value` of `template`, read at the type `ty`,
+    /// closed under the instance `bindings` stand for, as `mono` answers
+    /// it: `None` inside when the instance leaves it open.
+    ///
+    /// # Errors
+    ///
+    /// The instance's failure: a rebind whose types disagree, a query
+    /// with no answer.
+    pub(in crate::native) fn close_constant(
+        &mut self,
+        template: &str,
+        value: &ParamExpr,
+        bindings: &Bindings,
+        ty: Option<&Ty>,
+    ) -> Result<Closed<Option<Const>>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        let (constant, held) = self.holding_applications(|this| {
+            this.answer_conformance_subjects(template, value, &bindings)?;
+            this.judge_param_rebinds(template, value, &bindings)?;
+            let value = this.applied(template, value, &bindings)?;
+            this.param_constant(&value, &bindings, ty)
+        });
+        held.map_or_else(
+            || constant.map(Closed::Value),
+            |held| Ok(Closed::Application(held)),
+        )
+    }
+
+    /// The declaration of the instance `name` of `template` from the
+    /// template's `declaration` under `bindings`, as `mono` declares it.
+    ///
+    /// # Errors
+    ///
+    /// The substitution's failure.
+    pub(in crate::native) fn close_declaration(
+        &mut self,
+        template: &str,
+        declaration: MirFunctionDeclaration,
+        bindings: &Bindings,
+        name: &str,
+    ) -> Result<Closed<MirFunctionDeclaration>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        let (closed, held) = self.holding_applications(|this| {
+            this.function_instance_declaration(template, declaration, &bindings, name)
+        });
+        held.map_or_else(
+            || closed.map(Closed::Value),
+            |held| Ok(Closed::Application(held)),
+        )
+    }
+
+    /// The property `constant` of an op in `template`, closed under the
+    /// instance `bindings` stand for, as `mono` closes an op's index,
+    /// fast-math flags, ordering, scope, or intrinsic name.
+    ///
+    /// # Errors
+    ///
+    /// The instance's failure: a value it cannot compute.
+    pub(in crate::native) fn close_attribute(
+        &mut self,
+        template: &str,
+        mut constant: Const,
+        bindings: &Bindings,
+    ) -> Result<Closed<Const>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        let (closed, held) = self
+            .holding_applications(|this| this.close_property(template, &mut constant, &bindings));
+        held.map_or_else(
+            || closed.map(|()| Closed::Value(constant)),
+            |held| Ok(Closed::Application(held)),
+        )
+    }
+
+    /// The field or alternative index `index` of an op in the instance
+    /// `bindings` stand for, as `mono` closes a `kgen.struct_gep`'s or a
+    /// `pop.variant_bitcast`'s: `None` inside when the instance leaves it
+    /// open.
+    pub(in crate::native) fn close_index(
+        &mut self,
+        index: &ParamExpr,
+        bindings: &Bindings,
+    ) -> Closed<Option<usize>> {
+        let bindings = self.instance_bindings(bindings);
+        let mut closed = FieldIndex::Expr(index.clone());
+        let ((), held) = self.holding_applications(|_| close_field_index(&mut closed, &bindings));
+        match (held, closed) {
+            (Some(held), _) => Closed::Application(held),
+            (None, FieldIndex::Known(index)) => Closed::Value(Some(index)),
+            (None, FieldIndex::Expr(_)) => Closed::Value(None),
+        }
+    }
+
+    /// The lanes of a `pop.simd_shuffle`'s `mask` in `template`, closed
+    /// under the instance `bindings` stand for, as `mono` closes a lane
+    /// mask: `None` inside when the instance leaves it open.
+    ///
+    /// # Errors
+    ///
+    /// A mask that closes to no list of indices.
+    pub(in crate::native) fn close_mask(
+        &mut self,
+        template: &str,
+        mask: &ParamExpr,
+        bindings: &Bindings,
+    ) -> Result<Closed<Option<Vec<usize>>>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        let mut closed = LaneMask::Attribute(mask.clone());
+        let ((), held) = self.holding_applications(|_| close_lane_mask(&mut closed, &bindings));
+        if let Some(held) = held {
+            return Ok(Closed::Application(held));
+        }
+        let lanes = match &closed {
+            LaneMask::Known(lanes) => Some(lanes.clone()),
+            LaneMask::Attribute(value) => value
+                .as_constant()
+                .map(gather::mask_lanes)
+                .transpose()
+                .map_err(|message| MonoError {
+                kind: MonoErrorKind::Instantiation,
+                ..self.error(Some(template), message)
+            })?,
+        };
+        Ok(Closed::Value(lanes))
+    }
+
+    /// Whether the closed constant `k` at the type `ty` is built at run
+    /// time, as `mono` builds a reflected name list read at an `Array`.
+    pub(in crate::native) fn constructs_constant(k: &Const, ty: &Ty) -> bool {
+        constructed_parameter_constant(k, ty).is_some()
+    }
+
+    /// Decide the `comptime assert` of `template` whose condition is
+    /// `cond`, under the instance `bindings` stand for, as `mono` decides
+    /// it: `Value(())` when it holds.
+    ///
+    /// # Errors
+    ///
+    /// A failed assertion, `constraint failed: MESSAGE`, as `mono` reports
+    /// it, with `message` closed; a condition the instance does not decide.
+    pub(in crate::native) fn decide_assertion(
+        &mut self,
+        template: &str,
+        cond: &Const,
+        message: Option<&Const>,
+        bindings: &Bindings,
+    ) -> Result<Closed<()>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        let (holds, held) = self.holding_applications(|this| {
+            if this.decide_comptime_test(template, cond, &bindings)? {
+                return Ok::<_, MonoError>(None);
+            }
+            let message = match message {
+                Some(Const::Param(expression)) => {
+                    this.assertion_message(template, expression, &bindings)?
+                }
+                Some(Const::Str(message)) => message.clone(),
+                _ => String::new(),
+            };
+            Ok(Some(message))
+        });
+        if let Some(held) = held {
+            return Ok(Closed::Application(held));
+        }
+        match holds? {
+            None => Ok(Closed::Value(())),
+            Some(message) => Err(MonoError {
+                kind: MonoErrorKind::Instantiation,
+                ..self.error(Some(template), format!("constraint failed: {message}"))
+            }),
+        }
+    }
+
+    /// The facts of a direct call of `callee` in `template` closed under
+    /// the instance `bindings` stand for, as `mono` closes a call before
+    /// binding it: each argument binding a parameter `callee` removed that
+    /// has no value erased, each type substituted, each solved argument and
+    /// each compile-time argument closed, its conformance queries answered.
+    ///
+    /// # Errors
+    ///
+    /// The substitution's failure.
+    pub(in crate::native) fn close_call_facts(
+        &mut self,
+        template: &str,
+        callee: &str,
+        mut facts: CallFacts,
+        bindings: &Bindings,
+    ) -> Result<Closed<CallFacts>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        if let Some(declaration) = self.declarations.get(callee) {
+            self.erase_valueless_call_arguments(
+                callee,
+                &declaration.param_decls,
+                &mut facts.instantiated,
+                facts.spelled.as_mut(),
+                &bindings,
+            );
+        }
+        let (closed, held) = self.holding_applications(|this| {
+            let conforms = |subject: &ParamExpr, trait_name: &str| {
+                this.subject_conforms(subject, trait_name, &bindings)
+            };
+            let receiver = facts
+                .receiver
+                .map(|receiver| {
+                    close_ty(&receiver.ty, &bindings, &conforms)
+                        .map(|ty| CallReceiver { ty, ..receiver })
+                })
+                .transpose()?;
+            let spelled = facts
+                .spelled
+                .map(|ty| close_ty(&ty, &bindings, &conforms))
+                .transpose()?;
+            let instantiated = facts
+                .instantiated
+                .iter()
+                .map(|argument| {
+                    substitute_arg(&answer_arg_conformances(argument, &conforms)?, &bindings)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut param_args = facts.param_args;
+            for argument in &mut param_args {
+                if let Some(expr) = &argument.expr {
+                    let expr = ParamContext::detached()
+                        .answer_conformances(expr, &mut |subject, trait_name| {
+                            this.subject_conforms(subject, trait_name, &bindings)
+                        })
+                        .unwrap_or_else(|_| expr.clone());
+                    argument.expr = Some(match symbolic::closed_argument(&expr, &bindings) {
+                        Ok(closed) if symbolic::is_closed_residual(&closed) => closed,
+                        _ => this.applied(template, &expr, &bindings)?,
+                    });
+                }
+            }
+            Ok(CallFacts {
+                receiver,
+                param_args,
+                instantiated,
+                spelled,
+            })
+        });
+        held.map_or_else(
+            || closed.map(Closed::Value),
+            |held| Ok(Closed::Application(held)),
+        )
+    }
+
+    /// `close` with compile-time applications held: each one `close` would
+    /// run fails it instead, and so does a substitution meeting one
+    /// nothing has run. Answers what `close` made, and the first
+    /// application it met.
+    fn holding_applications<T>(
+        &mut self,
+        close: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Option<String>) {
+        let outer_pending = std::mem::take(&mut *self.applications.pending.borrow_mut());
+        let outer_holding = std::mem::replace(&mut self.holding, Hold::Holds);
+        let closed = close(self);
+        let mut held = match std::mem::replace(&mut self.holding, outer_holding) {
+            Hold::Held(held) => Some(held),
+            Hold::Runs | Hold::Holds => None,
+        };
+        let pending =
+            std::mem::replace(&mut *self.applications.pending.borrow_mut(), outer_pending);
+        if held.is_none()
+            && let Some((function, args)) = pending.first()
+        {
+            held = Some(application_text(function, args));
+        }
+        (closed, held)
+    }
+}
+
+/// `ty` with each conformance it asks answered by `conforms`, then
+/// substituted by `bindings`, as `mono`'s substitution closes a type.
+fn close_ty(ty: &Ty, bindings: &Bindings, conforms: &ConformsAnswer<'_>) -> Result<Ty, MonoError> {
+    substitute_ty(&answer_type_conformances(ty, conforms)?, bindings)
 }

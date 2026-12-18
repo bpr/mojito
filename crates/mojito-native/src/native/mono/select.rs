@@ -69,7 +69,7 @@ impl Specializer<'_> {
     /// instance, as upstream evaluates the `kgen.param.assert` message
     /// once its condition fails: the compile-time `String` or
     /// `StaticString` the expression's applications compute.
-    fn assertion_message(
+    pub(super) fn assertion_message(
         &mut self,
         template: &str,
         expression: &ParamExpr,

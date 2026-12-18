@@ -261,6 +261,18 @@ impl ParamConstantOp {
             &ATTR_KEY_MOJITO_CONST_FORM,
         )
     }
+    /// Replace the value and its form gap with `constant`, keeping the op
+    /// and its result, as upstream's elaborator sets a concretized value
+    /// on the op it processes.
+    pub fn set_constant(&self, ctx: &Context, constant: Constant) {
+        replace_constant(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_VALUE,
+            &ATTR_KEY_MOJITO_CONST_FORM,
+            constant,
+        );
+    }
 }
 
 #[op_interface_impl]
@@ -610,6 +622,19 @@ pub(crate) fn set_constant(
     if let Some(form) = constant.form {
         attributes.set(form_key.clone(), form);
     }
+}
+
+/// Replace the constant `op` holds under `value_key`, and its form gap
+/// under `form_key`, with `constant`.
+pub(crate) fn replace_constant(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    value_key: &Identifier,
+    form_key: &Identifier,
+    constant: Constant,
+) {
+    op.deref_mut(ctx).attributes.0.remove(form_key);
+    set_constant(ctx, op, value_key, form_key, constant);
 }
 
 /// The constant `op` holds under `value_key`, with its form gap under

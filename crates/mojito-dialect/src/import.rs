@@ -2023,11 +2023,9 @@ fn import_memory_instruction(
             let address = body.operand(*pointer)?;
             (LoadOp::new(ctx, address, ty).get_operation(), dest)
         }
-        // The value is typed as the element its result addresses.
         MirInstr::GlobalConstant { dest, value } => {
             let ty = typed(ctx, dest)?;
-            let element = read::<PointerType>(ctx, ty).map_or(ty, |pointer| pointer.element);
-            let constant = import_constant(ctx, value, element)?;
+            let constant = GlobalConstantOp::import_value(ctx, value, ty)?;
             (
                 GlobalConstantOp::new(ctx, constant, ty).get_operation(),
                 dest,

@@ -1,5 +1,5 @@
 //! The census of the elaborator over `kgen.generator` ops
-//! (`mojito::native::elaborate`, R3241, slice W1.17 of
+//! (`mojito::native::elaborate`, slices W1.17 and W1.18 of
 //! `docs/pliron-backend-pivot-plan.md`).
 //!
 //! ```text
@@ -65,6 +65,8 @@ enum Outcome {
 #[derive(Default)]
 struct Fixture {
     accepted: usize,
+    /// Accepted instances binding a parameter (`$mono` names).
+    parametric: usize,
     /// Each mismatched instance, with its first differing line.
     mismatches: Vec<(String, String)>,
     /// The instances each construct refused.
@@ -185,11 +187,9 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
     };
 
     let mut ctx = context()?;
-    let generators = GeneratorModule::new(&mut ctx, program, &locate)
-        .map_err(|error| format!("import: {}", first_line(&error.err.to_string())))?;
     let elaborated = elaborate(
         &mut ctx,
-        generators,
+        &locate,
         program,
         bodies,
         &entries,
@@ -231,6 +231,9 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
     .map_err(|error| format!("export: {}", first_line(&error.err.to_string())))?;
     for (name, function, declaration) in exported {
         fixture.accepted += 1;
+        if name.contains("$mono") {
+            fixture.parametric += 1;
+        }
         let expected = mono
             .program
             .functions
@@ -332,6 +335,7 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
     let mut reach: BTreeMap<Construct, (usize, BTreeSet<String>, usize)> = BTreeMap::new();
     let mut refused_instances = BTreeSet::new();
     let mut reduced = 0;
+    let mut parametric = 0;
     let mut unowned: BTreeMap<String, usize> = BTreeMap::new();
     let mut combinations: BTreeMap<Vec<&'static str>, usize> = BTreeMap::new();
     let mut mismatched: Vec<String> = Vec::new();
@@ -377,13 +381,13 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
                 row.2 += 1;
             }
             refused_instances.extend(names.iter().cloned());
-            if *construct == Construct::ParametricInstance {
-                reduced += names
-                    .iter()
-                    .filter(|name| name.contains("$REMOVED$ARG"))
-                    .count();
-            }
         }
+        reduced += fixture
+            .per_instance
+            .keys()
+            .filter(|name| name.contains("$REMOVED$ARG"))
+            .count();
+        parametric += fixture.parametric;
         for (construct, ops) in &fixture.reach_ops {
             let row = reach.entry(*construct).or_default();
             row.0 += ops;
@@ -401,6 +405,7 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
     }
     println!("| Instances `mono` made (summed) | {instances} |");
     println!("| Instances accepted (summed) | {accepted} |");
+    println!("| Parametric instances accepted (summed) | {parametric} |");
     println!("| Fixtures with a mismatched instance | {mismatched_fixtures} |");
     println!(
         "| Fixtures whole (no refusal, no mismatch) | {} |",
@@ -411,7 +416,7 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
         refused_instances.len()
     );
     println!(
-        "| Parametric instances refused of a generator without its unused arguments (summed) | {reduced} |"
+        "| Instances refused of a generator without its unused arguments (summed) | {reduced} |"
     );
     println!("\n## What blocks the elaborator\n");
     println!(

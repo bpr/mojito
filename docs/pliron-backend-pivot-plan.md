@@ -370,11 +370,11 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.15 | R3239 (landed 2026-12-18) | An op for `ScalarCast`, upstream's `pop.cast`, which a symbolic `Scalar` test keeps in 4 library bodies. Landed instead as upstream's inlined `SIMD.__bool__` (`pop.cmp ne` against `Self(0)`, the zero a `literal.materialize` at the symbolic storage), which `lower-lit` writes, so no library body keeps the op and it needs none. | The 4 bodies round-trip. | none |
 | W1.16 | R3240 (landed 2026-12-18) | Import a package body into a built module on demand. Landed as `import::GeneratorModule`, whose `materialize` imports a package body at the module's end on first reach, carrying the package's declaration. The 15 were `_REMOVED_ARG` clones read without the declaration their finish registered; with it, all 2,451 bodies of `hello_world`'s package import beside their reach, verify, and export to the same text. | The 15 bodies that fail alone import beside their callees, or each is explained. | W1.15 |
 | W1.17 | R3241 (landed 2026-12-18) | The elaborator's scaffold: worklist, instance keys, region clone, direct calls. Every other construct is refused by name. Adds the edge `mojito-native -> mojito-dialect`. Landed as `native::elaborate` behind `mojito-native`'s `dialect` feature, sharing `mono`'s worklist, keys, names, and call binding through `mono/seam.rs`; a refused instance is dropped with its callers, and a census sees past it. | Programs with no parameters match `mono`. A census of refusals corrects W1.18 to W1.25. Every accepted instance of the corpus exports to `mono`'s text, and the census below is written. | W1.16 |
-| W1.18 | R3242 | Parametric instances, and parameter uses in types, attributes, and constants. Moves the elaboration onto `mono`'s deep stack. | The instances of generic functions over scalars match. | W1.17 |
+| W1.18 | R3242 (landed 2026-12-18) | Parametric instances, and parameter uses in types, attributes, and constants. Moves the elaboration onto `mono`'s deep stack. Landed as upstream's `processOp` dispatch over each cloned op: every value type, a `kgen.param_constant` (retyped by its value), a `kgen.param_assert` (erased when it holds, the instance's `constraint failed` when not), a call's facts, a lane mask, a `pointer_convert` re-picked, and every other attribute, each closed by `mono`'s own code through `mono/seam.rs`. A closing that would run an application holds it (`Specializer::holding_applications`) and the use is refused for W1.22; nothing runs. The build, `Context` included, runs on `mono::on_elaborator_stack`. Straight-line asserts moved here from W1.20. | The instances of generic functions over scalars match `mono`, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.17 |
 | W1.19 | R3243 | Struct instances and their lifecycle members. | `collections_many` has no such refusal. | W1.18 |
-| W1.20 | R3244 | Compile-time control flow and asserts, closed or symbolic. | The instances of the `comptime if` and `comptime for` fixtures match. | W1.18 |
+| W1.20 | R3244 | Compile-time control flow, closed or symbolic. W1.18 decides each straight-line assert; the asserts in a decided arm or an unrolled iteration are processed by W1.18's walk once W1.20 walks those regions. | The instances of the `comptime if` and `comptime for` fixtures match. | W1.18 |
 | W1.21 | R3245 | Witness and method calls, conformances, `rebind`, and `pop`/`index` ops over a struct. | `trait_defaults` matches. | W1.19 |
-| W1.22 | R3246 | Compile-time applications and layout queries. Fragments are exported to MIR for the VM until W1.30. | Compile-time evaluation fixtures match. | W1.18 |
+| W1.22 | R3246 | Compile-time applications and layout queries: every use W1.18 holds (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Fragments are exported to MIR for the VM until W1.30. | Compile-time evaluation fixtures match. | W1.18 |
 | W1.23 | R3247 | Packs, spreads, and lane gathers. | Variadic fixtures match. | W1.19 |
 | W1.24 | R3248 | Nested functions, closures, and function values. | Closure fixtures match. | W1.19 |
 | W1.25 | R3249 | Removed arguments, and a failed instance's notes. The census found no plain body that needs it, so it stays last. | Errors have the same text and location. | W1.20, W1.21, W1.22, W1.23, W1.24 |
@@ -462,7 +462,54 @@ What it changes in W1.18 to W1.25:
   a generator without its unused arguments. It stays last.
 - The elaboration runs on its caller's thread, since a Pliron `Context`
   stays on the thread that made it. Plain bodies do not recurse through
-  types, so W1.18 moves the whole build onto `mono`'s deep stack.
+  types, so W1.18 moves the whole build onto `mono`'s deep stack (done).
+
+#### W1.18's census (2026-12-18)
+
+The same census, with parametric instances elaborated. Over the 2,086
+fixtures `mono` elaborates, the elaborator accepted 5,891 instances, 2,216
+of them parametric, and every accepted one exports to `mono`'s text. No
+fixture fails in the elaborator, and no refusal is left without an owner:
+none is `parameter-constant`, `substituted-type`, `parameter-attribute`,
+or `verifier`. The door's refusals became the constructs behind it, so
+the parametric instances W1.17 never opened now count where they stop.
+
+| Refusal | Owner | Instances refused | Fixtures | Alone |
+|---|---|---|---|---|
+| `struct-instance-type` | W1.19 | 14,779 | 2,055 | 1 |
+| `lifecycle` | W1.19 | 90 | 47 | 0 |
+| `comptime-control` | W1.20 | 3,882 | 1,375 | 11 |
+| `rebind` | W1.21 | 1,376 | 1,116 | 0 |
+| `call-witness` | W1.21 | 622 | 237 | 0 |
+| `operator-on-struct` | W1.21 | 209 | 130 | 0 |
+| `call-method` | W1.21 | 39 | 21 | 0 |
+| `constant-application` | W1.22 | 3,945 | 2,023 | 0 |
+| `type-application` | W1.22 | 173 | 59 | 0 |
+| `call-application` | W1.22 | 45 | 36 | 1 |
+| `call-spread` | W1.23 | 3,421 | 1,937 | 0 |
+| `call-nested` | W1.24 | 112 | 46 | 1 |
+| `call-indirect` | W1.24 | 109 | 42 | 0 |
+| `function-value` | W1.24 | 30 | 24 | 0 |
+| `closure` | W1.24 | 20 | 8 | 0 |
+| `callee-removed-forwards` | W1.25 | 2,949 | 1,288 | 0 |
+| `callee-refused` | its callee's | 512 | 287 | 0 |
+
+What it changes in W1.19 to W1.25:
+
+- `value-parameter-read` (a value parameter read off a struct receiver)
+  moves to W1.19 and `call-param-register` (a subscript's index register)
+  to W1.21. Neither fires in the corpus.
+- Every use only running an application closes is W1.22's: the atomic
+  orderings and scopes of the string and `os` paths, which hold
+  `Ordering.__mlir_attr(...)` and `_get_kgen_string(...)`, refuse most of
+  the 3,945 `constant-application` instances. All 20 lane masks W1.17
+  refused close here.
+- A `comptime if` whose arm may leave its block leaves what follows it
+  undecided, so the walk stops there; W1.17 bound calls past it that
+  `mono` never reaches (`SIMD.clamp` at `float16` in `math_exp`).
+- W1.25's generators without their unused arguments, which the door hid,
+  now refuse 2,949 instances, 2,670 of them beside a struct instance's
+  type.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 

@@ -1305,27 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3242 The elaborator over `kgen.func` refuses a parameter use in a
-  type, an attribute, or a constant**
-
-  Slice W1.18 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `substitute.rs`, `equiv.rs`, and the specializer's
-    `substituted`, `rewrite_blocks`, and `answer_param_constants` in
-    `crates/mojito-native/src/native/mono`.
-  - Rewrite each use on the cloned ops, as upstream rewrites the ops its
-    `ParameterUseDefGraph` lists.
-  - W1.17's census: 7,905 parametric instances refused at the door in
-    1,717 fixtures, 2,165 instances holding a parameter constant, 299 a
-    type that substitutes, and 9 a templated lane mask
-    (`examples/elaborate_census.rs`).
-  - `native::elaborate` runs on its caller's thread. Move the whole build,
-    `Context` included, onto the deep stack `mono` runs on, since
-    parametric instances recurse through types.
-  - Done when the instances of generic functions over scalars elaborate
-    to `mono`'s text.
-  - Depends on R3241 (W1.17).
-  - Model: Fable, Planned.
-
 - [ ] **R3243 The elaborator over `kgen.func` refuses an instance of a
   struct and its lifecycle members**
 
@@ -1333,9 +1312,13 @@ track.
   - Counterpart of the specializer's `discover_structs`,
     `expand_by_type_drops`, and `expand_by_type_copies` in
     `crates/mojito-native/src/native/mono`.
-  - W1.17's census: a struct instance's type is the commonest refusal of
-    a plain body, 3,658 instances in 2,025 fixtures, and the last one left
-    in 6 fixtures. Lifecycle ops sit in 4,941 ops of 233 generators.
+  - W1.18's census: a struct instance's type is the commonest refusal,
+    14,779 instances in 2,055 fixtures, and the last one left in 1.
+    Lifecycle ops refuse 90 instances and sit in 4,941 ops of 233
+    generators.
+  - A `mojito.field_get` reading a value parameter off its receiver's
+    struct (`value-parameter-read`) is refused here too; no corpus
+    program reaches one yet.
   - Done when `benchmarks/compile/collections_many.mojo` has no refusal of
     this kind.
   - Depends on R3242 (W1.18).
@@ -1347,10 +1330,13 @@ track.
   Slice W1.20 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `select.rs` and `unroll.rs` in
     `crates/mojito-native/src/native/mono`.
-  - W1.17's census: 2,265 instances hold compile-time control in 1,111
-    fixtures, and 11 an assert. Closed control alone refuses only 80
-    plain instances, so no fold of closed ops runs ahead of this slice;
-    it takes closed and symbolic alike.
+  - W1.18's census: 3,882 instances hold compile-time control in 1,375
+    fixtures, the last refusal left in 11. Closed control alone refused
+    only 80 plain instances at W1.17, so no fold of closed ops runs ahead
+    of this slice; it takes closed and symbolic alike.
+  - W1.18's walk decides each assert it reaches; the asserts in a taken
+    arm or an unrolled iteration go through it once this slice walks
+    those regions.
   - Done when the `comptime_if` and `comptime_for` fixtures elaborate to
     `mono`'s text.
   - Depends on R3242 (W1.18).
@@ -1362,10 +1348,11 @@ track.
   Slice W1.21 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `rebind.rs` and `symbolic.rs`, and the specializer's
     witness lookups, in `crates/mojito-native/src/native/mono`.
-  - W1.17's census: 300 instances hold a `rebind`, 195 a `pop` or
-    `index` op over a struct, 15 a witness call, and 4 a method call. The
-    generators behind refused parametric instances hold 67,404 witness
-    calls and 134,613 `rebind`s.
+  - W1.18's census: 1,376 instances hold a `rebind`, 622 a witness call,
+    209 a `pop` or `index` op over a struct, and 39 a method call.
+  - A call passing a subscript's index in a register
+    (`call-param-register`) is refused here too; no corpus program
+    reaches one yet.
   - Done when `benchmarks/compile/trait_defaults.mojo` elaborates to
     `mono`'s text.
   - Depends on R3243 (W1.19).
@@ -1379,8 +1366,14 @@ track.
     `lowered_fragment`, `verified_fragment`, and `demand_layout` in
     `crates/mojito-native/src/native/mono`.
   - Each fragment is exported to MIR for the VM until R3254 (W1.30).
-  - W1.17's census: 2,745 instances hold an applied parameter constant in
-    1,961 fixtures, and 32 a call whose binding is an application.
+  - W1.18's elaborator holds every application its closing meets and
+    refuses the use: 3,945 instances hold one in a constant, an assert,
+    or an op's attribute (`constant-application`), 173 in a type or a
+    declaration (`type-application`), and 45 in a call's binding
+    (`call-application`), over 2,023 fixtures.
+  - The commonest are the atomic orderings and scopes of the string and
+    `os` paths (`Ordering.__mlir_attr(...)`, `_get_kgen_string(...)`);
+    fast-math flags and intrinsic names hold some too.
   - Done when the compile-time evaluation fixtures elaborate to `mono`'s
     text.
   - Depends on R3242 (W1.18).

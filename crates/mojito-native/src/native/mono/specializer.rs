@@ -79,6 +79,7 @@ impl<'a> Specializer<'a> {
             unreached_failures: HashMap::new(),
             lowered_body: false,
             nested_generators: HashMap::new(),
+            holding: Hold::Runs,
         }
     }
 
@@ -1309,21 +1310,7 @@ impl<'a> Specializer<'a> {
             &|callee| Some(self.removed_params(callee, true)),
         );
         let template = forwarded.as_ref().unwrap_or(template);
-        let mut removed = bindings.removed.clone();
-        removed.extend(
-            self.removed_binders(&key.template, key.reduced)
-                .into_iter()
-                .filter(|binder| {
-                    key.owner.is_none() || !self.structs.contains_key(&binder.id.owner)
-                }),
-        );
-        let bindings = Bindings {
-            layout: self.layout_oracle(),
-            applications: Some(Rc::clone(&self.applications)),
-            removed,
-            ..bindings.clone()
-        };
-        let bindings = &bindings;
+        let bindings = &self.body_bindings(key, bindings);
         // A type or a parameter argument may carry the application of a
         // lowered function (`SIMD[dt, L[0]]`), which only running it
         // answers: each one a substitution meets is demanded, and the
@@ -1468,6 +1455,26 @@ impl<'a> Specializer<'a> {
         Ok(())
     }
 
+    /// The bindings the body of the instance `key`, demanded under
+    /// `bindings`, substitutes under: the parameters its generator removed
+    /// stay bound, and layout and application queries are answered.
+    pub(super) fn body_bindings(&self, key: &InstanceKey, bindings: &Bindings) -> Bindings {
+        let mut removed = bindings.removed.clone();
+        removed.extend(
+            self.removed_binders(&key.template, key.reduced)
+                .into_iter()
+                .filter(|binder| {
+                    key.owner.is_none() || !self.structs.contains_key(&binder.id.owner)
+                }),
+        );
+        Bindings {
+            layout: self.layout_oracle(),
+            applications: Some(Rc::clone(&self.applications)),
+            removed,
+            ..bindings.clone()
+        }
+    }
+
     /// The declaration of the instance `name` of `template`, from the
     /// template's `declaration` under `bindings`: substituted, named for
     /// the instance, with no parameter, availability, or enclosing body
@@ -1581,53 +1588,75 @@ impl<'a> Specializer<'a> {
                     )
                 }
             };
-            let removed = self.removed_params(target, true);
-            if removed.is_empty() && bindings.removed.is_empty() {
-                continue;
-            }
-            let probe = Bindings {
-                applications: None,
-                ..bindings.clone()
-            };
-            // An origin's `mut=` argument reading a parameter this instance
-            // erased erases too, as the slot of a struct type it holds does
-            // ([`super::substitute::substitute_ty`]): no origin decided it.
-            let reads_erased = |argument: &TyArg| {
-                argument.as_residual().is_some_and(|read| {
-                    read.free_parameters()
-                        .iter()
-                        .any(|parameter| bindings.removed.contains(parameter))
-                })
-            };
-            let erase = |decls: &[ParamDecl], arguments: &mut [TyArg]| {
-                for (decl, argument) in decls.iter().zip(arguments) {
-                    let erasable = removed.contains(decl.id())
-                        || (decl.is_origin_mutability_binder(decls) && reads_erased(argument));
-                    if erasable && substitute_arg(argument, &probe).is_err() {
-                        *argument = TyArg::value(CtValue::RemovedArg);
-                    }
+            self.erase_valueless_call_arguments(
+                target,
+                decls,
+                instantiated_args,
+                receiver,
+                bindings,
+            );
+        }
+    }
+
+    /// Erase (`_REMOVED_ARG`) each argument of one call of `target`, whose
+    /// parameters `decls` declares, that binds a parameter `target`
+    /// removed and has no value under `bindings`: an instantiated one, or
+    /// one of its static `receiver`'s
+    /// ([`Self::erase_valueless_removed_arguments`]).
+    pub(super) fn erase_valueless_call_arguments(
+        &self,
+        target: &str,
+        decls: &[ParamDecl],
+        instantiated_args: &mut [TyArg],
+        receiver: Option<&mut Ty>,
+        bindings: &Bindings,
+    ) {
+        let removed = self.removed_params(target, true);
+        if removed.is_empty() && bindings.removed.is_empty() {
+            return;
+        }
+        let probe = Bindings {
+            applications: None,
+            ..bindings.clone()
+        };
+        // An origin's `mut=` argument reading a parameter this instance
+        // erased erases too, as the slot of a struct type it holds does
+        // ([`super::substitute::substitute_ty`]): no origin decided it.
+        let reads_erased = |argument: &TyArg| {
+            argument.as_residual().is_some_and(|read| {
+                read.free_parameters()
+                    .iter()
+                    .any(|parameter| bindings.removed.contains(parameter))
+            })
+        };
+        let erase = |decls: &[ParamDecl], arguments: &mut [TyArg]| {
+            for (decl, argument) in decls.iter().zip(arguments) {
+                let erasable = removed.contains(decl.id())
+                    || (decl.is_origin_mutability_binder(decls) && reads_erased(argument));
+                if erasable && substitute_arg(argument, &probe).is_err() {
+                    *argument = TyArg::value(CtValue::RemovedArg);
                 }
-            };
-            if instantiated_args.len() == decls.len() {
-                erase(decls, instantiated_args);
             }
-            if let Some(receiver) = receiver
-                && let Some((name, arguments)) = receiver.kind().as_non_simd_struct()
-                && let Some(owner) = self.structs.get(name.as_str())
-                && substitute_ty(receiver, &probe).is_err()
-            {
-                let mut arguments = arguments.clone();
-                let view = owner.argument_view();
-                erase(
-                    if arguments.len() == owner.param_decls.len() {
-                        &owner.param_decls
-                    } else {
-                        &view
-                    },
-                    &mut arguments,
-                );
-                *receiver = TyKind::Struct(name.clone(), arguments).into();
-            }
+        };
+        if instantiated_args.len() == decls.len() {
+            erase(decls, instantiated_args);
+        }
+        if let Some(receiver) = receiver
+            && let Some((name, arguments)) = receiver.kind().as_non_simd_struct()
+            && let Some(owner) = self.structs.get(name.as_str())
+            && substitute_ty(receiver, &probe).is_err()
+        {
+            let mut arguments = arguments.clone();
+            let view = owner.argument_view();
+            erase(
+                if arguments.len() == owner.param_decls.len() {
+                    &owner.param_decls
+                } else {
+                    &view
+                },
+                &mut arguments,
+            );
+            *receiver = TyKind::Struct(name.clone(), arguments).into();
         }
     }
 
@@ -1875,6 +1904,20 @@ impl<'a> Specializer<'a> {
         }
     }
 
+    /// The failure of demanding `function` applied to `args` while
+    /// applications are held (the seam's `holding_applications`),
+    /// recording it as the first met.
+    fn held(&mut self, template: &str, function: &str, args: &[ParamExpr]) -> MonoError {
+        let shown = application_text(function, args);
+        if self.holding == Hold::Holds {
+            self.holding = Hold::Held(shown.clone());
+        }
+        self.error(
+            Some(template),
+            format!("the compile-time application `{shown}` is held"),
+        )
+    }
+
     /// Evaluate the application of `function` to `args` under `bindings` by
     /// demanding its instance: the instance's reference closure is
     /// materialized now and verified as the fragment the VM runs, and the
@@ -1897,6 +1940,9 @@ impl<'a> Specializer<'a> {
         args: &[ParamExpr],
         bindings: &Bindings,
     ) -> Result<CtValue, MonoError> {
+        if self.holding != Hold::Runs {
+            return Err(self.held(template, function, args));
+        }
         self.answer_type_argument_applications(template, args, bindings)?;
         let declaration = self.declarations.get(function).ok_or_else(|| {
             self.error(
@@ -2742,16 +2788,8 @@ impl<'a> Specializer<'a> {
                 ..
             }
             | MirInstr::GlobalConstant { value: index, .. } = &mut *instruction
-                && let Const::Param(value) = index
             {
-                let value = self.applied(template, value, bindings)?;
-                match symbolic::eval_reached_ct(&value, bindings) {
-                    Ok(closed) => *index = Const::Value(closed),
-                    Err(error) if error.kind == MonoErrorKind::Instantiation => {
-                        return Err(error);
-                    }
-                    Err(_) => {}
-                }
+                self.close_property(template, index, bindings)?;
             }
             if let Some(fastmath) = instruction.fastmath_mut() {
                 self.close_fastmath(template, fastmath, bindings, reached)?;
@@ -2822,6 +2860,27 @@ impl<'a> Specializer<'a> {
         Ok(())
     }
 
+    /// Close the property `constant` of an op in `template`'s instance, as
+    /// upstream's elaboration concretizes an op's attribute: a parameter
+    /// value with its applications run, then evaluated. One the bindings
+    /// leave open stays a parameter.
+    pub(super) fn close_property(
+        &mut self,
+        template: &str,
+        constant: &mut Const,
+        bindings: &Bindings,
+    ) -> Result<(), MonoError> {
+        if let Const::Param(value) = constant {
+            let value = self.applied(template, value, bindings)?;
+            match symbolic::eval_reached_ct(&value, bindings) {
+                Ok(closed) => *constant = Const::Value(closed),
+                Err(error) if error.kind == MonoErrorKind::Instantiation => return Err(error),
+                Err(_) => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Close an LLVM intrinsic call's name and side-effect flag for the
     /// instance, and, once it is reached, reject a name outside the table
     /// or a signature the intrinsic does not take, as LLVM translation
@@ -2839,14 +2898,7 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
         reached: bool,
     ) -> Result<(), MonoError> {
-        if let Const::Param(value) = fastmath {
-            let value = self.applied(template, value, bindings)?;
-            match symbolic::eval_reached_ct(&value, bindings) {
-                Ok(closed) => *fastmath = Const::Value(closed),
-                Err(error) if error.kind == MonoErrorKind::Instantiation => return Err(error),
-                Err(_) => {}
-            }
-        }
+        self.close_property(template, fastmath, bindings)?;
         match fastmath {
             Const::Value(closed) if reached && !is_fastmath_value(closed) => Err(MonoError {
                 kind: MonoErrorKind::Instantiation,
@@ -2886,16 +2938,7 @@ impl<'a> Specializer<'a> {
             .chain(failure_ordering.as_mut())
             .chain(syncscope.as_mut())
         {
-            if let Const::Param(value) = constant {
-                let value = self.applied(template, value, bindings)?;
-                match symbolic::eval_reached_ct(&value, bindings) {
-                    Ok(closed) => *constant = Const::Value(closed),
-                    Err(error) if error.kind == MonoErrorKind::Instantiation => {
-                        return Err(error);
-                    }
-                    Err(_) => {}
-                }
-            }
+            self.close_property(template, constant, bindings)?;
         }
         if !reached {
             return Ok(());
@@ -2940,16 +2983,7 @@ impl<'a> Specializer<'a> {
             return Ok(());
         };
         for constant in [&mut *intrinsic, &mut *has_side_effect] {
-            if let Const::Param(value) = constant {
-                let value = self.applied(template, value, bindings)?;
-                match symbolic::eval_reached_ct(&value, bindings) {
-                    Ok(closed) => *constant = Const::Value(closed),
-                    Err(error) if error.kind == MonoErrorKind::Instantiation => {
-                        return Err(error);
-                    }
-                    Err(_) => {}
-                }
-            }
+            self.close_property(template, constant, bindings)?;
         }
         if !reached || spread.is_some() {
             return Ok(());
@@ -3000,7 +3034,7 @@ impl<'a> Specializer<'a> {
         self.source.declarations.translated_type(&template)
     }
 
-    fn param_constant(
+    pub(super) fn param_constant(
         &self,
         value: &ParamExpr,
         bindings: &Bindings,
@@ -5261,7 +5295,7 @@ impl<'a> Specializer<'a> {
     /// Answer every application nested in the type a `conforms_to` query
     /// of `value` asks about (`conforms_to(H[_current_target()], P)`), so
     /// the instance decides it.
-    fn answer_conformance_subjects(
+    pub(super) fn answer_conformance_subjects(
         &mut self,
         template: &str,
         value: &ParamExpr,
@@ -6145,4 +6179,10 @@ impl mojito_mir::mir::CopyParts for InstanceCopyParts<'_, '_> {
             })
             .map(SymbolRef::new)
     }
+}
+
+/// The application of `function` to `args`, as text.
+pub(super) fn application_text(function: &str, args: &[ParamExpr]) -> String {
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    format!("{function}({})", args.join(", "))
 }
