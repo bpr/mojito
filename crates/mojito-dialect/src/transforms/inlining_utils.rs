@@ -1,6 +1,6 @@
 //! Upstream's `inlineRegion` (`lib/TransformUtils/InliningUtils.cpp`) with
 //! `takeBody` false, which `AutomaticInline` splices a callee with, over a
-//! `kgen.call` of a `kgen.func` whose body is one straight-line block.
+//! `kgen.call` of a `kgen.func`.
 //!
 //! [`inline_region`] does what `CallOp::prepInline` and `inlineRegion` do:
 //!
@@ -9,9 +9,11 @@
 //! - it maps each argument of the callee's block to the call operand at
 //!   its position, through an [`IrMapping`] seeded before any op is cloned,
 //!   and clones each op of the block into the scope with
-//!   [`clone_operation`];
-//! - it rewrites the block's `hlcf.return` as an `hlcf.break` of the scope,
-//!   and replaces the call by the scope's result.
+//!   [`clone_operation`], nested regions included;
+//! - it walks the clone and rewrites each `hlcf.return`, at any depth, as
+//!   an `hlcf.break` of the scope (`handleReturn`), and replaces the call by
+//!   the scope's result. The splice is single-exit when one break leaves
+//!   the scope and it ends the scope's body.
 //!
 //! [`fold_trivial_loop`] is upstream's `foldTrivialLoop`, which the caller
 //! runs on a single-exit splice.
@@ -25,18 +27,35 @@
 //! - an erased struct instance the call binds to an instance of the
 //!   caller's is that instance throughout the clone, as `LowerLIT` makes
 //!   both one `!kgen.struct` (`caller_instances`);
-//! - the value the clone returns takes the call's type;
-//! - each clone's value is named after its callee register past the
-//!   caller's last, and spans the call's result; each clone's own location
-//!   is the callee's inlined at the call, or the call's for a `nodebug` or
-//!   `builtin` callee; a `kgen.source_loc` gains the call's site, and a
-//!   `kgen.param_assert` is marked spliced;
+//! - each value the clone returns, and each value a region result it
+//!   returns merges, takes the call's type;
+//! - each clone's value, and each argument of a cloned block, is named after
+//!   its callee register past the caller's last, and spans the call's
+//!   result; each clone's own location is the callee's inlined at the call,
+//!   or the call's for a `nodebug` or `builtin` callee; a `kgen.source_loc`
+//!   gains the call's site, a `kgen.param_assert` is marked spliced, and a
+//!   cloned `lit.try` names its handlers' slots after their clones;
+//! - a value-less `hlcf.return` of a callee returning a value, the
+//!   checker's unreachable fall-off, becomes `hlcf.unreachable`;
 //! - a call passing its result slot gets a `None` constant for its value.
 //!
-//! A callee whose block holds a region op or ends otherwise, which raises
-//! or forwards to removed arguments, a call that raises or passes
-//! compile-time registers, and a callee with compile-time parameters, keep
-//! the call: R3236 ports those splices.
+//! A raise is MIR's, which upstream does not have: Mojito's
+//! `lit.error_return` carries no flag (R3081), where upstream's has become
+//! an `hlcf.return %true` that `handleReturn` breaks like any return. The
+//! callee's error slot is the storage the call's raise edge writes, its
+//! allocation and lifetime markers gone. When the call's error region, the
+//! `hlcf.if` on its flag, follows it and leaves by its own raise alone,
+//! each `lit.error_return` of the clone takes that region in place, a copy
+//! with fresh values after the first; otherwise the scope carries the flag
+//! after the value, each return breaking with `false` and each raise with
+//! an `#interp.uninitmem` value and `true`.
+//!
+//! A callee with compile-time parameters, a call passing compile-time
+//! registers, and a callee forwarding to removed arguments keep the call:
+//! no concrete program has one at the splice (`verify_concrete` refuses
+//! the first two, and the elaborator drops the third's forwards). So do a
+//! raising callee called with no raise edge, which MIR's automatic splice
+//! keeps too, and one whose error type is not the edge's.
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::UnitAttr;
@@ -51,7 +70,7 @@ use pliron::location::{Location, Source};
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::uniqued_any;
 use pliron::value::Value;
 
@@ -67,30 +86,47 @@ use mojito_types::types::{Ty, TyKind, erase_origins};
 
 use super::callees::Callees;
 use super::trivial_types::TrivialTypes;
-use crate::fold::{defined_by, materialize_constant};
-use crate::hlcf::ops::{BreakOp, INLINED_CF_SCOPE, LoopOp, ReturnOp, new_op, set_label};
+use crate::fold::materialize_constant;
+use crate::hlcf::interfaces::parent_node;
+use crate::hlcf::ops::{
+    BreakOp, ContinueOp, INLINED_CF_SCOPE, IfOp, LoopOp, ReturnOp, UnreachableOp, YieldOp, label,
+    new_op, set_label,
+};
 use crate::import::{pointer_conversion, register_name};
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::comptime::{ATTR_KEY_MOJITO_SPLICED, ParamAssertOp};
 use crate::kgen::constant::SourceLocOp;
+use crate::kgen::pog::OptionalNumber;
+use crate::lit::ops::{ErrorReturnOp, TryOp, TryRaiseOp};
 use crate::location::{inlined_location, location_span, value_location, without_origin};
 use crate::mojito::constant::{PayloadPoint, PayloadSite};
-use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, CalleeParams};
+use crate::mojito::{
+    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, CalleeParams,
+    TryErrorSlotsAttr,
+};
 use crate::pop::memory::{
     PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp,
     StoreOp,
 };
 use crate::pop::scalar::SelectOp;
-use crate::rewriter::{arguments, named_register_bound, region_block, results, terminator};
+use crate::rewriter::{
+    any_register_bound, arguments, named_register_bound, nested_ops, operands, ops_after,
+    region_block, region_blocks, remove_operands, results, terminator,
+};
 use crate::types::import_type;
 
 /// The scope [`inline_region`] built in place of a call.
 pub struct InlinedScope {
     /// The `hlcf.loop` labeled `inlined_cf_scope`.
     pub scope: Ptr<Operation>,
-    /// Whether the callee's block had one return and it ended the block,
-    /// so the scope is left by one break, at its end.
+    /// Whether one break leaves the scope and it ends the scope's body, so
+    /// the scope folds, as MIR's `fold_inlined_scopes` decides.
     pub single_exit: bool,
+    /// The ops of the caller the splice erased beside the call: the call's
+    /// error region and every op in it, which the clone's raises took in
+    /// place or never reach. A walk over ops gathered before the splice
+    /// skips them.
+    pub erased: Vec<Ptr<Operation>>,
 }
 
 /// Splice `callee`, the `kgen.func` `call` names, in place of `call`, as
@@ -158,6 +194,14 @@ struct Splice {
     /// How each argument of the callee's block binds, beside its type.
     bound: Vec<(Value, EntryBinding<Value>, Ty)>,
     instances: CallerInstances,
+    /// The callee's error slot, the allocation defining it, and the storage
+    /// the call's raise edge binds it to.
+    error: Option<ErrorBinding>,
+    /// The call's raise flag, when it has a raise edge.
+    flag: Option<Value>,
+    /// The call's error region, when each raise of the callee takes it in
+    /// place.
+    region: Option<ErrorRegion>,
 }
 
 impl Splice {
@@ -179,31 +223,22 @@ impl Splice {
         let Some(operands) = call.call_operands(ctx) else {
             return Ok(None);
         };
-        let body = callee.deref(ctx);
-        let removals = body.attributes.get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY);
-        let raising_callee = removals.is_some_and(|removals| {
-            matches!(
-                removals.error_slot,
-                crate::kgen::pog::OptionalNumber::Some(_)
-            ) || !removals.removed_args.is_empty()
+        let body = callee
+            .deref(ctx)
+            .attributes
+            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+            .cloned();
+        let error_slot = body.as_ref().and_then(|body| match body.error_slot {
+            OptionalNumber::Some(slot) => Some(slot),
+            OptionalNumber::Absent => None,
         });
-        drop(body);
         if !declaration.param_decls.is_empty()
-            || call.raises(ctx)
             || !operands.registers.is_empty()
-            || raising_callee
+            || body.is_some_and(|body| !body.removed_args.is_empty())
         {
             return Ok(None);
         }
         let block = region_block(ctx, callee, 0);
-        let term = terminator(ctx, block);
-        let straight = block.deref(ctx).iter(ctx).all(|op| {
-            op.deref(ctx).num_regions() == 0
-                && (op == term) == Operation::is_op::<ReturnOp>(op, ctx)
-        });
-        if !straight || !Operation::is_op::<ReturnOp>(term, ctx) {
-            return Ok(None);
-        }
         let export = |value: Value| types.export(ctx, value.get_type(ctx));
         let entries = arguments(ctx, block);
         let entry_tys = entries
@@ -211,6 +246,28 @@ impl Splice {
             .map(|entry| export(*entry))
             .collect::<Result<Vec<Ty>>>()?;
         let signature = MirSignature::of(Some(declaration));
+        let error = match error_slot {
+            None => None,
+            Some(slot) => {
+                let Some(storage) = operands.error_slot else {
+                    return Ok(None);
+                };
+                let edge = export(storage)?;
+                let edge = edge.kind().address_parts().map(|(element, _)| element);
+                if signature.error_ty() != edge {
+                    return Ok(None);
+                }
+                // The callee's own pipeline erases an allocation nothing
+                // stores into, leaving no value to bind.
+                slot_allocation(ctx, block, slot).map(|allocation| ErrorBinding {
+                    allocation,
+                    slot: allocation.deref(ctx).get_result(0),
+                    storage,
+                })
+            }
+        };
+        let flag = call.raise_flag(ctx);
+        let region = flag.and_then(|flag| raised_in_place(ctx, call.get_operation(), flag, block));
         let slot_tys: Vec<Option<Ty>> = (0..entries.len())
             .map(|slot| {
                 signature.param_ty_with(slot, |slot| {
@@ -265,7 +322,7 @@ impl Splice {
         {
             bound.push((stored_ty(&signature.ret_ty()), stored_ty(result_ty)));
         }
-        let held = body_types(ctx, types, block, &entries)?;
+        let held = body_types(ctx, types, callee, &entries)?;
         let mut instances = caller_instances(&bound, |mentions| held.iter().any(mentions));
         let entry_tys: Vec<Ty> = entry_tys
             .iter()
@@ -282,11 +339,8 @@ impl Splice {
         };
         // An initializer's `out self` the call passes no slot for never
         // reaches a concrete call.
-        let returns_value = Operation::get_op::<ReturnOp>(term, ctx)
-            .and_then(|term| term.value(ctx))
-            .is_some();
         if bindings.contains(&EntryBinding::Out)
-            || (returned == Returned::Value && (value.is_none() || !returns_value))
+            || (returned == Returned::Value && value.is_none())
             || (next.is_some() && entries.iter().any(|entry| entry.given_name(ctx).is_none()))
         {
             return Ok(None);
@@ -307,6 +361,9 @@ impl Splice {
                 .map(|((entry, binding), ty)| (entry, binding, ty))
                 .collect(),
             instances,
+            error,
+            flag,
+            region,
         }))
     }
 
@@ -319,6 +376,12 @@ impl Splice {
         types: &TrivialTypes,
     ) -> Result<InlinedScope> {
         let base = *next;
+        // A module for the lowering names the error slots alone: a cloned
+        // `lit.try`'s are numbered past every register the caller names.
+        let names = base.or_else(|| {
+            enclosing_function(ctx, self.call)
+                .map(|function| any_register_bound(ctx, function).unwrap_or(0))
+        });
         if let Some(next) = next {
             *next += named_register_bound(ctx, self.callee).unwrap_or(0);
         }
@@ -368,10 +431,17 @@ impl Splice {
             name_value(ctx, made, name);
             map.map_value(entry, made);
         }
-        let result_types = match (&self.value, self.returned) {
-            (Some((value, _)), Returned::Value) => vec![value.get_type(ctx)],
-            _ => Vec::new(),
-        };
+        let carries_flag = self.flag.filter(|_| self.region.is_none());
+        let mut result_types = Vec::new();
+        let mut scope_spans = Vec::new();
+        if let (Some((value, _)), Returned::Value) = (&self.value, self.returned) {
+            result_types.push(value.get_type(ctx));
+            scope_spans.push(at.value_span(ctx, *value));
+        }
+        if let Some(flag) = carries_flag {
+            result_types.push(flag.get_type(ctx));
+            scope_spans.push(at.value_span(ctx, flag));
+        }
         let scope = LoopOp::new(
             ctx,
             Vec::new(),
@@ -379,16 +449,19 @@ impl Splice {
             Some(INLINED_CF_SCOPE.to_string()),
         )
         .get_operation();
-        let scope_spans = match (&self.value, self.returned) {
-            (Some((value, _)), Returned::Value) => vec![at.value_span(ctx, *value)],
-            _ => Vec::new(),
-        };
         at.place(ctx, scope, scope_spans);
         let scope_block = BasicBlock::new(ctx, None, Vec::new());
         scope_block.insert_at_front(scope.deref(ctx).get_region(0), ctx);
-        let term = terminator(ctx, self.block);
+        let error = self.error.take();
+        if let Some(error) = &error {
+            map.map_value(error.slot, error.storage);
+        }
         let ops: Vec<_> = self.block.deref(ctx).iter(ctx).collect();
-        for op in ops.into_iter().filter(|op| *op != term) {
+        let mut emptied = Vec::new();
+        for op in ops {
+            if error.as_ref().is_some_and(|error| error.allocation == op) {
+                continue;
+            }
             let clone = clone_operation(
                 op,
                 ctx,
@@ -396,25 +469,33 @@ impl Splice {
                 &mut map,
             );
             clone.insert_at_back(scope_block, ctx);
-            self.adapt(ctx, types, &at, (op, clone), base)?;
+            for (original, made) in op_pairs(ctx, op, clone) {
+                self.adapt(ctx, types, &at, (original, made), names)?;
+                let slot = error.as_ref().map(|error| error.slot);
+                if let Some(slot) = slot
+                    && drop_slot(ctx, (original, made), slot)
+                {
+                    emptied.push(made);
+                }
+            }
         }
-        let returned = Operation::get_op::<ReturnOp>(term, ctx)
-            .and_then(|term| term.value(ctx))
-            .map(|value| map.lookup_value(value).unwrap_or(value));
-        let carried: Vec<Value> = returned
-            .into_iter()
-            .filter(|_| self.returned == Returned::Value)
-            .collect();
-        let exit = new_op::<BreakOp>(ctx, Vec::new(), carried.clone(), 0).get_operation();
-        set_label(ctx, exit, Some(INLINED_CF_SCOPE.to_string()));
-        if next.is_none() {
-            let loc = ctx_loc(ctx, self.call);
-            exit.deref_mut(ctx).set_loc(loc);
+        for marker in emptied {
+            Operation::erase(marker, ctx);
         }
-        exit.insert_at_back(scope_block, ctx);
-        if let (Some(returned), Some((_, ty))) = (carried.first(), &self.value) {
-            self.retype_returned(ctx, types, *returned, ty)?;
+        if let (Returned::Value, Some((_, ty))) = (self.returned, &self.value) {
+            self.retype_returned(ctx, types, scope_block, ty)?;
         }
+        let mut exit = ScopeExit {
+            returned: self.returned,
+            value_ty: self.value.as_ref().map(|(value, _)| value.get_type(ctx)),
+            flag_ty: carries_flag.map(|flag| flag.get_type(ctx)),
+            raises: self.flag.is_some(),
+            region: self.region.take(),
+            placed: false,
+            breaks: 0,
+            ends_scope: false,
+        };
+        exit.rewrite_all(ctx, &at, scope_block, next)?;
         if !stored.is_empty() {
             let end = StackAllocLifetimeEndOp::new(ctx, stored).get_operation();
             at.place(ctx, end, Vec::new());
@@ -443,40 +524,68 @@ impl Splice {
                 }
             }
         }
+        if let Some(flag) = carries_flag {
+            let carried = results(ctx, scope).last().copied();
+            if let Some(carried) = carried {
+                carried.set_name(ctx, flag.given_name(ctx));
+                flag.replace_all_uses_with(ctx, &carried);
+            }
+        }
+        let mut erased = Vec::new();
+        if let Some(region) = exit.region.take() {
+            erased.push(region.edge);
+            erased.extend(nested_ops(ctx, region.edge));
+            Operation::erase(region.edge, ctx);
+        }
         merge_callee_removals(ctx, self.call, self.callee);
         Operation::erase(self.call, ctx);
         Ok(InlinedScope {
             scope,
-            single_exit: true,
+            single_exit: exit.breaks == 1 && exit.ends_scope,
+            erased,
         })
     }
 
-    /// Name, locate, and retype `clone`, the clone of the callee's `op`, as
-    /// MIR's splice renumbers, relocates, and retypes the callee's body.
+    /// Name, locate, and retype `clone`, the clone of the callee's `op`, and
+    /// the arguments of its blocks, as MIR's splice renumbers, relocates,
+    /// and retypes the callee's body; `names` is the register the callee's
+    /// first is renamed to.
     fn adapt(
         &mut self,
         ctx: &Context,
         types: &TrivialTypes,
         at: &CallSite,
         (op, clone): (Ptr<Operation>, Ptr<Operation>),
-        base: Option<u32>,
+        names: Option<u32>,
     ) -> Result<()> {
         let pairs: Vec<(Value, Value)> = results(ctx, op)
             .into_iter()
             .zip(results(ctx, clone))
             .collect();
         for (original, made) in &pairs {
-            let name = base
-                .zip(given_register(ctx, *original))
-                .map(|(base, reg)| base + reg);
-            name_value(ctx, *made, name);
-            if !self.instances.is_empty() {
-                let exported = types.export(ctx, made.get_type(ctx))?;
-                let retyped = self.instances.retyped(&exported);
-                if retyped != exported {
-                    let ty = import_type(ctx, &retyped)?;
-                    made.set_type(ctx, ty);
-                }
+            self.rename(ctx, types, (*original, *made), names)?;
+        }
+        for (original, made) in region_blocks(ctx, op)
+            .into_iter()
+            .zip(region_blocks(ctx, clone))
+        {
+            let arguments: Vec<(Value, Value)> = arguments(ctx, original)
+                .into_iter()
+                .zip(arguments(ctx, made))
+                .collect();
+            for (original, made) in &arguments {
+                self.rename(ctx, types, (*original, *made), names)?;
+            }
+            if at.fused {
+                let location = if arguments.is_empty() {
+                    Location::Unknown
+                } else {
+                    Location::Fused {
+                        metadata: None,
+                        locations: vec![at.span.clone(); arguments.len()],
+                    }
+                };
+                made.deref_mut(ctx).set_loc(location);
             }
         }
         let location = clone.deref(ctx).loc().clone();
@@ -502,25 +611,72 @@ impl Splice {
                 sites,
             );
         }
+        if let (Some(names), Some(slots)) = (
+            names,
+            Operation::get_op::<TryOp>(clone, ctx).and_then(|clone| clone.error_slots(ctx)),
+        ) {
+            let renamed = TryErrorSlotsAttr(
+                slots
+                    .0
+                    .into_iter()
+                    .map(|slot| match slot {
+                        OptionalNumber::Some(reg) => OptionalNumber::Some(names + reg),
+                        OptionalNumber::Absent => OptionalNumber::Absent,
+                    })
+                    .collect(),
+            );
+            clone
+                .deref_mut(ctx)
+                .attributes
+                .set(ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(), renamed);
+        }
         Ok(())
     }
 
-    /// Give `returned`, the value the clone returns, and each case of a
-    /// `pop.select` defining it, the call's type `ty`: every one when the
-    /// callee returns a reference, and otherwise each whose type is `ty`
-    /// with its origins erased, as MIR's `retype_returned` does.
+    /// Name `made`, the clone of the callee's `original`, after its register
+    /// past `names`, and give it the caller's instances.
+    fn rename(
+        &mut self,
+        ctx: &Context,
+        types: &TrivialTypes,
+        (original, made): (Value, Value),
+        names: Option<u32>,
+    ) -> Result<()> {
+        let name = names
+            .zip(given_register(ctx, original))
+            .map(|(names, reg)| names + reg);
+        name_value(ctx, made, name);
+        if !self.instances.is_empty() {
+            let exported = types.export(ctx, made.get_type(ctx))?;
+            let retyped = self.instances.retyped(&exported);
+            if retyped != exported {
+                let ty = import_type(ctx, &retyped)?;
+                made.set_type(ctx, ty);
+            }
+        }
+        Ok(())
+    }
+
+    /// Give each value an `hlcf.return` of `scope`, the clone, returns, and
+    /// each value a region result among them merges ([`carried_values`]),
+    /// the call's type `ty`: every one when the callee returns a reference,
+    /// and otherwise each whose type is `ty` with its origins erased, as
+    /// MIR's `retype_returned` does.
     fn retype_returned(
         &self,
         ctx: &Context,
         types: &TrivialTypes,
-        returned: Value,
+        scope: Ptr<BasicBlock>,
         ty: &Ty,
     ) -> Result<()> {
-        let mut values = vec![returned];
-        if let Some(select) = defined_by::<SelectOp>(ctx, returned) {
-            let operation = select.get_operation();
-            values.extend((1..3).map(|index| operation.deref(ctx).get_operand(index)));
+        let mut values = Vec::new();
+        for op in block_ops(ctx, scope) {
+            if let Some(value) = Operation::get_op::<ReturnOp>(op, ctx).and_then(|op| op.value(ctx))
+            {
+                values.push(value);
+            }
         }
+        carried_values(ctx, scope, &mut values);
         let erased = erase_origins(ty);
         let imported = import_type(ctx, ty)?;
         for value in values {
@@ -531,6 +687,385 @@ impl Splice {
         }
         Ok(())
     }
+}
+
+/// The callee's error slot, bound to the storage the call's raise edge
+/// writes.
+struct ErrorBinding {
+    /// The callee's `pop.stack_allocation` of the slot, which is not cloned.
+    allocation: Ptr<Operation>,
+    slot: Value,
+    storage: Value,
+}
+
+/// A call's error region a raise of the clone takes in place, MIR's
+/// `PlacedRegion`: the `hlcf.if` on the call's flag, the then-block it
+/// runs, and the lifetime markers between the call and it, which open the
+/// region too.
+struct ErrorRegion {
+    edge: Ptr<Operation>,
+    then: Ptr<BasicBlock>,
+    markers: Vec<Ptr<Operation>>,
+}
+
+/// How the clone's exits leave the scope, MIR's `ReturnExit`.
+struct ScopeExit {
+    returned: Returned,
+    /// The type of the call's value, which a raise's break carries
+    /// uninitialized.
+    value_ty: Option<TypeHandle>,
+    /// The type of the call's raise flag, when the scope carries it after
+    /// the value.
+    flag_ty: Option<TypeHandle>,
+    /// Whether the call has a raise edge, which a raise of the clone takes.
+    raises: bool,
+    region: Option<ErrorRegion>,
+    /// Whether a raise took the region already, so the next takes a copy.
+    placed: bool,
+    breaks: usize,
+    /// Whether the scope's own terminator became a break.
+    ends_scope: bool,
+}
+
+impl ScopeExit {
+    /// Rewrite each exit of `scope`, at any depth, as [`Self::rewrite`]
+    /// does, in the order MIR's `break_returns` visits them: the regions of
+    /// each op of a block, then the block's own terminator.
+    fn rewrite_all(
+        &mut self,
+        ctx: &mut Context,
+        at: &CallSite,
+        scope: Ptr<BasicBlock>,
+        next: &mut Option<u32>,
+    ) -> Result<()> {
+        let mut exits = Vec::new();
+        block_exits(ctx, scope, &mut exits);
+        let end = terminator(ctx, scope);
+        for exit in exits {
+            self.rewrite(ctx, at, (exit, exit == end), next)?;
+        }
+        Ok(())
+    }
+
+    /// Rewrite `term`, a terminator of the clone, as MIR's
+    /// `ReturnExit::rewrite` does: a return breaks the scope, carrying the
+    /// returned value when the scope has one, or is unreachable when it
+    /// returns none there; a raise takes the call's error region in place,
+    /// or breaks the scope with an uninitialized value; the flag follows
+    /// when the scope carries it. Any other terminator stays.
+    fn rewrite(
+        &mut self,
+        ctx: &mut Context,
+        at: &CallSite,
+        (term, ends_scope): (Ptr<Operation>, bool),
+        next: &mut Option<u32>,
+    ) -> Result<()> {
+        let raised = Operation::is_op::<ErrorReturnOp>(term, ctx);
+        if raised && self.region.is_some() {
+            self.place_region(ctx, term, next);
+            return Ok(());
+        }
+        let mut values = if let Some(returned) = Operation::get_op::<ReturnOp>(term, ctx) {
+            match (self.returned, returned.value(ctx)) {
+                (Returned::None, _) => Vec::new(),
+                (Returned::Value, Some(value)) => vec![value],
+                (Returned::Value, None) => {
+                    let unreachable = new_op::<UnreachableOp>(ctx, Vec::new(), Vec::new(), 0);
+                    replace_exit(ctx, at, term, unreachable.get_operation());
+                    return Ok(());
+                }
+            }
+        } else if raised && self.raises {
+            match (self.returned, self.value_ty) {
+                (Returned::Value, Some(ty)) => {
+                    vec![at.constant(ctx, term, &Const::UninitMem, ty, next)?]
+                }
+                _ => Vec::new(),
+            }
+        } else {
+            return Ok(());
+        };
+        if let Some(flag_ty) = self.flag_ty {
+            values.push(at.constant(ctx, term, &Const::Bool(raised), flag_ty, next)?);
+        }
+        let exit = new_op::<BreakOp>(ctx, Vec::new(), values, 0).get_operation();
+        set_label(ctx, exit, Some(INLINED_CF_SCOPE.to_string()));
+        replace_exit(ctx, at, term, exit);
+        self.breaks += 1;
+        self.ends_scope |= ends_scope;
+        Ok(())
+    }
+
+    /// End the block `raise`, a `lit.error_return` of the clone, ends in the
+    /// call's error region instead, as MIR's `PlacedRegion::next` gives it:
+    /// the first raise takes the region's values as they are named, each
+    /// later one fresh values numbered from `next` in the order they are
+    /// defined.
+    fn place_region(&mut self, ctx: &mut Context, raise: Ptr<Operation>, next: &mut Option<u32>) {
+        let fresh = std::mem::replace(&mut self.placed, true);
+        let Some(region) = &self.region else {
+            return;
+        };
+        let sources: Vec<Ptr<Operation>> = region
+            .markers
+            .iter()
+            .copied()
+            .chain(region.then.deref(ctx).iter(ctx))
+            .collect();
+        let mut map = IrMapping::new();
+        for op in sources {
+            let clone = clone_operation(
+                op,
+                ctx,
+                &mut IRRewriter::<DummyListener>::default(),
+                &mut map,
+            );
+            clone.insert_before(ctx, raise);
+            for (original, made) in op_pairs(ctx, op, clone) {
+                let mut values: Vec<(Value, Value)> = results(ctx, original)
+                    .into_iter()
+                    .zip(results(ctx, made))
+                    .collect();
+                for (original, made) in region_blocks(ctx, original)
+                    .into_iter()
+                    .zip(region_blocks(ctx, made))
+                {
+                    values.extend(
+                        arguments(ctx, original)
+                            .into_iter()
+                            .zip(arguments(ctx, made)),
+                    );
+                }
+                for (original, made) in values {
+                    if fresh {
+                        let name = *next;
+                        if let Some(next) = next {
+                            *next += 1;
+                        }
+                        name_value(ctx, made, name);
+                    } else {
+                        made.set_name(ctx, original.given_name(ctx));
+                    }
+                }
+            }
+        }
+        Operation::erase(raise, ctx);
+    }
+}
+
+/// Put `exit` in place of `term`, an exit of the clone, at the call's
+/// location in a module for the lowering.
+fn replace_exit(ctx: &mut Context, at: &CallSite, term: Ptr<Operation>, exit: Ptr<Operation>) {
+    if !at.fused {
+        let loc = ctx_loc(ctx, at.call);
+        exit.deref_mut(ctx).set_loc(loc);
+    }
+    exit.insert_before(ctx, term);
+    Operation::erase(term, ctx);
+}
+
+/// The error region of the raising call `call`, whose flag is `flag`, when
+/// each raise of `body`, the callee's block, can take it in place, as MIR's
+/// `raised_in_place` decides: the `hlcf.if` on the flag opens the ops after
+/// the call, past lifetime markers, with no result, no elif, and an empty
+/// `else`; its then-block ends in a raise and leaves by its own raise alone,
+/// naming no `lit.try` of `body`; and nothing else reads the flag.
+fn raised_in_place(
+    ctx: &Context,
+    call: Ptr<Operation>,
+    flag: Value,
+    body: Ptr<BasicBlock>,
+) -> Option<ErrorRegion> {
+    let after = ops_after(ctx, call);
+    let at = after.iter().position(|op| !is_lifetime_marker(ctx, *op))?;
+    let edge = after[at];
+    let if_op = Operation::get_op::<IfOp>(edge, ctx)?;
+    let then = region_block(ctx, edge, 0);
+    let orelse = region_block(ctx, edge, 1);
+    let mut body_tries = Vec::new();
+    for op in block_ops(ctx, body) {
+        if Operation::is_op::<TryOp>(op, ctx) {
+            body_tries.extend(label(ctx, op));
+        }
+    }
+    let raise = terminator(ctx, then);
+    let otherwise = terminator(ctx, orelse);
+    let placeable = operands(ctx, edge) == [flag]
+        && edge.deref(ctx).get_num_results() == 0
+        && if_op.elifs(ctx) == 0
+        && orelse.deref(ctx).get_head() == Some(otherwise)
+        && Operation::is_op::<YieldOp>(otherwise, ctx)
+        && operands(ctx, otherwise).is_empty()
+        && (Operation::is_op::<ErrorReturnOp>(raise, ctx)
+            || Operation::is_op::<TryRaiseOp>(raise, ctx))
+        && leaves_by_raise(ctx, then, &body_tries)
+        && flag.num_uses(ctx) == 1;
+    placeable.then(|| ErrorRegion {
+        edge,
+        then,
+        markers: after[..at].to_vec(),
+    })
+}
+
+/// Whether `block` and its regions leave only by a raise naming none of
+/// `tries`, and by no return, break, or continue, as MIR's
+/// `leaves_by_raise` decides.
+fn leaves_by_raise(ctx: &Context, block: Ptr<BasicBlock>, tries: &[String]) -> bool {
+    let term = terminator(ctx, block);
+    let own = if Operation::is_op::<TryRaiseOp>(term, ctx) {
+        label(ctx, term).is_none_or(|label| !tries.contains(&label))
+    } else {
+        !(Operation::is_op::<ReturnOp>(term, ctx)
+            || Operation::is_op::<BreakOp>(term, ctx)
+            || Operation::is_op::<ContinueOp>(term, ctx))
+    };
+    own && block.deref(ctx).iter(ctx).all(|op| {
+        region_blocks(ctx, op)
+            .into_iter()
+            .all(|region| leaves_by_raise(ctx, region, tries))
+    })
+}
+
+/// Add to `returned` each value a region result among them merges, at any
+/// depth, as MIR's `carried_values` does: what each break of a loop
+/// carries for its result, each operand and continue value defining a loop
+/// argument, what each arm of an `hlcf.if` yields for its result, and both
+/// cases of a `pop.select`. Outer regions go first, so a nested region's
+/// result an outer one merges brings its own values.
+fn carried_values(ctx: &Context, block: Ptr<BasicBlock>, returned: &mut Vec<Value>) {
+    for op in block.deref(ctx).iter(ctx) {
+        if Operation::is_op::<LoopOp>(op, ctx) {
+            for (at, result) in results(ctx, op).into_iter().enumerate() {
+                if returned.contains(&result) {
+                    for exit in loop_exits::<BreakOp>(ctx, op) {
+                        returned.extend(operands(ctx, exit).get(at));
+                    }
+                }
+            }
+            let body = region_block(ctx, op, 0);
+            for (at, argument) in arguments(ctx, body).into_iter().enumerate() {
+                if returned.contains(&argument) {
+                    returned.extend(operands(ctx, op).get(at));
+                    for exit in loop_exits::<ContinueOp>(ctx, op) {
+                        returned.extend(operands(ctx, exit).get(at));
+                    }
+                }
+            }
+        } else if Operation::is_op::<IfOp>(op, ctx) {
+            for (at, result) in results(ctx, op).into_iter().enumerate() {
+                if returned.contains(&result) {
+                    for arm in region_blocks(ctx, op) {
+                        let term = terminator(ctx, arm);
+                        if Operation::is_op::<YieldOp>(term, ctx) {
+                            returned.extend(operands(ctx, term).get(at));
+                        }
+                    }
+                }
+            }
+        } else if let Some(select) = Operation::get_op::<SelectOp>(op, ctx)
+            && returned.contains(&op.deref(ctx).get_result(0))
+        {
+            let operation = select.get_operation();
+            returned.extend((1..3).map(|index| operation.deref(ctx).get_operand(index)));
+        }
+        for region in region_blocks(ctx, op) {
+            carried_values(ctx, region, returned);
+        }
+    }
+}
+
+/// The terminators of kind `T` the loop `op` holds, at any depth, that
+/// resolve to it.
+fn loop_exits<T: Op>(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
+    nested_ops(ctx, op)
+        .into_iter()
+        .filter(|inner| Operation::is_op::<T>(*inner, ctx) && parent_node(ctx, *inner) == Some(op))
+        .collect()
+}
+
+/// Every op of `block` and its regions, each before those in its own.
+fn block_ops(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Ptr<Operation>> {
+    let mut ops = Vec::new();
+    for op in block.deref(ctx).iter(ctx) {
+        ops.push(op);
+        ops.extend(nested_ops(ctx, op));
+    }
+    ops
+}
+
+/// Add to `out` the terminator of each block of the regions of `block`'s
+/// ops, at any depth, then `block`'s own, MIR's `break_returns` order.
+fn block_exits(ctx: &Context, block: Ptr<BasicBlock>, out: &mut Vec<Ptr<Operation>>) {
+    for op in block.deref(ctx).iter(ctx) {
+        for region in region_blocks(ctx, op) {
+            block_exits(ctx, region, out);
+        }
+    }
+    out.push(terminator(ctx, block));
+}
+
+/// `op` and each op its regions hold, at any depth, beside its clone
+/// `clone`, each before those in its own regions.
+fn op_pairs(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    clone: Ptr<Operation>,
+) -> Vec<(Ptr<Operation>, Ptr<Operation>)> {
+    let mut pairs = vec![(op, clone)];
+    for (original, made) in region_blocks(ctx, op)
+        .into_iter()
+        .zip(region_blocks(ctx, clone))
+    {
+        let inner: Vec<_> = original
+            .deref(ctx)
+            .iter(ctx)
+            .zip(made.deref(ctx).iter(ctx))
+            .collect();
+        for (original, made) in inner {
+            pairs.extend(op_pairs(ctx, original, made));
+        }
+    }
+    pairs
+}
+
+/// Drop the callee's error slot `slot` from `made`, the clone of the
+/// lifetime marker `original`, as MIR's `remove_allocation` does; returns
+/// whether the marker is left naming nothing, to be erased.
+fn drop_slot(
+    ctx: &Context,
+    (original, made): (Ptr<Operation>, Ptr<Operation>),
+    slot: Value,
+) -> bool {
+    if !is_lifetime_marker(ctx, original) {
+        return false;
+    }
+    let named = operands(ctx, original);
+    let dropped: Vec<usize> = (0..named.len())
+        .filter(|&index| named[index] == slot)
+        .collect();
+    if dropped.is_empty() {
+        return false;
+    }
+    if dropped.len() == named.len() {
+        return true;
+    }
+    remove_operands(ctx, made, &dropped);
+    false
+}
+
+/// Whether `op` starts or ends allocations' lifetimes.
+fn is_lifetime_marker(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
+        || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx)
+}
+
+/// The `pop.stack_allocation` of `block`, the callee's, whose address is
+/// named after the register `slot`, its error slot.
+fn slot_allocation(ctx: &Context, block: Ptr<BasicBlock>, slot: u32) -> Option<Ptr<Operation>> {
+    block.deref(ctx).iter(ctx).find(|op| {
+        Operation::is_op::<StackAllocationOp>(*op, ctx)
+            && given_register(ctx, op.deref(ctx).get_result(0)) == Some(slot)
+    })
 }
 
 /// Where a splice puts what it makes: right before the call, at the call's
@@ -588,6 +1123,32 @@ impl CallSite {
         let location = self.located(self.own.clone(), spans);
         op.deref_mut(ctx).set_loc(location);
         op.insert_before(ctx, self.call);
+    }
+
+    /// The constant `k` of type `ty` right before `before`, named after the
+    /// next register, as MIR's `ReturnExit` makes one: located at the call's
+    /// result's span, which it spans too.
+    fn constant(
+        &self,
+        ctx: &mut Context,
+        before: Ptr<Operation>,
+        k: &Const,
+        ty: TypeHandle,
+        next: &mut Option<u32>,
+    ) -> Result<Value> {
+        let mut made = Vec::new();
+        let value = materialize_constant(ctx, k, ty, &mut |_, op| made.push(op))?;
+        let location = self.located(self.span.clone(), vec![self.span.clone()]);
+        for op in made {
+            op.deref_mut(ctx).set_loc(location.clone());
+            op.insert_before(ctx, before);
+        }
+        let name = *next;
+        if let Some(next) = next {
+            *next += 1;
+        }
+        name_value(ctx, value, name);
+        Ok(value)
     }
 
     /// The location of an op whose own location is `own` and whose results
@@ -676,17 +1237,21 @@ fn viewed_as(
     Ok(made)
 }
 
-/// Every MIR type the values of `block`, the callee's, and its `entries`
-/// hold.
+/// Every MIR type the values of `callee` hold, its `entries`, each op's
+/// results, and each argument of a block of its regions, at any depth, as
+/// MIR's `caller_instances` reads every register type of the callee.
 fn body_types(
     ctx: &Context,
     types: &TrivialTypes,
-    block: Ptr<BasicBlock>,
+    callee: Ptr<Operation>,
     entries: &[Value],
 ) -> Result<Vec<Ty>> {
     let mut values = entries.to_vec();
-    for op in block.deref(ctx).iter(ctx) {
+    for op in nested_ops(ctx, callee) {
         values.extend(results(ctx, op));
+        for block in region_blocks(ctx, op) {
+            values.extend(arguments(ctx, block));
+        }
     }
     values
         .into_iter()

@@ -16,8 +16,10 @@
 //!   one whose price (`transforms::inline_cost`) is below
 //!   `AUTOMATIC_INLINE_SIZE_BOUND`, and any other.
 //! - **Per function**, the module initializer aside, the callsites a
-//!   post-order walk finds are spliced in order ([`inline_region`]), each
-//!   single-exit scope folded at once ([`fold_trivial_loop`]), and then
+//!   post-order walk finds are spliced in order ([`inline_region`]), but
+//!   for those a splice erased with the error region of the call it
+//!   spliced, each single-exit scope folded at once ([`fold_trivial_loop`]),
+//!   and then
 //!   [`AUTOMATIC_INLINE_PIPELINE`] runs over the function, inlined into or
 //!   not, as upstream's `completeFunctionProcessing` does.
 //!
@@ -35,6 +37,7 @@ use pliron::context::{Context, Ptr};
 use pliron::input_err;
 use pliron::irbuild::IRStatus;
 use pliron::linked_list::ContainsLinkedList;
+use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{Analysis, AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
@@ -213,7 +216,11 @@ impl CallGraph {
             .filter_map(|op| Operation::get_op::<CallOp>(op, ctx))
             .collect();
         let mut spliced = 0;
+        let mut erased = HashSet::new();
         for call in calls {
+            if erased.contains(&call.get_operation()) {
+                continue;
+            }
             let Some(callee) = call
                 .callee(ctx)
                 .and_then(|callee| self.readable(row, &callee.symbol, walk))
@@ -226,6 +233,7 @@ impl CallGraph {
             if let Some(scope) =
                 inline_region(ctx, call, self.nodes[callee].1, &mut next, analyses)?
             {
+                erased.extend(scope.erased);
                 if scope.single_exit {
                     fold_trivial_loop(ctx, scope.scope);
                 }

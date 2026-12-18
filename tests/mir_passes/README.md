@@ -36,11 +36,7 @@ Each case of the inliner's directory, `automatic-inline`, is also imported,
 checked to export as it came, and priced function by function on its
 `kgen.func` as MIR prices its body (`dialect_price::<pass>::<case>`,
 `mojito::dialect::transforms::inline_cost`). A case holding a generic body,
-which no concrete program does, is not priced. A case whose MIR splice takes
-a callee with a region, an early return, or a raise is listed in
-`SPLICE_NEEDS_REGIONS`, and its dialect trial passes only while the two
-passes differ, as the dialects' splice keeps that call until R3236; a
-listed case that matches, or a listed name that is no case, fails. A case
+which no concrete program does, is not priced. A case
 pinning the splice of a generic callee, as `ref_result_pointer_binder_inlined`
 does, belongs under `inline-parametric`, whose callee is declared
 `inline: always`, since `automatic-inline` splices concrete bodies alone. An error case (`<case>.error`) has no dialect

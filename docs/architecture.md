@@ -10159,9 +10159,18 @@ costs the same on either. `automatic-inline` itself has a copy over
 `kgen.func` ops (`mojito_dialect::transforms::automatic_inline`, R3303):
 both copies walk one bottom-up order (`mir::call_graph::bottom_up`), and
 the dialects' splice (`transforms::inlining_utils`, upstream's
-`inlineRegion`) takes a straight-line callee, binding its entry by the
-rules MIR's splice reads (`mir::splice`); a callee with a region, an early
-return, or a raise keeps its call there until R3236. After elaboration
+`inlineRegion`) clones the callee's whole body, nested regions included,
+binding its entry by the rules MIR's splice reads (`mir::splice`). Each
+return, at any depth, breaks the scope (`handleReturn`), a value-less one
+in a callee returning a value is `hlcf.unreachable`, and the scope folds
+when one break ends it, MIR's `fold_inlined_scopes` rule. A raise follows
+MIR's rule, since Mojito's `lit.error_return` carries no flag (R3081): the
+callee's error slot is the call's edge storage, each raise takes the
+call's error region in place when that region follows the call and leaves
+by its own raise alone (a copy with fresh values after the first), and the
+scope carries the flag otherwise. A raising callee called with no edge
+keeps its call in both copies. Over real programs the two copies make the
+same splices but still leave different bodies (R3305, R3306). After elaboration
 MIR's splice takes a direct `call` alone, as upstream's call graph holds no
 other edge, and adds nothing upstream's `inlineRegion` does not; each body
 counts only the registers it names before the splices and before each

@@ -320,10 +320,18 @@ fn inline_direct_call(
         .map(|(_, &arg)| arg)
         .collect();
     // The callee's error slot, and the storage it binds: the call's raise
-    // edge's, or the caller's own when the call has none.
+    // edge's, or the caller's own when the call has none. After
+    // elaboration a raising callee's call always has its edge, upstream's
+    // `kgen.call` returning its flag, so the automatic splice keeps one
+    // without, as the dialects' copy does.
     let signature = Signature::of(Some(&instance_declaration));
     let error = match callee.error_slot {
         None => None,
+        Some(ErrorSlot::Address(_))
+            if raises.is_none() && matches!(admission, Admission::Automatic { .. }) =>
+        {
+            return None;
+        }
         Some(ErrorSlot::Address(slot)) => {
             let (ty, storage) = raises.as_ref().map_or_else(
                 || {

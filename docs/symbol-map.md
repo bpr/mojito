@@ -2834,12 +2834,17 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   constant, and a `mojito.closure_make` are edges), walked bottom-up by
   `mojito_mir::mir::call_graph::bottom_up` as MIR's call-graph passes walk
   theirs, and each admitted callsite is spliced by
-  `inlining_utils::{inline_region, fold_trivial_loop}`, upstream's
-  `inlineRegion` and `foldTrivialLoop` over a straight-line callee, which
-  bind a callee's entry through `mojito_mir::mir::splice::{entry_bindings,
-  caller_instances, CallerInstances, stored_ty}`, the rules MIR's splice
-  reads, name each clone from `rewriter::named_register_bound`, relocate it
-  by `location::inlined_location`, and convert a pointer by
+  `inlining_utils::{inline_region, fold_trivial_loop, InlinedScope}`,
+  upstream's `inlineRegion` and `foldTrivialLoop` over any callee, nested
+  regions, early returns, and raises included (MIR's raise rule: the
+  call's error region taken in place, else the flag carried; the error
+  region a splice erases is `InlinedScope::erased`, which the walk skips),
+  which bind a callee's entry through
+  `mojito_mir::mir::splice::{entry_bindings, caller_instances,
+  CallerInstances, stored_ty}`, the rules MIR's splice reads, name each
+  clone from `rewriter::named_register_bound` (a cloned `lit.try`'s slots in
+  a module for the lowering from `rewriter::any_register_bound`), relocate
+  it by `location::inlined_location`, and convert a pointer by
   `import::pointer_conversion`, the import's choice. The canonicalizer's
   patterns over region ops are lists a private `canonicalize::regions` walks:
   `hlcf::canonicalizers` (upstream's `HLCFOpsCanonicalizers.cpp`),

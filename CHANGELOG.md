@@ -24,6 +24,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The dialects' `automatic-inline` splices a callee with regions, early
+  returns, or a raise as upstream's whole `inlineRegion` does, every return
+  breaking the scope at any depth, with MIR's raise rule beside it: the
+  call's error region taken in place at each raise, else the flag carried
+  by the scope. Every inliner golden, seven new ones included, now splices
+  alike, so no case is listed as differing; MIR's automatic splice keeps a
+  raising callee's call that has no raise edge, as the dialects' does
+  (R3236).
+
 - `automatic-inline` has a copy over the dialects' `kgen.func` ops: both
   copies share one bottom-up walk of the call graph, and the dialects'
   splice is upstream's `inlineRegion` for a straight-line callee, which

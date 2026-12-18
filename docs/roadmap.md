@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3305**.
+Next free ID: **R3307**.
 
 ## Ordered Work
 
@@ -1315,30 +1315,63 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3236 The inliner's splice of a callee with regions, early returns,
-  or a raise runs on MIR alone**
+- [ ] **R3305 The dialects' `automatic-inline` leaves real programs otherwise
+  than MIR's, though every golden matches**
 
-  Slice W1.12 of `docs/pliron-backend-pivot-plan.md`.
-  - Port the rest of
-    `crates/mojito-analysis/src/analysis/inline_parametric/splice.rs`:
-    region callees, the single-exit scope an early return needs, and the
-    edges of a raising callee.
-  - The dialects' splice (`transforms/inlining_utils.rs`) keeps the call
-    for each of these, where MIR's splices it:
-    - a callee whose block holds a region op, or whose `hlcf.return` does
-      not end it;
-    - a raising call, and a callee with an error slot;
-    - a callee that forwards to removed arguments (`removed_args` in its
-      `mojito.body`), and a call passing compile-time registers;
-    - a callee returning a value whose return carries none, which MIR's
-      splice makes `hlcf.unreachable`.
-  - Empty `SPLICE_NEEDS_REGIONS` (`tests/mir_pass_test.rs`): its four cases
-    splice a callee holding an `if` (`fact`) or a raising callee
-    (`checked`).
-  - Done when every `tests/mir_passes/automatic-inline` case is spliced
-    alike, with no list left.
-  - Depends on R3303 (W1.11b).
-  - Model: Fable, Planned.
+  Over 137 real concrete programs at the pass's input, the two copies make
+  the same splices but leave different bodies.
+  - With both copies unrestricted, 135 programs differ in text. After
+    renumbering registers, 76 differ, in 483 functions.
+  - With both copies splicing only callees with a region or a raise, 67
+    differ, in 305 functions, yet every one of 17,244 functions keeps the
+    same calls on both sides. So the splice decisions agree, and the bodies
+    they leave do not.
+  - With no splice on either side, all 137 match, and all 137 price alike.
+  - Unrestricted, 2 functions keep different calls. `main` of
+    `collection_handler_closure_traits` splices `Optional.map` only on the
+    dialects, whose price the differences below lower.
+    `match_optional_bare_cases` differed this way before R3236.
+  - Probe, `Pointer.unsafe_deinit_pointee`: a second `pointer.convert`
+    stands where MIR's `kgen.struct.gep` does (154 functions).
+  - Probe, `VariadicList.__deinit__` and `Optional.__deinit__`: a `deinit`
+    or owned receiver's field is read where MIR keeps its
+    `pop.stack_allocation` (87).
+  - Probe: constants differ in order and number after a splice, a
+    duplicate `int(0)` or the call's `None` kept where MIR keeps an inlined
+    one, and the base a splice numbers from shifts with them
+    (`destructure_starred_slice`, `string_span_equatable`, 111 and 48).
+  - Probe, `FileHandle.read_bytes`: a `const uninitmem` comes before a
+    loop (9).
+  - The probe recipe is slice 5 of
+    `R3236-the-inliner-s-splice-of-a-plan.md`: emit each program before
+    `automatic-inline`, link it as a `zz_*` case, trim its registers before
+    `LoweredMir::verified`, and compare after renumbering.
+  - Done when the 137 programs match after the dialects'
+    `automatic-inline`.
+  - Depends on R3306 (its empty markers are among the differences).
+  - Model: Fable, Not Planned.
+
+- [ ] **R3306 An empty lifetime marker survives the dialects' nested pipeline
+  where MIR's erases it**
+
+  Both `sroa` copies split a zero-field allocation's lifetime marker into
+  one naming no part, and only MIR's later passes erase it.
+  - MIR's `erase_lifetime_markers` erases every empty marker in the body it
+    sweeps, and `mem-2-reg` and `stack-reuse` sweep each body they rewrite.
+  - The dialects' copies (`Mem2Reg::erase_markers`,
+    `stack_reuse::erase_from_markers`) erase only the markers they empty.
+  - Splicing a callee with regions brings such markers into callers, as in
+    `SIMD.reduce`'s `func` allocation.
+  - Probe: `simd_abi_crossings` keeps 20 empty markers on the dialects
+    against MIR's 6, `simd_lane_dynamic` 11 against 3, and
+    `template_method_for_loop` (`Shelf.count`) 3 against 2, by R3305's
+    recipe.
+  - Follow upstream: find what erases an empty
+    `pop.stack_alloc.lifetime.start` there (a fold or `SROA` itself) and
+    give both copies that one rule.
+  - Done when the three probes keep the same markers on both copies.
+  - Depends on nothing.
+  - Model: Opus, Planned.
 
 - [ ] **R3237 `automatic-inline` runs on MIR alone, so the dialect path
   cannot import its module above it**
@@ -1366,9 +1399,14 @@ track.
     `kgen.source_loc`'s new site from the call's result span, which that
     import does not keep. Check `reflection_source_location` and its kin
     print alike once the import moves above the inliner.
+  - In a module imported for the lowering, a cloned `lit.try` names its
+    handlers' slots past every register the caller names
+    (`rewriter::any_register_bound`), since no other value is named there.
+    Check a `try` callee's splice exports its slots once the import moves
+    above the inliner.
   - Done when its 13 cases match through the dialects and the import sits
     above it, with the object files unchanged.
-  - Depends on R3236 (W1.12).
+  - Depends on R3236 (W1.12), R3305, and R3306.
   - Model: Fable, Planned.
 
 - [ ] **R3238 The passes between the elaborator and the inliner run on MIR

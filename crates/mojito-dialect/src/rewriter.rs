@@ -332,6 +332,26 @@ pub fn named_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u
         .map(|last| last + 1)
 }
 
+/// One past the highest register any value of `function` is named after,
+/// an error slot's included, which [`named_register_bound`] leaves out of a
+/// module for the lowering; `None` for a function with no named value.
+pub fn any_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u32> {
+    let mut last = None;
+    for op in std::iter::once(function).chain(nested_ops(ctx, function)) {
+        let mut values = results(ctx, op);
+        for block in region_blocks(ctx, op) {
+            values.extend(arguments(ctx, block));
+        }
+        for reg in values
+            .into_iter()
+            .filter_map(|value| value_register(ctx, value).ok())
+        {
+            last = last.max(Some(reg));
+        }
+    }
+    last.map(|last| last + 1)
+}
+
 /// Upstream's `replaceOpWithRegion`: move the ops of `block`, the one block
 /// of a region of `op`, before `op`, and erase `op`.
 ///
