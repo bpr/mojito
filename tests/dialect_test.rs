@@ -1530,7 +1530,8 @@ fn elaborates_comptime_ifs_like_mono() {
 }
 
 /// A fixture's `comptime if`s are decided, none refused as such: what
-/// keeps its `main` from elaborating is owned by later slices.
+/// keeps its `main` from elaborating, a `comptime for` among it (R3317), is
+/// owned by later slices.
 #[test]
 fn elaborating_takes_a_comptime_ifs_arm() {
     for path in [
@@ -1544,9 +1545,7 @@ fn elaborating_takes_a_comptime_ifs_arm() {
         let refusals = elaborate_refusals(&compiled);
         let comptime: Vec<_> = refusals
             .iter()
-            .filter(|(construct, detail)| {
-                *construct == "comptime-for" || detail.contains("hlcf.comptime_if")
-            })
+            .filter(|(_, detail)| detail.contains("hlcf.comptime_if"))
             .collect();
         assert_eq!(comptime, Vec::<&(&str, String)>::new(), "{path}");
     }
@@ -1763,8 +1762,8 @@ fn elaborates_generic_functions_over_scalars_like_mono() {
 }
 
 /// The parametric instances of programs generic over scalars elaborate to
-/// `mono`'s, save one only running a compile-time application closes (a
-/// value bound by a constructor's call) and its callers.
+/// `mono`'s, a value bound by a constructor's call run at compile time
+/// among them, save those calling a refused instance.
 #[test]
 fn elaborates_scalar_generic_fixtures_like_mono() {
     for path in [
@@ -1778,7 +1777,7 @@ fn elaborates_scalar_generic_fixtures_like_mono() {
             .filter(|(construct, instance)| {
                 instance.contains("$mono$")
                     && !instance.contains("__module$std")
-                    && !["constant-application", "callee-refused"].contains(construct)
+                    && !["callee-refused", "application-refused"].contains(construct)
             })
             .collect();
         assert_eq!(refused, Vec::<&(&str, String)>::new(), "{path}");
@@ -1794,16 +1793,93 @@ fn elaborates_scalar_generic_fixtures_like_mono() {
 }
 
 /// A type whose substitution applies a function only running answers
-/// (`SIMD[DType.int32, h(n)]`) is refused by name, and the run goes on.
+/// (`SIMD[DType.int32, h(n)]`) runs it, over the instance of `h` the
+/// elaborator built and exported for the VM, and the instances holding
+/// the type elaborate to `mono`'s.
 #[test]
-fn elaborating_refuses_an_application_in_a_type() {
-    let elaborated = elaborate_path_like_mono("assets/ok/comptime_call_signature.mojo");
-    assert!(
-        elaborated
+fn elaborates_an_application_in_a_type_like_mono() {
+    let path = "assets/ok/comptime_call_signature.mojo";
+    let source = std::fs::read_to_string(path).expect("the fixture reads");
+    let elaborated = elaborate_path_like_mono(path);
+    // An instance of a function the fixture defines, not a library one.
+    let defined = |instance: &str| {
+        let base = instance.split('$').next().unwrap_or(instance);
+        let base = base.rsplit('.').next().unwrap_or(base);
+        source.contains(&format!("def {base}"))
+    };
+    let refused: Vec<_> = elaborated
+        .refused
+        .iter()
+        .filter(|(construct, instance)| *construct == "application-refused" && defined(instance))
+        .collect();
+    assert_eq!(refused, Vec::<&(&str, String)>::new());
+    for instance in ["h", "make$mono$V2", "closed"] {
+        assert!(
+            elaborated.accepted.iter().any(|name| name == instance),
+            "{instance} is accepted: {:?}",
+            elaborated.accepted
+        );
+    }
+}
+
+/// The fixtures whose instances only running compile-time applications
+/// kept from elaborating elaborate to `mono`'s: the instance each
+/// application runs is built and accepted, and what still refuses an
+/// instance is owned by a later slice.
+#[test]
+fn elaborates_compile_time_applications_like_mono() {
+    use mojito::native::elaborate::Construct;
+
+    for (path, run) in [
+        (
+            "assets/ok/builtin_init_auto_parameterized_argument.mojo",
+            "Field.__init__$mono$V5",
+        ),
+        (
+            "assets/ok/codepoint_from_string.mojo",
+            "$comptime$__module$std$string$Codepoint.__init__$ov$StringLiteral$V$value$lit$c0$mono$V$22A$22",
+        ),
+        ("assets/ok/comptime_int_simd_length.mojo", "lanes$mono$V4"),
+        (
+            "assets/ok/int_literal_index_constructor.mojo",
+            "Len.__init__$ov$IntLiteral$mono$V3",
+        ),
+        ("assets/ok/comptime_if_struct_equality.mojo", "R.__eq__"),
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        assert!(
+            elaborated.accepted.iter().any(|name| name == run),
+            "{path}: {run} is accepted: {:?}",
+            elaborated.accepted
+        );
+        let unowned: Vec<_> = elaborated
             .refused
             .iter()
-            .any(|(construct, _)| { ["type-application", "call-application"].contains(construct) }),
-        "{:?}",
-        elaborated.refused
+            .filter(|(refused, _)| {
+                Construct::ALL
+                    .iter()
+                    .find(|construct| construct.name() == *refused)
+                    .is_none_or(|construct| construct.owner() == "none")
+            })
+            .collect();
+        assert_eq!(unowned, Vec::<&(&str, String)>::new(), "{path}");
+    }
+}
+
+/// A compile-time application whose fragment reaches an instance the
+/// elaborator refused refuses the use, naming the application and the
+/// instance: `g`'s condition runs `f`, whose fragment reaches `print`.
+#[test]
+fn elaborating_refuses_an_application_reaching_a_refused_instance() {
+    let compiled = Compiler::default()
+        .compile_path(Path::new("assets/ok/ctfe_method_reaches_print.mojo"))
+        .expect("the fixture compiles");
+    let refusals = elaborate_refusals(&compiled);
+    assert!(
+        refusals.iter().any(|(construct, detail)| {
+            *construct == "application-refused"
+                && detail.contains("the application of `f` reaches `P.get`")
+        }),
+        "{refusals:?}"
     );
 }

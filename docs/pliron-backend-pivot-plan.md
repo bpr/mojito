@@ -376,7 +376,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.20 | R3244 (landed 2026-12-18) | Compile-time control flow, closed or symbolic. Landed for `comptime if` as upstream's `processComptimeIfOp`: the walk decides each one it reaches by `mono`'s own test (`Specializer::decide_comptime_if`), walks the taken arm, and splices it where the op stood (`replace_with_region`); an arm that leaves ends the block, whose dead tail's assertions are decided first, as `mono`'s `tail_asserts` judges them. A condition only running decides is refused for W1.22. Every `comptime for` steps its iterator by running applications, so it moved to W1.20b. | The probe instances of symbolic `comptime if`s match `mono`, no `comptime if` is refused but for an application, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.18 |
 | W1.20b | R3317 | `comptime for`, unrolled as `processComptimeForOp` and folded as `simplifyParamForLoop`: each iteration's clone walked under its bindings, its registers named as `mono` mints them. | No `comptime-for` refusal is left, and every accepted instance of the corpus exports to `mono`'s text. | W1.20, W1.22 |
 | W1.21 | R3245 | Witness and method calls, conformances, `rebind`, and `pop`/`index` ops over a struct. | `trait_defaults` matches. | W1.19 |
-| W1.22 | R3246 | Compile-time applications and layout queries: every use W1.18 holds (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Fragments are exported to MIR for the VM until W1.30. | Compile-time evaluation fixtures match. | W1.18 |
+| W1.22 | R3246 (landed 2026-12-18) | Compile-time applications: every use W1.18 held (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Layout queries already answered, through `mono`'s struct discovery. Fragments are exported to MIR for the VM until W1.30. Landed as upstream's one evaluator with skip-and-revisit: each application runs on `mono`'s `demand_application`, and under `Specializer::elaborating` a fragment member the elaborator has not built, or not yet exported, raises a `mono::Blocker` it answers (building the member, or exporting its body with `export::export_body` into `Specializer::record_body`) before the closing runs again; a member it refused refuses the use as `application-refused`, once the closure past it is built as `mono` builds it. Each closer answers the applications `mono`'s body substitution answers and no others, so no instance `mono` lacks is demanded. | Compile-time evaluation fixtures match (census below). | W1.18 |
 | W1.23 | R3247 | Packs, spreads, and lane gathers. | Variadic fixtures match. | W1.19 |
 | W1.24 | R3248 | Nested functions, closures, and function values. | Closure fixtures match. | W1.19 |
 | W1.25 | R3249 | Removed arguments, and a failed instance's notes. The census found no plain body that needs it, so it stays last. | Errors have the same text and location. | W1.20, W1.20b, W1.21, W1.22, W1.23, W1.24 |
@@ -633,6 +633,52 @@ What it changes in W1.20b to W1.25:
   the widest slice.
 - `rebind` grows from 2,207 to 2,859 instances, the most of W1.21's
   refusals to grow, since inlined bodies hold them under their arms.
+
+#### W1.22's census (2026-12-18)
+
+With every compile-time application run on `mono`'s evaluator over the
+instances the elaborator builds, the elaborator accepts 38,518 instances
+(26,043 parametric), 19,939 more than at W1.20, and every accepted one
+still exports to `mono`'s text. No fixture `mono` elaborates fails in the
+elaborator, and no refusal is unowned. `constant-application`,
+`type-application`, and `call-application` are gone: a use whose
+application reaches a refused instance is refused as
+`application-refused` (1,678 instances in 653 fixtures), owned by that
+instance's refusal, and alone it refuses 1,373.
+
+| Refusal | Owner | Instances refused | Fixtures | Alone |
+|---|---|---|---|---|
+| `comptime-for` | W1.20b | 2,201 | 674 | 14 |
+| `call-witness` | W1.21 | 3,087 | 775 | 0 |
+| `call-method` | W1.21 | 502 | 278 | 0 |
+| `rebind` | W1.21 | 3,181 | 1,449 | 0 |
+| `operator-on-struct` | W1.21 | 1,419 | 768 | 0 |
+| `call-spread` | W1.23 | 4,305 | 1,972 | 338 |
+| `pack-concat` | W1.23 | 1 | 1 | 0 |
+| `call-nested` | W1.24 | 130 | 50 | 1 |
+| `call-indirect` | W1.24 | 149 | 51 | 0 |
+| `closure` | W1.24 | 20 | 8 | 0 |
+| `function-value` | W1.24 | 30 | 24 | 0 |
+| `callee-removed-forwards` | W1.25 | 5,140 | 1,462 | 0 |
+| `callee-refused` | its callee's | 7,175 | 990 | 0 |
+| `application-refused` | its member's | 1,678 | 653 | 0 |
+
+Of the 37,885 struct instances the module declares, 28,531 equal `mono`'s
+and 8,917 lack only member rows; the 437 others differ for R3316's
+reasons, and none holds a row `mono` lacks. A member the elaborator
+refused refuses an application only once the fragment's closure past it
+is built, as `mono` materializes the whole closure, since `mono`'s
+relocation of a struct with no member row yet reads which rows its
+earlier instances recorded.
+
+What it changes in W1.20b to W1.25:
+
+- W1.20b is unblocked: its iterator applications run. `comptime for` is
+  the last refusal in 14 fixtures.
+- `call-spread` is now the last refusal in 338 fixtures, `print`'s pack
+  spread among them, so W1.23 makes the most fixtures whole.
+- `rebind` grows from 2,859 to 3,181 instances and `operator-on-struct`
+  from 869 to 1,419, behind uses that now close.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 

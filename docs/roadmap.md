@@ -1312,8 +1312,7 @@ track.
     and of upstream's `processComptimeForOp` and `simplifyParamForLoop`
     (`Elaborator.cpp:1249`, `:1182`).
   - Every header is the application of the lifted `__iter__` function and
-    of the `paramfor_*` stubs, which only running answers, so the slice
-    waits on W1.22's running of applications.
+    of the `paramfor_*` stubs, which only running answers.
   - W1.20's census: 1,922 instances hold one in 627 fixtures, the last
     refusal left in 10.
   - Each iteration's clone is walked under its bindings, so W1.20's walk
@@ -1324,7 +1323,7 @@ track.
     next, the iteration loop's results last).
   - Done when every accepted instance of the corpus still exports to
     `mono`'s text and none is refused for `comptime-for`.
-  - Depends on R3246 (W1.22, running the iterator's applications).
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 - [ ] **R3245 The elaborator over `kgen.func` refuses a call through a
@@ -1341,33 +1340,6 @@ track.
   - Done when `benchmarks/compile/trait_defaults.mojo` elaborates to
     `mono`'s text.
   - Depends on R3243 (W1.19).
-  - Model: Fable, Planned.
-
-- [ ] **R3246 The elaborator over `kgen.func` refuses a compile-time
-  application and a layout query**
-
-  Slice W1.22 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of the specializer's `demand_application`,
-    `lowered_fragment`, `verified_fragment`, and `demand_layout` in
-    `crates/mojito-native/src/native/mono`.
-  - Each fragment is exported to MIR for the VM until R3254 (W1.30).
-  - W1.18's elaborator holds every application its closing meets and
-    refuses the use: 3,945 instances hold one in a constant, an assert,
-    or an op's attribute (`constant-application`), 173 in a type or a
-    declaration (`type-application`), and 45 in a call's binding
-    (`call-application`), over 2,023 fixtures.
-  - The commonest are the atomic orderings and scopes of the string and
-    `os` paths (`Ordering.__mlir_attr(...)`, `_get_kgen_string(...)`);
-    fast-math flags and intrinsic names hold some too.
-  - Since W1.20, a `comptime if` whose condition only running decides is
-    refused as `constant-application` too, its arms unwalked. Probes:
-    `assets/ok/comptime_if_struct_equality.mojo` (`R.__eq__(R(n), 1)`),
-    `assets/ok/comptime_if_closed_arm_decides_drops.mojo`
-    (`CompilationTarget.__init__(...)`), and
-    `assets/ok/comptime_if_untaken_arm_unevaluated.mojo` (`big(n)`).
-  - Done when the compile-time evaluation fixtures elaborate to `mono`'s
-    text.
-  - Depends on R3242 (W1.18).
   - Model: Fable, Planned.
 
 - [ ] **R3247 The elaborator over `kgen.func` refuses a pack and a spread**
@@ -1410,8 +1382,8 @@ track.
     without its unused arguments. The slice stays last.
   - Done when no chosen fixture is refused and each failing one reports what
     `mono` reports.
-  - Depends on R3244 (W1.20), R3317 (W1.20b), R3245 (W1.21), R3246
-    (W1.22), R3247 (W1.23), R3248 (W1.24).
+  - Depends on R3244 (W1.20), R3317 (W1.20b), R3245 (W1.21), R3247
+    (W1.23), R3248 (W1.24).
   - Model: Opus, Not Planned.
 
 - [ ] **R3250 The lowering through the dialects still imports its concrete

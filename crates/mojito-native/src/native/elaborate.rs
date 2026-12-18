@@ -41,14 +41,27 @@
 //! `mono` closes it with (`mono`'s seam), as upstream's `processOp`
 //! (`:1718`) concretizes each op it lists: every value type, a parameter
 //! constant (`:649`), an assertion (`:265`), a call's compile-time facts
-//! (`:913`), and every other attribute (`:327`). Nothing runs: a use only
-//! running a compile-time application closes is refused by name.
+//! (`:913`), and every other attribute (`:327`).
+//!
+//! A compile-time application a use applies runs on `mono`'s one evaluator
+//! (`demand_application`), as upstream's `IREvaluator` asks the same
+//! elaborator for the concrete function it interprets
+//! (`Elaborator::getConcreteFunction`, `:490`). The fragment the VM runs
+//! holds instances the elaborator builds itself: a member it has not built
+//! blocks the closing ([`Blocker`]), as upstream's evaluator answers null
+//! and registers a blocker, and the elaborator builds that instance by its
+//! own walk, its own scratch state suspended, then closes the use again, as
+//! upstream revisits a node once its blocker completes. An accepted member
+//! is exported to MIR for the VM (`export_body`), and a member the
+//! elaborator refused refuses the use ([`Construct::ApplicationRefused`])
+//! once the rest of the fragment is built. The members are built in the
+//! order `mono` materializes them, so the instances and their names are
+//! `mono`'s.
 //!
 //! A `comptime if` is decided where the walk reaches it, as upstream's
 //! `processComptimeIfOp` (`:1084`) and `mono`'s `select.rs` decide it: the
 //! first condition that holds under the instance picks its arm, else the
-//! `else` region, by `mono`'s own test, and only a condition running an
-//! application decides is refused. The taken arm is walked, then spliced
+//! `else` region, by `mono`'s own test. The taken arm is walked, then spliced
 //! where the op stood (`replace_with_region`): its `hlcf.comptime_yield`
 //! gives the op's results their values, and any other terminator ends the
 //! block, whose ops after the op go once their assertions are decided, as
@@ -90,7 +103,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use mojito_common::token::SourceSpan;
-use mojito_dialect::export::value_register;
+use mojito_dialect::export::{export_body, value_register};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::hlcf::ops::{
     ComptimeForOp, ComptimeIfOp, ComptimeYieldOp, INLINED_CF_SCOPE, LoopOp, label,
@@ -153,6 +166,7 @@ use mojito_dialect::pop::atomic::{
     ATTR_KEY_FAILURE_ORDERING, ATTR_KEY_ORDERING, ATTR_KEY_SUCCESS_ORDERING, ATTR_KEY_SYNCSCOPE,
     Ordering, import_syncscope, set_ordering, set_syncscope,
 };
+use mojito_dialect::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN, CallLlvmIntrinsicOp};
 use mojito_dialect::pop::memory::GlobalConstantOp;
 use mojito_dialect::pop::scalar::{ATTR_KEY_FASTMATH, set_fastmath};
 use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, export_mask, import_mask};
@@ -171,8 +185,9 @@ use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
 use mojito_types::types::{LaneMask, Ty, TyKind};
 
 use crate::native::mono::{
-    Bindings, CallFacts, CallReceiver, Closed, Construction, DirectBinding, DirectReceiver,
-    MonoError, MonoErrorKind, Specializer, calls_operator_method, on_elaborator_stack,
+    Bindings, Blocker, CallFacts, CallReceiver, Closed, Construction, DirectBinding,
+    DirectReceiver, InstanceKey, MonoError, MonoErrorKind, Specializer, calls_operator_method,
+    on_elaborator_stack,
 };
 
 /// The program `elaborate` made of a module of generators.
@@ -185,6 +200,11 @@ pub struct Elaborated {
     pub instances: Vec<(String, String)>,
     /// Each construct an instance was refused for, in demand order.
     pub refusals: Vec<Refusal>,
+    /// The standard output the compile-time applications wrote, in the
+    /// order they ran, as `mono`'s `SpecializedProgram` holds it.
+    pub compile_time_output: String,
+    /// The standard error the compile-time applications wrote.
+    pub compile_time_stderr: String,
 }
 
 /// One construct an instance was refused for.
@@ -223,16 +243,6 @@ pub enum Construct {
     /// A `mojito.operator_call`, or a `pop` or `index` op over a struct
     /// operand, which `mono` makes its operator method's call.
     OperatorOnStruct,
-    /// A `kgen.call` whose binding meets a compile-time application.
-    CallApplication,
-    /// A `kgen.param_constant` or `kgen.param_assert` whose value only
-    /// running a compile-time application answers.
-    ConstantApplication,
-    /// A type only running a compile-time application closes.
-    TypeApplication,
-    /// A `pop.simd_shuffle` whose mask only running a compile-time
-    /// application closes.
-    LaneMask,
     /// A `kgen.call` passing a pack whole.
     CallSpread,
     /// A `kgen.struct_concat`.
@@ -268,11 +278,14 @@ pub enum Construct {
     /// An instance calling one that was refused, whose type its call
     /// takes.
     CalleeRefused,
+    /// A use only running a compile-time application closes, whose
+    /// fragment reaches an instance that was refused.
+    ApplicationRefused,
 }
 
 impl Construct {
     /// Every construct, in owner order.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 25] = [
         Self::ParameterConstant,
         Self::SubstitutedType,
         Self::ParameterAttribute,
@@ -282,10 +295,6 @@ impl Construct {
         Self::CallMethod,
         Self::Rebind,
         Self::OperatorOnStruct,
-        Self::CallApplication,
-        Self::ConstantApplication,
-        Self::TypeApplication,
-        Self::LaneMask,
         Self::CallSpread,
         Self::PackConcat,
         Self::CallNested,
@@ -301,6 +310,7 @@ impl Construct {
         Self::NotAGeneratorOp,
         Self::Verifier,
         Self::CalleeRefused,
+        Self::ApplicationRefused,
     ];
 
     /// The construct's name, as a census counts it.
@@ -318,10 +328,6 @@ impl Construct {
             Self::CallMethod => "call-method",
             Self::Rebind => "rebind",
             Self::OperatorOnStruct => "operator-on-struct",
-            Self::CallApplication => "call-application",
-            Self::ConstantApplication => "constant-application",
-            Self::TypeApplication => "type-application",
-            Self::LaneMask => "lane-mask",
             Self::CallSpread => "call-spread",
             Self::PackConcat => "pack-concat",
             Self::CallNested => "call-nested",
@@ -334,6 +340,7 @@ impl Construct {
             Self::NotAGeneratorOp => "not-a-generator-op",
             Self::Verifier => "verifier",
             Self::CalleeRefused => "callee-refused",
+            Self::ApplicationRefused => "application-refused",
         }
     }
 
@@ -348,10 +355,6 @@ impl Construct {
             | Self::CallMethod
             | Self::Rebind
             | Self::OperatorOnStruct => "W1.21",
-            Self::CallApplication
-            | Self::ConstantApplication
-            | Self::TypeApplication
-            | Self::LaneMask => "W1.22",
             Self::CallSpread | Self::PackConcat => "W1.23",
             Self::CallNested | Self::CallIndirect | Self::Closure | Self::FunctionValue => "W1.24",
             Self::CallRemovedArgument | Self::CalleeRemovedForwards => "W1.25",
@@ -364,7 +367,7 @@ impl Construct {
             | Self::GeneratorImport
             | Self::NotAGeneratorOp
             | Self::Verifier => "none",
-            Self::CalleeRefused => "callee",
+            Self::CalleeRefused | Self::ApplicationRefused => "callee",
         }
     }
 }
@@ -435,44 +438,10 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
                     found.push((Construct::CallParamRegister, detail()));
                 }
             }
-            Site::Constant(constant) => {
-                if let Some(Ok(Const::Param(expr))) = constant
-                    .constant(ctx)
-                    .map(|value| export_constant(ctx, &params, &value))
-                    && matches!(expr.kind(), ParamKind::Apply { .. })
-                {
-                    found.push((
-                        Construct::ConstantApplication,
-                        format!("`kgen.param_constant` of `{expr}`"),
-                    ));
-                }
-            }
-            Site::Shuffle(shuffle) => {
-                let templated = shuffle.mask(ctx).is_none_or(|mask| {
-                    !matches!(export_mask(ctx, &params, &mask), Ok(LaneMask::Known(_)))
-                });
-                if templated {
-                    found.push((Construct::LaneMask, "`pop.simd_shuffle`".to_string()));
-                }
-            }
-            Site::ComptimeIf(comptime_if) => {
-                let applied = comptime_if
-                    .conds(ctx)
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(|cond| export_const(ctx, &params, cond).ok())
-                    .find_map(|cond| match cond {
-                        Const::Param(expr) if applies(&expr) => Some(expr),
-                        _ => None,
-                    });
-                if let Some(expr) = applied {
-                    found.push((
-                        Construct::ConstantApplication,
-                        format!("`hlcf.comptime_if` of `{expr}`"),
-                    ));
-                }
-            }
             Site::Generic
+            | Site::Constant(_)
+            | Site::Shuffle(_)
+            | Site::ComptimeIf(_)
             | Site::Assert(_)
             | Site::FieldGet(_)
             | Site::PointerConvert
@@ -492,54 +461,30 @@ fn elaborate_generators(
     entries: &[String],
     target: Option<&NativeTarget>,
 ) -> Result<Elaborated, MonoError> {
-    let mut specializer = Specializer::new(program, target).importing(package);
+    let mut specializer = Specializer::new(program, target)
+        .importing(package)
+        .elaborating();
     let mut entry_map = HashMap::new();
     for entry in entries {
         entry_map.insert(entry.clone(), specializer.demand_entry(entry)?);
     }
     let params = ExportContext::from(ParamContext::new());
-    let mut accepted = Vec::new();
-    let mut refusals = Vec::new();
+    let mut shared = Shared {
+        generators,
+        package,
+        accepted: Vec::new(),
+        positions: HashMap::new(),
+        refusals: Vec::new(),
+    };
     while let Some((key, bindings)) = specializer.next_pending() {
-        let bindings = specializer.begin(&key, &bindings);
-        let name = specializer.instance_name(&key).to_string();
-        let template = key.template().to_string();
-        let mut instance = Instantiation {
-            ctx: &mut *ctx,
-            specializer: &mut specializer,
-            params: &params,
-            name,
-            template,
-            refusals: Vec::new(),
-            calls: Vec::new(),
-            types: HashMap::new(),
-            lifecycle: Vec::new(),
-            members: Vec::new(),
-            next_register: None,
-            constructions: Vec::new(),
-        };
-        let made = instance.instantiate(generators, package, &bindings);
-        let Instantiation {
-            name,
-            template,
-            refusals: found,
-            calls,
-            members,
-            ..
-        } = instance;
-        let made = made?;
-        specializer.settle(&key, made.is_some());
-        match made {
-            Some(op) => accepted.push(Accepted {
-                name,
-                template,
-                op,
-                calls,
-                members,
-            }),
-            None => refusals.extend(found),
-        }
+        build(ctx, &mut specializer, &mut shared, &params, &key, &bindings)?;
     }
+    let Shared {
+        generators,
+        accepted,
+        mut refusals,
+        ..
+    } = shared;
     generators
         .declare_structs(ctx, specializer.output_structs())
         .map_err(|error| MonoError {
@@ -549,12 +494,73 @@ fn elaborate_generators(
         })?;
     let module = generators.module();
     let instances = rebuild_module(ctx, module, accepted, &mut refusals);
+    let (compile_time_output, compile_time_stderr) = specializer.compile_time_output();
     Ok(Elaborated {
         module,
         entries: entry_map,
         instances,
         refusals,
+        compile_time_output,
+        compile_time_stderr,
     })
+}
+
+/// Build the instance `key`, demanded under `bindings`, by cloning its
+/// generator ([`Instantiation::instantiate`]), and settle it: accepted, or
+/// refused with its refusals recorded. The main loop builds each pending
+/// instance so, and a blocker builds a fragment's member so
+/// ([`Instantiation::answer`]).
+fn build(
+    ctx: &mut Context,
+    specializer: &mut Specializer<'_>,
+    shared: &mut Shared<'_, '_>,
+    params: &ExportContext,
+    key: &InstanceKey,
+    bindings: &Bindings,
+) -> Result<(), MonoError> {
+    let bindings = specializer.begin(key, bindings);
+    let name = specializer.instance_name(key).to_string();
+    let template = key.template().to_string();
+    let mut instance = Instantiation {
+        ctx,
+        specializer: &mut *specializer,
+        shared: &mut *shared,
+        params,
+        name,
+        template,
+        refusals: Vec::new(),
+        calls: Vec::new(),
+        types: HashMap::new(),
+        lifecycle: Vec::new(),
+        members: Vec::new(),
+        next_register: None,
+        constructions: Vec::new(),
+    };
+    let made = instance.instantiate(&bindings);
+    let Instantiation {
+        name,
+        template,
+        refusals: found,
+        calls,
+        members,
+        ..
+    } = instance;
+    let made = made?;
+    specializer.settle(key, made.is_some());
+    match made {
+        Some(op) => {
+            shared.positions.insert(name.clone(), shared.accepted.len());
+            shared.accepted.push(Accepted {
+                name,
+                template,
+                op,
+                calls,
+                members,
+            });
+        }
+        None => shared.refusals.extend(found),
+    }
+    Ok(())
 }
 
 /// What the op walk makes of one op, by upstream's `processOp` dispatch
@@ -594,10 +600,25 @@ enum Flow {
     Ends,
 }
 
+/// What every instance one run builds shares: the generators and the
+/// package their bodies come from, and what the run made so far.
+struct Shared<'s, 'g> {
+    generators: &'s mut GeneratorModule<'g>,
+    package: Option<&'s PackageBodies>,
+    /// Each accepted instance, in the order it was built.
+    accepted: Vec<Accepted>,
+    /// Each accepted instance's position in `accepted`, by its name.
+    positions: HashMap<String, usize>,
+    /// Each construct an instance was refused for, in the order it was
+    /// built.
+    refusals: Vec<Refusal>,
+}
+
 /// One instance being made.
-struct Instantiation<'e, 'a> {
+struct Instantiation<'e, 'a, 's, 'g> {
     ctx: &'e mut Context,
     specializer: &'e mut Specializer<'a>,
+    shared: &'e mut Shared<'s, 'g>,
     params: &'e ExportContext,
     name: String,
     template: String,
@@ -653,19 +674,17 @@ impl Accepted {
     }
 }
 
-impl Instantiation<'_, '_> {
+impl Instantiation<'_, '_, '_, '_> {
     /// The instance of its template, demanded under `bindings`, as a
     /// detached `kgen.func`; `None` when it is refused, its refusals
     /// recorded.
-    fn instantiate(
-        &mut self,
-        generators: &mut GeneratorModule<'_>,
-        package: Option<&PackageBodies>,
-        bindings: &Bindings,
-    ) -> Result<Option<Ptr<Operation>>, MonoError> {
-        let generator = match package {
-            Some(bodies) => generators.materialize(self.ctx, bodies, &self.template),
-            None => Ok(generators.function(&self.template)),
+    fn instantiate(&mut self, bindings: &Bindings) -> Result<Option<Ptr<Operation>>, MonoError> {
+        let generator = match self.shared.package {
+            Some(bodies) => self
+                .shared
+                .generators
+                .materialize(self.ctx, bodies, &self.template),
+            None => Ok(self.shared.generators.function(&self.template)),
         };
         let generator = match generator {
             Ok(Some(op)) if Operation::get_op::<GeneratorOp>(op, self.ctx).is_some() => op,
@@ -696,37 +715,35 @@ impl Instantiation<'_, '_> {
             );
         }
         let declaration = match self.specializer.declaration(&self.template).cloned() {
-            Some(declaration) => match self.specializer.close_declaration(
-                &self.template,
-                declaration,
-                bindings,
-                &self.name,
-            )? {
-                Closed::Value(declaration) => Some(declaration),
-                Closed::Application(application) => {
-                    self.refuse(
-                        Construct::TypeApplication,
-                        format!("the declaration applies `{application}`"),
-                    );
-                    return Ok(None);
+            Some(declaration) => {
+                let (template, name) = (self.template.clone(), self.name.clone());
+                let closed = self.answered(|specializer| {
+                    specializer.close_declaration(&template, &declaration, bindings, &name)
+                })?;
+                match closed {
+                    Ok(declaration) => Some(declaration),
+                    Err((construct, detail)) => {
+                        self.refuse(construct, format!("the declaration: {detail}"));
+                        return Ok(None);
+                    }
                 }
-            },
+            }
             None => None,
         };
         let error_slot = body
             .as_ref()
             .map_or(OptionalNumber::Absent, |body| body.error_slot.clone());
-        let instance = match self.instance_op(generator, declaration.as_ref(), error_slot, bindings)
-        {
-            Ok(instance) => instance,
-            Err((construct, detail)) => {
-                self.refuse(construct, detail);
-                return Ok(None);
-            }
-        };
+        let instance =
+            match self.instance_op(generator, declaration.as_ref(), error_slot, bindings)? {
+                Ok(instance) => instance,
+                Err((construct, detail)) => {
+                    self.refuse(construct, detail);
+                    return Ok(None);
+                }
+            };
         self.walk(instance, bindings)?;
         if self.refusals.is_empty() {
-            self.build_constructions(generators);
+            self.build_constructions();
         }
         if self.refusals.is_empty() {
             self.declare(instance, declaration)?;
@@ -773,12 +790,15 @@ impl Instantiation<'_, '_> {
             .filter(|handle| seen.insert(*handle))
             .filter_map(|handle| export_type(self.ctx, self.params, handle).ok())
             .collect();
-        self.specializer.declare_instance(
-            &self.template,
-            &self.name,
-            declaration,
-            types.clone(),
-        )?;
+        self.specializer.declare_instance(&self.name, declaration);
+        let (template, name) = (self.template.clone(), self.name.clone());
+        let discovered = self.answered(|specializer| {
+            specializer.discover_instance_structs(&template, &name, &types)
+        })?;
+        if let Err((construct, detail)) = discovered {
+            self.refuse(construct, format!("a struct its types reach: {detail}"));
+            return Ok(());
+        }
         let (mut torn_down, mut copied, mut moved) = (Vec::new(), Vec::new(), Vec::new());
         for &site in &self.lifecycle {
             let operation = site.deref(self.ctx);
@@ -795,8 +815,13 @@ impl Instantiation<'_, '_> {
             };
             into.extend(export_type(self.ctx, self.params, value.get_type(self.ctx)).ok());
         }
-        self.specializer
-            .demand_lifecycle_members(&self.template, torn_down, (copied, moved), types)
+        let demanded = self.answered(|specializer| {
+            specializer.demand_lifecycle_members(&template, &torn_down, (&copied, &moved), &types)
+        })?;
+        if let Err((construct, detail)) = demanded {
+            self.refuse(construct, format!("a lifecycle member it runs: {detail}"));
+        }
+        Ok(())
     }
 
     /// Lower each lifecycle op the walk met to the call of the member its
@@ -816,14 +841,19 @@ impl Instantiation<'_, '_> {
         let mut rewriter = PatternRewriter::new(self.ctx, instance, adaptor);
         let sites = std::mem::take(&mut self.lifecycle);
         let mut named = Vec::with_capacity(sites.len());
+        let template = self.template.clone();
         for site in sites {
             let Some((ty, member)) = self.lifecycle_site(site) else {
                 continue;
             };
-            let instance = self
-                .specializer
-                .lifecycle_member(&self.template, &ty, member)?;
-            named.push((site, ty, instance));
+            let instance =
+                self.answered(|specializer| specializer.lifecycle_member(&template, &ty, member))?;
+            match instance {
+                Ok(instance) => named.push((site, ty, instance)),
+                Err((construct, detail)) => {
+                    self.refuse(construct, format!("`{member}` of `{ty}`: {detail}"));
+                }
+            }
         }
         let (creates, named): (Vec<_>, Vec<_>) = named
             .into_iter()
@@ -1024,13 +1054,13 @@ impl Instantiation<'_, '_> {
     fn walk_block(&mut self, block: Ptr<BasicBlock>, bindings: &Bindings) -> Result<(), MonoError> {
         let arguments: Vec<Value> = block.deref(self.ctx).arguments().collect();
         for argument in arguments {
-            self.close_value_type(argument, bindings);
+            self.close_value_type(argument, bindings)?;
         }
         let ops: Vec<_> = block.deref(self.ctx).iter(self.ctx).collect();
         for inner in ops {
             let results: Vec<Value> = inner.deref(self.ctx).results().collect();
             for result in results {
-                self.close_value_type(result, bindings);
+                self.close_value_type(result, bindings)?;
             }
             match classify(self.ctx, self.params, inner) {
                 Site::Generic => {
@@ -1090,7 +1120,8 @@ impl Instantiation<'_, '_> {
     /// in any other terminator ends the block, whose ops after `op` go,
     /// their assertions decided first ([`dead_tail_asserts`]), as `mono`
     /// still judges them. A condition only running an application decides
-    /// is refused, its arms unwalked. Whether the block goes on past `op`.
+    /// is refused when its fragment reaches a refused instance, its arms
+    /// unwalked. Whether the block goes on past `op`.
     fn process_comptime_if(
         &mut self,
         op: ComptimeIfOp,
@@ -1117,16 +1148,13 @@ impl Instantiation<'_, '_> {
             );
             return Ok(undecided(self));
         };
+        let template = self.template.clone();
         let arm = match self
-            .specializer
-            .decide_comptime_if(&self.template, &conds, bindings)?
+            .answered(|specializer| specializer.decide_comptime_if(&template, &conds, bindings))?
         {
-            Closed::Value(arm) => arm.unwrap_or(conds.len()),
-            Closed::Application(application) => {
-                self.refuse(
-                    Construct::ConstantApplication,
-                    format!("`hlcf.comptime_if` applies `{application}`"),
-                );
+            Ok(arm) => arm.unwrap_or(conds.len()),
+            Err((construct, detail)) => {
+                self.refuse(construct, format!("`hlcf.comptime_if`: {detail}"));
                 return Ok(undecided(self));
             }
         };
@@ -1178,53 +1206,65 @@ impl Instantiation<'_, '_> {
     /// Close the type of `value` under `bindings`, as upstream's
     /// `processGenericOp` concretizes every result and block-argument
     /// type, or refuse it.
-    fn close_value_type(&mut self, value: Value, bindings: &Bindings) {
+    fn close_value_type(&mut self, value: Value, bindings: &Bindings) -> Result<(), MonoError> {
         let handle = value.get_type(self.ctx);
-        match self.close_handle(handle, bindings) {
+        match self.close_handle(handle, bindings)? {
             Ok(closed) if closed != handle => value.set_type(self.ctx, closed),
             Ok(_) => {}
             Err((construct, detail)) => self.refuse(construct, detail),
         }
+        Ok(())
     }
 
     /// The type `handle` closes to under `bindings`, as `mono` substitutes
-    /// every type a body holds, or its refusal: an application only
-    /// running answers, or a generic struct's application, which the
-    /// instance names as the struct's instance.
+    /// every type a body holds, a compile-time application it applies run
+    /// ([`Self::answered`]), or its refusal: a substitution that fails, an
+    /// application whose fragment reaches a refused instance, or a closed
+    /// type the dialects do not import.
     fn close_handle(
         &mut self,
         handle: TypeHandle,
         bindings: &Bindings,
-    ) -> Result<TypeHandle, (Construct, String)> {
+    ) -> Result<Result<TypeHandle, (Construct, String)>, MonoError> {
         if let Some(closed) = self.types.get(&handle) {
-            return closed.clone();
+            return Ok(closed.clone());
         }
         let closed = match export_type(self.ctx, self.params, handle) {
             Err(error) => Err((Construct::NotAGeneratorOp, error.disp(self.ctx).to_string())),
-            Ok(ty) => match self.specializer.close_type(&ty, bindings) {
-                Err(error) => Err((Construct::SubstitutedType, format!("`{ty}`: {error}"))),
-                Ok(Closed::Application(application)) => Err((
-                    Construct::TypeApplication,
-                    format!("`{ty}` applies `{application}`"),
-                )),
-                Ok(Closed::Value(closed)) if closed == ty => Ok(handle),
-                Ok(Closed::Value(closed)) => import_type(self.ctx, &closed).map_err(|error| {
-                    (
-                        Construct::SubstitutedType,
-                        format!("`{ty}` is `{closed}`: {}", error.disp(self.ctx)),
-                    )
-                }),
-            },
+            Ok(ty) => {
+                let template = self.template.clone();
+                // A substitution's failure is the type's refusal; only a
+                // fragment member's build failing ends the run.
+                let closed = self.answered(|specializer| {
+                    Ok(match specializer.close_type(&template, &ty, bindings) {
+                        Ok(Closed::Value(closed)) => Closed::Value(Ok(closed)),
+                        Ok(Closed::Blocked(blocker)) => Closed::Blocked(blocker),
+                        Err(error) => Closed::Value(Err(error)),
+                    })
+                })?;
+                match closed {
+                    Ok(Err(error)) => Err((Construct::SubstitutedType, format!("`{ty}`: {error}"))),
+                    Err((construct, detail)) => Err((construct, format!("`{ty}`: {detail}"))),
+                    Ok(Ok(closed)) if closed == ty => Ok(handle),
+                    Ok(Ok(closed)) => import_type(self.ctx, &closed).map_err(|error| {
+                        (
+                            Construct::SubstitutedType,
+                            format!("`{ty}` is `{closed}`: {}", error.disp(self.ctx)),
+                        )
+                    }),
+                }
+            }
         };
         self.types.insert(handle, closed.clone());
-        closed
+        Ok(closed)
     }
 
     /// Close the `kgen.param_constant` `constant`'s value under `bindings`
     /// and retype its result by it, as upstream's `processParamConstantOp`
-    /// does (`Elaborator.cpp:649`): `mono`'s answer for it, or a refusal of
-    /// a value only running an application answers, or one the instance
-    /// leaves open. A value `mono` builds at run time is its construction
+    /// does (`Elaborator.cpp:649`): `mono`'s answer for it, a compile-time
+    /// application it applies run ([`Self::answered`]), or the refusal of
+    /// one whose fragment reaches a refused instance, or of one the
+    /// instance leaves open. A value `mono` builds at run time is its construction
     /// instead ([`Self::construct_constant`]). Whether it closed to a
     /// constant.
     fn process_constant(
@@ -1251,25 +1291,26 @@ impl Instantiation<'_, '_> {
             _ => return Ok(true),
         };
         let ty = export_type(ctx, self.params, result_type).ok();
-        let answer =
-            self.specializer
-                .close_constant(&self.template, &value, bindings, ty.as_ref())?;
+        let template = self.template.clone();
+        let answer = self.answered(|specializer| {
+            specializer.close_constant(&template, &value, bindings, ty.as_ref())
+        })?;
         let k = match answer {
-            Closed::Application(application) => {
+            Err((construct, detail)) => {
                 self.refuse(
-                    Construct::ConstantApplication,
-                    format!("`kgen.param_constant` of `{value}` applies `{application}`"),
+                    construct,
+                    format!("`kgen.param_constant` of `{value}`: {detail}"),
                 );
                 return Ok(false);
             }
-            Closed::Value(None) => {
+            Ok(None) => {
                 self.refuse(
                     Construct::ParameterConstant,
                     format!("`kgen.param_constant` of `{value}` stays open"),
                 );
                 return Ok(false);
             }
-            Closed::Value(Some(k)) => k,
+            Ok(Some(k)) => k,
         };
         if let Some(ty) = &ty
             && self.construct_constant(constant, (&k, ty), bindings)?
@@ -1313,15 +1354,30 @@ impl Instantiation<'_, '_> {
         };
         self.prime_registers(constant.get_operation());
         let first_register = self.next_register.unwrap_or(0);
-        let construction = self.specializer.construct_constant(
-            &self.template,
-            (k, ty),
-            bindings,
-            (Reg(dest), first_register),
-        )?;
+        let template = self.template.clone();
+        let construction = self.answered(|specializer| {
+            Ok(
+                match specializer.construct_constant(
+                    &template,
+                    (k, ty),
+                    bindings,
+                    (Reg(dest), first_register),
+                )? {
+                    Some(Construction::Unbound {
+                        binding: DirectBinding::Blocked(blocker),
+                        ..
+                    }) => Closed::Blocked(blocker),
+                    construction => Closed::Value(construction),
+                },
+            )
+        })?;
         match construction {
-            None => Ok(false),
-            Some(Construction::Built { fragment, callees }) => {
+            Err((construct, detail)) => {
+                self.refuse(construct, format!("constructing `{ty}`: {detail}"));
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Ok(Some(Construction::Built { fragment, callees })) => {
                 self.next_register = Some(fragment.n_regs);
                 self.constructions.push(Built {
                     constant,
@@ -1331,13 +1387,9 @@ impl Instantiation<'_, '_> {
                 });
                 Ok(true)
             }
-            Some(Construction::Unbound { callee, binding }) => {
-                let construct = match binding {
-                    DirectBinding::Application => Construct::CallApplication,
-                    DirectBinding::Bound { .. } => Construct::CallRemovedArgument,
-                };
+            Ok(Some(Construction::Unbound { callee, .. })) => {
                 self.refuse(
-                    construct,
+                    Construct::CallRemovedArgument,
                     format!("`kgen.call` of `{callee}` constructing `{ty}`"),
                 );
                 Ok(true)
@@ -1350,18 +1402,22 @@ impl Instantiation<'_, '_> {
     /// constant's location and the constant's register's span on the value
     /// defining it, each call naming the instance it binds, and every use
     /// of the constant that value's.
-    fn build_constructions(&mut self, generators: &mut GeneratorModule<'_>) {
+    fn build_constructions(&mut self) {
         for built in std::mem::take(&mut self.constructions) {
             let op = built.constant.get_operation();
-            let imported =
-                match generators.import_ops(self.ctx, &self.template, &built.fragment, op) {
-                    Ok(imported) => imported,
-                    Err(error) => {
-                        let detail = error.disp(self.ctx).to_string();
-                        self.refuse(Construct::NotAGeneratorOp, detail);
-                        continue;
-                    }
-                };
+            let imported = match self.shared.generators.import_ops(
+                self.ctx,
+                &self.template,
+                &built.fragment,
+                op,
+            ) {
+                Ok(imported) => imported,
+                Err(error) => {
+                    let detail = error.disp(self.ctx).to_string();
+                    self.refuse(Construct::NotAGeneratorOp, detail);
+                    continue;
+                }
+            };
             let ctx = &mut *self.ctx;
             let result = built.constant.get_result(ctx);
             let Some(&value) = imported.values.get(&built.dest) else {
@@ -1443,8 +1499,8 @@ impl Instantiation<'_, '_> {
     }
 
     /// Close the `pop.simd_shuffle` `shuffle`'s mask under `bindings` to
-    /// its lanes, as `mono` closes a lane mask, or refuse one only running
-    /// an application answers. Whether it closed.
+    /// its lanes, as `mono` closes a lane mask, a compile-time application
+    /// it applies run, or refuse it. Whether it closed.
     fn process_shuffle(
         &mut self,
         shuffle: ShuffleOp,
@@ -1470,23 +1526,20 @@ impl Instantiation<'_, '_> {
                 return Ok(false);
             }
         };
+        let template = self.template.clone();
         let lanes = match self
-            .specializer
-            .close_mask(&self.template, &expr, bindings)?
+            .answered(|specializer| specializer.close_mask(&template, &expr, bindings))?
         {
-            Closed::Value(Some(lanes)) => lanes,
-            Closed::Value(None) => {
+            Ok(Some(lanes)) => lanes,
+            Ok(None) => {
                 self.refuse(
                     Construct::ParameterAttribute,
                     format!("`pop.simd_shuffle`'s `mask` holds `{expr}`"),
                 );
                 return Ok(false);
             }
-            Closed::Application(application) => {
-                self.refuse(
-                    Construct::LaneMask,
-                    format!("`pop.simd_shuffle`'s `mask` applies `{application}`"),
-                );
+            Err((construct, detail)) => {
+                self.refuse(construct, format!("`pop.simd_shuffle`'s `mask`: {detail}"));
                 return Ok(false);
             }
         };
@@ -1530,17 +1583,14 @@ impl Instantiation<'_, '_> {
             );
             return Ok(());
         };
-        match self.specializer.decide_assertion(
-            &self.template,
-            &cond,
-            message.as_ref(),
-            bindings,
-        )? {
-            Closed::Value(()) => Operation::erase(assert.get_operation(), self.ctx),
-            Closed::Application(application) => self.refuse(
-                Construct::ConstantApplication,
-                format!("`kgen.param_assert` applies `{application}`"),
-            ),
+        let template = self.template.clone();
+        match self.answered(|specializer| {
+            specializer.decide_assertion(&template, &cond, message.as_ref(), bindings)
+        })? {
+            Ok(()) => Operation::erase(assert.get_operation(), self.ctx),
+            Err((construct, detail)) => {
+                self.refuse(construct, format!("`kgen.param_assert`: {detail}"));
+            }
         }
         Ok(())
     }
@@ -1556,12 +1606,12 @@ impl Instantiation<'_, '_> {
         declaration: Option<&mojito_mir::mir::MirFunctionDeclaration>,
         error_slot: OptionalNumber,
         bindings: &Bindings,
-    ) -> Result<Ptr<Operation>, (Construct, String)> {
+    ) -> Result<Result<Ptr<Operation>, (Construct, String)>, MonoError> {
         let Some(generator_values) = function_type(self.ctx, generator) else {
-            return Err((
+            return Ok(Err((
                 Construct::GeneratorImport,
                 format!("`{}` has no `functionType`", self.template),
-            ));
+            )));
         };
         let (inputs, results) = generator_values
             .deref(self.ctx)
@@ -1569,16 +1619,27 @@ impl Instantiation<'_, '_> {
             .map_or_else(Default::default, |values| {
                 (values.arg_types(), values.res_types())
             });
-        let inputs = inputs
-            .into_iter()
-            .map(|input| self.close_handle(input, bindings))
-            .collect::<Result<Vec<_>, _>>()?;
-        let results = results
-            .into_iter()
-            .map(|result| self.close_handle(result, bindings))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.instance_func(generator, declaration, error_slot, inputs, results)
-            .map_err(|detail| (Construct::GeneratorImport, detail))
+        let mut close = |handles: Vec<TypeHandle>| {
+            let mut closed = Vec::with_capacity(handles.len());
+            for handle in handles {
+                match self.close_handle(handle, bindings)? {
+                    Ok(handle) => closed.push(handle),
+                    Err(refusal) => return Ok(Err(refusal)),
+                }
+            }
+            Ok::<_, MonoError>(Ok(closed))
+        };
+        let inputs = match close(inputs)? {
+            Ok(inputs) => inputs,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let results = match close(results)? {
+            Ok(results) => results,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        Ok(self
+            .instance_func(generator, declaration, error_slot, inputs, results)
+            .map_err(|detail| (Construct::GeneratorImport, detail)))
     }
 
     /// The detached `kgen.func` of [`Self::instance_op`], over the closed
@@ -1727,17 +1788,15 @@ impl Instantiation<'_, '_> {
         };
         // A binding reads the call's facts as the instance closes them,
         // which `mono` does before it binds.
-        let facts = match self.specializer.close_call_facts(
-            &self.template,
-            &callee.symbol,
-            facts,
-            bindings,
-        )? {
-            Closed::Value(facts) => facts,
-            Closed::Application(application) => {
+        let template = self.template.clone();
+        let facts = match self.answered(|specializer| {
+            specializer.close_call_facts(&template, &callee.symbol, facts.clone(), bindings)
+        })? {
+            Ok(facts) => facts,
+            Err((construct, detail)) => {
                 self.refuse(
-                    Construct::CallApplication,
-                    format!("`kgen.call` of `{}` applies `{application}`", callee.symbol),
+                    construct,
+                    format!("`kgen.call` of `{}`: {detail}", callee.symbol),
                 );
                 return Ok(());
             }
@@ -1750,19 +1809,25 @@ impl Instantiation<'_, '_> {
                 format!("`kgen.call` of `{}`", callee.symbol),
             );
         }
-        let binding = self
-            .specializer
-            .bind_direct_call(&self.template, &callee.symbol, &facts)?;
+        let binding = self.answered(|specializer| {
+            Ok(
+                match specializer.bind_direct_call(&template, &callee.symbol, &facts)? {
+                    DirectBinding::Blocked(blocker) => Closed::Blocked(blocker),
+                    bound @ DirectBinding::Bound { .. } => Closed::Value(bound),
+                },
+            )
+        })?;
         match binding {
-            DirectBinding::Application => self.refuse(
-                Construct::CallApplication,
-                format!("`kgen.call` of `{}`", callee.symbol),
+            Err((construct, detail)) => self.refuse(
+                construct,
+                format!("`kgen.call` of `{}`: {detail}", callee.symbol),
             ),
-            DirectBinding::Bound { reduced: true, .. } => self.refuse(
+            Ok(DirectBinding::Blocked(_)) => {}
+            Ok(DirectBinding::Bound { reduced: true, .. }) => self.refuse(
                 Construct::CallRemovedArgument,
                 format!("`kgen.call` of `{}`", callee.symbol),
             ),
-            DirectBinding::Bound { instance, .. } => {
+            Ok(DirectBinding::Bound { instance, .. }) => {
                 call.set_callee(
                     self.ctx,
                     FuncSymbolAttr {
@@ -1819,9 +1884,10 @@ impl Instantiation<'_, '_> {
     /// (`Elaborator.cpp:327`): a `kgen.param_expr` that is not closed or
     /// applies a function is closed as `mono` closes the op's property
     /// ([`Specializer::close_attribute`]) and set back by the op's own
-    /// rule. One only running an application answers, one left open, one
-    /// no rule sets back, and a type the instance's substitution under
-    /// `bindings` rewrites are refused.
+    /// rule, each compile-time application it applies run. One whose
+    /// fragment reaches a refused instance, one left open, one no rule sets
+    /// back, and a type the instance's substitution under `bindings`
+    /// rewrites are refused.
     fn process_attributes(
         &mut self,
         op: Ptr<Operation>,
@@ -1847,6 +1913,7 @@ impl Instantiation<'_, '_> {
             self.refuse(Construct::NotAGeneratorOp, detail);
         }
         let name = Operation::get_opid(op, self.ctx).to_string();
+        let template = self.template.clone();
         let property = self.process_property(op, bindings)?;
         let field_indexed = Operation::is_op::<StructGepOp>(op, self.ctx);
         let variant_indexed = VARIANT_INDEXED.contains(&name.as_str());
@@ -1855,62 +1922,91 @@ impl Instantiation<'_, '_> {
                 continue;
             }
             if (field_indexed || variant_indexed) && key == ATTR_KEY_INDEX {
-                let closed = if field_indexed {
-                    self.specializer.close_index(&expr, bindings)
-                } else {
-                    self.specializer.close_variant_index(&expr, bindings)?
-                };
+                let closed = self.answered(|specializer| {
+                    if field_indexed {
+                        specializer.close_index(&template, &expr, bindings)
+                    } else {
+                        specializer.close_variant_index(&template, &expr, bindings)
+                    }
+                })?;
                 match closed {
-                    Closed::Value(Some(index)) => {
+                    Ok(Some(index)) => {
                         set_gep_index(self.ctx, op, GepIndex::Known(index as u64));
                     }
-                    Closed::Value(None) => self.refuse(
+                    Ok(None) => self.refuse(
                         Construct::ParameterAttribute,
                         format!("`{name}`'s `{key}` holds `{expr}`"),
                     ),
-                    Closed::Application(application) => self.refuse(
-                        Construct::ConstantApplication,
-                        format!("`{name}`'s `{key}` applies `{application}`"),
-                    ),
+                    Err((construct, detail)) => {
+                        self.refuse(construct, format!("`{name}`'s `{key}`: {detail}"));
+                    }
                 }
                 continue;
             }
-            let closed =
-                self.specializer
-                    .close_attribute(&self.template, Const::Param(expr), bindings)?;
+            let expr = Const::Param(expr);
+            let closed = self
+                .answered(|specializer| specializer.close_attribute(&template, &expr, bindings))?;
             let refusal = match closed {
-                Closed::Application(application) => Some((
-                    Construct::ConstantApplication,
-                    format!("`{name}`'s `{key}` applies `{application}`"),
-                )),
-                Closed::Value(Const::Param(open)) => Some((
+                Err((construct, detail)) => {
+                    Some((construct, format!("`{name}`'s `{key}`: {detail}")))
+                }
+                Ok(Const::Param(open)) => Some((
                     Construct::ParameterAttribute,
                     format!("`{name}`'s `{key}` holds `{open}`"),
                 )),
-                Closed::Value(k) => {
-                    set_closed_attribute(self.ctx, op, &key, &k)
-                        .err()
-                        .map(|detail| {
-                            (
-                                Construct::ParameterAttribute,
-                                format!("`{name}`'s `{key}` closes to `{k:?}`: {detail}"),
-                            )
-                        })
-                }
+                Ok(k) => set_closed_attribute(self.ctx, op, &key, &k)
+                    .err()
+                    .map(|detail| {
+                        (
+                            Construct::ParameterAttribute,
+                            format!("`{name}`'s `{key}` closes to `{k:?}`: {detail}"),
+                        )
+                    }),
             };
             if let Some((construct, detail)) = refusal {
                 self.refuse(construct, detail);
             }
         }
         for (key, ty) in types {
-            if self.close_handle(ty, bindings) != Ok(ty) {
+            if self.close_handle(ty, bindings)? != Ok(ty) {
                 self.refuse(
                     Construct::ParameterAttribute,
                     format!("`{name}`'s `{key}` holds `{}`", ty.disp(self.ctx)),
                 );
             }
         }
+        if let Some(call) = Operation::get_op::<CallLlvmIntrinsicOp>(op, self.ctx) {
+            self.check_intrinsic(call)?;
+        }
         Ok(())
+    }
+
+    /// Check the LLVM intrinsic `call` names once its name is closed, as
+    /// `mono` checks it; one that spreads a pack is not checked.
+    fn check_intrinsic(&self, call: CallLlvmIntrinsicOp) -> Result<(), MonoError> {
+        let Some(intrinsic) = call
+            .intrinsic(self.ctx)
+            .and_then(|name| export_constant(self.ctx, self.params, &name).ok())
+            .filter(|name| !matches!(name, Const::Param(_)))
+        else {
+            return Ok(());
+        };
+        if call.spread(self.ctx).is_some() {
+            return Ok(());
+        }
+        let operation = call.get_operation().deref(self.ctx);
+        let ty = |handle| export_type(self.ctx, self.params, handle).ok();
+        let result = match operation.results().next() {
+            Some(result) => ty(result.get_type(self.ctx)),
+            None => Some(Ty::none()),
+        };
+        let operands = operation
+            .operands()
+            .map(|operand| ty(operand.get_type(self.ctx)))
+            .collect::<Option<Vec<_>>>();
+        let types = result.zip(operands);
+        self.specializer
+            .decide_llvm_intrinsic(&self.template, &intrinsic, types)
     }
 
     /// Close the property constant of `op` an instance answers as a value,
@@ -1942,25 +2038,23 @@ impl Instantiation<'_, '_> {
             return Ok(Some(key));
         };
         let name = Operation::get_opid(op, ctx).to_string();
+        let template = self.template.clone();
+        let expr = Const::Param(expr);
         let closed =
-            self.specializer
-                .close_attribute(&self.template, Const::Param(expr), bindings)?;
+            self.answered(|specializer| specializer.close_attribute(&template, &expr, bindings))?;
         let k = match closed {
-            Closed::Application(application) => {
-                self.refuse(
-                    Construct::ConstantApplication,
-                    format!("`{name}`'s `{key}` applies `{application}`"),
-                );
+            Err((construct, detail)) => {
+                self.refuse(construct, format!("`{name}`'s `{key}`: {detail}"));
                 return Ok(Some(key));
             }
-            Closed::Value(Const::Param(open)) if !open.is_closed() => {
+            Ok(Const::Param(open)) if !open.is_closed() => {
                 self.refuse(
                     Construct::ParameterAttribute,
                     format!("`{name}`'s `{key}` holds `{open}`"),
                 );
                 return Ok(Some(key));
             }
-            Closed::Value(k) => k,
+            Ok(k) => k,
         };
         match import_constant(self.ctx, &k, ty) {
             Ok(constant) => {
@@ -2008,6 +2102,77 @@ impl Instantiation<'_, '_> {
                 Construct::ValueParameterRead,
                 format!("`mojito.field_get` of `{field}` on `{receiver}`"),
             );
+        }
+    }
+
+    /// What `close` closes a use to, each blocker it meets answered first
+    /// ([`Self::answer`]) and the use closed again, as upstream's
+    /// elaborator revisits a node once its blocker completes; the refusal
+    /// of a use whose fragment reaches an instance that was refused.
+    fn answered<T>(
+        &mut self,
+        mut close: impl FnMut(&mut Specializer<'_>) -> Result<Closed<T>, MonoError>,
+    ) -> Result<Result<T, (Construct, String)>, MonoError> {
+        loop {
+            match close(self.specializer)? {
+                Closed::Value(value) => return Ok(Ok(value)),
+                Closed::Blocked(blocker) => {
+                    if let Some(refusal) = self.answer(blocker)? {
+                        return Ok(Err(refusal));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Answer `blocker`: build the pending member of a fragment with this
+    /// instance's scratch state suspended, under the demand of the
+    /// application whose fragment it is, or export an accepted member's
+    /// body for the VM; the refusal of a use reaching a refused one.
+    fn answer(&mut self, blocker: Blocker) -> Result<Option<(Construct, String)>, MonoError> {
+        match blocker {
+            Blocker::Instance(member) => {
+                let suspended = self.specializer.suspend();
+                self.specializer.enter_demand(&member.application);
+                let built = build(
+                    self.ctx,
+                    self.specializer,
+                    self.shared,
+                    self.params,
+                    &member.key,
+                    &member.bindings,
+                );
+                self.specializer.leave_demand();
+                self.specializer.resume(suspended);
+                built.map(|()| None)
+            }
+            Blocker::Body(name) => {
+                let Some(&position) = self.shared.positions.get(&name) else {
+                    return Ok(Some((
+                        Construct::NotAGeneratorOp,
+                        format!("a compile-time application reaches `{name}`, never built"),
+                    )));
+                };
+                match export_body(self.ctx, self.params, self.shared.accepted[position].op) {
+                    Ok((_, function, _)) => {
+                        self.specializer.record_body(name, function);
+                        Ok(None)
+                    }
+                    Err(error) => Ok(Some((
+                        Construct::NotAGeneratorOp,
+                        format!("`{name}` does not export: {}", error.disp(self.ctx)),
+                    ))),
+                }
+            }
+            Blocker::Refused {
+                application,
+                instance,
+            } => Ok(Some((
+                Construct::ApplicationRefused,
+                format!(
+                    "the application of `{application}` reaches `{instance}`, which is refused"
+                ),
+            ))),
         }
     }
 
@@ -2170,7 +2335,8 @@ fn refuse_callers_of_refused(
 /// Give each op the regions of `op` hold that has no location of its own
 /// its nearest located enclosing op's, `own` for those `op`'s regions
 /// hold, as an op built at a location locates the ops it nests
-/// (`MirOp::located`) and as every MLIR op has one.
+/// (`MirOp::located`) and as every MLIR op has one. A named allocation's
+/// `NameLoc` keeps wrapping its location.
 fn locate_unlocated(ctx: &Context, op: Ptr<Operation>, own: Option<&Location>) {
     let regions: Vec<_> = op.deref(ctx).regions().collect();
     for region in regions {
@@ -2178,26 +2344,32 @@ fn locate_unlocated(ctx: &Context, op: Ptr<Operation>, own: Option<&Location>) {
         for block in blocks {
             let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
             for inner in ops {
-                let location = inner.deref(ctx).loc().clone();
-                let inner_own = match &location {
+                let (location, name) = match inner.deref(ctx).loc().clone() {
+                    Location::Named { name, child_loc } => (*child_loc, Some(name)),
+                    location => (location, None),
+                };
+                let (inner_own, spans) = match location {
                     Location::Fused {
                         metadata: None,
-                        locations,
-                    } => locations.first().cloned(),
-                    _ => None,
+                        mut locations,
+                    } if !locations.is_empty() => {
+                        let first = locations.remove(0);
+                        (Some(first), locations)
+                    }
+                    _ => (None, Vec::new()),
                 };
                 let inner_own = match (inner_own, own) {
                     (Some(Location::Unknown) | None, Some(own)) => {
-                        let spans = match location {
-                            Location::Fused {
-                                metadata: None,
-                                locations,
-                            } => locations.into_iter().skip(1).collect(),
-                            _ => Vec::new(),
-                        };
                         let located = Location::Fused {
                             metadata: None,
                             locations: std::iter::once(own.clone()).chain(spans).collect(),
+                        };
+                        let located = match name {
+                            Some(name) => Location::Named {
+                                name,
+                                child_loc: Box::new(located),
+                            },
+                            None => located,
                         };
                         inner.deref_mut(ctx).set_loc(located);
                         Some(own.clone())
@@ -2453,7 +2625,8 @@ const VARIANT_INDEXED: [&str; 6] = [
 
 /// Set the closed `k` on `op` as its attribute under `key`, by the rule
 /// the op's importer spells it with: an atomic ordering, a synchronization
-/// scope, fast-math flags, or a global constant's value. Answers why when
+/// scope, fast-math flags, an LLVM intrinsic's name or side-effect flag, or
+/// a global constant's value. Answers why when
 /// no rule sets it back.
 fn set_closed_attribute(
     ctx: &Context,
@@ -2481,6 +2654,14 @@ fn set_closed_attribute(
         let flags = import_constant(ctx, k, DeferredType::get(ctx).into()).map_err(shown)?;
         clear_attribute(ctx, op, &ATTR_KEY_MOJITO_FASTMATH_FORM);
         set_fastmath(ctx, op, flags);
+    } else if let Some(call) = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx)
+        && (*key == ATTR_KEY_INTRIN || *key == ATTR_KEY_HAS_SIDE_EFFECTS)
+    {
+        if *key == ATTR_KEY_INTRIN {
+            call.set_intrinsic(ctx, k).map_err(shown)?;
+        } else {
+            call.set_side_effect(ctx, k).map_err(shown)?;
+        }
     } else if let Some(global) = Operation::get_op::<GlobalConstantOp>(op, ctx)
         && *key == ATTR_KEY_VALUE
     {

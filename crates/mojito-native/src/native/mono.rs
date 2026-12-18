@@ -48,7 +48,7 @@ use mojito_types::types::{
 use mojito_vm::backend::{Backend, ConcreteProgram};
 #[cfg(feature = "dialect")]
 pub(in crate::native) use seam::{
-    CallFacts, Closed, Construction, DirectBinding, calls_operator_method,
+    Blocker, CallFacts, Closed, Construction, DirectBinding, calls_operator_method,
 };
 
 /// A concrete program and the concrete identity of every requested public
@@ -626,23 +626,26 @@ pub(in crate::native) struct Specializer<'a> {
     /// template and the enclosing bindings, which a call binding the body's
     /// own parameters extends.
     nested_generators: HashMap<String, (String, Bindings)>,
-    /// Whether a compile-time application the elaboration meets runs, or
-    /// is held while the elaborator over the dialects closes a use under
-    /// an instance (the seam's `holding_applications`).
-    holding: Hold,
+    /// Who builds the instances a compile-time application's fragment
+    /// runs ([`seam::Builder`]).
+    #[cfg(feature = "dialect")]
+    builder: seam::Builder,
+    /// The first blocker met while the elaborator over the dialects builds
+    /// a fragment's instances (the seam's `closing`): kept here, so a
+    /// caller that swallows the error it raised cannot turn it into a
+    /// value.
+    #[cfg(feature = "dialect")]
+    blocked: Option<seam::Blocker>,
+    /// The struct discovery a blocker stopped, by the name of the instance
+    /// the elaborator was declaring: the work its retry resumes
+    /// ([`Specializer::discover_struct_stack`]).
+    #[cfg(feature = "dialect")]
+    discoveries: HashMap<String, DiscoveryWork>,
 }
 
-/// Whether a compile-time application runs ([`Specializer::holding`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-enum Hold {
-    /// Each application runs.
-    #[default]
-    Runs,
-    /// None runs, and none has been met.
-    Holds,
-    /// None runs, and this one was met first.
-    Held(String),
-}
+/// The work a struct discovery has left: each type beside whether a value
+/// of it is held, the last first ([`Specializer::discover_struct_stack`]).
+type DiscoveryWork = Vec<(Ty, bool)>;
 
 /// The most instances one elaboration demands. It is the elaborator's only
 /// bound — there is no instantiation-depth limit, as upstream — and it stops

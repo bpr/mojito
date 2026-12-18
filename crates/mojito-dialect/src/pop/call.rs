@@ -40,7 +40,7 @@ use super::memory::index_attr;
 use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{
-    Constant, ConstantAttr, constant_of, export_constant, import_constant, set_constant,
+    Constant, ConstantAttr, constant_of, export_constant, import_constant, replace_constant,
 };
 use crate::kgen::param::value::{export_value, import_value};
 use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode};
@@ -166,46 +166,64 @@ impl CallLlvmIntrinsicOp {
         results: Vec<TypeHandle>,
         spread: Option<usize>,
     ) -> Result<Self> {
-        let intrinsic = import_constant(ctx, intrinsic, StringType::get(ctx).into())?;
-        let i1 = IntegerType::get(ctx, 1, Signedness::Signless);
-        let flag = match has_side_effect {
-            Const::Value(CtValue::Bool(flag)) => Some(IntegerAttr::new(
-                i1,
-                APInt::from_u64(u64::from(*flag), std::num::NonZero::<usize>::MIN),
-            )),
-            _ => None,
-        };
-        let constant = match flag {
-            Some(_) => None,
-            None => Some(import_constant(ctx, has_side_effect, i1.into())?),
-        };
         let op: Self = new_op(ctx, results, args, 0);
-        let operation = op.get_operation();
-        set_constant(
+        op.set_intrinsic(ctx, intrinsic)?;
+        op.set_side_effect(ctx, has_side_effect)?;
+        if let Some(position) = spread {
+            let pack = index_attr(ctx, position as u64);
+            op.get_operation()
+                .deref_mut(ctx)
+                .attributes
+                .set(ATTR_KEY_EXPAND_PACK_OPERAND_IDX.clone(), pack);
+        }
+        Ok(op)
+    }
+
+    /// Set the intrinsic's name to `intrinsic`, a `!kgen.string` constant.
+    ///
+    /// # Errors
+    ///
+    /// A constant that does not import as a `!kgen.string`.
+    pub fn set_intrinsic(&self, ctx: &Context, intrinsic: &Const) -> Result<()> {
+        let intrinsic = import_constant(ctx, intrinsic, StringType::get(ctx).into())?;
+        replace_constant(
             ctx,
-            operation,
+            self.get_operation(),
             &ATTR_KEY_INTRIN,
             &ATTR_KEY_MOJITO_INTRIN_FORM,
             intrinsic,
         );
-        if let Some(constant) = constant {
-            set_constant(
+        Ok(())
+    }
+
+    /// Set the side-effect flag to `has_side_effect`: an `i1` attribute
+    /// when it is a closed `Bool`, else the constant.
+    ///
+    /// # Errors
+    ///
+    /// A constant that does not import as an `i1`.
+    pub fn set_side_effect(&self, ctx: &Context, has_side_effect: &Const) -> Result<()> {
+        let operation = self.get_operation();
+        let i1 = IntegerType::get(ctx, 1, Signedness::Signless);
+        let Const::Value(CtValue::Bool(flag)) = has_side_effect else {
+            let constant = import_constant(ctx, has_side_effect, i1.into())?;
+            replace_constant(
                 ctx,
                 operation,
                 &ATTR_KEY_HAS_SIDE_EFFECTS,
                 &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
                 constant,
             );
-        }
-        let pack = spread.map(|position| index_attr(ctx, position as u64));
+            return Ok(());
+        };
+        let flag = IntegerAttr::new(
+            i1,
+            APInt::from_u64(u64::from(*flag), std::num::NonZero::<usize>::MIN),
+        );
         let attributes = &mut operation.deref_mut(ctx).attributes;
-        if let Some(flag) = flag {
-            attributes.set(ATTR_KEY_HAS_SIDE_EFFECTS.clone(), flag);
-        }
-        if let Some(pack) = pack {
-            attributes.set(ATTR_KEY_EXPAND_PACK_OPERAND_IDX.clone(), pack);
-        }
-        Ok(op)
+        attributes.0.remove(&ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM);
+        attributes.set(ATTR_KEY_HAS_SIDE_EFFECTS.clone(), flag);
+        Ok(())
     }
 
     /// The intrinsic's name.

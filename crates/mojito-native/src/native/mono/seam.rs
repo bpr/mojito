@@ -6,17 +6,63 @@
 //!
 //! Each use is closed by the code `mono` closes it with, as upstream's
 //! elaborator has one evaluator (`IREvaluator::concretizeParameterExpr`)
-//! for every op it processes. Nothing is run: a closing that would run a
-//! compile-time application holds it instead ([`Closed::Application`]).
+//! for every op it processes. A compile-time application a closing meets
+//! runs on `mono`'s evaluator (`demand_application`), over a fragment whose
+//! instances the elaborator builds: in its run ([`Specializer::elaborating`])
+//! a member of the fragment it has not built, or whose body it has not
+//! exported, blocks the closing ([`Blocker`]), as upstream's
+//! `getConcreteFunction` answers null for a callee not built yet and
+//! registers a blocker. The elaborator answers the blocker and closes the
+//! use again ([`Closed::Blocked`]).
 
 use super::gather;
 use super::specializer::{
-    application_text, declared_operator_receiver, erase_dropped_argument_reads,
-    parameter_argument_regs,
+    declared_operator_receiver, erase_dropped_argument_reads, parameter_argument_regs,
 };
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::types::{FieldIndex, LaneMask, VariantIndex};
+
+/// Who builds the instances a compile-time application's fragment runs
+/// ([`Specializer::elaborating`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::native) enum Builder {
+    /// `mono`: each pending member of the fragment's closure is
+    /// materialized on demand.
+    #[default]
+    Mono,
+    /// The elaborator over the dialects: a member it has not built, or
+    /// whose body it has not exported, blocks the demand ([`Blocker`]).
+    Elaborator,
+}
+
+/// What a closing needs of the elaborator before it is closed again, as
+/// upstream's evaluator registers a blocker when a callee it would
+/// interpret is not built yet (`IREvaluatorContext.cpp:440`).
+pub(in crate::native) enum Blocker {
+    /// A pending instance a fragment reaches: build it.
+    Instance(Box<PendingMember>),
+    /// The instance the elaborator accepted under this name, whose MIR body
+    /// the fragment the VM runs holds: export it
+    /// ([`Specializer::record_body`]).
+    Body(String),
+    /// The instance `instance` the elaborator refused, which the fragment
+    /// of the application of `application` reaches: the use is refused.
+    Refused {
+        application: String,
+        instance: String,
+    },
+}
+
+/// A pending instance the fragment of a compile-time application reaches
+/// ([`Blocker::Instance`]).
+pub(in crate::native) struct PendingMember {
+    pub(in crate::native) key: InstanceKey,
+    /// The bindings it was demanded under.
+    pub(in crate::native) bindings: Bindings,
+    /// The instance whose application's fragment reaches it.
+    pub(in crate::native) application: String,
+}
 
 /// What binding a direct call came to ([`Specializer::bind_direct_call`]).
 pub(in crate::native) enum DirectBinding {
@@ -24,9 +70,8 @@ pub(in crate::native) enum DirectBinding {
     /// is of the generator without the callee's unused arguments, whose
     /// call drops the arguments that bound them.
     Bound { instance: String, reduced: bool },
-    /// Binding met a compile-time application nothing has run yet, which
-    /// only `mono` answers today: no instance is demanded.
-    Application,
+    /// Binding ran a compile-time application whose fragment blocked.
+    Blocked(Blocker),
 }
 
 /// What the construction of a constant came to
@@ -47,16 +92,20 @@ pub(in crate::native) enum Construction {
     },
 }
 
-/// A use closed under an instance, or the compile-time application only
-/// running answers, which the closing held.
+/// A use closed under an instance, or the blocker a compile-time
+/// application it ran met.
 pub(in crate::native) enum Closed<T> {
     Value(T),
-    /// The application, as text.
-    Application(String),
+    Blocked(Blocker),
 }
+
+/// The scratch state of the instance whose closing blocked, saved while
+/// the elaborator builds another ([`Specializer::suspend`]).
+pub(in crate::native) struct Suspended(FunctionFrame);
 
 /// What a direct call holds for its binding, closed under the instance
 /// it is bound in ([`Specializer::close_call_facts`]).
+#[derive(Clone)]
 pub(in crate::native) struct CallFacts {
     pub(in crate::native) receiver: Option<CallReceiver>,
     /// Its compile-time arguments.
@@ -81,6 +130,55 @@ impl InstanceKey {
 }
 
 impl Specializer<'_> {
+    /// The specializer the elaborator over the dialects runs: the instances
+    /// a compile-time application's fragment runs are the elaborator's
+    /// ([`Builder::Elaborator`]), never materialized by `mono`.
+    #[must_use]
+    pub(in crate::native) const fn elaborating(mut self) -> Self {
+        self.builder = Builder::Elaborator;
+        self
+    }
+
+    /// Save the scratch state of the instance being built, whose closing
+    /// blocked, while the elaborator builds another, as `mono` saves it
+    /// around a demand's materializations.
+    pub(in crate::native) fn suspend(&mut self) -> Suspended {
+        Suspended(self.take_frame())
+    }
+
+    /// Restore the scratch state [`Self::suspend`] saved.
+    pub(in crate::native) fn resume(&mut self, suspended: Suspended) {
+        self.restore_frame(suspended.0);
+    }
+
+    /// Enter the demand of the instance `application`, whose fragment the
+    /// elaborator builds the members of, as `mono` enters it around its
+    /// closure's materialization: a demand on it from within is a cycle in
+    /// the parameter domain.
+    pub(in crate::native) fn enter_demand(&mut self, application: &str) {
+        self.demand_stack.push(application.to_string());
+    }
+
+    /// Leave the demand [`Self::enter_demand`] entered.
+    pub(in crate::native) fn leave_demand(&mut self) {
+        self.demand_stack.pop();
+    }
+
+    /// Record `function`, the MIR body of the instance `name` the
+    /// elaborator accepted, where `mono` records each instance it
+    /// materializes, for the fragments the VM runs to hold.
+    pub(in crate::native) fn record_body(&mut self, name: String, function: MirFunction) {
+        self.output_positions
+            .insert(name.clone(), self.output_functions.len());
+        self.output_functions.push((name, function));
+    }
+
+    /// The standard output and standard error the compile-time
+    /// applications wrote, in the order they ran.
+    pub(in crate::native) fn compile_time_output(&self) -> (String, String) {
+        (self.vm.output(), self.vm.stderr())
+    }
+
     /// Begin the instance `key` outside [`Self::materialize`]: it is
     /// active, the calls bound in it bind under `bindings`, and the
     /// instances they demand are its references. Answers the bindings its
@@ -139,34 +237,58 @@ impl Specializer<'_> {
         self.declarations.get(name)
     }
 
-    /// Record `declaration`, the instance `name`'s of `owner`, and declare
-    /// each struct instance its signature and `types`, the types its body
-    /// holds, reach ([`Self::discover_struct_types`]), as `mono` declares a
-    /// materialized instance and discovers its structs.
-    ///
-    /// # Errors
-    ///
-    /// A struct instance whose layout fails, as `mono` fails it.
+    /// Record `declaration`, the declaration of the instance `name`, as
+    /// `mono` declares a materialized instance.
     pub(in crate::native) fn declare_instance(
         &mut self,
-        owner: &str,
         name: &str,
         declaration: Option<MirFunctionDeclaration>,
-        types: Vec<Ty>,
-    ) -> Result<(), MonoError> {
+    ) {
         if let Some(declaration) = declaration {
             self.output_decl_positions
                 .insert(name.to_string(), self.output_function_decls.len());
             self.output_function_decls.push(declaration);
         }
-        let signature = self.instance_signature(name);
-        let mut seeds: Vec<Ty> = (0..signature.slot_count())
-            .filter_map(|slot| signature.param_ty_with(slot, |_| None))
-            .chain(signature.declaration().map(|_| signature.ret_ty()))
-            .chain(signature.error_ty().cloned())
-            .collect();
-        seeds.extend(types);
-        self.discover_struct_types(owner, seeds)
+    }
+
+    /// Declare each struct instance the signature of the instance `name` of
+    /// `owner` and `types`, the types its body holds, reach
+    /// ([`Self::discover_struct_types`]), as `mono` discovers a
+    /// materialized instance's structs. A discovery a blocker stopped
+    /// resumes where it stopped when it is closed again.
+    ///
+    /// # Errors
+    ///
+    /// A struct instance whose layout fails, as `mono` fails it.
+    pub(in crate::native) fn discover_instance_structs(
+        &mut self,
+        owner: &str,
+        name: &str,
+        types: &[Ty],
+    ) -> Result<Closed<()>, MonoError> {
+        self.closing(|this| {
+            let work = this.discoveries.remove(name).unwrap_or_else(|| {
+                let signature = this.instance_signature(name);
+                (0..signature.slot_count())
+                    .filter_map(|slot| signature.param_ty_with(slot, |_| None))
+                    .chain(signature.declaration().map(|_| signature.ret_ty()))
+                    .chain(signature.error_ty().cloned())
+                    .chain(types.iter().cloned())
+                    .map(|ty| (ty, true))
+                    .collect()
+            });
+            this.discover_struct_stack(owner, work)
+                .map_err(|(error, left)| {
+                    // The type the blocker stopped is discovered again.
+                    if this.blocked.is_some() {
+                        if let Some((ty, _)) = left.last() {
+                            this.discovered_types.remove(ty);
+                        }
+                        this.discoveries.insert(name.to_string(), left);
+                    }
+                    error
+                })
+        })
     }
 
     /// Enqueue the members an instance of `owner` runs without naming
@@ -181,6 +303,24 @@ impl Specializer<'_> {
     ///
     /// A member's binding failure, as `mono` raises it.
     pub(in crate::native) fn demand_lifecycle_members(
+        &mut self,
+        owner: &str,
+        torn_down: &[Ty],
+        (copied, moved): (&[Ty], &[Ty]),
+        types: &[Ty],
+    ) -> Result<Closed<()>, MonoError> {
+        self.closing(|this| {
+            this.enqueue_lifecycle_members_of(
+                owner,
+                torn_down.to_vec(),
+                (copied.to_vec(), moved.to_vec()),
+                types.to_vec(),
+            )
+        })
+    }
+
+    /// [`Self::demand_lifecycle_members`], run once.
+    fn enqueue_lifecycle_members_of(
         &mut self,
         owner: &str,
         torn_down: Vec<Ty>,
@@ -229,8 +369,8 @@ impl Specializer<'_> {
         owner: &str,
         ty: &Ty,
         member: &'static str,
-    ) -> Result<Option<String>, MonoError> {
-        self.lifecycle_instance(owner, ty, member)
+    ) -> Result<Closed<Option<String>>, MonoError> {
+        self.closing(|this| this.lifecycle_instance(owner, ty, member))
     }
 
     /// Whether copying a value of `ty` runs no code in an instance, as
@@ -281,9 +421,9 @@ impl Specializer<'_> {
     /// compile-time arguments, the arguments the checker solved, and the
     /// receiver a static call spells.
     ///
-    /// A binding that meets a compile-time application nothing has run
-    /// yet demands nothing ([`DirectBinding::Application`]); every other
-    /// failure is the error `mono` raises.
+    /// A binding whose compile-time application blocks demands nothing
+    /// ([`DirectBinding::Blocked`]); every other failure is the error
+    /// `mono` raises.
     pub(in crate::native) fn bind_direct_call(
         &mut self,
         owner: &str,
@@ -291,24 +431,26 @@ impl Specializer<'_> {
         facts: &CallFacts,
     ) -> Result<DirectBinding, MonoError> {
         let enclosing = self.enclosing.clone();
-        let (inferred, held) = self.holding_applications(|this| {
-            this.infer_call(
-                owner,
-                callee,
-                facts.receiver.as_ref(),
-                &facts.param_args,
-                &facts.instantiated,
-                Some(&enclosing),
-                facts.spelled.as_ref(),
-            )
-        });
-        if held.is_some() {
-            return Ok(DirectBinding::Application);
-        }
-        let (target, bindings, arguments) = inferred?;
-        let reduced = bindings.reduced;
-        let instance = self.enqueue(&target, bindings, arguments)?;
-        Ok(DirectBinding::Bound { instance, reduced })
+        let closed = self.closing(|this| {
+            let (target, bindings, arguments) = this.answering(owner, |this| {
+                this.infer_call(
+                    owner,
+                    callee,
+                    facts.receiver.as_ref(),
+                    &facts.param_args,
+                    &facts.instantiated,
+                    Some(&enclosing),
+                    facts.spelled.as_ref(),
+                )
+            })?;
+            let reduced = bindings.reduced;
+            let instance = this.enqueue(&target, bindings, arguments)?;
+            Ok(DirectBinding::Bound { instance, reduced })
+        })?;
+        Ok(match closed {
+            Closed::Value(binding) => binding,
+            Closed::Blocked(blocker) => DirectBinding::Blocked(blocker),
+        })
     }
 
     /// `ty` closed under the instance `bindings` stand for, as `mono`
@@ -320,24 +462,22 @@ impl Specializer<'_> {
     /// The substitution's failure.
     pub(in crate::native) fn close_type(
         &mut self,
+        template: &str,
         ty: &Ty,
         bindings: &Bindings,
     ) -> Result<Closed<Ty>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let (closed, held) = self.holding_applications(|this| {
+        self.substituting(template, &bindings, |this| {
             close_ty(ty, &bindings, &|subject, trait_name| {
                 this.subject_conforms(subject, trait_name, &bindings)
             })
-        });
-        held.map_or_else(
-            || closed.map(Closed::Value),
-            |held| Ok(Closed::Application(held)),
-        )
+        })
     }
 
     /// The parameter constant `value` of `template`, read at the type `ty`,
     /// closed under the instance `bindings` stand for, as `mono` answers
-    /// it: `None` inside when the instance leaves it open.
+    /// it: `None` inside when the instance leaves it open. `ty` is closed
+    /// first, as `mono` substitutes the register's type.
     ///
     /// # Errors
     ///
@@ -350,17 +490,23 @@ impl Specializer<'_> {
         bindings: &Bindings,
         ty: Option<&Ty>,
     ) -> Result<Closed<Option<Const>>, MonoError> {
+        // The type is the register's, which `mono`'s body substitution
+        // closes, answering what it applies; the value is closed past it.
+        let ty = match ty
+            .map(|ty| self.close_type(template, ty, bindings))
+            .transpose()?
+        {
+            Some(Closed::Blocked(blocker)) => return Ok(Closed::Blocked(blocker)),
+            Some(Closed::Value(ty)) => Some(ty),
+            None => None,
+        };
         let bindings = self.instance_bindings(bindings);
-        let (constant, held) = self.holding_applications(|this| {
+        self.closing(|this| {
             this.answer_conformance_subjects(template, value, &bindings)?;
             this.judge_param_rebinds(template, value, &bindings)?;
             let value = this.applied(template, value, &bindings)?;
-            this.param_constant(&value, &bindings, ty)
-        });
-        held.map_or_else(
-            || constant.map(Closed::Value),
-            |held| Ok(Closed::Application(held)),
-        )
+            this.param_constant(&value, &bindings, ty.as_ref())
+        })
     }
 
     /// The declaration of the instance `name` of `template` from the
@@ -372,18 +518,14 @@ impl Specializer<'_> {
     pub(in crate::native) fn close_declaration(
         &mut self,
         template: &str,
-        declaration: MirFunctionDeclaration,
+        declaration: &MirFunctionDeclaration,
         bindings: &Bindings,
         name: &str,
     ) -> Result<Closed<MirFunctionDeclaration>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let (closed, held) = self.holding_applications(|this| {
-            this.function_instance_declaration(template, declaration, &bindings, name)
-        });
-        held.map_or_else(
-            || closed.map(Closed::Value),
-            |held| Ok(Closed::Application(held)),
-        )
+        self.closing(|this| {
+            this.function_instance_declaration(template, declaration.clone(), &bindings, name)
+        })
     }
 
     /// The property `constant` of an op in `template`, closed under the
@@ -396,35 +538,40 @@ impl Specializer<'_> {
     pub(in crate::native) fn close_attribute(
         &mut self,
         template: &str,
-        mut constant: Const,
+        constant: &Const,
         bindings: &Bindings,
     ) -> Result<Closed<Const>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let (closed, held) = self
-            .holding_applications(|this| this.close_property(template, &mut constant, &bindings));
-        held.map_or_else(
-            || closed.map(|()| Closed::Value(constant)),
-            |held| Ok(Closed::Application(held)),
-        )
+        self.closing(|this| {
+            let mut closed = constant.clone();
+            this.close_property(template, &mut closed, &bindings)?;
+            Ok(closed)
+        })
     }
 
     /// The field or alternative index `index` of an op in the instance
     /// `bindings` stand for, as `mono` closes a `kgen.struct_gep`'s or a
     /// `pop.variant_bitcast`'s: `None` inside when the instance leaves it
     /// open.
+    ///
+    /// # Errors
+    ///
+    /// A compile-time application the index runs that fails.
     pub(in crate::native) fn close_index(
         &mut self,
+        template: &str,
         index: &ParamExpr,
         bindings: &Bindings,
-    ) -> Closed<Option<usize>> {
+    ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let mut closed = FieldIndex::Expr(index.clone());
-        let ((), held) = self.holding_applications(|_| close_field_index(&mut closed, &bindings));
-        match (held, closed) {
-            (Some(held), _) => Closed::Application(held),
-            (None, FieldIndex::Known(index)) => Closed::Value(Some(index)),
-            (None, FieldIndex::Expr(_)) => Closed::Value(None),
-        }
+        self.substituting(template, &bindings, |_| {
+            let mut closed = FieldIndex::Expr(index.clone());
+            close_field_index(&mut closed, &bindings);
+            Ok(match closed {
+                FieldIndex::Known(index) => Some(index),
+                FieldIndex::Expr(_) => None,
+            })
+        })
     }
 
     /// The alternative index `index` of a variant op in the instance
@@ -438,21 +585,19 @@ impl Specializer<'_> {
     /// A `T` the pack lacks, `constraint failed`, as `mono` fails it.
     pub(in crate::native) fn close_variant_index(
         &mut self,
+        template: &str,
         index: &ParamExpr,
         bindings: &Bindings,
     ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let mut closed = VariantIndex::Expr(index.clone());
-        let (result, held) =
-            self.holding_applications(|_| close_variant_index(&mut closed, &bindings));
-        if let Some(held) = held {
-            return Ok(Closed::Application(held));
-        }
-        result?;
-        Ok(Closed::Value(match closed {
-            VariantIndex::Known(index) => Some(index),
-            VariantIndex::Expr(_) => None,
-        }))
+        self.substituting(template, &bindings, |_| {
+            let mut closed = VariantIndex::Expr(index.clone());
+            close_variant_index(&mut closed, &bindings)?;
+            Ok(match closed {
+                VariantIndex::Known(index) => Some(index),
+                VariantIndex::Expr(_) => None,
+            })
+        })
     }
 
     /// The lanes of a `pop.simd_shuffle`'s `mask` in `template`, closed
@@ -469,11 +614,15 @@ impl Specializer<'_> {
         bindings: &Bindings,
     ) -> Result<Closed<Option<Vec<usize>>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let mut closed = LaneMask::Attribute(mask.clone());
-        let ((), held) = self.holding_applications(|_| close_lane_mask(&mut closed, &bindings));
-        if let Some(held) = held {
-            return Ok(Closed::Application(held));
-        }
+        let closed = self.substituting(template, &bindings, |_| {
+            let mut closed = LaneMask::Attribute(mask.clone());
+            close_lane_mask(&mut closed, &bindings);
+            Ok(closed)
+        })?;
+        let closed = match closed {
+            Closed::Value(closed) => closed,
+            Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
+        };
         let lanes = match &closed {
             LaneMask::Known(lanes) => Some(lanes.clone()),
             LaneMask::Attribute(value) => value
@@ -554,6 +703,22 @@ impl Specializer<'_> {
         bound.map(Some)
     }
 
+    /// Check the call of the closed LLVM intrinsic `intrinsic` in
+    /// `template`'s instance, with its result and operand types when they
+    /// export, as `mono` checks one.
+    ///
+    /// # Errors
+    ///
+    /// An intrinsic outside the subset, or a signature it does not accept.
+    pub(in crate::native) fn decide_llvm_intrinsic(
+        &self,
+        template: &str,
+        intrinsic: &Const,
+        types: Option<(Ty, Vec<Ty>)>,
+    ) -> Result<(), MonoError> {
+        self.check_llvm_intrinsic(template, intrinsic, types)
+    }
+
     /// Decide the `comptime assert` of `template` whose condition is
     /// `cond`, under the instance `bindings` stand for, as `mono` decides
     /// it: `Value(())` when it holds.
@@ -570,9 +735,9 @@ impl Specializer<'_> {
         bindings: &Bindings,
     ) -> Result<Closed<()>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let (holds, held) = self.holding_applications(|this| {
+        let holds = self.closing(|this| {
             if this.decide_comptime_test(template, cond, &bindings)? {
-                return Ok::<_, MonoError>(None);
+                return Ok(None);
             }
             let message = match message {
                 Some(Const::Param(expression)) => {
@@ -582,13 +747,11 @@ impl Specializer<'_> {
                 _ => String::new(),
             };
             Ok(Some(message))
-        });
-        if let Some(held) = held {
-            return Ok(Closed::Application(held));
-        }
-        match holds? {
-            None => Ok(Closed::Value(())),
-            Some(message) => Err(MonoError {
+        })?;
+        match holds {
+            Closed::Blocked(blocker) => Ok(Closed::Blocked(blocker)),
+            Closed::Value(None) => Ok(Closed::Value(())),
+            Closed::Value(Some(message)) => Err(MonoError {
                 kind: MonoErrorKind::Instantiation,
                 ..self.error(Some(template), format!("constraint failed: {message}"))
             }),
@@ -611,18 +774,14 @@ impl Specializer<'_> {
         bindings: &Bindings,
     ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let (taken, held) = self.holding_applications(|this| {
+        self.closing(|this| {
             for (arm, cond) in conds.iter().enumerate() {
                 if this.decide_comptime_test(template, cond, &bindings)? {
-                    return Ok::<_, MonoError>(Some(arm));
+                    return Ok(Some(arm));
                 }
             }
             Ok(None)
-        });
-        match held {
-            Some(held) => Ok(Closed::Application(held)),
-            None => taken.map(Closed::Value),
-        }
+        })
     }
 
     /// The facts of a direct call of `callee` in `template` closed under
@@ -651,12 +810,13 @@ impl Specializer<'_> {
                 &bindings,
             );
         }
-        let (closed, held) = self.holding_applications(|this| {
+        let substituted = self.substituting(template, &bindings, |this| {
             let conforms = |subject: &ParamExpr, trait_name: &str| {
                 this.subject_conforms(subject, trait_name, &bindings)
             };
             let receiver = facts
                 .receiver
+                .clone()
                 .map(|receiver| {
                     close_ty(&receiver.ty, &bindings, &conforms)
                         .map(|ty| CallReceiver { ty, ..receiver })
@@ -664,7 +824,8 @@ impl Specializer<'_> {
                 .transpose()?;
             let spelled = facts
                 .spelled
-                .map(|ty| close_ty(&ty, &bindings, &conforms))
+                .as_ref()
+                .map(|ty| close_ty(ty, &bindings, &conforms))
                 .transpose()?;
             let instantiated = facts
                 .instantiated
@@ -673,7 +834,16 @@ impl Specializer<'_> {
                     substitute_arg(&answer_arg_conformances(argument, &conforms)?, &bindings)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut param_args = facts.param_args;
+            Ok((receiver, spelled, instantiated))
+        })?;
+        let (receiver, spelled, instantiated) = match substituted {
+            Closed::Value(substituted) => substituted,
+            Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
+        };
+        // A call's compile-time arguments are closed past the body's
+        // substitution, as `answer_param_constants` closes them.
+        self.closing(|this| {
+            let mut param_args = facts.param_args.clone();
             for argument in &mut param_args {
                 if let Some(expr) = &argument.expr {
                     let expr = ParamContext::detached()
@@ -688,41 +858,134 @@ impl Specializer<'_> {
                 }
             }
             Ok(CallFacts {
-                receiver,
+                receiver: receiver.clone(),
                 param_args,
-                instantiated,
-                spelled,
+                instantiated: instantiated.clone(),
+                spelled: spelled.clone(),
             })
-        });
-        held.map_or_else(
-            || closed.map(Closed::Value),
-            |held| Ok(Closed::Application(held)),
+        })
+    }
+
+    /// The blocker the member at `index` of the fragment of the application
+    /// of `application` raises in the elaborator's run: a pending instance
+    /// it has not built, one it refused, and one whose body it has not
+    /// exported. `None` in `mono`'s own run, and for a member the fragment
+    /// can hold.
+    pub(super) fn closure_blocker(&self, application: &str, index: usize) -> Option<Blocker> {
+        if self.builder != Builder::Elaborator {
+            return None;
+        }
+        let instance = &self.instances[index].1;
+        Some(match self.states[index] {
+            InstanceState::Pending => {
+                let key = self.instances[index].0.clone();
+                let bindings = self
+                    .queue
+                    .iter()
+                    .find(|(queued, _)| *queued == key)
+                    .map(|(_, bindings)| bindings.clone())
+                    .expect("a pending instance is queued");
+                Blocker::Instance(Box::new(PendingMember {
+                    key,
+                    bindings,
+                    application: application.to_string(),
+                }))
+            }
+            InstanceState::Failed => Blocker::Refused {
+                application: application.to_string(),
+                instance: instance.clone(),
+            },
+            InstanceState::Completed if !self.output_positions.contains_key(instance) => {
+                Blocker::Body(instance.clone())
+            }
+            InstanceState::Active | InstanceState::Completed => return None,
+        })
+    }
+
+    /// The failure that carries `blocker`, which the application of
+    /// `application` raised, recorded ([`Self::blocked`]) for the
+    /// elaborator to answer.
+    pub(super) fn block_on(&mut self, application: &str, blocker: Blocker) -> MonoError {
+        let instance = match &blocker {
+            Blocker::Instance(member) => self.instance_name(&member.key).to_string(),
+            Blocker::Body(instance) | Blocker::Refused { instance, .. } => instance.clone(),
+        };
+        self.blocked.get_or_insert(blocker);
+        self.error(
+            None,
+            format!(
+                "the compile-time application `{application}` waits on the elaborator for \
+                 `{instance}`"
+            ),
         )
     }
 
-    /// `close` with compile-time applications held: each one `close` would
-    /// run fails it instead, and so does a substitution meeting one
-    /// nothing has run. Answers what `close` made, and the first
-    /// application it met.
-    fn holding_applications<T>(
+    /// `close`, as a substitution of `mono`'s body pass runs it: until no
+    /// compile-time application it met is left unanswered, each demanded
+    /// under `template`'s instance `bindings` and `close` run again
+    /// ([`Self::answer_pending`]), as `materialize` substitutes a body
+    /// again; or until the elaborator must answer a blocker first
+    /// ([`Self::closing`]).
+    ///
+    /// # Errors
+    ///
+    /// `close`'s failure, or a demanded application's.
+    fn substituting<T>(
         &mut self,
-        close: impl FnOnce(&mut Self) -> T,
-    ) -> (T, Option<String>) {
+        template: &str,
+        bindings: &Bindings,
+        close: impl FnMut(&mut Self) -> Result<T, MonoError>,
+    ) -> Result<Closed<T>, MonoError> {
+        self.closing_answering(Some((template, bindings)), close)
+    }
+
+    /// `close`, as `mono`'s code past its body's substitution runs it: an
+    /// application a substitution in it meets with no value is left, as
+    /// `mono` leaves it, unless the code answers it itself (`answering`).
+    /// A blocker its demands met ([`Closed::Blocked`]) drops what `close`
+    /// made, a wrong value a caller made of the blocked demand's failure
+    /// among it, for the elaborator to answer first.
+    ///
+    /// # Errors
+    ///
+    /// `close`'s failure.
+    fn closing<T>(
+        &mut self,
+        close: impl FnMut(&mut Self) -> Result<T, MonoError>,
+    ) -> Result<Closed<T>, MonoError> {
+        self.closing_answering(None, close)
+    }
+
+    /// [`Self::substituting`] when `answer` names the template and the
+    /// bindings to demand what is left under, [`Self::closing`] otherwise.
+    fn closing_answering<T>(
+        &mut self,
+        answer: Option<(&str, &Bindings)>,
+        mut close: impl FnMut(&mut Self) -> Result<T, MonoError>,
+    ) -> Result<Closed<T>, MonoError> {
         let outer_pending = std::mem::take(&mut *self.applications.pending.borrow_mut());
-        let outer_holding = std::mem::replace(&mut self.holding, Hold::Holds);
-        let closed = close(self);
-        let mut held = match std::mem::replace(&mut self.holding, outer_holding) {
-            Hold::Held(held) => Some(held),
-            Hold::Runs | Hold::Holds => None,
+        self.blocked = None;
+        let closed = loop {
+            self.applications.pending.borrow_mut().clear();
+            let closed = close(self);
+            if let Some(blocker) = self.blocked.take() {
+                break Ok(Closed::Blocked(blocker));
+            }
+            let Some((template, bindings)) = answer else {
+                break closed.map(Closed::Value);
+            };
+            let answered = self.answer_pending(template, bindings);
+            if let Some(blocker) = self.blocked.take() {
+                break Ok(Closed::Blocked(blocker));
+            }
+            match answered {
+                Ok(true) => {}
+                Ok(false) => break closed.map(Closed::Value),
+                Err(error) => break Err(error),
+            }
         };
-        let pending =
-            std::mem::replace(&mut *self.applications.pending.borrow_mut(), outer_pending);
-        if held.is_none()
-            && let Some((function, args)) = pending.first()
-        {
-            held = Some(application_text(function, args));
-        }
-        (closed, held)
+        *self.applications.pending.borrow_mut() = outer_pending;
+        closed
     }
 }
 

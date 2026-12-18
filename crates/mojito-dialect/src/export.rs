@@ -238,6 +238,29 @@ pub enum ExportedItem {
     Struct(StructDeclaration),
 }
 
+/// The body one function op stands for, with its symbol and declaration.
+///
+/// `op` is a `kgen.func` or a `kgen.generator`, in a module or detached;
+/// its expressions go into `params`, and its declaration is there when MIR
+/// declares it, as [`export_items`] exports each of a module's.
+///
+/// # Errors
+///
+/// An op that is no function op, or whose body does not export.
+pub fn export_body(
+    ctx: &Context,
+    params: &ExportContext,
+    op: Ptr<Operation>,
+) -> Result<(String, MirFunction, Option<FunctionDeclaration>)> {
+    let body = Operation::get_op::<GeneratorOp>(op, ctx)
+        .map(|generator| generator.body(ctx))
+        .or_else(|| Operation::get_op::<FuncOp>(op, ctx).map(|func| func.body(ctx)));
+    let Some(block) = body else {
+        return input_err_noloc!("a lone body is a `kgen.func` or a `kgen.generator`");
+    };
+    export_function(ctx, params, op, block)
+}
+
 /// Export each item of `module`, in its order, its expressions into
 /// `params`, handing each to `each` as it is made, so no whole program
 /// need be held.
@@ -353,11 +376,9 @@ fn declaration_extra(ctx: &Context, op: pliron::context::Ptr<Operation>) -> Opti
 /// The item the module-level op `op` stands for, its expressions into
 /// `params`.
 fn export_item(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Result<ExportedItem> {
-    let body = Operation::get_op::<GeneratorOp>(op, ctx)
-        .map(|generator| generator.body(ctx))
-        .or_else(|| Operation::get_op::<FuncOp>(op, ctx).map(|func| func.body(ctx)));
-    Ok(if let Some(block) = body {
-        let (name, function, declaration) = export_function(ctx, params, op, block)?;
+    let body = Operation::is_op::<GeneratorOp>(op, ctx) || Operation::is_op::<FuncOp>(op, ctx);
+    Ok(if body {
+        let (name, function, declaration) = export_body(ctx, params, op)?;
         ExportedItem::Body {
             name,
             function: Box::new(function),

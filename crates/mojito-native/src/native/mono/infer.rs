@@ -24,6 +24,7 @@ pub(super) struct DroppedOperands {
 /// A call's receiver as [`Specializer::infer_call`] reads it: the facts
 /// a call holds, never its caller's body, so a call over MIR registers and
 /// a `kgen.call` over Pliron values bind alike.
+#[derive(Clone)]
 pub(in crate::native) struct CallReceiver {
     /// The receiver operand's type.
     pub(in crate::native) ty: Ty,

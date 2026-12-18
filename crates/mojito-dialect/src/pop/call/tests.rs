@@ -184,6 +184,30 @@ fn an_external_call_of_two_results_is_refused() {
     );
 }
 
+/// A name and a flag set back on a call, as the elaborator closes a
+/// parametric one, read back as set, and the call still verifies: a
+/// closed `Bool` flag is the `i1` attribute.
+#[test]
+fn an_intrinsic_calls_name_and_flag_are_set_back() {
+    let (mut ctx, module) = module(&every_form());
+    let call = first::<CallLlvmIntrinsicOp>(&ctx, module.get_operation())
+        .and_then(|op| Operation::get_op::<CallLlvmIntrinsicOp>(op, &ctx))
+        .unwrap();
+    call.set_intrinsic(&ctx, &named("llvm.cttz")).unwrap();
+    call.set_side_effect(&ctx, &Const::Value(CtValue::Bool(true)))
+        .unwrap();
+    let params = crate::types::ExportContext::default();
+    let name = call.intrinsic(&ctx).unwrap();
+    let exported = crate::kgen::constant::export_constant(&ctx, &params, &name).unwrap();
+    assert_eq!(
+        exported.llvm_intrinsic(),
+        named("llvm.cttz").llvm_intrinsic()
+    );
+    assert!(exported.llvm_intrinsic().is_some());
+    assert_eq!(call.known_side_effect(&ctx), Some(true));
+    pliron::operation::verify_operation(module.get_operation(), &mut ctx).unwrap();
+}
+
 /// LI1: upstream's `AttrOfType<KGEN_StringType>` name.
 #[test]
 fn an_intrinsic_call_without_its_name_is_refused() {

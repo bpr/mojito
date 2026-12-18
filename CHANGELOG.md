@@ -24,6 +24,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now runs compile-time
+  applications on `mono`'s evaluator over the instances it builds itself,
+  exporting each fragment member's body to MIR for the VM, and refuses a
+  use as `application-refused` only when the application reaches a
+  refused instance. Over `assets/ok` it accepts 38,518 of `mono`'s
+  instances, each exporting to `mono`'s text; no program runs differently
+  (R3246).
+
 - The elaborator over the Pliron dialects now decides each `comptime if`
   under its instance, closed and symbolic conditions alike, and splices the
   taken arm where the op stood, judging the assertions of a tail an arm
