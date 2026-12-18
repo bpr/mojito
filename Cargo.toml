@@ -119,9 +119,10 @@ backend-pliron = [
 # (crates/mojito-dialect), the step 2 shadow beside MIR. LLVM-free: it pulls
 # in `pliron` but never `pliron-llvm`, and stays out of the default graph.
 # With `backend-pliron` on too, it also enables the backend's lowering
-# through the dialects (`mojito-pliron`'s `dialect` feature).
+# through the dialects (`mojito-pliron`'s `dialect` feature). It also builds
+# the elaborator over `kgen.generator` ops (`mojito-native`'s `dialect`).
 # See docs/notes/hlcf-dialect.md and docs/notes/dialect-lowering.md.
-pliron-dialect = ["dep:mojito-dialect", "mojito-pliron?/dialect"]
+pliron-dialect = ["dep:mojito-dialect", "mojito-pliron?/dialect", "mojito-native/dialect"]
 
 [dependencies]
 # Direct llvm-sys (same 231/LLVM-23.1 pin pliron-llvm resolves) powers the
@@ -181,6 +182,12 @@ harness = false
 
 [[test]]
 name = "dialect_test"
+required-features = ["pliron-dialect"]
+
+# The census of the elaborator over `kgen.generator` ops (R3241, W1.17 of
+# docs/pliron-backend-pivot-plan.md).
+[[example]]
+name = "elaborate_census"
 required-features = ["pliron-dialect"]
 
 # The dialect shadow's compile-time measurement (scripts/bench-pliron-dialect,

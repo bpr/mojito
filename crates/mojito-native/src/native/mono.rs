@@ -25,6 +25,7 @@ use unify::*;
 
 use availability::Availability;
 use catalog::{Catalog, StructCatalog};
+pub(in crate::native) use infer::CallReceiver;
 use infer::{DroppedOperands, ReceiverCall};
 use mojito_checked::checked::CheckedConst;
 use mojito_mir::mir::text::package::PackageBodies;
@@ -45,6 +46,8 @@ use mojito_types::types::{
     ConstraintOperand, GenericConstraint, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, erase_origins,
 };
 use mojito_vm::backend::{Backend, ConcreteProgram};
+#[cfg(feature = "dialect")]
+pub(in crate::native) use seam::{DirectBinding, calls_operator_method};
 
 /// A concrete program and the concrete identity of every requested public
 /// entry.
@@ -415,43 +418,8 @@ pub fn specialize_importing(
     })
 }
 
-/// The most instances one elaboration demands. It is the elaborator's only
-/// bound — there is no instantiation-depth limit, as upstream — and it stops
-/// expanding polymorphic recursion (`f[W[T]]` calling `f[W[W[T]]]`), which
-/// would otherwise never terminate.
-const INSTANCE_BUDGET: usize = 4096;
-
-/// Where an instance stands on the worklist.
-///
-/// A reference edge (a call in a body) enqueues and never waits, so
-/// recursion through references is valid; a demand edge (a compile-time
-/// application the elaborator must evaluate now) materializes the instance
-/// at once, and a demand on an `Active` instance is upstream's "function
-/// instantiation in parameter domain that recursively requires itself".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InstanceState {
-    Pending,
-    Active,
-    Completed,
-    Failed,
-}
-
-/// The per-function scratch state `materialize` overwrites, saved around a
-/// nested materialization a compile-time demand performs.
-#[derive(Default)]
-struct FunctionFrame {
-    constant_values: HashMap<u32, CtValue>,
-    callable_targets: HashMap<u32, (SymbolRef, bool)>,
-    closure_captures: HashMap<String, Vec<MirClosureCapture>>,
-    enclosing: Bindings,
-}
-
-/// The elaborator thread's stack: enough for the type walks at the nesting
-/// depth the instance budget admits. Untouched pages are never committed.
-const ELABORATOR_STACK_BYTES: usize = 256 << 20;
-
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct InstanceKey {
+pub(in crate::native) struct InstanceKey {
     template: String,
     arguments: Vec<InstanceArg>,
     /// The concrete owner instance of a generic struct's method (for example
@@ -467,7 +435,7 @@ struct InstanceKey {
 }
 
 #[derive(Clone, Default)]
-struct Bindings {
+pub(in crate::native) struct Bindings {
     /// Each type binder's solution, keyed by the binder's identity: two
     /// binders sharing a spelling are two entries.
     types: HashMap<ParamRef, Ty>,
@@ -543,6 +511,152 @@ impl Bindings {
         }
     }
 }
+
+/// The operand of a direct call that binds its callee's owner as a
+/// receiver ([`Specializer::direct_receiver`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum DirectReceiver {
+    /// The call's result slot, or its destination when it passes none: a
+    /// constructor's `out self`.
+    Out,
+    /// The call's first argument: a method's receiver.
+    FirstArgument,
+}
+
+pub(in crate::native) struct Specializer<'a> {
+    source: &'a MirProgram,
+    /// The target every layout query is answered for.
+    target: Option<&'a NativeTarget>,
+    functions: bodies::Bodies<'a>,
+    declarations: Catalog<'a, MirFunctionDeclaration>,
+    structs: Catalog<'a, MirStructDeclaration>,
+    struct_catalog: Rc<StructCatalog>,
+    queue: VecDeque<(InstanceKey, Bindings)>,
+    instances: Vec<(InstanceKey, String)>,
+    /// Each demanded key's position in `instances`.
+    instance_index: HashMap<InstanceKey, usize>,
+    /// Each instance's position in `instances`, by its name.
+    instance_names: HashMap<String, usize>,
+    /// The instances each instance's materialization demanded, by its
+    /// position in `instances`: the edges a compile-time demand follows to
+    /// the fragment it runs.
+    references: Vec<Vec<String>>,
+    /// The references of each materialization under way, innermost last.
+    reference_frames: Vec<Vec<String>>,
+    /// The positions in `instances` of each struct instance's lifecycle
+    /// members, by the struct's name: what a value of the struct runs
+    /// without a call naming it.
+    lifecycle_instances: HashMap<String, Vec<usize>>,
+    /// The state of each instance, by its position in `instances`.
+    states: Vec<InstanceState>,
+    /// The instances a compile-time evaluation is waiting on, outermost
+    /// first: a demand on one of them is a cycle in the parameter domain.
+    demand_stack: Vec<String>,
+    /// Every compile-time application evaluated so far, by instance name
+    /// and then by the values of its runtime arguments: the same
+    /// application under the same bindings runs once.
+    evaluations: HashMap<String, HashMap<Vec<CtValue>, CtValue>>,
+    /// The prepared fragment each demanded instance runs in, by its name.
+    fragments: HashMap<String, Rc<ConcreteProgram>>,
+    /// The applications the instances' types and parameter arguments carry
+    /// ([`Bindings::applications`]).
+    applications: Rc<Applications>,
+    /// The compile-time execution steps left to this compilation.
+    fuel: usize,
+    /// The executor of compile-time applications, as upstream's elaborator
+    /// owns its interpreter: the engine the compilation's backend selects
+    /// ([`Backend::compile_time`]).
+    vm: Backend,
+    /// The struct types [`Specializer::discover_structs`] has walked: a type
+    /// met again in a later body has nothing left to discover.
+    discovered_types: HashSet<Ty>,
+    output_functions: Vec<(String, MirFunction)>,
+    /// Each output function's position in `output_functions`, by name.
+    output_positions: HashMap<String, usize>,
+    output_function_decls: Vec<MirFunctionDeclaration>,
+    /// Each output function declaration's position in
+    /// `output_function_decls`, by name, until the finished program sorts
+    /// them.
+    output_decl_positions: HashMap<String, usize>,
+    output_structs: Vec<MirStructDeclaration>,
+    /// Each output struct's position in `output_structs`, by name.
+    output_struct_positions: HashMap<String, usize>,
+    /// The member instances demanded of a struct not yet declared, by its
+    /// name, each with its key: [`Specializer::declare_output_struct`] puts
+    /// them into its member table.
+    pending_struct_members: HashMap<String, Vec<(String, String)>>,
+    /// The member table key each template answered [`Specializer::table_key`]
+    /// with, by the template.
+    table_keys: HashMap<String, Option<String>>,
+    /// The field types a layout query reads: each output struct as it is
+    /// declared, and each non-generic source struct a query reaches, when
+    /// one first does. Every [`LayoutOracle`] shares it, so building one
+    /// copies nothing.
+    layout_structs: Rc<RefCell<StructFieldIndex>>,
+    /// Each concrete type's conformance to a trait, as decided with no
+    /// conformance under way: the answer depends on nothing else, so a
+    /// nested type's conformance reads its level below's.
+    conformance_answers: RefCell<HashMap<(Ty, String), Option<bool>>>,
+    constant_values: HashMap<u32, CtValue>,
+    callable_targets: HashMap<u32, (SymbolRef, bool)>,
+    /// The environment of each lifted body closed over in the function being
+    /// specialized (see [`equiv::function_closure_captures`]).
+    closure_captures: HashMap<String, Vec<MirClosureCapture>>,
+    /// The bindings of the instance being specialized: an erased body
+    /// forwarding its own binder as a callee's type argument
+    /// (`hash[Self.H](key)`), or building a value argument from its own
+    /// value binders (`successor[n, 1 + n]()`), resolves them here.
+    enclosing: Bindings,
+    /// The parameter constants an unrolled iteration of the function being
+    /// specialized could not compute, by destination register: each fails
+    /// the instantiation once the instance is found to reach it.
+    unreached_failures: HashMap<u32, MonoError>,
+    /// Whether the body being specialized is lowered MIR
+    /// ([`MirFunction::is_lowered_only`]): what the elaborator adds to it
+    /// is lowered ops, a value it spills lying in a `pop.stack_allocation`
+    /// of its own and a reference read a `pop.load`.
+    lowered_body: bool,
+    /// Each generic nested body referenced as a value under an enclosing
+    /// instance or an unrolled region copy, under its generator's name: the
+    /// template and the enclosing bindings, which a call binding the body's
+    /// own parameters extends.
+    nested_generators: HashMap<String, (String, Bindings)>,
+}
+
+/// The most instances one elaboration demands. It is the elaborator's only
+/// bound — there is no instantiation-depth limit, as upstream — and it stops
+/// expanding polymorphic recursion (`f[W[T]]` calling `f[W[W[T]]]`), which
+/// would otherwise never terminate.
+const INSTANCE_BUDGET: usize = 4096;
+
+/// Where an instance stands on the worklist.
+///
+/// A reference edge (a call in a body) enqueues and never waits, so
+/// recursion through references is valid; a demand edge (a compile-time
+/// application the elaborator must evaluate now) materializes the instance
+/// at once, and a demand on an `Active` instance is upstream's "function
+/// instantiation in parameter domain that recursively requires itself".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstanceState {
+    Pending,
+    Active,
+    Completed,
+    Failed,
+}
+
+/// The per-function scratch state `materialize` overwrites, saved around a
+/// nested materialization a compile-time demand performs.
+#[derive(Default)]
+struct FunctionFrame {
+    constant_values: HashMap<u32, CtValue>,
+    callable_targets: HashMap<u32, (SymbolRef, bool)>,
+    closure_captures: HashMap<String, Vec<MirClosureCapture>>,
+    enclosing: Bindings,
+}
+
+/// The elaborator thread's stack: enough for the type walks at the nesting
+/// depth the instance budget admits. Untouched pages are never committed.
+const ELABORATOR_STACK_BYTES: usize = 256 << 20;
 
 /// The attribute a value binder takes of the elaborated value `value`: its
 /// constant, a function symbol over a closed application unevaluated
@@ -800,106 +914,6 @@ impl mojito_types::types::TyRewrite for InstanceLayouts<'_> {
     }
 }
 
-struct Specializer<'a> {
-    source: &'a MirProgram,
-    /// The target every layout query is answered for.
-    target: Option<&'a NativeTarget>,
-    functions: bodies::Bodies<'a>,
-    declarations: Catalog<'a, MirFunctionDeclaration>,
-    structs: Catalog<'a, MirStructDeclaration>,
-    struct_catalog: Rc<StructCatalog>,
-    queue: VecDeque<(InstanceKey, Bindings)>,
-    instances: Vec<(InstanceKey, String)>,
-    /// Each demanded key's position in `instances`.
-    instance_index: HashMap<InstanceKey, usize>,
-    /// Each instance's position in `instances`, by its name.
-    instance_names: HashMap<String, usize>,
-    /// The instances each instance's materialization demanded, by its
-    /// position in `instances`: the edges a compile-time demand follows to
-    /// the fragment it runs.
-    references: Vec<Vec<String>>,
-    /// The references of each materialization under way, innermost last.
-    reference_frames: Vec<Vec<String>>,
-    /// The positions in `instances` of each struct instance's lifecycle
-    /// members, by the struct's name: what a value of the struct runs
-    /// without a call naming it.
-    lifecycle_instances: HashMap<String, Vec<usize>>,
-    /// The state of each instance, by its position in `instances`.
-    states: Vec<InstanceState>,
-    /// The instances a compile-time evaluation is waiting on, outermost
-    /// first: a demand on one of them is a cycle in the parameter domain.
-    demand_stack: Vec<String>,
-    /// Every compile-time application evaluated so far, by instance name
-    /// and then by the values of its runtime arguments: the same
-    /// application under the same bindings runs once.
-    evaluations: HashMap<String, HashMap<Vec<CtValue>, CtValue>>,
-    /// The prepared fragment each demanded instance runs in, by its name.
-    fragments: HashMap<String, Rc<ConcreteProgram>>,
-    /// The applications the instances' types and parameter arguments carry
-    /// ([`Bindings::applications`]).
-    applications: Rc<Applications>,
-    /// The compile-time execution steps left to this compilation.
-    fuel: usize,
-    /// The executor of compile-time applications, as upstream's elaborator
-    /// owns its interpreter: the engine the compilation's backend selects
-    /// ([`Backend::compile_time`]).
-    vm: Backend,
-    /// The struct types [`Specializer::discover_structs`] has walked: a type
-    /// met again in a later body has nothing left to discover.
-    discovered_types: HashSet<Ty>,
-    output_functions: Vec<(String, MirFunction)>,
-    /// Each output function's position in `output_functions`, by name.
-    output_positions: HashMap<String, usize>,
-    output_function_decls: Vec<MirFunctionDeclaration>,
-    /// Each output function declaration's position in
-    /// `output_function_decls`, by name, until the finished program sorts
-    /// them.
-    output_decl_positions: HashMap<String, usize>,
-    output_structs: Vec<MirStructDeclaration>,
-    /// Each output struct's position in `output_structs`, by name.
-    output_struct_positions: HashMap<String, usize>,
-    /// The member instances demanded of a struct not yet declared, by its
-    /// name, each with its key: [`Specializer::declare_output_struct`] puts
-    /// them into its member table.
-    pending_struct_members: HashMap<String, Vec<(String, String)>>,
-    /// The member table key each template answered [`Specializer::table_key`]
-    /// with, by the template.
-    table_keys: HashMap<String, Option<String>>,
-    /// The field types a layout query reads: each output struct as it is
-    /// declared, and each non-generic source struct a query reaches, when
-    /// one first does. Every [`LayoutOracle`] shares it, so building one
-    /// copies nothing.
-    layout_structs: Rc<RefCell<StructFieldIndex>>,
-    /// Each concrete type's conformance to a trait, as decided with no
-    /// conformance under way: the answer depends on nothing else, so a
-    /// nested type's conformance reads its level below's.
-    conformance_answers: RefCell<HashMap<(Ty, String), Option<bool>>>,
-    constant_values: HashMap<u32, CtValue>,
-    callable_targets: HashMap<u32, (SymbolRef, bool)>,
-    /// The environment of each lifted body closed over in the function being
-    /// specialized (see [`equiv::function_closure_captures`]).
-    closure_captures: HashMap<String, Vec<MirClosureCapture>>,
-    /// The bindings of the instance being specialized: an erased body
-    /// forwarding its own binder as a callee's type argument
-    /// (`hash[Self.H](key)`), or building a value argument from its own
-    /// value binders (`successor[n, 1 + n]()`), resolves them here.
-    enclosing: Bindings,
-    /// The parameter constants an unrolled iteration of the function being
-    /// specialized could not compute, by destination register: each fails
-    /// the instantiation once the instance is found to reach it.
-    unreached_failures: HashMap<u32, MonoError>,
-    /// Whether the body being specialized is lowered MIR
-    /// ([`MirFunction::is_lowered_only`]): what the elaborator adds to it
-    /// is lowered ops, a value it spills lying in a `pop.stack_allocation`
-    /// of its own and a reference read a `pop.load`.
-    lowered_body: bool,
-    /// Each generic nested body referenced as a value under an enclosing
-    /// instance or an unrolled region copy, under its generator's name: the
-    /// template and the enclosing bindings, which a call binding the body's
-    /// own parameters extends.
-    nested_generators: HashMap<String, (String, Bindings)>,
-}
-
 mod availability;
 mod bodies;
 mod catalog;
@@ -909,6 +923,8 @@ mod gather;
 mod infer;
 mod instances;
 mod rebind;
+#[cfg(feature = "dialect")]
+mod seam;
 mod select;
 mod specializer;
 mod spread;

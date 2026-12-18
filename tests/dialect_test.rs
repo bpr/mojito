@@ -1289,3 +1289,223 @@ fn a_package_body_materializes_once() {
         error.err
     );
 }
+
+/// What the elaborator over `kgen.generator` ops made of a program,
+/// checked against `mono`'s elaboration of the same `elaborated_mir`: each
+/// accepted instance exports to the body and declaration `mono` prints for
+/// it.
+struct ElaboratedLikeMono {
+    /// Each accepted instance's name.
+    accepted: Vec<String>,
+    /// Each refusal, by its construct's name, with its instance.
+    refused: Vec<(&'static str, String)>,
+    /// What the instance `main` calls, as the elaborator wrote it.
+    main_callees: Vec<String>,
+    /// What `main` calls in `mono`'s output.
+    mono_main_callees: Vec<String>,
+}
+
+fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> ElaboratedLikeMono {
+    use mojito::dialect::export::{ExportedItem, export_items};
+    use mojito::dialect::import::GeneratorModule;
+    use mojito::dialect::pliron::context::Context;
+    use mojito::dialect::types::ExportContext;
+    use mojito::mir::text::package::same_body;
+    use mojito::native::elaborate::elaborate;
+    use mojito::native::target::NativeTarget;
+    use mojito::param_expr::ParamContext;
+
+    let program = compiled.elaborated_mir();
+    let bodies = compiled.imported_package().map(|package| &package.bodies);
+    let entries = mojito::mir::entry_roots(program);
+    let target = NativeTarget::host();
+    let mono =
+        mojito::native::mono::specialize_importing(program, bodies, &entries, target.as_ref())
+            .expect("mono elaborates");
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).unwrap();
+    let locate = |span: &_| compiled.source_point(span);
+    let generators = GeneratorModule::new(&mut ctx, program, &locate).unwrap();
+    let elaborated = elaborate(
+        &mut ctx,
+        generators,
+        program,
+        bodies,
+        &entries,
+        target.as_ref(),
+    )
+    .expect("the elaborator elaborates");
+    assert_eq!(elaborated.entries, mono.entries);
+    let mut main_callees = Vec::new();
+    let mut accepted = Vec::new();
+    export_items(
+        &ctx,
+        &ExportContext::from(ParamContext::new()),
+        elaborated.module,
+        |item| {
+            let ExportedItem::Body {
+                name,
+                function,
+                declaration,
+            } = item
+            else {
+                return;
+            };
+            let expected = mono
+                .program
+                .functions
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, function)| function)
+                .unwrap_or_else(|| panic!("`{name}` is one of `mono`'s instances"));
+            assert!(
+                same_body(&function, expected),
+                "`{name}` exports to `mono`'s body"
+            );
+            let expected_declaration = mono.program.declarations.function(&name);
+            assert_eq!(
+                format!("{declaration:?}"),
+                format!("{:?}", expected_declaration.cloned()),
+                "`{name}` exports to `mono`'s declaration"
+            );
+            if name == "main" {
+                main_callees = direct_callees(&function);
+            }
+            accepted.push(name);
+        },
+    )
+    .unwrap();
+    let mono_main_callees = mono
+        .program
+        .functions
+        .iter()
+        .find(|(name, _)| name == "main")
+        .map(|(_, function)| direct_callees(function))
+        .unwrap_or_default();
+    ElaboratedLikeMono {
+        accepted,
+        refused: elaborated
+            .refusals
+            .iter()
+            .map(|refusal| (refusal.construct.name(), refusal.instance.clone()))
+            .collect(),
+        main_callees,
+        mono_main_callees,
+    }
+}
+
+/// The callees of `function`'s direct calls, in order.
+fn direct_callees(function: &mojito::mir::MirFunction) -> Vec<String> {
+    mojito::mir::nested_instructions(&function.body)
+        .into_iter()
+        .filter_map(|instruction| match instruction {
+            mojito::mir::MirInstr::Call { func, .. } => Some(func.0.as_str().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn elaborate_path_like_mono(path: &str) -> ElaboratedLikeMono {
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+    elaborate_like_mono(&compiled)
+}
+
+fn elaborate_source_like_mono(source: &str) -> ElaboratedLikeMono {
+    let compiled = Compiler::default()
+        .compile_source(source, Path::new("elaborate.mojo"))
+        .unwrap_or_else(|error| panic!("the program compiles: {error}"));
+    elaborate_like_mono(&compiled)
+}
+
+/// A program whose whole reach is plain elaborates over the generators
+/// with no refusal, each instance `mono`'s.
+#[test]
+fn elaborates_a_plain_program_like_mono() {
+    let elaborated =
+        elaborate_path_like_mono("assets/ok/origin_delegated_call_with_arguments.mojo");
+    assert_eq!(elaborated.refused, Vec::new());
+    assert!(elaborated.accepted.iter().any(|name| name == "main"));
+}
+
+/// Every instance the elaborator accepts of a printing program is
+/// `mono`'s, and what it refuses it names.
+#[test]
+fn elaborates_what_it_accepts_of_a_printing_program_like_mono() {
+    let elaborated = elaborate_path_like_mono("assets/ok/hello_world.mojo");
+    assert!(!elaborated.refused.is_empty());
+    if elaborated.accepted.iter().any(|name| name == "main") {
+        assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
+    }
+}
+
+/// A closed `comptime if` that inlining spliced into a body is refused by
+/// name, as is a type naming a generic struct's application.
+#[test]
+fn elaborating_refuses_closed_compile_time_ops() {
+    let elaborated = elaborate_path_like_mono("assets/ok/hello_world.mojo");
+    for construct in ["comptime-control", "struct-instance-type"] {
+        assert!(
+            elaborated
+                .refused
+                .iter()
+                .any(|(refused, _)| *refused == construct),
+            "{construct} is refused: {:?}",
+            elaborated.refused
+        );
+    }
+}
+
+/// A call through a trait bound reaches a generic instance, which is
+/// refused as one, and its caller with it, which calls it.
+#[test]
+fn elaborating_refuses_a_generic_instance_and_its_callers() {
+    let elaborated = elaborate_source_like_mono(
+        "trait Shifted:\n    def shift(self, x: Int) -> Int:\n        ...\n\n\n\
+         struct S(Shifted):\n    var n: Int\n\n    def __init__(out self, n: Int):\n        self.n = n\n\n\
+         \x20   def shift(self, by: Int) -> Int:\n        return self.n + by\n\n\n\
+         def through[U: Shifted](u: U) -> Int:\n    return u.shift(4)\n\n\n\
+         def main():\n    _ = through(S(3))\n",
+    );
+    assert!(
+        elaborated
+            .refused
+            .iter()
+            .any(|(construct, _)| *construct == "parametric-instance"),
+        "{:?}",
+        elaborated.refused
+    );
+    assert!(
+        elaborated
+            .refused
+            .contains(&("callee-refused", "main".to_string())),
+        "{:?}",
+        elaborated.refused
+    );
+}
+
+/// A call of a nested `def` calls its environment's storage method, an
+/// instance refused as one, with its callers.
+#[test]
+fn elaborating_refuses_a_nested_call() {
+    let elaborated = elaborate_source_like_mono(
+        "def counter() -> Int:\n    var total: Int = 0\n    def add(x: Int) {mut total}:\n        total = total + x\n    add(5)\n    return total\n\n\n\
+         def main():\n    _ = counter()\n",
+    );
+    assert!(
+        elaborated.refused.contains(&(
+            "parametric-instance",
+            "counter$add$__storage.add$mono".to_string()
+        )),
+        "{:?}",
+        elaborated.refused
+    );
+    assert!(
+        elaborated
+            .refused
+            .contains(&("callee-refused", "counter".to_string())),
+        "{:?}",
+        elaborated.refused
+    );
+}

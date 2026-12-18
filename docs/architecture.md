@@ -54,7 +54,14 @@ lowers the concrete program's `kgen.func` ops to the `llvm` dialect, a
 second lowering below the MIR waist beside `lower/`, which a native compile
 takes under `CompileOptions::lowering` (`--native-lowering dialects`) and
 which never mixes with `lower/` in one program
-([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)). `crates/mojito-runtime` remains the
+([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)).
+`mojito-native` also depends on it optionally, behind its own `dialect`
+feature, which the root's `pliron-dialect` enables: `native::elaborate`
+there builds a program's instances as `kgen.func` ops cloned from their
+`kgen.generator` ops, sharing `native::mono`'s worklist, instance keys and
+names, and call binding, and refusing by name every construct it has not
+taken yet. No command reaches it until R3250 switches the dialect lowering
+to it. `crates/mojito-runtime` remains the
 independently versioned native C-ABI runtime, depending on nothing above.
 `mojito-checked` also owns the checked declaration metadata MIR carries
 (`declaration`: `StructDeclaration` and `FunctionDeclaration`, which `mir`

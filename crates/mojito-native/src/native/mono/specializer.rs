@@ -13,8 +13,10 @@ use mojito_vm::runtime::RuntimeError;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl<'a> Specializer<'a> {
-    /// The elaborator of `source`.
-    pub(super) fn new(source: &'a MirProgram, target: Option<&'a NativeTarget>) -> Self {
+    /// The elaborator of `source`: `mono`'s own, and the worklist,
+    /// instance keys and names, and call binding the elaborator over
+    /// `kgen.generator` ops shares (`native::elaborate`).
+    pub(in crate::native) fn new(source: &'a MirProgram, target: Option<&'a NativeTarget>) -> Self {
         Self {
             source,
             target,
@@ -82,7 +84,7 @@ impl<'a> Specializer<'a> {
 
     /// Elaborate against `package` too: a callee the program does not
     /// define is the package's.
-    pub(super) fn importing(mut self, package: Option<&'a PackageBodies>) -> Self {
+    pub(in crate::native) fn importing(mut self, package: Option<&'a PackageBodies>) -> Self {
         if let Some(package) = package {
             self.functions = self.functions.importing(package);
         }
@@ -180,24 +182,62 @@ impl<'a> Specializer<'a> {
     fn demand(&mut self, entries: &[String]) -> Result<HashMap<String, String>, MonoError> {
         let mut entry_map = HashMap::new();
         for entry in entries {
-            let decl = self.declarations.get(entry.as_str());
-            self.functions.get(entry.as_str()).ok_or_else(|| {
-                self.error(
-                    None,
-                    format!("entry function `{entry}` (not found in the MIR program)"),
-                )
-            })?;
-            if decl.is_some_and(|decl| decl.argument_binders().next().is_some()) {
-                return Err(self.error(
-                    Some(entry),
-                    format!("generic entry `{entry}` has unresolved parameters"),
-                ));
-            }
-            let name = self.enqueue(entry, self.base_bindings(), Vec::new())?;
+            let name = self.demand_entry(entry)?;
             entry_map.insert(entry.clone(), name);
         }
         self.drain()?;
         Ok(entry_map)
+    }
+
+    /// Enqueue the instance of the entry `entry` and answer its name. An
+    /// entry with no body, or with a parameter left unbound, is refused.
+    pub(in crate::native) fn demand_entry(&mut self, entry: &str) -> Result<String, MonoError> {
+        let decl = self.declarations.get(entry);
+        self.functions.get(entry).ok_or_else(|| {
+            self.error(
+                None,
+                format!("entry function `{entry}` (not found in the MIR program)"),
+            )
+        })?;
+        if decl.is_some_and(|decl| decl.argument_binders().next().is_some()) {
+            return Err(self.error(
+                Some(entry),
+                format!("generic entry `{entry}` has unresolved parameters"),
+            ));
+        }
+        self.enqueue(entry, self.base_bindings(), Vec::new())
+    }
+
+    /// Which operand of a direct call of `callee` binds its owner's
+    /// parameters as a receiver: a constructor's `out self`, its result
+    /// slot or destination, when `out_typed` says that has a type and the
+    /// constructor is no body nested in an initializer; a method's operand
+    /// 0 otherwise; `None` for a call of no method.
+    pub(in crate::native) fn direct_receiver(
+        &self,
+        callee: &str,
+        out_typed: bool,
+    ) -> Option<DirectReceiver> {
+        if mojito_symbol::symbol::is_initializer_symbol(callee)
+            && !self.is_nested(callee)
+            && out_typed
+        {
+            return Some(DirectReceiver::Out);
+        }
+        self.declarations
+            .get(callee)
+            .is_some_and(mojito_mir::mir::passes_receiver)
+            .then_some(DirectReceiver::FirstArgument)
+    }
+
+    /// The next instance on the worklist still pending, in demand order.
+    pub(in crate::native) fn next_pending(&mut self) -> Option<(InstanceKey, Bindings)> {
+        while let Some((key, bindings)) = self.queue.pop_front() {
+            if self.states[self.instance_index[&key]] == InstanceState::Pending {
+                return Some((key, bindings));
+            }
+        }
+        None
     }
 
     pub(super) fn base_bindings(&self) -> Bindings {
@@ -1020,10 +1060,7 @@ impl<'a> Specializer<'a> {
     /// Materialize every pending instance on the queue, the instances their
     /// bodies enqueue included.
     fn drain(&mut self) -> Result<(), MonoError> {
-        while let Some((key, bindings)) = self.queue.pop_front() {
-            if self.states[self.instance_index[&key]] != InstanceState::Pending {
-                continue;
-            }
+        while let Some((key, bindings)) = self.next_pending() {
             self.materialize(&key, &bindings)?;
         }
         Ok(())
@@ -1147,7 +1184,8 @@ impl<'a> Specializer<'a> {
         references
     }
 
-    pub(super) fn instance_name(&self, key: &InstanceKey) -> &str {
+    /// The name the instance `key` was demanded under.
+    pub(in crate::native) fn instance_name(&self, key: &InstanceKey) -> &str {
         let index = self.instance_index[key];
         self.instances[index].1.as_str()
     }
@@ -1362,13 +1400,8 @@ impl<'a> Specializer<'a> {
             .map(|(_, declaration)| declaration)
             .or_else(|| self.declarations.get(key.template.as_str()).cloned())
         {
-            let mut declaration = declaration;
-            substitute_declaration(&mut declaration, bindings)?;
-            declaration.lowered_name.clone_from(&name);
-            declaration.param_decls.clear();
-            declaration.availability.clear();
-            declaration.enclosing = None;
-            self.instantiate_constructed_defaults(&key.template, &mut declaration)?;
+            let declaration =
+                self.function_instance_declaration(&key.template, declaration, bindings, &name)?;
             owned_pack = mojito_mir::mir::owned_pack_slot(&declaration);
             self.output_decl_positions
                 .insert(name.clone(), self.output_function_decls.len());
@@ -1433,6 +1466,26 @@ impl<'a> Specializer<'a> {
             .insert(name.clone(), self.output_functions.len());
         self.output_functions.push((name, function));
         Ok(())
+    }
+
+    /// The declaration of the instance `name` of `template`, from the
+    /// template's `declaration` under `bindings`: substituted, named for
+    /// the instance, with no parameter, availability, or enclosing body
+    /// left, and each constructed default naming its instance.
+    pub(in crate::native) fn function_instance_declaration(
+        &mut self,
+        template: &str,
+        mut declaration: MirFunctionDeclaration,
+        bindings: &Bindings,
+        name: &str,
+    ) -> Result<MirFunctionDeclaration, MonoError> {
+        substitute_declaration(&mut declaration, bindings)?;
+        name.clone_into(&mut declaration.lowered_name);
+        declaration.param_decls.clear();
+        declaration.availability.clear();
+        declaration.enclosing = None;
+        self.instantiate_constructed_defaults(template, &mut declaration)?;
+        Ok(declaration)
     }
 
     /// A copy of `template` with its compile-time ops elaborated and
@@ -2475,7 +2528,7 @@ impl<'a> Specializer<'a> {
     /// materialized: the target and every struct declaration known so far —
     /// the instances discovered before it and the source's non-generic
     /// structs. `None` on a host with no native target.
-    fn layout_oracle(&self) -> Option<Rc<LayoutOracle>> {
+    pub(super) fn layout_oracle(&self) -> Option<Rc<LayoutOracle>> {
         let target = self.target?.clone();
         Some(Rc::new(LayoutOracle {
             target,
@@ -3898,29 +3951,25 @@ impl<'a> Specializer<'a> {
                     // binds the owner's parameters as a method call's
                     // receiver does.
                     let out = result.unwrap_or(*dest);
-                    let receiver = (mojito_symbol::symbol::is_initializer_symbol(&func.0)
-                        && !self.is_nested(&func.0)
-                        && function.reg_types.contains_key(&out.0))
-                    .then_some(out)
-                    .or_else(|| {
-                        self.declarations
-                            .get(func.0.as_str())
-                            .filter(|declaration| mojito_mir::mir::passes_receiver(declaration))
-                            .and_then(|_| args.first().copied())
-                    });
+                    let receiver = match self
+                        .direct_receiver(&func.0, function.reg_types.contains_key(&out.0))
+                    {
+                        Some(DirectReceiver::Out) => Some(out),
+                        Some(DirectReceiver::FirstArgument) => args.first().copied(),
+                        None => None,
+                    };
                     // A nested `def`'s direct call binds its enclosing
                     // binders from this instance's, or from its region
                     // copy's.
                     // The instance identity carries the spelled receiver
                     // of a static call, so the resolved call keeps none.
                     let spelled = static_receiver.take();
+                    let receiver = CallReceiver::of(function, receiver, out, owner)?;
                     let (target, bindings, arguments) = self.answering(owner, |this| {
                         this.infer_call(
                             owner,
-                            function,
                             &func.0,
-                            receiver,
-                            out,
+                            receiver.as_ref(),
                             param_arg_regs,
                             instantiated_args,
                             Some(
@@ -4038,12 +4087,11 @@ impl<'a> Specializer<'a> {
                     {
                         *result_adapter = None;
                     }
+                    let receiver = CallReceiver::of(function, Some(*recv), *dest, owner)?;
                     let (target, bindings, arguments) = self.infer_call(
                         owner,
-                        function,
                         &target,
-                        Some(*recv),
-                        *dest,
+                        receiver.as_ref(),
                         param_arg_regs,
                         instantiated_args,
                         None,
@@ -4154,12 +4202,11 @@ impl<'a> Specializer<'a> {
                                 };
                             // A generic `def` nested in this body binds
                             // this instance's binders beside its own.
+                            let receiver = CallReceiver::of(function, receiver, *dest, owner)?;
                             let (target, bindings, arguments) = self.infer_call(
                                 owner,
-                                function,
                                 &target,
-                                receiver,
-                                *dest,
+                                receiver.as_ref(),
                                 param_arg_regs,
                                 &contract_values,
                                 scope.cloned().as_ref(),
@@ -4483,7 +4530,7 @@ impl<'a> Specializer<'a> {
     /// Whether the declaration `target` is a body nested in another,
     /// whose value names its generator applied to the enclosing instance
     /// ([`Self::function_value_instance`]).
-    fn is_nested(&self, target: &str) -> bool {
+    pub(in crate::native) fn is_nested(&self, target: &str) -> bool {
         self.declarations
             .get(target)
             .is_some_and(|declaration| declaration.enclosing.is_some())
@@ -5888,7 +5935,7 @@ fn folded_literal_operator(
 /// Whether a binary operator on a `ty` left operand calls its declared
 /// operator method. A pointer's arithmetic is still the checker's rule
 /// (R2501), lowered as the builtin operator over a normalized index.
-fn declared_operator_receiver(ty: &Ty) -> bool {
+pub(super) fn declared_operator_receiver(ty: &Ty) -> bool {
     matches!(ty.kind(), TyKind::Struct(..)) && !ty.is_pointer()
 }
 

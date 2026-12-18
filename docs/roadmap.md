@@ -1297,38 +1297,13 @@ entry names its slice there.
   in both, and the cases they share catch a miss.
 - MIR stays the waist, and `docs/architecture.md`'s contract the rule, until
   R3256.
-- R3241, R3252, and R3256 wait on the owner's word for a crate edge
-  or a dependency (`AGENTS.md`, "Workspace Layout"). The owner deletes the
+- R3252 and R3256 wait on the owner's word for a crate edge or a
+  dependency (`AGENTS.md`, "Workspace Layout"). The owner deletes the
   bullet to approve it.
 
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3241 The elaborator reads and writes MIR, so every instance is
-  built there and imported again**
-
-  Slice W1.17 of `docs/pliron-backend-pivot-plan.md`.
-  - Add `crates/mojito-native/src/native/elaborate.rs`, behind a `dialect`
-    feature: the worklist, instance keys and names, and an instance made as
-    upstream's elaborator makes one, a new `kgen.func` whose body is a clone
-    of the generator's region (`Elaborator.cpp`, `cloneInto`).
-  - It rewrites direct calls and refuses every other construct by name.
-  - Share what `crates/mojito-native/src/native/mono` decides without
-    reading a body: `availability`, `catalog`, `infer`, `instances`,
-    `unify`, `bodies`, and the key, application, and layout tables of
-    `mono.rs`.
-  - Emitting ops from `mono` through the import's builders is rejected. It
-    would move the import and not end it.
-  - Run it over the corpus once, write the census of its refusals into
-    `docs/pliron-backend-pivot-plan.md`, and correct R3242 (W1.18) to R3249
-    (W1.25) from it.
-  - Done when the instances of fixtures with no parameters export to the
-    text `mono` prints and the census is written.
-  - The owner approved the crate edge from `mojito-native` to
-    `mojito-dialect` (2026-12-17).
-  - Depends on R3240 (W1.16).
-  - Model: Fable, Planned.
 
 - [ ] **R3242 The elaborator over `kgen.func` refuses a parameter use in a
   type, an attribute, or a constant**
@@ -1339,7 +1314,15 @@ track.
     `crates/mojito-native/src/native/mono`.
   - Rewrite each use on the cloned ops, as upstream rewrites the ops its
     `ParameterUseDefGraph` lists.
-  - Done when generic functions over scalars elaborate to `mono`'s text.
+  - W1.17's census: 7,905 parametric instances refused at the door in
+    1,717 fixtures, 2,165 instances holding a parameter constant, 299 a
+    type that substitutes, and 9 a templated lane mask
+    (`examples/elaborate_census.rs`).
+  - `native::elaborate` runs on its caller's thread. Move the whole build,
+    `Context` included, onto the deep stack `mono` runs on, since
+    parametric instances recurse through types.
+  - Done when the instances of generic functions over scalars elaborate
+    to `mono`'s text.
   - Depends on R3241 (W1.17).
   - Model: Fable, Planned.
 
@@ -1350,6 +1333,9 @@ track.
   - Counterpart of the specializer's `discover_structs`,
     `expand_by_type_drops`, and `expand_by_type_copies` in
     `crates/mojito-native/src/native/mono`.
+  - W1.17's census: a struct instance's type is the commonest refusal of
+    a plain body, 3,658 instances in 2,025 fixtures, and the last one left
+    in 6 fixtures. Lifecycle ops sit in 4,941 ops of 233 generators.
   - Done when `benchmarks/compile/collections_many.mojo` has no refusal of
     this kind.
   - Depends on R3242 (W1.18).
@@ -1361,6 +1347,10 @@ track.
   Slice W1.20 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `select.rs` and `unroll.rs` in
     `crates/mojito-native/src/native/mono`.
+  - W1.17's census: 2,265 instances hold compile-time control in 1,111
+    fixtures, and 11 an assert. Closed control alone refuses only 80
+    plain instances, so no fold of closed ops runs ahead of this slice;
+    it takes closed and symbolic alike.
   - Done when the `comptime_if` and `comptime_for` fixtures elaborate to
     `mono`'s text.
   - Depends on R3242 (W1.18).
@@ -1372,6 +1362,10 @@ track.
   Slice W1.21 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `rebind.rs` and `symbolic.rs`, and the specializer's
     witness lookups, in `crates/mojito-native/src/native/mono`.
+  - W1.17's census: 300 instances hold a `rebind`, 195 a `pop` or
+    `index` op over a struct, 15 a witness call, and 4 a method call. The
+    generators behind refused parametric instances hold 67,404 witness
+    calls and 134,613 `rebind`s.
   - Done when `benchmarks/compile/trait_defaults.mojo` elaborates to
     `mono`'s text.
   - Depends on R3243 (W1.19).
@@ -1385,6 +1379,8 @@ track.
     `lowered_fragment`, `verified_fragment`, and `demand_layout` in
     `crates/mojito-native/src/native/mono`.
   - Each fragment is exported to MIR for the VM until R3254 (W1.30).
+  - W1.17's census: 2,745 instances hold an applied parameter constant in
+    1,961 fixtures, and 32 a call whose binding is an application.
   - Done when the compile-time evaluation fixtures elaborate to `mono`'s
     text.
   - Depends on R3242 (W1.18).
@@ -1395,6 +1391,9 @@ track.
   Slice W1.23 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `spread.rs` and `gather.rs` in
     `crates/mojito-native/src/native/mono`.
+  - W1.17's census: 2,891 instances hold a spread call in 1,978
+    fixtures. `print`'s pack spread refuses `main` of nearly every
+    fixture. Only 10 pack concatenations sit in the reach, in 1 fixture.
   - Done when the variadic fixtures elaborate to `mono`'s text.
   - Depends on R3243 (W1.19).
   - Model: Fable, Planned.
@@ -1406,6 +1405,9 @@ track.
   - Counterpart of the specializer's `instantiate_nested_bodies`,
     `function_value_instance`, and `apply_nested_generator` in
     `crates/mojito-native/src/native/mono`.
+  - W1.17's census: 40 instances hold an indirect call, 27 a nested call,
+    27 a function value, and 8 a closure. A nested call is the last
+    refusal left in 1 fixture.
   - Done when the closure fixtures elaborate to `mono`'s text.
   - Depends on R3243 (W1.19).
   - Model: Fable, Planned.
@@ -1419,6 +1421,9 @@ track.
     `crates/mojito-native/src/native/mono`.
   - An elaboration error keeps its words, its location, and the
     instantiation notes `mono` gives it.
+  - W1.17's census found no plain instance refused for a removed argument
+    or a forwarded one, and 800 parametric instances of a generator
+    without its unused arguments. The slice stays last.
   - Done when no chosen fixture is refused and each failing one reports what
     `mono` reports.
   - Depends on R3244 (W1.20), R3245 (W1.21), R3246 (W1.22), R3247 (W1.23),
@@ -1788,6 +1793,11 @@ track.
   - `crates/mojito-dialect` depends on `crates/mojito-mir` for its
     declarations, its lang items, and its verifier's facts. Move what it
     needs below both, `MirDeclarations` first.
+  - `native::elaborate` reads a callee's receiver type from its MIR
+    template's entry slot, through `mono`'s `receiver_pattern`, though the
+    generator imported from that template holds it as its entry-block
+    argument. Read it from the generator once its facts sit below both
+    crates.
   - This entry opens its stage. Check R3277 (W4.2) to R3287 (W4.12) against
     the tree W3 left, and correct their entries first.
   - Done when `mojito-dialect` needs `mojito-mir` for its import and export

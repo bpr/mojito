@@ -24,6 +24,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An elaborator over the Pliron dialects now builds each instance a program
+  demands as a `kgen.func` whose body is its generator's region cloned, as
+  upstream's elaborator does, binding each direct call to the instance it
+  names and refusing every other construct by name. Over `assets/ok` it
+  accepts 3,628 of `mono`'s 262,675 instances, each exporting to `mono`'s
+  text, and the census of its refusals in `docs/pliron-backend-pivot-plan.md`
+  orders the slices that take the rest. No program compiles differently
+  until R3250 switches the dialect lowering to it (R3241).
+
 - A program's module in the Pliron dialects can now take a body of the
   package it links after it is built, imported when the elaboration first
   reaches it, as upstream materializes a package's generator on first use.

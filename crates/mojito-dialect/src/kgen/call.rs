@@ -254,6 +254,15 @@ impl CallOp {
             .cloned()
     }
 
+    /// Call `callee` instead, carrying `gap`, as upstream's elaborator
+    /// rewrites a call of a generator to its instance's symbol
+    /// (`concretizeCallee`).
+    pub fn set_callee(&self, ctx: &Context, callee: FuncSymbolAttr, gap: CallAttr) {
+        let attributes = &mut self.get_operation().deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_CALLEE.clone(), callee);
+        attributes.set(ATTR_KEY_MOJITO_CALL.clone(), gap);
+    }
+
     /// Pass no argument at the ascending `positions`, the callee, now typed
     /// `signature`, taking none there. The call's `spread` follows its
     /// argument, or leaves with it.

@@ -324,7 +324,7 @@ pub(crate) fn import_ty_args(ctx: &Context, args: &[TyArg]) -> Result<Vec<Payloa
 }
 
 /// The arguments `args` hold, their expressions rebuilt into `params`.
-pub(crate) fn export_ty_args(
+pub fn export_ty_args(
     ctx: &Context,
     params: &ExportContext,
     args: &[PayloadTyArg],

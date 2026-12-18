@@ -369,15 +369,15 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.14c | R3313 (landed 2026-12-18) | `lower-memory`'s entry-register rebind, behind `lower-arg-conventions` in both copies. Landed as `lower-arg-conventions`' callee half, upstream's `lowerFuncOp` (`applyPointerTransform`, `applyValueTransform`), not `LowerCallingConventions`, which never retypes an argument; it runs before the caller half in both copies and in each compile-time fragment. Both copies of `eliminate-duplicate-functions` compare bodies up to the numbering of their values, as MLIR's region equivalence does. | Import directly behind the elaborator's `lower-memory`. Machine code unchanged over the sampled programs. | W1.14b |
 | W1.15 | R3239 (landed 2026-12-18) | An op for `ScalarCast`, upstream's `pop.cast`, which a symbolic `Scalar` test keeps in 4 library bodies. Landed instead as upstream's inlined `SIMD.__bool__` (`pop.cmp ne` against `Self(0)`, the zero a `literal.materialize` at the symbolic storage), which `lower-lit` writes, so no library body keeps the op and it needs none. | The 4 bodies round-trip. | none |
 | W1.16 | R3240 (landed 2026-12-18) | Import a package body into a built module on demand. Landed as `import::GeneratorModule`, whose `materialize` imports a package body at the module's end on first reach, carrying the package's declaration. The 15 were `_REMOVED_ARG` clones read without the declaration their finish registered; with it, all 2,451 bodies of `hello_world`'s package import beside their reach, verify, and export to the same text. | The 15 bodies that fail alone import beside their callees, or each is explained. | W1.15 |
-| W1.17 | R3241 | The elaborator's scaffold: worklist, instance keys, region clone, direct calls. Every other construct is refused by name. Adds the edge `mojito-native -> mojito-dialect`. | Programs with no parameters match `mono`. A census of refusals corrects W1.18 to W1.25. | W1.16 |
-| W1.18 | R3242 | Parameter uses in types, attributes, and constants. | Generic functions over scalars match. | W1.17 |
+| W1.17 | R3241 (landed 2026-12-18) | The elaborator's scaffold: worklist, instance keys, region clone, direct calls. Every other construct is refused by name. Adds the edge `mojito-native -> mojito-dialect`. Landed as `native::elaborate` behind `mojito-native`'s `dialect` feature, sharing `mono`'s worklist, keys, names, and call binding through `mono/seam.rs`; a refused instance is dropped with its callers, and a census sees past it. | Programs with no parameters match `mono`. A census of refusals corrects W1.18 to W1.25. Every accepted instance of the corpus exports to `mono`'s text, and the census below is written. | W1.16 |
+| W1.18 | R3242 | Parametric instances, and parameter uses in types, attributes, and constants. Moves the elaboration onto `mono`'s deep stack. | The instances of generic functions over scalars match. | W1.17 |
 | W1.19 | R3243 | Struct instances and their lifecycle members. | `collections_many` has no such refusal. | W1.18 |
-| W1.20 | R3244 | Compile-time control flow. | `comptime if` and `comptime for` fixtures match. | W1.18 |
-| W1.21 | R3245 | Witness calls, conformances, and `rebind`. | `trait_defaults` matches. | W1.19 |
+| W1.20 | R3244 | Compile-time control flow and asserts, closed or symbolic. | The instances of the `comptime if` and `comptime for` fixtures match. | W1.18 |
+| W1.21 | R3245 | Witness and method calls, conformances, `rebind`, and `pop`/`index` ops over a struct. | `trait_defaults` matches. | W1.19 |
 | W1.22 | R3246 | Compile-time applications and layout queries. Fragments are exported to MIR for the VM until W1.30. | Compile-time evaluation fixtures match. | W1.18 |
 | W1.23 | R3247 | Packs, spreads, and lane gathers. | Variadic fixtures match. | W1.19 |
 | W1.24 | R3248 | Nested functions, closures, and function values. | Closure fixtures match. | W1.19 |
-| W1.25 | R3249 | Removed arguments, and a failed instance's notes. | Errors have the same text and location. | W1.20, W1.21, W1.22, W1.23, W1.24 |
+| W1.25 | R3249 | Removed arguments, and a failed instance's notes. The census found no plain body that needs it, so it stays last. | Errors have the same text and location. | W1.20, W1.21, W1.22, W1.23, W1.24 |
 | W1.26 | R3250 | Switch `--native-lowering dialects` to the new elaborator. **The concrete import ends.** | No new refusal over the corpus. `import_concrete_for_lowering` is deleted. | W1.14c, W1.25 |
 | W1.27 | R3251 | Judge criterion 3 at 1.20 and 1.30, and record the whole paths beside it. | Both lanes recorded. Met, or each cause left is a Depends of W1.31. | W1.1, W1.26 |
 | W1.28 | R3252 | The VM loads a `kgen.func` with no region, as upstream's `FunctionIRBytecode::compile` does. Adds the edge `mojito-vm -> mojito-dialect`. | `Op` streams equal the MIR loader's. | none |
@@ -388,6 +388,81 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.33 | R3257 | Delete the MIR-to-LLVM lowering, the MIR post-elaboration driver, `mono`'s work on bodies, and the VM's MIR loader. | None has a caller. Function passes stay for W2. | W1.32 |
 
 R3225 (W1.1) was on the `lowering` track; the rest are on `waist`.
+
+#### W1.17's census (2026-12-18)
+
+`examples/elaborate_census.rs` ran the elaborator over `assets/ok` once,
+beside `mono`. Of 2,089 fixtures, 3 fail in `mono` itself, under existing
+entries. Over the other 2,086, `mono` made 262,675 instances, the
+elaborator accepted 3,628, and every accepted one exports to `mono`'s text.
+One fixture, `origin_delegated_call_with_arguments`, is whole.
+
+An instance is refused for each construct it holds. "Alone" counts the
+fixtures where that refusal is the only one left.
+
+| Refusal | Owner | Instances refused | Fixtures | Alone |
+|---|---|---|---|---|
+| `parametric-instance` | W1.18 | 7,905 | 1,717 | 0 |
+| `parameter-constant` | W1.18 | 2,165 | 1,110 | 0 |
+| `substituted-type` | W1.18 | 299 | 269 | 0 |
+| `lane-mask` | W1.18 | 9 | 9 | 0 |
+| `struct-instance-type` | W1.19 | 3,658 | 2,025 | 6 |
+| `lifecycle` | W1.19 | 1 | 1 | 0 |
+| `comptime-control` | W1.20 | 2,265 | 1,111 | 9 |
+| `comptime-assert` | W1.20 | 11 | 11 | 0 |
+| `rebind` | W1.21 | 300 | 212 | 0 |
+| `operator-on-struct` | W1.21 | 195 | 121 | 0 |
+| `call-witness` | W1.21 | 15 | 14 | 0 |
+| `call-method` | W1.21 | 4 | 4 | 0 |
+| `constant-application` | W1.22 | 2,745 | 1,961 | 0 |
+| `call-application` | W1.22 | 32 | 32 | 0 |
+| `call-spread` | W1.23 | 2,891 | 1,978 | 0 |
+| `call-indirect` | W1.24 | 40 | 26 | 0 |
+| `call-nested` | W1.24 | 27 | 26 | 1 |
+| `function-value` | W1.24 | 27 | 23 | 0 |
+| `closure` | W1.24 | 8 | 6 | 0 |
+| `callee-refused` | its callee's | 336 | 212 | 0 |
+
+No instance was refused for `call-removed-argument`,
+`callee-removed-forwards`, `call-param-register`, a generator's import, or
+the verifier. Each parametric instance is refused at the door, so the
+reach of the generators behind them is counted too:
+
+| Construct | Owner | Ops | Generators | Fixtures |
+|---|---|---|---|---|
+| `comptime-control` | W1.20 | 221,563 | 1,055 | 2,085 |
+| `rebind` | W1.21 | 134,613 | 1,031 | 2,085 |
+| `comptime-assert` | W1.20 | 131,840 | 882 | 2,085 |
+| `parameter-constant` | W1.18 | 87,434 | 1,766 | 2,085 |
+| `call-witness` | W1.21 | 67,404 | 764 | 2,085 |
+| `constant-application` | W1.22 | 12,493 | 727 | 2,022 |
+| `call-spread` | W1.23 | 11,606 | 712 | 2,084 |
+| `lifecycle` | W1.19 | 4,941 | 233 | 1,980 |
+| `call-indirect` | W1.24 | 4,060 | 74 | 1,962 |
+| `operator-on-struct` | W1.21 | 3,691 | 99 | 896 |
+| `call-method` | W1.21 | 1,395 | 81 | 733 |
+| `lane-mask` | W1.18 | 13 | 11 | 7 |
+| `pack-concat` | W1.23 | 10 | 2 | 1 |
+| `closure` | W1.24 | 9 | 9 | 3 |
+| `function-value` | W1.24 | 3 | 3 | 2 |
+
+What it changes in W1.18 to W1.25:
+
+- W1.18 to W1.25 divide as drawn. Every slice but W1.25 owns a refusal the
+  census found, and no refusal is left without an owner.
+- A fixture is whole only once W1.19, W1.20, W1.22, and W1.23 have all
+  landed. `print`'s pack spread refuses `main` of 1,978 fixtures, and the
+  two commonest sets of refusals (2,036 instances) both hold a struct
+  instance's type, an application, and a spread. Each slice's stop
+  condition therefore compares instances, not whole fixtures.
+- A closed `comptime if` or assert alone refuses only 80 plain instances,
+  and `rebind` alone 16. No slice that folds closed compile-time ops ahead
+  of W1.18 pays for itself; W1.20 takes both kinds.
+- W1.25 found no plain body to refuse, but 800 parametric instances are of
+  a generator without its unused arguments. It stays last.
+- The elaboration runs on its caller's thread, since a Pliron `Context`
+  stays on the thread that made it. Plain bodies do not recurse through
+  types, so W1.18 moves the whole build onto `mono`'s deep stack.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 
@@ -458,7 +533,7 @@ package's checked syntax.
 
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
-- Whether W1.18 to W1.25 divide as drawn is for W1.17's census to say.
+- W1.18 to W1.25 divide as W1.17's census measured them, above.
 - Pliron's speed at cloning regions and at running these passes is unknown.
   The passes are outside criterion 3's comparison, so W1.13 and W1.27 also
   record the whole paths.

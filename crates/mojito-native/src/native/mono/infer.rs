@@ -21,6 +21,38 @@ pub(super) struct DroppedOperands {
     pub(super) positional: BTreeSet<usize>,
 }
 
+/// A call's receiver as [`Specializer::infer_call`] reads it: the facts
+/// a call holds, never its caller's body, so a call over MIR registers and
+/// a `kgen.call` over Pliron values bind alike.
+pub(in crate::native) struct CallReceiver {
+    /// The receiver operand's type.
+    pub(in crate::native) ty: Ty,
+    /// Whether the receiver is the call's result slot, an `out self` an
+    /// initializer writes, which binds as the slot's element.
+    pub(in crate::native) result_slot: bool,
+}
+
+impl CallReceiver {
+    /// The receiver register `receiver` of a call in `caller` whose result
+    /// slot, or destination when it passes none, is `out`. A register
+    /// `caller` gives no type is refused by name, in `owner`.
+    pub(super) fn of(
+        caller: &MirFunction,
+        receiver: Option<Reg>,
+        out: Reg,
+        owner: &str,
+    ) -> Result<Option<Self>, MonoError> {
+        receiver
+            .map(|receiver| {
+                reg_ty(caller, receiver, owner).map(|ty| Self {
+                    ty: ty.clone(),
+                    result_slot: receiver == out,
+                })
+            })
+            .transpose()
+    }
+}
+
 /// What a receiver call demands of its callee besides the receiver.
 #[derive(Clone, Copy, Default)]
 pub(super) struct ReceiverCall<'a> {
@@ -145,12 +177,12 @@ impl Specializer<'_> {
             explicit.push((decl.binder(), value));
         }
         let (target, mut bindings, mut arguments) = if callable_parameter {
+            let receiver =
+                CallReceiver::of(function, Some(receiver), dest.unwrap_or(receiver), owner)?;
             self.infer_call(
                 owner,
-                function,
                 &target,
-                Some(receiver),
-                dest.unwrap_or(receiver),
+                receiver.as_ref(),
                 &call.param_arg_regs,
                 &call.instantiated_args,
                 None,
@@ -221,13 +253,11 @@ impl Specializer<'_> {
     /// only the struct binders a method call's record does not restate, and
     /// a trait member's receiver is its `Self` argument.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn infer_call(
+    pub(in crate::native) fn infer_call(
         &self,
         owner: &str,
-        caller: &MirFunction,
         target: &str,
-        receiver: Option<Reg>,
-        dest: Reg,
+        receiver: Option<&CallReceiver>,
         param_args: &[mojito_mir::mir::MirParamArg],
         instantiated: &[TyArg],
         scope: Option<&Bindings>,
@@ -279,14 +309,10 @@ impl Specializer<'_> {
         let receiver_pattern_for_instance =
             receiver.and_then(|_| self.receiver_pattern(owner, target).ok());
         // An `out self` passed as a result slot is the slot's element.
-        let actual_receiver = receiver
-            .map(|receiver| {
-                reg_ty(caller, receiver, owner).map(|ty| match ty.kind() {
-                    TyKind::KgenPointer { element, .. } if receiver == dest => element,
-                    _ => peel_refs(ty),
-                })
-            })
-            .transpose()?;
+        let actual_receiver = receiver.map(|receiver| match receiver.ty.kind() {
+            TyKind::KgenPointer { element, .. } if receiver.result_slot => element,
+            _ => peel_refs(&receiver.ty),
+        });
         // A trait member's receiver binds its trait's `_Self`, not an owner
         // instance: the receiver's struct is a conformer, never the member's
         // owner, so its arguments key the instance in the binder's place.
@@ -300,7 +326,7 @@ impl Specializer<'_> {
         // holds a value for every declared parameter, origins included.
         let declared_start =
             actual_receiver.map_or(0, |actual| self.owner_declared_prefix(target, actual));
-        let instantiated_start = if receiver == Some(dest) {
+        let instantiated_start = if receiver.is_some_and(|receiver| receiver.result_slot) {
             0
         } else {
             declared_start
