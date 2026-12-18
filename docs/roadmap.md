@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3317**.
+Next free ID: **R3318**.
 
 ## Ordered Work
 
@@ -1305,22 +1305,26 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3244 The elaborator over `kgen.func` refuses a `comptime if` or
-  `comptime for`**
+- [ ] **R3317 The elaborator over `kgen.func` refuses a `comptime for`**
 
-  Slice W1.20 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `select.rs` and `unroll.rs` in
-    `crates/mojito-native/src/native/mono`.
-  - W1.18's census: 3,882 instances hold compile-time control in 1,375
-    fixtures, the last refusal left in 11. Closed control alone refused
-    only 80 plain instances at W1.17, so no fold of closed ops runs ahead
-    of this slice; it takes closed and symbolic alike.
-  - W1.18's walk decides each assert it reaches; the asserts in a taken
-    arm or an unrolled iteration go through it once this slice walks
-    those regions.
-  - Done when the `comptime_if` and `comptime_for` fixtures elaborate to
-    `mono`'s text.
-  - Depends on R3242 (W1.18).
+  Slice W1.20b of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `unroll.rs` in `crates/mojito-native/src/native/mono`,
+    and of upstream's `processComptimeForOp` and `simplifyParamForLoop`
+    (`Elaborator.cpp:1249`, `:1182`).
+  - Every header is the application of the lifted `__iter__` function and
+    of the `paramfor_*` stubs, which only running answers, so the slice
+    waits on W1.22's running of applications.
+  - W1.20's census: 1,922 instances hold one in 627 fixtures, the last
+    refusal left in 10.
+  - Each iteration's clone is walked under its bindings, so W1.20's walk
+    decides its `comptime if`s and assertions.
+  - The main risk is register naming: the census compares registers, so
+    each clone must name the values it defines in the order `mono` mints
+    them (`defined_registers` from the function's count up, nested clones
+    next, the iteration loop's results last).
+  - Done when every accepted instance of the corpus still exports to
+    `mono`'s text and none is refused for `comptime-for`.
+  - Depends on R3246 (W1.22, running the iterator's applications).
   - Model: Fable, Planned.
 
 - [ ] **R3245 The elaborator over `kgen.func` refuses a call through a
@@ -1355,6 +1359,12 @@ track.
   - The commonest are the atomic orderings and scopes of the string and
     `os` paths (`Ordering.__mlir_attr(...)`, `_get_kgen_string(...)`);
     fast-math flags and intrinsic names hold some too.
+  - Since W1.20, a `comptime if` whose condition only running decides is
+    refused as `constant-application` too, its arms unwalked. Probes:
+    `assets/ok/comptime_if_struct_equality.mojo` (`R.__eq__(R(n), 1)`),
+    `assets/ok/comptime_if_closed_arm_decides_drops.mojo`
+    (`CompilationTarget.__init__(...)`), and
+    `assets/ok/comptime_if_untaken_arm_unevaluated.mojo` (`big(n)`).
   - Done when the compile-time evaluation fixtures elaborate to `mono`'s
     text.
   - Depends on R3242 (W1.18).
@@ -1400,8 +1410,8 @@ track.
     without its unused arguments. The slice stays last.
   - Done when no chosen fixture is refused and each failing one reports what
     `mono` reports.
-  - Depends on R3244 (W1.20), R3245 (W1.21), R3246 (W1.22), R3247 (W1.23),
-    R3248 (W1.24).
+  - Depends on R3244 (W1.20), R3317 (W1.20b), R3245 (W1.21), R3246
+    (W1.22), R3247 (W1.23), R3248 (W1.24).
   - Model: Opus, Not Planned.
 
 - [ ] **R3250 The lowering through the dialects still imports its concrete

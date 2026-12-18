@@ -24,6 +24,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now decides each `comptime if`
+  under its instance, closed and symbolic conditions alike, and splices the
+  taken arm where the op stood, judging the assertions of a tail an arm
+  that returns drops, as `mono` does. Over `assets/ok` it accepts 18,579 of
+  `mono`'s instances, each exporting to `mono`'s text. A `comptime for`
+  is still refused until compile-time applications run in it (R3317); no
+  program runs differently (R3244).
+
 - The elaborator over the Pliron dialects now builds a reflected name list
   read whole at an `Array`, as `mono` builds it, through the list-literal
   initializer's call over the names, with each call's instance demanded.

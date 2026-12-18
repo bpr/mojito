@@ -67,7 +67,7 @@ pub mod transforms;
 pub mod types;
 
 pub use pliron;
-pub use rewriter::{PatternRewriter, named_register_bound};
+pub use rewriter::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 
 mod rewriter;
 mod spelled;

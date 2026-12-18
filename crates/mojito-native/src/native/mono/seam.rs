@@ -595,6 +595,36 @@ impl Specializer<'_> {
         }
     }
 
+    /// The arm of the `comptime if` of `template` whose conditions are
+    /// `conds` that the instance `bindings` stand for takes, as `mono`
+    /// decides it ([`Specializer::decide_comptime_op`]): the first whose
+    /// condition holds, `None` for the `else`. A condition past the one
+    /// that holds is never decided.
+    ///
+    /// # Errors
+    ///
+    /// A condition the instance does not decide.
+    pub(in crate::native) fn decide_comptime_if(
+        &mut self,
+        template: &str,
+        conds: &[Const],
+        bindings: &Bindings,
+    ) -> Result<Closed<Option<usize>>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        let (taken, held) = self.holding_applications(|this| {
+            for (arm, cond) in conds.iter().enumerate() {
+                if this.decide_comptime_test(template, cond, &bindings)? {
+                    return Ok::<_, MonoError>(Some(arm));
+                }
+            }
+            Ok(None)
+        });
+        match held {
+            Some(held) => Ok(Closed::Application(held)),
+            None => taken.map(Closed::Value),
+        }
+    }
+
     /// The facts of a direct call of `callee` in `template` closed under
     /// the instance `bindings` stand for, as `mono` closes a call before
     /// binding it: each argument binding a parameter `callee` removed that

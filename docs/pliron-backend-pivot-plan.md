@@ -373,12 +373,13 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.18 | R3242 (landed 2026-12-18) | Parametric instances, and parameter uses in types, attributes, and constants. Moves the elaboration onto `mono`'s deep stack. Landed as upstream's `processOp` dispatch over each cloned op: every value type, a `kgen.param_constant` (retyped by its value), a `kgen.param_assert` (erased when it holds, the instance's `constraint failed` when not), a call's facts, a lane mask, a `pointer_convert` re-picked, and every other attribute, each closed by `mono`'s own code through `mono/seam.rs`. A closing that would run an application holds it (`Specializer::holding_applications`) and the use is refused for W1.22; nothing runs. The build, `Context` included, runs on `mono::on_elaborator_stack`. Straight-line asserts moved here from W1.20. | The instances of generic functions over scalars match `mono`, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.17 |
 | W1.19 | R3243 (landed 2026-12-18) | Struct instances and their lifecycle members. Landed as: each accepted instance seeds `mono`'s struct discovery with its value types, and the module declares `mono`'s struct instances in place of its templates (`GeneratorModule::declare_structs`); the lifecycle members a body demands are demanded from the summary `mono` takes; each `mojito.value_copy`, `value_move`, and `drop_reg` becomes the call of the member `mono` names, a forward, or an erasure (`transforms::lifecycle_calls`), and a `kgen.variant_create` names its constructor; a call of an instance passing its result in a slot passes one (`lower_arg_conventions::pass_result_slot`). An array index, a variant index, and a source location's inline count close at the instance too. `mono` now trims its register count after retiring a forwarded register. | `collections_many` has no such refusal, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.18 |
 | W1.19b | R3315 (landed 2026-12-18) | A reflected name list read whole at an `Array`: build the list-literal initializer's call in place of the constant. Landed as: `mono` builds the construction (`Specializer::construct_constant`, over `array_display_construction`) over registers past the instance's own, binds each of its calls through `bind_direct_call` and demands its instance, and the elaborator imports its ops in the constant's place once the walk ends (`GeneratorModule::import_ops`). | No `reflected-name-list` refusal is left, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.19 |
-| W1.20 | R3244 | Compile-time control flow, closed or symbolic. W1.18 decides each straight-line assert; the asserts in a decided arm or an unrolled iteration are processed by W1.18's walk once W1.20 walks those regions. | The instances of the `comptime if` and `comptime for` fixtures match. | W1.18 |
+| W1.20 | R3244 (landed 2026-12-18) | Compile-time control flow, closed or symbolic. Landed for `comptime if` as upstream's `processComptimeIfOp`: the walk decides each one it reaches by `mono`'s own test (`Specializer::decide_comptime_if`), walks the taken arm, and splices it where the op stood (`replace_with_region`); an arm that leaves ends the block, whose dead tail's assertions are decided first, as `mono`'s `tail_asserts` judges them. A condition only running decides is refused for W1.22. Every `comptime for` steps its iterator by running applications, so it moved to W1.20b. | The probe instances of symbolic `comptime if`s match `mono`, no `comptime if` is refused but for an application, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.18 |
+| W1.20b | R3317 | `comptime for`, unrolled as `processComptimeForOp` and folded as `simplifyParamForLoop`: each iteration's clone walked under its bindings, its registers named as `mono` mints them. | No `comptime-for` refusal is left, and every accepted instance of the corpus exports to `mono`'s text. | W1.20, W1.22 |
 | W1.21 | R3245 | Witness and method calls, conformances, `rebind`, and `pop`/`index` ops over a struct. | `trait_defaults` matches. | W1.19 |
 | W1.22 | R3246 | Compile-time applications and layout queries: every use W1.18 holds (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Fragments are exported to MIR for the VM until W1.30. | Compile-time evaluation fixtures match. | W1.18 |
 | W1.23 | R3247 | Packs, spreads, and lane gathers. | Variadic fixtures match. | W1.19 |
 | W1.24 | R3248 | Nested functions, closures, and function values. | Closure fixtures match. | W1.19 |
-| W1.25 | R3249 | Removed arguments, and a failed instance's notes. The census found no plain body that needs it, so it stays last. | Errors have the same text and location. | W1.20, W1.21, W1.22, W1.23, W1.24 |
+| W1.25 | R3249 | Removed arguments, and a failed instance's notes. The census found no plain body that needs it, so it stays last. | Errors have the same text and location. | W1.20, W1.20b, W1.21, W1.22, W1.23, W1.24 |
 | W1.26 | R3250 | Switch `--native-lowering dialects` to the new elaborator. **The concrete import ends.** | No new refusal over the corpus. `import_concrete_for_lowering` is deleted. | W1.14c, W1.25 |
 | W1.27 | R3251 | Judge criterion 3 at 1.20 and 1.30, and record the whole paths beside it. | Both lanes recorded. Met, or each cause left is a Depends of W1.31. | W1.1, W1.26 |
 | W1.28 | R3252 | The VM loads a `kgen.func` with no region, as upstream's `FunctionIRBytecode::compile` does. Adds the edge `mojito-vm -> mojito-dialect`. | `Op` streams equal the MIR loader's. | none |
@@ -587,6 +588,51 @@ A print-free program whose callers are let through elaborates each
 construction to `mono`'s ops, registers, and spans; the one difference is
 the initializer call's result slot, which is passed once its callee is
 accepted.
+
+#### W1.20's census (2026-12-18)
+
+With each `comptime if` decided and its arm spliced, the elaborator
+accepts 18,579 instances (13,592 parametric), 1,242 more than at W1.19b,
+and every accepted one still exports to `mono`'s text. No fixture fails in
+the elaborator and no refusal is unowned. What `comptime-control` refused
+splits three ways: 1,922 instances in 627 fixtures still hold a
+`comptime for` (W1.20b), a `comptime if` whose condition only running
+decides joins `constant-application` (W1.22), and the instances behind
+each decided arm now count where they stop.
+
+| Refusal | Owner | Instances refused | Fixtures | Alone |
+|---|---|---|---|---|
+| `comptime-for` | W1.20b | 1,922 | 627 | 10 |
+| `rebind` | W1.21 | 2,859 | 1,295 | 0 |
+| `call-witness` | W1.21 | 2,998 | 756 | 0 |
+| `operator-on-struct` | W1.21 | 869 | 344 | 0 |
+| `call-method` | W1.21 | 463 | 263 | 0 |
+| `constant-application` | W1.22 | 7,448 | 2,046 | 1 |
+| `type-application` | W1.22 | 196 | 64 | 0 |
+| `call-application` | W1.22 | 48 | 39 | 1 |
+| `call-spread` | W1.23 | 4,166 | 1,963 | 3 |
+| `call-indirect` | W1.24 | 135 | 48 | 0 |
+| `call-nested` | W1.24 | 126 | 48 | 1 |
+| `function-value` | W1.24 | 30 | 24 | 0 |
+| `closure` | W1.24 | 20 | 8 | 0 |
+| `callee-removed-forwards` | W1.25 | 4,388 | 1,412 | 0 |
+| `callee-refused` | its callee's | 5,282 | 903 | 0 |
+
+Of the 22,395 struct instances the module declares, 16,819 equal `mono`'s
+and 4,939 lack only member rows; the 637 others differ for R3316's reasons.
+A construction counts its registers from the instance's body before any
+splice drops an arm, as `mono` counts them past its template's.
+
+What it changes in W1.20b to W1.25:
+
+- W1.20b's `comptime for` is the last refusal in 10 fixtures, and 894
+  instances hold it alone. Every one waits on W1.22, since its header is
+  applications.
+- `constant-application` grows by 1,159 instances: the applying
+  `comptime if` conditions, and the arms behind closed ones. W1.22 is now
+  the widest slice.
+- `rebind` grows from 2,207 to 2,859 instances, the most of W1.21's
+  refusals to grow, since inlined bodies hold them under their arms.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 

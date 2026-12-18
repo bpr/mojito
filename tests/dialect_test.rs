@@ -1479,19 +1479,106 @@ fn elaborates_what_it_accepts_of_a_printing_program_like_mono() {
     }
 }
 
-/// A closed `comptime if` that inlining spliced into a body is refused by
-/// name.
+/// A `comptime for` is refused by name until its iterator's applications
+/// run (W1.20b).
 #[test]
-fn elaborating_refuses_closed_compile_time_ops() {
-    let elaborated = elaborate_path_like_mono("assets/ok/hello_world.mojo");
+fn elaborating_refuses_a_comptime_for() {
+    let elaborated = elaborate_path_like_mono("assets/ok/comptime_for.mojo");
     assert!(
         elaborated
             .refused
             .iter()
-            .any(|(refused, _)| *refused == "comptime-control"),
-        "comptime-control is refused: {:?}",
+            .any(|(refused, instance)| *refused == "comptime-for" && instance == "main"),
+        "comptime-for is refused: {:?}",
         elaborated.refused
     );
+}
+
+/// A `comptime if` is decided under each instance, closed and symbolic
+/// conditions alike, its taken arm spliced where it stood: an `elif` chain
+/// whose arms return, an arm yielding the op's result, and an arm that
+/// returns before a `comptime assert` the dead tail still judges.
+#[test]
+fn elaborates_comptime_ifs_like_mono() {
+    for (source, generics) in [
+        (
+            "def pick[n: Int]() -> Int:\n    comptime if n > 2:\n        return n * 2\n    elif n > 0:\n        return n\n    else:\n        return 0\n\n\n\
+             def twice[flag: Bool](x: Int) -> Int:\n    var y = x\n    comptime if flag:\n        y = y * 2\n    return y\n\n\n\
+             def main():\n    var total = pick[3]() + pick[1]() + pick[0]()\n    total = total + twice[True](total) + twice[False](total)\n",
+            ["pick$mono", "twice$mono"],
+        ),
+        (
+            "def first[n: Int]() -> Int:\n    comptime if n > 0:\n        return n\n    comptime assert n > 0, \"n must be positive\"\n    return 0\n\n\n\
+             def main():\n    var total = first[2]() + first[5]()\n    _ = total\n",
+            ["first$mono", "first$mono"],
+        ),
+    ] {
+        let elaborated = elaborate_source_like_mono(source);
+        assert_eq!(elaborated.refused, Vec::new(), "{source}");
+        for generic in generics {
+            assert!(
+                elaborated
+                    .accepted
+                    .iter()
+                    .any(|name| name.starts_with(generic)),
+                "{generic} is accepted: {:?}",
+                elaborated.accepted
+            );
+        }
+        assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
+    }
+}
+
+/// A fixture's `comptime if`s are decided, none refused as such: what
+/// keeps its `main` from elaborating is owned by later slices.
+#[test]
+fn elaborating_takes_a_comptime_ifs_arm() {
+    for path in [
+        "assets/ok/comptime_if.mojo",
+        "assets/ok/comptime_if_case_chains.mojo",
+        "assets/ok/comptime_if_else_assumes_failed_conditions.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let refusals = elaborate_refusals(&compiled);
+        let comptime: Vec<_> = refusals
+            .iter()
+            .filter(|(construct, detail)| {
+                *construct == "comptime-for" || detail.contains("hlcf.comptime_if")
+            })
+            .collect();
+        assert_eq!(comptime, Vec::<&(&str, String)>::new(), "{path}");
+    }
+}
+
+/// Each refusal the elaborator makes of `compiled`, by its construct's
+/// name, with its detail.
+fn elaborate_refusals(compiled: &mojito::compiler::CompiledProgram) -> Vec<(&'static str, String)> {
+    use mojito::dialect::pliron::context::Context;
+    use mojito::native::elaborate::elaborate;
+    use mojito::native::target::NativeTarget;
+
+    let program = compiled.elaborated_mir();
+    let bodies = compiled.imported_package().map(|package| &package.bodies);
+    let entries = mojito::mir::entry_roots(program);
+    let target = NativeTarget::host();
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).unwrap();
+    let locate = |span: &_| compiled.source_point(span);
+    elaborate(
+        &mut ctx,
+        &locate,
+        program,
+        bodies,
+        &entries,
+        target.as_ref(),
+    )
+    .expect("the elaborator elaborates")
+    .refusals
+    .into_iter()
+    .map(|refusal| (refusal.construct.name(), refusal.detail))
+    .collect()
 }
 
 /// The constructs W1.19 closed, none of which the elaborator refuses any

@@ -44,6 +44,17 @@
 //! (`:913`), and every other attribute (`:327`). Nothing runs: a use only
 //! running a compile-time application closes is refused by name.
 //!
+//! A `comptime if` is decided where the walk reaches it, as upstream's
+//! `processComptimeIfOp` (`:1084`) and `mono`'s `select.rs` decide it: the
+//! first condition that holds under the instance picks its arm, else the
+//! `else` region, by `mono`'s own test, and only a condition running an
+//! application decides is refused. The taken arm is walked, then spliced
+//! where the op stood (`replace_with_region`): its `hlcf.comptime_yield`
+//! gives the op's results their values, and any other terminator ends the
+//! block, whose ops after the op go once their assertions are decided, as
+//! `mono` drops the dead tail where upstream leaves a dead block for the
+//! canonicalizer.
+//!
 //! A parameter constant `mono` builds at run time, a reflected name list
 //! read at an `Array`, is that construction instead
 //! ([`Specializer::construct_constant`]): the list-literal initializer's
@@ -81,6 +92,9 @@ use std::fmt;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::export::value_register;
 use mojito_dialect::fold::FoldAdaptor;
+use mojito_dialect::hlcf::ops::{
+    ComptimeForOp, ComptimeIfOp, ComptimeYieldOp, INLINED_CF_SCOPE, LoopOp, label,
+};
 use mojito_dialect::import::{GeneratorModule, pointer_conversion};
 use mojito_dialect::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
 use mojito_dialect::kgen::comptime::ParamAssertOp;
@@ -149,7 +163,7 @@ use mojito_dialect::transforms::lifecycle_calls::{
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
-use mojito_dialect::{PatternRewriter, named_register_bound};
+use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{Const, MirDeclarations, MirFunction, MirProgram, Reg, SourcePoint};
 use mojito_native_core::target::NativeTarget;
@@ -195,8 +209,8 @@ pub enum Construct {
     SubstitutedType,
     /// An attribute holding a parameter no processor closes.
     ParameterAttribute,
-    /// An `hlcf.comptime_if` or `hlcf.comptime_for` and their terminators.
-    ComptimeControl,
+    /// An `hlcf.comptime_for` and its exits.
+    ComptimeFor,
     /// A `kgen.call` passing a compile-time argument in a run-time
     /// register.
     CallParamRegister,
@@ -262,7 +276,7 @@ impl Construct {
         Self::ParameterConstant,
         Self::SubstitutedType,
         Self::ParameterAttribute,
-        Self::ComptimeControl,
+        Self::ComptimeFor,
         Self::CallParamRegister,
         Self::CallWitness,
         Self::CallMethod,
@@ -298,7 +312,7 @@ impl Construct {
             Self::DropByParts => "drop-by-parts",
             Self::VariantCopy => "variant-copy",
             Self::ValueParameterRead => "value-parameter-read",
-            Self::ComptimeControl => "comptime-control",
+            Self::ComptimeFor => "comptime-for",
             Self::CallParamRegister => "call-param-register",
             Self::CallWitness => "call-witness",
             Self::CallMethod => "call-method",
@@ -328,7 +342,7 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::ComptimeControl => "W1.20",
+            Self::ComptimeFor => "W1.20b",
             Self::CallParamRegister
             | Self::CallWitness
             | Self::CallMethod
@@ -441,6 +455,23 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
                     found.push((Construct::LaneMask, "`pop.simd_shuffle`".to_string()));
                 }
             }
+            Site::ComptimeIf(comptime_if) => {
+                let applied = comptime_if
+                    .conds(ctx)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|cond| export_const(ctx, &params, cond).ok())
+                    .find_map(|cond| match cond {
+                        Const::Param(expr) if applies(&expr) => Some(expr),
+                        _ => None,
+                    });
+                if let Some(expr) = applied {
+                    found.push((
+                        Construct::ConstantApplication,
+                        format!("`hlcf.comptime_if` of `{expr}`"),
+                    ));
+                }
+            }
             Site::Generic
             | Site::Assert(_)
             | Site::FieldGet(_)
@@ -539,6 +570,8 @@ enum Site {
     Constant(ParamConstantOp),
     /// A `kgen.param_assert` (`processParamAssertOp`).
     Assert(ParamAssertOp),
+    /// An `hlcf.comptime_if` (`processComptimeIfOp`).
+    ComptimeIf(ComptimeIfOp),
     /// A `pop.simd_shuffle`, whose mask closes to its lanes.
     Shuffle(ShuffleOp),
     /// A `mojito.pointer_convert`, which is `lit.ref_to_pointer` once its
@@ -551,6 +584,14 @@ enum Site {
     /// which the instance's member of its type runs.
     Lifecycle(Ptr<Operation>),
     Refused(Construct, String),
+}
+
+/// Whether the walk of a block goes on past a decided `comptime if`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Continues,
+    /// Its taken arm left the block.
+    Ends,
 }
 
 /// One instance being made.
@@ -573,7 +614,8 @@ struct Instantiation<'e, 'a> {
     /// Each lifecycle member a `kgen.variant_create` of the instance names,
     /// which it references as a call does its callee.
     members: Vec<String>,
-    /// The register the next construction counts from, once one is built.
+    /// The register the next construction counts from, once one is built
+    /// or a `comptime if` spliced ([`Self::prime_registers`]).
     next_register: Option<u32>,
     /// Each construction the walk met, built once it ends.
     constructions: Vec<Built>,
@@ -957,74 +999,180 @@ impl Instantiation<'_, '_> {
 
     /// Walk the ops the regions of `op` hold, each before its own regions,
     /// as upstream's `specializeGenerator` processes each op it lists
-    /// (`Elaborator.cpp:1914`): close each block argument's and each
-    /// result's type under `bindings`, then process the op by its kind:
-    /// close a parameter constant, decide an assertion, bind a direct call,
-    /// and refuse each other construct. A refused op's regions are not
-    /// walked: `mono` elaborates them only once it has decided the op (the
-    /// taken arm of a `comptime if`, each iteration of a `comptime for`),
-    /// nor is what follows a refused compile-time op one of whose arms may
-    /// leave its block.
+    /// (`Elaborator.cpp:1914`), one block at a time ([`Self::walk_block`]).
     fn walk(&mut self, op: Ptr<Operation>, bindings: &Bindings) -> Result<(), MonoError> {
         let regions: Vec<_> = op.deref(self.ctx).regions().collect();
         for region in regions {
             let blocks: Vec<_> = region.deref(self.ctx).iter(self.ctx).collect();
             for block in blocks {
-                let arguments: Vec<Value> = block.deref(self.ctx).arguments().collect();
-                for argument in arguments {
-                    self.close_value_type(argument, bindings);
-                }
-                let ops: Vec<_> = block.deref(self.ctx).iter(self.ctx).collect();
-                for inner in ops {
-                    let results: Vec<Value> = inner.deref(self.ctx).results().collect();
-                    for result in results {
-                        self.close_value_type(result, bindings);
-                    }
-                    match classify(self.ctx, self.params, inner) {
-                        Site::Generic => {
-                            self.process_attributes(inner, bindings)?;
-                            if Operation::is_op::<VariantCreateOp>(inner, self.ctx) {
-                                self.lifecycle.push(inner);
-                            }
-                            self.walk(inner, bindings)?;
-                        }
-                        Site::Call(call) => self.bind_call(call, bindings)?,
-                        Site::Constant(constant) => {
-                            if self.process_constant(constant, bindings)? {
-                                self.process_attributes(inner, bindings)?;
-                            }
-                        }
-                        Site::Assert(assert) => self.process_assert(assert, bindings)?,
-                        Site::Shuffle(shuffle) => {
-                            if self.process_shuffle(shuffle, bindings)? {
-                                self.process_attributes(inner, bindings)?;
-                            }
-                        }
-                        Site::PointerConvert => {
-                            self.process_attributes(inner, bindings)?;
-                            repick_pointer_conversion(self.ctx, inner);
-                        }
-                        Site::FieldGet(field) => {
-                            self.check_field_get(field);
-                            self.process_attributes(inner, bindings)?;
-                        }
-                        Site::Lifecycle(site) => self.lifecycle.push(site),
-                        // What follows an undecided `comptime if` whose arm
-                        // may leave is undecided too: a taken arm that
-                        // leaves ends the block, which `mono` then never
-                        // elaborates.
-                        Site::Refused(construct @ Construct::ComptimeControl, detail) => {
-                            self.refuse(construct, detail);
-                            if may_leave(self.ctx, inner) {
-                                break;
-                            }
-                        }
-                        Site::Refused(construct, detail) => self.refuse(construct, detail),
-                    }
-                }
+                self.walk_block(block, bindings)?;
             }
         }
         Ok(())
+    }
+
+    /// Walk the ops of `block`: close each block argument's and each
+    /// result's type under `bindings`, then process the op by its kind:
+    /// close a parameter constant, decide an assertion, bind a direct call,
+    /// decide a `comptime if` and splice its taken arm
+    /// ([`Self::process_comptime_if`]), and refuse each other construct.
+    /// The walk ends where a taken arm leaves the block. A refused op's
+    /// regions are not walked, since `mono` elaborates them only once it
+    /// has decided the op (each iteration of a `comptime for`), nor is what
+    /// follows a refused compile-time op one of whose regions may leave the
+    /// block.
+    fn walk_block(&mut self, block: Ptr<BasicBlock>, bindings: &Bindings) -> Result<(), MonoError> {
+        let arguments: Vec<Value> = block.deref(self.ctx).arguments().collect();
+        for argument in arguments {
+            self.close_value_type(argument, bindings);
+        }
+        let ops: Vec<_> = block.deref(self.ctx).iter(self.ctx).collect();
+        for inner in ops {
+            let results: Vec<Value> = inner.deref(self.ctx).results().collect();
+            for result in results {
+                self.close_value_type(result, bindings);
+            }
+            match classify(self.ctx, self.params, inner) {
+                Site::Generic => {
+                    self.process_attributes(inner, bindings)?;
+                    if Operation::is_op::<VariantCreateOp>(inner, self.ctx) {
+                        self.lifecycle.push(inner);
+                    }
+                    self.walk(inner, bindings)?;
+                }
+                Site::Call(call) => self.bind_call(call, bindings)?,
+                Site::Constant(constant) => {
+                    if self.process_constant(constant, bindings)? {
+                        self.process_attributes(inner, bindings)?;
+                    }
+                }
+                Site::Assert(assert) => self.process_assert(assert, bindings)?,
+                Site::ComptimeIf(op) => {
+                    if self.process_comptime_if(op, bindings)? == Flow::Ends {
+                        break;
+                    }
+                }
+                Site::Shuffle(shuffle) => {
+                    if self.process_shuffle(shuffle, bindings)? {
+                        self.process_attributes(inner, bindings)?;
+                    }
+                }
+                Site::PointerConvert => {
+                    self.process_attributes(inner, bindings)?;
+                    repick_pointer_conversion(self.ctx, inner);
+                }
+                Site::FieldGet(field) => {
+                    self.check_field_get(field);
+                    self.process_attributes(inner, bindings)?;
+                }
+                Site::Lifecycle(site) => self.lifecycle.push(site),
+                // What follows an unrolled `comptime for` that may leave
+                // is undecided too: an iteration that leaves ends the
+                // block, which `mono` then never elaborates.
+                Site::Refused(construct @ Construct::ComptimeFor, detail) => {
+                    self.refuse(construct, detail);
+                    if may_leave(self.ctx, inner) {
+                        break;
+                    }
+                }
+                Site::Refused(construct, detail) => self.refuse(construct, detail),
+            }
+        }
+        Ok(())
+    }
+
+    /// Decide the `comptime if` `op` under `bindings` and splice its taken
+    /// arm where it stood, as upstream's `processComptimeIfOp`
+    /// (`Elaborator.cpp:1084`) and `mono`'s `select.rs` do: the first
+    /// condition that holds picks its arm, else the `else` region; the
+    /// arm's ops are walked, then moved before `op`. An arm ending in
+    /// `hlcf.comptime_yield` gives the op's results its values; one ending
+    /// in any other terminator ends the block, whose ops after `op` go,
+    /// their assertions decided first ([`dead_tail_asserts`]), as `mono`
+    /// still judges them. A condition only running an application decides
+    /// is refused, its arms unwalked. Whether the block goes on past `op`.
+    fn process_comptime_if(
+        &mut self,
+        op: ComptimeIfOp,
+        bindings: &Bindings,
+    ) -> Result<Flow, MonoError> {
+        let operation = op.get_operation();
+        let conds = op.conds(self.ctx).and_then(|conds| {
+            conds
+                .iter()
+                .map(|cond| export_const(self.ctx, self.params, cond).ok())
+                .collect::<Option<Vec<_>>>()
+        });
+        let undecided = |this: &Self| {
+            if may_leave(this.ctx, operation) {
+                Flow::Ends
+            } else {
+                Flow::Continues
+            }
+        };
+        let Some(conds) = conds else {
+            self.refuse(
+                Construct::NotAGeneratorOp,
+                "an `hlcf.comptime_if` whose conditions do not export".to_string(),
+            );
+            return Ok(undecided(self));
+        };
+        let arm = match self
+            .specializer
+            .decide_comptime_if(&self.template, &conds, bindings)?
+        {
+            Closed::Value(arm) => arm.unwrap_or(conds.len()),
+            Closed::Application(application) => {
+                self.refuse(
+                    Construct::ConstantApplication,
+                    format!("`hlcf.comptime_if` applies `{application}`"),
+                );
+                return Ok(undecided(self));
+            }
+        };
+        let live = operation
+            .deref(self.ctx)
+            .regions()
+            .nth(arm)
+            .and_then(|region| region.deref(self.ctx).get_head());
+        let Some(live) = live else {
+            self.refuse(
+                Construct::NotAGeneratorOp,
+                format!("an `hlcf.comptime_if` without its arm {arm}"),
+            );
+            return Ok(undecided(self));
+        };
+        self.walk_block(live, bindings)?;
+        let Some(term) = live.deref(self.ctx).get_tail() else {
+            self.refuse(
+                Construct::NotAGeneratorOp,
+                format!("an `hlcf.comptime_if` whose arm {arm} has no terminator"),
+            );
+            return Ok(Flow::Ends);
+        };
+        let yields = Operation::is_op::<ComptimeYieldOp>(term, self.ctx);
+        if !yields {
+            for assert in dead_tail_asserts(self.ctx, self.params, operation) {
+                self.process_assert(assert, bindings)?;
+            }
+        }
+        self.prime_registers(operation);
+        replace_with_region(self.ctx, operation, live);
+        Ok(if yields { Flow::Continues } else { Flow::Ends })
+    }
+
+    /// Count the registers a construction mints from the instance's body
+    /// before a splice drops a region, as `mono` mints them past the
+    /// registers of its template, untaken arms included.
+    fn prime_registers(&mut self, op: Ptr<Operation>) {
+        if self.next_register.is_some() {
+            return;
+        }
+        let mut function = op;
+        while let Some(parent) = function.deref(self.ctx).get_parent_op(self.ctx) {
+            function = parent;
+        }
+        self.next_register = named_register_bound(self.ctx, function);
     }
 
     /// Close the type of `value` under `bindings`, as upstream's
@@ -1163,13 +1311,8 @@ impl Instantiation<'_, '_> {
         let Ok(dest) = value_register(ctx, result) else {
             return Ok(false);
         };
-        let first_register = self.next_register.unwrap_or_else(|| {
-            let mut function = constant.get_operation();
-            while let Some(parent) = function.deref(ctx).get_parent_op(ctx) {
-                function = parent;
-            }
-            named_register_bound(ctx, function).unwrap_or(0)
-        });
+        self.prime_registers(constant.get_operation());
+        let first_register = self.next_register.unwrap_or(0);
         let construction = self.specializer.construct_constant(
             &self.template,
             (k, ty),
@@ -2086,6 +2229,65 @@ fn may_leave(ctx: &Context, op: Ptr<Operation>) -> bool {
     })
 }
 
+/// The assertions of the ops after `op` in its block, which a taken arm
+/// that leaves drops and the instance still judges, as `mono`'s
+/// `tail_asserts` (`select.rs`) collects them: those of the tail and of
+/// its runtime regions, never those under a `comptime if` or
+/// `comptime for` it holds, which are never elaborated, nor those of a
+/// callee `inline-parametric` spliced into it ([`ParamAssertOp::spliced`],
+/// or under its `inlined_cf_scope` loop), nor one standing for a `pop`
+/// operation's verifier
+/// ([`mojito_types::types::is_operand_verification_message`]).
+fn dead_tail_asserts(
+    ctx: &Context,
+    params: &ExportContext,
+    op: Ptr<Operation>,
+) -> Vec<ParamAssertOp> {
+    let mut asserts = Vec::new();
+    push_tail_asserts(ctx, params, ops_after(ctx, op), &mut asserts);
+    asserts
+}
+
+/// Push the assertions of [`dead_tail_asserts`] that `ops` and their
+/// regions hold onto `asserts`.
+fn push_tail_asserts(
+    ctx: &Context,
+    params: &ExportContext,
+    ops: Vec<Ptr<Operation>>,
+    asserts: &mut Vec<ParamAssertOp>,
+) {
+    for op in ops {
+        if let Some(assert) = Operation::get_op::<ParamAssertOp>(op, ctx) {
+            let verifies = assert
+                .message(ctx)
+                .map(|message| export_constant(ctx, params, &message))
+                .is_some_and(|message| {
+                    matches!(message, Ok(Const::Str(message))
+                        if mojito_types::types::is_operand_verification_message(&message))
+                });
+            if !assert.spliced(ctx) && !verifies {
+                asserts.push(assert);
+            }
+            continue;
+        }
+        let unelaborated = Operation::is_op::<ComptimeIfOp>(op, ctx)
+            || Operation::is_op::<ComptimeForOp>(op, ctx)
+            || Operation::is_op::<LoopOp>(op, ctx)
+                && label(ctx, op).as_deref() == Some(INLINED_CF_SCOPE);
+        if unelaborated {
+            continue;
+        }
+        let regions: Vec<_> = op.deref(ctx).regions().collect();
+        for region in regions {
+            let blocks: Vec<_> = region.deref(ctx).iter(ctx).collect();
+            for block in blocks {
+                let inner = block.deref(ctx).iter(ctx).collect();
+                push_tail_asserts(ctx, params, inner, asserts);
+            }
+        }
+    }
+}
+
 /// Every op `op` holds, below it, each before the ops its regions hold.
 fn nested_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
     let mut found = Vec::new();
@@ -2125,6 +2327,7 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         | "hlcf.match_complete"
         | "hlcf.unreachable"
         | "hlcf.return"
+        | "hlcf.comptime_yield"
         | "lit.try"
         | "lit.try_yield"
         | "lit.try_raise"
@@ -2179,11 +2382,11 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         "mojito.pointer_convert" => Site::PointerConvert,
         "pop.simd_shuffle" => Operation::get_op::<ShuffleOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Shuffle),
-        "hlcf.comptime_if"
-        | "hlcf.comptime_yield"
-        | "hlcf.comptime_for"
-        | "hlcf.comptime_for_break"
-        | "hlcf.comptime_for_continue" => refused(Construct::ComptimeControl),
+        "hlcf.comptime_if" => Operation::get_op::<ComptimeIfOp>(op, ctx)
+            .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::ComptimeIf),
+        "hlcf.comptime_for" | "hlcf.comptime_for_break" | "hlcf.comptime_for_continue" => {
+            refused(Construct::ComptimeFor)
+        }
         "kgen.param_assert" => Operation::get_op::<ParamAssertOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Assert),
         "kgen.rebind" => refused(Construct::Rebind),
