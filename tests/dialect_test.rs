@@ -1481,9 +1481,9 @@ fn elaborates_what_it_accepts_of_a_printing_program_like_mono() {
 
 /// A `comptime for`'s header runs where the walk reaches it: its lifted
 /// `__iter__` is demanded and built as a fragment member, and the loop is
-/// refused only when that member is (its `kgen.rebind` is W1.21's, R3245),
-/// never for the loop itself. The unroller's clones are checked against
-/// `mono`'s text once R3245 lets the headers run.
+/// refused only when a member is, never for the loop itself. The member
+/// refused is `paramfor_has_next`, which calls through its witnesses
+/// (R3320, R3321); the lifted `__iter__`'s rebind no longer refuses it.
 #[test]
 fn elaborating_runs_a_comptime_fors_header() {
     let elaborated = elaborate_source_like_mono(
@@ -1506,11 +1506,116 @@ fn elaborating_runs_a_comptime_fors_header() {
         elaborated
             .refused
             .iter()
-            .any(|(construct, instance)| *construct == "rebind"
-                && instance.starts_with("$comptime$sum_to$c0")),
+            .any(|(construct, instance)| *construct == "call-witness"
+                && instance.starts_with("__module$std$builtin$$stubs$paramfor_has_next")),
         "{:?}",
         elaborated.refused
     );
+    assert!(
+        elaborated
+            .refused
+            .iter()
+            .all(|(construct, _)| *construct != "rebind"),
+        "{:?}",
+        elaborated.refused
+    );
+}
+
+/// Each instance's `kgen.rebind`s are judged and erased as `mono` judges
+/// them: an alias of its operand, a chain root only rebinds read retyped
+/// to the type it is read at (an entry argument and a `!kgen.simd`
+/// constant among them), and a reference whose referent `LowerLIT` types
+/// apart bitcast through its address. No instance is refused for a
+/// rebind, and every accepted one is `mono`'s.
+#[test]
+fn elaborates_rebinds_like_mono() {
+    let elaborated = elaborate_source_like_mono(
+        "def width[dt: DType, w: Int](x: SIMD[dt, w]) -> SIMD[dt, 1]:\n    return rebind[SIMD[dt, 1]](x)\n\n\n\
+         def main():\n    var a = width[DType.int32, 1](SIMD[DType.int32, 1](7))\n    _ = a\n",
+    );
+    assert_eq!(elaborated.refused, Vec::new());
+    assert!(
+        elaborated
+            .accepted
+            .iter()
+            .any(|name| name.starts_with("width$mono")),
+        "{:?}",
+        elaborated.accepted
+    );
+    for (path, instance) in [
+        (
+            "assets/ok/rebind_reference_across_mut_argument.mojo",
+            "View.get$mono",
+        ),
+        (
+            "assets/ok/std_numerics_nan_classes.mojo",
+            "__module$std$utils$numerics$nan$mono",
+        ),
+        (
+            "assets/ok/tuple_reverse_concat.mojo",
+            "$comptime$Tuple.reverse$c0$mono",
+        ),
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        assert!(
+            elaborated
+                .accepted
+                .iter()
+                .any(|name| name.starts_with(instance)),
+            "{path}: {:?}",
+            elaborated.accepted
+        );
+        assert!(
+            elaborated
+                .refused
+                .iter()
+                .all(|(construct, _)| *construct != "rebind"),
+            "{path}: {:?}",
+            elaborated.refused
+        );
+    }
+}
+
+/// A rebind whose two types an instance closes apart fails the
+/// elaboration in the pin's words, as it fails `mono`'s.
+#[test]
+fn elaborating_fails_a_rebind_whose_types_disagree() {
+    use mojito::dialect::pliron::context::Context;
+    use mojito::native::elaborate::elaborate;
+    use mojito::native::target::NativeTarget;
+
+    for path in [
+        "assets/type_error/rebind_generic_body_mismatch.mojo",
+        "assets/type_error/rebind_method_instance_mismatch.mojo",
+        "assets/type_error/rebind_place_projection_mismatch.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} checks: {error}"));
+        let program = compiled.elaborated_mir();
+        let bodies = compiled.imported_package().map(|package| &package.bodies);
+        let entries = mojito::mir::entry_roots(program);
+        let target = NativeTarget::host();
+        let mut ctx = Context::new();
+        mojito::dialect::register(&mut ctx).unwrap();
+        let locate = |span: &_| compiled.source_point(span);
+        let Err(error) = elaborate(
+            &mut ctx,
+            &locate,
+            program,
+            bodies,
+            &entries,
+            target.as_ref(),
+        ) else {
+            panic!("{path} elaborates");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("rebind input type 'String' does not match result type"),
+            "{path}: {error}"
+        );
+    }
 }
 
 /// A `comptime if` is decided under each instance, closed and symbolic
@@ -1550,7 +1655,7 @@ fn elaborates_comptime_ifs_like_mono() {
 
 /// A fixture's `comptime if`s are decided, none refused as such: what
 /// keeps its `main` from elaborating, a `comptime for`'s header among it
-/// (R3245), is owned by later slices.
+/// (R3320), is owned by later slices.
 #[test]
 fn elaborating_takes_a_comptime_ifs_arm() {
     for path in [

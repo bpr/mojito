@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3320**.
+Next free ID: **R3323**.
 
 ## Ordered Work
 
@@ -1305,33 +1305,85 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3245 The elaborator over `kgen.func` refuses a call through a
-  trait's requirement and a `rebind`**
+- [ ] **R3320 The elaborator over `kgen.func` refuses a witness or method
+  call with a receiver, and an operator on a struct**
 
-  Slice W1.21 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `rebind.rs` and `symbolic.rs`, and the specializer's
-    witness lookups, in `crates/mojito-native/src/native/mono`.
-  - W1.18's census: 1,376 instances hold a `rebind`, 622 a witness call,
-    209 a `pop` or `index` op over a struct, and 39 a method call.
-  - A call passing a subscript's index in a register
-    (`call-param-register`) is refused here too; no corpus program
-    reaches one yet.
-  - Every `comptime for` header reaches this slice's constructs: the
-    `paramfor_*` stubs call through a witness, and each lifted `__iter__`
-    holds a `rebind`. So W1.20b's unroller (R3317) unrolls no corpus loop
-    until this lands, and every loop is refused as `application-refused`.
-  - Probe: run the census once this lands. R3317 checked the unroller's
-    clones against `mono`'s text only with `mono` building the headers'
-    fragment members, an experiment it did not keep: 3,273 loops
-    unrolled across the corpus and no clone differed from `mono`'s (the
-    one mismatch was R3248's function symbol in a global constant).
+  Slice W1.21b of `docs/pliron-backend-pivot-plan.md`.
+  - Upstream's `processCallOp` folds a `#kgen.get_witness` callee, and
+    `CallParamOp::concretizeCallee` makes the op a `kgen.call`.
+    `mojito.call_method` and `mojito.operator_call` are `mojito` gap ops
+    for MIR's `MethodCall` and resolved `BinOp`, and become the same call.
+  - `mono`'s counterpart is `witness_calls_as_method_calls`, then the
+    `MethodCall`, `BinOp`, and `UnOp` arms of `rewrite_blocks`. Factor
+    the `MethodCall` arm into one resolver both copies call (witness
+    lookup, `resolve_method_symbol`, `witness_arguments`, `infer_call`,
+    `enqueue`).
+  - R3245's census: 3,797 instances refused for `call-witness`, 510 for
+    `call-method`, 24 for `operator-on-struct` (45 `pop.cmp` and 13
+    `mojito.operator_call` ops).
+  - A raising `__next__` keeps its flag result and error slot.
+  - The result adapter's postlude (`read_reference_result`, 340 sites) is
+    minted after the instance's constructions, as `mono` mints it.
+  - `copy()` on a builtin receiver (16 sites) is a `pop.load`.
+  - A reduced binding (432 sites) stays refused as `call-removed-argument`
+    (R3249).
+  - Branches no corpus program reaches (prefix dunder, builtin dispatch
+    by address, comparison to `binary`, resolved `binary` on a builtin)
+    are refused by name, owned by `none`.
+  - Done when no `call-method` or `operator-on-struct` refusal is left,
+    `call-witness` is left only for destroy and initializer witnesses, and
+    every accepted instance still matches `mono`.
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3321 The elaborator over `kgen.func` refuses a destroy witness**
+
+  Slice W1.21c of `docs/pliron-backend-pivot-plan.md`.
+  - `mono` folds each `Deinitable.__deinit__` witness at template time
+    (`fold_destroy_witnesses`), minting its index constant before the
+    unroll, so a loop's clones copy it. `lower_instance_consumes` then
+    lowers the destroy by `ConsumeJudge` to a convert, read, and
+    destructor call; a read, drop, and `none`; or `none` alone.
+  - The elaborator folds before its walk, naming the constant from the
+    template's register bound, and lowers at lifecycle time through a
+    seam `consume_judge`; the drop left goes through `lower_drop_site`.
+  - `mono` leaves the folded index constant dead in its text
+    (`List$mono$TInt.__deinit__`); the port reproduces it, and a
+    `mojo-shape` entry erases it in both copies, as upstream folds the
+    witness straight into the call (`KGENOps.cpp:769`).
+  - Every `comptime for` header waits on this: `paramfor_has_next` calls
+    `copy`, a raising `__next__`, and two `Deinitable.__deinit__`
+    witnesses (`stdlib/std/builtin/_stubs.mojo:44`).
   - Probe: replace `elaborating_runs_a_comptime_fors_header`
     (`tests/dialect_test.rs`) with a like-`mono` test over
-    `target/probes/r3317/p1.mojo` and `p2.mojo`, which elaborate whole
-    in that experiment.
-  - Done when `benchmarks/compile/trait_defaults.mojo` elaborates to
-    `mono`'s text.
-  - Depends on R3243 (W1.19).
+    `target/probes/r3317/p1.mojo` and `p2.mojo`.
+  - Probe: run the census and check every unrolled clone against `mono`'s
+    text (R3317's experiment unrolled 3,273 loops with none differing).
+  - Done when no destroy-witness refusal is left, `p1` and `p2` elaborate
+    whole and like `mono`, and `benchmarks/compile/trait_defaults.mojo`
+    holds no W1.21 refusal with every accepted instance `mono`'s. Its
+    `call-spread` (R3247) and removed-argument (R3249) refusals stay.
+  - Depends on R3320 (W1.21b).
+  - Model: Fable, Planned.
+
+- [ ] **R3322 The elaborator over `kgen.func` refuses an initializer
+  witness**
+
+  Slice W1.21d of `docs/pliron-backend-pivot-plan.md`.
+  - `mono` writes `T()`, `Ts[i]()`, and `T(copy=x)` at template time
+    (`construct_type_parameters`, 557 template sites): a scalar zero, the
+    member call a conformance records, a value copy, or a copy-initializer
+    call. It mints a register only for the read of an addressed `copy=`
+    source.
+  - The port goes through a seam over `initializer_construction`; a
+    construction the bindings leave open waits for the clone that binds
+    it, as in `mono`.
+  - `mono` adds that `copy=` read before its rebind discharge, which counts
+    reads to retype a chain root. The elaborator's discharge
+    (`transforms::rebinds`) must still see it first.
+  - Done when no `call-witness` refusal is left and every accepted
+    instance still matches `mono`.
+  - Depends on R3320 (W1.21b).
   - Model: Fable, Planned.
 
 - [ ] **R3247 The elaborator over `kgen.func` refuses a pack and a spread**
@@ -1342,6 +1394,11 @@ track.
   - W1.17's census: 2,891 instances hold a spread call in 1,978
     fixtures. `print`'s pack spread refuses `main` of nearly every
     fixture. Only 10 pack concatenations sit in the reach, in 1 fixture.
+  - An intrinsic call's pack spread and the `kgen.struct_load_indirect`
+    of its pack are refused as `call-spread` too (`bit.pop_count`,
+    `numerics.isnan`, `sys.intrinsics.likely`). `mono` expands them in
+    `expand_pack_spreads`, before its rebind discharge, so the expansion
+    mints its registers before `transforms::rebinds` does (R3245).
   - Done when the variadic fixtures elaborate to `mono`'s text.
   - Depends on R3243 (W1.19).
   - Model: Fable, Planned.
@@ -1392,8 +1449,9 @@ track.
     `elaborate_comptime_ops`).
   - Done when no chosen fixture is refused and each failing one reports what
     `mono` reports.
-  - Depends on R3244 (W1.20), R3317 (W1.20b), R3245 (W1.21), R3247
-    (W1.23), R3248 (W1.24).
+  - Depends on R3244 (W1.20), R3317 (W1.20b), R3245 (W1.21), R3320
+    (W1.21b), R3321 (W1.21c), R3322 (W1.21d), R3247 (W1.23), R3248
+    (W1.24).
   - Model: Opus, Not Planned.
 
 - [ ] **R3250 The lowering through the dialects still imports its concrete

@@ -28,6 +28,32 @@ use mojito_types::param_expr::ParamOp;
 use mojito_types::types::TyKind;
 
 impl Specializer<'_> {
+    /// Whether a rebind from `input` to `result` judges its two types
+    /// equal, as LLVM translation sees them ([`types_agree`] of the types or
+    /// of their translations), as upstream's `processRebindOp` does once
+    /// both are concrete.
+    pub(in crate::native) fn rebind_types_agree(&self, input: &Ty, result: &Ty) -> bool {
+        types_agree(input, result)
+            || types_agree(&self.translated_type(input), &self.translated_type(result))
+    }
+
+    /// The failure of an instance of `template` holding a rebind from
+    /// `input` to `result`, which disagree, in the pin's words.
+    pub(in crate::native) fn rebind_mismatch(
+        &self,
+        template: &str,
+        input: &Ty,
+        result: &Ty,
+    ) -> MonoError {
+        MonoError {
+            kind: MonoErrorKind::Instantiation,
+            ..self.error(
+                Some(template),
+                format!("rebind input type '{input}' does not match result type '{result}'"),
+            )
+        }
+    }
+
     /// Judge every rebind of the instance `function` of
     /// `template`: a value rebind's `dest` register becomes its operand's,
     /// and a rebound place loses its step, whose type now names the
@@ -53,10 +79,7 @@ impl Specializer<'_> {
     ) -> Result<(), MonoError> {
         let mut aliases = HashMap::new();
         let shared = shared_constants(function);
-        let agree = |input: &Ty, result: &Ty| {
-            types_agree(input, result)
-                || types_agree(&self.translated_type(input), &self.translated_type(result))
-        };
+        let agree = |input: &Ty, result: &Ty| self.rebind_types_agree(input, result);
         judge_blocks(
             &mut function.body,
             &function.reg_types,
@@ -169,11 +192,7 @@ impl Specializer<'_> {
                 && node.free_parameters().is_empty()
                 && let (Some(input), Some(result)) =
                     (operand.meta().value_ty(), node.meta().value_ty())
-                && !(types_agree(&input, &result)
-                    || types_agree(
-                        &self.translated_type(&input),
-                        &self.translated_type(&result),
-                    ))
+                && !self.rebind_types_agree(&input, &result)
             {
                 mismatch = Some((input, result));
             }
@@ -181,16 +200,6 @@ impl Specializer<'_> {
         mismatch.map_or(Ok(()), |(input, result)| {
             Err(self.rebind_mismatch(template, &input, &result))
         })
-    }
-
-    fn rebind_mismatch(&self, template: &str, input: &Ty, result: &Ty) -> MonoError {
-        MonoError {
-            kind: MonoErrorKind::Instantiation,
-            ..self.error(
-                Some(template),
-                format!("rebind input type '{input}' does not match result type '{result}'"),
-            )
-        }
     }
 }
 

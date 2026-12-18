@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now judges and erases each
+  instance's `rebind`s as upstream's `processRebindOp` and `mono` do,
+  failing a mismatch in the pin's words, and no longer refuses a `select`
+  of two structs. Over `assets/ok` it accepts 43,567 of `mono`'s
+  instances, each exporting to `mono`'s text; no program runs differently
+  (R3245).
+
 - The elaborator over the Pliron dialects now unrolls a `comptime for`
   as upstream's `processComptimeForOp` and `simplifyParamForLoop` do,
   stepping its iterators on `mono`'s evaluator and naming each clone's

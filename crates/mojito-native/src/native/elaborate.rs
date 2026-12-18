@@ -73,6 +73,14 @@
 //! ([`unroll`]): its iterators step on `mono`'s trip, and each iteration's
 //! clone of the body is walked under its iterator's binding.
 //!
+//! Once an instance's walk ends, its `kgen.rebind`s are judged and erased
+//! as upstream's `processRebindOp` (`:235`) erases each, by `mono`'s rules
+//! (`mojito_dialect::transforms::rebinds`): a mismatch fails the run in
+//! the pin's words, and the types are judged equal as LLVM translation
+//! sees them, `mono`'s rule (R514). It runs after the loops are unrolled
+//! and before the instance's own constructions are minted, where `mono`'s
+//! `discharge_rebinds` runs.
+//!
 //! A parameter constant `mono` builds at run time, a reflected name list
 //! read at an `Array`, is that construction instead
 //! ([`Specializer::construct_constant`]): the list-literal initializer's
@@ -181,6 +189,7 @@ use mojito_dialect::transforms::lifecycle_calls::{
     copy_source, forward, lower_copy, lower_drop, lower_move, spill_copied_value,
 };
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
+use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{ExportContext, export_ty_args, export_type, import_type};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
@@ -244,12 +253,15 @@ pub enum Construct {
     CallWitness,
     /// A `mojito.call_method`.
     CallMethod,
-    /// A `kgen.rebind`.
+    /// A `kgen.rebind` of a shape no program reaches: of a constant other
+    /// ops read, or retyping a value a `pop.load` reads.
     Rebind,
     /// A `mojito.operator_call`, or a `pop` or `index` op over a struct
     /// operand, which `mono` makes its operator method's call.
     OperatorOnStruct,
-    /// A `kgen.call` passing a pack whole.
+    /// A `kgen.call` or `pop.call_llvm_intrinsic` passing a pack whole, or
+    /// the `kgen.struct_load_indirect` of a pack's elements, which `mono`
+    /// expands with the spread.
     CallSpread,
     /// A `kgen.struct_concat`.
     PackConcat,
@@ -353,15 +365,14 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::CallParamRegister
-            | Self::CallWitness
-            | Self::CallMethod
-            | Self::Rebind
-            | Self::OperatorOnStruct => "W1.21",
+            // A destroy witness is W1.21c's, an initializer witness W1.21d's.
+            Self::CallWitness | Self::CallMethod | Self::OperatorOnStruct => "W1.21b",
             Self::CallSpread | Self::PackConcat => "W1.23",
             Self::CallNested | Self::CallIndirect | Self::Closure | Self::FunctionValue => "W1.24",
             Self::CallRemovedArgument | Self::CalleeRemovedForwards => "W1.25",
             Self::ParameterConstant
+            | Self::CallParamRegister
+            | Self::Rebind
             | Self::SubstitutedType
             | Self::ParameterAttribute
             | Self::DropByParts
@@ -763,6 +774,9 @@ impl Instantiation<'_, '_, '_, '_> {
                 }
             };
         self.walk(instance, bindings)?;
+        if self.refusals.is_empty() {
+            self.discharge_rebinds(instance)?;
+        }
         let pending = std::mem::take(&mut self.pending);
         self.mint_constructions(pending)?;
         if self.refusals.is_empty() {
@@ -861,7 +875,8 @@ impl Instantiation<'_, '_, '_, '_> {
         let callees = Callees::default();
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
-        let mut rewriter = PatternRewriter::new(self.ctx, instance, adaptor);
+        let first = named_register_bound(self.ctx, instance).max(self.next_register);
+        let mut rewriter = PatternRewriter::numbered_from(adaptor, first);
         let sites = std::mem::take(&mut self.lifecycle);
         let mut named = Vec::with_capacity(sites.len());
         let template = self.template.clone();
@@ -1046,6 +1061,40 @@ impl Instantiation<'_, '_, '_, '_> {
             if let Err(error) = spill_copied_value(self.ctx, rewriter, call, &ty) {
                 let detail = error.disp(self.ctx).to_string();
                 self.refuse(Construct::NotAGeneratorOp, detail);
+            }
+        }
+    }
+
+    /// Judge and erase every `kgen.rebind` of `instance` once its walk has
+    /// closed every type, as upstream's `processRebindOp`
+    /// (`Elaborator.cpp:235`) and `mono`'s `discharge_rebinds` do, after the
+    /// loops are unrolled and before the instance's own constructions are
+    /// minted: the values the rewrite mints take the registers past the
+    /// instance's. A mismatch fails the run in the pin's words, as `mono`
+    /// fails it; a shape no program reaches is refused.
+    fn discharge_rebinds(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
+        self.prime_registers(instance);
+        let declarations = MirDeclarations::default();
+        let types = TrivialTypes::new(declarations);
+        let callees = Callees::default();
+        let constants = |_: &Context, _: Value| None;
+        let adaptor = FoldAdaptor::new(&types, &callees, &constants);
+        let mut rewriter = PatternRewriter::numbered_from(adaptor, self.next_register);
+        let specializer = &*self.specializer;
+        let judge = |input: &Ty, result: &Ty| specializer.rebind_types_agree(input, result);
+        match discharge_rebinds(self.ctx, &mut rewriter, instance, self.params, &judge) {
+            Ok(()) => {
+                self.next_register = rewriter.next_register();
+                Ok(())
+            }
+            Err(Undischarged::Mismatch(input, result)) => {
+                Err(self
+                    .specializer
+                    .rebind_mismatch(&self.template, &input, &result))
+            }
+            Err(Undischarged::Refused(detail)) => {
+                self.refuse(Construct::Rebind, detail);
+                Ok(())
             }
         }
     }
@@ -2031,9 +2080,6 @@ impl Instantiation<'_, '_, '_, '_> {
         else {
             return Ok(());
         };
-        if call.spread(self.ctx).is_some() {
-            return Ok(());
-        }
         let operation = call.get_operation().deref(self.ctx);
         let ty = |handle| export_type(self.ctx, self.params, handle).ok();
         let result = match operation.results().next() {
@@ -2554,7 +2600,6 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         | "mojito.not"
         | "kgen.struct_create"
         | "kgen.struct_extract"
-        | "kgen.struct_load_indirect"
         | "mojito.variant_tag"
         | "kgen.variant_create"
         | "kgen.variant_is"
@@ -2591,8 +2636,9 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         | "pop.atomic_cmpxchg"
         | "pop.fence"
         | "pop.external_call"
-        | "pop.call_llvm_intrinsic"
-        | "pop.global_constant" => Site::Generic,
+        | "pop.global_constant"
+        | "pop.select"
+        | "kgen.rebind" => Site::Generic,
         "kgen.call" => Operation::get_op::<CallOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Call),
         "mojito.field_get" => Operation::get_op::<FieldGetOp>(op, ctx)
@@ -2607,7 +2653,12 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::ComptimeFor),
         "kgen.param_assert" => Operation::get_op::<ParamAssertOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Assert),
-        "kgen.rebind" => refused(Construct::Rebind),
+        "pop.call_llvm_intrinsic" => match Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx) {
+            Some(call) if call.spread(ctx).is_some() => refused(Construct::CallSpread),
+            Some(_) => Site::Generic,
+            None => refused(Construct::NotAGeneratorOp),
+        },
+        "kgen.struct_load_indirect" => refused(Construct::CallSpread),
         "kgen.call_indirect" => refused(Construct::CallIndirect),
         "kgen.call_param" => refused(Construct::CallWitness),
         "mojito.call_method" => refused(Construct::CallMethod),

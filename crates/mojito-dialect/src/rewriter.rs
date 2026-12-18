@@ -63,10 +63,25 @@ impl<'a> PatternRewriter<'a> {
         }
     }
 
+    /// The rewriter of a function whose new values take the registers from
+    /// `first` on, as a body MIR counts past the registers it no longer
+    /// names does; `None` names none.
+    pub const fn numbered_from(adaptor: FoldAdaptor<'a>, first: Option<u32>) -> Self {
+        Self {
+            adaptor,
+            next_register: first,
+        }
+    }
+
     /// Whether the function's values are named after their registers, as
     /// in a module the round trip reads.
     pub const fn names_values(&self) -> bool {
         self.next_register.is_some()
+    }
+
+    /// The register the next value made is named after.
+    pub const fn next_register(&self) -> Option<u32> {
+        self.next_register
     }
 
     /// The `Bool` `value` holds, as `m_Constant` matches one: a constant
