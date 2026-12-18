@@ -437,7 +437,7 @@ impl<'a> GeneratorModule<'a> {
     /// function of the generator `name`, as a body's ops import: each
     /// value is named after the register it defines, and the body's
     /// terminator is not imported. The fragment defines every register it
-    /// reads.
+    /// reads, or `operands` gives its value.
     ///
     /// # Errors
     ///
@@ -448,6 +448,7 @@ impl<'a> GeneratorModule<'a> {
         name: &str,
         fragment: &MirFunction,
         before: Ptr<Operation>,
+        operands: &HashMap<u32, Value>,
     ) -> Result<ImportedOps> {
         refuse_unlowered(name, fragment, true)?;
         let mut body = BodyImport {
@@ -455,7 +456,7 @@ impl<'a> GeneratorModule<'a> {
             function: fragment,
             crossing: self.crossing,
             callees: &mut self.callees,
-            values: HashMap::new(),
+            values: operands.clone(),
             at: None,
         };
         let mut ops = Vec::with_capacity(fragment.body.instrs.len());
@@ -549,7 +550,8 @@ impl<'a> GeneratorModule<'a> {
 pub struct ImportedOps {
     /// The ops, in the fragment's order.
     pub ops: Vec<Ptr<Operation>>,
-    /// The value each register the fragment defines stands for.
+    /// The value each register the fragment defines, or reads from its
+    /// operands, stands for.
     pub values: HashMap<u32, Value>,
 }
 

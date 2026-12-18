@@ -24,6 +24,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now folds each initializer
+  witness call (`T()`, `Ts[i]()`, `T(copy=x)`) into a scalar's zero, its
+  member's call, or a value copy, by the code `mono` folds it with and at
+  the same moments: before its walk, and after each `comptime for` clone's.
+  Over `assets/ok` it accepts 60,718 of `mono`'s instances, each exporting
+  to `mono`'s text; no program runs differently (R3322).
+
 - The elaborator over the Pliron dialects now folds each destroy through
   `Deinitable`'s witness before its walk and lowers it to its destructor's
   call or `none`, as upstream's `concretizeCallee` and `mono` do, so

@@ -155,12 +155,7 @@ pub fn construct_type_parameters<C: ConstructionTypes>(
                 recv: None,
                 args,
                 ..
-            } => match types.close(&callee.ty) {
-                Ok(ty) => {
-                    initializer_construction(*dest, &ty, callee, args, declarations, registers)?
-                }
-                Err(_) => None,
-            },
+            } => construct_initializer(*dest, callee, args, types, declarations, registers)?,
             instruction => {
                 for region in instruction_regions_mut(instruction) {
                     construct_type_parameters(region, types, declarations, registers)?;
@@ -177,6 +172,30 @@ pub fn construct_type_parameters<C: ConstructionTypes>(
         index += count;
     }
     Ok(())
+}
+
+/// The construction an initializer witness call builds once `types`
+/// closes its type, `None` while the call stays.
+///
+/// The call is of `witness` into `dest`, passing `args`, as
+/// [`construct_type_parameters`] folds it. The read of an addressed
+/// `copy=` source takes the next register `registers` counts.
+///
+/// # Errors
+///
+/// When the closed type cannot be default-constructed.
+pub fn construct_initializer<C: ConstructionTypes>(
+    dest: Reg,
+    witness: &MirWitness,
+    args: &[Reg],
+    types: &C,
+    declarations: &MirDeclarations,
+    registers: &mut RegisterTable<'_>,
+) -> Result<Option<Vec<MirInstr>>, C::Error> {
+    let Ok(ty) = types.close(&witness.ty) else {
+        return Ok(None);
+    };
+    initializer_construction(dest, &ty, witness, args, declarations, registers).map_err(Into::into)
 }
 
 /// The construction through the initializer `witness` into `dest`.
@@ -295,7 +314,7 @@ pub fn storage_construction(dest: Reg, storage: Reg, op: MirInstr) -> [MirInstr;
 fn initializer_construction(
     dest: Reg,
     ty: &Ty,
-    witness: &crate::mir::MirWitness,
+    witness: &MirWitness,
     args: &[Reg],
     declarations: &MirDeclarations,
     registers: &mut RegisterTable<'_>,

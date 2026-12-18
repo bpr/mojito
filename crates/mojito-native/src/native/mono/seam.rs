@@ -23,6 +23,7 @@ use super::specializer::{
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::ComptimeSequence;
+use mojito_mir::mir::MirWitness;
 use mojito_types::types::{FieldIndex, LaneMask, VariantIndex};
 
 /// Who builds the instances a compile-time application's fragment runs
@@ -116,6 +117,19 @@ pub(in crate::native) struct CallFacts {
     pub(in crate::native) instantiated: Vec<TyArg>,
     /// Its spelled receiver.
     pub(in crate::native) spelled: Option<Ty>,
+}
+
+/// One initializer witness call with no receiver (`T()`, `T(copy=x)`), as
+/// the elaborator holds it for its fold
+/// ([`Specializer::construct_initializer`]).
+pub(in crate::native) struct InitializerSite<'s> {
+    pub(in crate::native) witness: &'s MirWitness,
+    /// Its result's register and type, as the body holds them.
+    pub(in crate::native) dest: (Reg, Ty),
+    /// Each operand's register and type, as the body holds them.
+    pub(in crate::native) args: &'s [(Reg, Ty)],
+    /// The register the read of an addressed `copy=` source takes.
+    pub(in crate::native) first_register: u32,
 }
 
 /// Whether an operator over a `ty` operand, a reference's referent
@@ -752,6 +766,70 @@ impl Specializer<'_> {
         let bound = self.bind_construction_calls(template, fragment, &arguments);
         self.constant_values = constants;
         bound.map(Some)
+    }
+
+    /// The construction `mono` folds the initializer witness call `site`
+    /// of `template`'s instance into once `bindings` close its type
+    /// ([`mojito_mir::mir::construct_initializer`]), as a fragment whose
+    /// body defines the call's result: a scalar's zero, the member call
+    /// its conformance records, or a value copy, reading an addressed
+    /// source first. `None` inside while the call stays open.
+    ///
+    /// The register types are the body's, as `mono` folds before it
+    /// substitutes them, and a read takes `site.first_register`.
+    ///
+    /// # Errors
+    ///
+    /// A closed type that cannot be default-constructed.
+    pub(in crate::native) fn construct_initializer(
+        &mut self,
+        template: &str,
+        site: &InitializerSite<'_>,
+        bindings: &Bindings,
+    ) -> Result<Closed<Option<Box<MirFunction>>>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        let (dest, dest_ty) = &site.dest;
+        let args: Vec<Reg> = site.args.iter().map(|(reg, _)| *reg).collect();
+        self.substituting(template, &bindings, |this| {
+            let mut fragment = MirFunction {
+                n_regs: site.first_register,
+                reg_types: site
+                    .args
+                    .iter()
+                    .map(|(reg, ty)| (reg.0, ty.clone()))
+                    .chain([(dest.0, dest_ty.clone())])
+                    .collect(),
+                ..MirFunction::default()
+            };
+            let built = mojito_mir::mir::construct_initializer(
+                *dest,
+                site.witness,
+                &args,
+                &bindings,
+                &this.source.declarations,
+                &mut mojito_mir::mir::RegisterTable {
+                    n_regs: &mut fragment.n_regs,
+                    reg_types: &mut fragment.reg_types,
+                    lowered: true,
+                },
+            )?;
+            Ok(built.map(|instrs| {
+                fragment.body.instrs = instrs
+                    .into_iter()
+                    .map(|instr| MirOp { instr, loc: None })
+                    .collect();
+                Box::new(fragment)
+            }))
+        })
+    }
+
+    /// The failure of an initializer witness call of `witness` that
+    /// `template`'s instance left unfolded, as `mono` fails it.
+    pub(in crate::native) fn unconstructed(template: &str, witness: &MirWitness) -> MonoError {
+        MonoError {
+            function: Some(template.to_string()),
+            ..unconstructed_error(witness)
+        }
     }
 
     /// Check the call of the closed LLVM intrinsic `intrinsic` in

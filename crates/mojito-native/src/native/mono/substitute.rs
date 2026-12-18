@@ -1235,31 +1235,36 @@ impl mojito_mir::mir::ConstructionTypes for Bindings {
     }
 }
 
-/// Reject an initializer witness call the instance left: every one its
-/// bindings close was folded into the bound type's construction before
-/// substitution ([`default_construct_parameters`]).
-fn reject_unconstructed(instruction: &MirInstr) -> Result<(), MonoError> {
-    let MirInstr::CallParam {
-        callee, recv: None, ..
-    } = instruction
-    else {
-        return Ok(());
-    };
-    let verb = if callee.requirement.as_str()
+/// The failure of an initializer witness call of `witness` an instance
+/// left unfolded ([`reject_unconstructed`]).
+pub(super) fn unconstructed_error(witness: &mojito_mir::mir::MirWitness) -> MonoError {
+    let verb = if witness.requirement.as_str()
         == mojito_mir::mir::TraitDeclaration::copy_initializer().dispatch
     {
         "copying through"
     } else {
         "constructing"
     };
-    Err(MonoError {
+    MonoError {
         kind: MonoErrorKind::Unsupported,
         function: None,
         construct: format!(
             "{verb} `{}` through the `{}` initializer without a concrete binding",
-            callee.ty, callee.trait_name
+            witness.ty, witness.trait_name
         ),
-    })
+    }
+}
+
+/// Reject an initializer witness call the instance left: every one its
+/// bindings close was folded into the bound type's construction before
+/// substitution ([`default_construct_parameters`]).
+fn reject_unconstructed(instruction: &MirInstr) -> Result<(), MonoError> {
+    match instruction {
+        MirInstr::CallParam {
+            callee, recv: None, ..
+        } => Err(unconstructed_error(callee)),
+        _ => Ok(()),
+    }
 }
 
 /// Close a template's symbolic field step once the instance binds its index

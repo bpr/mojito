@@ -74,7 +74,7 @@ use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirOp, MirProgram, MirTerm, MirWitness, Raises, Reg, SpanTable, signature_findings,
+    MirInstr, MirOp, MirProgram, MirTerm, Raises, Reg, SpanTable, signature_findings,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::ParamId;
@@ -951,11 +951,7 @@ impl BodyExport<'_> {
                 };
                 MirInstr::CallParam {
                     dest,
-                    callee: Box::new(MirWitness {
-                        ty: export_type(ctx, params, witness.type_value)?,
-                        trait_name: witness.trait_symbol.clone(),
-                        requirement: SymbolRef::new(witness.witness_name.as_str()),
-                    }),
+                    callee: Box::new(witness.export(ctx, params)?),
                     recv,
                     raises,
                     reference_result,

@@ -114,9 +114,21 @@
 //! its destructor's `kgen.call`, as upstream's `concretizeCallee`
 //! (`KGENOps.cpp:769`) makes it the member's call, on the reference or on the
 //! element read through it, or `none`. One `mono` leaves to destroy by its
-//! parts is refused by name. Once every
-//! instance is built, each call of an instance whose declaration passes its
-//! result in a slot is rewritten to pass one, as upstream's
+//! parts is refused by name.
+//!
+//! A construction through an initializer's witness (`T()`, `Ts[i]()`,
+//! `T(copy=x)`) is folded as `mono` folds it, by its own code
+//! ([`Specializer::construct_initializer`], [`initializers`]): once before
+//! the walk, over the whole body, for each one the instance's bindings
+//! close, and once per `comptime for` clone, after its walk, for those its
+//! iteration closes. It becomes a scalar's zero, the member's `kgen.call`,
+//! or a value copy, reading an addressed source first. One left unfolded
+//! fails the run in `mono`'s words. Upstream concretizes it where
+//! `processCallOp` reaches it (`concretizeCallee`, `KGENOps.cpp:769`); the
+//! gap is R3324.
+//!
+//! Once every instance is built, each call of an instance whose declaration
+//! passes its result in a slot is rewritten to pass one, as upstream's
 //! `LowerArgConventions` rewrites a call by its concrete callee
 //! (`lower_arg_conventions::pass_result_slot`).
 //!
@@ -223,6 +235,7 @@ use crate::native::mono::{
     on_elaborator_stack,
 };
 
+mod initializers;
 mod method_calls;
 mod unroll;
 
@@ -268,9 +281,6 @@ pub enum Construct {
     /// A `kgen.call` passing a compile-time argument in a run-time
     /// register.
     CallParamRegister,
-    /// A `kgen.call_param` of an initializer's witness (`T()`,
-    /// `T(copy=x)`), which takes no receiver.
-    InitializerWitness,
     /// A `kgen.rebind` of a shape no program reaches: of a constant other
     /// ops read, or retyping a value a `pop.load` reads.
     Rebind,
@@ -327,12 +337,11 @@ pub enum Construct {
 
 impl Construct {
     /// Every construct, in owner order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 22] = [
         Self::ParameterConstant,
         Self::SubstitutedType,
         Self::ParameterAttribute,
         Self::CallParamRegister,
-        Self::InitializerWitness,
         Self::Rebind,
         Self::MethodCallShape,
         Self::CallSpread,
@@ -363,7 +372,6 @@ impl Construct {
             Self::VariantCopy => "variant-copy",
             Self::ValueParameterRead => "value-parameter-read",
             Self::CallParamRegister => "call-param-register",
-            Self::InitializerWitness => "initializer-witness",
             Self::Rebind => "rebind",
             Self::MethodCallShape => "method-call-shape",
             Self::CallSpread => "call-spread",
@@ -387,7 +395,6 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::InitializerWitness => "W1.21d",
             Self::DropByParts => "W1.21e",
             Self::CallSpread | Self::PackConcat => "W1.23",
             Self::CallNested | Self::CallIndirect | Self::Closure | Self::FunctionValue => "W1.24",
@@ -494,7 +501,8 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
             | Site::FieldGet(_)
             | Site::PointerConvert
             | Site::Lifecycle(_)
-            | Site::Destroy(_) => {}
+            | Site::Destroy(_)
+            | Site::Initializer(_) => {}
         }
     }
     found
@@ -585,6 +593,7 @@ fn build(
         next_register: None,
         constructions: Vec::new(),
         pending: Vec::new(),
+        initializers: Vec::new(),
         postludes: Vec::new(),
     };
     let made = instance.instantiate(&bindings);
@@ -649,7 +658,20 @@ enum Site {
     /// A `kgen.call_param` of `Deinitable.__deinit__`'s witness, a destroy
     /// the instance's destructor of its element runs.
     Destroy(CallParamOp),
+    /// A `kgen.call_param` of an initializer's witness, which takes no
+    /// receiver (`T()`, `T(copy=x)`): one the instance's bindings left open,
+    /// folded once its `comptime for` clone binds it.
+    Initializer(CallParamOp),
     Refused(Construct, String),
+}
+
+/// An initializer witness call a clone's walk met, with the bindings it
+/// closes under and the count of lifecycle sites met before it, where the
+/// value copy its fold builds takes its place in body order.
+struct PendingInitializer {
+    call: CallParamOp,
+    bindings: Bindings,
+    at: usize,
 }
 
 /// Whether the walk of a block goes on past a decided `comptime if`.
@@ -703,6 +725,9 @@ struct Instantiation<'e, 'a, 's, 'g> {
     /// Each construction the walk of the body or clone it is in has met,
     /// minted once that walk ends ([`Self::mint_constructions`]).
     pending: Vec<Pending>,
+    /// Each initializer witness call the walk of the clone it is in has
+    /// met, folded once that walk ends ([`Self::fold_clone_initializers`]).
+    initializers: Vec<PendingInitializer>,
     /// Each call whose result adapter reads the reference its member
     /// returns, with the element's type, whose postlude is minted once the
     /// constructions are ([`Self::mint_postludes`]).
@@ -829,8 +854,11 @@ impl Instantiation<'_, '_, '_, '_> {
                 }
             };
         self.fold_destroy_witnesses(instance);
+        self.fold_initializers(instance, bindings)?;
         self.walk(instance, bindings)?;
+        self.initializers.clear();
         if self.refusals.is_empty() {
+            self.reject_unconstructed(instance)?;
             self.discharge_rebinds(instance)?;
         }
         let pending = std::mem::take(&mut self.pending);
@@ -1387,6 +1415,11 @@ impl Instantiation<'_, '_, '_, '_> {
                 }
                 Site::Lifecycle(site) => self.lifecycle.push(site),
                 Site::Destroy(call) => self.process_destroy(call, bindings)?,
+                Site::Initializer(call) => self.initializers.push(PendingInitializer {
+                    call,
+                    bindings: bindings.clone(),
+                    at: self.lifecycle.len(),
+                }),
                 Site::Refused(construct, detail) => self.refuse(construct, detail),
             }
         }
@@ -1728,6 +1761,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 &self.template,
                 &built.fragment,
                 op,
+                &HashMap::new(),
             ) {
                 Ok(imported) => imported,
                 Err(error) => {
@@ -1745,22 +1779,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 );
                 continue;
             };
-            let location = op.deref(ctx).loc().clone();
-            let span = value_location(ctx, result);
-            for &new in &imported.ops {
-                let spans = new
-                    .deref(ctx)
-                    .results()
-                    .map(|defined| {
-                        if defined == value {
-                            span.clone()
-                        } else {
-                            Location::Unknown
-                        }
-                    })
-                    .collect();
-                new.deref_mut(ctx).set_loc(fused_location(&location, spans));
-            }
+            locate_imported(ctx, &imported.ops, op, (result, value));
             let calls = imported
                 .ops
                 .iter()
@@ -2656,6 +2675,34 @@ fn refuse_callers_of_refused(
     }
 }
 
+/// Locate each op of `imported`, the construction standing for `op`, at
+/// `op`'s location, as `mono` locates the instructions it splices in for
+/// one: the value standing for `op`'s `result` keeps that result's span,
+/// and every other value has none.
+fn locate_imported(
+    ctx: &Context,
+    imported: &[Ptr<Operation>],
+    op: Ptr<Operation>,
+    (result, value): (Value, Value),
+) {
+    let location = op.deref(ctx).loc().clone();
+    let span = value_location(ctx, result);
+    for &new in imported {
+        let spans = new
+            .deref(ctx)
+            .results()
+            .map(|defined| {
+                if defined == value {
+                    span.clone()
+                } else {
+                    Location::Unknown
+                }
+            })
+            .collect();
+        new.deref_mut(ctx).set_loc(fused_location(&location, spans));
+    }
+}
+
 /// Give each op the regions of `op` hold that has no location of its own
 /// its nearest located enclosing op's, `own` for those `op`'s regions
 /// hold, as an op built at a location locates the ops it nests
@@ -2912,8 +2959,7 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
 
 /// What the elaborator makes of the `kgen.call_param` `op`: the method call
 /// of its requirement on its receiver, the destroy `Deinitable`'s witness
-/// runs, or the refusal of an initializer's witness, which takes no
-/// receiver.
+/// runs, or an initializer's witness, which takes no receiver.
 fn classify_witness_call(ctx: &Context, op: Ptr<Operation>) -> Site {
     let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) else {
         return Site::Refused(Construct::NotAGeneratorOp, "`kgen.call_param`".to_string());
@@ -2924,11 +2970,10 @@ fn classify_witness_call(ctx: &Context, op: Ptr<Operation>) -> Site {
             "a `kgen.call_param` without its witness".to_string(),
         );
     };
-    let detail = || format!("`kgen.call_param` of `{}`", witness.witness_name);
     if is_destroy_requirement(&witness.witness_name) {
         Site::Destroy(call)
     } else if !gap.receiver {
-        Site::Refused(Construct::InitializerWitness, detail())
+        Site::Initializer(call)
     } else {
         Site::MethodCall(op)
     }

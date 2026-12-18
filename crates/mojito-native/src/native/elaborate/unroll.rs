@@ -11,7 +11,8 @@
 //! last, and each clone names the values it defines from the instance's
 //! running register count, in the order `mono` mints them
 //! ([`defined_values`]): the clone's own, then its nested clones', then
-//! its constructions, then its loop's results.
+//! its initializer witnesses' reads, then its constructions, then its
+//! loop's results.
 
 use std::collections::{HashMap, HashSet};
 
@@ -157,8 +158,9 @@ impl Instantiation<'_, '_, '_, '_> {
     /// answered first for the suite; names the values it defines from the
     /// instance's count; turns its exits into breaks of its loop and of
     /// the outer one (`makeCompletion`); and is walked under `iteration`,
-    /// with a type cache and constructions of its own, minted once the walk
-    /// ends. The loop's results are named last. `None` when the test is
+    /// with a type cache, initializer witnesses, and constructions of its
+    /// own, folded and then minted once the walk ends. The loop's results
+    /// are named last. `None` when the test is
     /// refused, the iteration left unfinished.
     fn unroll_iteration(
         &mut self,
@@ -203,9 +205,13 @@ impl Instantiation<'_, '_, '_, '_> {
         retarget_comptime_exits(ctx, block);
         let types = std::mem::take(&mut self.types);
         let pending = std::mem::take(&mut self.pending);
+        let initializers = std::mem::take(&mut self.initializers);
         let walked = self.walk_block(block, iteration);
         let constructions = std::mem::replace(&mut self.pending, pending);
-        let minted = walked.and_then(|()| self.mint_constructions(constructions));
+        let folds = std::mem::replace(&mut self.initializers, initializers);
+        let minted = walked
+            .and_then(|()| self.fold_clone_initializers(folds))
+            .and_then(|()| self.mint_constructions(constructions));
         self.types = types;
         minted?;
         let ctx = &*self.ctx;

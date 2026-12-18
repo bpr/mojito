@@ -171,8 +171,9 @@ mod try_finally;
 use try_finally::TryParts;
 mod type_construction;
 pub use type_construction::{
-    ConstructionTypes, RegisterTable, TypeConstructionError, construct_type_parameters,
-    initializer_witness_call, storage_construction, struct_copy, upgrade_initializer_witnesses,
+    ConstructionTypes, RegisterTable, TypeConstructionError, construct_initializer,
+    construct_type_parameters, initializer_witness_call, storage_construction, struct_copy,
+    upgrade_initializer_witnesses,
 };
 mod unused_args;
 mod write_back;

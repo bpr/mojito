@@ -1895,30 +1895,51 @@ fn elaborates_witness_calls_like_mono() {
     assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
 }
 
-/// A generic instance calling an initializer's witness is refused for it,
-/// and its caller with it, which calls it.
+/// Each construction through an initializer's witness (`T()`, `Ts[i]()`,
+/// `T(copy=x)`) folds as `mono` folds it: at template time a scalar's zero,
+/// a member's call, or a value copy reading an addressed source first, and
+/// per `comptime for` clone a pack element's zero. Each instance holding
+/// one is accepted and matches `mono`'s text.
 #[test]
-fn elaborating_refuses_a_generic_instance_and_its_callers() {
+fn elaborates_initializer_witnesses_like_mono() {
     let elaborated = elaborate_source_like_mono(
-        "def make[T: Defaultable]() -> T:\n    return T()\n\n\n\
-         def main():\n    _ = make[Int]()\n",
+        "def build[*Ts: Movable & Defaultable & Deinitable]() -> Int:\n    \
+         var n = 0\n    comptime for i in range(len(Ts)):\n        \
+         var value = Ts[i]()\n        _ = value^\n        n += i\n    \
+         return n\n\n\n\
+         def make[T: Defaultable]() -> T:\n    return T()\n\n\n\
+         def main():\n    var n = build[Int, Bool, Float64]()\n    \
+         var m = make[Int]()\n    _ = n\n    _ = m\n",
     );
-    assert!(
-        elaborated
-            .refused
-            .iter()
-            .any(|(construct, instance)| *construct == "initializer-witness"
-                && instance.starts_with("make$mono")),
-        "{:?}",
-        elaborated.refused
-    );
-    assert!(
-        elaborated
-            .refused
-            .contains(&("callee-refused", "main".to_string())),
-        "{:?}",
-        elaborated.refused
-    );
+    assert_eq!(elaborated.refused, Vec::new());
+    for instance in ["build$mono", "make$mono", "main"] {
+        assert!(
+            elaborated
+                .accepted
+                .iter()
+                .any(|name| name.starts_with(instance)),
+            "`{instance}` among {:?}",
+            elaborated.accepted
+        );
+    }
+    // Reads of addressed sources (plain, inlined, in a loop body) and
+    // copy initializers' calls.
+    let elaborated =
+        elaborate_path_like_mono("assets/ok/type_param_copy_construction_addressed_source.mojo");
+    for instance in [
+        "make$mono$TBox",
+        "make$mono$TCounted",
+        "make$mono$TPlain",
+        "twice$mono$TCounted",
+        "builtin$mono$TString",
+        "unrolled$mono$TInt",
+    ] {
+        assert!(
+            elaborated.accepted.iter().any(|name| name == instance),
+            "`{instance}` among {:?}",
+            elaborated.accepted
+        );
+    }
 }
 
 /// Method calls through a bound, a `def(...)` bound's `__call__` through

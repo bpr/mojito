@@ -50,8 +50,9 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::Const;
 use mojito_mir::mir::fold::calls_directly;
+use mojito_mir::mir::{Const, MirWitness};
+use mojito_types::symbol_ref::SymbolRef;
 
 use super::constant::{ParamConstantOp, export_constant};
 use super::decl::{import_declaration, passes_byref_result};
@@ -71,6 +72,7 @@ use crate::mojito::call::{
     ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_INDIRECT, ATTR_KEY_MOJITO_CALL_PARAM, CallAttr,
     CallIndirectAttr, CallParamAttr, PayloadParamArg, PayloadResultAdapter, spread_position,
 };
+use crate::types::{ExportContext, export_type};
 use crate::types::{PayloadTyArg, read};
 
 pliron::dict_key!(
@@ -588,6 +590,22 @@ pub struct GetWitnessAttr {
     pub trait_symbol: String,
     pub witness_name: String,
     pub signature: TypeHandle,
+}
+
+impl GetWitnessAttr {
+    /// The MIR witness the attribute stands for, its type exported under
+    /// `params`.
+    ///
+    /// # Errors
+    ///
+    /// A type that does not export.
+    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<MirWitness> {
+        Ok(MirWitness {
+            ty: export_type(ctx, params, self.type_value)?,
+            trait_name: self.trait_symbol.clone(),
+            requirement: SymbolRef::new(self.witness_name.as_str()),
+        })
+    }
 }
 
 #[attr_interface_impl]

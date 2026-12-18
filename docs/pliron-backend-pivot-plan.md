@@ -378,7 +378,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.21 | R3245 (landed 2026-12-18) | `rebind`, judged and erased as upstream's `processRebindOp` does, by `mono`'s rules (`discharge_rebinds`). Landed as `mojito_dialect::transforms::rebinds`, which the elaborator runs once an instance's walk ends, before its own constructions are minted: every rebind judged in body order by `Specializer::rebind_types_agree` (a mismatch fails the run with `rebind_mismatch`), an address or reference whose pointees `LowerLIT` types apart bitcast, every other rebind an alias, a chain root only its rebinds read retyped to the type it is read at (a `kgen.param_constant` root's value and a retyped entry argument's `kgen.func` type with it, as the import of `mono`'s output types them), and a retyped `kgen.struct_create` passing each element reference as its pointer. A rebind of a shared constant and a retyped root a `pop.load` reads are refused by name, owned by `none`; no corpus program reaches either. `pop.select` over structs is an ordinary op, and `call-param-register`, which no corpus program reaches, is owned by `none`. The rest of the slice is split by the point in `mono`'s pipeline where each mechanism mints its registers: W1.21b, W1.21c, W1.21d. | No `rebind` refusal is left, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.19 |
 | W1.21b | R3320 (landed 2026-12-18) | Witness and method calls with a receiver, and operators on structs: `witness_calls_as_method_calls`, then `rewrite_blocks`' `MethodCall`, `BinOp`, and `UnOp` arms. Landed in `native/elaborate/method_calls.rs`: each `kgen.call_param` with a receiver, `mojito.call_method`, and operator on a struct is bound where the walk reaches it, through the resolver both copies share (`mono/method_call.rs`, `Specializer::resolve_method_call`), and made the `kgen.call` of its member as upstream's `concretizeCallee` makes it (`mojito_dialect::transforms::method_calls`). A builtin receiver's `copy()` becomes its read or value copy, a `def(...)` bound's `__call__` the direct call of its callee, and a result adapter keeping the member's reference is read and copied once the instance's constructions are minted. A shape no corpus program reaches is refused as `method-call-shape`, owned by `none`. | No `call-witness`, `call-method`, or `operator-on-struct` refusal is left; destroy and initializer witnesses are refused by name, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.21 |
 | W1.21c | R3321 (landed 2026-12-18) | Destroy witnesses, refused as `destroy-witness`: `fold_destroy_witnesses` at template time, then `lower_instance_consumes`. Every `comptime for` header's `paramfor_has_next` waits on it. Landed as: the elaborator mints each destroy witness's index constant before its walk, in MIR's order past the template's registers (`Instantiation::fold_destroy_witnesses`, `transforms::lifecycle_calls::fold_destroy_witness`), closes its witness type where the walk reaches it, demands and names its element's destructor with the other lifecycle sites, and lowers it before the drops by the decision `mono`'s `lower_pointer_consumes` also matches on (`mir::destroy_lowering`, asked through `Specializer::destroy_lowering` with `mono`'s own judge) to its destructor's `kgen.call` on the reference or on the element read through it, or to `none` (`transforms::lifecycle_calls::lower_destroy`). A destroy `mono` leaves for `expand_by_type_drops` is refused as `drop-by-parts`, now owned by W1.21e. The unrolled loops reached a `pop.global_constant` holding a function symbol, refused as `function-value`, and a borrow conflict in `spill_copied_value`, fixed. | `trait_defaults` holds no W1.21 refusal (its W1.23 and W1.25 ones stay), and the R3317 probe loops elaborate whole like `mono` (census below). | W1.21b |
-| W1.21d | R3322 | Initializer witnesses with no receiver (`T()`, `T(copy=x)`), refused as `initializer-witness`: `construct_type_parameters`. | No `initializer-witness` refusal is left. | W1.21b |
+| W1.21d | R3322 (landed 2026-12-18) | Initializer witnesses with no receiver (`T()`, `T(copy=x)`), refused as `initializer-witness`: `construct_type_parameters`. Landed in `native/elaborate/initializers.rs`: both copies fold each call by one function (`mir::construct_initializer`, asked through `Specializer::construct_initializer` under the instance's bindings) into a scalar's zero, the member's call its conformance records, or a value copy reading an addressed `copy=` source first, whose ops `GeneratorModule::import_ops` writes in the call's place, the source passed in as an outside operand. As in `mono`, the fold runs before the walk over the whole body, untaken arms and loop bodies included, its reads numbered past the template's registers and the destroy constants; a pack element its `comptime for` clone binds is folded once that clone's walk ends, before its constructions are minted. A call left unfolded fails the run in `mono`'s words (`Specializer::unconstructed`). Upstream concretizes the call where `processCallOp` reaches it, filed as R3324. | No `initializer-witness` refusal is left (census below). | W1.21b |
 | W1.21e | R3323 | Drops by parts: `expand_by_type_drops` over a destroy witness's `Variant` storage, then the second `lower_instance_consumes`, and a `mojito.drop_reg` naming no destructor whose type runs code. Refused as `drop-by-parts`. | No `drop-by-parts` refusal is left. | W1.21c |
 | W1.22 | R3246 (landed 2026-12-18) | Compile-time applications: every use W1.18 held (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Layout queries already answered, through `mono`'s struct discovery. Fragments are exported to MIR for the VM until W1.30. Landed as upstream's one evaluator with skip-and-revisit: each application runs on `mono`'s `demand_application`, and under `Specializer::elaborating` a fragment member the elaborator has not built, or not yet exported, raises a `mono::Blocker` it answers (building the member, or exporting its body with `export::export_body` into `Specializer::record_body`) before the closing runs again; a member it refused refuses the use as `application-refused`, once the closure past it is built as `mono` builds it. Each closer answers the applications `mono`'s body substitution answers and no others, so no instance `mono` lacks is demanded. | Compile-time evaluation fixtures match (census below). | W1.18 |
 | W1.23 | R3247 | Packs, spreads, and lane gathers. | Variadic fixtures match. | W1.19 |
@@ -839,6 +839,44 @@ What it changes in W1.21d to W1.25:
 - `application-refused` falls from 3,981 instances to 2,181, and what
   blocks the unrolled loops is now W1.21d's, W1.23's, and W1.25's.
 - W1.21e owns the destroys `mono` takes apart by their parts.
+
+#### W1.21d's census (2026-12-18)
+
+No `initializer-witness` refusal is left. The elaborator accepts 60,718
+instances (46,437 parametric), 863 more than at W1.21c, and every accepted
+one still exports to `mono`'s text; 3 fixtures fail at `mono` itself. The
+R3322 probe (a `Ts[i]()` in a loop over `Int`, `Bool`, `Float64`, and a
+`T()` at `Int`) elaborates whole.
+
+| Refusal | Owner | Instances | Fixtures |
+|---|---|---|---|
+| `drop-by-parts` | W1.21e | 7 | 7 |
+| `call-spread` | W1.23 | 5,224 | 2,071 |
+| `call-nested` | W1.24 | 744 | 138 |
+| `function-value` | W1.24 | 37 | 28 |
+| `call-removed-argument` | W1.25 | 278 | 144 |
+| `callee-removed-forwards` | W1.25 | 8,475 | 1,517 |
+| `callee-refused` | callee | 11,387 | 1,100 |
+| `application-refused` | callee | 2,341 | 677 |
+
+Before the slice, `mono` folded 556 calls at template time and 58 per
+clone, summed over its instances:
+
+- 107 scalar zeros (63 at template time, 44 per clone);
+- 455 member calls (441 and 14), led by `AHasher` and
+  `DefaultHashBuilder`, which `Dict` and `Set` build;
+- 16 value copies, each reading its addressed source first, and 15 copy
+  initializers' calls, all at template time.
+
+No program in the subset can spell a `copy=` construction a clone binds
+(`Ts[i](copy=a)` does not check), so the per-clone read is ported with the
+fold that shares it and no fixture reaches it. No corpus program reaches a
+call `mono` leaves unfolded.
+
+The instances the slice lets through reach no construct without an owner.
+`callee-refused` and `application-refused` grow because the newly built
+instances now reach their own W1.23 to W1.25 callees, and 646 struct
+instances differ from `mono`'s declaration, up from 577, as R3316 records.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 

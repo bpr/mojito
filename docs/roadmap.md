@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3324**.
+Next free ID: **R3325**.
 
 ## Ordered Work
 
@@ -1304,26 +1304,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3322 The elaborator over `kgen.func` refuses an initializer
-  witness**
-
-  Slice W1.21d of `docs/pliron-backend-pivot-plan.md`.
-  - `mono` writes `T()`, `Ts[i]()`, and `T(copy=x)` at template time
-    (`construct_type_parameters`, 557 template sites): a scalar zero, the
-    member call a conformance records, a value copy, or a copy-initializer
-    call. It mints a register only for the read of an addressed `copy=`
-    source.
-  - The port goes through a seam over `initializer_construction`; a
-    construction the bindings leave open waits for the clone that binds
-    it, as in `mono`.
-  - `mono` adds that `copy=` read before its rebind discharge, which counts
-    reads to retype a chain root. The elaborator's discharge
-    (`transforms::rebinds`) must still see it first.
-  - Done when no `initializer-witness` refusal is left and every accepted
-    instance still matches `mono`.
-  - Depends on R3320 (W1.21b).
-  - Model: Fable, Planned.
 
 - [ ] **R3323 The elaborator over `kgen.func` refuses a destroy by parts**
 
@@ -14957,6 +14937,29 @@ follow-ups the landed producer stages filed come last.
     and delete `MirInstr::PointerStorageDestroy` and its reader arms.
   - Found landing R3118 (2026-12-14).
   - Depends on R3123.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3324 An initializer's witness is folded before the elaborator's
+  walk into a scalar's zero or a value copy, where upstream concretizes it
+  into the member's call where `processCallOp` reaches it**
+
+  Both copies fold `T()`, `Ts[i]()`, and `T(copy=x)` by `mono`'s rules,
+  which number the read of an addressed `copy=` source past the template's
+  registers, so the fold runs before the walk and the oracle text matches.
+  - Probe: `mir::construct_initializer` is called from
+    `Specializer::substituted` (template time) and `mono/unroll.rs` (per
+    clone), and from `elaborate/initializers.rs`
+    (`fold_initializers`, `fold_clone_initializers`) at the same moments.
+  - Probe: `CallParamOp::concretizeCallee` (`KGENOps.cpp:769`) makes the
+    `kgen.call` of the witness's member, a scalar's `__init__` and a
+    fieldwise struct's copy initializer included, where `processCallOp`
+    (`Elaborator.cpp:913`) reaches the op.
+  - Lever: once `mono`'s work on bodies is deleted (R3257, W1.33), no
+    oracle holds the elaborator to `mono`'s text. Then concretize the call
+    where the walk reaches it, and write scalars' zeros and fieldwise
+    copies as their members' calls.
+  - Found landing R3322 (2026-12-18).
+  - Depends on R3257.
   - Model: Fable, Not Planned.
 
 - [ ] **R3144 A stack allocation made after `lower-lit` marks no
