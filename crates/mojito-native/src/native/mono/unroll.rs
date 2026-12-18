@@ -586,7 +586,7 @@ impl Specializer<'_> {
     /// `paramfor_next_iter` gives the next, then the exhausted one, so the
     /// body is unrolled N+1 times and runs its stop arm on the last. The
     /// element is the body's own `paramfor_next_value` read.
-    fn trip_elements(
+    pub(super) fn trip_elements(
         &mut self,
         template: &str,
         binder: &ParamRef,
@@ -623,7 +623,7 @@ impl Specializer<'_> {
     /// over the copy's iterator) once, so that every type and parameter
     /// expression of the copy reading the variable folds from its answer
     /// without substituting the instance again.
-    fn answer_element(
+    pub(super) fn answer_element(
         &mut self,
         template: &str,
         element: &ParamExpr,
@@ -663,6 +663,10 @@ impl Specializer<'_> {
                 "comptime for unrolling exceeded the compile-time fuel quota".to_string(),
             )
         })?;
+        #[cfg(feature = "dialect")]
+        {
+            self.unroll_spent += 1;
+        }
         Ok(())
     }
 }

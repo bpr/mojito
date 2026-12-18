@@ -47,7 +47,9 @@ use mojito_types::types::{
     pointer_struct_pointees, storage_value_ty,
 };
 
-use super::constant::{Constant, ConstantAttr, constant_of, export_constant, set_constant};
+use super::constant::{
+    Constant, ConstantAttr, constant_of, export_constant, replace_constant, set_constant,
+};
 use super::memory::ATTR_KEY_INDEX;
 use super::types::{PointerType, StructType};
 use crate::effects::{MemoryEffectsInterface, side_effects};
@@ -270,6 +272,17 @@ impl StructExtractOp {
             &ATTR_KEY_INDEX,
             &ATTR_KEY_MOJITO_INDEX_FORM,
         )
+    }
+
+    /// Replace the element index, as an instance closes it.
+    pub fn set_index(&self, ctx: &Context, index: Constant) {
+        replace_constant(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_INDEX,
+            &ATTR_KEY_MOJITO_INDEX_FORM,
+            index,
+        );
     }
 }
 

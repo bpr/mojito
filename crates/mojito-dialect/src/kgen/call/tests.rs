@@ -544,7 +544,9 @@ fn a_call_with_a_value_and_compile_time_arguments_round_trips() {
 
 #[test]
 fn a_raising_call_and_its_error_region_round_trip() {
-    crosses(&raising(Vec::new(), ErrorSlot::Address(Reg(2))));
+    let program = raising(Vec::new(), ErrorSlot::Address(Reg(2)));
+    crosses(&program);
+    crate::hlcf::tests::assert_defined_in_mir_order(&program);
 }
 
 #[test]

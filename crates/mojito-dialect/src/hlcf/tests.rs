@@ -22,8 +22,9 @@ use mojito_types::types::{AddressSpaceSlot, Ty, storage_ty};
 
 use super::control_flow_tree::ControlFlowTree;
 use super::ops::{IfOp, UnreachableOp, YieldOp, loop_label, loop_label_name, new_op};
+use crate::export::{defined_values, value_register};
 use crate::import::import_program;
-use crate::kgen::ops::GeneratorOp;
+use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::lit::ops::{ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TryOp};
 use crate::round_trip::{RoundTripError, round_trip};
 
@@ -76,16 +77,54 @@ fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_mir::mir::Sou
     None
 }
 
-/// Round-trip a program MIR's verifier accepts, and count its ops.
+/// Round-trip a program MIR's verifier accepts, and count its ops. Its
+/// generator's body lists the values it defines in MIR's order
+/// ([`assert_defined_in_mir_order`]).
 fn crosses(function: MirFunction) -> usize {
     let program = program(function);
     assert_eq!(
         mojito_mir::mir::verify::verify(&program),
         Vec::<String>::new()
     );
+    assert_defined_in_mir_order(&program);
     round_trip(&program, &unplaced, &|_| None)
         .unwrap_or_else(|error| panic!("{error}"))
         .ops
+}
+
+/// The values the imported body of `program`'s first function defines,
+/// listed by [`defined_values`], name the registers MIR's
+/// `defined_registers` lists, in its order: an `if`'s elifs before its
+/// `else`, a `match`'s cases before its `else`, a `try`'s handlers before
+/// its `else`, a raising call's flag after its value.
+pub fn assert_defined_in_mir_order(program: &MirProgram) {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).unwrap();
+    let module = import_program(&mut ctx, program, &unplaced).unwrap();
+    let (name, function) = &program.functions[0];
+    let generator = module
+        .get_body(&ctx, 0)
+        .deref(&ctx)
+        .iter(&ctx)
+        .find(|op| {
+            Operation::is_op::<GeneratorOp>(*op, &ctx)
+                && Signature::of(&ctx, *op).is_ok_and(|signature| signature.symbol == *name)
+        })
+        .expect("the program holds the function's generator");
+    let body = generator
+        .deref(&ctx)
+        .get_region(0)
+        .deref(&ctx)
+        .get_head()
+        .expect("the generator has its body");
+    let found: Vec<u32> = defined_values(&ctx, body)
+        .into_iter()
+        .map(|value| value_register(&ctx, value).unwrap())
+        .collect();
+    let mut expected = Vec::new();
+    mojito_mir::mir::defined_registers(&function.body, &mut expected);
+    let expected: Vec<u32> = expected.into_iter().map(|Reg(reg)| reg).collect();
+    assert_eq!(found, expected);
 }
 
 /// The dialect verifier's finding on `function`, which must hold

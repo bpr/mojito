@@ -24,6 +24,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now unrolls a `comptime for`
+  as upstream's `processComptimeForOp` and `simplifyParamForLoop` do,
+  stepping its iterators on `mono`'s evaluator and naming each clone's
+  registers as `mono` mints them. No `comptime for` is refused as such any
+  longer; each corpus loop is refused only for the application its header
+  reaches, until R3245. Over `assets/ok` it accepts 38,956 of `mono`'s
+  instances, each exporting to `mono`'s text; no program runs differently
+  (R3317).
+
 - The elaborator over the Pliron dialects now runs compile-time
   applications on `mono`'s evaluator over the instances it builds itself,
   exporting each fragment member's body to MIR for the VM, and refuses a

@@ -68,6 +68,11 @@
 //! `mono` drops the dead tail where upstream leaves a dead block for the
 //! canonicalizer.
 //!
+//! A `comptime for` is unrolled where the walk reaches it, as upstream's
+//! `processComptimeForOp` (`:1249`) and `mono`'s `unroll.rs` unroll it
+//! ([`unroll`]): its iterators step on `mono`'s trip, and each iteration's
+//! clone of the body is walked under its iterator's binding.
+//!
 //! A parameter constant `mono` builds at run time, a reflected name list
 //! read at an `Array`, is that construction instead
 //! ([`Specializer::construct_constant`]): the list-literal initializer's
@@ -109,6 +114,7 @@ use mojito_dialect::hlcf::ops::{
     ComptimeForOp, ComptimeIfOp, ComptimeYieldOp, INLINED_CF_SCOPE, LoopOp, label,
 };
 use mojito_dialect::import::{GeneratorModule, pointer_conversion};
+use mojito_dialect::kgen::aggregate::StructExtractOp;
 use mojito_dialect::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
 use mojito_dialect::kgen::comptime::ParamAssertOp;
 use mojito_dialect::kgen::conformance::ATTR_KEY_VALUE;
@@ -190,6 +196,8 @@ use crate::native::mono::{
     on_elaborator_stack,
 };
 
+mod unroll;
+
 /// The program `elaborate` made of a module of generators.
 pub struct Elaborated {
     /// The module, its body rebuilt to hold the accepted instances.
@@ -229,8 +237,6 @@ pub enum Construct {
     SubstitutedType,
     /// An attribute holding a parameter no processor closes.
     ParameterAttribute,
-    /// An `hlcf.comptime_for` and its exits.
-    ComptimeFor,
     /// A `kgen.call` passing a compile-time argument in a run-time
     /// register.
     CallParamRegister,
@@ -285,11 +291,10 @@ pub enum Construct {
 
 impl Construct {
     /// Every construct, in owner order.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 24] = [
         Self::ParameterConstant,
         Self::SubstitutedType,
         Self::ParameterAttribute,
-        Self::ComptimeFor,
         Self::CallParamRegister,
         Self::CallWitness,
         Self::CallMethod,
@@ -322,7 +327,6 @@ impl Construct {
             Self::DropByParts => "drop-by-parts",
             Self::VariantCopy => "variant-copy",
             Self::ValueParameterRead => "value-parameter-read",
-            Self::ComptimeFor => "comptime-for",
             Self::CallParamRegister => "call-param-register",
             Self::CallWitness => "call-witness",
             Self::CallMethod => "call-method",
@@ -349,7 +353,6 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::ComptimeFor => "W1.20b",
             Self::CallParamRegister
             | Self::CallWitness
             | Self::CallMethod
@@ -442,6 +445,7 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
             | Site::Constant(_)
             | Site::Shuffle(_)
             | Site::ComptimeIf(_)
+            | Site::ComptimeFor(_)
             | Site::Assert(_)
             | Site::FieldGet(_)
             | Site::PointerConvert
@@ -535,6 +539,7 @@ fn build(
         members: Vec::new(),
         next_register: None,
         constructions: Vec::new(),
+        pending: Vec::new(),
     };
     let made = instance.instantiate(&bindings);
     let Instantiation {
@@ -578,6 +583,8 @@ enum Site {
     Assert(ParamAssertOp),
     /// An `hlcf.comptime_if` (`processComptimeIfOp`).
     ComptimeIf(ComptimeIfOp),
+    /// An `hlcf.comptime_for` (`processComptimeForOp`).
+    ComptimeFor(ComptimeForOp),
     /// A `pop.simd_shuffle`, whose mask closes to its lanes.
     Shuffle(ShuffleOp),
     /// A `mojito.pointer_convert`, which is `lit.ref_to_pointer` once its
@@ -638,8 +645,22 @@ struct Instantiation<'e, 'a, 's, 'g> {
     /// The register the next construction counts from, once one is built
     /// or a `comptime if` spliced ([`Self::prime_registers`]).
     next_register: Option<u32>,
-    /// Each construction the walk met, built once it ends.
+    /// Each construction met, built once the walk ends.
     constructions: Vec<Built>,
+    /// Each construction the walk of the body or clone it is in has met,
+    /// minted once that walk ends ([`Self::mint_constructions`]).
+    pending: Vec<Pending>,
+}
+
+/// A constant `mono` builds at run time, met by the walk, whose
+/// construction waits for the walk of its body or clone to end, as `mono`
+/// builds a body's after the loops it unrolls and a clone's after the
+/// loops nested in it.
+struct Pending {
+    constant: ParamConstantOp,
+    /// The constant's closed value and the type it is read at.
+    value: (Const, Ty),
+    bindings: Bindings,
 }
 
 /// The construction `mono` builds in place of a constant
@@ -742,6 +763,8 @@ impl Instantiation<'_, '_, '_, '_> {
                 }
             };
         self.walk(instance, bindings)?;
+        let pending = std::mem::take(&mut self.pending);
+        self.mint_constructions(pending)?;
         if self.refusals.is_empty() {
             self.build_constructions();
         }
@@ -1082,6 +1105,11 @@ impl Instantiation<'_, '_, '_, '_> {
                         break;
                     }
                 }
+                Site::ComptimeFor(op) => {
+                    if self.process_comptime_for(op, bindings)? == Flow::Ends {
+                        break;
+                    }
+                }
                 Site::Shuffle(shuffle) => {
                     if self.process_shuffle(shuffle, bindings)? {
                         self.process_attributes(inner, bindings)?;
@@ -1096,15 +1124,6 @@ impl Instantiation<'_, '_, '_, '_> {
                     self.process_attributes(inner, bindings)?;
                 }
                 Site::Lifecycle(site) => self.lifecycle.push(site),
-                // What follows an unrolled `comptime for` that may leave
-                // is undecided too: an iteration that leaves ends the
-                // block, which `mono` then never elaborates.
-                Site::Refused(construct @ Construct::ComptimeFor, detail) => {
-                    self.refuse(construct, detail);
-                    if may_leave(self.ctx, inner) {
-                        break;
-                    }
-                }
                 Site::Refused(construct, detail) => self.refuse(construct, detail),
             }
         }
@@ -1313,8 +1332,15 @@ impl Instantiation<'_, '_, '_, '_> {
             Ok(Some(k)) => k,
         };
         if let Some(ty) = &ty
-            && self.construct_constant(constant, (&k, ty), bindings)?
+            && Specializer::constructs_constant(&k, ty)
+            && value_register(self.ctx, result).is_ok()
         {
+            self.prime_registers(constant.get_operation());
+            self.pending.push(Pending {
+                constant,
+                value: (k, ty.clone()),
+                bindings: bindings.clone(),
+            });
             return Ok(false);
         }
         match import_constant(self.ctx, &k, result_type) {
@@ -1335,22 +1361,38 @@ impl Instantiation<'_, '_, '_, '_> {
         }
     }
 
-    /// Whether the closed `k` of `constant`, read at the type `ty`, is
-    /// built at run time, as `mono` builds a reflected name list read at an
-    /// `Array` ([`Specializer::construct_constant`]): its construction,
-    /// over registers past the instance's own, waits for the walk to end
-    /// ([`Self::build_constructions`]). A construction whose call binds as
-    /// no direct call the elaborator makes is refused, as that call is.
+    /// Mint each of the constructions `pending` in turn, as `mono` builds a
+    /// reflected name list read at an `Array`
+    /// ([`Specializer::construct_constant`]) once the walk of the body or
+    /// clone that holds it ends: over registers past the instance's count,
+    /// each call it makes bound and its instance demanded. Its ops replace
+    /// the constant once the instance's walk ends
+    /// ([`Self::build_constructions`]).
+    fn mint_constructions(&mut self, pending: Vec<Pending>) -> Result<(), MonoError> {
+        for Pending {
+            constant,
+            value: (k, ty),
+            bindings,
+        } in pending
+        {
+            self.construct_constant(constant, (&k, &ty), &bindings)?;
+        }
+        Ok(())
+    }
+
+    /// Mint the construction of the closed `k` of `constant`, read at the
+    /// type `ty`. A construction whose call binds as no direct call the
+    /// elaborator makes is refused, as that call is.
     fn construct_constant(
         &mut self,
         constant: ParamConstantOp,
         (k, ty): (&Const, &Ty),
         bindings: &Bindings,
-    ) -> Result<bool, MonoError> {
+    ) -> Result<(), MonoError> {
         let ctx = &*self.ctx;
         let result = constant.get_result(ctx);
         let Ok(dest) = value_register(ctx, result) else {
-            return Ok(false);
+            return Ok(());
         };
         self.prime_registers(constant.get_operation());
         let first_register = self.next_register.unwrap_or(0);
@@ -1374,9 +1416,8 @@ impl Instantiation<'_, '_, '_, '_> {
         match construction {
             Err((construct, detail)) => {
                 self.refuse(construct, format!("constructing `{ty}`: {detail}"));
-                Ok(true)
             }
-            Ok(None) => Ok(false),
+            Ok(None) => {}
             Ok(Some(Construction::Built { fragment, callees })) => {
                 self.next_register = Some(fragment.n_regs);
                 self.constructions.push(Built {
@@ -1385,16 +1426,15 @@ impl Instantiation<'_, '_, '_, '_> {
                     fragment,
                     callees,
                 });
-                Ok(true)
             }
             Ok(Some(Construction::Unbound { callee, .. })) => {
                 self.refuse(
                     Construct::CallRemovedArgument,
                     format!("`kgen.call` of `{callee}` constructing `{ty}`"),
                 );
-                Ok(true)
             }
         }
+        Ok(())
     }
 
     /// Build each construction the walk met in place of its constant, as
@@ -2010,8 +2050,9 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Close the property constant of `op` an instance answers as a value,
-    /// as `mono`'s `close_property` closes a `pop.array_get`'s or a
-    /// `pop.array_replace`'s index and a `kgen.source_loc`'s inline count:
+    /// as `mono`'s `close_property` closes a `pop.array_get`'s, a
+    /// `pop.array_replace`'s, or a `kgen.struct_extract`'s index and a
+    /// `kgen.source_loc`'s inline count:
     /// a parameter expression, closed or not, is set back as the value it
     /// evaluates to. Answers the property's key, which no other rule
     /// closes, when `op` has one.
@@ -2027,6 +2068,8 @@ impl Instantiation<'_, '_, '_, '_> {
             (ATTR_KEY_INDEX.clone(), replace.index(ctx))
         } else if let Some(source) = Operation::get_op::<SourceLocOp>(op, ctx) {
             (ATTR_KEY_INLINE_COUNT.clone(), source.inline_count(ctx))
+        } else if let Some(extract) = Operation::get_op::<StructExtractOp>(op, ctx) {
+            (ATTR_KEY_INDEX.clone(), extract.index(ctx))
         } else {
             return Ok(None);
         };
@@ -2065,6 +2108,8 @@ impl Instantiation<'_, '_, '_, '_> {
                     replace.set_index(ctx, constant);
                 } else if let Some(source) = Operation::get_op::<SourceLocOp>(op, ctx) {
                     source.set_inline_count(ctx, constant);
+                } else if let Some(extract) = Operation::get_op::<StructExtractOp>(op, ctx) {
+                    extract.set_index(ctx, constant);
                 }
             }
             Err(error) => {
@@ -2500,6 +2545,8 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         | "hlcf.unreachable"
         | "hlcf.return"
         | "hlcf.comptime_yield"
+        | "hlcf.comptime_for_break"
+        | "hlcf.comptime_for_continue"
         | "lit.try"
         | "lit.try_yield"
         | "lit.try_raise"
@@ -2556,9 +2603,8 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Shuffle),
         "hlcf.comptime_if" => Operation::get_op::<ComptimeIfOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::ComptimeIf),
-        "hlcf.comptime_for" | "hlcf.comptime_for_break" | "hlcf.comptime_for_continue" => {
-            refused(Construct::ComptimeFor)
-        }
+        "hlcf.comptime_for" => Operation::get_op::<ComptimeForOp>(op, ctx)
+            .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::ComptimeFor),
         "kgen.param_assert" => Operation::get_op::<ParamAssertOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Assert),
         "kgen.rebind" => refused(Construct::Rebind),

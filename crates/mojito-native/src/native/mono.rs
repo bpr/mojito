@@ -641,6 +641,11 @@ pub(in crate::native) struct Specializer<'a> {
     /// ([`Specializer::discover_struct_stack`]).
     #[cfg(feature = "dialect")]
     discoveries: HashMap<String, DiscoveryWork>,
+    /// The units of fuel the unrolls have spent, which a `comptime for`'s
+    /// trip a blocker stopped gives back before it is stepped again
+    /// ([`Specializer::comptime_for_iterators`]).
+    #[cfg(feature = "dialect")]
+    unroll_spent: usize,
 }
 
 /// The work a struct discovery has left: each type beside whether a value

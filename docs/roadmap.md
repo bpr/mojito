@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3318**.
+Next free ID: **R3320**.
 
 ## Ordered Work
 
@@ -1305,27 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3317 The elaborator over `kgen.func` refuses a `comptime for`**
-
-  Slice W1.20b of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `unroll.rs` in `crates/mojito-native/src/native/mono`,
-    and of upstream's `processComptimeForOp` and `simplifyParamForLoop`
-    (`Elaborator.cpp:1249`, `:1182`).
-  - Every header is the application of the lifted `__iter__` function and
-    of the `paramfor_*` stubs, which only running answers.
-  - W1.20's census: 1,922 instances hold one in 627 fixtures, the last
-    refusal left in 10.
-  - Each iteration's clone is walked under its bindings, so W1.20's walk
-    decides its `comptime if`s and assertions.
-  - The main risk is register naming: the census compares registers, so
-    each clone must name the values it defines in the order `mono` mints
-    them (`defined_registers` from the function's count up, nested clones
-    next, the iteration loop's results last).
-  - Done when every accepted instance of the corpus still exports to
-    `mono`'s text and none is refused for `comptime-for`.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3245 The elaborator over `kgen.func` refuses a call through a
   trait's requirement and a `rebind`**
 
@@ -1337,6 +1316,19 @@ track.
   - A call passing a subscript's index in a register
     (`call-param-register`) is refused here too; no corpus program
     reaches one yet.
+  - Every `comptime for` header reaches this slice's constructs: the
+    `paramfor_*` stubs call through a witness, and each lifted `__iter__`
+    holds a `rebind`. So W1.20b's unroller (R3317) unrolls no corpus loop
+    until this lands, and every loop is refused as `application-refused`.
+  - Probe: run the census once this lands. R3317 checked the unroller's
+    clones against `mono`'s text only with `mono` building the headers'
+    fragment members, an experiment it did not keep: 3,273 loops
+    unrolled across the corpus and no clone differed from `mono`'s (the
+    one mismatch was R3248's function symbol in a global constant).
+  - Probe: replace `elaborating_runs_a_comptime_fors_header`
+    (`tests/dialect_test.rs`) with a like-`mono` test over
+    `target/probes/r3317/p1.mojo` and `p2.mojo`, which elaborate whole
+    in that experiment.
   - Done when `benchmarks/compile/trait_defaults.mojo` elaborates to
     `mono`'s text.
   - Depends on R3243 (W1.19).
@@ -1364,6 +1356,17 @@ track.
   - W1.17's census: 40 instances hold an indirect call, 27 a nested call,
     27 a function value, and 8 a closure. A nested call is the last
     refusal left in 1 fixture.
+  - A body nested in a `comptime for`'s region is a generator over the
+    loop's binder, so each unrolled clone binds its calls, closures, and
+    function values of it under its own iteration (`mono`'s
+    `instantiate_region_references` and `region_generator_slots`). The
+    elaborator's unroller (`elaborate/unroll.rs`) refuses them as above
+    instead (found while landing R3317, 2026-12-18).
+  - Probe: a function symbol inside a `pop.global_constant`'s array value
+    keeps its generator's name where `mono` names the instance
+    (`assets/ok/callable_param_specialized_function.mojo`,
+    `global_constant$mono$…twice…`). It is neither refused nor renamed;
+    R3317's experiment with running headers reached it.
   - Done when the closure fixtures elaborate to `mono`'s text.
   - Depends on R3243 (W1.19).
   - Model: Fable, Planned.
@@ -1380,6 +1383,13 @@ track.
   - W1.17's census found no plain instance refused for a removed argument
     or a forwarded one, and 800 parametric instances of a generator
     without its unused arguments. The slice stays last.
+  - A removed argument's forwarded operand is fresh in each `comptime for`
+    clone (`mono`'s `FrameTables::dangling` in `unroll.rs`), which the
+    elaborator's unroller does not mint yet. Such instances are refused
+    as `callee-removed-forwards` today.
+  - An elaboration failure past a failing block assertion reports the
+    assertion (`failure::failed_block_assert`, called by `mono`'s
+    `elaborate_comptime_ops`).
   - Done when no chosen fixture is refused and each failing one reports what
     `mono` reports.
   - Depends on R3244 (W1.20), R3317 (W1.20b), R3245 (W1.21), R3247
@@ -10802,6 +10812,25 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3318 A `comptime for` whose iterations fail two assertions reports
+  the first, where the pin reports the last**
+
+  Upstream's `processComptimeForOp` clones every iteration, then pushes
+  one work item per clone, which `processImplNode` takes from the back
+  (`Elaborator.cpp:1549`, `:1662`): the last iteration is elaborated
+  first.
+  - Both copies elaborate each clone as they make it, first to last:
+    `mono`'s `unroll.rs` and the elaborator's `elaborate/unroll.rs`.
+  - Probe: `target/probes/r3317/order.mojo` (pin `constraint failed:
+    third iteration fails`, Mojito `first iteration fails`).
+  - The fix clones every iteration before elaborating any, then
+    elaborates them last to first in both copies. A nested clone mints
+    its registers as its loop is elaborated, so both copies must change
+    together to keep the elaborator's census equal to `mono`.
+  - Found while landing R3317 (2026-12-18).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 ### Mojito-Specific Shortcuts To Move Toward Mojo's Shape
 
 Track: `mojo-shape`.
@@ -12175,6 +12204,14 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     reflection typing (`checker/reflection.rs`), where the pin applies the
     library `len` to the `Array` value; with `field_names()` bundled, both
     arms go (found while landing R1284, 2026-11-09).
+  - Probe: the elaborator over `kgen.func` refuses the construction in a
+    lifted body with no parameter and no allocation, 7 instances in
+    `array_inline_storage_size.mojo`, `comptime_for_value_pack_iterator.mojo`,
+    `list_reflected_fields.mojo`, and `reflection_comptime_for_served.mojo`
+    (`$comptime$names$c0`, `$comptime$main$c0`). `is_lowered_only` does
+    not flag such a body, so `mono` builds the list over variable slots,
+    which `GeneratorModule::import_ops` refuses. A `comptime for` header
+    now demands these members (found while landing R3317, 2026-12-18).
   - Found while landing R789 (2026-10-14).
   - Depends on R324.
   - Model: Fable, Not Planned.
@@ -15251,6 +15288,26 @@ follow-ups the landed producer stages filed come last.
   - Probe: `mojito emit-mir` of `var w = SIMD[DType.int32, 4](5)` and
     `print(w[0])` keeps the `simd.extract` of a constant.
   - Found landing R3230 (2026-12-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3319 `simplifyParamForLoop` counts an iteration loop's breaks
+  by their label, where both copies resolve each break to its loop**
+
+  Upstream counts every `hlcf.break` in an iteration loop's body, at any
+  depth, whose label is the loop's (`Elaborator.cpp:1182`). For the
+  unlabeled iteration loop that is every unlabeled break, a nested
+  loop's included.
+  - `mono`'s `simplify_param_for_loop` counts the breaks
+    `loop_breaks_mut` resolves to the loop, and the elaborator's counts
+    those `hlcf::interfaces::parent_node` resolves to it.
+  - The counts differ only when an iteration holds a loop of its own
+    with an unlabeled break, such as a kept nested iteration loop. Mojito
+    then splices or erases a wrapper loop upstream keeps. Nothing
+    observable changes.
+  - Read from upstream's source, not observed at the pin.
+  - The fix counts by label in both copies.
+  - Found while landing R3317 (2026-12-18).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

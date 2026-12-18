@@ -1479,17 +1479,36 @@ fn elaborates_what_it_accepts_of_a_printing_program_like_mono() {
     }
 }
 
-/// A `comptime for` is refused by name until its iterator's applications
-/// run (W1.20b).
+/// A `comptime for`'s header runs where the walk reaches it: its lifted
+/// `__iter__` is demanded and built as a fragment member, and the loop is
+/// refused only when that member is (its `kgen.rebind` is W1.21's, R3245),
+/// never for the loop itself. The unroller's clones are checked against
+/// `mono`'s text once R3245 lets the headers run.
 #[test]
-fn elaborating_refuses_a_comptime_for() {
-    let elaborated = elaborate_path_like_mono("assets/ok/comptime_for.mojo");
+fn elaborating_runs_a_comptime_fors_header() {
+    let elaborated = elaborate_source_like_mono(
+        "def sum_to[n: Int]() -> Int:\n    var total = 0\n    comptime for i in range(n):\n        total += i\n    return total\n\n\n\
+         def main():\n    var t = sum_to[3]() + sum_to[0]()\n    _ = t\n",
+    );
+    let loops: Vec<_> = elaborated
+        .refused
+        .iter()
+        .filter(|(_, instance)| instance.starts_with("sum_to$mono"))
+        .collect();
+    assert!(!loops.is_empty(), "{:?}", elaborated.refused);
+    assert!(
+        loops
+            .iter()
+            .all(|(construct, _)| *construct == "application-refused"),
+        "{loops:?}"
+    );
     assert!(
         elaborated
             .refused
             .iter()
-            .any(|(refused, instance)| *refused == "comptime-for" && instance == "main"),
-        "comptime-for is refused: {:?}",
+            .any(|(construct, instance)| *construct == "rebind"
+                && instance.starts_with("$comptime$sum_to$c0")),
+        "{:?}",
         elaborated.refused
     );
 }
@@ -1530,8 +1549,8 @@ fn elaborates_comptime_ifs_like_mono() {
 }
 
 /// A fixture's `comptime if`s are decided, none refused as such: what
-/// keeps its `main` from elaborating, a `comptime for` among it (R3317), is
-/// owned by later slices.
+/// keeps its `main` from elaborating, a `comptime for`'s header among it
+/// (R3245), is owned by later slices.
 #[test]
 fn elaborating_takes_a_comptime_ifs_arm() {
     for path in [

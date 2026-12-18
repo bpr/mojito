@@ -17,4 +17,4 @@ pub mod ops;
 pub use ops::ReturnOp;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

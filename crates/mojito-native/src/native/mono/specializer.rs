@@ -85,6 +85,8 @@ impl<'a> Specializer<'a> {
             blocked: None,
             #[cfg(feature = "dialect")]
             discoveries: HashMap::new(),
+            #[cfg(feature = "dialect")]
+            unroll_spent: 0,
         }
     }
 

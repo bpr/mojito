@@ -374,7 +374,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.19 | R3243 (landed 2026-12-18) | Struct instances and their lifecycle members. Landed as: each accepted instance seeds `mono`'s struct discovery with its value types, and the module declares `mono`'s struct instances in place of its templates (`GeneratorModule::declare_structs`); the lifecycle members a body demands are demanded from the summary `mono` takes; each `mojito.value_copy`, `value_move`, and `drop_reg` becomes the call of the member `mono` names, a forward, or an erasure (`transforms::lifecycle_calls`), and a `kgen.variant_create` names its constructor; a call of an instance passing its result in a slot passes one (`lower_arg_conventions::pass_result_slot`). An array index, a variant index, and a source location's inline count close at the instance too. `mono` now trims its register count after retiring a forwarded register. | `collections_many` has no such refusal, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.18 |
 | W1.19b | R3315 (landed 2026-12-18) | A reflected name list read whole at an `Array`: build the list-literal initializer's call in place of the constant. Landed as: `mono` builds the construction (`Specializer::construct_constant`, over `array_display_construction`) over registers past the instance's own, binds each of its calls through `bind_direct_call` and demands its instance, and the elaborator imports its ops in the constant's place once the walk ends (`GeneratorModule::import_ops`). | No `reflected-name-list` refusal is left, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.19 |
 | W1.20 | R3244 (landed 2026-12-18) | Compile-time control flow, closed or symbolic. Landed for `comptime if` as upstream's `processComptimeIfOp`: the walk decides each one it reaches by `mono`'s own test (`Specializer::decide_comptime_if`), walks the taken arm, and splices it where the op stood (`replace_with_region`); an arm that leaves ends the block, whose dead tail's assertions are decided first, as `mono`'s `tail_asserts` judges them. A condition only running decides is refused for W1.22. Every `comptime for` steps its iterator by running applications, so it moved to W1.20b. | The probe instances of symbolic `comptime if`s match `mono`, no `comptime if` is refused but for an application, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.18 |
-| W1.20b | R3317 | `comptime for`, unrolled as `processComptimeForOp` and folded as `simplifyParamForLoop`: each iteration's clone walked under its bindings, its registers named as `mono` mints them. | No `comptime-for` refusal is left, and every accepted instance of the corpus exports to `mono`'s text. | W1.20, W1.22 |
+| W1.20b | R3317 (landed 2026-12-18) | `comptime for`, unrolled as `processComptimeForOp` and folded as `simplifyParamForLoop`: each iteration's clone walked under its bindings, its registers named as `mono` mints them. Landed in `native/elaborate/unroll.rs`: the header's iterators step on `mono`'s trip (`Specializer::comptime_for_iterators`), each iteration clones the body into a loop under the outer `PARAM_FOR_OUTER` loop with its `has_next` arm taken and its exits retargeted, and its values, constructions, and results are named in `mono`'s order (`export::defined_values`). No corpus loop unrolls yet: every header reaches a W1.21 construct, so each is refused as `application-refused` until R3245. | No `comptime-for` refusal is left, and every accepted instance of the corpus exports to `mono`'s text. | W1.20, W1.22 |
 | W1.21 | R3245 | Witness and method calls, conformances, `rebind`, and `pop`/`index` ops over a struct. | `trait_defaults` matches. | W1.19 |
 | W1.22 | R3246 (landed 2026-12-18) | Compile-time applications: every use W1.18 held (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Layout queries already answered, through `mono`'s struct discovery. Fragments are exported to MIR for the VM until W1.30. Landed as upstream's one evaluator with skip-and-revisit: each application runs on `mono`'s `demand_application`, and under `Specializer::elaborating` a fragment member the elaborator has not built, or not yet exported, raises a `mono::Blocker` it answers (building the member, or exporting its body with `export::export_body` into `Specializer::record_body`) before the closing runs again; a member it refused refuses the use as `application-refused`, once the closure past it is built as `mono` builds it. Each closer answers the applications `mono`'s body substitution answers and no others, so no instance `mono` lacks is demanded. | Compile-time evaluation fixtures match (census below). | W1.18 |
 | W1.23 | R3247 | Packs, spreads, and lane gathers. | Variadic fixtures match. | W1.19 |
@@ -679,6 +679,37 @@ What it changes in W1.20b to W1.25:
   spread among them, so W1.23 makes the most fixtures whole.
 - `rebind` grows from 2,859 to 3,181 instances and `operator-on-struct`
   from 869 to 1,419, behind uses that now close.
+
+#### W1.20b's census (2026-12-18)
+
+No `comptime-for` refusal is left. The elaborator accepts 38,956
+instances (26,420 parametric), 438 more than at W1.22, and every accepted
+one still exports to `mono`'s text; 3 fixtures fail at `mono` itself.
+The loops themselves do not unroll yet: each header's `has_next` and
+`next` applications reach the `paramfor_*` stubs, which call through a
+witness, or a lifted `__iter__`, which holds a `rebind`, so every loop is
+refused as `application-refused` (3,878 instances in 952 fixtures, up
+from 1,678 in 653). `rebind` grows from 3,181 to 4,925 instances, behind the
+bodies the headers now reach.
+
+An experiment the change did not keep let `mono` build the headers'
+fragment members. The elaborator then unrolled 3,273 loops and accepted
+40,610 instances (27,999 parametric), and no clone differed from
+`mono`'s. Its one mismatch was a function symbol in a
+`pop.global_constant` array (W1.24, R3248), and it found that a
+`kgen.struct_extract` index needs closing as `mono` closes it, which
+landed with the slice.
+
+Seven construction refusals in 4 fixtures belong to no slice: a
+constant `mono` builds at run time whose builder body only the native
+lowering flags reaches the elaborator as an op import refuses (R900).
+
+What it changes in W1.21 to W1.25:
+
+- W1.21 now carries every `comptime for` in the corpus, and its census
+  checks the unroller's clones (R3245).
+- `call-spread` is still the last refusal in 338 fixtures, so W1.23 still
+  makes the most fixtures whole.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 

@@ -289,6 +289,20 @@ pub fn value_register(ctx: &Context, value: Value) -> Result<u32> {
     )
 }
 
+/// The named values the ops of `block` define, at any depth, in the order
+/// MIR's `defined_registers` lists the registers they stand for.
+///
+/// Each op gives its results, a raising op's flag last; then the entry
+/// arguments of its regions; then the ops those regions hold, regions in
+/// MIR's order ([`mir_regions`]). A value named after no register, such as
+/// an argument of the `else` a `lit.try` does not have, is left out.
+pub fn defined_values(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Value> {
+    let mut values = Vec::new();
+    push_defined_values(ctx, block, &mut values);
+    values.retain(|value| value_register(ctx, *value).is_ok());
+    values
+}
+
 /// The MIR instruction a scalar op stands for.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ScalarForm {
@@ -1944,6 +1958,66 @@ impl BodyExport<'_> {
                 Operation::get_opid(op, ctx)
             );
         })
+    }
+}
+
+/// Push the values [`defined_values`] lists of `block` onto `out`, named
+/// or not.
+fn push_defined_values(ctx: &Context, block: Ptr<BasicBlock>, out: &mut Vec<Value>) {
+    let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
+    for op in ops {
+        let results: Vec<Value> = op.deref(ctx).results().collect();
+        let dynamic = Operation::get_op_dyn(op, ctx);
+        let raises = pliron::op::op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())
+            .is_some_and(|edge| edge.raises(ctx));
+        match results.split_first() {
+            Some((flag, values)) if raises => {
+                out.extend_from_slice(values);
+                out.push(*flag);
+            }
+            _ => out.extend(results),
+        }
+        let regions = mir_regions(ctx, op);
+        for &region in &regions {
+            if let Some(entry) = region.deref(ctx).get_head() {
+                out.extend(entry.deref(ctx).arguments());
+            }
+        }
+        for region in regions {
+            let blocks: Vec<Ptr<BasicBlock>> = region.deref(ctx).iter(ctx).collect();
+            for inner in blocks {
+                push_defined_values(ctx, inner, out);
+            }
+        }
+    }
+}
+
+/// The regions of `op` in the order MIR lists its instruction's blocks
+/// (`instruction_regions_mut`): an `hlcf.if`'s `then`, its elifs'
+/// condition and `then` regions, then its `else`; an `hlcf.match`'s cases,
+/// then its `else`; a `lit.try`'s body, its handlers, then its `else`.
+/// Every other op's regions keep their order.
+fn mir_regions(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<pliron::region::Region>> {
+    let regions: Vec<_> = op.deref(ctx).regions().collect();
+    if regions.is_empty() {
+        return regions;
+    }
+    if Operation::is_op::<IfOp>(op, ctx) {
+        let mut ordered = vec![regions[0]];
+        ordered.extend(regions.iter().skip(2).copied());
+        ordered.push(regions[1]);
+        ordered
+    } else if Operation::is_op::<MatchOp>(op, ctx) {
+        let mut ordered = regions[1..].to_vec();
+        ordered.push(regions[0]);
+        ordered
+    } else if Operation::is_op::<TryOp>(op, ctx) && regions.len() > FIRST_HANDLER_REGION {
+        let mut ordered = vec![regions[TRY_REGION]];
+        ordered.extend(regions[FIRST_HANDLER_REGION..].iter().copied());
+        ordered.push(regions[ELSE_REGION]);
+        ordered
+    } else {
+        regions
     }
 }
 

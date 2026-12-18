@@ -21,6 +21,7 @@ use super::specializer::{
 };
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_checked::checked::ComptimeSequence;
 use mojito_types::types::{FieldIndex, LaneMask, VariantIndex};
 
 /// Who builds the instances a compile-time application's fragment runs
@@ -782,6 +783,73 @@ impl Specializer<'_> {
             }
             Ok(None)
         })
+    }
+
+    /// The iterators the `comptime for` of `template` binding `binder` over
+    /// `source` steps to under the instance `bindings` stand for, as
+    /// `mono`'s unroll steps them ([`Specializer::trip_elements`]): each
+    /// iterator its `has_next` test accepts, then the exhausted one.
+    ///
+    /// A trip a blocker stops gives back the unroll fuel it spent, so the
+    /// trip stepped again once the blocker is answered spends what `mono`'s
+    /// one trip spends; the applications it ran stay answered.
+    ///
+    /// # Errors
+    ///
+    /// A header the instance does not decide, a `has_next` that is no
+    /// `Bool`, or an unroll past the compile-time fuel.
+    pub(in crate::native) fn comptime_for_iterators(
+        &mut self,
+        template: &str,
+        binder: &ParamRef,
+        source: &ComptimeSequence,
+        bindings: &Bindings,
+    ) -> Result<Closed<Vec<CtValue>>, MonoError> {
+        let bindings = self.instance_bindings(bindings);
+        let spent = self.unroll_spent;
+        let iterators =
+            self.closing(|this| this.trip_elements(template, binder, source, &bindings))?;
+        if matches!(iterators, Closed::Blocked(_)) {
+            self.fuel += self.unroll_spent - spent;
+            self.unroll_spent = spent;
+        }
+        Ok(iterators)
+    }
+
+    /// `bindings` with the `comptime for` binder `binder` bound to one
+    /// iteration's `iterator`, as `mono` binds each clone of the body.
+    pub(in crate::native) fn iteration_bindings(
+        bindings: &Bindings,
+        binder: &ParamRef,
+        iterator: CtValue,
+    ) -> Bindings {
+        let mut iteration = bindings.clone();
+        iteration.bind_constant(binder.clone(), iterator);
+        iteration
+    }
+
+    /// Run the element application `element` of the `comptime for` of
+    /// `template` under one iteration's bindings, as `mono` answers it
+    /// before a clone that takes the suite reads it
+    /// ([`Specializer::answer_element`]).
+    ///
+    /// # Errors
+    ///
+    /// The application's failure.
+    pub(in crate::native) fn answer_comptime_for_element(
+        &mut self,
+        template: &str,
+        element: &ParamExpr,
+        iteration: &Bindings,
+    ) -> Result<Closed<()>, MonoError> {
+        let iteration = self.instance_bindings(iteration);
+        self.closing(|this| this.answer_element(template, element, &iteration))
+    }
+
+    /// Whether `mono` builds the closed constant `k`, read at the type
+    /// `ty`, at run time ([`Self::construct_constant`]).
+    pub(in crate::native) fn constructs_constant(k: &Const, ty: &Ty) -> bool {
+        constructed_parameter_constant(k, ty).is_some()
     }
 
     /// The facts of a direct call of `callee` in `template` closed under
