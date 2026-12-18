@@ -1362,6 +1362,17 @@ pub fn trim_registers(function: &mut MirFunction) {
     function.body = body;
 }
 
+/// Count only the registers `function` names.
+///
+/// It drops the types and spans of the registers it no longer defines
+/// ([`retire_unnamed_registers`]), then trims its count
+/// ([`trim_registers`]), as a function op's values are the ones its ops
+/// define: the next register made is one past the highest it names.
+pub fn settle_registers(function: &mut MirFunction) {
+    retire_unnamed_registers(function);
+    trim_registers(function);
+}
+
 /// Remove the parameter slots `retired`, none still addressed, from
 /// `function`, as [`retire_slots`] removes a local.
 ///

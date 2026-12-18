@@ -12,7 +12,9 @@
 //! ops, and over its `kgen.generator` ops when upstream nests the pass on
 //! those too, as `dialect_pass::<pass>::<case>`, against the same
 //! `.expected`, and each case of the inliner's directory is priced on both
-//! copies as `dialect_price::<pass>::<case>`. See `tests/mir_passes/README.md`.
+//! copies as `dialect_price::<pass>::<case>`; an inliner case listed in
+//! `SPLICE_NEEDS_REGIONS` must differ there until R3236. See
+//! `tests/mir_passes/README.md`.
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use mojito::analysis::{Pass, opt, pass_named};
@@ -173,7 +175,6 @@ mod dialect {
     /// The pass directories no pass over `kgen.func` answers. A pass that
     /// is ported leaves the list.
     const NOT_PORTED: &[&str] = &[
-        "automatic-inline",
         "elaborate-drops",
         "eliminate-dead-symbols",
         "eliminate-duplicate-functions",
@@ -187,11 +188,38 @@ mod dialect {
     /// both sides: the inliner's, which prices each callee.
     const PRICED: &[&str] = &["automatic-inline"];
 
+    /// The `automatic-inline` cases whose MIR splice takes a callee with a
+    /// region, an early return, or a raise, which the dialects' splice
+    /// (`transforms::inlining_utils`) keeps as a call: each must differ
+    /// from MIR's, and R3236 empties the list.
+    const SPLICE_NEEDS_REGIONS: &[&str] = &[
+        "automatic_callee_keeps_its_locations",
+        "lowered_bindings",
+        "lowered_small_recursive_and_no_inline",
+        "small_recursive_and_no_inline",
+    ];
+
     /// One trial for each of `cases` a pass over `kgen.func` answers, and a
     /// guard that every other directory is in [`NOT_PORTED`].
     pub fn trials(cases: &[(String, PathBuf)]) -> Vec<Trial> {
         let passes: Vec<String> = cases.iter().map(|(pass, _)| pass.clone()).collect();
-        let mut trials = vec![Trial::test("dialect_pass::guard", move || {
+        let inliner_cases: Vec<String> = cases
+            .iter()
+            .filter(|(pass, _)| pass == "automatic-inline")
+            .map(|(_, path)| path.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let mut trials = vec![Trial::test("dialect_pass::splice_guard", move || {
+            match SPLICE_NEEDS_REGIONS
+                .iter()
+                .find(|case| !inliner_cases.iter().any(|held| held == *case))
+            {
+                Some(case) => Err(Failed::from(format!(
+                    "`{case}` is no `automatic-inline` case; delete its `SPLICE_NEEDS_REGIONS` row"
+                ))),
+                None => Ok(()),
+            }
+        })];
+        trials.push(Trial::test("dialect_pass::guard", move || {
             let ported = |pass: &str| transforms::pass_named(pass).is_some();
             let unlisted = passes
                 .iter()
@@ -213,7 +241,7 @@ mod dialect {
                 ))),
                 (None, None) => Ok(()),
             }
-        })];
+        }));
         for (pass, path) in cases {
             if PRICED.contains(&pass.as_str()) {
                 let path = path.clone();
@@ -230,9 +258,17 @@ mod dialect {
             }
             let (pass, path) = (pass.clone(), path.clone());
             let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let listed =
+                pass == "automatic-inline" && SPLICE_NEEDS_REGIONS.contains(&stem.as_str());
             trials.push(Trial::test(
                 format!("dialect_pass::{pass}::{stem}"),
-                move || run_case(&pass, &path),
+                move || match (run_case(&pass, &path), listed) {
+                    (Ok(()), true) => Err(Failed::from(format!(
+                        "`{stem}` now matches; delete its `SPLICE_NEEDS_REGIONS` row"
+                    ))),
+                    (Err(_), true) => Ok(()),
+                    (result, false) => result,
+                },
             ));
         }
         trials

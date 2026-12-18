@@ -10155,7 +10155,18 @@ the lowering through the dialects runs them once the inliner moves to the
 ops. The inliner's price has a copy over a `kgen.func`
 (`mojito_dialect::transforms::inline_cost`, R3235), and both copies ask
 `mir::inline_cost` what a type, a constant, or a count costs, so a callee
-costs the same on either.
+costs the same on either. `automatic-inline` itself has a copy over
+`kgen.func` ops (`mojito_dialect::transforms::automatic_inline`, R3303):
+both copies walk one bottom-up order (`mir::call_graph::bottom_up`), and
+the dialects' splice (`transforms::inlining_utils`, upstream's
+`inlineRegion`) takes a straight-line callee, binding its entry by the
+rules MIR's splice reads (`mir::splice`); a callee with a region, an early
+return, or a raise keeps its call there until R3236. After elaboration
+MIR's splice takes a direct `call` alone, as upstream's call graph holds no
+other edge, and adds nothing upstream's `inlineRegion` does not; each body
+counts only the registers it names before the splices and before each
+nested pass (`mir::settle_registers`), so the two copies number what they
+make alike.
 - **Hoisting invariants.** `hoist-trivial-invariants`
   (`analysis/hoist_trivial_invariants.rs`) is upstream's
   `HoistTrivialInvariants`: walking outside in, each instruction directly

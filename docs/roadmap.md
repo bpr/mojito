@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3304**.
+Next free ID: **R3305**.
 
 ## Ordered Work
 
@@ -1315,39 +1315,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3303 The inliner's call-graph walk and its splice of a straight-line
-  callee run on MIR alone**
-
-  Slice W1.11b of `docs/pliron-backend-pivot-plan.md`, slices 6 to 11 of the
-  R3235 plan.
-  - Move `bottom_up_order`'s walk of strongly connected components
-    (`pre_elaboration.rs`) into `mojito-mir`, so both copies share it.
-  - Port upstream's `inlineRegion` (`InliningUtils.cpp`) as
-    `transforms/inlining_utils.rs`. It builds an `hlcf.loop` labeled
-    `inlined_cf_scope`, clones each op of the callee's one block with
-    `clone_operation` through an `IrMapping` seeded with the call's
-    operands, rewrites each `hlcf.return` as an `hlcf.break`, and folds a
-    single-exit scope (`foldTrivialLoop`).
-  - Do not clone with `clone_region_into`: it maps the block's arguments
-    afresh over the seed, which is upstream's `takeBody` path.
-  - Port `AutomaticInline` as `transforms/automatic_inline.rs`: the walk,
-    `canInlineCallee`, `shouldInlineCallee` over
-    `transforms::inline_cost`, and the nested pipeline of the 13 ported
-    passes.
-  - MIR's concrete splice takes a direct `call` only, since upstream's call
-    graph holds no other edge.
-  - The harness lists by name each `tests/mir_passes/automatic-inline` case
-    whose splice needs a region, an early return, or an error edge. R3236
-    (W1.12) empties the list.
-  - `ref_result_pointer_binder_inlined` holds a generic body, which
-    `automatic-inline` never meets. Give its point a concrete case, or move
-    it to a directory whose pass runs before elaboration.
-  - Upstream's `AutomaticInline` erases a function inlined at every call site
-    (`isFunctionDead`), and neither copy does. Add that to R3237.
-  - Done when every case not on the list matches through the dialects.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3236 The inliner's splice of a callee with regions, early returns,
   or a raise runs on MIR alone**
 
@@ -1356,6 +1323,18 @@ track.
     `crates/mojito-analysis/src/analysis/inline_parametric/splice.rs`:
     region callees, the single-exit scope an early return needs, and the
     edges of a raising callee.
+  - The dialects' splice (`transforms/inlining_utils.rs`) keeps the call
+    for each of these, where MIR's splices it:
+    - a callee whose block holds a region op, or whose `hlcf.return` does
+      not end it;
+    - a raising call, and a callee with an error slot;
+    - a callee that forwards to removed arguments (`removed_args` in its
+      `mojito.body`), and a call passing compile-time registers;
+    - a callee returning a value whose return carries none, which MIR's
+      splice makes `hlcf.unreachable`.
+  - Empty `SPLICE_NEEDS_REGIONS` (`tests/mir_pass_test.rs`): its four cases
+    splice a callee holding an `if` (`fact`) or a raising callee
+    (`checked`).
   - Done when every `tests/mir_passes/automatic-inline` case is spliced
     alike, with no list left.
   - Depends on R3303 (W1.11b).
@@ -1367,13 +1346,26 @@ track.
   Slice W1.13 of `docs/pliron-backend-pivot-plan.md`.
   - Port `always-inline` from
     `crates/mojito-analysis/src/analysis/automatic_inline.rs`, which runs in
-    `automatic-inline`'s place with the pre-elaboration passes off. R3303
-    (W1.11b) ports the walk and the nested pipeline.
+    `automatic-inline`'s place with the pre-elaboration passes off. The
+    walk and the nested pipeline are ported
+    (`crates/mojito-dialect/src/transforms/automatic_inline.rs`).
   - Record the heap peak and the pass's time on `trait_defaults` ×16 in
     `docs/notes/dialect-lowering.md`. Pliron's op arena doubles at 262,144
     ops, and that input already peaks near 249,000.
   - If the arena doubles, take upstream's order of work first, which drops
     each dead instance before the inliner.
+  - Upstream's `AutomaticInline` erases each function that is not exported
+    and is inlined at every call site or unreachable (`isFunctionDead`),
+    unless a non-call user names it (`collectNonCallReferencedSymbols`).
+    Neither copy does.
+  - `always-inline`'s MIR splice still splices non-direct calls, names
+    spliced lifecycles, and records fresh splices, which `automatic-inline`'s
+    stopped doing. Census the mandatory pipeline's input, then drop the
+    three for `Admission::Mandatory` too.
+  - In a module imported for the lowering, the dialects' splice takes a
+    `kgen.source_loc`'s new site from the call's result span, which that
+    import does not keep. Check `reflection_source_location` and its kin
+    print alike once the import moves above the inliner.
   - Done when its 13 cases match through the dialects and the import sits
     above it, with the object files unchanged.
   - Depends on R3236 (W1.12).
@@ -10968,6 +10960,33 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
+
+- [ ] **R3304 `automatic-inline` refuses an always-inline callee in the
+  caller's own cycle, which upstream inlines**
+
+  Upstream's `canInlineCallee` admits an always-inline callee (`Always`,
+  `AlwaysNoDebug`, `AlwaysBuiltin`) before it looks at components, and
+  requires any other callee to be `reachable` from a root.
+  - Both copies refuse every callee in the caller's strongly connected
+    component (`Cycles::CallerComponent` on MIR, `CallGraph::readable` in
+    `crates/mojito-dialect/src/transforms/automatic_inline.rs`).
+  - A sample of 594 `assets/ok` fixtures holds 390 such calls in 195
+    programs, all from `std.builtin.format.int._write_int$mono…` to the
+    two `std.span._BoundsMessage.write$mono…` instances, which are
+    `@always_inline("nodebug")`.
+  - The fix takes upstream's order of rules in the shared walk
+    (`mojito_mir::mir::call_graph`), and walks a component's always-inline
+    members before the members that call them, as upstream's
+    `doneInlining` waits order them.
+  - `reachable` goes in beside it, its roots the functions no call names
+    and the exported ones: the same sample has no function it leaves out.
+  - Both copies change together, and `tests/mir_passes/automatic-inline`
+    gains a case of a cycle through an always-inline callee.
+  - Code changes in about a third of programs: record `--timings` on
+    `hello_world`, `dict_methods_growth`, and `string_format_declared`
+    before and after.
+  - Depends on nothing.
+  - Model: Opus, Planned.
 
 - [ ] **R867 A conditional's literal arm reaches its carrier
   unmaterialized**

@@ -11,6 +11,7 @@
 //! A pass upstream nests on a function runs on each `kgen.generator` and
 //! `kgen.func` alike ([`on_each_function`]).
 
+pub mod automatic_inline;
 pub mod callees;
 pub mod canonicalize;
 pub mod control_flow_utils;
@@ -20,6 +21,7 @@ pub mod eliminate_dead_symbols;
 pub mod fold_utils;
 pub mod hoist_trivial_invariants;
 pub mod inline_cost;
+pub mod inlining_utils;
 pub mod mem_2_reg;
 pub mod pointer_uses;
 pub mod sccp;
@@ -42,6 +44,7 @@ use mojito_mir::mir::MODULE_INITIALIZER;
 
 use crate::kgen::ops::{FunctionLikeInterface, Signature};
 
+use automatic_inline::AutomaticInlinePass;
 use callees::Callees;
 use canonicalize::CanonicalizePass;
 use cse::CsePass;
@@ -130,6 +133,11 @@ impl Guard for OptimizedFunction {
 /// Upstream spells both of `eliminate-dead-symbols`' runs alike; the name
 /// here says which of the two MIR registers it is.
 const REGISTERED: &[RegisteredPass] = &[
+    RegisteredPass {
+        name: automatic_inline::PASS_NAME,
+        build: |_| Box::new(AutomaticInlinePass),
+        generators: false,
+    },
     RegisteredPass {
         name: canonicalize::PASS_NAME,
         build: |_| Box::new(on_each_function(CanonicalizePass)),

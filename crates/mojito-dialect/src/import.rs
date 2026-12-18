@@ -287,6 +287,16 @@ pub fn register_name(reg: u32) -> Identifier {
     Legaliser::default().legalise(&format!("r{reg}"))
 }
 
+/// The op a `pointer.convert` of `value` to `ty` is: `lit.ref_to_pointer`
+/// from a reference to its own pointer, `mojito.pointer_convert` otherwise.
+pub fn pointer_conversion(ctx: &mut Context, value: Value, ty: TypeHandle) -> Ptr<Operation> {
+    if is_reference_pointer(ctx, value.get_type(ctx), ty) {
+        RefToPointerOp::new(ctx, value, ty).get_operation()
+    } else {
+        PointerConvertOp::new(ctx, value, ty).get_operation()
+    }
+}
+
 /// What an imported module keeps of MIR's spans and register numbers.
 #[derive(Clone, Copy)]
 enum Detail<'a> {
@@ -1934,12 +1944,7 @@ fn import_memory_instruction(
         MirInstr::PointerConvert { dest, value } => {
             let ty = typed(ctx, dest)?;
             let value = body.operand(*value)?;
-            let op = if is_reference_pointer(ctx, value.get_type(ctx), ty) {
-                RefToPointerOp::new(ctx, value, ty).get_operation()
-            } else {
-                PointerConvertOp::new(ctx, value, ty).get_operation()
-            };
-            (op, dest)
+            (pointer_conversion(ctx, value, ty), dest)
         }
         other => return input_err_noloc!("{}", body.refusal(other)),
     };

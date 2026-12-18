@@ -32,7 +32,7 @@
 //! follows the call and leaves by its own raise alone ([`raised_in_place`]).
 //!
 //! An operand whose type is not the parameter's as a load or store sees
-//! it ([`accessible_as`]) keeps the call.
+//! it ([`mojito_mir::mir::verify::accessible_as`]) keeps the call.
 //!
 //! An erased instance (`Layout[_REMOVED_ARG]`) the call binds a parameter
 //! or the result to an instance of the caller's (`Layout[UInt8]`) is that
@@ -95,7 +95,7 @@ use mojito_mir::mir::inline_cost::{
     RAISING_CALL_COST, TRY_COST, constant_key, empty_reference_array, exits_cost, is_address,
     owned_temporary_cost, struct_create_cost,
 };
-use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
+use mojito_mir::mir::splice::stored_ty;
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor, walk_instruction};
 use mojito_mir::mir::{
@@ -106,11 +106,10 @@ use mojito_mir::mir::{
     parameter_bindings, passes_receiver, removed_call_operands, subscript_read_call,
     subscript_store_call, terminator_regs, terminator_regs_mut,
 };
-use mojito_types::param_expr::{ParamError, ParamExpr, ParamId, ParamRef};
+use mojito_types::param_expr::{ParamId, ParamRef};
 use mojito_types::types::{
-    FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, TyRewrite, VariantIndex, erase_origins,
-    is_operand_verification_message, is_symbolic, mentions, nominal_parts, referenced_binders,
-    rewrite_ty, struct_template,
+    FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, VariantIndex, erase_origins,
+    is_operand_verification_message, is_symbolic, nominal_parts, referenced_binders,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -164,6 +163,11 @@ pub(super) fn inline_call(
 ) -> Option<usize> {
     if matches!(block.instrs[index].instr, MirInstr::Call { .. }) {
         return inline_direct_call(function, block, index, pass, caller);
+    }
+    // Upstream's call graph after elaboration holds a `kgen.call` edge and
+    // no other: `AutomaticInline` splices nothing but a direct call.
+    if matches!(pass.2, Admission::Automatic { .. }) {
+        return None;
     }
     let regs = function.n_regs;
     let call = direct_call(function, &block.instrs[index], pass.0, caller.2)?;
@@ -538,7 +542,10 @@ fn inline_direct_call(
         _ => {}
     }
     resumed.append(&mut after);
-    function.fresh_splices.push(splice);
+    // Only the price before elaboration reads a fresh splice.
+    if !matches!(admission, Admission::Automatic { .. }) {
+        function.fresh_splices.push(splice);
+    }
     Some(splice_region(
         function,
         block,
@@ -821,57 +828,29 @@ fn constant_keys(block: &MirBlock, out: &mut Vec<String>) {
     }
 }
 
-/// How the splice binds one entry register of a callee.
-enum EntryBinding {
-    /// The caller's allocation for an initializer's result.
-    Out,
-    /// The operand itself.
-    Operand(Reg),
-    /// The address the operand holds, converted to the parameter's type.
-    Converted(Reg),
-    /// A fresh allocation of the caller's, which the owned operand is
-    /// stored into.
-    Stored(Reg),
-}
+/// How the splice binds one entry register of a callee, to a register of
+/// the caller's.
+type EntryBinding = mojito_mir::mir::splice::EntryBinding<Reg>;
 
 /// How a call passing `args` binds each entry register of `callee`, whose
-/// parameters it passes as `bindings` says; `None` when an operand is
-/// missing, untyped, or left over, or a reference reaches a parameter the
-/// callee takes by value.
+/// parameters it passes as `bindings` says
+/// ([`mojito_mir::mir::splice::entry_bindings`]).
 fn entry_bindings(
     function: &MirFunction,
     callee: &MirFunction,
     bindings: &[ParameterBinding],
     args: &[Reg],
 ) -> Option<Vec<EntryBinding>> {
-    let mut operands = args.iter();
-    let bound = bindings
+    let entry_tys: Vec<Option<Ty>> = callee
+        .entry_regs
         .iter()
-        .zip(&callee.entry_regs)
-        .map(|(binding, entry)| {
-            let entry_ty = callee.reg_types.get(&entry.0)?;
-            if *binding == ParameterBinding::Out {
-                return Some(EntryBinding::Out);
-            }
-            let operand = *operands.next()?;
-            let operand_ty = function.reg_types.get(&operand.0)?;
-            Some(match binding {
-                ParameterBinding::Value if is_address(operand_ty) && !is_address(entry_ty) => {
-                    return None;
-                }
-                ParameterBinding::Value => {
-                    accessible_as(operand_ty, entry_ty).then_some(EntryBinding::Operand(operand))?
-                }
-                _ if !is_address(operand_ty) => {
-                    let storage = entry_ty.kind().address_parts()?.0;
-                    accessible_as(operand_ty, storage).then_some(EntryBinding::Stored(operand))?
-                }
-                _ if operand_ty == entry_ty => EntryBinding::Operand(operand),
-                _ => EntryBinding::Converted(operand),
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (bound.len() == callee.entry_regs.len() && operands.next().is_none()).then_some(bound)
+        .map(|entry| callee.reg_types.get(&entry.0).cloned())
+        .collect();
+    let operands: Vec<(Reg, Option<Ty>)> = args
+        .iter()
+        .map(|arg| (*arg, function.reg_types.get(&arg.0).cloned()))
+        .collect();
+    mojito_mir::mir::splice::entry_bindings(bindings, &entry_tys, &operands)
 }
 
 /// `callee` with each erased struct instance (`S[_REMOVED_ARG]`) its
@@ -879,7 +858,7 @@ fn entry_bindings(
 /// every register, parameter, and result type: a parameter's or the
 /// result's stored type, which the call passes as `bindings` says, in
 /// `args` and `result_ty`, an instance of the template erasing no argument
-/// the erased one keeps ([`erased_instance_of`]).
+/// the erased one keeps ([`mojito_mir::mir::verify::erased_instance_of`]).
 ///
 /// The pin's `LowerLIT` makes a struct its fields' `!kgen.struct`, so the
 /// erased instance and the caller's are one type and the inlined body
@@ -895,11 +874,6 @@ fn caller_instances<'c>(
     args: &[Reg],
     result_ty: Option<&Ty>,
 ) -> Cow<'c, MirFunction> {
-    let stored = |ty: &Ty| -> Ty {
-        ty.kind()
-            .address_parts()
-            .map_or_else(|| ty.clone(), |(element, _)| element.clone())
-    };
     let mut operands = args.iter();
     let mut bound: Vec<(Ty, Ty)> = bindings
         .iter()
@@ -912,39 +886,23 @@ fn caller_instances<'c>(
             };
             Some((callee.reg_types.get(&entry.0)?, concrete?))
         })
-        .map(|(erased, concrete)| (stored(erased), stored(concrete)))
+        .map(|(erased, concrete)| (stored_ty(erased), stored_ty(concrete)))
         .collect();
     if result_of(signature) == Returned::Value
         && let Some(result_ty) = result_ty
     {
-        bound.push((stored(&signature.ret_ty()), stored(result_ty)));
+        bound.push((stored_ty(&signature.ret_ty()), stored_ty(result_ty)));
     }
-    let instances: Vec<(Ty, Ty)> = bound
-        .iter()
-        .filter(|(erased, concrete)| {
-            erased_instance_of(erased, concrete)
-                && bound.iter().all(|(other, instance)| {
-                    erase_origins(other) != erase_origins(erased)
-                        || erase_origins(instance) == erase_origins(concrete)
-                })
-                && !callee
-                    .reg_types
-                    .values()
-                    .any(|ty| mentions(ty, &|held| other_instance(held, erased, concrete)))
-        })
-        .cloned()
-        .collect();
+    let mut instances = mojito_mir::mir::splice::caller_instances(&bound, |held| {
+        callee.reg_types.values().any(held)
+    });
     if instances.is_empty() {
         return callee;
     }
-    let mut rewrite = CallerInstances(instances);
     let mut retyped = callee.into_owned();
-    let retype = |ty: &mut Ty| {
-        if let Ok(rewritten) = rewrite_ty(ty, &mut rewrite) {
-            *ty = rewritten;
-        }
-    };
-    retyped.reg_types.values_mut().for_each(retype);
+    for ty in retyped.reg_types.values_mut() {
+        *ty = instances.retyped(ty);
+    }
     Cow::Owned(retyped)
 }
 
@@ -1191,63 +1149,6 @@ fn retype_returned(function: &mut MirFunction, block: &mut MirBlock, ty: &Ty, re
     }
     if reference {
         retype_reference_results(block, &returned, ty);
-    }
-}
-
-/// Whether `held` is an instance of the template of `erased` other than
-/// `erased` and `concrete`, origins aside, that `concrete` does not
-/// specialize ([`erased_instance_of`]).
-fn other_instance(held: &Ty, erased: &Ty, concrete: &Ty) -> bool {
-    let template = |ty: &Ty| {
-        ty.kind()
-            .as_non_simd_struct()
-            .map(|(name, _)| struct_template(name.as_str()).to_string())
-    };
-    let held_origins = erase_origins(held);
-    template(held).is_some_and(|name| Some(name) == template(erased))
-        && held_origins != erase_origins(erased)
-        && held_origins != erase_origins(concrete)
-        && !erased_instance_of(held, concrete)
-}
-
-/// The rewrite of each erased struct instance a call binds to its
-/// caller's instance ([`caller_instances`]), wherever a type holds it: the
-/// caller's instance itself, or at the occurrence's own origins where
-/// those are not the bound one's.
-struct CallerInstances(Vec<(Ty, Ty)>);
-
-impl TyRewrite for CallerInstances {
-    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-        let (_, origins) = ty.kind().as_non_simd_struct()?;
-        if let Some((_, concrete)) = self.0.iter().find(|(erased, _)| erased == ty) {
-            return Some(concrete.clone());
-        }
-        let erased = erase_origins(ty);
-        let (_, concrete) = self
-            .0
-            .iter()
-            .find(|(bound, _)| erase_origins(bound) == erased)?;
-        let (name, arguments) = concrete
-            .kind()
-            .as_non_simd_struct()
-            .filter(|(_, arguments)| arguments.len() == origins.len())?;
-        let arguments = arguments
-            .iter()
-            .zip(origins)
-            .map(|(argument, own)| match own {
-                TyArg::Origin(..) => own.clone(),
-                _ => argument.clone(),
-            })
-            .collect();
-        Some(concrete.reusing(TyKind::Struct(name.clone(), arguments)))
-    }
-
-    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-        Ok(expr.clone())
-    }
-
-    fn visits_closed(&self) -> bool {
-        true
     }
 }
 

@@ -57,30 +57,9 @@ impl<'a> PatternRewriter<'a> {
     /// The rewriter of `function`, whose new values take the registers after
     /// its last.
     pub fn new(ctx: &Context, function: Ptr<Operation>, adaptor: FoldAdaptor<'a>) -> Self {
-        let mut values = Vec::new();
-        for op in std::iter::once(function).chain(nested_ops(ctx, function)) {
-            values.extend(results(ctx, op));
-            for block in region_blocks(ctx, op) {
-                values.extend(arguments(ctx, block));
-            }
-        }
-        let registers: Vec<u32> = values
-            .into_iter()
-            .filter_map(|value| value_register(ctx, value).ok())
-            .collect();
-        // An import for the lowering names the error slots alone. One the
-        // round trip reads leaves unnamed only what stands for no register:
-        // the arguments of an `else` a `try` does not have.
-        let slots = error_slots(ctx, function);
-        let named = registers.iter().any(|reg| !slots.contains(reg));
-        let next_register = registers
-            .iter()
-            .max()
-            .filter(|_| named)
-            .map(|last| last + 1);
         Self {
             adaptor,
-            next_register,
+            next_register: named_register_bound(ctx, function),
         }
     }
 
@@ -324,6 +303,33 @@ impl<'a> PatternRewriter<'a> {
     fn fresh_span(&self, ctx: &Context, value: Value) -> Location {
         without_origin(self.span(ctx, value))
     }
+}
+
+/// One past the highest register a value of `function` is named after, the
+/// register the next value made is named after; `None` in a module whose
+/// values have no names, or for a function with no value.
+pub fn named_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u32> {
+    let mut values = Vec::new();
+    for op in std::iter::once(function).chain(nested_ops(ctx, function)) {
+        values.extend(results(ctx, op));
+        for block in region_blocks(ctx, op) {
+            values.extend(arguments(ctx, block));
+        }
+    }
+    let registers: Vec<u32> = values
+        .into_iter()
+        .filter_map(|value| value_register(ctx, value).ok())
+        .collect();
+    // An import for the lowering names the error slots alone. One the
+    // round trip reads leaves unnamed only what stands for no register:
+    // the arguments of an `else` a `try` does not have.
+    let slots = error_slots(ctx, function);
+    let named = registers.iter().any(|reg| !slots.contains(reg));
+    registers
+        .iter()
+        .max()
+        .filter(|_| named)
+        .map(|last| last + 1)
 }
 
 /// Upstream's `replaceOpWithRegion`: move the ops of `block`, the one block

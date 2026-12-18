@@ -29,6 +29,7 @@ use super::stack_reuse::STACK_REUSE;
 use super::unused_params::REMOVE_UNUSED_PARAMS;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
+use mojito_mir::mir::call_graph::{BottomUp, bottom_up};
 use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
 use mojito_mir::mir::{
     Const, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirProgram,
@@ -1065,95 +1066,16 @@ fn followed_by_a_call_graph_pass(
     })
 }
 
-/// The rows of a program callees first along the calls to followed rows.
-struct BottomUp {
-    order: Vec<usize>,
-    /// The followed rows on a cycle of followed calls.
-    cyclic: HashSet<usize>,
-    /// The followed rows whose followed calls reach such a cycle, the
-    /// cyclic rows included.
-    reaching: HashSet<usize>,
-    /// The strongly connected component of each row.
-    components: Vec<usize>,
-}
-
 /// The rows of `functions` callees first along the calls to `followed`
-/// rows (Tarjan's strongly connected components, which come out bottom-up),
-/// the followed rows on a cycle of such calls, the followed rows reaching
-/// one, and each row's component.
+/// rows ([`bottom_up`]), the followed rows on a cycle of such calls, the
+/// followed rows reaching one, and each row's component.
 fn bottom_up_order(
     functions: &[(String, MirFunction)],
     declarations: &MirDeclarations,
     rows: &HashMap<String, usize>,
     followed: &HashSet<usize>,
 ) -> BottomUp {
-    struct Tarjan<'a> {
-        edges: Vec<Vec<usize>>,
-        index: Vec<Option<usize>>,
-        lowlink: Vec<usize>,
-        on_stack: Vec<bool>,
-        stack: Vec<usize>,
-        next: usize,
-        order: Vec<usize>,
-        cyclic: HashSet<usize>,
-        reaching: HashSet<usize>,
-        components: Vec<usize>,
-        followed: &'a HashSet<usize>,
-    }
-    impl Tarjan<'_> {
-        fn visit(&mut self, row: usize) {
-            self.index[row] = Some(self.next);
-            self.lowlink[row] = self.next;
-            self.next += 1;
-            self.stack.push(row);
-            self.on_stack[row] = true;
-            for callee in self.edges[row].clone() {
-                match self.index[callee] {
-                    None => {
-                        self.visit(callee);
-                        self.lowlink[row] = self.lowlink[row].min(self.lowlink[callee]);
-                    }
-                    Some(index) if self.on_stack[callee] => {
-                        self.lowlink[row] = self.lowlink[row].min(index);
-                    }
-                    Some(_) => {}
-                }
-            }
-            if Some(self.lowlink[row]) == self.index[row] {
-                let mut component = Vec::new();
-                while let Some(member) = self.stack.pop() {
-                    self.on_stack[member] = false;
-                    self.components[member] = row;
-                    component.push(member);
-                    if member == row {
-                        break;
-                    }
-                }
-                let on_cycle = component.len() > 1 || self.edges[row].contains(&row);
-                let followed: Vec<usize> = component
-                    .iter()
-                    .copied()
-                    .filter(|member| self.followed.contains(member))
-                    .collect();
-                if on_cycle {
-                    self.cyclic.extend(followed.iter().copied());
-                }
-                // Every callee outside the component popped first, so its
-                // answer is final.
-                if on_cycle
-                    || component.iter().any(|member| {
-                        self.edges[*member]
-                            .iter()
-                            .any(|callee| self.reaching.contains(callee))
-                    })
-                {
-                    self.reaching.extend(followed);
-                }
-                self.order.extend(component);
-            }
-        }
-    }
-    let edges = functions
+    let edges: Vec<Vec<usize>> = functions
         .iter()
         .map(|(name, function)| {
             followed_callees(name, function, declarations, |callee| {
@@ -1164,30 +1086,7 @@ fn bottom_up_order(
             .collect()
         })
         .collect();
-    let mut tarjan = Tarjan {
-        edges,
-        index: vec![None; functions.len()],
-        lowlink: vec![0; functions.len()],
-        on_stack: vec![false; functions.len()],
-        stack: Vec::new(),
-        next: 0,
-        order: Vec::with_capacity(functions.len()),
-        cyclic: HashSet::new(),
-        reaching: HashSet::new(),
-        components: vec![0; functions.len()],
-        followed,
-    };
-    for row in 0..functions.len() {
-        if tarjan.index[row].is_none() {
-            tarjan.visit(row);
-        }
-    }
-    BottomUp {
-        order: tarjan.order,
-        cyclic: tarjan.cyclic,
-        reaching: tarjan.reaching,
-        components: tarjan.components,
-    }
+    bottom_up(&edges, followed)
 }
 
 #[cfg(test)]

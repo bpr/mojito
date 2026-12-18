@@ -15,6 +15,14 @@
 //! ([`Admission::Automatic`]). The splice is `inline-parametric`'s, over
 //! callees with no binders left; what it keeps a call there, it keeps here.
 //!
+//! The pass names registers as a function op's values are numbered: each
+//! body counts only the registers it names ([`settle_registers`]) before
+//! the splices and before each nested pass, so a splice numbers its callee
+//! from the caller's highest register, and a pass's new values follow the
+//! highest the body names at its start. After elaboration the splice takes
+//! a direct `call` alone, as upstream's call graph holds no other edge,
+//! and adds nothing upstream's `inlineRegion` does not.
+//!
 //! [`inline_cost`]: super::inline_parametric::inline_cost
 
 use super::canonicalize::CANONICALIZE;
@@ -27,7 +35,7 @@ use super::simplify_cf::SIMPLIFY_CF;
 use super::sroa::SROA;
 use super::stack_reuse::STACK_REUSE;
 pub use mojito_mir::mir::inline_cost::AUTOMATIC_INLINE_SIZE_BOUND;
-use mojito_mir::mir::{MirDeclarations, MirFunction};
+use mojito_mir::mir::{MirDeclarations, MirFunction, settle_registers};
 
 pub const AUTOMATIC_INLINE: CallGraphPass = CallGraphPass {
     name: "automatic-inline",
@@ -92,10 +100,14 @@ pub fn automatic_inline(
     let admission = Admission::Automatic {
         bound: AUTOMATIC_INLINE_SIZE_BOUND,
     };
+    settle_registers(function);
     let inlined = inline_calls(name, function, declarations, callees, admission);
-    AUTOMATIC_INLINE_PIPELINE
+    let changed = AUTOMATIC_INLINE_PIPELINE
         .iter()
         .fold(inlined, |changed, pass| {
-            (pass.run)(name, function, declarations) | changed
-        })
+            settle_registers(function);
+            pass.apply(name, function, declarations) | changed
+        });
+    settle_registers(function);
+    changed
 }

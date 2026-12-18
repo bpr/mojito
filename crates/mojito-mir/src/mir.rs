@@ -52,12 +52,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 pub mod aggregate_parts;
+pub mod call_graph;
 pub mod core;
 pub mod fold;
 pub mod inline_cost;
 mod ir;
 pub use ir::*;
 pub mod read_only_memory;
+pub mod splice;
 pub mod text;
 pub mod verify;
 pub mod visit;

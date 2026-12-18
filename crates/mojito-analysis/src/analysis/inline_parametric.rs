@@ -288,8 +288,12 @@ pub fn inline_calls(
 ) -> bool {
     let changed = splice::inline_calls(name, function, declarations, callees, admission);
     if changed {
-        name_spliced_lifecycles(function, declarations);
-        mojito_mir::mir::call_resolved_methods(function, declarations);
+        // Upstream's `AutomaticInline` splices a concrete callee as it is:
+        // its lifecycles are named, and its methods called directly.
+        if !matches!(admission, Admission::Automatic { .. }) {
+            name_spliced_lifecycles(function, declarations);
+            mojito_mir::mir::call_resolved_methods(function, declarations);
+        }
         super::simplify_cf::fold_inlined_scopes(function);
     }
     changed

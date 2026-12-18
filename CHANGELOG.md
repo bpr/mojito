@@ -24,6 +24,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `automatic-inline` has a copy over the dialects' `kgen.func` ops: both
+  copies share one bottom-up walk of the call graph, and the dialects'
+  splice is upstream's `inlineRegion` for a straight-line callee, which
+  leaves 8 of the 12 inliner goldens as MIR's does; the other 4 splice a
+  callee with a region or a raise (R3236). After elaboration MIR's splice
+  takes a direct call alone, as upstream's call graph holds no other edge,
+  so a call through a capture-free closure stays a call, and the case of a
+  generic callee's mutability binder moves to `inline-parametric` (R3303).
+
 - The inliner's price of a callee has a copy over a `kgen.func` that gives
   each function what MIR's price gives its body, both reading one shared
   rule, for `automatic-inline` to move to the dialects. The

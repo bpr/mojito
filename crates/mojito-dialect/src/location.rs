@@ -377,6 +377,36 @@ pub fn value_location(ctx: &Context, value: Value) -> Location {
     }
 }
 
+/// The own location of an op of the function `callee` once inlined at a
+/// call.
+///
+/// `own` is the op's own location and `call` the call's, and
+/// [`MirLoc::inlined`] stacks the call onto the outermost frame alike: `callsite("callee"(own) at call)`, or
+/// for code already inlined into `callee`, its chain with the call stacked
+/// onto its outermost caller. A [`uniqued`] location stays one.
+pub fn inlined_location(ctx: &Context, own: &Location, callee: &str, call: &Location) -> Location {
+    if let Some(inner) = uniqued_copy(own) {
+        let inner = inner.get(ctx).clone();
+        return uniqued(ctx, inlined_location(ctx, &inner, callee, call));
+    }
+    match own {
+        Location::CallSite {
+            callee: frame,
+            caller,
+        } => Location::CallSite {
+            callee: frame.clone(),
+            caller: Box::new(inlined_location(ctx, caller, callee, call)),
+        },
+        own => Location::CallSite {
+            callee: Box::new(Location::Named {
+                name: callee.to_string(),
+                child_loc: Box::new(own.clone()),
+            }),
+            caller: Box::new(call.clone()),
+        },
+    }
+}
+
 /// A span's `location` ([`span_location`]) without the variable the span
 /// originates in.
 pub fn without_origin(location: Location) -> Location {
