@@ -270,6 +270,24 @@ impl CallLlvmIntrinsicOp {
             .and_then(|position| usize::try_from(position.value().to_u64()).ok())
     }
 
+    /// Pass `elements` in place of the operand the call spreads, and spread
+    /// none, as upstream's `getCallLikeOperands` expands the
+    /// `expandPackOperandIdx` operand; a call spreading none is left alone.
+    pub fn expand_pack_operand(&self, ctx: &Context, elements: &[Value]) {
+        let Some(position) = self.spread(ctx) else {
+            return;
+        };
+        let op = self.get_operation();
+        Operation::remove_operand(op, ctx, position);
+        for (offset, element) in elements.iter().enumerate() {
+            Operation::insert_operand(op, ctx, position + offset, *element);
+        }
+        op.deref_mut(ctx)
+            .attributes
+            .0
+            .remove(&ATTR_KEY_EXPAND_PACK_OPERAND_IDX);
+    }
+
     /// What the call may do: trap alone when its flag is closed false,
     /// anything otherwise, as MIR's `llvm.intrinsic` row says.
     pub fn effects(&self, ctx: &Context) -> Effects {

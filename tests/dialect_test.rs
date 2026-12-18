@@ -1714,6 +1714,105 @@ fn elaborating_fails_a_rebind_whose_types_disagree() {
     }
 }
 
+/// A call passes a pack whole, a witness or method call keeping its spread
+/// past the receiver it now passes, and an instance's packs are expanded as
+/// `mono` expands them: an LLVM intrinsic call takes the elements its
+/// `kgen.struct_load_indirect` loads, and a `kgen.struct_concat` of closed
+/// structs is their elements' struct.
+#[test]
+fn elaborates_pack_spreads_like_mono() {
+    let spreads = elaborate_source_like_mono(
+        "struct Sink:\n    var base: Int\n\n    def __init__(out self):\n        self.base = 3\n\n\
+             \x20   def take[*Ts: Intable](self, *args: *Ts) -> Int:\n        var s = self.base\n\
+             \x20       comptime for i in range(args.__len__()):\n            s += Int(args[i])\n        return s\n\n\n\
+         trait Taker:\n    def take[*Ts: Intable](self, *args: *Ts) -> Int:\n        ...\n\n\n\
+         struct T2(Taker):\n    var base: Int\n\n    def __init__(out self):\n        self.base = 7\n\n\
+             \x20   def take[*Ts: Intable](self, *args: *Ts) -> Int:\n        var s = self.base\n\
+             \x20       comptime for i in range(args.__len__()):\n            s += Int(args[i])\n        return s\n\n\n\
+         def fwd[*Ts: Intable](*args: *Ts) -> Int:\n    return Sink().take(*args)\n\n\n\
+         def gen[T: Taker, *Ts: Intable](t: T, *args: *Ts) -> Int:\n    return t.take(*args)\n\n\n\
+         def count[*Ts: Intable](*args: *Ts) -> Int:\n    var s = 0\n\
+             \x20   comptime for i in range(args.__len__()):\n        s += Int(args[i])\n    return s\n\n\n\
+         def direct[*Ts: Intable](*args: *Ts) -> Int:\n    return count(*args)\n\n\n\
+         def main():\n    var n = fwd(1, 2) + gen(T2(), 1, 2, 3) + direct(4, 5)\n    _ = n\n",
+    );
+    assert_eq!(spreads.refused, Vec::new());
+    for generic in ["fwd$mono", "gen$mono", "direct$mono"] {
+        assert!(
+            spreads
+                .accepted
+                .iter()
+                .any(|name| name.starts_with(generic)),
+            "{generic} is accepted: {:?}",
+            spreads.accepted
+        );
+    }
+    for (path, generic) in [
+        (
+            "assets/ok/bit_count_ops.mojo",
+            "__module$std$bit$pop_count$mono",
+        ),
+        ("assets/ok/std_numerics_nan_classes.mojo", "isnan$mono"),
+        ("assets/ok/llvm_intrinsic_shuffles.mojo", "rotate_left$mono"),
+        (
+            "assets/ok/sys_intrinsics_expect.mojo",
+            "__module$std$sys$intrinsics$expect$mono",
+        ),
+        ("assets/ok/pack_concat_call.mojo", "total_with_ends$mono"),
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        assert!(
+            elaborated
+                .accepted
+                .iter()
+                .any(|name| name.contains(generic)),
+            "{path}: {generic} is accepted"
+        );
+    }
+}
+
+/// An instance's lane gather breaking its bound, a shuffle's mask element
+/// past its operands' lanes or an array index past its size, fails the
+/// elaboration in `mono`'s words.
+#[test]
+fn elaborating_fails_a_lane_gather_like_mono() {
+    use mojito::dialect::pliron::context::Context;
+    use mojito::native::elaborate::elaborate;
+    use mojito::native::target::NativeTarget;
+
+    for path in [
+        "assets/type_error/mlir_simd_shuffle_instance_mask_out_of_bounds.mojo",
+        "assets/type_error/mlir_pop_array_instance_get_out_of_bounds.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} checks: {error}"));
+        let program = compiled.elaborated_mir();
+        let bodies = compiled.imported_package().map(|package| &package.bodies);
+        let entries = mojito::mir::entry_roots(program);
+        let target = NativeTarget::host();
+        let Err(expected) =
+            mojito::native::mono::specialize_importing(program, bodies, &entries, target.as_ref())
+        else {
+            panic!("{path} specializes");
+        };
+        let mut ctx = Context::new();
+        mojito::dialect::register(&mut ctx).unwrap();
+        let locate = |span: &_| compiled.source_point(span);
+        let Err(error) = elaborate(
+            &mut ctx,
+            &locate,
+            program,
+            bodies,
+            &entries,
+            target.as_ref(),
+        ) else {
+            panic!("{path} elaborates");
+        };
+        assert_eq!(error.to_string(), expected.to_string(), "{path}");
+    }
+}
+
 /// A `comptime if` is decided under each instance, closed and symbolic
 /// conditions alike, its taken arm spliced where it stood: an `elif` chain
 /// whose arms return, an arm yielding the op's result, and an arm that
@@ -2078,7 +2177,9 @@ fn elaborates_generic_functions_over_scalars_like_mono() {
 
 /// The parametric instances of programs generic over scalars elaborate to
 /// `mono`'s, a value bound by a constructor's call run at compile time
-/// among them, save those calling a refused instance.
+/// among them, save those calling a refused instance and the library's
+/// forwarding a callee's removed arguments (W1.25), which a spread call to
+/// `print` reaches.
 #[test]
 fn elaborates_scalar_generic_fixtures_like_mono() {
     for path in [
@@ -2092,7 +2193,12 @@ fn elaborates_scalar_generic_fixtures_like_mono() {
             .filter(|(construct, instance)| {
                 instance.contains("$mono$")
                     && !instance.contains("__module$std")
-                    && !["callee-refused", "application-refused"].contains(construct)
+                    && ![
+                        "callee-refused",
+                        "application-refused",
+                        "callee-removed-forwards",
+                    ]
+                    .contains(construct)
             })
             .collect();
         assert_eq!(refused, Vec::<&(&str, String)>::new(), "{path}");
@@ -2183,7 +2289,8 @@ fn elaborates_compile_time_applications_like_mono() {
 
 /// A compile-time application whose fragment reaches an instance the
 /// elaborator refused refuses the use, naming the application and the
-/// instance: `g`'s condition runs `f`, whose fragment reaches `print`.
+/// instance: `g`'s condition runs `f`, whose fragment reaches `print` and,
+/// through it, a library instance W1.25 refuses.
 #[test]
 fn elaborating_refuses_an_application_reaching_a_refused_instance() {
     let compiled = Compiler::default()
@@ -2193,7 +2300,8 @@ fn elaborating_refuses_an_application_reaching_a_refused_instance() {
     assert!(
         refusals.iter().any(|(construct, detail)| {
             *construct == "application-refused"
-                && detail.contains("the application of `f` reaches `P.get`")
+                && detail.contains("the application of `f` reaches `")
+                && detail.ends_with("which is refused")
         }),
         "{refusals:?}"
     );

@@ -381,7 +381,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.21d | R3322 (landed 2026-12-18) | Initializer witnesses with no receiver (`T()`, `T(copy=x)`), refused as `initializer-witness`: `construct_type_parameters`. Landed in `native/elaborate/initializers.rs`: both copies fold each call by one function (`mir::construct_initializer`, asked through `Specializer::construct_initializer` under the instance's bindings) into a scalar's zero, the member's call its conformance records, or a value copy reading an addressed `copy=` source first, whose ops `GeneratorModule::import_ops` writes in the call's place, the source passed in as an outside operand. As in `mono`, the fold runs before the walk over the whole body, untaken arms and loop bodies included, its reads numbered past the template's registers and the destroy constants; a pack element its `comptime for` clone binds is folded once that clone's walk ends, before its constructions are minted. A call left unfolded fails the run in `mono`'s words (`Specializer::unconstructed`). Upstream concretizes the call where `processCallOp` reaches it, filed as R3324. | No `initializer-witness` refusal is left (census below). | W1.21b |
 | W1.21e | R3323 (landed 2026-12-18) | Destroys by parts: `expand_by_type_drops` over a destroy witness's `Variant` storage, then the second `lower_instance_consumes`. Refused as `drop-by-parts`. Landed in `native/elaborate/by_parts.rs`: both copies expand each site by one function (`mir::destroy_storage_by_parts`, the per-site step of `expand_by_type_drops`), which the elaborator asks for through `Specializer::destroy_storage_by_parts` once every destroy is lowered and before the drops. As in `mono`, every site is expanded first and every part's destroy then lowered to its destructor's call, the registers continuing the rewriter's count; `GeneratorModule::import_ops` writes each site's ops in the destroy's place, located as `mono` locates them, and each call is re-pointed at its destructor's instance. `drop-by-parts` now names only a `mojito.drop_reg` naming no destructor whose death runs code, which no corpus program reaches, owned by `none`. The gap to upstream's library `_DefaultVariantStorage.__deinit__` is R3206. | No `drop-by-parts` refusal is left (census below). | W1.21c |
 | W1.22 | R3246 (landed 2026-12-18) | Compile-time applications: every use W1.18 held (`constant-application`, `type-application`, `call-application`, `lane-mask`), atomic orderings and scopes, fast-math flags, and intrinsic names among them. Layout queries already answered, through `mono`'s struct discovery. Fragments are exported to MIR for the VM until W1.30. Landed as upstream's one evaluator with skip-and-revisit: each application runs on `mono`'s `demand_application`, and under `Specializer::elaborating` a fragment member the elaborator has not built, or not yet exported, raises a `mono::Blocker` it answers (building the member, or exporting its body with `export::export_body` into `Specializer::record_body`) before the closing runs again; a member it refused refuses the use as `application-refused`, once the closure past it is built as `mono` builds it. Each closer answers the applications `mono`'s body substitution answers and no others, so no instance `mono` lacks is demanded. | Compile-time evaluation fixtures match (census below). | W1.18 |
-| W1.23 | R3247 | Packs, spreads, and lane gathers. | Variadic fixtures match. | W1.19 |
+| W1.23 | R3247 (landed 2026-12-18) | Packs, spreads, and lane gathers. Landed as: a call that passes a pack whole is bound like any other, and a witness or method call keeps its spread when it becomes its member's call, one past the receiver it now passes (`transforms::method_calls::concretize_callee`). Once an instance's walk ends, and before its rebinds are discharged, its packs are expanded where `mono`'s `expand_pack_spreads` expands them (`Instantiation::expand_pack_spreads`, `transforms::pack_spreads`): each `kgen.struct_concat` of closed structs and each `kgen.struct_load_indirect` of a struct of pointers as upstream's `LowerCallingConventions` rewrites them, and each pack an LLVM intrinsic call spreads as `getCallLikeOperands` passes its elements, every site by the decision both copies share (`mir::spread_expansion`, `mir::concat_operand_elements`). An expanded intrinsic call is checked once it takes its elements. After the rebinds, `gather.rs`'s instance checks run over each shuffle and array index through the seam (`Specializer::check_shuffle`, `check_array_index`), failing the run in `mono`'s words. `call-spread` and `pack-concat` are gone from `Construct`. Upstream expands the three ops after elaboration; the gap is R3325. | No `call-spread` or `pack-concat` refusal is left, and every accepted instance of the corpus exports to `mono`'s text (census below). | W1.19 |
 | W1.24 | R3248 | Nested functions, closures, and function values. | Closure fixtures match. | W1.19 |
 | W1.25 | R3249 | Removed arguments, and a failed instance's notes. The census found no plain body that needs it, so it stays last. | Errors have the same text and location. | W1.20, W1.20b, W1.21, W1.21b, W1.21c, W1.21d, W1.21e, W1.22, W1.23, W1.24 |
 | W1.26 | R3250 | Switch `--native-lowering dialects` to the new elaborator. **The concrete import ends.** | No new refusal over the corpus. `import_concrete_for_lowering` is deleted. | W1.14c, W1.25 |
@@ -908,6 +908,39 @@ The 7 `not-a-generator-op` refusals, in compile-time fragments
 W1.21c and W1.21d censuses. The struct declarations differing from
 `mono`'s are counted per name, which R3316 records, and that count moves
 between runs of the same tree: 661 and 663 in two runs of this one.
+
+#### W1.23's census (2026-12-18)
+
+No `call-spread` or `pack-concat` refusal is left, no fixture fails at
+the elaborator, and every accepted instance still exports to `mono`'s
+text; 3 fixtures fail at `mono` itself. The elaborator now accepts 119,556
+instances (101,961 parametric), up from 60,718. The 66 fixtures whose
+intrinsic spreads failed the run when the refusals were only lifted, 65
+by checking an intrinsic before its pack was expanded and 1 by a
+`kgen.struct_concat` left in a compile-time fragment, elaborate like
+`mono`.
+
+No more fixtures become whole: `print`, which every fixture reaches, now
+stops at W1.24's `call-indirect` (its integer formatting) and W1.25's
+removed forwards. The one whole fixture is still
+`origin_delegated_call_with_arguments`.
+
+| Refusal | Owner | Instances | Fixtures |
+|---|---|---|---|
+| `call-nested` | W1.24 | 748 | 141 |
+| `call-indirect` | W1.24 | 6,199 | 1,934 |
+| `closure` | W1.24 | 20 | 8 |
+| `function-value` | W1.24 | 37 | 28 |
+| `call-removed-argument` | W1.25 | 356 | 181 |
+| `callee-removed-forwards` | W1.25 | 19,535 | 2,079 |
+| `not-a-generator-op` | none | 7 | 4 |
+| `callee-refused` | callee | 59,218 | 2,081 |
+| `application-refused` | callee | 2,116 | 677 |
+
+The 7 `not-a-generator-op` refusals are those of the earlier censuses.
+The struct declarations differing from `mono`'s beyond their member rows
+are 1,264; each sampled one is a `Pointer` declaration shared between
+applications or an origin argument inside a field type, R3316's cases.
 
 #### W2: the pre-elaboration pipeline runs on `kgen.generator`
 

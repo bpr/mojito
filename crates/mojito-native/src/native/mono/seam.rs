@@ -688,6 +688,34 @@ impl Specializer<'_> {
         })
     }
 
+    /// Check the two-operand shuffle of `template`'s instance yielding a
+    /// `dest`, of `value`'s width, gathering `lanes`, as `mono` checks it
+    /// once the instance's types are concrete.
+    pub(in crate::native) fn check_shuffle(
+        &self,
+        template: &str,
+        dest: Option<&Ty>,
+        value: Option<&Ty>,
+        lanes: &[usize],
+    ) -> Result<(), MonoError> {
+        gather::verify_shuffle_lanes(dest, value, lanes)
+            .map_err(|message| self.instantiation_failure(template, message))
+    }
+
+    /// Check the `pop.array.{op}` of `template`'s instance reading `array`
+    /// at `index`, as `mono` checks it once the instance's types are
+    /// concrete.
+    pub(in crate::native) fn check_array_index(
+        &self,
+        template: &str,
+        op: &str,
+        array: Option<&Ty>,
+        index: &mojito_mir::mir::Const,
+    ) -> Result<(), MonoError> {
+        gather::verify_array_index(op, array, index)
+            .map_err(|message| self.instantiation_failure(template, message))
+    }
+
     /// The lanes of a `pop.simd_shuffle`'s `mask` in `template`, closed
     /// under the instance `bindings` stand for, as `mono` closes a lane
     /// mask: `None` inside when the instance leaves it open.

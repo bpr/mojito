@@ -81,6 +81,15 @@
 //! and before the instance's own constructions are minted, where `mono`'s
 //! `discharge_rebinds` runs.
 //!
+//! A call passes a pack whole, as upstream's call passes the
+//! `VariadicPack`; a witness or method call keeps its spread when it
+//! becomes its member's call. Once the walk ends, and before the rebinds
+//! are discharged, the instance's packs are expanded as `mono` expands
+//! them, by the decision the two share ([`spreads`]): each
+//! `kgen.struct_concat` of closed structs, each `kgen.struct_load_indirect`
+//! of a struct of pointers, and each pack an LLVM intrinsic call spreads,
+//! which is checked once it takes its elements.
+//!
 //! A parameter constant `mono` builds at run time, a reflected name list
 //! read at an `Array`, is that construction instead
 //! ([`Specializer::construct_constant`]): the list-literal initializer's
@@ -244,6 +253,7 @@ use crate::native::mono::{
 mod by_parts;
 mod initializers;
 mod method_calls;
+mod spreads;
 mod unroll;
 
 /// The program `elaborate` made of a module of generators.
@@ -297,12 +307,6 @@ pub enum Construct {
     /// literals, a receiver of no nominal type, a method with no body, or
     /// a result adapter's postlude that opens or enters an arm.
     MethodCallShape,
-    /// A `kgen.call` or `pop.call_llvm_intrinsic` passing a pack whole, or
-    /// the `kgen.struct_load_indirect` of a pack's elements, which `mono`
-    /// expands with the spread.
-    CallSpread,
-    /// A `kgen.struct_concat`.
-    PackConcat,
     /// A `kgen.call` of a function nested in another.
     CallNested,
     /// A `kgen.call_indirect`.
@@ -344,15 +348,13 @@ pub enum Construct {
 
 impl Construct {
     /// Every construct, in owner order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 20] = [
         Self::ParameterConstant,
         Self::SubstitutedType,
         Self::ParameterAttribute,
         Self::CallParamRegister,
         Self::Rebind,
         Self::MethodCallShape,
-        Self::CallSpread,
-        Self::PackConcat,
         Self::CallNested,
         Self::CallIndirect,
         Self::Closure,
@@ -381,8 +383,6 @@ impl Construct {
             Self::CallParamRegister => "call-param-register",
             Self::Rebind => "rebind",
             Self::MethodCallShape => "method-call-shape",
-            Self::CallSpread => "call-spread",
-            Self::PackConcat => "pack-concat",
             Self::CallNested => "call-nested",
             Self::CallIndirect => "call-indirect",
             Self::Closure => "closure",
@@ -402,7 +402,6 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::CallSpread | Self::PackConcat => "W1.23",
             Self::CallNested | Self::CallIndirect | Self::Closure | Self::FunctionValue => "W1.24",
             Self::CallRemovedArgument | Self::CalleeRemovedForwards => "W1.25",
             Self::ParameterConstant
@@ -462,8 +461,7 @@ pub fn elaborate(
 ///
 /// No call is bound and no type substituted: this is what a census counts
 /// of a body the elaborator never reaches. A call is counted by what it
-/// holds alone: a pack passed whole, or a compile-time argument in a
-/// register.
+/// holds alone: a compile-time argument in a register.
 pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct, String)> {
     let params = ExportContext::from(ParamContext::new());
     let mut found = Vec::new();
@@ -471,32 +469,23 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
         match classify(ctx, &params, inner) {
             Site::Refused(construct, detail) => found.push((construct, detail)),
             Site::Call(call) => {
-                let gap = call.gap(ctx);
-                let detail = || {
-                    format!(
-                        "`kgen.call` of `{}`",
-                        call.callee(ctx).map_or_default(|callee| callee.symbol)
-                    )
-                };
-                if gap
-                    .as_ref()
-                    .is_some_and(|gap| gap.spread != OptionalNumber::Absent)
+                if call
+                    .gap(ctx)
+                    .is_some_and(|gap| gap.param_args.iter().any(|argument| argument.value))
                 {
-                    found.push((Construct::CallSpread, detail()));
-                }
-                if gap.is_some_and(|gap| gap.param_args.iter().any(|argument| argument.value)) {
-                    found.push((Construct::CallParamRegister, detail()));
+                    let callee = call.callee(ctx).map_or_default(|callee| callee.symbol);
+                    found.push((
+                        Construct::CallParamRegister,
+                        format!("`kgen.call` of `{callee}`"),
+                    ));
                 }
             }
             Site::MethodCall(op) => {
-                if let Some((spread, registers)) = method_call_gap(ctx, op) {
-                    let detail = || format!("`{}`", Operation::get_opid(op, ctx));
-                    if spread {
-                        found.push((Construct::CallSpread, detail()));
-                    }
-                    if registers {
-                        found.push((Construct::CallParamRegister, detail()));
-                    }
+                if passes_parameter_registers(ctx, op) {
+                    found.push((
+                        Construct::CallParamRegister,
+                        format!("`{}`", Operation::get_opid(op, ctx)),
+                    ));
                 }
             }
             Site::Generic
@@ -866,7 +855,11 @@ impl Instantiation<'_, '_, '_, '_> {
         self.initializers.clear();
         if self.refusals.is_empty() {
             self.reject_unconstructed(instance)?;
+            self.expand_pack_spreads(instance)?;
+        }
+        if self.refusals.is_empty() {
             self.discharge_rebinds(instance)?;
+            self.check_lane_gathers(instance)?;
         }
         let pending = std::mem::take(&mut self.pending);
         self.mint_constructions(pending)?;
@@ -1351,6 +1344,51 @@ impl Instantiation<'_, '_, '_, '_> {
                 Ok(())
             }
         }
+    }
+
+    /// Check each lane gather of `instance` once its types are concrete, in
+    /// MIR's order, as `mono` checks them when it closes the instance's lane
+    /// masks (`close_lane_masks`) and the pin's verifier checks them: a
+    /// two-operand `pop.simd_shuffle` with a known mask, and a
+    /// `pop.array_get` or `pop.array_replace` with a known index. A broken
+    /// bound fails the run in `mono`'s words.
+    fn check_lane_gathers(&self, instance: Ptr<Operation>) -> Result<(), MonoError> {
+        let ctx = &*self.ctx;
+        let ty = |value: Value| export_type(ctx, self.params, value.get_type(ctx)).ok();
+        for op in mir_ordered_ops(ctx, instance) {
+            let operation = op.deref(ctx);
+            if let Some(shuffle) = Operation::get_op::<ShuffleOp>(op, ctx) {
+                let Some(Ok(LaneMask::Known(lanes))) = shuffle
+                    .mask(ctx)
+                    .map(|mask| export_mask(ctx, self.params, &mask))
+                else {
+                    continue;
+                };
+                let dest = ty(operation.get_result(0));
+                let value = ty(operation.get_operand(0));
+                self.specializer.check_shuffle(
+                    &self.template,
+                    dest.as_ref(),
+                    value.as_ref(),
+                    &lanes,
+                )?;
+                continue;
+            }
+            let (name, index, array) = if let Some(get) = Operation::get_op::<ArrayGetOp>(op, ctx) {
+                ("get", get.index(ctx), operation.get_operand(0))
+            } else if let Some(replace) = Operation::get_op::<ArrayReplaceOp>(op, ctx) {
+                ("replace", replace.index(ctx), operation.get_operand(1))
+            } else {
+                continue;
+            };
+            let Some(Ok(index)) = index.map(|index| export_constant(ctx, self.params, &index))
+            else {
+                continue;
+            };
+            self.specializer
+                .check_array_index(&self.template, name, ty(array).as_ref(), &index)?;
+        }
+        Ok(())
     }
 
     /// Walk the ops the regions of `op` hold, each before its own regions,
@@ -2091,13 +2129,6 @@ impl Instantiation<'_, '_, '_, '_> {
         if !self.specializer.has_body(&callee.symbol) {
             return Ok(());
         }
-        if gap.spread != OptionalNumber::Absent {
-            self.refuse(
-                Construct::CallSpread,
-                format!("`kgen.call` of `{}`", callee.symbol),
-            );
-            return Ok(());
-        }
         if gap.param_args.iter().any(|argument| argument.value) {
             self.refuse(
                 Construct::CallParamRegister,
@@ -2335,8 +2366,12 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Check the LLVM intrinsic `call` names once its name is closed, as
-    /// `mono` checks it; one that spreads a pack is not checked.
+    /// `mono` checks it; one that spreads a pack is checked once it takes
+    /// the pack's elements ([`Self::expand_pack_spreads`]).
     fn check_intrinsic(&self, call: CallLlvmIntrinsicOp) -> Result<(), MonoError> {
+        if call.spread(self.ctx).is_some() {
+            return Ok(());
+        }
         let Some(intrinsic) = call
             .intrinsic(self.ctx)
             .and_then(|name| export_constant(self.ctx, self.params, &name).ok())
@@ -2950,16 +2985,17 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::ComptimeFor),
         "kgen.param_assert" => Operation::get_op::<ParamAssertOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Assert),
-        "pop.call_llvm_intrinsic" => match Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx) {
-            Some(call) if call.spread(ctx).is_some() => refused(Construct::CallSpread),
-            Some(_) => Site::Generic,
-            None => refused(Construct::NotAGeneratorOp),
-        },
-        "kgen.struct_load_indirect" => refused(Construct::CallSpread),
+        "pop.call_llvm_intrinsic" => {
+            if Operation::is_op::<CallLlvmIntrinsicOp>(op, ctx) {
+                Site::Generic
+            } else {
+                refused(Construct::NotAGeneratorOp)
+            }
+        }
+        "kgen.struct_load_indirect" | "kgen.struct_concat" => Site::Generic,
         "kgen.call_indirect" => refused(Construct::CallIndirect),
         "kgen.call_param" => classify_witness_call(ctx, op),
         "mojito.call_method" | "mojito.operator_call" => Site::MethodCall(op),
-        "kgen.struct_concat" => refused(Construct::PackConcat),
         "mojito.closure_make" => refused(Construct::Closure),
         "mojito.value_copy" | "mojito.value_move" | "mojito.drop_reg" => Site::Lifecycle(op),
         "mojito.variant_copy" => refused(Construct::VariantCopy),
@@ -3005,21 +3041,17 @@ fn destroy_witness(ctx: &Context, op: Ptr<Operation>) -> Option<CallParamOp> {
     })
 }
 
-/// Whether the witness or method call `op` passes a pack whole, and
-/// whether it passes a compile-time argument in a run-time register;
-/// `None` for an operator.
-fn method_call_gap(ctx: &Context, op: Ptr<Operation>) -> Option<(bool, bool)> {
-    let (spread, param_args) = if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
-        let gap = call.gap(ctx)?;
-        (gap.spread, gap.param_args)
+/// Whether the witness or method call `op` passes a compile-time argument
+/// in a run-time register; never an operator.
+fn passes_parameter_registers(ctx: &Context, op: Ptr<Operation>) -> bool {
+    let param_args = if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
+        call.gap(ctx).map(|gap| gap.param_args)
     } else {
-        let gap = Operation::get_op::<CallMethodOp>(op, ctx)?.gap(ctx)?;
-        (gap.spread, gap.param_args)
+        Operation::get_op::<CallMethodOp>(op, ctx)
+            .and_then(|call| call.gap(ctx))
+            .map(|gap| gap.param_args)
     };
-    Some((
-        spread != OptionalNumber::Absent,
-        param_args.iter().any(|argument| argument.value),
-    ))
+    param_args.is_some_and(|param_args| param_args.iter().any(|argument| argument.value))
 }
 
 /// What the elaborator makes of the `kgen.param_constant` `op`, named

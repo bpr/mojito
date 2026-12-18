@@ -1951,7 +1951,10 @@ in every table a constant passes through. A `pop.simd.shuffle` mask is judged
 by its attribute's type, as the pin's verifier is: a closed type must be
 `!pop.array<n, index>`, and an open one (`StaticTuple[SIMDLength, n]`'s
 storage) crosses MIR as `LaneMask::Attribute`, which each instance closes,
-lowers to its lanes, and verifies in `mono/gather.rs`. `SIMD`'s `shuffle`
+lowers to its lanes, and verifies in `mono/gather.rs`; the elaborator
+over the dialects runs the same checks through the seam once an
+instance's rebinds are discharged (`Specializer::check_shuffle`,
+`check_array_index`). `SIMD`'s `shuffle`
 and `join` are declared methods that reach `pop.simd.shuffle` through
 `_shuffle_list`, its mask such a `StaticTuple` parameter, and its `slice`,
 `insert`, `split`, `interleave`, and `deinterleave` are declared methods
@@ -3328,7 +3331,14 @@ each unpacked pack's `_value`, and their `lit.ref.pack.concat`
 `kgen.struct.concat` (`MirInstr::StructConcat`), and the elaborator's
 `expand_pack_spreads` expands it, once the operands are closed, into
 `struct.extract`s and one `struct.create`, as
-`LowerCallingConventions` does.
+`LowerCallingConventions` does. The elaborator over the dialects makes the
+same expansion of each instance's `kgen.struct_concat`,
+`kgen.struct_load_indirect`, and intrinsic pack spread, after its walk and
+before its rebinds, by the decision the two share
+(`mir::spread_expansion`, `mir::concat_operand_elements`;
+`mojito_dialect::transforms::pack_spreads`). Upstream makes all three
+after elaboration, in `LowerCallingConventions` and its LLVM lowering
+(R3325).
 
 Current Mojo reflection enters through the zero-sized `reflect[T]` compile-time
 handle. Mojito implements `is_struct`, `field_count`, `field_names`,

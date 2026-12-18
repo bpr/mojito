@@ -33,7 +33,7 @@ impl Specializer<'_> {
             .map_err(|message| self.instantiation_failure(template, message))
     }
 
-    fn instantiation_failure(&self, template: &str, message: String) -> MonoError {
+    pub(super) fn instantiation_failure(&self, template: &str, message: String) -> MonoError {
         MonoError {
             kind: MonoErrorKind::Instantiation,
             ..self.error(Some(template), message)
@@ -67,7 +67,7 @@ fn close_blocks(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) -> Result<()
                 };
                 let lanes = mask_lanes(constant)?;
                 if other.is_some() {
-                    verify_shuffle_op(reg_types, *dest, *value, &lanes)?;
+                    verify_shuffle_lanes(reg_types.get(&dest.0), reg_types.get(&value.0), &lanes)?;
                 }
                 *mask = LaneMask::Known(lanes);
             }
@@ -76,12 +76,12 @@ fn close_blocks(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) -> Result<()
                 value,
                 other: Some(_),
                 mask: LaneMask::Known(lanes),
-            } => verify_shuffle_op(reg_types, *dest, *value, lanes)?,
+            } => verify_shuffle_lanes(reg_types.get(&dest.0), reg_types.get(&value.0), lanes)?,
             MirInstr::ArrayGet { array, index, .. } => {
-                verify_array_index("get", reg_types, *array, index)?;
+                verify_array_index("get", reg_types.get(&array.0), index)?;
             }
             MirInstr::ArrayReplace { array, index, .. } => {
-                verify_array_index("replace", reg_types, *array, index)?;
+                verify_array_index("replace", reg_types.get(&array.0), index)?;
             }
             instruction => {
                 for region in mojito_mir::mir::instruction_regions_mut(instruction) {
@@ -94,15 +94,14 @@ fn close_blocks(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) -> Result<()
 }
 
 /// Upstream's `pop.array.get` and `pop.array.replace` bound check over an
-/// instance's index and array size, which the template's check could not
-/// read.
-fn verify_array_index(
+/// instance's index and the size of its `array`, which the template's check
+/// could not read.
+pub(super) fn verify_array_index(
     op: &str,
-    reg_types: &HashMap<u32, Ty>,
-    array: Reg,
+    array: Option<&Ty>,
     index: &mojito_mir::mir::Const,
 ) -> Result<(), String> {
-    let Some(TyKind::PopArray { size, .. }) = reg_types.get(&array.0).map(Ty::kind) else {
+    let Some(TyKind::PopArray { size, .. }) = array.map(Ty::kind) else {
         return Ok(());
     };
     match (index.index_attribute(), size.known()) {
@@ -116,18 +115,16 @@ fn verify_array_index(
 }
 
 /// Upstream's `pop.simd.shuffle` verifier over an instance's widths, which
-/// the template's check could not read: the result has a lane per mask
-/// element, and every element indexes the two operands' lanes.
-fn verify_shuffle_op(
-    reg_types: &HashMap<u32, Ty>,
-    dest: Reg,
-    value: Reg,
+/// the template's check could not read: the result, a `dest`, has a lane
+/// per mask element, and every element indexes the lanes of the two
+/// operands, each a `value`.
+pub(super) fn verify_shuffle_lanes(
+    dest: Option<&Ty>,
+    value: Option<&Ty>,
     lanes: &[usize],
 ) -> Result<(), String> {
-    let width = |register: Reg| {
-        reg_types
-            .get(&register.0)
-            .and_then(|ty| mojito_types::types::kgen_simd_slots(ty.kind()))
+    let width = |ty: Option<&Ty>| {
+        ty.and_then(|ty| mojito_types::types::kgen_simd_slots(ty.kind()))
             .and_then(|(_, width)| width.known())
             .and_then(|width| usize::try_from(width).ok())
     };

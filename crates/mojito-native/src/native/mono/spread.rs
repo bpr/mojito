@@ -12,7 +12,9 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_mir::mir::Proj;
+use mojito_mir::mir::{
+    Proj, SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion,
+};
 use mojito_types::types::TyKind;
 
 /// Check every whole-pack spread of the instance: the spread argument's
@@ -84,68 +86,52 @@ fn expand_in_block(block: &mut MirBlock, tables: &mut SpreadTables<'_>) -> Resul
         let read = block.instrs[..index]
             .iter()
             .rposition(|instruction| defines(instruction, pack));
-        // An LLVM intrinsic call over a loaded struct no collector slot
-        // holds (a call's result passed directly) passes its elements, read
-        // out of the register, as `pop.call_llvm_intrinsic` takes a
-        // `!kgen.struct`'s elements.
-        let register_elements = match tables.reg_types.get(&pack.0).map(Ty::kind) {
-            Some(TyKind::Tuple(elements))
-                if matches!(&*block.instrs[index], MirInstr::CallLlvmIntrinsic { .. })
-                    && read.is_none_or(|read| {
-                        literal_tuple(&block.instrs[read], tables.reg_types).is_none()
-                            && collector_read(&block.instrs[read], pack, tables.var_tys).is_none()
-                    }) =>
-            {
-                Some(elements.clone())
+        let intrinsic = matches!(&*block.instrs[index], MirInstr::CallLlvmIntrinsic { .. });
+        let how = read.map(|read| {
+            if collector_read(&block.instrs[read], pack, tables.var_tys).is_some() {
+                SpreadRead::Collector
+            } else {
+                SpreadRead::Create {
+                    tuple: literal_tuple(&block.instrs[read], tables.reg_types).is_some(),
+                }
             }
-            _ => None,
+        });
+        let expansion = spread_expansion(tables.reg_types.get(&pack.0), intrinsic, how)
+            .map_err(|construct| tables.error(construct))?;
+        let (read, elements) = match (expansion, read) {
+            // An LLVM intrinsic call over a loaded struct no collector slot
+            // holds (a call's result passed directly) passes its elements,
+            // read out of the register, as `pop.call_llvm_intrinsic` takes
+            // a `!kgen.struct`'s elements.
+            (SpreadExpansion::Extract(elements), _) => {
+                index += spread_register_elements(block, index, position, pack, &elements, tables);
+                continue;
+            }
+            // An LLVM intrinsic call over the loaded elements a tuple holds
+            // (`VariadicPack`'s expanded `kgen.struct.load_indirect`)
+            // passes them.
+            (SpreadExpansion::Fields, Some(read)) => {
+                let elems = literal_tuple(&block.instrs[read], tables.reg_types)
+                    .map_or_else(Vec::new, <[Reg]>::to_vec);
+                let call = spread_operands(&mut block.instrs[index])
+                    .expect("the spread call was matched above");
+                call.args.splice(position..=position, elems);
+                *call.spread = None;
+                index += 1;
+                continue;
+            }
+            (SpreadExpansion::Collector(elements), Some(read)) => (read, elements),
+            // Any callee takes the caller's pack itself, as does a call whose
+            // collector the callee no longer takes (an unused argument whose
+            // read the removal erased), dropped with the call's rewrite.
+            (
+                SpreadExpansion::Whole | SpreadExpansion::Fields | SpreadExpansion::Collector(_),
+                _,
+            ) => {
+                index += 1;
+                continue;
+            }
         };
-        if let Some(elements) = register_elements {
-            index += spread_register_elements(block, index, position, pack, &elements, tables);
-            continue;
-        }
-        // A collector the callee no longer takes (an unused argument whose
-        // read the removal erased) is dropped with the call's rewrite.
-        let Some(read) = read else {
-            index += 1;
-            continue;
-        };
-        // An LLVM intrinsic call over the loaded elements a tuple holds
-        // (`VariadicPack`'s expanded `kgen.struct.load_indirect`)
-        // passes them.
-        if matches!(&*block.instrs[index], MirInstr::CallLlvmIntrinsic { .. })
-            && let Some(elems) = literal_tuple(&block.instrs[read], tables.reg_types)
-        {
-            let elems = elems.to_vec();
-            let call = spread_operands(&mut block.instrs[index])
-                .expect("the spread call was matched above");
-            call.args.splice(position..=position, elems);
-            *call.spread = None;
-            index += 1;
-            continue;
-        }
-        // The collector the call builds is the one operand it passes, as
-        // is a homogeneous collector's `VariadicList` and a forwarded
-        // `VariadicPack`.
-        if literal_tuple(&block.instrs[read], tables.reg_types).is_some()
-            || tables.reg_types.get(&pack.0).is_some_and(|ty| {
-                mojito_types::types::variadic_list_element(ty).is_some()
-                    || mojito_types::types::variadic_pack_owned(ty).is_some()
-            })
-        {
-            index += 1;
-            continue;
-        }
-        let elements = match tables.reg_types.get(&pack.0).map(Ty::kind) {
-            Some(TyKind::Tuple(elements)) => elements.clone(),
-            _ => return Err(tables.error("a spread's pack is still a parameter")),
-        };
-        // Any callee takes the caller's pack itself; an LLVM intrinsic call
-        // passes the loaded pack's elements.
-        if !matches!(&*block.instrs[index], MirInstr::CallLlvmIntrinsic { .. }) {
-            index += 1;
-            continue;
-        }
         let collector = collector_read(&block.instrs[read], pack, tables.var_tys)
             .ok_or_else(|| tables.error("a spread reads no collector"))?;
         let span = tables.spans.0.get(&pack.0).cloned();
@@ -274,29 +260,15 @@ fn expand_struct_concat(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
             continue;
         };
         let dest = *dest;
-        let operands: Option<Vec<(Reg, Vec<Ty>)>> = structs
+        let types: Vec<Option<&Ty>> = structs
             .iter()
-            .map(|operand| {
-                let elements = tables
-                    .reg_types
-                    .get(&operand.0)
-                    .and_then(mojito_types::types::literal_struct_elements)?;
-                let open = elements.iter().any(|element| {
-                    let element = match element.kind() {
-                        TyKind::KgenPointer { element, .. } => element,
-                        TyKind::Ref(reference) => &reference.referent,
-                        _ => element,
-                    };
-                    mojito_types::types::pack_spread(std::slice::from_ref(element)).is_some()
-                        || mojito_types::types::list_spread(element).is_some()
-                });
-                (!open).then_some((*operand, elements))
-            })
+            .map(|operand| tables.reg_types.get(&operand.0))
             .collect();
-        let Some(operands) = operands else {
+        let Some(elements) = concat_operand_elements(&types) else {
             index += 1;
             continue;
         };
+        let operands: Vec<(Reg, Vec<Ty>)> = structs.iter().copied().zip(elements).collect();
         let span = tables.spans.0.get(&dest.0).cloned();
         let mut extracts = Vec::new();
         let mut fields = Vec::new();

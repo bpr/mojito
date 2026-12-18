@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3325**.
+Next free ID: **R3326**.
 
 ## Ordered Work
 
@@ -1304,26 +1304,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3247 The elaborator over `kgen.func` refuses a pack and a spread**
-
-  Slice W1.23 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `spread.rs` and `gather.rs` in
-    `crates/mojito-native/src/native/mono`.
-  - W1.17's census: 2,891 instances hold a spread call in 1,978
-    fixtures. `print`'s pack spread refuses `main` of nearly every
-    fixture. Only 10 pack concatenations sit in the reach, in 1 fixture.
-  - An intrinsic call's pack spread and the `kgen.struct_load_indirect`
-    of its pack are refused as `call-spread` too (`bit.pop_count`,
-    `numerics.isnan`, `sys.intrinsics.likely`). `mono` expands them in
-    `expand_pack_spreads`, before its rebind discharge, so the expansion
-    mints its registers before `transforms::rebinds` does (R3245).
-  - A witness or method call that passes a pack whole is refused as
-    `call-spread` too, since `expand_pack_spreads` leaves it spreading
-    (R3320's census: the construct's reach grew from 12,751 ops to 17,332).
-  - Done when the variadic fixtures elaborate to `mono`'s text.
-  - Depends on R3243 (W1.19).
-  - Model: Fable, Planned.
 
 - [ ] **R3248 The elaborator over `kgen.func` refuses a nested function, a
   closure, and a function value**
@@ -14927,6 +14907,35 @@ follow-ups the landed producer stages filed come last.
     where the walk reaches it, and write scalars' zeros and fieldwise
     copies as their members' calls.
   - Found landing R3322 (2026-12-18).
+  - Depends on R3257.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3325 Both elaborators expand a pack concatenation, an indirect
+  pack load, and an LLVM intrinsic's pack operand per instance, where
+  upstream expands them after elaboration**
+
+  `mono`'s `expand_pack_spreads` and the dialects'
+  `transforms::pack_spreads` rewrite `kgen.struct_concat`,
+  `kgen.struct_load_indirect`, and a spread `pop.call_llvm_intrinsic` as
+  each instance is built, before its rebinds, so the oracle text matches
+  and the concrete verifier can reject a concatenation left behind.
+  - Probe: `mono/spread.rs`'s `expand_pack_spreads` runs from
+    `Specializer::materialize`, and `elaborate/spreads.rs`'s
+    `Instantiation::expand_pack_spreads` from `instantiate`, both by
+    `mir::spread_expansion` and `mir::concat_operand_elements`.
+  - Probe: upstream expands the first two in `LowerCallingConventions`
+    (`LowerCallingConventions.cpp:247-272`), a post-elaboration pass
+    (`Pipeline.cpp:184`), and the third in `LowerPOPToLLVM`
+    (`LowerPOPToLLVM.cpp:1907`, `getCallLikeOperands` over
+    `expandPackOperandIdx`).
+  - Probe: `mir/verify/concrete.rs` rejects a `kgen.struct.concat` in
+    elaborated MIR.
+  - Lever: once `mono`'s work on bodies is deleted (R3257), no oracle
+    holds the elaborator to `mono`'s text. Then run the concat and load
+    rewrites as a `lower-calling-conventions` pass after
+    `lower-arg-conventions`, move the operand splice into the native
+    lowering, and drop the concrete verifier's concat check.
+  - Found landing R3247 (2026-12-18).
   - Depends on R3257.
   - Model: Fable, Not Planned.
 

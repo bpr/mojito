@@ -1,5 +1,5 @@
 //! The census of the elaborator over `kgen.generator` ops
-//! (`mojito::native::elaborate`, slices W1.17 to W1.22 of
+//! (`mojito::native::elaborate`, slices W1.17 to W1.23 of
 //! `docs/pliron-backend-pivot-plan.md`).
 //!
 //! ```text

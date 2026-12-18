@@ -38,6 +38,8 @@ use mojito_types::types::Ty;
 
 use crate::hlcf::ops::IfOp;
 use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::kgen::pog::OptionalNumber;
+use crate::mojito::call::CallAttr;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, ops_after};
@@ -65,12 +67,14 @@ pub enum Placement {
 /// the error slot of a raising call, as upstream's `concretizeCallee`
 /// replaces a `kgen.call_param` with the call of its witness's member: its results
 /// are `op`'s, with their types, names, readers, and spans, at `op`'s
-/// location. Its gap holds no receiver, spread, or compile-time argument.
+/// location. Its gap holds no receiver or compile-time argument, and
+/// `spread` names the argument it passes a pack in whole, if any.
 pub fn concretize_callee(
     ctx: &mut Context,
     op: Ptr<Operation>,
     callee: FuncSymbolAttr,
     arguments: Vec<Value>,
+    spread: OptionalNumber,
 ) -> CallOp {
     let (results, location) = {
         let operation = op.deref(ctx);
@@ -78,7 +82,11 @@ pub fn concretize_callee(
         (results, operation.loc().clone())
     };
     let types = results.iter().map(|result| result.get_type(ctx)).collect();
-    let call = CallOp::new(ctx, callee, plain_gap(), arguments, types);
+    let gap = CallAttr {
+        spread,
+        ..plain_gap()
+    };
+    let call = CallOp::new(ctx, callee, gap, arguments, types);
     let made = call.get_operation();
     made.deref_mut(ctx).set_loc(location);
     let made_results: Vec<Value> = made.deref(ctx).results().collect();

@@ -24,6 +24,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now passes a pack whole in a
+  call, keeps a witness or method call's spread when it becomes its
+  member's call, and expands each instance's pack concatenations,
+  indirect pack loads, and intrinsic pack spreads as `mono` does, by the
+  decision the two share. An instance's out-of-bounds shuffle mask or
+  array index now fails the run in `mono`'s words. Over `assets/ok` it
+  accepts 119,556 of `mono`'s instances, each exporting to `mono`'s text;
+  no program runs differently (R3247).
+
 - The elaborator over the Pliron dialects now destroys `Variant` storage
   by its parts, as `mono` does and by the same code: the storage read, and
   each payload whose destroy runs code destroyed under its tag through its

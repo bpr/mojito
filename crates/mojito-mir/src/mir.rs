@@ -149,6 +149,8 @@ pub use param_uses::{
 };
 mod out_results;
 pub use out_results::{out_self_slot, returns_out_self, upgrade_initializer_results};
+mod pack_spreads;
+pub use pack_spreads::{SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion};
 mod register_ends;
 pub use register_ends::{
     ArgumentBinding, BoundArgument, CallArguments, CallReceiver, Callee, ParameterContract,

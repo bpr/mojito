@@ -126,10 +126,6 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(true);
         }
-        if read.spread != OptionalNumber::Absent {
-            self.refuse(Construct::CallSpread, detail(&read));
-            return Ok(true);
-        }
         if read.param_args.iter().any(|argument| argument.value) {
             self.refuse(Construct::CallParamRegister, detail(&read));
             return Ok(true);
@@ -444,8 +440,14 @@ impl Instantiation<'_, '_, '_, '_> {
             .chain(call.arguments)
             .chain(call.error_slot)
             .collect();
+        // The receiver leads the member's arguments, as `mono`'s
+        // `method_call_as_call` passes it, so a spread names one past it.
+        let spread = match call.spread {
+            OptionalNumber::Some(position) => OptionalNumber::Some(position + 1),
+            OptionalNumber::Absent => OptionalNumber::Absent,
+        };
         let callee = member_symbol(self.ctx, &bound.instance);
-        let made = concretize_callee(self.ctx, op, callee, arguments);
+        let made = concretize_callee(self.ctx, op, callee, arguments, spread);
         self.calls.push((made, bound.instance));
         if let Some(referent) = referent {
             self.postludes.push((made, referent));
@@ -469,10 +471,6 @@ impl Instantiation<'_, '_, '_, '_> {
     ) -> Result<(), MonoError> {
         let name = Operation::get_opid(op, self.ctx).to_string();
         let detail = format!("`{name}` of `__call__`");
-        if call.spread != OptionalNumber::Absent {
-            self.refuse(Construct::CallSpread, detail);
-            return Ok(());
-        }
         if call.param_args.iter().any(|argument| argument.value) {
             self.refuse(Construct::CallParamRegister, detail);
             return Ok(());
@@ -592,7 +590,7 @@ impl Instantiation<'_, '_, '_, '_> {
             Ok(DirectBinding::Bound { instance, .. }) => {
                 let arguments = call.arguments.into_iter().chain(call.error_slot).collect();
                 let callee = member_symbol(self.ctx, &instance);
-                let made = concretize_callee(self.ctx, op, callee, arguments);
+                let made = concretize_callee(self.ctx, op, callee, arguments, call.spread);
                 self.calls.push((made, instance));
             }
         }

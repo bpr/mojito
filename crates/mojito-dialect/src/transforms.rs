@@ -27,6 +27,7 @@ pub mod lifecycle_calls;
 pub mod lower_arg_conventions;
 pub mod mem_2_reg;
 pub mod method_calls;
+pub mod pack_spreads;
 pub mod pointer_uses;
 pub mod rebinds;
 pub mod sccp;
