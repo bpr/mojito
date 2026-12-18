@@ -173,7 +173,9 @@ use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
     OptionalConvention, PayloadResultAdapter, import_param_args, import_spread, optional_name,
 };
-use crate::mojito::constant::{LiteralMaterializeOp, SourceSitesAttr, StoreToMemOp};
+use crate::mojito::constant::{
+    ATTR_KEY_MOJITO_CALL_SITE, LiteralMaterializeOp, SourceSitesAttr, StoreToMemOp,
+};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
@@ -2224,6 +2226,17 @@ fn import_call(
                 operands.insert(operands.len() - registers.len(), body.operand(*slot)?);
             }
             let op = CallOp::new(ctx, callee, gap, operands, types).get_operation();
+            // The lowering keeps no result span, so the call keeps the site
+            // a splice gives a `kgen.source_loc` of its callee.
+            if let (Detail::Lowering(_), Some((span, _))) =
+                (body.crossing.detail, body.function.spans.0.get(&dest.0))
+            {
+                let site =
+                    SourceSitesAttr::import(std::slice::from_ref(span), body.crossing.locate);
+                op.deref_mut(ctx)
+                    .attributes
+                    .set(ATTR_KEY_MOJITO_CALL_SITE.clone(), site);
+            }
             (op, results)
         }
         MirInstr::CallIndirect {

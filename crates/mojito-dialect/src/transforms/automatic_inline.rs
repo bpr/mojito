@@ -13,15 +13,22 @@
 //! - **`canInlineCallee`**: a callee outside the caller's component, as MIR
 //!   decides it.
 //! - **`shouldInlineCallee`**: never a `@no_inline` callee, an undecorated
-//!   one whose price (`transforms::inline_cost`) is below
-//!   `AUTOMATIC_INLINE_SIZE_BOUND`, and any other.
+//!   one whose price (`transforms::inline_cost`) is below the threshold of
+//!   the pass's optimization level (`automatic_inline_threshold`), and any
+//!   other.
+//! - **At `-O0`** (`always-inline`, [`AutomaticInlinePass::at_level`]) the
+//!   threshold is 0, so only always-inline callees are spliced, and the
+//!   graph follows their calls alone, as MIR's `always-inline` does: for a
+//!   program the pin accepts that gives upstream's splices, since the pin
+//!   rejects a cycle of always-inline calls. The nested pipeline is empty,
+//!   as upstream's builder adds no pass below level 1.
 //! - **Per function**, the module initializer aside, the callsites a
 //!   post-order walk finds are spliced in order ([`inline_region`]), but
 //!   for those a splice erased with the error region of the call it
 //!   spliced, each single-exit scope folded at once ([`fold_trivial_loop`]),
 //!   and then
 //!   [`AUTOMATIC_INLINE_PIPELINE`] runs over the function, inlined into or
-//!   not, as upstream's `completeFunctionProcessing` does.
+//!   not, as upstream's `completeFunctionProcessing` does, from level 1.
 //!
 //! A function that records its callees' removed parameters
 //! (`mojito.body`) gains a record for each function it calls once
@@ -45,7 +52,7 @@ use pliron::result::Result;
 use mojito_checked::declaration::InlineLevel;
 use mojito_common::timing;
 use mojito_mir::mir::call_graph::{BottomUp, bottom_up};
-use mojito_mir::mir::inline_cost::AUTOMATIC_INLINE_SIZE_BOUND;
+use mojito_mir::mir::inline_cost::{OPTIMIZING_LEVEL, automatic_inline_threshold};
 use mojito_mir::mir::{Const, MODULE_INITIALIZER};
 
 use super::callees::Callees;
@@ -69,6 +76,9 @@ use crate::rewriter::{named_register_bound, region_blocks};
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "automatic-inline";
 
+/// The name MIR gives the pass at `-O0`.
+pub const ALWAYS_INLINE_PASS_NAME: &str = "always-inline";
+
 /// The function pipeline upstream's `AutomaticInline` nests.
 ///
 /// In order: `SimplifyCF`, `SROA`, `Mem2Reg`, `Canonicalizer`, `CSEPass`,
@@ -90,13 +100,34 @@ pub const AUTOMATIC_INLINE_PIPELINE: &[fn() -> Box<dyn Pass>] = &[
     || Box::new(CanonicalizePass),
 ];
 
-/// `automatic-inline` over a `builtin.module`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct AutomaticInlinePass;
+/// `automatic-inline` over a `builtin.module`, at upstream's
+/// `optimization_level` option.
+#[derive(Debug, Clone, Copy)]
+pub struct AutomaticInlinePass {
+    optimization_level: u8,
+}
+
+impl AutomaticInlinePass {
+    /// The pass at `optimization_level`.
+    pub const fn at_level(optimization_level: u8) -> Self {
+        Self { optimization_level }
+    }
+}
+
+impl Default for AutomaticInlinePass {
+    /// The pass at the optimizing pipeline's level.
+    fn default() -> Self {
+        Self::at_level(OPTIMIZING_LEVEL)
+    }
+}
 
 impl Pass for AutomaticInlinePass {
     fn name(&self) -> &str {
-        PASS_NAME
+        if self.optimization_level == 0 {
+            ALWAYS_INLINE_PASS_NAME
+        } else {
+            PASS_NAME
+        }
     }
 
     fn run(
@@ -115,8 +146,15 @@ impl Pass for AutomaticInlinePass {
         // both stay what they are for the whole walk.
         let types = TrivialTypes::compute(op, ctx, analyses)?;
         let callees = Callees::compute(op, ctx, analyses)?;
-        let graph = CallGraph::build(ctx, module, (&types, &callees))?;
+        let level = self.optimization_level;
+        let graph = CallGraph::build(ctx, module, level, (&types, &callees))?;
         let walk = bottom_up(&graph.edges, &graph.followed);
+        let threshold = automatic_inline_threshold(level);
+        let pipeline = if level < 1 {
+            &[][..]
+        } else {
+            AUTOMATIC_INLINE_PIPELINE
+        };
         let mut changed = false;
         let mut spliced = 0;
         for &row in &walk.order {
@@ -124,10 +162,10 @@ impl Pass for AutomaticInlinePass {
             if symbol == MODULE_INITIALIZER {
                 continue;
             }
-            let inlined = graph.inline_into(ctx, row, &walk, (&types, &callees))?;
+            let inlined = graph.inline_into(ctx, (row, threshold), &walk, (&types, &callees))?;
             spliced += inlined;
             changed |= inlined > 0;
-            for build in AUTOMATIC_INLINE_PIPELINE {
+            for build in pipeline {
                 let result = build().run(*function, ctx, analyses)?;
                 changed |= matches!(result.ir_changed, IRStatus::Changed);
             }
@@ -147,7 +185,7 @@ struct CallGraph {
     nodes: Vec<(String, Ptr<Operation>)>,
     rows: HashMap<String, usize>,
     /// The rows of the functions MIR declares, the only ones a call may
-    /// splice.
+    /// splice; at `-O0`, of those declared always-inline.
     followed: HashSet<usize>,
     /// The rows each function names, in the order a post-order walk of its
     /// body meets them, each once.
@@ -158,6 +196,7 @@ impl CallGraph {
     fn build(
         ctx: &Context,
         module: ModuleOp,
+        optimization_level: u8,
         (types, callees): (&TrivialTypes, &Callees),
     ) -> Result<Self> {
         let mut nodes = Vec::new();
@@ -173,7 +212,9 @@ impl CallGraph {
             .collect();
         let mut followed = HashSet::new();
         for (row, (symbol, _)) in nodes.iter().enumerate() {
-            if callees.callee(ctx, symbol)?.is_some() {
+            if callees.callee(ctx, symbol)?.is_some_and(|callee| {
+                optimization_level > 0 || callee.declaration.inline.is_always_inline()
+            }) {
                 followed.insert(row);
             }
         }
@@ -205,7 +246,7 @@ impl CallGraph {
     fn inline_into(
         &self,
         ctx: &mut Context,
-        row: usize,
+        (row, threshold): (usize, usize),
         walk: &BottomUp,
         analyses: (&TrivialTypes, &Callees),
     ) -> Result<usize> {
@@ -227,7 +268,7 @@ impl CallGraph {
             else {
                 continue;
             };
-            if !should_inline_callee(ctx, self.nodes[callee].1, analyses)? {
+            if !should_inline_callee(ctx, self.nodes[callee].1, threshold, analyses)? {
                 continue;
             }
             if let Some(scope) =
@@ -295,11 +336,11 @@ impl CallGraph {
 
 /// Whether a call of `callee` is inlined (`shouldInlineCallee`), as MIR's
 /// `Admission::Automatic` decides: never a `@no_inline` callee, an
-/// undecorated one whose price is below `AUTOMATIC_INLINE_SIZE_BOUND`, and
-/// any other.
+/// undecorated one whose price is below `threshold`, and any other.
 fn should_inline_callee(
     ctx: &Context,
     callee: Ptr<Operation>,
+    threshold: usize,
     (types, callees): (&TrivialTypes, &Callees),
 ) -> Result<bool> {
     let symbol = Signature::of(ctx, callee)?.symbol;
@@ -309,7 +350,7 @@ fn should_inline_callee(
     Ok(match declared.declaration.inline {
         InlineLevel::Never => false,
         InlineLevel::Automatic => {
-            inline_cost(ctx, callee, types, callees)? < AUTOMATIC_INLINE_SIZE_BOUND
+            threshold > 0 && inline_cost(ctx, callee, types, callees)? < threshold
         }
         InlineLevel::Always | InlineLevel::NoDebug | InlineLevel::Builtin => true,
     })

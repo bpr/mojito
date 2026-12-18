@@ -24,6 +24,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The lowering through the Pliron dialects now imports the concrete
+  program above its inliner, and runs `automatic-inline` and
+  `always-inline`, the same pass at upstream's `-O0`, over the dialects'
+  functions. MIR's `always-inline` now splices as upstream's
+  `inlineRegion` does, adding nothing after a splice, so a self-recursive
+  `@always_inline` function no longer overflows the compiler's stack with
+  the optimization pipelines off. The dialects' `canonicalize` no longer
+  crashes on a conversion chain through two references, and a
+  `call_location()` inside an inlined callee still reports its caller's
+  line through the dialects. Machine code is unchanged (R3237).
+
 - The Pliron dialects now number new values past a function's error slot,
   as MIR does, even after no op defines the slot's register any more. The
   slot stands for upstream's `byref_error` argument, a value of the

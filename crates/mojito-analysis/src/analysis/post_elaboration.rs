@@ -112,9 +112,10 @@ pub const MANDATORY_SYMBOL_PASSES: &[ProgramPass] = &[ELIMINATE_DEAD_CONCRETE_SY
 /// Between the two the driver resolves each `kgen.source_loc`, which
 /// upstream folds once inlining has built its call-site chain.
 ///
-/// The body passes come in two parts: [`Self::final_body_passes`], which the
-/// lowering through the dialects runs over its `kgen.func` ops, and the ones
-/// before them, which run over MIR alone.
+/// The body passes come in two parts: [`Self::final_body_passes`], the
+/// inliner and every pass after it, which the lowering through the dialects
+/// runs over its `kgen.func` ops, and the ones before them, which run over
+/// MIR alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConcretePipeline {
     /// [`POST_ELABORATION_PIPELINE`], then [`FINAL_SYMBOL_PASSES`].
@@ -133,8 +134,8 @@ impl ConcretePipeline {
         }
     }
 
-    /// The last of [`Self::body_passes`], in order: those the dialects also
-    /// hold, with none after them MIR alone has.
+    /// The last of [`Self::body_passes`], in order, from the inliner on:
+    /// those the dialects also hold, with none after them MIR alone has.
     pub const fn final_body_passes(self) -> &'static [Pass] {
         let (_, last) = self.body_passes().split_at(self.first_final_pass());
         last
@@ -188,15 +189,14 @@ impl ConcretePipeline {
         run_symbol_passes(self.symbol_passes(), program, exports);
     }
 
-    /// The position of the first of [`Self::final_body_passes`]: the pass
-    /// after the pipeline's call-graph pass, its inliner, which runs over
-    /// MIR alone.
+    /// The position of the first of [`Self::final_body_passes`]: the
+    /// pipeline's call-graph pass, its inliner.
     const fn first_final_pass(self) -> usize {
         let passes = self.body_passes();
         let mut at = 0;
         while at < passes.len() {
             if matches!(passes[at], Pass::CallGraph(_)) {
-                return at + 1;
+                return at;
             }
             at += 1;
         }

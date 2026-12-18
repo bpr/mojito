@@ -134,8 +134,13 @@ impl Guard for OptimizedFunction {
 /// here says which of the two MIR registers it is.
 const REGISTERED: &[RegisteredPass] = &[
     RegisteredPass {
+        name: automatic_inline::ALWAYS_INLINE_PASS_NAME,
+        build: |_| Box::new(AutomaticInlinePass::at_level(0)),
+        generators: false,
+    },
+    RegisteredPass {
         name: automatic_inline::PASS_NAME,
-        build: |_| Box::new(AutomaticInlinePass),
+        build: |_| Box::new(AutomaticInlinePass::default()),
         generators: false,
     },
     RegisteredPass {

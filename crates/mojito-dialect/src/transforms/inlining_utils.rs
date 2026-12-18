@@ -99,7 +99,9 @@ use crate::kgen::constant::SourceLocOp;
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::{ErrorReturnOp, TryOp, TryRaiseOp};
 use crate::location::{inlined_location, location_span, value_location, without_origin};
-use crate::mojito::constant::{PayloadPoint, PayloadSite};
+use crate::mojito::constant::{
+    ATTR_KEY_MOJITO_CALL_SITE, PayloadPoint, PayloadSite, SourceSitesAttr,
+};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, CalleeParams,
     TryErrorSlotsAttr,
@@ -1088,7 +1090,9 @@ struct CallSite {
     /// The span a made value takes: the call's result's, without the
     /// variable it originates in.
     span: Location,
-    /// The site a `kgen.source_loc` of the callee gains.
+    /// The site a `kgen.source_loc` of the callee gains: the result's span,
+    /// or, in a module imported for the lowering, the call's own site
+    /// (`mojito_call_site`).
     site: Option<PayloadSite>,
 }
 
@@ -1098,7 +1102,15 @@ impl CallSite {
         let span = value.map_or(Location::Unknown, |value| {
             without_origin(value_location(ctx, value))
         });
-        let site = value.and_then(|value| source_site(ctx, &value_location(ctx, value)));
+        let site = value
+            .and_then(|value| source_site(ctx, &value_location(ctx, value)))
+            .or_else(|| {
+                let op = call.deref(ctx);
+                let sites = op
+                    .attributes
+                    .get::<SourceSitesAttr>(&ATTR_KEY_MOJITO_CALL_SITE)?;
+                sites.0.first().cloned()
+            });
         Self {
             call,
             fused,

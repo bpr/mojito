@@ -106,7 +106,7 @@ each named by its accessor and each computed once:
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`SpecializedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
 | Concrete MIR | `concrete_mir()` | The elaborator's entry-rooted output, a `SpecializedProgram` whose `mir::ConcreteMir` passed `verify_concrete`, lowered by `lower-memory` at the head of the post-elaboration (or mandatory) pipeline, so its bodies hold stack allocations, GEPs, loads, and stores, never a slot | The VM and the native backend |
-| Concrete MIR before its final passes | `concrete_before_final_passes()` | The same program before its pipeline's final passes (`concrete_pipeline()`): its last body passes (`ConcretePipeline::final_body_passes`) and final symbol passes not run, and its `kgen.source_loc` ops unresolved; `concrete_mir()` starts from it once computed | The lowering through the dialects, which runs the rest over `kgen.func` (`pliron::compile_staged`) |
+| Concrete MIR before its final passes | `concrete_before_final_passes()` | The same program before its pipeline's final passes (`concrete_pipeline()`): its inliner and the body passes after it (`ConcretePipeline::final_body_passes`) and final symbol passes not run, and its `kgen.source_loc` ops unresolved; `concrete_mir()` starts from it once computed | The lowering through the dialects, which runs the rest over `kgen.func` (`pliron::compile_staged`) |
 
 ### The Bundled Library Is An Imported Package
 
@@ -10042,7 +10042,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   registry does: every `PIPELINE` pass, plus `ELABORATE_DROPS`
   (`elaborate-drops`), drop elaboration run on request, `SIMPLIFY_CF` (`simplify-cf`), which only the post-elaboration
   pipeline runs, and `ALWAYS_INLINE` (`always-inline`), the mandatory
-  inliner. `elaborate-drops` output is structured, as
+  inliner, which is `automatic-inline` at upstream's `-O0`. `elaborate-drops` output is structured, as
   every pipeline pass reads it. `analysis::opt`,
   the `mlir-opt` analog behind `mojito opt [--pass NAME]… [FILE]`, loads a
   MIR artifact, runs the named passes in order (a program pass over the
@@ -10194,9 +10194,11 @@ text alike. After
 elaboration MIR's splice takes a direct `call` alone, as upstream's call
 graph holds no other edge, and adds nothing upstream's `inlineRegion` does
 not: what a splice leaves unread waits for the nested pipeline's
-`canonicalize`, so `sroa` and `mem-2-reg` see it, as upstream's do. Only
-the splices before elaboration and `always-inline`'s erase the caller's
-unread ops at once (`erase_removed_operands`). Each body
+`canonicalize`, so `sroa` and `mem-2-reg` see it, as upstream's do. Nor
+does it walk a spliced body again: the callee's own calls were decided
+when it was processed, as upstream's `inlineNode` walks only the call
+sites it gathered before splicing. Only the splices before elaboration
+erase the caller's unread ops at once (`erase_removed_operands`). Each body
 counts only the registers it names before the splices and before each
 nested pass (`mir::settle_registers`), so the two copies number what they
 make alike. A function's error slot counts among them whether or not an op
@@ -10514,12 +10516,12 @@ concrete verifier rejects a reference slot read as its handle.
   (`ConcretePipeline::{run_before_final, run_final}`). The driver caches the
   program between them (`concrete_before_final_passes`), which the lowering
   through the dialects imports to run the rest itself.
-  `final_body_passes` names the body passes in the second part, every one
-  after the pipeline's call-graph pass, its inliner: on the optimizing
-  pipeline `sroa`, `mem-2-reg`, and `canonicalize`, then `sroa`,
+  `final_body_passes` names the body passes in the second part: the
+  pipeline's call-graph pass, its inliner (`automatic-inline` or
+  `always-inline`), and every one after it: on the optimizing pipeline
+  `sroa`, `mem-2-reg`, and `canonicalize`, then `sroa`,
   `mem-2-reg`, `sccp`, `canonicalize`, and `cse`, and on the mandatory one
-  `sroa`, `mem-2-reg`, and `canonicalize`. The inliner moves above the cut
-  once it is ported.
+  `sroa`, `mem-2-reg`, and `canonicalize`.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed
   the body, `false` being MLIR's `markAllAnalysesPreserved`, and
   `ConcretePipeline::run` returns the indices of the functions some pass
@@ -10558,10 +10560,16 @@ concrete verifier rejects a reference slot read as its handle.
   optimization level (`assets/ok/read_argument_convention_at_compile_time.mojo`
   prints the same with the switch off). And upstream's `@always_inline`
   holds at every optimization level, so every always-inline callee, of any flavor or
-  size, is inlined, callees first, with `automatic-inline`'s splice and
-  cycle rule (`Admission::Mandatory`). Its callees are instances, as
-  `Admission::Automatic`'s are, so a concrete method of a parametric struct
-  binds no owner (`Admission::after_elaboration`), and each inlined scope
+  size, is inlined, callees first: the pass is `automatic-inline` at
+  upstream's `-O0` (`Admission::Automatic` at threshold 0,
+  `mir::inline_cost::automatic_inline_threshold`), with no nested
+  pipeline, as upstream's builder adds none below level 1. It follows the
+  calls of always-inline callees alone, which give upstream's splices for
+  every program the pin accepts, since the pin rejects a cycle of
+  always-inline calls. Its callees are instances, so a concrete method of
+  a parametric struct binds no owner (`Admission::after_elaboration`), and
+  its splice adds nothing upstream's `inlineRegion` does not, as
+  `automatic-inline`'s does not. Each inlined scope
   with a single exit is folded into its caller
   (`simplify_cf::fold_inlined_scopes`), as upstream's `AutomaticInline`
   folds each `inlineRegion` reports single-exit (`foldTrivialLoop`, in

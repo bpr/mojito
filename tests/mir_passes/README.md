@@ -39,7 +39,11 @@ checked to export as it came, and priced function by function on its
 which no concrete program does, is not priced. A case
 pinning the splice of a generic callee, as `ref_result_pointer_binder_inlined`
 does, belongs under `inline-parametric`, whose callee is declared
-`inline: always`, since `automatic-inline` splices concrete bodies alone. An error case (`<case>.error`) has no dialect
+`inline: always`, since `automatic-inline` splices concrete bodies alone.
+`always-inline` is the same pass at upstream's `-O0`: its cases, seeded
+from `automatic-inline`'s, mark the callees it splices `always`,
+`nodebug`, or `builtin`, and leave an undecorated callee's call in place.
+An error case (`<case>.error`) has no dialect
 trial: its input never reaches the pass, as `mlir-opt
 -verify-diagnostics` checks the verifier, and its MIR trial already pins
 the refusal.

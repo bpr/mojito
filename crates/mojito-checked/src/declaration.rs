@@ -1046,6 +1046,13 @@ pub enum InlineLevel {
 }
 
 impl InlineLevel {
+    /// Whether the level asks for inlining at every call whatever the
+    /// optimization level, upstream's `isAlwaysInlineFunction`: `Always`,
+    /// `AlwaysNoDebug`, and `AlwaysBuiltin`.
+    pub const fn is_always_inline(self) -> bool {
+        matches!(self, Self::Always | Self::NoDebug | Self::Builtin)
+    }
+
     /// Whether `decorator` is one that names an inline level.
     pub fn names(decorator: &Decorator) -> bool {
         matches!(decorator.path.as_slice(),

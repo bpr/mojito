@@ -37,6 +37,7 @@ use super::simplify_cf::SIMPLIFY_CF;
 use super::sroa::SROA;
 use super::stack_reuse::STACK_REUSE;
 pub use mojito_mir::mir::inline_cost::AUTOMATIC_INLINE_SIZE_BOUND;
+use mojito_mir::mir::inline_cost::{OPTIMIZING_LEVEL, automatic_inline_threshold};
 use mojito_mir::mir::{MirDeclarations, MirFunction, settle_registers};
 
 pub const AUTOMATIC_INLINE: CallGraphPass = CallGraphPass {
@@ -48,15 +49,20 @@ pub const AUTOMATIC_INLINE: CallGraphPass = CallGraphPass {
     run: automatic_inline,
 };
 
-/// `always-inline`: the mandatory inliner.
+/// `always-inline`: [`AUTOMATIC_INLINE`] at upstream's `-O0`, the
+/// mandatory inliner.
 ///
 /// It inlines every call to an `@always_inline` callee of any flavor into
-/// a concrete body, callees first, and nothing else, as upstream inlines
-/// `@always_inline` whatever the optimization level. It is the one inlining the driver runs with the
-/// pre- and post-elaboration pipelines off, so a `kgen.source_loc` in an
-/// always-inline body still reports its caller's site, and a builtin
-/// constructor of a zero-size result never reaches a backend as a call.
-/// Its splice and cycle rule are [`AUTOMATIC_INLINE`]'s.
+/// a concrete body, callees first, and nothing else, as upstream's
+/// `AutomaticInline` does at optimization level 0, where
+/// `getInlineThreshold` is 0 and the nested function pipeline is empty. It
+/// is the one inlining the driver runs with the pre- and post-elaboration
+/// pipelines off, so a `kgen.source_loc` in an always-inline body still
+/// reports its caller's site, and a builtin constructor of a zero-size
+/// result never reaches a backend as a call. It follows only the calls of
+/// always-inline callees, which give the same splices as upstream's whole
+/// call graph does for a program the pin accepts, since the pin rejects a
+/// cycle of always-inline calls.
 pub const ALWAYS_INLINE: CallGraphPass = CallGraphPass {
     name: "always-inline",
     follows: |declaration, _| is_inlined_before_elaboration(declaration),
@@ -64,7 +70,7 @@ pub const ALWAYS_INLINE: CallGraphPass = CallGraphPass {
     reads_bodies: true,
     clones: false,
     run: |name, function, declarations, callees| {
-        inline_calls(name, function, declarations, callees, Admission::Mandatory)
+        run_automatic_inline(0, name, function, declarations, callees)
     },
 };
 
@@ -99,17 +105,34 @@ pub fn automatic_inline(
     declarations: &MirDeclarations,
     callees: &Callees<'_>,
 ) -> bool {
+    run_automatic_inline(OPTIMIZING_LEVEL, name, function, declarations, callees)
+}
+
+/// Upstream's `AutomaticInline` at `optimization_level` over `function`:
+/// the callees its threshold admits ([`automatic_inline_threshold`]), then
+/// [`AUTOMATIC_INLINE_PIPELINE`] from level 1, as upstream's builder adds
+/// no nested pass below it; returns whether either changed it.
+fn run_automatic_inline(
+    optimization_level: u8,
+    name: &str,
+    function: &mut MirFunction,
+    declarations: &MirDeclarations,
+    callees: &Callees<'_>,
+) -> bool {
     let admission = Admission::Automatic {
-        bound: AUTOMATIC_INLINE_SIZE_BOUND,
+        bound: automatic_inline_threshold(optimization_level),
     };
     settle_registers(function);
     let inlined = inline_calls(name, function, declarations, callees, admission);
-    let changed = AUTOMATIC_INLINE_PIPELINE
-        .iter()
-        .fold(inlined, |changed, pass| {
-            settle_registers(function);
-            pass.apply(name, function, declarations) | changed
-        });
+    let pipeline = if optimization_level < 1 {
+        &[][..]
+    } else {
+        AUTOMATIC_INLINE_PIPELINE
+    };
+    let changed = pipeline.iter().fold(inlined, |changed, pass| {
+        settle_registers(function);
+        pass.apply(name, function, declarations) | changed
+    });
     settle_registers(function);
     changed
 }

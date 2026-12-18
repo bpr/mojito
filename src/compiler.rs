@@ -194,8 +194,8 @@ impl CompiledProgram {
     }
 
     /// The concrete program before the final passes of its pipeline
-    /// ([`Self::concrete_pipeline`]): its last body passes
-    /// ([`ConcretePipeline::final_body_passes`]), the resolution of its
+    /// ([`Self::concrete_pipeline`]): its inliner and the body passes after
+    /// it ([`ConcretePipeline::final_body_passes`]), the resolution of its
     /// `kgen.source_loc` ops, and its symbol passes.
     ///
     /// It is where the lowering through the dialects imports the program,

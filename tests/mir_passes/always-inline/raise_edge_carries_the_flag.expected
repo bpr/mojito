@@ -1,0 +1,110 @@
+  functions: [
+      fn {
+        name: source,
+        registers: 1,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int(7) }
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
+      },
+      fn {
+        name: note,
+        registers: 0,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [],
+        locations: [],
+        blocks: [
+          bb0 {
+            instructions: [
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: checked,
+        registers: 10,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r7],
+        var_types: [],
+        error_slot: %r9,
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: bool, width: 1 } }, reg_type { reg: %r3, type: Bool }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: struct_type { name: Fail, arguments: [] } }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r8, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: Fail, arguments: [] } } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r8, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
+              pop.store { value: %r7, pointer: %r8 },
+              pop.stack_allocation { dest: %r9 },
+              const { dest: %r1, value: int(0) },
+              pop.load { dest: %r0, pointer: %r8 },
+              binary { op: lt, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent },
+              struct.create { dest: %r3, fields: [%r2] },
+              if { results: [], condition: %r3, then: [bb0 { instructions: [const { dest: %r4, value: int(1) }, struct.create { dest: %r5, fields: [%r4] }, pop.store { value: %r5, pointer: %r9 }], terminator: error_return {} }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] },
+              pop.load { dest: %r6, pointer: %r8 }
+            ],
+            terminator: return { value: present(%r6) }
+          }
+        ]
+      },
+      fn {
+        name: print,
+        registers: 2,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r1, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r1] },
+              pop.store { value: %r0, pointer: %r1 }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: main,
+        registers: 20,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        error_slot: %r6,
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: Bool }, reg_type { reg: %r4, type: None }, reg_type { reg: %r5, type: None }, reg_type { reg: %r6, type: kgen_pointer { element: struct_type { name: Fail, arguments: [] } } }, reg_type { reg: %r7, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r8, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r9, type: kgen_simd { dtype: bool, width: 1 } }, reg_type { reg: %r10, type: Bool }, reg_type { reg: %r11, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r12, type: struct_type { name: Fail, arguments: [] } }, reg_type { reg: %r13, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r15, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }, reg_type { reg: %r17, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r18, type: Bool }, reg_type { reg: %r19, type: Bool }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }, reg_loc { reg: %r18, location: absent }, reg_loc { reg: %r19, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r6 },
+              call { dest: %r0, func: source, raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              loop { results: [%r1, %r2], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r15, name: x }, pop.stack_alloc.lifetime.start { values: [%r15] }, pop.store { value: %r0, pointer: %r15 }, const { dest: %r8, value: int(0) }, pop.load { dest: %r7, pointer: %r15 }, binary { op: lt, dest: %r9, a: %r7, b: %r8, resolved: absent, raises: absent }, struct.create { dest: %r10, fields: [%r9] }, if { results: [], condition: %r10, then: [bb0 { instructions: [const { dest: %r11, value: int(1) }, struct.create { dest: %r12, fields: [%r11] }, pop.store { value: %r12, pointer: %r6 }, const { dest: %r17, value: uninitmem }, const { dest: %r18, value: bool(true) }], terminator: break { label: present(loop4294967295), values: [%r17, %r18] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }, pop.load { dest: %r13, pointer: %r15 }, const { dest: %r19, value: bool(false) }], terminator: break { label: present(loop4294967295), values: [%r13, %r19] } }] },
+              if { results: [], condition: %r2, then: [bb0 { instructions: [loop { results: [], label: present(loop0), operands: [], arguments: [], body: [bb0 { instructions: [call { dest: %r5, func: note, raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: break { label: present(loop0), values: [] } }] }], terminator: error_return {} }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] },
+              call { dest: %r4, func: print, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]

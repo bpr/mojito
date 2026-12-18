@@ -234,7 +234,7 @@ impl Driver<'_> {
                 value.set_type(ctx, ty);
             }
         }
-        retype_reference_readers(ctx, &folds, &forwarded);
+        retype_reference_readers(ctx, &mut folds, &forwarded);
         // A fold whose value takes another type than the result's, as a
         // reference converted from immutable to mutable does, stays where a
         // reader holds the result to its type. One that stays ends the
@@ -358,7 +358,8 @@ fn fold_root(folds: &HMap<Value, Value>, value: Value) -> Value {
 
 /// Make each `lit.ref_to_pointer` that reads a `forwarded` result, and
 /// would hold it to its reference type against the value `folds` give it,
-/// the `mojito.pointer_convert` of the same address it then is.
+/// the `mojito.pointer_convert` of the same address it then is. A fold
+/// that gave its readers the replaced op's result gives them the new one.
 ///
 /// Upstream's `LowerLIT` lowers `lit.ref.to_pointer` to its operand, as a
 /// reference is its pointer, so no such op stands in a conversion chain
@@ -367,7 +368,7 @@ fn fold_root(folds: &HMap<Value, Value>, value: Value) -> Value {
 /// whatever its spelling, as MIR's one `pointer.convert` does.
 fn retype_reference_readers(
     ctx: &mut Context,
-    folds: &HMap<Value, Value>,
+    folds: &mut HMap<Value, Value>,
     forwarded: &[(Ptr<Operation>, Value)],
 ) {
     for (_, result) in forwarded {
@@ -396,6 +397,13 @@ fn retype_reference_readers(
             let new = made.deref(ctx).get_result(0);
             new.set_name(ctx, old.given_name(ctx));
             old.replace_all_uses_with(ctx, &new);
+            for (_, folded) in forwarded {
+                if let Some(target) = folds.get_mut(folded)
+                    && *target == old
+                {
+                    *target = new;
+                }
+            }
             Operation::erase(reader, ctx);
         }
     }

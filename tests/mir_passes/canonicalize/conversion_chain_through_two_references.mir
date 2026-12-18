@@ -1,0 +1,39 @@
+mojito-mir 1.290
+artifact {
+  features: [],
+  files: [
+  ],
+  traits: [],
+  structs: [
+    struct { name: Box, fields: [field { name: v, type: Int }], param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: Movable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], transparent_wrapper: true }
+  ],
+  decls: [
+    decl { lowered_name: through, param_names: [p], param_types: [pointer { element: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: through,
+        registers: 7,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: pointer { element: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r1, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Box, arguments: [] } } }, reg_type { reg: %r3, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r4, type: kgen_pointer { element: struct_type { name: Box, arguments: [] } } }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }, reg_type { reg: %r6, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pointer.convert { dest: %r1, value: %r0 },
+              pointer.convert { dest: %r2, value: %r1 },
+              pointer.convert { dest: %r3, value: %r2 },
+              pointer.convert { dest: %r4, value: %r3 },
+              kgen.struct.gep { dest: %r5, container: %r4, index: 0 },
+              pop.load { dest: %r6, pointer: %r5 }
+            ],
+            terminator: return { value: present(%r6) }
+          }
+        ]
+      }
+  ]
+}

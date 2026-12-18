@@ -51,14 +51,16 @@
 //! its operands as the generator takes them; their types are the
 //! instance's.
 //!
-//! A call of any shape is spliced as the direct `call` it is
-//! ([`direct_call`]), as upstream's resolved method call, `a[i]`, and
+//! Before elaboration, a call of any shape is spliced as the direct `call`
+//! it is ([`direct_call`]), as upstream's resolved method call, `a[i]`, and
 //! `a[i] = v` are `kgen.call`s of the method with the receiver as operand
 //! 0, which `inlineGeneratorCall` splices as any other: a resolved
 //! `call.method`, a checked subscript read's accessor call, a subscript
 //! store's setter call, and a call through a capture-free closure the
 //! caller makes, the call of the function the closure names. The
-//! instruction is restored when the splice keeps the call.
+//! instruction is restored when the splice keeps the call. After
+//! elaboration only a direct `call` is spliced, as upstream's call graph
+//! there holds a `kgen.call` edge and no other.
 //!
 //! A callee `remove-unused-params` removed arguments from is spliced as
 //! the generator without them ([`reduced_generator`]), the call's
@@ -131,7 +133,7 @@ pub(super) fn inline_calls(
     // call has none, and upstream's `inlineRegion` erases nothing, so
     // after elaboration what a splice leaves unread waits for the nested
     // pipeline's `canonicalize`.
-    let reads = (!matches!(admission, Admission::Automatic { .. })).then(|| {
+    let reads = (!admission.after_elaboration()).then(|| {
         let mut reads = vec![0; function.n_regs as usize];
         count_register_reads(&mut function.body, &mut reads);
         reads
@@ -174,7 +176,7 @@ pub(super) fn inline_call(
     }
     // Upstream's call graph after elaboration holds a `kgen.call` edge and
     // no other: `AutomaticInline` splices nothing but a direct call.
-    if matches!(pass.2, Admission::Automatic { .. }) {
+    if pass.2.after_elaboration() {
         return None;
     }
     let regs = function.n_regs;
@@ -335,9 +337,7 @@ fn inline_direct_call(
     let signature = Signature::of(Some(&instance_declaration));
     let error = match callee.error_slot {
         None => None,
-        Some(ErrorSlot::Address(_))
-            if raises.is_none() && matches!(admission, Admission::Automatic { .. }) =>
-        {
+        Some(ErrorSlot::Address(_)) if raises.is_none() && admission.after_elaboration() => {
             return None;
         }
         Some(ErrorSlot::Address(slot)) => {
@@ -559,7 +559,7 @@ fn inline_direct_call(
     }
     resumed.append(&mut after);
     // Only the price before elaboration reads a fresh splice.
-    if !matches!(admission, Admission::Automatic { .. }) {
+    if !admission.after_elaboration() {
         function.fresh_splices.push(splice);
     }
     Some(splice_region(
@@ -1111,7 +1111,7 @@ fn inline_in_block(
     let mut index = 0;
     // After elaboration the spliced body is skipped: the callee's own calls
     // were decided when it was processed.
-    let resumed = usize::from(matches!(pass.2, Admission::Automatic { .. }));
+    let resumed = usize::from(pass.2.after_elaboration());
     while index < block.instrs.len() {
         if let MirInstr::ComptimeFor {
             binder,

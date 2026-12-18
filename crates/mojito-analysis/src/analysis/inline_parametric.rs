@@ -129,10 +129,7 @@ pub const INLINE_PARAMETRIC: CallGraphPass = CallGraphPass {
 /// callee whose body's [`inline_cost`] is below
 /// [`INLINE_SIZE_BOUND`].
 pub const fn is_inlined_before_elaboration(declaration: &MirFunctionDeclaration) -> bool {
-    matches!(
-        declaration.inline,
-        InlineLevel::NoDebug | InlineLevel::Builtin | InlineLevel::Always
-    )
+    declaration.inline.is_always_inline()
 }
 
 /// The [`inline_cost`] from which a plain `@always_inline` callee keeps its
@@ -234,20 +231,21 @@ pub enum Admission {
     Parametric,
     /// `AutomaticInline`'s (`shouldInlineCallee`): an always-inline callee
     /// at any size, and an undecorated one whose [`inline_cost`] is below
-    /// `bound`; never a `@no_inline` one.
+    /// `bound`, the threshold its optimization level gives
+    /// ([`automatic_inline_threshold`]); never a `@no_inline` one. At
+    /// threshold 0, upstream's `-O0`, it admits the always-inline callees
+    /// alone.
+    ///
+    /// [`automatic_inline_threshold`]: mojito_mir::mir::inline_cost::automatic_inline_threshold
     Automatic { bound: usize },
-    /// The mandatory inliner's: an always-inline callee at any size, and
-    /// nothing else, as upstream inlines `@always_inline` whatever the
-    /// optimization level.
-    Mandatory,
 }
 
 impl Admission {
     /// Whether the pass admitting callees so runs after elaboration, over
-    /// concrete bodies only: `AutomaticInline`'s and the mandatory
-    /// inliner's, whose callees are instances with nothing left to bind.
+    /// concrete bodies only: `AutomaticInline`'s, whose callees are
+    /// instances with nothing left to bind.
     pub const fn after_elaboration(self) -> bool {
-        matches!(self, Self::Automatic { .. } | Self::Mandatory)
+        matches!(self, Self::Automatic { .. })
     }
 
     /// Whether a call to `callee`, so declared, is inlined.
@@ -264,9 +262,8 @@ impl Admission {
                 inline_cost(callee, signature, declarations, false) < INLINE_SIZE_BOUND
             }
             (Self::Automatic { bound }, InlineLevel::Automatic) => {
-                inline_cost(callee, signature, declarations, true) < bound
+                bound > 0 && inline_cost(callee, signature, declarations, true) < bound
             }
-            (Self::Mandatory, _) => is_inlined_before_elaboration(declaration),
             _ => true,
         }
     }
@@ -290,7 +287,7 @@ pub fn inline_calls(
     if changed {
         // Upstream's `AutomaticInline` splices a concrete callee as it is:
         // its lifecycles are named, and its methods called directly.
-        if !matches!(admission, Admission::Automatic { .. }) {
+        if !admission.after_elaboration() {
             name_spliced_lifecycles(function, declarations);
             mojito_mir::mir::call_resolved_methods(function, declarations);
         }

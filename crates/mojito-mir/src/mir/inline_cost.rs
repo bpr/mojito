@@ -18,6 +18,26 @@ use mojito_types::types::{ArraySize, Ty, TyKind, variadic_list_element};
 /// `InlineParametric`'s 35.
 pub const AUTOMATIC_INLINE_SIZE_BOUND: usize = 47;
 
+/// The optimization level of Mojito's optimizing pipeline, upstream's
+/// default `-O3`.
+pub const OPTIMIZING_LEVEL: u8 = 3;
+
+/// The cost from which `AutomaticInline` at `optimization_level` keeps an
+/// undecorated callee's calls.
+///
+/// It is upstream's `getInlineThreshold`, less the three operations the
+/// price leaves out, as [`AUTOMATIC_INLINE_SIZE_BOUND`] is at its default
+/// level. At `-O0` it is 0, so the pass inlines the always-inline callees
+/// alone.
+pub const fn automatic_inline_threshold(optimization_level: u8) -> usize {
+    match optimization_level {
+        0 => 0,
+        1 => 7,
+        2 => 17,
+        _ => AUTOMATIC_INLINE_SIZE_BOUND,
+    }
+}
+
 /// How many times the pin counts each operation of a `comptime for`'s
 /// body, which elaboration unrolls only later.
 ///
