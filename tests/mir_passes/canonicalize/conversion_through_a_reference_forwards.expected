@@ -1,0 +1,23 @@
+  functions: [
+      fn {
+        name: through,
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: pointer { element: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Box, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pointer.convert { dest: %r2, value: %r0 },
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
+              pop.load { dest: %r4, pointer: %r3 }
+            ],
+            terminator: return { value: present(%r4) }
+          }
+        ]
+      }
+  ]

@@ -126,8 +126,16 @@ pub(super) fn inline_calls(
     admission: Admission,
 ) -> bool {
     let facts = CallerBody::of(function);
-    let mut reads = vec![0; function.n_regs as usize];
-    count_register_reads(&mut function.body, &mut reads);
+    // A spliced call's compile-time arguments are attributes at the pin:
+    // what computed only their registers goes with the call. A concrete
+    // call has none, and upstream's `inlineRegion` erases nothing, so
+    // after elaboration what a splice leaves unread waits for the nested
+    // pipeline's `canonicalize`.
+    let reads = (!matches!(admission, Admission::Automatic { .. })).then(|| {
+        let mut reads = vec![0; function.n_regs as usize];
+        count_register_reads(&mut function.body, &mut reads);
+        reads
+    });
     let mut body = std::mem::take(&mut function.body);
     let changed = inline_in_block(
         function,
@@ -137,9 +145,9 @@ pub(super) fn inline_calls(
     );
     function.body = body;
     if changed {
-        // A spliced call's compile-time arguments are attributes at the
-        // pin: what computed only their registers goes with the call.
-        erase_removed_operands(function, declarations, &reads);
+        if let Some(reads) = reads {
+            erase_removed_operands(function, declarations, &reads);
+        }
         record_lowered_callees(function, callees);
     }
     changed

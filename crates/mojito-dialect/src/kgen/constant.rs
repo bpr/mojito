@@ -55,7 +55,7 @@ use super::pog::OptionalType;
 use super::types::{
     GeneratorType, ParamListType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
 };
-use crate::effects::MemoryEffectsInterface;
+use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, materialize_constant};
 use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
 use crate::interp::UninitMemAttr;
@@ -358,11 +358,12 @@ impl MemoryEffectsInterface for IsRunInComptimeInterpreterOp {
     }
 }
 
-/// Upstream's op is not `Pure`: its answer depends on who runs it.
+/// Upstream's op declares no memory effects, so it has any: its answer
+/// depends on who runs it.
 #[op_interface_impl]
 impl SideEffects for IsRunInComptimeInterpreterOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
-        true
+        side_effects(self.effects())
     }
 }
 

@@ -2581,7 +2581,11 @@ learns it is interpreted only through upstream's
 `is_run_in_comptime_interpreter` instruction, which the VM answers per run
 (`True` while it runs under CTFE fuel) and a native backend writes as
 `False`. It is a run-time value, so no pass folds it and no compile-time
-position reads it (`reads_compile_time_alone` is false over it).
+position reads it (`reads_compile_time_alone` is false over it). Upstream's
+op declares no memory effects, so MLIR reads it as having any: its core
+row is `Effects::ANY`, and neither `canonicalize` nor `cse` nor
+`hoist-trivial-invariants` erases, merges, or moves it, on MIR or the
+dialects.
 
 ### Fuel
 
@@ -9145,7 +9149,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   The lowering through the dialects runs the last `canonicalize` of each
   concrete pipeline over its `kgen.func` ops instead
   (`mojito_dialect::transforms::canonicalize`, R3228 and R3229), with the
-  same patterns in the same order.
+  same patterns in the same order. A `lit.ref_to_pointer` that reads a
+  conversion `forward` folds to a value of another type becomes the
+  `mojito.pointer_convert` of the same address it then is
+  (`retype_reference_readers`), as upstream's `LowerLIT` lowers
+  `lit.ref.to_pointer` to its operand, so the chain forwards as MIR's one
+  `pointer.convert` does.
 - **`inline-parametric` opens the second round and runs again in the third**
   (`analysis::INLINE_PARAMETRIC`, `analysis/inline_parametric.rs`, R784),
   upstream's `InlineParametric`. It follows the callees whose declaration's
@@ -10171,11 +10180,18 @@ MIR's rule, since Mojito's `lit.error_return` carries no flag (R3081): the
 callee's error slot is the call's edge storage, each raise takes the
 call's error region in place when that region follows the call and leaves
 by its own raise alone (a copy with fresh values after the first), and the
-scope carries the flag otherwise. A raising callee called with no edge
-keeps its call in both copies. Over real programs the two copies make the
-same splices but still leave different bodies (R3305, R3306). After elaboration
-MIR's splice takes a direct `call` alone, as upstream's call graph holds no
-other edge, and adds nothing upstream's `inlineRegion` does not; each body
+scope carries the flag otherwise. An op the region places without a
+location takes its nearest located enclosing op's, as MIR's
+`MirOp::located` locates the body its splice wraps. A raising callee
+called with no edge keeps its call in both copies. Over the 137 real
+programs of the R3305 corpus oracle, the two copies leave every body alike
+but one function's (R3308) and one program's numbering (R3309). After
+elaboration MIR's splice takes a direct `call` alone, as upstream's call
+graph holds no other edge, and adds nothing upstream's `inlineRegion` does
+not: what a splice leaves unread waits for the nested pipeline's
+`canonicalize`, so `sroa` and `mem-2-reg` see it, as upstream's do. Only
+the splices before elaboration and `always-inline`'s erase the caller's
+unread ops at once (`erase_removed_operands`). Each body
 counts only the registers it names before the splices and before each
 nested pass (`mir::settle_registers`), so the two copies number what they
 make alike.

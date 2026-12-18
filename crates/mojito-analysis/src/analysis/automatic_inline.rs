@@ -21,7 +21,9 @@
 //! from the caller's highest register, and a pass's new values follow the
 //! highest the body names at its start. After elaboration the splice takes
 //! a direct `call` alone, as upstream's call graph holds no other edge,
-//! and adds nothing upstream's `inlineRegion` does not.
+//! and adds nothing upstream's `inlineRegion` does not: what a splice
+//! leaves unread stays for the nested pipeline's `canonicalize`, so `sroa`
+//! and `mem-2-reg` see it as upstream's do.
 //!
 //! [`inline_cost`]: super::inline_parametric::inline_cost
 

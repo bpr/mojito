@@ -3674,7 +3674,9 @@ impl MirInstr {
     ///   elaborator judges per instance;
     /// - every call, store, drop, consume, ownership mark, loan or interior
     ///   marker, keep-alive, scope start, iterator step, `raise`, region op,
-    ///   compile-time assertion, and unsupported instruction.
+    ///   compile-time assertion, and unsupported instruction;
+    /// - the compile-time interpreter test, whose upstream op declares no
+    ///   effects.
     pub fn would_be_trivially_dead<S: std::hash::BuildHasher>(
         &self,
         reg_types: &HashMap<u32, Ty, S>,
@@ -3692,7 +3694,6 @@ impl MirInstr {
             | Self::BuiltinCast { .. }
             | Self::PointerConvert { .. }
             | Self::PointerBitcast { .. }
-            | Self::IsRunInComptimeInterpreter { .. }
             | Self::SourceLoc { .. }
             | Self::GlobalConstant { .. }
             | Self::GetField { .. }
@@ -3786,6 +3787,7 @@ impl MirInstr {
             | Self::DropPlace { .. }
             | Self::Unsupported(_)
             | Self::Atomic { .. }
+            | Self::IsRunInComptimeInterpreter { .. }
             | Self::ExternalCall { .. } => false,
         }
     }

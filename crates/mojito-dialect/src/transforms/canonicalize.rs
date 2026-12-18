@@ -25,14 +25,15 @@ mod patterns;
 mod regions;
 
 use pliron::builtin::op_interfaces::OneResultInterface;
+use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
-use pliron::op::op_cast;
+use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::utils::table::{HMap, HSet};
-use pliron::value::{DefiningEntity, Value};
+use pliron::value::{DefiningEntity, Use, Value};
 
 use mojito_common::timing;
 use mojito_types::types::pointer_struct_pointees;
@@ -52,6 +53,7 @@ use crate::lit::ops::{ErrorReturnOp, TryOp};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::mojito::aggregate::FieldGetOp;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp};
+use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use crate::pop::memory::{LoadOp, StoreOp};
 use crate::rewriter::{PatternRewriter, nested_ops};
@@ -231,6 +233,7 @@ impl Driver<'_> {
                 value.set_type(ctx, ty);
             }
         }
+        retype_reference_readers(ctx, &folds, &forwarded);
         // A fold whose value takes another type than the result's, as an
         // address under another origin does, stays where a reader holds the
         // result to its type. One that stays ends the chains through it.
@@ -351,9 +354,56 @@ fn fold_root(folds: &HMap<Value, Value>, value: Value) -> Value {
     root
 }
 
+/// Make each `lit.ref_to_pointer` that reads a `forwarded` result, and
+/// would hold it to its reference type against the value `folds` give it,
+/// the `mojito.pointer_convert` of the same address it then is.
+///
+/// Upstream's `LowerLIT` lowers `lit.ref.to_pointer` to its operand, as a
+/// reference is its pointer, so no such op stands in a conversion chain
+/// its inliner's `Canonicalizer` meets. Mojito keeps `!lit.ref` register
+/// types, and `mojito.pointer_convert` is the op that retypes an address
+/// whatever its spelling, as MIR's one `pointer.convert` does.
+fn retype_reference_readers(
+    ctx: &mut Context,
+    folds: &HMap<Value, Value>,
+    forwarded: &[(Ptr<Operation>, Value)],
+) {
+    for (_, result) in forwarded {
+        let root = fold_root(folds, *result).get_type(ctx);
+        if root == result.get_type(ctx) {
+            continue;
+        }
+        let readers: Vec<_> = result
+            .uses(ctx)
+            .iter()
+            .map(Use::user_op)
+            .filter(|reader| {
+                Operation::get_op::<RefToPointerOp>(*reader, ctx).is_some_and(|pointer| {
+                    !is_reference_pointer(ctx, root, pointer.result_type(ctx))
+                        && !folds.contains_key(&pointer.get_result(ctx))
+                })
+            })
+            .collect();
+        for reader in readers {
+            let old = reader.deref(ctx).get_result(0);
+            let ty = old.get_type(ctx);
+            let made = PointerConvertOp::new(ctx, *result, ty).get_operation();
+            made.insert_before(ctx, reader);
+            let loc = reader.deref(ctx).loc().clone();
+            made.deref_mut(ctx).set_loc(loc);
+            let new = made.deref(ctx).get_result(0);
+            new.set_name(ctx, old.given_name(ctx));
+            old.replace_all_uses_with(ctx, &new);
+            Operation::erase(reader, ctx);
+        }
+    }
+}
+
 /// Whether `reader`, an op that reads `value`, requires its type where
 /// `given`, the value to take its place, has another: along a control-flow
-/// edge, or as the reference whose pointer `lit.ref_to_pointer` yields.
+/// edge, or as the reference whose pointer `lit.ref_to_pointer` yields,
+/// which [`retype_reference_readers`] leaves only where the reader's own
+/// result forwards.
 fn holds_type(ctx: &Context, reader: Ptr<Operation>, value: Value, given: Value) -> bool {
     let ty = given.get_type(ctx);
     if ty == value.get_type(ctx) {

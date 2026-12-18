@@ -762,7 +762,7 @@ impl ScopeExit {
     ) -> Result<()> {
         let raised = Operation::is_op::<ErrorReturnOp>(term, ctx);
         if raised && self.region.is_some() {
-            self.place_region(ctx, term, next);
+            self.place_region(ctx, at, term, next);
             return Ok(());
         }
         let mut values = if let Some(returned) = Operation::get_op::<ReturnOp>(term, ctx) {
@@ -800,8 +800,15 @@ impl ScopeExit {
     /// call's error region instead, as MIR's `PlacedRegion::next` gives it:
     /// the first raise takes the region's values as they are named, each
     /// later one fresh values numbered from `next` in the order they are
-    /// defined.
-    fn place_region(&mut self, ctx: &mut Context, raise: Ptr<Operation>, next: &mut Option<u32>) {
+    /// defined. A placed op without a location takes its nearest located
+    /// enclosing op's ([`CallSite::locate_unlocated`]).
+    fn place_region(
+        &mut self,
+        ctx: &mut Context,
+        at: &CallSite,
+        raise: Ptr<Operation>,
+        next: &mut Option<u32>,
+    ) {
         let fresh = std::mem::replace(&mut self.placed, true);
         let Some(region) = &self.region else {
             return;
@@ -822,6 +829,7 @@ impl ScopeExit {
             );
             clone.insert_before(ctx, raise);
             for (original, made) in op_pairs(ctx, op, clone) {
+                at.locate_unlocated(ctx, made);
                 let mut values: Vec<(Value, Value)> = results(ctx, original)
                     .into_iter()
                     .zip(results(ctx, made))
@@ -1086,15 +1094,7 @@ struct CallSite {
 
 impl CallSite {
     fn of(ctx: &Context, call: Ptr<Operation>, value: Option<Value>, fused: bool) -> Self {
-        let location = ctx_loc(ctx, call);
-        let own = match location {
-            Location::Fused {
-                metadata: None,
-                locations,
-            } if fused => locations.first().cloned().unwrap_or(Location::Unknown),
-            _ if fused => Location::Unknown,
-            other => other,
-        };
+        let own = own_location(&ctx_loc(ctx, call), fused);
         let span = value.map_or(Location::Unknown, |value| {
             without_origin(value_location(ctx, value))
         });
@@ -1166,6 +1166,52 @@ impl CallSite {
         }
     }
 
+    /// Give `op`, placed in the inlined body, the location of its nearest
+    /// enclosing op that has one when it has none, or the call's, as MIR's
+    /// `MirOp::located` locates the body its splice wraps at a located call.
+    fn locate_unlocated(&self, ctx: &Context, op: Ptr<Operation>) {
+        let location = ctx_loc(ctx, op);
+        if matches!(self.own, Location::Unknown)
+            || !matches!(own_location(&location, self.fused), Location::Unknown)
+        {
+            return;
+        }
+        let mut enclosing = op.deref(ctx).get_parent_op(ctx);
+        let own = loop {
+            let Some(parent) = enclosing else {
+                break self.own.clone();
+            };
+            let own = own_location(&ctx_loc(ctx, parent), self.fused);
+            if !matches!(own, Location::Unknown) {
+                break own;
+            }
+            enclosing = parent.deref(ctx).get_parent_op(ctx);
+        };
+        op.deref_mut(ctx).set_loc(self.with_own(location, own));
+    }
+
+    /// `location`, an op's as the module spells it, with its own location
+    /// `own`.
+    fn with_own(&self, location: Location, own: Location) -> Location {
+        match location {
+            Location::Named { name, child_loc } => Location::Named {
+                name,
+                child_loc: Box::new(self.with_own(*child_loc, own)),
+            },
+            Location::Fused {
+                metadata: None,
+                mut locations,
+            } if self.fused && !locations.is_empty() => {
+                locations[0] = own;
+                Location::Fused {
+                    metadata: None,
+                    locations,
+                }
+            }
+            _ => self.located(own, Vec::new()),
+        }
+    }
+
     /// `location`, that of an op of the callee `symbol` inlined at
     /// `inline` with `count` results, once spliced at the call: its own
     /// location inlined at the call's, or the call's for a `nodebug` or
@@ -1184,14 +1230,7 @@ impl CallSite {
                 child_loc: Box::new(self.relocate(ctx, child_loc, (symbol, inline), count)),
             };
         }
-        let own = match location {
-            Location::Fused {
-                metadata: None,
-                locations,
-            } if self.fused => locations.first().cloned().unwrap_or(Location::Unknown),
-            _ if self.fused => Location::Unknown,
-            other => other.clone(),
-        };
+        let own = own_location(location, self.fused);
         let own = match (inline, &own, &self.own) {
             (InlineLevel::NoDebug | InlineLevel::Builtin, _, _)
             | (_, Location::Unknown, _)
@@ -1277,6 +1316,20 @@ fn given_register(ctx: &Context, value: Value) -> Option<u32> {
 fn name_value(ctx: &Context, value: Value, name: Option<u32>) {
     if let Some(reg) = name {
         value.set_name(ctx, Some(register_name(reg)));
+    }
+}
+
+/// The own location of an op at `location`, as a module whose ops fuse
+/// their own with one per result when `fused` spells it.
+fn own_location(location: &Location, fused: bool) -> Location {
+    match location {
+        Location::Named { child_loc, .. } => own_location(child_loc, fused),
+        Location::Fused {
+            metadata: None,
+            locations,
+        } if fused => locations.first().cloned().unwrap_or(Location::Unknown),
+        _ if fused => Location::Unknown,
+        other => other.clone(),
     }
 }
 

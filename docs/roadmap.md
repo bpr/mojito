@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3308**.
+Next free ID: **R3310**.
 
 ## Ordered Work
 
@@ -1315,41 +1315,51 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3305 The dialects' `automatic-inline` leaves real programs otherwise
-  than MIR's, though every golden matches**
+- [ ] **R3308 The dialects' `canonicalize` keeps a fold MIR makes when the
+  value it forwards reaches a branch edge under another origin**
 
-  Over 137 real concrete programs at the pass's input, the two copies make
-  the same splices but leave different bodies.
-  - With both copies unrestricted, 135 programs differ in text. After
-    renumbering registers, 76 differ, in 483 functions.
-  - With both copies splicing only callees with a region or a raise, 67
-    differ, in 305 functions, yet every one of 17,244 functions keeps the
-    same calls on both sides. So the splice decisions agree, and the bodies
-    they leave do not.
-  - With no splice on either side, all 137 match, and all 137 price alike.
-  - Unrestricted, 2 functions keep different calls. `main` of
-    `collection_handler_closure_traits` splices `Optional.map` only on the
-    dialects, whose price the differences below lower.
-    `match_optional_bare_cases` differed this way before R3236.
-  - Probe, `Pointer.unsafe_deinit_pointee`: a second `pointer.convert`
-    stands where MIR's `kgen.struct.gep` does (154 functions).
-  - Probe, `VariadicList.__deinit__` and `Optional.__deinit__`: a `deinit`
-    or owned receiver's field is read where MIR keeps its
-    `pop.stack_allocation` (87).
-  - Probe: constants differ in order and number after a splice, a
-    duplicate `int(0)` or the call's `None` kept where MIR keeps an inlined
-    one, and the base a splice numbers from shifts with them
-    (`destructure_starred_slice`, `string_span_equatable`, 111 and 48).
-  - Probe, `FileHandle.read_bytes`: a `const uninitmem` comes before a
-    loop (9).
-  - The probe recipe is slice 5 of
-    `R3236-the-inliner-s-splice-of-a-plan.md`: emit each program before
-    `automatic-inline`, link it as a `zz_*` case, trim its registers before
-    `LoweredMir::verified`, and compare after renumbering.
-  - Done when the 137 programs match after the dialects'
-    `automatic-inline`.
+  Upstream's `LowerLIT` lowers a `Pointer` to a `!kgen.pointer`, which has
+  no origin, so a value its inliner's `Canonicalizer` forwards along an
+  `hlcf` edge already has the edge's type.
+  - Mojito's dialect register types keep origins, and
+    `verify_types_along_edge` (`crates/mojito-dialect/src/hlcf/interfaces.rs`)
+    compares the types along an edge by identity.
+  - So `Driver::forward`'s `holds_type`
+    (`crates/mojito-dialect/src/transforms/canonicalize.rs`) keeps a fold
+    whose value is the same `Pointer` under another origin wherever a
+    yield carries the result. MIR forwards it, and its verifier accepts
+    the forwarded value there.
+  - Probe, `expandvars` of `os_path_functions`: a `field.get` of a
+    `StringSpan`'s `_data`, read from its `struct.create` and yielded,
+    stays on the dialects, so the creation stays too. It is the one
+    function the R3305 corpus oracle still finds different after
+    renumbering. `canonicalize` alone shows it, on the program's state
+    after `mem-2-reg`.
+  - The oracle is slice 5 of `R3305-the-dialects-automatic-inline-leaves-real-plan.md`
+    (inputs and tools under `target/probes/r3305/`).
+  - Done when the two copies' `canonicalize` leaves `expandvars` alike.
   - Depends on nothing.
   - Model: Fable, Not Planned.
+
+- [ ] **R3309 A splice after `mem-2-reg` numbers its callee one register
+  higher on MIR than on the dialects**
+
+  The two copies' bodies match after renumbering, but MIR names the values
+  a later splice makes from a higher base, so the text differs.
+  - Probe, `main` of `comptime_assert_after_every_arm_leaves`: with the
+    nested pipeline cut after `mem-2-reg`, the callee `breaks$mono$V1` is
+    spliced from a base one higher on MIR (`registers: 2104` against
+    `2103`). Every callee's own text matches.
+  - Unrestricted, the gap grows to four (`registers: 1628` against
+    `1624`). It is the R3305 corpus oracle's one text-only failure.
+  - Lever: compare the base MIR's splice numbers each callee from
+    (`function.n_regs`, grown by each earlier splice of the same
+    `inline_calls`) with the dialects' `named_register_bound`, which counts
+    only the registers the caller names.
+  - Done when that program's text matches after the dialects'
+    `automatic-inline`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3237 `automatic-inline` runs on MIR alone, so the dialect path
   cannot import its module above it**
@@ -1370,9 +1380,10 @@ track.
     unless a non-call user names it (`collectNonCallReferencedSymbols`).
     Neither copy does.
   - `always-inline`'s MIR splice still splices non-direct calls, names
-    spliced lifecycles, and records fresh splices, which `automatic-inline`'s
-    stopped doing. Census the mandatory pipeline's input, then drop the
-    three for `Admission::Mandatory` too.
+    spliced lifecycles, records fresh splices, and erases the caller's
+    unread pure ops after a splice (`erase_removed_operands`), which
+    `automatic-inline`'s stopped doing. Census the mandatory pipeline's
+    input, then drop the four for `Admission::Mandatory` too.
   - In a module imported for the lowering, the dialects' splice takes a
     `kgen.source_loc`'s new site from the call's result span, which that
     import does not keep. Check `reflection_source_location` and its kin
@@ -1384,7 +1395,7 @@ track.
     above the inliner.
   - Done when its 13 cases match through the dialects and the import sits
     above it, with the object files unchanged.
-  - Depends on R3236 (W1.12) and R3305.
+  - Depends on R3236 (W1.12), R3305, R3308, and R3309.
   - Model: Fable, Planned.
 
 - [ ] **R3238 The passes between the elaborator and the inliner run on MIR

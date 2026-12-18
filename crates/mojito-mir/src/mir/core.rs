@@ -235,10 +235,12 @@ pub static CORE_OPS: &[CoreOp] = &[
         Typing::Structural,
     ),
     core("if", "hlcf.if", fixed(Effects::ANY), Typing::Structural),
+    // Upstream's op declares no memory effects, so MLIR reads it as having
+    // any: no pass erases, merges, or moves it.
     core(
         "is_run_in_comptime_interpreter",
         "kgen.is_run_in_comptime_interpreter",
-        pure(),
+        fixed(Effects::ANY),
         Typing::Structural,
     ),
     // Its value is its call-site chain, which the register's span holds

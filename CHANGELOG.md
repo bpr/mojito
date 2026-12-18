@@ -24,6 +24,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The two copies of `automatic-inline` now leave 135 of the 137 real
+  programs of its corpus oracle alike in text, against 2 before, and 136
+  after renumbering registers, against 61. MIR's splice
+  after elaboration no longer erases the caller's unread ops, as upstream's
+  `inlineRegion` erases none, so `sroa` and `mem-2-reg` see them before the
+  nested pipeline's `canonicalize`. The dialects' `canonicalize` forwards a
+  conversion through a `lit.ref_to_pointer`, which upstream's `LowerLIT`
+  lowers away. An op a raise's placed error region holds without a
+  location takes its enclosing op's on both copies.
+  `is_run_in_comptime_interpreter` has any effects, as upstream's op
+  declares none, so no pass erases, merges, or moves it on either copy.
+  One function and one program's numbering still differ (R3308, R3309;
+  R3305).
+
 - A lifetime marker naming no allocation has no effects, as upstream's
   `getEffects` adds one per operand, so `canonicalize` erases it as dead on
   both MIR and the dialects. `mem-2-reg` keeps the marker it empties, as
