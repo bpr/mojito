@@ -656,6 +656,14 @@ pub fn pointer_conversion(ctx: &mut Context, value: Value, ty: TypeHandle) -> Pt
     }
 }
 
+/// The `mojito.body` record of the compile-time parameter `id`.
+pub(crate) fn param_id(id: &mojito_types::param_expr::ParamId) -> PayloadParamId {
+    PayloadParamId {
+        owner: id.owner.to_string(),
+        slot: id.slot as u64,
+    }
+}
+
 /// Declare each of `declarations`' traits, then each of its structs, at
 /// the back of `block`.
 fn declare_types(
@@ -2733,11 +2741,4 @@ fn optional_type(ctx: &Context, ty: Option<&Ty>) -> Result<OptionalType> {
     ty.map_or(Ok(OptionalType::Absent), |ty| {
         import_type(ctx, ty).map(OptionalType::Some)
     })
-}
-
-fn param_id(id: &mojito_types::param_expr::ParamId) -> PayloadParamId {
-    PayloadParamId {
-        owner: id.owner.to_string(),
-        slot: id.slot as u64,
-    }
 }

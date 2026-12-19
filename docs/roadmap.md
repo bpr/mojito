@@ -1243,37 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3259 `remove-unused-params` and `eliminate-dead-symbols` run over
-  generators in MIR alone**
-
-  Slice W2.2 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `unused_params.rs` (`crates/mojito-analysis/src/analysis`), the
-    clones it makes of a package callee included, and run R3226 (W1.2)'s
-    `eliminate-dead-symbols` over `kgen.generator`s.
-  - The pass records what `identify_unused_arguments` and R3345's
-    census answer on each generator's `mojito.body`, callees first.
-  - The driver builds the census's closures as `remove_unused_params`
-    builds MIR's: the `targets` filter (`call_targets`,
-    `lifecycle_callees`), the `nested` map of nested and lifted bodies with
-    the `full` rule for a valued nested body, and the nested bodies'
-    `discounted` entries after the census. The records come through
-    `export::body_removals`.
-  - The census reads the function, struct, and trait declarations of
-    the program and its imported package, which no module analysis holds:
-    a module's `TrivialTypes` has no function declaration and no
-    package's, so R3345's probe built it from `program.declarations`.
-  - Only 9 of the 28 `tests/mir_passes/remove-unused-params` inputs import
-    (R3263's probe), so the corpus is the oracle: the records each
-    generator of a corpus sample carries match MIR's.
-  - Done when those 9 cases match through the dialects, and the records
-    match MIR's on the sample.
-  - Probe: the 1 `tests/mir_passes/eliminate-dead-symbols` case
-    (`unreached_generics`) is this run over generators, which keeps a live
-    struct's methods and an overload family. R3238 named it, but it runs
-    before elaboration, so it matches through the dialects here.
-  - Depends on R3344 and R3346 (the forwards the census discounts).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3260 `inline-parametric` runs on MIR alone**
 
   Slice W2.3 of `docs/pliron-backend-pivot-plan.md`.
@@ -1304,6 +1273,19 @@ track.
     package callee has at each pass index, its cycles, and its memo.
   - Done when every importable `tests/mir_passes/inline-parametric` case
     matches with no list left. The inputs the import refuses are R3263's.
+  - Probe: the dialects' `remove-unused-params`
+    (`transforms::remove_unused_params`, R3259) walks a program's own
+    generators alone, so a package callee has no removals there.
+    - Against MIR's first run with the package, 33 records differ in 25
+      fixtures, such as `bare_string_literal_argument`,
+      `compile_time_string_types`, and `comptime_for_user_iterator`: an
+      argument or parameter passed only to a package callee's removed one.
+      The 28 clones those records make are missing too.
+    - MIR rewrites a call of a package callee to its clone
+      (`CallGraphWalk::rewrite_package_calls`), such as
+      `print$REMOVED$ARG`, in 2,117 of 2,120 fixtures. The dialects' pass
+      leaves the call as it is.
+    - Without the package, both passes agree on every generator.
   - Depends on R3260 (W2.3).
   - Model: Fable, Planned.
 
@@ -1342,6 +1324,11 @@ track.
     - 8 hold `scalar.cast` or `unsupported`, which no finished body holds.
     - 2 declare a positional collector before keyword-only parameters, and
       2 count registers they do not name.
+  - Probe: the 1 `eliminate-dead-symbols` input (`unreached_generics`)
+    does not import either: it writes `Int` arithmetic on the `SIMD`
+    struct. `UNIMPORTABLE` names it, so its dialect trial passes only while
+    the import refuses it, and the corpus checked the run over generators
+    instead (R3259).
   - Rewrite each from a real compile of its source, keeping what it pins.
   - Depends on R3262 (W2.5).
   - Model: Opus, Not Planned.

@@ -21,7 +21,11 @@ no registers, so the MIR pass's bodies are trimmed to the registers they name
 first. A pass upstream nests on generators as well
 (`RegisteredPass::generators`) runs over the case's `kgen.generator` ops too,
 and over those alone when the case holds a generic function or a declaration
-without a body, which no concrete program does. A directory no such pass answers is
+without a body, which no concrete program does; one that runs before
+elaboration alone, as `remove-unused-params` and the `eliminate-dead-symbols`
+run over generators do, runs over no concrete module
+(`RegisteredPass::concrete`). A case `UNIMPORTABLE` names (below) passes
+its dialect trial when the import refuses it. A directory no such pass answers is
 named in `NOT_PORTED` (`tests/mir_pass_test.rs`). An unlisted one fails, as
 does a listed one whose pass has been ported.
 
@@ -71,7 +75,8 @@ refuses, a snippet the pipeline never makes, is named in `UNIMPORTABLE`
 
 Upstream runs `eliminate-dead-symbols` over generators and again over the
 concrete program, where every call names its callee.
-`eliminate-dead-concrete-symbols` is the directory of the second run.
+`eliminate-dead-concrete-symbols` is the directory of the second run, and
+`eliminate-dead-symbols` the first's.
 
 ## Error cases
 

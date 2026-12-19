@@ -8973,6 +8973,9 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   Every such field holds it as a typed `SymbolRef`, so none can encode a
   bare string, and `mir::replace_symbol_uses` rewrites the references an
   instruction holds in place, as MLIR's `replaceAllSymbolUses` does.
+  The walk is `mir::symbol_liveness`, which the dialects' pass shares over
+  a module of `kgen.generator`s, reading the module as the program it
+  stands for (R3259).
   The walk visits a value's serialized form and looks up only those
   references (a type is walked once per table); a local, field, keyword,
   literal, or parameter binder that spells a symbol is no use (R835). The pass's `--timings` counters are `dead_functions`,
@@ -9661,7 +9664,15 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   as MIR's view rewrites its instruction, through member calls, lifecycle
   members, and nested and lifted bodies by their removals, and with the
   self-recursion assumption narrowed until it holds, giving the answer
-  MIR's `analysis::unread_parameters_through_calls` gives.
+  MIR's `analysis::unread_parameters_through_calls` gives. The pass
+  itself runs over a module of generators
+  (`mojito_dialect::transforms::remove_unused_params`, R3259): callees
+  first, it builds the census's closures as MIR's driver does, records
+  the answers on each generator's `mojito.body`, adds the `_REMOVED_ARG`
+  clone, and rewrites each direct call of the generator to call it,
+  erasing what only computed a dropped operand. A package callee's body
+  is MIR's alone (R3261), so the clones and records a package callee's
+  removals make are MIR's pass's.
   A value argument, a dependent type, and a
   projection read their binders whole as well; the slot of a callable
   value parameter or a pack, the only binders whose read takes one

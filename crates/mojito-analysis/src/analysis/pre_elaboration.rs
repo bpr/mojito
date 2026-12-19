@@ -29,11 +29,11 @@ use super::stack_reuse::STACK_REUSE;
 use super::unused_params::REMOVE_UNUSED_PARAMS;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
-use mojito_mir::mir::call_graph::{BottomUp, bottom_up};
+use mojito_mir::mir::call_graph::{BottomUp, bottom_up, direct_callers, followed_callees};
 use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
 use mojito_mir::mir::{
-    Const, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirProgram,
-    instruction_regions, retire_unnamed_registers, trim_registers,
+    MirDeclarations, MirFunction, MirFunctionDeclaration, MirProgram, retire_unnamed_registers,
+    trim_registers,
 };
 use mojito_types::param_expr::ParamId;
 use std::collections::{HashMap, HashSet};
@@ -730,7 +730,7 @@ pub(super) fn run_program_call_graph_pass(
         return run_call_graph_pass(pass, functions, declarations, package);
     }
     let mut walk = CallGraphWalk::new(pass, functions, declarations);
-    let callers = direct_callers(functions);
+    let callers = direct_callers(functions.iter().map(|(_, function)| function));
     let mut changed = Vec::new();
     for row in walk.order.clone() {
         if walk.rewrite_package_calls(pass, row, functions, declarations, package) {
@@ -775,30 +775,6 @@ pub(super) fn run_program_call_graph_pass(
     changed.sort_unstable();
     changed.dedup();
     changed
-}
-
-/// The rows of `functions` that call each callee directly
-/// ([`mojito_mir::mir::direct_call_target`]), in their regions too, each
-/// row once, ascending.
-fn direct_callers(functions: &[(String, MirFunction)]) -> HashMap<String, Vec<usize>> {
-    fn walk(block: &mojito_mir::mir::MirBlock, row: usize, out: &mut HashMap<String, Vec<usize>>) {
-        for instruction in &block.instrs {
-            if let Some(callee) = mojito_mir::mir::direct_call_target(instruction) {
-                let rows = out.entry(callee.to_string()).or_default();
-                if rows.last() != Some(&row) {
-                    rows.push(row);
-                }
-            }
-            for region in instruction_regions(instruction) {
-                walk(region, row, out);
-            }
-        }
-    }
-    let mut callers = HashMap::new();
-    for (row, (_, function)) in functions.iter().enumerate() {
-        walk(&function.body, row, &mut callers);
-    }
-    callers
 }
 
 /// A [`CallGraphPass`]'s walk of a program's own bodies, callees first.
@@ -989,60 +965,6 @@ fn verify_after(
                 .map(|finding| pass_finding(pass, &finding)),
         );
     }
-}
-
-/// The callees `function`, the body of `name`, calls directly, by a call,
-/// a resolved method call, a subscript call, a resolved operator, or an
-/// iteration step, through a closure or a function value it makes, or as
-/// the declared lifecycle member a drop, copy, or move runs
-/// ([`mojito_mir::mir::lifecycle_callees`]), and the lifted bodies
-/// it or its signature names
-/// ([`mojito_mir::mir::named_lifted_bodies`]), that `followed` accepts,
-/// each once, in its regions too.
-fn followed_callees(
-    name: &str,
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-    followed: impl Fn(&str) -> bool,
-) -> Vec<String> {
-    fn walk(block: &mojito_mir::mir::MirBlock, out: &mut Vec<String>) {
-        for instruction in &block.instrs {
-            match &**instruction {
-                MirInstr::Call { func, .. } => out.push(func.0.to_string()),
-                MirInstr::MethodCall {
-                    resolved: Some(target),
-                    ..
-                }
-                | MirInstr::BinOp {
-                    resolved: Some(target),
-                    ..
-                } => out.push(target.to_string()),
-                MirInstr::MakeClosure { function, .. }
-                | MirInstr::Const {
-                    k: Const::Function(function) | Const::FunctionInstance { function, .. },
-                    ..
-                } => out.push(function.to_string()),
-                _ => out.extend(
-                    mojito_mir::mir::instruction_subscript_call(instruction)
-                        .map(|call| call.target.to_string()),
-                ),
-            }
-            for region in instruction_regions(instruction) {
-                walk(region, out);
-            }
-        }
-    }
-    let mut callees = Vec::new();
-    walk(&function.body, &mut callees);
-    callees.extend(mojito_mir::mir::lifecycle_callees(function, declarations));
-    callees.extend(mojito_mir::mir::named_lifted_bodies(
-        name,
-        function,
-        declarations,
-    ));
-    let mut seen = HashSet::new();
-    callees.retain(|callee| followed(callee) && seen.insert(callee.clone()));
-    callees
 }
 
 /// The callees of a package body's drop-elaborated body that a package

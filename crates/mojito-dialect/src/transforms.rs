@@ -32,6 +32,7 @@ pub mod method_calls;
 pub mod pack_spreads;
 pub mod pointer_uses;
 pub mod rebinds;
+pub mod remove_unused_params;
 pub mod sccp;
 pub mod simplify_cf;
 pub mod sroa;
@@ -65,6 +66,7 @@ use eliminate_duplicate_functions::EliminateDuplicateFunctionsPass;
 use hoist_trivial_invariants::HoistTrivialInvariantsPass;
 use lower_arg_conventions::LowerArgConventionsPass;
 use mem_2_reg::Mem2RegPass;
+use remove_unused_params::RemoveUnusedParamsPass;
 use sccp::SccpPass;
 use simplify_cf::SimplifyCfPass;
 use sroa::SroaPass;
@@ -78,9 +80,12 @@ pub struct RegisteredPass {
     /// The pass over a module exporting the given symbols beside its entry
     /// roots.
     pub build: fn(&[String]) -> Box<dyn Pass>,
-    /// Whether the pass runs over a module's `kgen.generator`s as it does
-    /// over its `kgen.func`s, as one upstream nests on both does.
+    /// Whether the pass runs over a module's `kgen.generator`s, as one
+    /// upstream nests on both does or one of its pre-elaboration pipeline.
     pub generators: bool,
+    /// Whether the pass runs over a module's `kgen.func`s, the elaborator's
+    /// output, which no pass of upstream's pre-elaboration pipeline reads.
+    pub concrete: bool,
 }
 
 /// The pass registered under `name`, as `mojito_analysis`'s `pass_named`
@@ -150,70 +155,96 @@ const REGISTERED: &[RegisteredPass] = &[
         name: automatic_inline::ALWAYS_INLINE_PASS_NAME,
         build: |exports| Box::new(AutomaticInlinePass::at_level(0).exporting(exports)),
         generators: false,
+        concrete: true,
     },
     RegisteredPass {
         name: automatic_inline::PASS_NAME,
         build: |exports| Box::new(AutomaticInlinePass::default().exporting(exports)),
         generators: false,
+        concrete: true,
     },
     RegisteredPass {
         name: canonicalize::PASS_NAME,
         build: |_| Box::new(on_each_function(CanonicalizePass)),
         generators: true,
+        concrete: true,
     },
     RegisteredPass {
         name: cse::PASS_NAME,
         build: |_| Box::new(on_each_function(CsePass)),
         generators: true,
+        concrete: true,
     },
     RegisteredPass {
         name: dead_argument_elimination::PASS_NAME,
         build: |exports| Box::new(DeadArgumentEliminationPass::new(exports)),
         generators: false,
+        concrete: true,
     },
     RegisteredPass {
         name: "eliminate-dead-concrete-symbols",
         build: |exports| Box::new(EliminateDeadSymbolsPass::new(exports)),
         generators: false,
+        concrete: true,
+    },
+    RegisteredPass {
+        name: eliminate_dead_symbols::PASS_NAME,
+        build: |exports| Box::new(EliminateDeadSymbolsPass::new(exports)),
+        generators: true,
+        concrete: false,
     },
     RegisteredPass {
         name: eliminate_duplicate_functions::PASS_NAME,
         build: |exports| Box::new(EliminateDuplicateFunctionsPass::new(exports)),
         generators: false,
+        concrete: true,
     },
     RegisteredPass {
         name: hoist_trivial_invariants::PASS_NAME,
         build: |_| Box::new(on_each_function(HoistTrivialInvariantsPass)),
         generators: false,
+        concrete: true,
     },
     RegisteredPass {
         name: lower_arg_conventions::PASS_NAME,
         build: |_| Box::new(on_each_function(LowerArgConventionsPass)),
         generators: false,
+        concrete: true,
     },
     RegisteredPass {
         name: mem_2_reg::PASS_NAME,
         build: |_| Box::new(on_each_function(Mem2RegPass)),
         generators: true,
+        concrete: true,
+    },
+    RegisteredPass {
+        name: remove_unused_params::PASS_NAME,
+        build: |_| Box::new(RemoveUnusedParamsPass::default()),
+        generators: true,
+        concrete: false,
     },
     RegisteredPass {
         name: sccp::PASS_NAME,
         build: |_| Box::new(on_each_function(SccpPass)),
         generators: true,
+        concrete: true,
     },
     RegisteredPass {
         name: simplify_cf::PASS_NAME,
         build: |_| Box::new(on_each_function(SimplifyCfPass)),
         generators: false,
+        concrete: true,
     },
     RegisteredPass {
         name: sroa::PASS_NAME,
         build: |_| Box::new(on_each_function(SroaPass)),
         generators: true,
+        concrete: true,
     },
     RegisteredPass {
         name: stack_reuse::PASS_NAME,
         build: |_| Box::new(on_each_function(StackReusePass)),
         generators: false,
+        concrete: true,
     },
 ];

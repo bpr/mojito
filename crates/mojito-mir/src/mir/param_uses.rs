@@ -624,6 +624,29 @@ pub fn method_owner_params<'a>(
     method_struct(name, declarations).map_or_else(Vec::new, |(_, decls)| decls)
 }
 
+/// Whether `remove-unused-params` follows a call into the function so
+/// declared.
+///
+/// It does when the function has a parameter a call of it may pass on: a
+/// runtime argument, a receiver, or a compile-time parameter of its own or,
+/// as a method, its struct's; or is nested in another, whose parameters it
+/// may read; or is lifted and declares binders, which its application
+/// binds.
+pub fn has_parameters(
+    declaration: &MirFunctionDeclaration,
+    declarations: &MirDeclarations,
+) -> bool {
+    declaration.has_receiver
+        || !declaration.param_names.is_empty()
+        || declaration.enclosing.is_some()
+        || (declaration.argument_binders().next().is_some()
+            && mojito_symbol::symbol::lifted_owner(&declaration.lowered_name).is_some())
+        || declaration.argument_binders().any(|decl| {
+            mojito_symbol::symbol::owns_binder(&declaration.lowered_name, &decl.id().owner)
+        })
+        || !method_owner_params(&declaration.lowered_name, declarations).is_empty()
+}
+
 /// A compiler-known scalar or KGEN value, whose drop runs no code: a
 /// `!kgen.string` is a borrowed descriptor of static text, and a
 /// `!kgen.generator` holds nothing.

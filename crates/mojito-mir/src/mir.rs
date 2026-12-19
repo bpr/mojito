@@ -60,6 +60,7 @@ mod ir;
 pub use ir::*;
 pub mod read_only_memory;
 pub mod splice;
+pub mod symbol_liveness;
 pub mod text;
 pub mod verify;
 pub mod visit;
@@ -145,7 +146,7 @@ pub use pack_drops::refine_pack_drops;
 mod param_uses;
 pub use param_uses::{
     ForwardedParameters, ParameterReads, RecursiveCall, RecursiveReceiver, Removals,
-    UnreadParameters, drop_removed_parameter_arguments, has_no_destructor,
+    UnreadParameters, drop_removed_parameter_arguments, has_no_destructor, has_parameters,
     is_lifecycle_constructor_call, is_view_cast, lifecycle_callees, member_receiver_ty,
     method_owner_params, named_lifted_bodies, recursive_call, unread_parameters,
     unread_parameters_of, with_removed_forwards_erased, without_removed_forwards,
@@ -237,6 +238,13 @@ pub struct MirProgram {
 
 /// The synthetic module initializer, whose slots are the module's bindings.
 pub const MODULE_INITIALIZER: &str = mojito_symbol::symbol::MODULE_INITIALIZER;
+
+/// The symbol of the clone of `template` without its unused arguments,
+/// upstream's `_REMOVED_ARG` generator, which a pass over another form of
+/// the program names as MIR's `remove-unused-params` does.
+pub fn removed_argument_symbol(template: &str) -> String {
+    mojito_symbol::symbol::removed_argument_symbol(template)
+}
 
 /// The entry roots of a whole program.
 ///

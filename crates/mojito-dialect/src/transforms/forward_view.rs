@@ -22,6 +22,7 @@ use crate::hlcf::ops::{BreakOp, IfOp, LoopOp, YieldOp};
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalNumber;
 use crate::kgen::variant::VariantCreateOp;
+use crate::lit::ops::TryOp;
 use crate::lit::pointer::RefToPointerOp;
 use crate::mojito::call::{CallMethodOp, name_of};
 use crate::mojito::lifecycle::{ValueCopyOp, ValueMoveOp};
@@ -79,10 +80,21 @@ impl Body<'_> {
     /// nothing but a store into it or a lifetime marker names it, unless an
     /// error slot names it; and an `hlcf.if` or `hlcf.loop` result nothing
     /// reads takes its arms' yielded values or its breaks' carried ones
-    /// with it.
+    /// with it. A `lit.try`'s error slot reads its allocation, as MIR's
+    /// `try` reads its error register; the function's own does not.
     pub fn erase_forward_chains(&self, view: &mut View) -> Result<()> {
         let ctx = self.ctx;
         let slots = error_slots(ctx, self.function);
+        let caught: HashSet<u32> = self
+            .ops
+            .iter()
+            .filter_map(|&op| Operation::get_op::<TryOp>(op, ctx)?.error_slots(ctx))
+            .flat_map(|slots| slots.0)
+            .filter_map(|slot| match slot {
+                OptionalNumber::Some(slot) => Some(slot),
+                OptionalNumber::Absent => None,
+            })
+            .collect();
         let mut exits: HashMap<Ptr<Operation>, Vec<Ptr<Operation>>> = HashMap::new();
         for &op in &self.ops {
             let yields = Operation::is_op::<YieldOp>(op, ctx);
@@ -113,8 +125,11 @@ impl Body<'_> {
                 }
                 if Operation::is_op::<StackAllocationOp>(op, ctx) {
                     let address = op.deref(ctx).get_result(0);
-                    let named = value_register(ctx, address)
-                        .is_ok_and(|register| slots.contains(&register));
+                    let register = value_register(ctx, address).ok();
+                    if register.is_some_and(|register| caught.contains(&register)) {
+                        continue;
+                    }
+                    let named = register.is_some_and(|register| slots.contains(&register));
                     if !named && let Some(stores) = view.stores_alone(ctx, address) {
                         view.dead.insert(op);
                         view.dead.extend(stores);

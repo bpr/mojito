@@ -184,13 +184,7 @@ mod dialect {
 
     /// The pass directories no pass over `kgen.func` answers. A pass that
     /// is ported leaves the list.
-    const NOT_PORTED: &[&str] = &[
-        "elaborate-drops",
-        "eliminate-dead-symbols",
-        "inline-parametric",
-        "lower-lit",
-        "remove-unused-params",
-    ];
+    const NOT_PORTED: &[&str] = &["elaborate-drops", "inline-parametric", "lower-lit"];
 
     /// The directories whose cases' functions [`price_case`] prices on
     /// both sides: the inliner's, which prices each callee.
@@ -201,12 +195,13 @@ mod dialect {
     /// reads, the first pass of the pre-elaboration pipeline.
     const CENSUSED: &[&str] = &["inline-parametric", "remove-unused-params"];
 
-    /// The cases of [`CENSUSED`], as `<pass>::<case>`, whose input the
-    /// import refuses: snippets the pipeline never makes, `Int` arithmetic
-    /// on the `SIMD` struct, a callee no declaration declares, an op no
-    /// finished body holds. Each leaves the list as it is rewritten from a
-    /// real compile (R3263); a listed case that imports fails.
+    /// The cases, as `<pass>::<case>`, whose input the import refuses:
+    /// snippets the pipeline never makes, `Int` arithmetic on the `SIMD`
+    /// struct, a callee no declaration declares, an op no finished body
+    /// holds. Each leaves the list as it is rewritten from a real compile
+    /// (R3263); a listed case that imports fails.
     const UNIMPORTABLE: &[&str] = &[
+        "eliminate-dead-symbols::unreached_generics",
         "inline-parametric::always_callee_keeps_its_locations",
         "inline-parametric::bound_iteration_own_origin",
         "inline-parametric::capturing_callable_binder",
@@ -366,6 +361,7 @@ mod dialect {
     /// Run the pass `name` over the case at `path` as the module of the
     /// `kgen.func`s it stands for, when it is a concrete program, and as the
     /// module of its `kgen.generator`s, when the pass runs over those too.
+    /// A case [`UNIMPORTABLE`] lists passes when the import refuses it.
     fn run_case(name: &str, path: &Path) -> Result<(), Failed> {
         let pass = transforms::pass_named(name).ok_or("the pass is registered")?;
         let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
@@ -374,6 +370,20 @@ mod dialect {
         let program =
             opt(&input, name, &passes[..passes.len() - 1]).map_err(|error| error.to_string())?;
         let lowered = LoweredMir::verified(program).map_err(|findings| findings.join("\n"))?;
+        let stem = path.file_stem().unwrap().to_string_lossy();
+        if UNIMPORTABLE.contains(&format!("{name}::{stem}").as_str()) {
+            let ctx = &mut Context::new();
+            dialect::register(ctx).map_err(|error| report(&error))?;
+            let imports = import_program(ctx, &lowered, &|_| None)
+                .is_ok_and(|module| verify(ctx, module).is_ok());
+            return if imports {
+                Err(Failed::from(
+                    "the case imports; delete its `UNIMPORTABLE` row",
+                ))
+            } else {
+                Ok(())
+            };
+        }
         let mut expected = opt(&input, name, &passes).map_err(|error| error.to_string())?;
         // A module counts no registers, so an exported body is a finished one.
         for (_, function) in &mut expected.functions {
@@ -385,7 +395,7 @@ mod dialect {
                 "the case is no concrete program, and the pass runs over `kgen.func` alone",
             ));
         }
-        if concrete {
+        if concrete && pass.concrete {
             run_over(pass, &expected, |ctx| {
                 import_concrete_program(ctx, &lowered, &|_| None)
             })?;

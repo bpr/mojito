@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `remove-unused-params` now runs over a program's `kgen.generator`s as
+  upstream's `RemoveUnusedParams` does: callees first, it records each
+  generator's unused arguments and parameters, adds its `_REMOVED_ARG`
+  clone, and rewrites every direct call to the clone. `eliminate-dead-symbols`
+  runs over generators too. Both leave what MIR's passes leave on every
+  program generator of the corpus whose callees are the program's own. The
+  pipeline still runs MIR's copies, so no program compiles differently
+  (R3259).
+
 - The dialects' census of a generator's unread compile-time parameters now
   reads the body as upstream's `RemoveUnusedParams` does once its walk has
   rewritten the generator's callees: without the generator's own removed

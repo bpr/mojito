@@ -88,12 +88,13 @@
 
 use super::pre_elaboration::{CallGraphPass, Callees, Cycles};
 use mojito_hir::hir::VarId;
+use mojito_mir::mir::call_graph::{call_targets, nested_bodies};
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
-    Const, ForwardedParameters, MODULE_INITIALIZER, MirBlock, MirDeclarations, MirFunction,
+    ForwardedParameters, MODULE_INITIALIZER, MirBlock, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, OperandAddresses, OperandSlot, RecursiveReceiver, Reg,
-    Removals, call_operands, instruction_regions, instruction_subscript_call, lifecycle_callees,
-    method_owner_params, named_lifted_bodies, operand_addresses, operator_method, recursive_call,
+    Removals, call_operands, has_parameters, instruction_regions, lifecycle_callees,
+    named_lifted_bodies, operand_addresses, operator_method, recursive_call,
     removed_argument_clone, removed_argument_operands, rewrite_removed_argument_calls,
     terminator_regs, unread_parameters_of, unused_arguments, without_removed_argument_forwards,
     without_removed_arguments, without_removed_forwards,
@@ -522,23 +523,6 @@ fn self_forwarded_arguments(
     forwarded.unwrap_or_default()
 }
 
-/// Whether the function so declared has a parameter a call of it may pass
-/// on: a runtime argument, a receiver, or a compile-time parameter of its
-/// own or, as a method, its struct's; or is nested in another, whose
-/// parameters it may read, or is lifted and declares binders, which its
-/// application binds.
-fn has_parameters(declaration: &MirFunctionDeclaration, declarations: &MirDeclarations) -> bool {
-    declaration.has_receiver
-        || !declaration.param_names.is_empty()
-        || declaration.enclosing.is_some()
-        || (declaration.argument_binders().next().is_some()
-            && mojito_symbol::symbol::lifted_owner(&declaration.lowered_name).is_some())
-        || declaration.argument_binders().any(|decl| {
-            mojito_symbol::symbol::owns_binder(&declaration.lowered_name, &decl.id().owner)
-        })
-        || !method_owner_params(&declaration.lowered_name, declarations).is_empty()
-}
-
 /// Make the clone of the package body `name`, `function` as the pass's run
 /// at the package seam left it, without the arguments the run removed:
 /// register its declaration with the package, rewrite the body's own
@@ -625,71 +609,6 @@ fn retarget_removals(body: &mut MirFunction, name: &str, clone: &str) {
         Err(at) => body
             .callee_removed_params
             .insert(at, (clone.to_string(), ids)),
-    }
-}
-
-/// The callee of each call, resolved method call, subscript call,
-/// resolved operator, and iteration step in `block` and their regions.
-fn call_targets<'a>(block: &'a MirBlock, targets: &mut BTreeSet<&'a str>) {
-    for instruction in &block.instrs {
-        match &**instruction {
-            MirInstr::Call { func, .. } => {
-                targets.insert(&func.0);
-            }
-            MirInstr::MethodCall {
-                resolved: Some(target),
-                ..
-            }
-            | MirInstr::BinOp {
-                resolved: Some(target),
-                ..
-            } => {
-                targets.insert(target);
-            }
-            MirInstr::CallParam { callee, .. } => {
-                targets.insert(&callee.requirement);
-            }
-            _ => {
-                if let Some(call) = instruction_subscript_call(instruction) {
-                    targets.insert(&call.target);
-                }
-            }
-        }
-        for region in instruction_regions(instruction) {
-            call_targets(region, targets);
-        }
-    }
-}
-
-/// Each nested function `block` and their regions name: `called` by a
-/// direct call, `valued` by a closure or a function value.
-fn nested_bodies<'a>(
-    block: &'a MirBlock,
-    declarations: &MirDeclarations,
-    called: &mut BTreeSet<&'a str>,
-    valued: &mut BTreeSet<&'a str>,
-) {
-    for instruction in &block.instrs {
-        let (body, by_call) = match &**instruction {
-            MirInstr::Call { func, .. } => (Some(func.0.as_str()), true),
-            MirInstr::MakeClosure { function, .. }
-            | MirInstr::Const {
-                k: Const::Function(function) | Const::FunctionInstance { function, .. },
-                ..
-            } => (Some(function.as_str()), false),
-            _ => (None, false),
-        };
-        if let Some(body) = body
-            && declarations
-                .function(body)
-                .is_some_and(|declaration| declaration.enclosing.is_some())
-        {
-            let bodies: &mut BTreeSet<&'a str> = if by_call { called } else { valued };
-            bodies.insert(body);
-        }
-        for region in instruction_regions(instruction) {
-            nested_bodies(region, declarations, called, valued);
-        }
     }
 }
 

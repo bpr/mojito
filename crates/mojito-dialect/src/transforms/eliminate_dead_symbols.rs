@@ -1,22 +1,29 @@
-//! `eliminate-dead-symbols`, upstream's `EliminateDeadSymbols`, over the
-//! elaborator's output: every `kgen.func` and `lit.struct_decl` no live
-//! symbol names goes.
+//! `eliminate-dead-symbols`, upstream's `EliminateDeadSymbols`: every
+//! function op and `lit.struct_decl` no live symbol names goes.
 //!
 //! Upstream follows the symbol uses of each live symbol from the exported
-//! ones (`getUsedSymbols`), which [`SymbolUses`] finds.
+//! ones (`getUsedSymbols`). Over the elaborator's output [`SymbolUses`]
+//! finds them on the `kgen.func`s, and the erase upstream's
+//! `AutomaticInline` ends its walk with ([`erase_dead_functions`]) follows
+//! the same uses.
 //!
-//! Only the run after elaboration is here, with the erase upstream's
-//! `AutomaticInline` ends its walk with ([`erase_dead_functions`]), which
-//! follows the same uses.
+//! Over a module of `kgen.generator`s, before elaboration, the walk reads
+//! the module as the MIR program it stands for, through MIR's own walk
+//! (`mojito_mir::mir::symbol_liveness`): a generic body's calls resolve by
+//! overload family and by type, so a live function keeps its family, its
+//! nested bodies, and the one it is nested in, and a live struct its
+//! methods.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
+use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::input_err;
 use pliron::irbuild::IRStatus;
+use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
@@ -24,10 +31,13 @@ use pliron::result::Result;
 
 use mojito_checked::declaration::StructDeclaration;
 use mojito_common::timing;
+use mojito_mir::mir::link::ImportedDeclarations;
+use mojito_mir::mir::symbol_liveness::{Resolution, live_symbols};
 use mojito_mir::mir::{MODULE_INITIALIZER, relocated_types};
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
-use crate::kgen::ops::FuncOp;
+use crate::export::export_program;
+use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
 use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::lit::traits::export_trait;
 use crate::mojito::{ATTR_KEY_MOJITO_STRUCT_DECL, StructDeclAttr};
@@ -38,17 +48,20 @@ pub const PASS_NAME: &str = "eliminate-dead-symbols";
 
 /// `eliminate-dead-symbols` over a `builtin.module`.
 ///
-/// It erases each `kgen.func` and `lit.struct_decl` that neither `main`,
+/// It erases each function op and `lit.struct_decl` that neither `main`,
 /// the module initializer, nor an exported symbol reaches, and each live
 /// struct's member table entry for one of them. The rest keep their order.
 ///
-/// A live function makes live every symbol its ops, its values' types, and
-/// its declaration name, and the copy constructor of every struct it may
-/// copy with no call naming it. A live struct makes live every symbol its
-/// declaration names but its own members.
+/// Over `kgen.func`s, a live function makes live every symbol its ops, its
+/// values' types, and its declaration name, and the copy constructor of
+/// every struct it may copy with no call naming it, and a live struct makes
+/// live every symbol its declaration names but its own members. Over
+/// `kgen.generator`s, liveness is MIR's generic walk's
+/// ([`Resolution::Generic`]).
 #[derive(Debug, Default, Clone)]
 pub struct EliminateDeadSymbolsPass {
     exports: Vec<String>,
+    imported: Option<ImportedDeclarations>,
 }
 
 impl EliminateDeadSymbolsPass {
@@ -56,6 +69,17 @@ impl EliminateDeadSymbolsPass {
     pub fn new(exports: &[String]) -> Self {
         Self {
             exports: exports.to_vec(),
+            imported: None,
+        }
+    }
+
+    /// The pass over a module of `kgen.generator`s exporting `exports`, the
+    /// package it links declared by `imported`. A program importing bodies
+    /// the walk cannot see keeps every live struct's lifecycle members.
+    pub fn linking(exports: &[String], imported: ImportedDeclarations) -> Self {
+        Self {
+            exports: exports.to_vec(),
+            imported: Some(imported),
         }
     }
 }
@@ -77,6 +101,13 @@ impl Pass for EliminateDeadSymbolsPass {
                 "`{PASS_NAME}` runs on a `builtin.module`"
             );
         };
+        if has_generators(ctx, module) {
+            let erased =
+                eliminate_dead_generators(ctx, module, &self.exports, self.imported.as_ref())?;
+            let mut result = PassResult::default();
+            result.ir_changed = IRStatus::from(erased);
+            return Ok(result);
+        }
         let symbols = ModuleSymbols::of(ctx, module)?;
         let live = Walk::new(ctx, &symbols).live(&self.exports)?;
         let is_live = |name: &str| live.contains(name);
@@ -145,6 +176,67 @@ pub fn erase_dead_functions<S: BuildHasher>(
         Operation::erase(op, ctx);
     }
     Ok(count)
+}
+
+/// Whether `module` holds a `kgen.generator`: it is the program before
+/// elaboration.
+fn has_generators(ctx: &Context, module: ModuleOp) -> bool {
+    module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .any(|op| Operation::is_op::<GeneratorOp>(op, ctx))
+}
+
+/// Erase each function op and struct of the module of generators `module`
+/// that MIR's generic walk finds dead, and each live struct's member table
+/// entry for a dead function; returns whether it erased one.
+fn eliminate_dead_generators(
+    ctx: &mut Context,
+    module: ModuleOp,
+    exports: &[String],
+    imported: Option<&ImportedDeclarations>,
+) -> Result<bool> {
+    let program = export_program(ctx, &ExportContext::default(), module, &|_| {
+        imported.cloned()
+    })?;
+    let (live, live_structs) = live_symbols(&program, exports, Resolution::Generic);
+    let dead: HashSet<&str> = program
+        .functions
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| !live.contains(*name))
+        .collect();
+    let mut erased = Vec::new();
+    let mut functions = 0;
+    let ops: Vec<Ptr<Operation>> = module.get_body(ctx, 0).deref(ctx).iter(ctx).collect();
+    for op in ops {
+        if Operation::is_op::<GeneratorOp>(op, ctx) || Operation::is_op::<FuncOp>(op, ctx) {
+            if dead.contains(Signature::of(ctx, op)?.symbol.as_str()) {
+                erased.push(op);
+                functions += 1;
+            }
+        } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
+            let Some(name) = structure.symbol(ctx) else {
+                return input_err!(
+                    structure.loc(ctx),
+                    "a `lit.struct_decl` carries its MIR symbol"
+                );
+            };
+            if live_structs.contains(&name) {
+                drop_members(ctx, structure, &dead);
+            } else {
+                erased.push(op);
+            }
+        }
+    }
+    timing::count("dead_functions", functions);
+    timing::count("dead_structs", erased.len() as u64 - functions);
+    let changed = !erased.is_empty();
+    for op in erased {
+        Operation::erase(op, ctx);
+    }
+    Ok(changed)
 }
 
 /// The liveness walk over a module's symbols.

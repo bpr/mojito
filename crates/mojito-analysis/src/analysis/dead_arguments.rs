@@ -29,11 +29,11 @@
 //!
 //! [`Effects::speculatable`]: mojito_mir::mir::core::Effects::speculatable
 
-use super::dead_symbols::symbol_use_counts;
 use super::pre_elaboration::ProgramPass;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::core::effects;
+use mojito_mir::mir::symbol_liveness::symbol_use_counts;
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::{
     CallOperands, MODULE_INITIALIZER, MirBlock, MirFunction, MirInstr, MirProgram, Reg, Signature,
