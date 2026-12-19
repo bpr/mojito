@@ -8,12 +8,6 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
-- The elaborator over the Pliron dialects grows with the square of a
-  `union`'s cases where the MIR elaborator grows almost linearly: 77
-  seconds against 18 on a debug build's 258 cases, which leaves the
-  default native compile of such a program 1.7 times the MIR path's
-  (R3340).
-
 - The lowering through the Pliron dialects still misses step 3's time
   limit now that nothing is imported from MIR: it takes 1.60 times the
   MIR-to-LLVM lowering's time on the compile benchmarks and 1.65 over the
@@ -3436,6 +3430,18 @@ to evolve under the `0.x` compatibility rules.
   'A'" (R2746).
 
 ### Changed
+
+- The elaborator over the Pliron dialects now grows linearly with a
+  `union`'s cases: placing each op's location lexes its span's text once
+  rather than once per op, and every op of a `union`'s synthesized
+  `write_to` shares the whole declaration's span. A debug build's native
+  compile of a 258-case `union` takes 2 minutes rather than 3 min 8 s,
+  the elaborator 9 seconds of it rather than 77, against 1 min 52 s
+  through `--native-lowering mir`, with unchanged output (R3340).
+
+- `--timings` now reports the spans and counters the elaborator's own
+  thread records, such as the package bodies it finishes, under
+  `elaborate` (R587).
 
 - `compile` and `run --backend pliron` now lower through the Pliron
   dialects by default: the elaborator's `kgen.func` ops, the rest of the

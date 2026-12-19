@@ -8,7 +8,7 @@
 
 use crate::lexer::Lexer;
 use crate::mir::{MirFunction, SourcePoint, resolve_source_locations};
-use crate::token::{LineIndex, SourceSpan, Token};
+use crate::token::{LineIndex, SourceSpan, Span, Token};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -51,8 +51,7 @@ impl SourceTexts {
     pub fn locate(&self, site: &SourceSpan) -> Option<SourcePoint> {
         let label = site.source.as_deref()?;
         let source = self.text(label)?;
-        let fragment = source.text.get(site.span.0..site.span.1)?;
-        let (line, column) = source.line_column(site.span.0 + call_point(fragment))?;
+        let (line, column) = source.line_column(source.call_offset(site.span)?)?;
         Some(SourcePoint {
             line: i64::try_from(line).ok()?,
             column: i64::try_from(column).ok()?,
@@ -86,6 +85,11 @@ struct SourceText {
     lines: LineIndex,
     /// The absolute path the text's label names.
     file: String,
+    /// The offset each span placed so far is reported at
+    /// ([`Self::call_offset`]), so each span's text is lexed once however
+    /// many ops share it, as every op of a synthesized member shares its
+    /// declaration's.
+    call_offsets: Mutex<HashMap<Span, Option<usize>>>,
 }
 
 impl SourceText {
@@ -94,7 +98,22 @@ impl SourceText {
             text: text.into(),
             lines: LineIndex::new(text),
             file: absolute_file(label),
+            call_offsets: Mutex::default(),
         }
+    }
+
+    /// The byte offset the pin reports a site spanning `span` at
+    /// ([`call_point`]); `None` when the text holds no such span.
+    fn call_offset(&self, span: Span) -> Option<usize> {
+        let mut offsets = self
+            .call_offsets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *offsets.entry(span).or_insert_with(|| {
+            self.text
+                .get(span.0..span.1)
+                .map(|fragment| span.0 + call_point(fragment))
+        })
     }
 
     /// The 1-based line and byte column of the byte offset `byte`, as

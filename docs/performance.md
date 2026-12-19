@@ -749,8 +749,11 @@ meaning do not silently invalidate historical results.
 The elaborator's counters (R771) are its pass statistics, as upstream's
 elaborator pass keeps them: `native::mono` returns them in
 `SpecializedProgram::counts` (`ElaborationCounts`), and the driver reports
-them under `elaborate`, because the elaborator runs on its own thread and
-the timing log is thread-local. An *instruction* is one `MirInstr` in a
+them under `elaborate`. The elaborator runs on its own thread, whose
+timing log is its own; the spans and counters it records join the
+caller's when it ends (`on_elaborator_stack`, R587), nested under the span
+the caller waits in, so the measurements below that say a package body's
+counts do not reach `--timings` predate that. An *instruction* is one `MirInstr` in a
 block at any depth, a region op counting once beside its regions' own,
 terminators not counted (`MirFunction::instruction_count`, the same unit
 as `mir.lower.instructions`). Before R881 (2026-10-21) the counts read a
@@ -2240,3 +2243,31 @@ the focused lane, and the lowering's time ratio there from 1.48 to 1.38
 arena's slots about a quarter of the conversions' difference from a
 gathered copy and every gather dearer than its saving
 (`docs/non-goals.md`).
+
+## A span's call point is lexed once (2026-12-19, R3340)
+
+The elaborator over the dialects grew with the square of a `union`'s
+cases. Every op of a synthesized member such as `write_to` carries the
+span of the whole `union` declaration, and importing a generator places
+each op's own location through `SourceTexts::locate`, which lexed the
+span's text to find the call point the pin reports (`call_point`) once
+per op: the ops grow with the cases, and so does the span. `SourceText`
+now keeps each span's call point once it is lexed. The elaborator's
+thread records its spans too (R587), which is how `import` was found:
+debug `profiling` build, `run --vm-input dialects`, the fixture's
+`union Many` cut to 64 and 128 nullary cases beside `last(String)`:
+
+| cases | `elaborate` before | `import` before | `elaborate` after | `import` after |
+|---:|---:|---:|---:|---:|
+| 64 | 1.01 s | 0.61 s | 0.53 s | 0.13 s |
+| 128 | 2.74 s | 2.12 s | 0.83 s | 0.25 s |
+| 258 | 9.27 s | 8.12 s | 1.62 s | 0.58 s |
+
+In a debug build, `run --backend pliron` of
+`assets/extensions/ok/union_many_cases.mojo` takes 120 s, `elaborate`
+9.4 s of it, against 112 s through `--native-lowering mir`, whose
+`mir-concrete` takes 18.4 s; it took 3 min 8 s, `elaborate` 77.5 s. Of
+the 8 s left, the elaborator takes 9.4 s against `mono`'s 4.8 s, and the
+lowering through the dialects, its passes included, 19.1 s against 16.3 s
+for MIR's post-elaboration passes and lowering, `automatic-inline` 10.1 s
+against 8.8 s.

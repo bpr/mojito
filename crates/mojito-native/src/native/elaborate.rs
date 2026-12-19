@@ -530,10 +530,12 @@ pub fn elaborate(
     options: ElaboratorOptions<'_>,
 ) -> Result<Elaborated, MonoError> {
     on_elaborator_stack(|| {
+        let import = mojito_common::timing::span("import");
         let generators = match place {
             Some((place, reader)) => GeneratorModule::placed(ctx, program, locate, place, reader),
             None => GeneratorModule::new(ctx, program, locate),
         };
+        drop(import);
         let mut generators = generators.map_err(|error| MonoError {
             kind: MonoErrorKind::Unsupported,
             function: None,

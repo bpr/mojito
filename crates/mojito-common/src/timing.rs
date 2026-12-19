@@ -164,6 +164,25 @@ pub fn report() -> String {
     out
 }
 
+/// The events a thread recorded, taken so another thread's report folds
+/// them in ([`take_thread_events`], [`append_thread_events`]).
+pub struct ThreadEvents(Vec<Event>);
+
+/// Take the events this thread recorded, leaving its log empty. A worker
+/// thread takes them as it ends, every span it opened closed.
+pub fn take_thread_events() -> ThreadEvents {
+    ThreadEvents(EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut())))
+}
+
+/// Append `taken`, another thread's events, to this thread's log, where
+/// they nest under the spans this thread has open. The worker must have
+/// run while this thread waited on it, so the times nest.
+pub fn append_thread_events(taken: ThreadEvents) {
+    if !taken.0.is_empty() {
+        EVENTS.with(|events| events.borrow_mut().extend(taken.0));
+    }
+}
+
 /// A timed phase; records its exit when dropped.
 pub struct Span {
     armed: bool,
@@ -310,5 +329,35 @@ mod tests {
                 assert!(self_time <= inclusive, "{line}");
             }
         }
+    }
+
+    #[test]
+    fn a_worker_threads_events_nest_under_the_span_its_caller_waits_in() {
+        enable();
+        {
+            let _wait = span("wait");
+            let events = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        {
+                            let _work = span("work");
+                            count("items", 2);
+                        }
+                        take_thread_events()
+                    })
+                    .join()
+                    .expect("the worker ends")
+            });
+            append_thread_events(events);
+        }
+        let report = report();
+        assert!(
+            report.lines().any(|l| l.starts_with("timing\twait.work\t")),
+            "{report}"
+        );
+        assert!(
+            report.lines().any(|l| l == "count\twait.work.items\t2"),
+            "{report}"
+        );
     }
 }

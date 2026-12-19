@@ -406,8 +406,10 @@ pub fn specialize_importing(
 /// Its stack is deep enough to reach the instance budget: expanding
 /// polymorphic recursion nests each instance's types one level deeper than
 /// the last, and the type walks recurse on that nesting. The run reads the
-/// caller's compile-time defines; on a host that spawns no thread it runs
-/// on the caller's, and a panic in it resumes in the caller.
+/// caller's compile-time defines, and the timing spans it records join the
+/// caller's report, nested under the span the caller waits in; on a host
+/// that spawns no thread it runs on the caller's, and a panic in it resumes
+/// in the caller.
 pub fn on_elaborator_stack<R: Send>(mut elaborate: impl FnMut() -> R + Send) -> R {
     let defines = mojito_types::param_expr::fold::compile_time_defines();
     let mut run =
@@ -416,12 +418,16 @@ pub fn on_elaborator_stack<R: Send>(mut elaborate: impl FnMut() -> R + Send) -> 
         std::thread::Builder::new()
             .name("elaborator".to_string())
             .stack_size(ELABORATOR_STACK_BYTES)
-            .spawn_scoped(scope, &mut run)
+            .spawn_scoped(scope, || {
+                (run(), mojito_common::timing::take_thread_events())
+            })
             .ok()
             .map(|elaborator| {
-                elaborator
+                let (result, events) = elaborator
                     .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                mojito_common::timing::append_thread_events(events);
+                result
             })
     });
     spawned.unwrap_or_else(run)

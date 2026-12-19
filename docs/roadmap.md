@@ -1306,31 +1306,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3340 The elaborator over the dialects grows with the square of a
-  union's cases, where `mono` grows almost linearly**
-
-  `assets/extensions/ok/union_many_cases.mojo`, a `union` of 258 cases,
-  compiles natively in 3 min 8 s by default in a debug build, against
-  1 min 52 s under `--native-lowering mir`.
-  - `elaborate` takes 77.5 s of it, where `mono`'s `mir-concrete` takes
-    18.4 s.
-  - Probe: the fixture's `union Many` cut to 64 and 128 nullary cases
-    beside `last(String)`, with its `describe`, `copy`, and `print`.
-    `elaborate` takes 8.7 and 22.9 s, `mir-concrete` 6.5 and 10.1 s.
-  - The elaborator runs on its own thread, so `--timings` shows its total
-    alone. Sample it with `scripts/sample-stacks` over a `profiling`
-    build, or add sub-spans the main thread collects.
-  - First suspect: a walk of the whole instance once per unrolled
-    iteration of the synthesized members' `comptime for`, such as
-    `named_register_bound` or `mir_ordered_ops` over the instance
-    (`initializers.rs`, `method_calls.rs`'s `mint_postludes`).
-  - The lowering's passes take 18.4 s against the MIR lowering's 2.6 s.
-    `automatic-inline` is 9.7 s of it, linear in the cases since R3255.
-  - A cost, not a gate (`AGENTS.md`): no slice waits on it.
-  - Found while landing R3255 (2026-12-19).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3256 The default build runs MIR, so the dialects cannot become the
   waist**
 
@@ -16566,21 +16541,6 @@ Track: `tooling`.
     expectation is wrong is not yet known.
   - Found on `da941aee` while `comptime_test` was run for the struct-method
     templates (2026-10-01).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R587 `--timings` drops every span the elaborator thread records**
-
-  `mojito --timings run` reports no `package.body.*` span, and no other
-  span recorded while elaborating, because the elaborator runs on its own
-  thread and timing events are per-thread.
-  - Timing events are `thread_local!` (`crates/mojito-common/src/timing.rs`).
-  - `native::mono` elaborates on a scoped thread named `elaborator`
-    (`crates/mojito-native/src/native/mono.rs`).
-  - Only counts recorded afterwards on the main thread survive, such as
-    `package_bodies_decoded`.
-  - `emit-mir` shows the spans because it decodes on the main thread.
-  - Found while landing R584 (2026-10-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
