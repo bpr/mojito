@@ -8,3 +8,9 @@ pub mod runtime;
 
 mod machine;
 mod regions;
+
+/// The VM's loader of `kgen.func` ops, beside its loader of MIR.
+#[cfg(feature = "dialect")]
+pub mod dialect {
+    pub use crate::machine::dialect::{LoadComparison, compare_loads};
+}

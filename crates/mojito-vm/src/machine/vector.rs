@@ -28,10 +28,9 @@ impl Loader<'_> {
         let decoded = || -> Result<Option<Op>, String> {
             Ok(Some(match instruction {
                 MirInstr::BuiltinCast { dest, value } => self.copy(*value, *dest, loaded)?,
-                MirInstr::IsRunInComptimeInterpreter { dest } => Op::InComptimeInterpreter {
-                    dest: register(*dest, loaded)
-                        .ok_or_else(|| format!(" into {}", self.described(*dest)))?,
-                },
+                MirInstr::IsRunInComptimeInterpreter { dest } => {
+                    self.decode_in_comptime_interpreter(*dest, loaded)?
+                }
                 MirInstr::MakeSimd { dest, elems, .. } => {
                     let dest = lanes(*dest)?;
                     let elements = elems
@@ -170,8 +169,20 @@ impl Loader<'_> {
         decoded().transpose()
     }
 
+    /// `is_run_in_comptime_interpreter` into `dest`.
+    pub(super) fn decode_in_comptime_interpreter(
+        &self,
+        dest: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        Ok(Op::InComptimeInterpreter {
+            dest: register(dest, loaded)
+                .ok_or_else(|| format!(" into {}", self.described(dest)))?,
+        })
+    }
+
     /// The register `reg` of a lane type, with its lanes.
-    fn lanes(&self, reg: Reg, loaded: &LoadedFunction) -> Result<LaneSlot, String> {
+    pub(super) fn lanes(&self, reg: Reg, loaded: &LoadedFunction) -> Result<LaneSlot, String> {
         let shape = self
             .reg_type(reg)
             .and_then(Shape::of)
@@ -202,7 +213,7 @@ impl Loader<'_> {
         };
         let ty = self
             .reg_type(dest)
-            .map(|ty| self.mir.declarations.translated_intrinsic_type(ty))
+            .map(|ty| self.declarations.translated_intrinsic_type(ty))
             .ok_or_else(|| format!(" into {}", self.described(dest)))?;
         let whole = register(dest, loaded).ok_or_else(|| format!(" into `{ty}`"))?;
         if whole.size == 0 {

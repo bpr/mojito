@@ -31,6 +31,8 @@ pub use mojito_native::native;
 pub use mojito_parser::parser;
 pub use mojito_symbol::symbol;
 pub use mojito_types::{conformance, ct, origin, param_expr, symbol_ref, types};
+#[cfg(feature = "pliron-dialect")]
+pub use mojito_vm::dialect as vm_dialect;
 pub use mojito_vm::runtime;
 
 pub mod artifact;

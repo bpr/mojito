@@ -7,8 +7,11 @@
 use std::path::Path;
 
 use mojito::Compiler;
-use mojito::dialect::import::STD_PACKAGE;
+use mojito::dialect::import::{STD_PACKAGE, import_concrete_program};
+use mojito::dialect::pliron::context::Context;
+use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::round_trip::{RoundTrip, RoundTripError, round_trip, round_trip_concrete};
+use mojito::vm_dialect::{LoadComparison, compare_loads};
 
 fn round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
     let compiled = Compiler::default()
@@ -33,6 +36,47 @@ fn concrete_round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
     let lowered = mojito::mir::lower_memory(concrete.program.clone())
         .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
     round_trip_concrete(&lowered, &|span| compiled.source_point(span))
+}
+
+/// The two loadings of the program the VM runs, `lower_memory` over the
+/// concrete program: MIR's, and the dialects' of its import, each body a
+/// `kgen.func`.
+fn compare_loads_path(path: &str) -> LoadComparison {
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+    let concrete = compiled
+        .concrete_mir()
+        .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
+    let lowered = mojito::mir::lower_memory(concrete.program.clone())
+        .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let module = import_concrete_program(&mut ctx, &lowered, &|span| compiled.source_point(span))
+        .unwrap_or_else(|error| panic!("{path} imports: {}", error.disp(&ctx)));
+    compare_loads(&ctx, module, &lowered, None)
+        .unwrap_or_else(|error| panic!("{path} loads: {error}"))
+}
+
+/// The VM loads each `kgen.func` holding no region and no vector op to the
+/// ops MIR's loader gives, as upstream's interpreter compiles a concrete
+/// function's region: calls, constants, memory, atomics, aggregates,
+/// variants, closures, global constants, scalars, and raising calls.
+#[test]
+fn region_free_functions_load_from_the_dialects_as_from_mir() {
+    for path in [
+        "assets/ok/hello_world.mojo",
+        "assets/ok/atomic_scalar_ops.mojo",
+        "assets/ok/error_library_struct.mojo",
+        "assets/ok/closure_storage_call_method.mojo",
+        "assets/ok/variant_owning_api.mojo",
+        "assets/ok/global_constant_variadic_to_array.mojo",
+        "assets/ok/llvm_intrinsic.mojo",
+    ] {
+        let comparison = compare_loads_path(path);
+        assert_eq!(comparison.differing, Vec::new(), "{path}");
+        assert!(!comparison.alike.is_empty(), "{path}: {comparison:?}");
+    }
 }
 
 #[test]

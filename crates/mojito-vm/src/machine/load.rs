@@ -12,12 +12,15 @@ use super::lanes::Shape;
 use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_mir::mir::text::instruction_mnemonic;
-use mojito_mir::mir::{Const, ErrorSlot, MirBlock, MirFunction, MirInstr, MirProgram, Raises, Reg};
+use mojito_mir::mir::{
+    Const, ErrorSlot, MirBlock, MirDeclarations, MirInstr, MirProgram, Raises, Reg,
+};
 use mojito_native_core::layout::{Layout, LayoutCx, LayoutError};
 use mojito_native_core::materialize::Image;
 use mojito_types::ct::{CtLane, CtValue};
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 use mojito_types::mlir::{AtomicOp, Lane, PopOp, SimdReduction};
+use mojito_types::types::{FieldIndex, VariantIndex};
 use mojito_types::types::{Ty, TyKind};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -30,8 +33,10 @@ pub(super) use mojito_mir::mir::ParameterBinding as Binding;
 pub(super) struct LoadedProgram {
     pub(super) functions: Vec<LoadedFunction>,
     /// How each function binds each of its parameters, by index.
-    bindings: Vec<Vec<Binding>>,
-    index: HashMap<String, usize>,
+    pub(super) bindings: Vec<Vec<Binding>>,
+    /// The type of each function's entry registers, by index.
+    pub(super) entries: Vec<Vec<Option<Ty>>>,
+    pub(super) index: HashMap<String, usize>,
 }
 
 impl LoadedProgram {
@@ -51,22 +56,40 @@ impl LoadedProgram {
                 mojito_mir::mir::parameter_bindings(name, function, &mir.declarations)
             })
             .collect();
+        let entries = mir
+            .functions
+            .iter()
+            .map(|(_, function)| {
+                function
+                    .entry_regs
+                    .iter()
+                    .map(|reg| function.reg_types.get(&reg.0).cloned())
+                    .collect()
+            })
+            .collect();
         let mut loaded = Self {
             functions: Vec::with_capacity(mir.functions.len()),
             bindings,
+            entries,
             index,
         };
         let functions = mir
             .functions
             .iter()
-            .map(|(_, function)| {
+            .map(|(name, function)| {
                 Loader {
                     program: &loaded,
-                    mir,
-                    function,
+                    declarations: &mir.declarations,
+                    body: Body {
+                        name,
+                        reg_types: &function.reg_types,
+                        registers: function.n_regs,
+                        entry_regs: &function.entry_regs,
+                        error_slot: function.error_slot.and_then(ErrorSlot::address),
+                    },
                     layout,
                 }
-                .load()
+                .load(&function.body)
             })
             .collect();
         loaded.functions = functions;
@@ -105,7 +128,7 @@ pub(super) struct LoadedFunction {
     /// Each `pop.stack_allocation` op's storage, by its result register:
     /// its index among the frame's addresses, and its size, or why it has
     /// no layout.
-    allocations: HashMap<u32, Result<(usize, usize), String>>,
+    pub(super) allocations: HashMap<u32, Result<(usize, usize), String>>,
     /// Each parameter's entry register, and the index among the frame's
     /// addresses and the size of its storage, when it binds an address.
     pub(super) params: Vec<Param>,
@@ -194,6 +217,24 @@ pub(super) struct Edge {
     pub(super) size: usize,
     /// The trace of the `try` slot the edge catches into, when traced.
     pub(super) catch: Option<Trace>,
+}
+
+/// A raising op's raise flag, and the register holding the address of
+/// the error slot it writes its error into, when it names one.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Raise {
+    pub(super) flag: Reg,
+    pub(super) error: Option<Reg>,
+}
+
+impl From<&Raises> for Raise {
+    /// The raise edge of a MIR instruction's `raises`.
+    fn from(raises: &Raises) -> Self {
+        Self {
+            flag: raises.flag,
+            error: raises.error.address(),
+        }
+    }
 }
 
 /// A frame's stack allocation: its size and alignment, and the offset in
@@ -549,18 +590,61 @@ pub(super) enum Operand {
 /// The loading of one function.
 pub(super) struct Loader<'l> {
     pub(super) program: &'l LoadedProgram,
-    pub(super) mir: &'l MirProgram,
-    pub(super) function: &'l MirFunction,
+    /// The program's declarations, which give a nominal struct its fields.
+    pub(super) declarations: &'l MirDeclarations,
+    pub(super) body: Body<'l>,
     pub(super) layout: LayoutCx<'l>,
 }
 
+/// What loading reads of a function beside its ops: its name, each
+/// register's type, its entry registers, and its error slot.
+pub(super) struct Body<'l> {
+    pub(super) name: &'l str,
+    pub(super) reg_types: &'l HashMap<u32, Ty>,
+    /// One past its highest register.
+    pub(super) registers: u32,
+    pub(super) entry_regs: &'l [Reg],
+    /// The register holding its error slot's address, when it raises.
+    pub(super) error_slot: Option<Reg>,
+}
+
 impl Loader<'_> {
-    fn load(&self) -> LoadedFunction {
-        let mut registers = vec![None; self.function.n_regs as usize];
-        let mut attributes = vec![false; self.function.n_regs as usize];
+    /// The function `body` holds, loaded.
+    fn load(&self, body: &MirBlock) -> LoadedFunction {
+        let instructions = mojito_mir::mir::nested_instructions(body);
+        let sites: Vec<(Reg, Option<String>)> = instructions
+            .iter()
+            .filter_map(|instruction| match instruction {
+                MirInstr::StackAllocation { dest, name, .. } => Some((*dest, name.clone())),
+                _ => None,
+            })
+            .collect();
+        let catches: Vec<Reg> = instructions
+            .iter()
+            .flat_map(|instruction| match instruction {
+                MirInstr::Try { handlers, .. } => handlers
+                    .iter()
+                    .filter_map(|handler| handler.error.and_then(ErrorSlot::address))
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let mut loaded = self.frame(&sites, &catches);
+        self.load_block(body, &mut loaded);
+        loaded
+    }
+
+    /// The function's registers and frame, its ops not yet decoded:
+    /// `sites` are its `pop.stack_allocation` ops' results, each with the
+    /// variable it holds when the source names one, and `catches` the
+    /// error slots of its `try` handlers, in the order the body lists
+    /// them.
+    pub(super) fn frame(&self, sites: &[(Reg, Option<String>)], catches: &[Reg]) -> LoadedFunction {
+        let mut registers = vec![None; self.body.registers as usize];
+        let mut attributes = vec![false; self.body.registers as usize];
         let mut block_size: usize = 0;
         for (reg, slot) in registers.iter_mut().enumerate() {
-            let Some(ty) = self.function.reg_types.get(&(reg as u32)) else {
+            let Some(ty) = self.body.reg_types.get(&(reg as u32)) else {
                 continue;
             };
             let Ok(layout) = self.layout.layout_of(ty) else {
@@ -574,7 +658,7 @@ impl Loader<'_> {
             });
             block_size = offset + layout.size as usize;
         }
-        let sites = self.allocation_sites();
+        let sites = self.allocation_sites(sites);
         let params = self.parameter_storage(&registers);
         let frame = Self::frame_layout(
             sites
@@ -611,11 +695,11 @@ impl Loader<'_> {
                     .map(|layout| (sites.len() + at, layout.size as usize)),
             })
             .collect();
-        let error = match self.function.error_slot {
-            Some(ErrorSlot::Address(reg)) => self.error_storage(reg, &registers),
-            _ => None,
-        };
-        let mut loaded = LoadedFunction {
+        let error = self
+            .body
+            .error_slot
+            .and_then(|reg| self.error_storage(reg, &registers));
+        LoadedFunction {
             registers,
             attributes,
             block_size,
@@ -626,23 +710,17 @@ impl Loader<'_> {
             ops: Vec::new(),
             blocks: HashMap::new(),
             error,
-            traces: self.traces(),
-        };
-        self.load_block(&self.function.body, &mut loaded);
-        loaded
+            traces: self.traces(catches),
+        }
     }
 
     /// The raise edge `raises` of a call: its flag register, and the
     /// register holding the address of the error slot its error goes
     /// into, with that slot's size.
-    fn edge(
-        &self,
-        raises: Option<&Raises>,
-        loaded: &LoadedFunction,
-    ) -> Result<Option<Edge>, String> {
+    fn edge(&self, raises: Option<Raise>, loaded: &LoadedFunction) -> Result<Option<Edge>, String> {
         raises
             .map(|raises| {
-                let Some(error) = raises.error.address() else {
+                let Some(error) = raises.error else {
                     return Err(" raising into a variable slot".to_string());
                 };
                 Ok(Edge {
@@ -664,22 +742,12 @@ impl Loader<'_> {
     /// The traced error slots, by the registers holding their addresses:
     /// the function's own, and each `try` handler's, when it holds an
     /// `Error` or a `String`.
-    fn traces(&self) -> HashMap<u32, Trace> {
-        let tries = mojito_mir::mir::nested_instructions(&self.function.body)
-            .into_iter()
-            .flat_map(|instruction| match instruction {
-                MirInstr::Try { handlers, .. } => handlers
-                    .iter()
-                    .filter_map(|handler| handler.error.and_then(ErrorSlot::address))
-                    .collect(),
-                _ => Vec::new(),
-            });
-        self.function
+    fn traces(&self, catches: &[Reg]) -> HashMap<u32, Trace> {
+        self.body
             .error_slot
-            .and_then(ErrorSlot::address)
             .into_iter()
             .map(|reg| (reg, false))
-            .chain(tries.map(|reg| (reg, true)))
+            .chain(catches.iter().map(|reg| (*reg, true)))
             .filter_map(|(reg, catch)| {
                 let ty = self.pointee(reg)?;
                 let message = match ty.kind().as_non_simd_struct() {
@@ -716,9 +784,9 @@ impl Loader<'_> {
     ) -> Vec<(Option<Slot>, Result<Layout, String>)> {
         let bindings = self
             .program
-            .index_of(self.name())
+            .index_of(self.body.name)
             .map_or(&[][..], |index| self.program.bindings(index));
-        self.function
+        self.body
             .entry_regs
             .iter()
             .enumerate()
@@ -759,24 +827,23 @@ impl Loader<'_> {
         }
     }
 
-    /// Each `pop.stack_allocation` op of the body, by its result register,
+    /// Each `pop.stack_allocation` op of `sites`, by its result register,
     /// with the name of the variable it holds, when the source names one,
     /// and the layout of the value its storage holds.
-    fn allocation_sites(&self) -> Vec<(u32, Option<String>, Result<Layout, String>)> {
-        mojito_mir::mir::nested_instructions(&self.function.body)
-            .into_iter()
-            .filter_map(|instruction| match instruction {
-                MirInstr::StackAllocation { dest, name, .. } => Some((*dest, name.clone())),
-                _ => None,
-            })
+    fn allocation_sites(
+        &self,
+        sites: &[(Reg, Option<String>)],
+    ) -> Vec<(u32, Option<String>, Result<Layout, String>)> {
+        sites
+            .iter()
             .map(|(dest, name)| {
-                let layout = match self.reg_type(dest).map(Ty::kind) {
+                let layout = match self.reg_type(*dest).map(Ty::kind) {
                     Some(TyKind::KgenPointer { element, .. }) => self
                         .storage_layout(element)
                         .map_err(|error| format!("a stack allocation of `{element}` ({error:?})")),
-                    _ => Err(format!("the stack allocation {}", self.described(dest))),
+                    _ => Err(format!("the stack allocation {}", self.described(*dest))),
                 };
-                (dest.0, name, layout)
+                (dest.0, name.clone(), layout)
             })
             .collect()
     }
@@ -837,125 +904,39 @@ impl Loader<'_> {
         if let Some(op) = self.decode_memory(instruction, loaded)? {
             return Ok(op);
         }
-        let slot = |reg: Reg| {
-            loaded
-                .registers
-                .get(reg.0 as usize)
-                .copied()
-                .flatten()
-                .ok_or_else(|| format!(" of {}", self.described(reg)))
-        };
-        let lanes = |reg: Reg| -> Result<LaneSlot, String> {
-            let shape = self
-                .reg_type(reg)
-                .and_then(Shape::of)
-                .ok_or_else(|| format!(" over {}", self.described(reg)))?;
-            Ok(LaneSlot {
-                slot: slot(reg)?,
-                shape,
-            })
-        };
-        let flag =
-            |raises: &Option<Raises>| raises.as_ref().map(|raises| slot(raises.flag)).transpose();
-        Ok(match instruction {
+        let flag = |raises: &Option<Raises>| raises.as_ref().map(|raises| raises.flag);
+        match instruction {
             MirInstr::If { .. }
             | MirInstr::Loop { .. }
             | MirInstr::Match { .. }
-            | MirInstr::Try { .. } => Op::Region,
-            MirInstr::Const {
-                dest,
-                k: Const::UninitMem,
-            } => Op::Uninit { dest: slot(*dest)? },
-            MirInstr::Const {
-                dest,
-                k: Const::Value(value),
-            } if loaded.attributes[dest.0 as usize] => Op::Attribute {
-                dest: *dest,
-                value: Box::new(value.clone()),
-            },
-            MirInstr::Const { dest, k } => {
-                let dest_slot = slot(*dest)?;
-                if dest_slot.size == 0 {
-                    Op::Nothing
-                } else if let Some(bytes) = self.const_bytes(k, *dest, dest_slot) {
-                    Op::Const {
-                        dest: dest_slot,
-                        bytes,
-                    }
-                } else {
-                    Op::Materialize {
-                        dest: dest_slot,
-                        image: Box::new(self.materialized(k, *dest)?),
-                    }
-                }
-            }
-            // Only a compile-time application still holds one: the driver
-            // resolved every run-time op to constants. It answers the pin's
-            // parameter-context placeholder.
-            MirInstr::SourceLoc { dest, .. } => {
-                let ty = self
-                    .reg_type(*dest)
-                    .ok_or_else(|| format!(" into {}", self.described(*dest)))?;
-                let image = mojito_native_core::materialize::materialize(
-                    self.layout,
-                    &mojito_mir::mir::unknown_source_location(),
-                    ty,
-                )
-                .map_err(|error| format!(" into {} ({error})", self.described(*dest)))?;
-                Op::Materialize {
-                    dest: slot(*dest)?,
-                    image: Box::new(image),
-                }
-            }
-            // A literal's value is its register's type, imaged at the
-            // scalar it crosses into.
+            | MirInstr::Try { .. } => Ok(Op::Region),
+            MirInstr::Const { dest, k } => self.decode_const(*dest, k, loaded),
+            MirInstr::SourceLoc { dest, .. } => self.decode_source_location(*dest, loaded),
             MirInstr::MaterializeLiteral { dest, value, .. } => {
-                let literal = self
-                    .reg_type(*value)
-                    .and_then(crate::crossing::literal_vm_to_ct)
-                    .ok_or_else(|| format!(" of {}", self.described(*value)))?;
-                let ty = self
-                    .reg_type(*dest)
-                    .ok_or_else(|| format!(" into {}", self.described(*dest)))?;
-                let image = mojito_native_core::materialize::materialize(self.layout, &literal, ty)
-                    .map_err(|error| format!(" into {} ({error})", self.described(*dest)))?;
-                Op::Materialize {
-                    dest: slot(*dest)?,
-                    image: Box::new(image),
-                }
+                self.decode_literal(*dest, *value, loaded)
             }
             MirInstr::GlobalConstant { dest, value } => {
-                self.decode_global_constant(*dest, value, slot(*dest)?)?
+                self.decode_global_constant(*dest, value, self.slot(*dest, loaded)?)
             }
             MirInstr::MakeClosure {
                 dest,
                 function,
                 captured,
                 ..
-            } => self.decode_make_closure(*dest, function, captured, loaded)?,
+            } => self.decode_make_closure(*dest, function, captured, loaded),
             MirInstr::CallIndirect {
                 dest,
                 callee,
                 raises,
                 args,
                 ..
-            } => Op::CallIndirect {
-                callee: slot(*callee)?,
-                operands: args
-                    .iter()
-                    .map(|arg| {
-                        Ok(IndirectOperand {
-                            slot: slot(*arg)?,
-                            address: self.reg_type(*arg).is_some_and(address),
-                        })
-                    })
-                    .collect::<Result<_, String>>()?,
-                dest: match self.reg_type(*dest) {
-                    Some(ty) if !matches!(ty.kind(), TyKind::Never) => Some(slot(*dest)?),
-                    _ => None,
-                },
-                raises: self.edge(raises.as_ref(), loaded)?,
-            },
+            } => self.decode_call_indirect(
+                *dest,
+                *callee,
+                args,
+                raises.as_ref().map(Raise::from),
+                loaded,
+            ),
             MirInstr::BinOp {
                 op,
                 dest,
@@ -963,83 +944,22 @@ impl Loader<'_> {
                 b,
                 raises,
                 ..
-            } => Op::Binary {
-                op: *op,
-                a: lanes(*a)?,
-                b: lanes(*b)?,
-                dest: lanes(*dest)?,
-                flag: flag(raises)?,
-            },
+            } => self.decode_binary(*op, *dest, [*a, *b], flag(raises), loaded),
             MirInstr::UnOp {
                 op,
                 dest,
                 a,
                 raises,
-            } => Op::Unary {
-                op: *op,
-                a: lanes(*a)?,
-                dest: lanes(*dest)?,
-                flag: flag(raises)?,
-            },
+            } => self.decode_unary(*op, *dest, *a, flag(raises), loaded),
             MirInstr::Pop {
                 dest, op, operands, ..
-            } if op.is_dtype_code() => match operands.as_slice() {
-                [src] => Op::Copy {
-                    src: slot(*src)?,
-                    dest: slot(*dest)?,
-                },
-                _ => return Err(format!(" `pop.{}` of no one operand", op.mnemonic())),
-            },
-            MirInstr::Pop {
-                dest,
-                op: PopOp::PointerToIndex,
-                operands,
-                ..
-            } => match operands.as_slice() {
-                [pointer] => self.copy(*pointer, *dest, loaded)?,
-                _ => return Err(" `pop.pointer_to_index` of no one operand".to_string()),
-            },
-            MirInstr::Pop {
-                dest,
-                op: PopOp::Offset,
-                operands,
-                ..
-            } => match operands.as_slice() {
-                [pointer, delta] => Op::Offset {
-                    pointer: slot(*pointer)?,
-                    delta: self.index_slot(*delta, loaded)?,
-                    stride: self.pointee_size(*pointer)?,
-                    dest: slot(*dest)?,
-                },
-                _ => return Err(" `pop.offset` of no pointer and index".to_string()),
-            },
-            MirInstr::Pop {
-                dest, op, operands, ..
-            } if op.is_string_read() => match operands.as_slice() {
-                [string] => self.decode_string_read(*op, *string, slot(*dest)?, loaded)?,
-                _ => return Err(format!(" `pop.{}` of no one operand", op.mnemonic())),
-            },
-            MirInstr::Pop {
-                dest, op, operands, ..
-            } => Op::Pop {
-                op: *op,
-                operands: operands
-                    .iter()
-                    .map(|operand| lanes(*operand))
-                    .collect::<Result<_, _>>()?,
-                dest: lanes(*dest)?,
-            },
+            } => self.decode_pop(*op, *dest, operands, loaded),
             MirInstr::Select {
                 dest,
                 condition,
                 on_true,
                 on_false,
-            } => Op::Select {
-                condition: slot(*condition)?,
-                on_true: slot(*on_true)?,
-                on_false: slot(*on_false)?,
-                dest: slot(*dest)?,
-            },
+            } => self.decode_select(*dest, [*condition, *on_true, *on_false], loaded),
             MirInstr::Call {
                 dest,
                 func,
@@ -1047,88 +967,19 @@ impl Loader<'_> {
                 args,
                 result,
                 ..
-            } => self.decode_call(&func.0, args, *result, *dest, raises.as_ref(), loaded)?,
+            } => self.decode_call(
+                &func.0,
+                args,
+                *result,
+                *dest,
+                raises.as_ref().map(Raise::from),
+                loaded,
+            ),
             MirInstr::ExternalCall { dest, symbol, args } => {
-                match (symbol.as_str(), args.as_slice()) {
-                    ("mjrt_alloc", [size, align]) => {
-                        let dest =
-                            dest.ok_or_else(|| " of `mjrt_alloc` that yields nothing".to_string())?;
-                        Op::Alloc {
-                            size: lanes(*size)?,
-                            align: lanes(*align)?,
-                            dest: slot(dest)?,
-                            element: self
-                                .reg_type(dest)
-                                .and_then(|ty| ty.kind().address_parts())
-                                .map(|(element, _)| element.clone()),
-                        }
-                    }
-                    ("mjrt_free", [pointer]) => Op::Free {
-                        pointer: slot(*pointer)?,
-                    },
-                    (symbol, args) => self.decode_external(symbol, args, *dest, loaded)?,
-                }
+                self.decode_external_call(symbol, args, *dest, loaded)
             }
-            _ => return Err(String::new()),
-        })
-    }
-
-    /// `kgen.struct.gep`, `pop.variant.bitcast`, or
-    /// `pop.variant.discr_gep`: its operand's address advanced to the
-    /// field's offset in its struct's layout, the payload's in the
-    /// variant's, or the tag's at offset 0.
-    fn decode_gep(&self, instruction: &MirInstr, loaded: &LoadedFunction) -> Result<Op, String> {
-        let slot =
-            |reg: Reg| register(reg, loaded).ok_or_else(|| format!(" of {}", self.described(reg)));
-        let pointee = |reg: Reg| match self.reg_type(reg).map(Ty::kind) {
-            Some(TyKind::KgenPointer { element, .. }) => Ok(element.clone()),
-            _ => Err(format!(" of {}", self.described(reg))),
-        };
-        let (dest, pointer, offset) = match instruction {
-            MirInstr::StructGep {
-                dest,
-                container,
-                index,
-            } => {
-                let ty = pointee(*container)?;
-                let index = index
-                    .known()
-                    .ok_or_else(|| format!(" of `{ty}`'s symbolic field `{index}`"))?;
-                let fields = self
-                    .mir
-                    .declarations
-                    .struct_gep_fields(&ty)
-                    .ok_or_else(|| format!(" of a field of `{ty}`, which declares none"))?;
-                let offset = self
-                    .layout
-                    .struct_layout(&fields)
-                    .map_err(|error| format!(" of a field of `{ty}` ({error:?})"))?
-                    .offsets
-                    .get(index)
-                    .copied()
-                    .ok_or_else(|| format!(" of `{ty}`'s absent field {index}"))?;
-                (*dest, *container, offset)
-            }
-            MirInstr::VariantBitcast { dest, variant, .. } => {
-                let ty = pointee(*variant)?;
-                let TyKind::Variant(alternatives) = ty.kind() else {
-                    return Err(format!(" of a Variant payload of `{ty}`"));
-                };
-                let offset = self
-                    .layout
-                    .variant_layout(alternatives)
-                    .map_err(|error| format!(" of a Variant ({error:?})"))?
-                    .payload_offset;
-                (*dest, *variant, offset)
-            }
-            MirInstr::VariantDiscrGep { dest, variant } => (*dest, *variant, 0),
-            _ => return Err(String::new()),
-        };
-        Ok(Op::Gep {
-            pointer: slot(pointer)?,
-            offset,
-            dest: slot(dest)?,
-        })
+            _ => Err(String::new()),
+        }
     }
 
     /// The memory or pointer op `instruction` is, `None` when it is none
@@ -1138,80 +989,32 @@ impl Loader<'_> {
         instruction: &MirInstr,
         loaded: &LoadedFunction,
     ) -> Result<Option<Op>, String> {
-        let slot =
-            |reg: Reg| register(reg, loaded).ok_or_else(|| format!(" of {}", self.described(reg)));
         Ok(Some(match instruction {
-            MirInstr::PopLoad { dest, pointer } => Op::Load {
-                pointer: slot(*pointer)?,
-                offset: 0,
-                dest: moved(slot(*dest)?, self.reg_type(*dest)),
-                checked: self.reg_type(*dest).is_some_and(scalar),
-            },
-            MirInstr::PopStore { value, pointer } => Op::Store {
-                pointer: slot(*pointer)?,
-                value: moved(slot(*value)?, self.reg_type(*value)),
-                trace: loaded.traces.get(&pointer.0).copied(),
-            },
+            MirInstr::PopLoad { dest, pointer } => self.decode_load(*dest, *pointer, loaded)?,
+            MirInstr::PopStore { value, pointer } => self.decode_store(*value, *pointer, loaded)?,
             // A lifetime marker does nothing at run time, as upstream's
             // interpreter folds it away.
             MirInstr::StackAllocLifetimeStart { .. } | MirInstr::StackAllocLifetimeEnd { .. } => {
                 Op::Nothing
             }
             MirInstr::StackAllocation { dest, .. } => {
-                let (site, size) = loaded
-                    .allocations
-                    .get(&dest.0)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        Err(format!("the stack allocation {}", self.described(*dest)))
-                    })
-                    .map_err(|what| format!(" of {what}"))?;
-                Op::StackAllocation {
-                    site,
-                    size,
-                    dest: slot(*dest)?,
-                }
+                self.decode_stack_allocation(*dest, loaded)?
             }
-            MirInstr::StructGep { .. }
-            | MirInstr::VariantBitcast { .. }
-            | MirInstr::VariantDiscrGep { .. } => self.decode_gep(instruction, loaded)?,
-            MirInstr::StoreToMem { dest, src } => {
-                let align = self
-                    .reg_type(*src)
-                    .and_then(|ty| self.layout.layout_of(ty).ok())
-                    .ok_or_else(|| format!(" of {}", self.described(*src)))?
-                    .align;
-                Op::StoreToMem {
-                    src: slot(*src)?,
-                    align,
-                    dest: slot(*dest)?,
-                    held: self.reg_type(*src).cloned(),
-                }
+            MirInstr::StructGep {
+                dest,
+                container,
+                index,
+            } => self.decode_struct_gep(*dest, *container, index, loaded)?,
+            MirInstr::VariantBitcast { dest, variant, .. } => {
+                self.decode_variant_bitcast(*dest, *variant, loaded)?
             }
+            MirInstr::VariantDiscrGep { dest, variant } => self.gep(*dest, *variant, 0, loaded)?,
+            MirInstr::StoreToMem { dest, src } => self.decode_store_to_mem(*dest, *src, loaded)?,
             MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value } => {
                 self.copy(*value, *dest, loaded)?
             }
             MirInstr::ArrayGep { dest, array, index } => {
-                let element = self
-                    .reg_type(*array)
-                    .and_then(|ty| match ty.kind() {
-                        TyKind::KgenPointer { element, .. } => match element.kind() {
-                            TyKind::PopArray { element, .. } => Some(element.clone()),
-                            _ => None,
-                        },
-                        _ => None,
-                    })
-                    .ok_or_else(|| format!(" of {}", self.described(*array)))?;
-                Op::Offset {
-                    pointer: slot(*array)?,
-                    delta: self.index_slot(*index, loaded)?,
-                    stride: self
-                        .layout
-                        .layout_of(&element)
-                        .map_err(|error| format!(" of a `{element}` element ({error:?})"))?
-                        .size,
-                    dest: slot(*dest)?,
-                }
+                self.decode_array_gep(*dest, *array, *index, loaded)?
             }
             MirInstr::Atomic {
                 dest,
@@ -1231,180 +1034,702 @@ impl Loader<'_> {
         instruction: &MirInstr,
         loaded: &LoadedFunction,
     ) -> Option<Result<Op, String>> {
-        let slot =
-            |reg: Reg| register(reg, loaded).ok_or_else(|| format!(" of {}", self.described(reg)));
-        let decoded = || -> Result<Option<Op>, String> {
-            Ok(Some(match instruction {
-                MirInstr::GetField { dest, base, field } => {
-                    self.decode_get_field(*dest, *base, field, loaded)?
-                }
-                MirInstr::MakeStruct { dest, fields } => {
-                    let ty = self
-                        .reg_type(*dest)
-                        .ok_or_else(|| format!(" into {}", self.described(*dest)))?;
-                    let types = self.aggregate_fields(ty)?;
-                    self.assemble(*dest, &types, fields, loaded)?
-                }
-                MirInstr::MakeArray { dest, elems } => {
-                    let (element, size) = self.array_shape(*dest)?;
-                    if elems.len() != size {
-                        return Err(format!(" of {} elements into {size}", elems.len()));
-                    }
-                    self.assemble(*dest, &vec![element; size], elems, loaded)?
-                }
-                MirInstr::ArrayRepeat { dest, value } => {
-                    let (element, size) = self.array_shape(*dest)?;
-                    self.assemble(*dest, &vec![element; size], &vec![*value; size], loaded)?
-                }
-                MirInstr::StructExtract { dest, base, index } => {
-                    let ty = self
-                        .reg_type(*base)
-                        .ok_or_else(|| format!(" of {}", self.described(*base)))?;
-                    let types = mojito_types::types::literal_struct_elements(ty)
-                        .or_else(|| match ty.kind() {
-                            TyKind::RuntimePack(elements) => Some(elements.clone()),
-                            _ => None,
-                        })
-                        .ok_or_else(|| format!(" of {}", self.described(*base)))?;
-                    let element = index
-                        .index_attribute()
-                        .and_then(|index| usize::try_from(index).ok())
-                        .filter(|index| *index < types.len())
-                        .ok_or_else(|| format!(" of the element `{index:?}`"))?;
-                    let offsets = self.offsets(&types)?;
-                    self.extract(*base, offsets[element], &types[element], *dest, loaded)?
-                }
-                MirInstr::ArrayGet { dest, array, index } => {
-                    let (element, offset) = self.array_element(*array, index)?;
-                    self.extract(*array, offset, &element, *dest, loaded)?
-                }
-                MirInstr::ArrayReplace {
-                    dest,
-                    array,
-                    value,
-                    index,
-                } => {
-                    let (element, offset) = self.array_element(*array, index)?;
-                    let (src, dest, value) = (slot(*array)?, slot(*dest)?, slot(*value)?);
-                    if src.size != dest.size {
-                        return Err(format!(" of {} bytes into {} bytes", src.size, dest.size));
-                    }
-                    self.same_size(value, &element)?;
-                    Op::Replace {
-                        src,
-                        value,
-                        offset: usize::try_from(offset).map_err(|_| " past the address space")?,
-                        dest,
-                    }
-                }
-                MirInstr::CopyValue {
-                    dest,
-                    value,
-                    constructor,
-                } => match constructor {
-                    Some(constructor) => {
-                        self.constructor_call(constructor, slot(*value)?, slot(*dest)?, None)?
-                    }
-                    None => self.copy(*value, *dest, loaded)?,
-                },
-                MirInstr::MakeVariant {
-                    dest,
-                    alternatives,
-                    index,
-                    value,
-                    constructor,
-                } => self.decode_make_variant(
-                    *dest,
-                    alternatives,
-                    index,
-                    *value,
-                    constructor.as_deref(),
-                    loaded,
-                )?,
-                MirInstr::VariantIs {
-                    dest,
-                    variant,
-                    index,
-                } => {
-                    let (_, tag, _) = self.variant_payload(*variant, index)?;
-                    Op::VariantIs {
-                        variant: slot(*variant)?,
-                        tag,
-                        dest: slot(*dest)?,
-                    }
-                }
-                MirInstr::VariantTag { dest, variant } => {
-                    self.variant_alternatives(*variant)?;
-                    let dest = slot(*dest)?;
-                    if dest.size != 8 {
-                        return Err(format!(" into a {}-byte register", dest.size));
-                    }
-                    Op::VariantTag {
-                        variant: slot(*variant)?,
-                        dest,
-                    }
-                }
-                MirInstr::VariantGet {
-                    dest,
-                    variant,
-                    index,
-                } => {
-                    let (selected, tag, payload_offset) = self.variant_payload(*variant, index)?;
-                    let Op::Extract { src: payload, dest } =
-                        self.extract(*variant, payload_offset, &selected, *dest, loaded)?
-                    else {
-                        return Err(String::new());
-                    };
-                    Op::VariantGet {
-                        variant: slot(*variant)?,
-                        tag,
-                        payload,
-                        dest,
-                        names: self
-                            .variant_alternatives(*variant)?
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect(),
-                    }
-                }
-                MirInstr::VariantTake {
-                    dest,
-                    variant,
-                    index,
-                } => {
-                    let (selected, _, payload_offset) = self.variant_payload(*variant, index)?;
-                    self.extract(*variant, payload_offset, &selected, *dest, loaded)?
-                }
-                MirInstr::VariantCopy {
-                    dest,
-                    variant,
-                    index,
-                    constructor,
-                } => {
-                    let (selected, tag, payload_offset) = self.variant_payload(*variant, index)?;
-                    let source = Slot {
-                        offset: slot(*variant)?.offset + payload_offset as usize,
-                        size: self.size_of(&selected)?,
-                    };
-                    self.variant_with(
-                        *dest,
-                        tag,
-                        payload_offset,
-                        source,
-                        constructor.as_deref(),
-                        loaded,
-                    )?
-                }
-                _ => return Ok(None),
-            }))
+        Some(match instruction {
+            MirInstr::GetField { dest, base, field } => {
+                self.decode_get_field(*dest, *base, field, loaded)
+            }
+            MirInstr::MakeStruct { dest, fields } => self.decode_make_struct(*dest, fields, loaded),
+            MirInstr::MakeArray { dest, elems } => self.decode_make_array(*dest, elems, loaded),
+            MirInstr::ArrayRepeat { dest, value } => {
+                self.decode_array_repeat(*dest, *value, loaded)
+            }
+            MirInstr::StructExtract { dest, base, index } => {
+                self.decode_struct_extract(*dest, *base, index, loaded)
+            }
+            MirInstr::ArrayGet { dest, array, index } => {
+                self.decode_array_get(*dest, *array, index, loaded)
+            }
+            MirInstr::ArrayReplace {
+                dest,
+                array,
+                value,
+                index,
+            } => self.decode_array_replace(*dest, *array, *value, index, loaded),
+            MirInstr::CopyValue {
+                dest,
+                value,
+                constructor,
+            } => self.decode_copy_value(*dest, *value, constructor.as_deref(), loaded),
+            MirInstr::MakeVariant {
+                dest,
+                alternatives,
+                index,
+                value,
+                constructor,
+            } => self.decode_make_variant(
+                *dest,
+                alternatives,
+                index,
+                *value,
+                constructor.as_deref(),
+                loaded,
+            ),
+            MirInstr::VariantIs {
+                dest,
+                variant,
+                index,
+            } => self.decode_variant_is(*dest, *variant, index, loaded),
+            MirInstr::VariantTag { dest, variant } => {
+                self.decode_variant_tag(*dest, *variant, loaded)
+            }
+            MirInstr::VariantGet {
+                dest,
+                variant,
+                index,
+            } => self.decode_variant_get(*dest, *variant, index, loaded),
+            MirInstr::VariantTake {
+                dest,
+                variant,
+                index,
+            } => self.decode_variant_take(*dest, *variant, index, loaded),
+            MirInstr::VariantCopy {
+                dest,
+                variant,
+                index,
+                constructor,
+            } => self.decode_variant_copy(*dest, *variant, index, constructor.as_deref(), loaded),
+            _ => return None,
+        })
+    }
+
+    /// A constant into `dest`: `#interp.uninitmem`, an attribute, nothing
+    /// for a zero-sized register, its bytes when the lane encoder covers
+    /// it, or its image.
+    pub(super) fn decode_const(
+        &self,
+        dest: Reg,
+        k: &Const,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        if matches!(k, Const::UninitMem) {
+            return Ok(Op::Uninit {
+                dest: self.slot(dest, loaded)?,
+            });
+        }
+        if let Const::Value(value) = k
+            && loaded.attributes[dest.0 as usize]
+        {
+            return Ok(Op::Attribute {
+                dest,
+                value: Box::new(value.clone()),
+            });
+        }
+        let dest_slot = self.slot(dest, loaded)?;
+        Ok(if dest_slot.size == 0 {
+            Op::Nothing
+        } else if let Some(bytes) = self.const_bytes(k, dest, dest_slot) {
+            Op::Const {
+                dest: dest_slot,
+                bytes,
+            }
+        } else {
+            Op::Materialize {
+                dest: dest_slot,
+                image: Box::new(self.materialized(k, dest)?),
+            }
+        })
+    }
+
+    /// `kgen.source_loc` into `dest`. Only a compile-time application
+    /// still holds one: the driver resolved every run-time op to
+    /// constants. It answers the pin's parameter-context placeholder.
+    pub(super) fn decode_source_location(
+        &self,
+        dest: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let ty = self
+            .reg_type(dest)
+            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
+        let image = mojito_native_core::materialize::materialize(
+            self.layout,
+            &mojito_mir::mir::unknown_source_location(),
+            ty,
+        )
+        .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
+        Ok(Op::Materialize {
+            dest: self.slot(dest, loaded)?,
+            image: Box::new(image),
+        })
+    }
+
+    /// A literal's materialization into `dest`: the literal's value is the
+    /// type of `value`, imaged at the scalar it crosses into.
+    pub(super) fn decode_literal(
+        &self,
+        dest: Reg,
+        value: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let literal = self
+            .reg_type(value)
+            .and_then(crate::crossing::literal_vm_to_ct)
+            .ok_or_else(|| format!(" of {}", self.described(value)))?;
+        let ty = self
+            .reg_type(dest)
+            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
+        let image = mojito_native_core::materialize::materialize(self.layout, &literal, ty)
+            .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
+        Ok(Op::Materialize {
+            dest: self.slot(dest, loaded)?,
+            image: Box::new(image),
+        })
+    }
+
+    /// An indirect call through the callable in `callee` of `args`.
+    pub(super) fn decode_call_indirect(
+        &self,
+        dest: Reg,
+        callee: Reg,
+        args: &[Reg],
+        raises: Option<Raise>,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        Ok(Op::CallIndirect {
+            callee: self.slot(callee, loaded)?,
+            operands: args
+                .iter()
+                .map(|arg| {
+                    Ok(IndirectOperand {
+                        slot: self.slot(*arg, loaded)?,
+                        address: self.reg_type(*arg).is_some_and(address),
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            dest: match self.reg_type(dest) {
+                Some(ty) if !matches!(ty.kind(), TyKind::Never) => Some(self.slot(dest, loaded)?),
+                _ => None,
+            },
+            raises: self.edge(raises, loaded)?,
+        })
+    }
+
+    /// A binary operator over the lanes of `operands`, its raise flag
+    /// `flag` when it raises.
+    pub(super) fn decode_binary(
+        &self,
+        op: InfixOp,
+        dest: Reg,
+        [a, b]: [Reg; 2],
+        flag: Option<Reg>,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        Ok(Op::Binary {
+            op,
+            a: self.lanes(a, loaded)?,
+            b: self.lanes(b, loaded)?,
+            dest: self.lanes(dest, loaded)?,
+            flag: flag.map(|flag| self.slot(flag, loaded)).transpose()?,
+        })
+    }
+
+    /// A prefix operator over the lanes of `a`, its raise flag `flag` when
+    /// it raises.
+    pub(super) fn decode_unary(
+        &self,
+        op: PrefixOp,
+        dest: Reg,
+        a: Reg,
+        flag: Option<Reg>,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        Ok(Op::Unary {
+            op,
+            a: self.lanes(a, loaded)?,
+            dest: self.lanes(dest, loaded)?,
+            flag: flag.map(|flag| self.slot(flag, loaded)).transpose()?,
+        })
+    }
+
+    /// The `pop` op `op` over `operands`: a dtype code's identity, an
+    /// address read as an index, an offset address, a string read, or an
+    /// op over lanes.
+    pub(super) fn decode_pop(
+        &self,
+        op: PopOp,
+        dest: Reg,
+        operands: &[Reg],
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        if op.is_dtype_code() {
+            return match operands {
+                [src] => Ok(Op::Copy {
+                    src: self.slot(*src, loaded)?,
+                    dest: self.slot(dest, loaded)?,
+                }),
+                _ => Err(format!(" `pop.{}` of no one operand", op.mnemonic())),
+            };
+        }
+        match (op, operands) {
+            (PopOp::PointerToIndex, [pointer]) => self.copy(*pointer, dest, loaded),
+            (PopOp::PointerToIndex, _) => {
+                Err(" `pop.pointer_to_index` of no one operand".to_string())
+            }
+            (PopOp::Offset, [pointer, delta]) => Ok(Op::Offset {
+                pointer: self.slot(*pointer, loaded)?,
+                delta: self.index_slot(*delta, loaded)?,
+                stride: self.pointee_size(*pointer)?,
+                dest: self.slot(dest, loaded)?,
+            }),
+            (PopOp::Offset, _) => Err(" `pop.offset` of no pointer and index".to_string()),
+            (op, [string]) if op.is_string_read() => {
+                self.decode_string_read(op, *string, self.slot(dest, loaded)?, loaded)
+            }
+            (op, _) if op.is_string_read() => {
+                Err(format!(" `pop.{}` of no one operand", op.mnemonic()))
+            }
+            (op, operands) => Ok(Op::Pop {
+                op,
+                operands: operands
+                    .iter()
+                    .map(|operand| self.lanes(*operand, loaded))
+                    .collect::<Result<_, _>>()?,
+                dest: self.lanes(dest, loaded)?,
+            }),
+        }
+    }
+
+    /// `select` of one of `on_true` and `on_false` by `condition`.
+    pub(super) fn decode_select(
+        &self,
+        dest: Reg,
+        [condition, on_true, on_false]: [Reg; 3],
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        Ok(Op::Select {
+            condition: self.slot(condition, loaded)?,
+            on_true: self.slot(on_true, loaded)?,
+            on_false: self.slot(on_false, loaded)?,
+            dest: self.slot(dest, loaded)?,
+        })
+    }
+
+    /// An external call of `symbol` over `args`: the heap's `mjrt_alloc`
+    /// and `mjrt_free`, or a host callee ([`Self::decode_external`]).
+    pub(super) fn decode_external_call(
+        &self,
+        symbol: &str,
+        args: &[Reg],
+        dest: Option<Reg>,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        match (symbol, args) {
+            ("mjrt_alloc", [size, align]) => {
+                let dest =
+                    dest.ok_or_else(|| " of `mjrt_alloc` that yields nothing".to_string())?;
+                Ok(Op::Alloc {
+                    size: self.lanes(*size, loaded)?,
+                    align: self.lanes(*align, loaded)?,
+                    dest: self.slot(dest, loaded)?,
+                    element: self
+                        .reg_type(dest)
+                        .and_then(|ty| ty.kind().address_parts())
+                        .map(|(element, _)| element.clone()),
+                })
+            }
+            ("mjrt_free", [pointer]) => Ok(Op::Free {
+                pointer: self.slot(*pointer, loaded)?,
+            }),
+            (symbol, args) => self.decode_external(symbol, args, dest, loaded),
+        }
+    }
+
+    /// `pop.load` into `dest` through the address `pointer` holds.
+    pub(super) fn decode_load(
+        &self,
+        dest: Reg,
+        pointer: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        Ok(Op::Load {
+            pointer: self.slot(pointer, loaded)?,
+            offset: 0,
+            dest: moved(self.slot(dest, loaded)?, self.reg_type(dest)),
+            checked: self.reg_type(dest).is_some_and(scalar),
+        })
+    }
+
+    /// `pop.store` of `value` through the address `pointer` holds.
+    pub(super) fn decode_store(
+        &self,
+        value: Reg,
+        pointer: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        Ok(Op::Store {
+            pointer: self.slot(pointer, loaded)?,
+            value: moved(self.slot(value, loaded)?, self.reg_type(value)),
+            trace: loaded.traces.get(&pointer.0).copied(),
+        })
+    }
+
+    /// `pop.stack_allocation` into `dest`: its storage in the frame.
+    pub(super) fn decode_stack_allocation(
+        &self,
+        dest: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (site, size) = loaded
+            .allocations
+            .get(&dest.0)
+            .cloned()
+            .unwrap_or_else(|| Err(format!("the stack allocation {}", self.described(dest))))
+            .map_err(|what| format!(" of {what}"))?;
+        Ok(Op::StackAllocation {
+            site,
+            size,
+            dest: self.slot(dest, loaded)?,
+        })
+    }
+
+    /// `kgen.struct_gep`: the address of field `index` of the struct
+    /// `container` addresses, at its offset in the struct's layout.
+    pub(super) fn decode_struct_gep(
+        &self,
+        dest: Reg,
+        container: Reg,
+        index: &FieldIndex,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let ty = self.gep_pointee(container)?;
+        let index = index
+            .known()
+            .ok_or_else(|| format!(" of `{ty}`'s symbolic field `{index}`"))?;
+        let fields = self
+            .declarations
+            .struct_gep_fields(&ty)
+            .ok_or_else(|| format!(" of a field of `{ty}`, which declares none"))?;
+        let offset = self
+            .layout
+            .struct_layout(&fields)
+            .map_err(|error| format!(" of a field of `{ty}` ({error:?})"))?
+            .offsets
+            .get(index)
+            .copied()
+            .ok_or_else(|| format!(" of `{ty}`'s absent field {index}"))?;
+        self.gep(dest, container, offset, loaded)
+    }
+
+    /// `pop.variant.bitcast`: the address of the payload of the `Variant`
+    /// `variant` addresses, at its offset in the variant's layout.
+    pub(super) fn decode_variant_bitcast(
+        &self,
+        dest: Reg,
+        variant: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let ty = self.gep_pointee(variant)?;
+        let TyKind::Variant(alternatives) = ty.kind() else {
+            return Err(format!(" of a Variant payload of `{ty}`"));
         };
-        decoded().transpose()
+        let offset = self
+            .layout
+            .variant_layout(alternatives)
+            .map_err(|error| format!(" of a Variant ({error:?})"))?
+            .payload_offset;
+        self.gep(dest, variant, offset, loaded)
+    }
+
+    /// The address `offset` bytes past the one `pointer` holds:
+    /// `kgen.struct_gep`, `pop.variant.bitcast`, and
+    /// `pop.variant.discr_gep`, whose tag is at offset 0.
+    pub(super) fn gep(
+        &self,
+        dest: Reg,
+        pointer: Reg,
+        offset: u64,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        Ok(Op::Gep {
+            pointer: self.slot(pointer, loaded)?,
+            offset,
+            dest: self.slot(dest, loaded)?,
+        })
+    }
+
+    /// `store_to_mem` of `src` into fresh compile-time memory.
+    pub(super) fn decode_store_to_mem(
+        &self,
+        dest: Reg,
+        src: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let align = self
+            .reg_type(src)
+            .and_then(|ty| self.layout.layout_of(ty).ok())
+            .ok_or_else(|| format!(" of {}", self.described(src)))?
+            .align;
+        Ok(Op::StoreToMem {
+            src: self.slot(src, loaded)?,
+            align,
+            dest: self.slot(dest, loaded)?,
+            held: self.reg_type(src).cloned(),
+        })
+    }
+
+    /// `array.gep`: the address of element `index` of the array `array`
+    /// addresses.
+    pub(super) fn decode_array_gep(
+        &self,
+        dest: Reg,
+        array: Reg,
+        index: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let element = self
+            .reg_type(array)
+            .and_then(|ty| match ty.kind() {
+                TyKind::KgenPointer { element, .. } => match element.kind() {
+                    TyKind::PopArray { element, .. } => Some(element.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .ok_or_else(|| format!(" of {}", self.described(array)))?;
+        Ok(Op::Offset {
+            pointer: self.slot(array, loaded)?,
+            delta: self.index_slot(index, loaded)?,
+            stride: self
+                .layout
+                .layout_of(&element)
+                .map_err(|error| format!(" of a `{element}` element ({error:?})"))?
+                .size,
+            dest: self.slot(dest, loaded)?,
+        })
+    }
+
+    /// `struct.create` into `dest` of one register per field.
+    pub(super) fn decode_make_struct(
+        &self,
+        dest: Reg,
+        fields: &[Reg],
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let ty = self
+            .reg_type(dest)
+            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
+        let types = self.aggregate_fields(ty)?;
+        self.assemble(dest, &types, fields, loaded)
+    }
+
+    /// `array.create` into `dest` of one register per element.
+    pub(super) fn decode_make_array(
+        &self,
+        dest: Reg,
+        elems: &[Reg],
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (element, size) = self.array_shape(dest)?;
+        if elems.len() != size {
+            return Err(format!(" of {} elements into {size}", elems.len()));
+        }
+        self.assemble(dest, &vec![element; size], elems, loaded)
+    }
+
+    /// `array.repeat` into `dest` of `value` in every element.
+    pub(super) fn decode_array_repeat(
+        &self,
+        dest: Reg,
+        value: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (element, size) = self.array_shape(dest)?;
+        self.assemble(dest, &vec![element; size], &vec![value; size], loaded)
+    }
+
+    /// `struct.extract` of element `index` of the literal struct or pack
+    /// `base`.
+    pub(super) fn decode_struct_extract(
+        &self,
+        dest: Reg,
+        base: Reg,
+        index: &Const,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let ty = self
+            .reg_type(base)
+            .ok_or_else(|| format!(" of {}", self.described(base)))?;
+        let types = mojito_types::types::literal_struct_elements(ty)
+            .or_else(|| match ty.kind() {
+                TyKind::RuntimePack(elements) => Some(elements.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| format!(" of {}", self.described(base)))?;
+        let element = index
+            .index_attribute()
+            .and_then(|index| usize::try_from(index).ok())
+            .filter(|index| *index < types.len())
+            .ok_or_else(|| format!(" of the element `{index:?}`"))?;
+        let offsets = self.offsets(&types)?;
+        self.extract(base, offsets[element], &types[element], dest, loaded)
+    }
+
+    /// `array.get` of element `index` of the array `array`.
+    pub(super) fn decode_array_get(
+        &self,
+        dest: Reg,
+        array: Reg,
+        index: &Const,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (element, offset) = self.array_element(array, index)?;
+        self.extract(array, offset, &element, dest, loaded)
+    }
+
+    /// `array.replace`: the array `array` with element `index` `value`.
+    pub(super) fn decode_array_replace(
+        &self,
+        dest: Reg,
+        array: Reg,
+        value: Reg,
+        index: &Const,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (element, offset) = self.array_element(array, index)?;
+        let (src, dest, value) = (
+            self.slot(array, loaded)?,
+            self.slot(dest, loaded)?,
+            self.slot(value, loaded)?,
+        );
+        if src.size != dest.size {
+            return Err(format!(" of {} bytes into {} bytes", src.size, dest.size));
+        }
+        self.same_size(value, &element)?;
+        Ok(Op::Replace {
+            src,
+            value,
+            offset: usize::try_from(offset).map_err(|_| " past the address space")?,
+            dest,
+        })
+    }
+
+    /// `value.copy` of `value`: through the constructor it names, or bit
+    /// for bit.
+    pub(super) fn decode_copy_value(
+        &self,
+        dest: Reg,
+        value: Reg,
+        constructor: Option<&str>,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        match constructor {
+            Some(constructor) => self.constructor_call(
+                constructor,
+                self.slot(value, loaded)?,
+                self.slot(dest, loaded)?,
+                None,
+            ),
+            None => self.copy(value, dest, loaded),
+        }
+    }
+
+    /// `variant.is`: whether `variant` holds alternative `index`.
+    pub(super) fn decode_variant_is(
+        &self,
+        dest: Reg,
+        variant: Reg,
+        index: &VariantIndex,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (_, tag, _) = self.variant_payload(variant, index)?;
+        Ok(Op::VariantIs {
+            variant: self.slot(variant, loaded)?,
+            tag,
+            dest: self.slot(dest, loaded)?,
+        })
+    }
+
+    /// `variant.tag`: the alternative `variant` holds, as an `Int`.
+    pub(super) fn decode_variant_tag(
+        &self,
+        dest: Reg,
+        variant: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        self.variant_alternatives(variant)?;
+        let dest = self.slot(dest, loaded)?;
+        if dest.size != 8 {
+            return Err(format!(" into a {}-byte register", dest.size));
+        }
+        Ok(Op::VariantTag {
+            variant: self.slot(variant, loaded)?,
+            dest,
+        })
+    }
+
+    /// `variant.get`: the payload of alternative `index`, under a guard
+    /// that `variant` holds it.
+    pub(super) fn decode_variant_get(
+        &self,
+        dest: Reg,
+        variant: Reg,
+        index: &VariantIndex,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (selected, tag, payload_offset) = self.variant_payload(variant, index)?;
+        let Op::Extract { src: payload, dest } =
+            self.extract(variant, payload_offset, &selected, dest, loaded)?
+        else {
+            return Err(String::new());
+        };
+        Ok(Op::VariantGet {
+            variant: self.slot(variant, loaded)?,
+            tag,
+            payload,
+            dest,
+            names: self
+                .variant_alternatives(variant)?
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        })
+    }
+
+    /// `variant.take`: the payload of alternative `index`, unguarded.
+    pub(super) fn decode_variant_take(
+        &self,
+        dest: Reg,
+        variant: Reg,
+        index: &VariantIndex,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (selected, _, payload_offset) = self.variant_payload(variant, index)?;
+        self.extract(variant, payload_offset, &selected, dest, loaded)
+    }
+
+    /// `variant.copy`: a `Variant` holding alternative `index` of
+    /// `variant`, its payload copied bit for bit or through the
+    /// constructor it names.
+    pub(super) fn decode_variant_copy(
+        &self,
+        dest: Reg,
+        variant: Reg,
+        index: &VariantIndex,
+        constructor: Option<&str>,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (selected, tag, payload_offset) = self.variant_payload(variant, index)?;
+        let source = Slot {
+            offset: self.slot(variant, loaded)?.offset + payload_offset as usize,
+            size: self.size_of(&selected)?,
+        };
+        self.variant_with(dest, tag, payload_offset, source, constructor, loaded)
     }
 
     /// `field.get`: of a value, the field's bytes at its loaded offset in
     /// the base register; through a reference, a load at that offset past
     /// the address the reference holds.
-    fn decode_get_field(
+    pub(super) fn decode_get_field(
         &self,
         dest: Reg,
         base: Reg,
@@ -1436,7 +1761,7 @@ impl Loader<'_> {
 
     /// `variant.make`: the tag, and the payload moved in bit for bit, or
     /// through the `__moveinit__` the op names.
-    fn decode_make_variant(
+    pub(super) fn decode_make_variant(
         &self,
         dest: Reg,
         alternatives: &[Ty],
@@ -1636,8 +1961,7 @@ impl Loader<'_> {
         if let TyKind::RuntimePack(elements) = ty.kind() {
             return Ok(elements.clone());
         }
-        self.mir
-            .declarations
+        self.declarations
             .field_types(ty)
             .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
             .ok_or_else(|| format!(" of `{ty}`, which declares no fields"))
@@ -1723,13 +2047,13 @@ impl Loader<'_> {
     /// call's result slot, or fresh storage when it passes none, and every
     /// other slot takes the next operand, a by-address slot's a reference
     /// to the caller's storage.
-    fn decode_call(
+    pub(super) fn decode_call(
         &self,
         name: &str,
         args: &[Reg],
         result: Option<Reg>,
         dest: Reg,
-        raises: Option<&Raises>,
+        raises: Option<Raise>,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let callee = self
@@ -1755,16 +2079,13 @@ impl Loader<'_> {
                 .flatten()
                 .ok_or_else(|| format!(" of `{name}`, passing {}", self.described(reg)))
         };
-        let parameters = &self.mir.functions[callee].1;
+        let entries = &self.program.entries[callee];
         // A reference handed to a by-value parameter of no reference type
         // binds its referent's bytes, as `lower-arg-conventions` loads it
         // before Pliron lowers the call: the parameter's size, when the
         // operand is such a reference.
         let referent_size = |at: usize, arg: Reg, operand: Slot| {
-            let ty = parameters
-                .entry_regs
-                .get(at)
-                .and_then(|reg| parameters.reg_types.get(&reg.0))?;
+            let ty = entries.get(at)?.as_ref()?;
             let size = self.layout.layout_of(ty).ok()?.size as usize;
             let reference = self.reg_type(arg).is_some_and(address);
             let by_type = self
@@ -1825,7 +2146,7 @@ impl Loader<'_> {
 
     /// An atomic access: its address register, its operands, and its
     /// result, if it yields one, laid out as the value it accesses.
-    fn decode_atomic(
+    pub(super) fn decode_atomic(
         &self,
         op: AtomicOp,
         dest: Option<Reg>,
@@ -1976,14 +2297,6 @@ impl Loader<'_> {
         }
     }
 
-    fn name(&self) -> &str {
-        self.mir
-            .functions
-            .iter()
-            .find(|(_, function)| std::ptr::eq(function, self.function))
-            .map_or("", |(name, _)| name)
-    }
-
     /// The element type of the address register `reg`.
     fn pointee(&self, reg: Reg) -> Option<Ty> {
         self.reg_type(reg)
@@ -2000,7 +2313,6 @@ impl Loader<'_> {
                 .ok_or_else(|| format!(" of the field `{field}` of `{ty}`"));
         }
         let fields = self
-            .mir
             .declarations
             .field_types(ty)
             .ok_or_else(|| format!(" of a field of `{ty}`, which declares none"))?;
@@ -2038,7 +2350,20 @@ impl Loader<'_> {
     }
 
     pub(super) fn reg_type(&self, reg: Reg) -> Option<&Ty> {
-        self.function.reg_types.get(&reg.0)
+        self.body.reg_types.get(&reg.0)
+    }
+
+    /// The place of `reg` in the register block, or why it has none.
+    pub(super) fn slot(&self, reg: Reg, loaded: &LoadedFunction) -> Result<Slot, String> {
+        register(reg, loaded).ok_or_else(|| format!(" of {}", self.described(reg)))
+    }
+
+    /// The element type of the `!kgen.pointer` register `pointer`.
+    fn gep_pointee(&self, pointer: Reg) -> Result<Ty, String> {
+        match self.reg_type(pointer).map(Ty::kind) {
+            Some(TyKind::KgenPointer { element, .. }) => Ok(element.clone()),
+            _ => Err(format!(" of {}", self.described(pointer))),
+        }
     }
 
     /// `reg` described by its type, for an unsupported op's report.

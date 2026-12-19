@@ -341,7 +341,7 @@ pub fn prefix_operator(ctx: &Context, op: Ptr<Operation>) -> Option<PrefixOp> {
 
 /// The MIR instruction a scalar op stands for.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum ScalarForm {
+pub enum ScalarForm {
     Binary(InfixOp),
     Operator,
     Unary(PrefixOp),
@@ -352,7 +352,7 @@ pub(crate) enum ScalarForm {
 
 /// The form of the scalar op `op`; `None` when `op` is none, or a compare
 /// without its predicate.
-pub(crate) fn scalar_form(ctx: &Context, op: Ptr<Operation>) -> Option<ScalarForm> {
+pub fn scalar_form(ctx: &Context, op: Ptr<Operation>) -> Option<ScalarForm> {
     macro_rules! first_of {
         ($($ty:ty => $form:expr),* $(,)?) => {
             $(if Operation::is_op::<$ty>(op, ctx) {

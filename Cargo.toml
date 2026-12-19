@@ -120,9 +120,15 @@ backend-pliron = [
 # in `pliron` but never `pliron-llvm`, and stays out of the default graph.
 # With `backend-pliron` on too, it also enables the backend's lowering
 # through the dialects (`mojito-pliron`'s `dialect` feature). It also builds
-# the elaborator over `kgen.generator` ops (`mojito-native`'s `dialect`).
+# the elaborator over `kgen.generator` ops (`mojito-native`'s `dialect`) and
+# the VM's loader of `kgen.func` ops (`mojito-vm`'s `dialect`).
 # See docs/notes/hlcf-dialect.md and docs/notes/dialect-lowering.md.
-pliron-dialect = ["dep:mojito-dialect", "mojito-pliron?/dialect", "mojito-native/dialect"]
+pliron-dialect = [
+    "dep:mojito-dialect",
+    "mojito-pliron?/dialect",
+    "mojito-native/dialect",
+    "mojito-vm/dialect",
+]
 
 [dependencies]
 # Direct llvm-sys (same 231/LLVM-23.1 pin pliron-llvm resolves) powers the

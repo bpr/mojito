@@ -3290,10 +3290,24 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `variant.make`, or `variant.copy` names as a `Call` writing the
   `Variant`'s tag first), and each op decoded to an `Op`, in program
   order, with an op the engine does not run loading as
-  `Op::Unsupported("vm: <op>…")`. The VM loads only `LoweredMir`, which
-  holds no slot and no place. `machine/access.rs` runs the memory ops
+  `Op::Unsupported("vm: <op>…")`. The VM runs only `LoweredMir`, which
+  holds no slot and no place. Each op kind has one decoder over registers
+  (`Loader::decode_const`, `decode_call`, `decode_load`, `decode_pop`,
+  `decode_make_variant`, …), which two dispatchers share: `try_decode`
+  over a MIR instruction, and, behind `mojito-vm`'s `dialect` feature,
+  `machine/dialect.rs`'s `try_decode_op` over a `kgen.func`'s op
+  (`LoadedProgram::load_module`, upstream's `FunctionIRBytecode::compile`):
+  a value is the register its name `r<N>` gives it, its type the MIR type
+  its dialect type exports to, and the frame and bindings come from
+  `Loader::frame` and `parameter_bindings_of` over the declaration read at
+  its op. A region op or a vector op loads as `Op::Unsupported` there
+  (R3253). `mojito_vm::dialect::compare_loads` (re-exported as
+  `mojito::vm_dialect`) compares the two loadings of one lowered program
+  (`tests/dialect_test.rs`); nothing runs the dialect loading yet
+  (R3254). `machine/access.rs` runs the memory ops
   (`pop.stack_allocation`, `pop.load`/`pop.store` as `Op::Load`/
-  `Op::Store`, the GEPs `Loader::decode_gep` decodes to `Op::Gep`,
+  `Op::Store`, the GEPs `Loader::{decode_struct_gep,
+  decode_variant_bitcast, gep}` decode to `Op::Gep`,
   `store_to_mem`, `pop.offset`/`array.gep`, `atomic`, and
   `mjrt_alloc`/`mjrt_free`) over the address space; each
   `pop.stack_allocation` op owns storage in its frame

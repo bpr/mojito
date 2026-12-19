@@ -1299,29 +1299,12 @@ entry names its slice there.
   in both, and the cases they share catch a miss.
 - MIR stays the waist, and `docs/architecture.md`'s contract the rule, until
   R3256.
-- R3252 and R3256 wait on the owner's word for a crate edge or a
-  dependency (`AGENTS.md`, "Workspace Layout"). The owner deletes the
-  bullet to approve it.
+- R3256 waits on the owner's word for a dependency (`AGENTS.md`,
+  "Workspace Layout"). The owner deletes the bullet to approve it.
 
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3252 The VM loads MIR alone, so no `kgen.func` can run**
-
-  Slice W1.28 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `LoadedProgram::load` and its decoders
-    (`crates/mojito-vm/src/machine/load.rs`) for bodies with no region,
-    behind a `dialect` feature.
-  - It is upstream's `FunctionIRBytecode::compile`, which compiles a
-    `kgen.func`'s region for its interpreter. The VM's own `Op` form does
-    not change.
-  - Done when each such body of the chosen fixtures loads to the `Op`s the
-    MIR loader gives.
-  - The owner approved the crate edge from `mojito-vm` to `mojito-dialect`
-    (2026-12-17).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3253 The VM's dialect loader refuses a body with regions or
   vectors**
@@ -1329,6 +1312,9 @@ track.
   Slice W1.29 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `crates/mojito-vm/src/regions.rs`, whose cursor walks
     `MirBlock`s, and of `crates/mojito-vm/src/machine/vector.rs`.
+  - The loader over the dialects (`machine/dialect.rs`) refuses both in
+    `try_decode_op`, and `compare_loads` counts the bodies it defers: 869
+    of 1,295 over a 60-fixture sample (2026-12-18).
   - Done when every body of the chosen fixtures loads to the `Op`s the MIR
     loader gives.
   - Depends on R3252 (W1.28).

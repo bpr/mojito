@@ -67,6 +67,12 @@ and refusing by name every construct it has not taken yet. It runs on `mono`'s
 elaborator stack. The lowering through the dialects elaborates with it
 (`Compiler::elaborate_generators`, `pliron::compile_mir`), refusing a
 program with any instance it refuses (`Elaborated::whole`).
+`mojito-vm` also depends on it optionally, behind its own `dialect`
+feature, which the root's `pliron-dialect` enables: `machine/dialect.rs`
+there loads a concrete module's `kgen.func` ops into the engine's `Op`s by
+the decoders MIR's loader uses, as upstream's interpreter compiles a
+concrete function (`FunctionIRBytecode::compile`). It is checked against
+MIR's loader (`mojito_vm::dialect::compare_loads`) and runs nothing yet.
 `crates/mojito-runtime` remains the
 independently versioned native C-ABI runtime, depending on nothing above.
 `mojito-checked` also owns the checked declaration metadata MIR carries

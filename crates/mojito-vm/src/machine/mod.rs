@@ -12,6 +12,8 @@
 mod access;
 mod comptime;
 mod constants;
+#[cfg(feature = "dialect")]
+pub mod dialect;
 mod host;
 mod lanes;
 mod load;

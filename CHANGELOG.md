@@ -5244,6 +5244,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- The VM can load a concrete function of the Pliron dialects, a
+  `kgen.func`, as upstream's interpreter compiles one before it runs it,
+  in a build with `--features pliron-dialect`. Each op kind is decoded by
+  the one decoder MIR's loader also uses, and over 196 sampled programs
+  every function holding no region and no vector op loads exactly as from
+  MIR. Region and vector ops, and running the result, come next (R3252).
+
 - `mojito emit-dialect [FILE]`, in a build with `--features
   pliron-dialect`, prints a program's Pliron dialect module: its
   elaborated MIR imported and verified as the round trip does, its given
