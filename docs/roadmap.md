@@ -1286,7 +1286,8 @@ entry names its slice there.
 - Stage W1 has the elaborator hand the lowering `kgen.func` ops. The import
   of concrete bodies ended at R3250. R3251 recorded step 3's measurement
   without it. Its limits are not a gate (the owner, 2026-12-18), and
-  R3329 owns what is left as an optimization.
+  R3329 found what is left inherent to rewriting in place
+  (`docs/non-goals.md`).
 - W2 moves the passes over generators, W3 ownership and drops, and W4 the
   lowering of the checked program. W5 alone needs a Pliron bytecode.
 - A slice ports one pass or construct and moves the import above it, so the
@@ -1305,35 +1306,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3329 The elaborator's ops lie scattered through Pliron's op arena,
-  so the lowering through the dialects converts them a fifth slower than
-  a gathered copy**
-
-  On `trait_defaults` ×16 the conversions and the final verification take
-  667 ms over the module the final passes leave, and 571 over a copy of it
-  in a fresh context (`clone_operation_into_context`).
-  - The 96 ms are 0.19 of the MIR lowering's 502, most of what is left
-    now that R3328 has landed (`docs/notes/dialect-lowering.md`, "What
-    R3251 measured", "What R3328 saved"). The copy takes 380 ms, so
-    copying is no fix.
-  - Pliron keeps a context's ops in one arena and reuses freed slots,
-    where MLIR allocates each op. The elaborator builds 2,379 items of
-    which the passes keep 695, and what the passes write lands in the
-    slots the erased ones freed ("What R3221 saved", "Nesting does not
-    gather a function's ops").
-  - Probe: count each op's slot distance from the op before it, as R3221
-    did, at the elaborator's output and after each pass, to find the
-    writes that scatter.
-  - Lever: build no instance the walk leaves dead, as upstream's
-    elaborator concretizes only what a call reaches. Or propose a way to
-    place a new op upstream on its own Pliron branch, with a Mojito
-    stand-in until a release carries it.
-  - Done when the conversions and verification of ×16 over the module the
-    passes leave are within 5% of those over a fresh copy, or the cause is
-    shown to be other than the ops' slots and refiled.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3330 A call bound from a call through a `def` value passes its
   arguments as the value's references, which the lowering through the

@@ -14,9 +14,17 @@ to evolve under the `0.x` compatibility rules.
   corpus, within the heap limit. The whole path from the drop-elaborated
   program, elaborator included, is faster than the MIR path's on the
   benchmarks and level over the corpus. The two causes found are
-  optimizations (R3328, since landed, and R3329), not a gate on production, and
+  optimizations (R3328, since landed, and R3329, since found not worth
+  fixing), not a gate on production, and
   `scripts/bench-pliron-dialect` now records both windows. One program
   the dialect path refuses is filed as R3330 (R3251).
+
+- The conversions through the dialects stay about a fifth slower over the
+  module the passes leave than over a gathered copy. The op arena's slots
+  are only a quarter of that; the rest is where the passes' in-place
+  rewrites leave each op's own data, and every way to gather it costs more
+  than it saves, so it is recorded in `docs/non-goals.md` rather than
+  fixed. No program compiles differently (R3329).
 
 - The Pliron dialects' ops stay defined by hand for now. Of 128 ops, 90 are
   written out, and a generator would remove fewer lines than it takes to

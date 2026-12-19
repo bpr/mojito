@@ -1454,8 +1454,8 @@ at 502 ms, 114 of them its verification:
 | Cause | ms | Share of the MIR lowering | Entry |
 |---|---|---|---|
 | `place-for-lowering`, which rewrites every op of every raw instance before the passes | 135 | 0.27 | R3328, landed: 24 ms after it ("What R3328 saved") |
-| The conversions, 499 ms, beyond the 388 the MIR lowering takes before its verification | 111 | 0.22 | R3329, about 90 ms of it |
-| The final verification, 166 ms | 52 | 0.10 | R3329, about 10 ms of it |
+| The conversions, 499 ms, beyond the 388 the MIR lowering takes before its verification | 111 | 0.22 | R3329: measured, not to be fixed ("What R3329 measured") |
+| The final verification, 166 ms | 52 | 0.10 | R3329, as above |
 | The type converter and the time between phases | 7 | 0.01 | |
 
 - **`place-for-lowering`** is 7,393 ms of the corpus lane's 15,337: 0.48
@@ -1530,6 +1530,66 @@ against the MIR lowering:
   it replaces has no site to pass on. No reflection reads a site there,
   and the sampled objects match.
 
+### What R3329 measured
+
+The conversions and the final verification are slower over the module the
+passes leave than over a copy of it, but the op arena's slots cause only
+about a quarter of the difference, and no gather costs less than it saves.
+
+On `trait_defaults` ×16, release build, five runs, medians:
+
+| Module the conversions read | Conversions and verification, ms | Its making, ms |
+|---|---|---|
+| The one the passes leave | 650 to 661 | |
+| A copy in a fresh context (`clone_operation_into_context`) | 555 | 380 |
+| A copy in the same context, after its free slots were taken | 574 | 153 |
+| A fresh copy whose ops take their original slots | 581 | 376 |
+| The same, its blocks also in their original slots | 593 | 378 |
+| The original, each op's attributes cloned again in module order | 653 | 23 |
+| The original, its arena's free slots taken first | 649 to 653 | 3 to 10 |
+
+So of the roughly 100 ms:
+
+- **The ops' slots** cost about 27 ms (581 against 555), and the blocks'
+  about 12 (593 against 581).
+- **The context the elaborator grew**, its types, attributes, and other
+  uniqued state, costs about 19 ms (574 in the same context against 555
+  in a fresh one).
+- **The rest**, about 40 ms, is what each op owns on the heap outside its
+  attributes: its operand, result, and use vectors, laid down where the
+  elaborator and the passes allocated them. Its attributes cost nothing
+  measurable.
+- **Freed slots are not the cause.** Taking every free slot before the
+  passes or before the conversions, so that new ops go to the arena's end,
+  changes nothing.
+
+**Where the slots scatter.** Counting each op's slot distance from the op
+before it, in the module's order:
+
+| ×16 | Items | Ops | Over 16 slots | Over 1,024 |
+|---|---|---|---|---|
+| The elaborator's module | 2,379 | 206,797 | 27,310 | 1,208 |
+| After `eliminate-dead-symbols` | 2,184 | 205,727 | 27,082 | 1,202 |
+| After `lower-arg-conventions` | 2,184 | 223,535 | 47,010 | 20,469 |
+| After `automatic-inline` | 710 | 191,933 | 100,521 | 41,782 |
+| Before the conversions | 695 | 191,786 | 100,522 | 41,781 |
+
+The elaborator's module is gathered: its arena holds 270,236 slots, so
+about 63,000 were freed while it was built, yet its ops lie mostly in
+module order. Of the 1,684 items the passes drop, the symbol passes erase
+195, and `automatic-inline` erases the rest once it has inlined them. The scatter is
+written by `lower-arg-conventions`, which inserts ops into each function,
+and by `automatic-inline`, which splices clones of callees into callers.
+Building fewer instances would not change either.
+
+**Why nothing is filed.** Each cause is how in-place rewriting lays out
+IR, upstream's as well: MLIR allocates each op with `malloc`, which reuses
+freed memory as Pliron's arena reuses freed slots, and upstream gathers
+nothing before its lowering to LLVM. A gather costs at least the 153 ms of
+a same-context clone to save at most 100. `docs/non-goals.md`, "Gathering
+the dialect lowering's ops into module order", records what would reopen
+it. The probes that made these tables were temporary.
+
 ### The step 3 decision
 
 Exit criterion 3 is **not met**. Without the import, the lowering's time
@@ -1538,7 +1598,8 @@ is 1.60 on the focused lane and 1.65 on the corpus lane, where the limit is
 drop-elaborated program both share, are within both limits on both lanes'
 aggregates: 0.80 and 1.01 in time, 0.48 and 0.48 in heap. The owner then
 made criterion 3 a measurement (§Exit criteria): R3328 (landed, "What
-R3328 saved") and R3329 own the time left as optimizations, and R3255 (W1.31) waits only on R3330, which
+R3328 saved") owned the time left as an optimization, R3329 found the rest
+inherent to rewriting in place ("What R3329 measured"), and R3255 (W1.31) waits only on R3330, which
 owns the one refusal.
 
 ### Reproducing

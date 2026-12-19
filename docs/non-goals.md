@@ -396,6 +396,28 @@ built-in rule folds `range` or any other iterator around them.
 - Reopen if a release profile shows the stub applications above a tenth of
   a range-loop program's elaboration.
 
+### Gathering the dialect lowering's ops into module order
+
+The lowering through the dialects converts the module the concrete
+pipeline's passes leave in place, so its ops, blocks, and what each op owns
+lie where the elaborator and the passes wrote them. Nothing gathers them
+first, as upstream gathers nothing before its lowering to LLVM.
+
+- Measured 2026-12-18 on `trait_defaults` ×16, release build: the
+  conversions and verification take about 650 ms over that module and 555
+  over a copy in a fresh context. Of the difference, the ops' slots are
+  about 27 ms, the blocks' 12, the context the elaborator grew 19, and
+  the ops' operand, result, and use vectors about 40 (R3329).
+- Every gather costs more than it saves: the fresh copy takes 380 ms and a
+  copy in the same context 153. Taking the arena's freed slots first, so
+  new ops go to its end, saves nothing.
+- The scatter is written by `lower-arg-conventions` and `automatic-inline`
+  rewriting in place, as MLIR's `malloc`ed ops scatter under the same
+  passes (`docs/notes/dialect-lowering.md`, "What R3329 measured").
+- Reopen if a Pliron release offers a gather cheaper than the time it
+  saves, or keeps an op's operands and results inline as MLIR does, or if
+  the difference grows past a fifth of the MIR lowering's time again.
+
 ### `Pointer(to=<temporary>)` is unsupported
 
 `View(Pointer(to=make_list()), 0)` reports `Pointer(to=...) requires a place
