@@ -1,11 +1,11 @@
-//! Free helpers: thunk bodies, C-ABI types, MIR scans, scalar
-//! predicates, and instruction metadata.
+//! Free helpers: thunk bodies, C-ABI types, SIMD shapes and mangling, and
+//! scalar predicates and flags.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::types::{SimdDtype, SimdWidth, TyKind};
 
-/// Emit the body of an `invoke` thunk (see [`ModuleShared::ensure_thunk`]):
+/// Emit the body of an `invoke` thunk (see [`thunk_function`]):
 /// load the capture arguments out of the environment record, forward
 /// the out-pointer and every user argument unchanged, call the lifted
 /// target directly, and return its result. A target's `byref_result`, its
@@ -170,46 +170,6 @@ pub fn multi_lane_simd(ty: &Ty) -> Option<(Dtype, usize)> {
         }
         _ => None,
     }
-}
-
-/// Map a checked type to its scalar lowering, or reject it.
-pub fn scalar_type(
-    function: &str,
-    ty: &Ty,
-    location: Option<SourceSpan>,
-) -> Result<ScalarTy, PlironError> {
-    match ty.kind() {
-        kind if kind.is_bool() => Ok(ScalarTy::Bool),
-        TyKind::I1 => Ok(ScalarTy::Bool),
-        TyKind::KgenDtype => Ok(ScalarTy::Dtype),
-        TyKind::Ui8 => Ok(ScalarTy::of_dtype(mojito_ast::ast::Dtype::UInt8)),
-        TyKind::Index => Ok(ScalarTy::Int),
-        kind if kind.is_simd() => {
-            scalar_type(function, &mojito_types::types::storage_ty(ty), location)
-        }
-        TyKind::KgenSimd {
-            dtype: SimdDtype::Known(dtype),
-            width: SimdWidth::Known(1),
-        } => Ok(ScalarTy::of_dtype(*dtype)),
-        kind if matches!(kind, TyKind::Ref(_)) || kind.is_pointer_layout() => {
-            let space = address_space_slot(ty).expect("a reference or pointer has a space");
-            pointer_scalar(function, ty, &space, location)
-        }
-        other => Err(PlironError {
-            function: Some(function.to_string()),
-            kind: PlironErrorKind::Unsupported {
-                construct: format!("type `{other:?}`"),
-            },
-            location,
-        }),
-    }
-}
-
-pub const fn is_comparison(op: InfixOp) -> bool {
-    matches!(
-        op,
-        InfixOp::Eq | InfixOp::Ne | InfixOp::Lt | InfixOp::Le | InfixOp::Gt | InfixOp::Ge
-    )
 }
 
 pub fn signed_predicate(op: InfixOp) -> ICmpPredicateAttr {

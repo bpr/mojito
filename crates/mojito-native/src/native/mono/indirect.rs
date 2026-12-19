@@ -1,12 +1,10 @@
-//! The call through a function value `mono` and the elaborator over the
-//! dialects share: a call through a value naming a known body is that
-//! body's direct call, its instance demanded, as upstream emits a call
-//! through a compile-time callee as the callee's `kgen.call`
+//! The binding of a call through a function value the elaborator over the
+//! dialects asks of the shared specializer: a call through a value naming a
+//! known body is that body's direct call, its instance demanded, as upstream
+//! emits a call through a compile-time callee as the callee's `kgen.call`
 //! (`UncheckedCallEmission.cpp:2038`) and its elaborator concretizes the
-//! callee (`processCallOp`, `Elaborator.cpp:913`); any other stays
-//! indirect, as upstream's `CallIndirectOp` through a dynamic value
-//! (`:2077`). `mono`'s `rewrite_blocks` and the elaborator each ask the
-//! same questions of a call here, so neither copy decides one itself.
+//! callee (`processCallOp`, `Elaborator.cpp:913`); any other stays indirect,
+//! as upstream's `CallIndirectOp` through a dynamic value (`:2077`).
 //!
 //! Mojito spells both calls as `call.indirect` and devirtualizes the first
 //! where upstream never makes it indirect (R3327).

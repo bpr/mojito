@@ -7,11 +7,8 @@
 use std::path::Path;
 
 use mojito::Compiler;
-use mojito::dialect::import::{STD_PACKAGE, import_concrete_program};
-use mojito::dialect::pliron::context::Context;
-use mojito::dialect::pliron::printable::Printable;
+use mojito::dialect::import::STD_PACKAGE;
 use mojito::dialect::round_trip::{RoundTrip, RoundTripError, round_trip, round_trip_concrete};
-use mojito::vm_dialect::{LoadComparison, compare_loads};
 
 fn round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
     let compiled = Compiler::default()
@@ -24,6 +21,15 @@ fn round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
     })
 }
 
+/// `concrete`, the program elaborated from `path`, admitted as concrete
+/// and run through `lower_memory`.
+fn lower_concrete(path: &str, concrete: &mojito::FinishedProgram) -> mojito::mir::LoweredMir {
+    let concrete = mojito::mir::ConcreteMir::verified(concrete.program.clone())
+        .unwrap_or_else(|findings| panic!("{path} is concrete: {findings:?}"));
+    mojito::mir::lower_memory(concrete)
+        .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"))
+}
+
 /// The program the lowering through the dialects imports: the concrete
 /// program before its final passes, after `lower_memory`.
 fn concrete_round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
@@ -33,99 +39,14 @@ fn concrete_round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
     let concrete = compiled
         .concrete_before_final_passes()
         .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
-    let lowered = mojito::mir::lower_memory(concrete.program.clone())
-        .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
+    let lowered = lower_concrete(path, concrete);
     round_trip_concrete(&lowered, &|span| compiled.source_point(span))
 }
 
-/// The two loadings of the program the VM runs, `lower_memory` over the
-/// concrete program: MIR's, and the dialects' of its import, each body a
-/// `kgen.func`.
-fn compare_loads_path(path: &str) -> LoadComparison {
-    compare_loads_at(path, false)
-}
-
-/// [`compare_loads_path`] over the concrete program, or over it before its
-/// final passes (`lower-arg-conventions` among them) when
-/// `before_final_passes`.
-fn compare_loads_at(path: &str, before_final_passes: bool) -> LoadComparison {
-    let compiled = Compiler::default()
-        .compile_path(Path::new(path))
-        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-    let concrete = if before_final_passes {
-        compiled.concrete_before_final_passes()
-    } else {
-        compiled.concrete_mir()
-    }
-    .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
-    let lowered = mojito::mir::lower_memory(concrete.program.clone())
-        .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
-    let module = import_concrete_program(&mut ctx, &lowered, &|span| compiled.source_point(span))
-        .unwrap_or_else(|error| panic!("{path} imports: {}", error.disp(&ctx)));
-    compare_loads(&ctx, module, &lowered, None)
-        .unwrap_or_else(|error| panic!("{path} loads: {error}"))
-}
-
-/// The VM loads each `kgen.func` to the ops MIR's loader gives, as
-/// upstream's interpreter compiles a concrete function's region: calls,
-/// constants, memory, atomics, aggregates, variants, closures, global
-/// constants, scalars, raising calls, SIMD ops, LLVM intrinsics, and the
-/// regions of `if`s with elifs, loops, matches, and `try`s, each block
-/// starting where MIR's does.
-#[test]
-fn functions_load_from_the_dialects_as_from_mir() {
-    for path in [
-        "assets/ok/hello_world.mojo",
-        "assets/ok/atomic_scalar_ops.mojo",
-        "assets/ok/error_library_struct.mojo",
-        "assets/ok/closure_storage_call_method.mojo",
-        "assets/ok/variant_owning_api.mojo",
-        "assets/ok/global_constant_variadic_to_array.mojo",
-        "assets/ok/llvm_intrinsic.mojo",
-        "assets/ok/if_case_elif_chains_and_while_case.mojo",
-        "assets/ok/match_raises_and_finally.mojo",
-        "assets/ok/loop_result_two_breaks.mojo",
-    ] {
-        let comparison = compare_loads_path(path);
-        assert_eq!(comparison.differing, Vec::new(), "{path}");
-        assert!(!comparison.alike.is_empty(), "{path}: {comparison:?}");
-    }
-}
-
-/// Both loaders bind a call as its callee's entry block takes each
-/// parameter, so they load alike an instance before `lower-arg-conventions`
-/// rebinds its entry: an owned, `deinit`, or unspelled `read` parameter the
-/// generator takes by address, and a `Pointer` value or reference operand.
-#[test]
-fn functions_load_alike_before_lower_arg_conventions() {
-    for path in [
-        "assets/ok/span_iteration.mojo",
-        "assets/ok/variant_owning_api.mojo",
-        "assets/ok/assert_statement.mojo",
-        "assets/ok/template_served_def_loan_carrying_argument.mojo",
-        "assets/ok/pointer_address_decodes_inside_storage.mojo",
-        "assets/ok/comptime_for_nested_sibling_call_instances.mojo",
-    ] {
-        let comparison = compare_loads_at(path, true);
-        assert_eq!(comparison.differing, Vec::new(), "{path}");
-        assert!(!comparison.alike.is_empty(), "{path}: {comparison:?}");
-    }
-}
-
 /// What a run prints, writes to standard error, and binds, or the error it
-/// stops with, under `input`.
-fn run_on(
-    input: mojito::VmInput,
-    compiler: &Compiler,
-    compiled: &mojito::CompiledProgram,
-) -> String {
-    match compiler
-        .clone()
-        .with_vm_input(input)
-        .execute_keeping_output(compiled)
-    {
+/// stops with.
+fn run_on(compiler: &Compiler, compiled: &mojito::CompiledProgram) -> String {
+    match compiler.execute_keeping_output(compiled) {
         Ok(execution) => format!(
             "ok\n{}{}\n--stderr--\n{}{}\n--bindings--\n{:?}",
             execution.compile_time_output,
@@ -145,14 +66,12 @@ fn run_on(
     }
 }
 
-/// A program runs through the elaborator's finished `kgen.func` ops
-/// (`VmInput::Dialects`) as through concrete MIR: the same output, compile-
-/// time output, standard error, trap, and top-level bindings, across
-/// regions, raises, compile-time applications, source locations, and SIMD.
+/// A program runs through the elaborator's finished `kgen.func` ops across
+/// regions, raises, compile-time applications, source locations, and SIMD:
+/// each `assets/ok` fixture finishes, each `assets/runtime_error` fixture
+/// stops with an error, and a snippet's top-level bindings are kept.
 #[test]
-fn programs_run_through_the_dialects_as_through_mir() {
-    use mojito::VmInput;
-
+fn programs_run_through_the_dialects() {
     let compiler = Compiler::default();
     for path in [
         "assets/ok/hello_world.mojo",
@@ -170,11 +89,13 @@ fn programs_run_through_the_dialects_as_through_mir() {
         let compiled = compiler
             .compile_path(Path::new(path))
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        assert_eq!(
-            run_on(VmInput::Dialects, &compiler, &compiled),
-            run_on(VmInput::Mir, &compiler, &compiled),
-            "{path}"
-        );
+        let ran = run_on(&compiler, &compiled);
+        let expected = if path.starts_with("assets/runtime_error/") {
+            "error"
+        } else {
+            "ok\n"
+        };
+        assert!(ran.starts_with(expected), "{path}: {ran}");
     }
     let snippet = Compiler::default().with_snippet_module_scope();
     let compiled = snippet
@@ -183,42 +104,36 @@ fn programs_run_through_the_dialects_as_through_mir() {
             Path::new("bindings.mojo"),
         )
         .expect("the snippet compiles");
-    let through_mir = run_on(VmInput::Mir, &snippet, &compiled);
-    assert!(through_mir.contains("\"x\""), "{through_mir}");
-    assert_eq!(run_on(VmInput::Dialects, &snippet, &compiled), through_mir);
+    let ran = run_on(&snippet, &compiled);
+    assert!(ran.contains("\"x\""), "{ran}");
 }
 
 /// A raise the dialects' splice placed inside an inlined scope leaves that
 /// scope by a flag when a splice that breaks its own scope with one
-/// inlines the body around it, as MIR's does: at `-O0` the raising paths
-/// print what `--vm-input mir` prints instead of reading the uninitialized
-/// value a break of the nearer scope carried.
+/// inlines the body around it: at `-O0` the raising paths print each
+/// error instead of reading the uninitialized value a break of the nearer
+/// scope carried.
 #[test]
 fn a_placed_raise_leaves_nested_inlined_scopes_through_the_dialects() {
-    use mojito::VmInput;
-
     let source = "@inline(.always)\ndef find(s: StringSpan, k: Int) raises -> String:\n    if k < 0:\n        raise Error(\"neg\")\n    var index = 0\n    var seen = 0\n    while index < 10:\n        var end = index + 2\n        if seen == k:\n            return String(s)\n        seen += 1\n        index = end\n    raise Error(\"out of range\")\n\n@inline(.always)\ndef outer(s: String, k: Int) raises -> String:\n    return find(StringSpan(s), k)\n\ndef run(k: Int) raises:\n    print(outer(\"ab\", k))\n\ndef main():\n    try:\n        run(1)\n        run(7)\n    except e:\n        print(\"caught\", e)\n    try:\n        run(-1)\n    except e:\n        print(\"caught\", e)\n";
     let compiler = Compiler::default().with_pre_elaboration(false);
     let compiled = compiler
         .compile_source(source, Path::new("dialect_test.mojo"))
         .expect("compile");
-    let mir = run_on(VmInput::Mir, &compiler, &compiled);
+    let ran = run_on(&compiler, &compiled);
     assert!(
-        mir.starts_with("ok\nab\ncaught out of range\ncaught neg\n"),
-        "{mir}"
+        ran.starts_with("ok\nab\ncaught out of range\ncaught neg\n"),
+        "{ran}"
     );
-    assert_eq!(run_on(VmInput::Dialects, &compiler, &compiled), mir);
 }
 
 /// A compile-time application runs the elaborator's own instances, cloned
-/// and loaded by the VM, as MIR's run runs `mono`'s fragment: the same
-/// output at the default level and at `-O0`, where the clones run the
-/// interpreter's passes first. A fragment reaching `input` is refused, and
-/// one that never returns runs out of fuel, through the dialects too.
+/// and loaded by the VM, at the default level and at `-O0`, where the
+/// clones run the interpreter's passes first: each fixture finishes. A
+/// fragment reaching `input` is refused, and one that never returns runs
+/// out of fuel.
 #[test]
-fn compile_time_fragments_run_through_the_dialects_as_through_mir() {
-    use mojito::VmInput;
-
+fn compile_time_fragments_run_through_the_dialects() {
     for compiler in [
         Compiler::default(),
         Compiler::default().with_pre_elaboration(false),
@@ -234,11 +149,8 @@ fn compile_time_fragments_run_through_the_dialects_as_through_mir() {
             let compiled = compiler
                 .compile_path(Path::new(path))
                 .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-            assert_eq!(
-                run_on(VmInput::Dialects, &compiler, &compiled),
-                run_on(VmInput::Mir, &compiler, &compiled),
-                "{path}"
-            );
+            let ran = run_on(&compiler, &compiled);
+            assert!(ran.starts_with("ok\n"), "{path}: {ran}");
         }
         let snippet = compiler.with_snippet_module_scope();
         for (source, expected) in [
@@ -257,7 +169,7 @@ fn compile_time_fragments_run_through_the_dialects_as_through_mir() {
             let compiled = snippet
                 .compile_source(source, Path::new("fragment.mojo"))
                 .expect("the snippet compiles");
-            let ran = run_on(VmInput::Dialects, &snippet, &compiled);
+            let ran = run_on(&snippet, &compiled);
             assert!(ran.starts_with("error") && ran.contains(expected), "{ran}");
         }
     }
@@ -265,12 +177,10 @@ fn compile_time_fragments_run_through_the_dialects_as_through_mir() {
 
 /// At `-O0` a bracketed generic `lambda`'s callee is stored in a stack
 /// allocation and loaded back before its call; the elaborator over the
-/// dialects calls the body every store names, as `mono` does, and erases
-/// the allocation with the value.
+/// dialects calls the body every store names and erases the allocation
+/// with the value.
 #[test]
 fn a_call_through_a_generic_allocation_runs_through_the_dialects() {
-    use mojito::VmInput;
-
     let path = "assets/ok/lambda_generic_comptime.mojo";
     for compiler in [
         Compiler::default(),
@@ -279,8 +189,7 @@ fn a_call_through_a_generic_allocation_runs_through_the_dialects() {
         let compiled = compiler
             .compile_path(Path::new(path))
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let ran = run_on(VmInput::Dialects, &compiler, &compiled);
-        assert_eq!(ran, run_on(VmInput::Mir, &compiler, &compiled));
+        let ran = run_on(&compiler, &compiled);
         assert!(ran.starts_with("ok\n8\n15\n33\n"), "{ran}");
     }
 }
@@ -1295,8 +1204,7 @@ fn every_function_prices_as_on_mir() {
         let concrete = compiled
             .concrete_before_final_passes()
             .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
-        let lowered = mojito::mir::lower_memory(concrete.program.clone())
-            .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
+        let lowered = lower_concrete(&path, concrete);
         let mut ctx = mojito::dialect::pliron::context::Context::new();
         mojito::dialect::register(&mut ctx).unwrap();
         let module = import_for_lowering(&mut ctx, &lowered, &|_| None)
@@ -1407,8 +1315,7 @@ fn a_lowering_module_keeps_its_locations_through_its_final_passes() {
     let concrete = compiled
         .concrete_before_final_passes()
         .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
-    let lowered = mojito::mir::lower_memory(concrete.program.clone())
-        .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
+    let lowered = lower_concrete(path, concrete);
     let mut ctx = Context::new();
     mojito::dialect::register(&mut ctx).unwrap();
     let locate = |span: &_| compiled.source_point(span);
@@ -1578,20 +1485,14 @@ fn a_package_body_materializes_once() {
     );
 }
 
-/// What the elaborator over `kgen.generator` ops made of a program,
-/// checked against `mono`'s elaboration of the same `elaborated_mir`: each
-/// accepted instance exports to the body and declaration `mono` prints for
-/// it, and each struct instance it declares with `mono`'s member rows is
-/// `mono`'s declaration.
-struct ElaboratedLikeMono {
+/// What the elaborator over `kgen.generator` ops made of a program.
+struct ElaboratedInstances {
     /// Each accepted instance's name.
     accepted: Vec<String>,
     /// Each refusal, by its construct's name, with its instance.
     refused: Vec<(&'static str, String)>,
     /// What the instance `main` calls, as the elaborator wrote it.
     main_callees: Vec<String>,
-    /// What `main` calls in `mono`'s output.
-    mono_main_callees: Vec<String>,
 }
 
 /// The lowered concrete `program` imported into `ctx` and placed for the
@@ -1607,11 +1508,10 @@ fn import_for_lowering(
     Ok(module)
 }
 
-fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> ElaboratedLikeMono {
+fn elaborate_instances(compiled: &mojito::compiler::CompiledProgram) -> ElaboratedInstances {
     use mojito::dialect::export::{ExportedItem, export_items};
     use mojito::dialect::pliron::context::Context;
     use mojito::dialect::types::ExportContext;
-    use mojito::mir::text::package::same_body;
     use mojito::native::elaborate::{ElaboratorOptions, elaborate};
     use mojito::native::target::NativeTarget;
     use mojito::param_expr::ParamContext;
@@ -1620,9 +1520,6 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
     let bodies = compiled.imported_package().map(|package| &package.bodies);
     let entries = mojito::mir::entry_roots(program);
     let target = NativeTarget::host();
-    let mono =
-        mojito::native::mono::specialize_importing(program, bodies, &entries, target.as_ref())
-            .expect("mono elaborates");
     let mut ctx = Context::new();
     mojito::dialect::register(&mut ctx).unwrap();
     let locate = |span: &_| compiled.source_point(span);
@@ -1639,7 +1536,6 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
         },
     )
     .expect("the elaborator elaborates");
-    assert_eq!(elaborated.entries, mono.entries);
     let mut main_callees = Vec::new();
     let mut accepted = Vec::new();
     export_items(
@@ -1647,51 +1543,16 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
         &ExportContext::from(ParamContext::new()),
         elaborated.module,
         |item| {
-            let (name, function, declaration) = match item {
-                ExportedItem::Body {
-                    name,
-                    function,
-                    declaration,
-                } => (name, function, declaration),
-                ExportedItem::Struct(declaration) => {
-                    assert_struct_like_mono(&declaration, &mono.program.declarations);
-                    return;
+            if let ExportedItem::Body { name, function, .. } = item {
+                if name == "main" {
+                    main_callees = direct_callees(&function);
                 }
-                _ => return,
-            };
-            let expected = mono
-                .program
-                .functions
-                .iter()
-                .find(|(known, _)| *known == name)
-                .map_or_else(
-                    || panic!("`{name}` is one of `mono`'s instances"),
-                    |(_, function)| function,
-                );
-            assert!(
-                same_body(&function, expected),
-                "`{name}` exports to `mono`'s body"
-            );
-            let expected_declaration = mono.program.declarations.function(&name);
-            assert_eq!(
-                format!("{declaration:?}"),
-                format!("{:?}", expected_declaration.cloned()),
-                "`{name}` exports to `mono`'s declaration"
-            );
-            if name == "main" {
-                main_callees = direct_callees(&function);
+                accepted.push(name);
             }
-            accepted.push(name);
         },
     )
     .unwrap();
-    let mono_main_callees = mono
-        .program
-        .functions
-        .iter()
-        .find(|(name, _)| name == "main")
-        .map_or_default(|(_, function)| direct_callees(function));
-    ElaboratedLikeMono {
+    ElaboratedInstances {
         accepted,
         refused: elaborated
             .refusals
@@ -1699,48 +1560,6 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
             .map(|refusal| (refusal.construct.name(), refusal.instance.clone()))
             .collect(),
         main_callees,
-        mono_main_callees,
-    }
-}
-
-/// A struct instance the elaborator declares is one `mono` declares, and,
-/// where their member rows agree, `mono`'s declaration. Its rows may lack
-/// those an instance the elaborator refused demands. `Pointer`'s
-/// applications share one declaration, whichever was met first, and so do
-/// a struct's applications differing only in an origin, whose fields keep
-/// the origin met first (R3316).
-fn assert_struct_like_mono(
-    declaration: &mojito::mir::MirStructDeclaration,
-    declarations: &mojito::mir::MirDeclarations,
-) {
-    let expected = declarations
-        .structs
-        .iter()
-        .find(|known| known.name == declaration.name)
-        .unwrap_or_else(|| panic!("`{}` is one of `mono`'s structs", declaration.name));
-    let rows = |declaration: &mojito::mir::MirStructDeclaration| {
-        format!("{:?}{:?}", declaration.members, declaration.witness_tables)
-    };
-    if declaration.name != "Pointer" && rows(declaration) == rows(expected) {
-        let unmapped = |declaration: &mojito::mir::MirStructDeclaration| {
-            let mut declaration = declaration.clone();
-            declaration.explicit_destructors.clear();
-            for (_, ty) in &mut declaration.fields {
-                *ty = mojito::types::erase_origins(ty);
-            }
-            format!("{declaration:?}")
-        };
-        assert_eq!(
-            unmapped(declaration),
-            unmapped(expected),
-            "`{}` is `mono`'s declaration",
-            declaration.name
-        );
-        assert_eq!(
-            declaration.explicit_destructors, expected.explicit_destructors,
-            "`{}` destroys as `mono`'s does",
-            declaration.name
-        );
     }
 }
 
@@ -1755,47 +1574,46 @@ fn direct_callees(function: &mojito::mir::MirFunction) -> Vec<String> {
         .collect()
 }
 
-fn elaborate_path_like_mono(path: &str) -> ElaboratedLikeMono {
+fn elaborate_path_instances(path: &str) -> ElaboratedInstances {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-    elaborate_like_mono(&compiled)
+    elaborate_instances(&compiled)
 }
 
-fn elaborate_source_like_mono(source: &str) -> ElaboratedLikeMono {
+fn elaborate_source_instances(source: &str) -> ElaboratedInstances {
     let compiled = Compiler::default()
         .compile_source(source, Path::new("elaborate.mojo"))
         .unwrap_or_else(|error| panic!("the program compiles: {error}"));
-    elaborate_like_mono(&compiled)
+    elaborate_instances(&compiled)
 }
 
 /// A program whose whole reach is plain elaborates over the generators
-/// with no refusal, each instance `mono`'s.
+/// with no refusal, `main` among its instances.
 #[test]
-fn elaborates_a_plain_program_like_mono() {
+fn elaborates_a_plain_program() {
     let elaborated =
-        elaborate_path_like_mono("assets/ok/origin_delegated_call_with_arguments.mojo");
+        elaborate_path_instances("assets/ok/origin_delegated_call_with_arguments.mojo");
     assert_eq!(elaborated.refused, Vec::new());
     assert!(elaborated.accepted.iter().any(|name| name == "main"));
 }
 
-/// A printing program elaborates whole, each instance `mono`'s.
+/// A printing program elaborates whole, `main` among its instances.
 #[test]
-fn elaborates_a_printing_program_like_mono() {
-    let elaborated = elaborate_path_like_mono("assets/ok/hello_world.mojo");
+fn elaborates_a_printing_program() {
+    let elaborated = elaborate_path_instances("assets/ok/hello_world.mojo");
     assert_eq!(elaborated.refused, Vec::new());
     assert!(elaborated.accepted.iter().any(|name| name == "main"));
-    assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
 }
 
 /// A `comptime for` unrolls where the walk reaches it, its header's stubs
 /// (`paramfor_has_next`, `paramfor_next_iter`, `paramfor_next_value`) built
 /// as fragment members, each destroy through `Deinitable`'s witness among
-/// them folded and lowered as `mono` lowers it. Loops nested, broken out
-/// of, continued, and returned from elaborate whole, every instance
-/// `mono`'s.
+/// them folded and lowered. Loops nested, broken out of, continued, and
+/// returned from elaborate whole, each generic's instance and the header's
+/// stub accepted.
 #[test]
-fn elaborates_comptime_for_loops_like_mono() {
+fn elaborates_comptime_for_loops() {
     for (source, instances) in [
         (
             "def sum_to[n: Int]() -> Int:\n    var total = 0\n    comptime for i in range(n):\n        total += i\n    return total\n\n\n\
@@ -1809,7 +1627,7 @@ fn elaborates_comptime_for_loops_like_mono() {
             &["find$mono", "first$mono", "main"][..],
         ),
     ] {
-        let elaborated = elaborate_source_like_mono(source);
+        let elaborated = elaborate_source_instances(source);
         assert_eq!(elaborated.refused, Vec::new());
         for instance in instances
             .iter()
@@ -1828,13 +1646,13 @@ fn elaborates_comptime_for_loops_like_mono() {
 }
 
 /// A destroy through `Deinitable`'s witness is folded before the walk and
-/// lowered by `mono`'s decision: a register-passable element naming its
+/// lowered by its element's kind: a register-passable element naming its
 /// destructor is read and passed to it (`R`, `D`), a memory-only one is
 /// destroyed through its reference (`_ZeroStartingRange`), and one whose
-/// destroy runs no code is `none` (`Int`). Every accepted instance is
-/// `mono`'s, its dead index constant included.
+/// destroy runs no code is `none` (`Int`). Each destroy's instance is
+/// accepted, and none is refused for a destroy or a foreign op.
 #[test]
-fn elaborates_destroy_witnesses_like_mono() {
+fn elaborates_destroy_witnesses() {
     for (path, instances) in [
         (
             "assets/ok/register_passable_one_field_lifecycle.mojo",
@@ -1852,7 +1670,7 @@ fn elaborates_destroy_witnesses_like_mono() {
             &["List$mono$TInt.__deinit__"][..],
         ),
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         assert!(
             elaborated.refused.iter().all(|(construct, _)| !matches!(
                 *construct,
@@ -1875,19 +1693,19 @@ fn elaborates_destroy_witnesses_like_mono() {
 }
 
 /// A destroy of `Variant` storage naming no destructor is destroyed by its
-/// parts as `mono` destroys it (`mir::destroy_storage_by_parts`): its
-/// storage read and each payload whose destroy runs code destroyed under
-/// its tag, through the payload's destructor. Every accepted instance is
-/// `mono`'s, and no corpus instance holding one is refused for it.
+/// parts (`mir::destroy_storage_by_parts`): its storage read and each
+/// payload whose destroy runs code destroyed under its tag, through the
+/// payload's destructor. The program elaborates whole, each `set` instance
+/// accepted, and no corpus instance holding one is refused for it.
 #[test]
-fn elaborates_a_variant_destroy_by_parts_like_mono() {
+fn elaborates_a_variant_destroy_by_parts() {
     let quiet = |name: &str| {
         format!(
             "struct {name}(Movable):\n    var v: Int\n\n    def __init__(out self, v: Int):\n        \
              self.v = v\n\n    def __deinit__(deinit self):\n        _ = self.v\n\n\n"
         )
     };
-    let elaborated = elaborate_source_like_mono(&format!(
+    let elaborated = elaborate_source_instances(&format!(
         "from std.utils import Variant\n\n\n{}{}def main():\n    var x = Variant[D, Int](D(1))\n    \
          x.set[D](D(2))\n    _ = x^\n    var y = Variant[D, E](E(3))\n    y.set[D](D(4))\n    \
          _ = y^\n",
@@ -1911,7 +1729,7 @@ fn elaborates_a_variant_destroy_by_parts_like_mono() {
         "assets/ok/implicit_conversion_own_parameters.mojo",
         "assets/ok/io_error_kind.mojo",
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         let refused: Vec<_> = elaborated
             .refused
             .iter()
@@ -1923,11 +1741,11 @@ fn elaborates_a_variant_destroy_by_parts_like_mono() {
 
 /// A nested body's direct call, one nested in a `comptime for`'s region
 /// under each clone's iteration, a function value, and a `def(...)`
-/// bound's `__call__` of a nested callee each name the instance `mono`
-/// names, which the elaborator builds as `mono` does.
+/// bound's `__call__` of a nested callee each name an instance the
+/// elaborator builds and accepts, one per `comptime for` clone.
 #[test]
-fn elaborates_nested_bodies_and_function_values_like_mono() {
-    let elaborated = elaborate_source_like_mono(
+fn elaborates_nested_bodies_and_function_values() {
+    let elaborated = elaborate_source_instances(
         "def outer[n: Int]() -> Int:\n    def inner() -> Int:\n        return n * 2\n\n    \
          return inner()\n\n\n\
          def looped[n: Int]() -> Int:\n    var total = 0\n    comptime for i in range(n):\n\n        \
@@ -1945,7 +1763,7 @@ fn elaborates_nested_bodies_and_function_values_like_mono() {
     };
     assert_eq!(nested("outer$inner"), 1, "{:?}", elaborated.accepted);
     assert_eq!(nested("looped$step"), 2, "{:?}", elaborated.accepted);
-    let elaborated = elaborate_source_like_mono(
+    let elaborated = elaborate_source_instances(
         "def main():\n    var v = SIMD[DType.int32, 4](1, 2, 3, 4)\n    var t = v.reduce_add()\n    \
          _ = t\n",
     );
@@ -1959,7 +1777,7 @@ fn elaborates_nested_bodies_and_function_values_like_mono() {
     );
     // A `pop.global_constant` holding a specialized function's symbol
     // names its instance.
-    let elaborated = elaborate_path_like_mono("assets/ok/callable_param_specialized_function.mojo");
+    let elaborated = elaborate_path_instances("assets/ok/callable_param_specialized_function.mojo");
     assert!(
         elaborated
             .accepted
@@ -1971,16 +1789,17 @@ fn elaborates_nested_bodies_and_function_values_like_mono() {
 }
 
 /// A call through a function value naming a known body is that body's
-/// direct call, its instance bound as `mono`'s `CallIndirect` rewrite binds
-/// it: a function's and a method's value, a `deinit` receiver spilled to
+/// direct call, its instance bound at the call: a function's and a
+/// method's value, a `deinit` receiver spilled to
 /// storage the call consumes, a generic function's value bound at the call
 /// and its unread constant erased, and a nested body's generator. A call
 /// through a run-time value stays indirect, its origin contract cleared.
-/// Every accepted instance is `mono`'s, and none is refused for a call
-/// through a value.
+/// The program elaborates whole, `main` calling the `deinit` method
+/// directly, and no fixture's instance is refused for a call through a
+/// value.
 #[test]
-fn elaborates_indirect_calls_like_mono() {
-    let elaborated = elaborate_source_like_mono(
+fn elaborates_indirect_calls() {
+    let elaborated = elaborate_source_instances(
         "struct S(Copyable):\n    var x: Int\n\n    def __init__(out self, x: Int):\n        \
          self.x = x\n\n    def get(self) -> Int:\n        return self.x\n\n    \
          def take(deinit self) -> Int:\n        return self.x\n\n\n\
@@ -1992,7 +1811,6 @@ fn elaborates_indirect_calls_like_mono() {
          var n = h() + g(s) + t(S(7)) + w(4) + apply(twice[Int], 5)\n    _ = n\n",
     );
     assert_eq!(elaborated.refused, Vec::new());
-    assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
     assert!(
         elaborated
             .main_callees
@@ -2010,7 +1828,7 @@ fn elaborates_indirect_calls_like_mono() {
         "assets/ok/callable_pack_cases.mojo",
         "assets/ok/generic_function_value_binder.mojo",
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         assert!(
             elaborated
                 .refused
@@ -2022,15 +1840,14 @@ fn elaborates_indirect_calls_like_mono() {
     }
 }
 
-/// Each instance's `kgen.rebind`s are judged and erased as `mono` judges
-/// them: an alias of its operand, a chain root only rebinds read retyped
+/// Each instance's `kgen.rebind`s are judged and erased: an alias of its operand, a chain root only rebinds read retyped
 /// to the type it is read at (an entry argument and a `!kgen.simd`
 /// constant among them), and a reference whose referent `LowerLIT` types
 /// apart bitcast through its address. No instance is refused for a
-/// rebind, and every accepted one is `mono`'s.
+/// rebind, and the instance holding each is accepted.
 #[test]
-fn elaborates_rebinds_like_mono() {
-    let elaborated = elaborate_source_like_mono(
+fn elaborates_rebinds() {
+    let elaborated = elaborate_source_instances(
         "def width[dt: DType, w: Int](x: SIMD[dt, w]) -> SIMD[dt, 1]:\n    return rebind[SIMD[dt, 1]](x)\n\n\n\
          def main():\n    var a = width[DType.int32, 1](SIMD[DType.int32, 1](7))\n    _ = a\n",
     );
@@ -2057,7 +1874,7 @@ fn elaborates_rebinds_like_mono() {
             "$comptime$Tuple.reverse$c0$mono",
         ),
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         assert!(
             elaborated
                 .accepted
@@ -2078,7 +1895,7 @@ fn elaborates_rebinds_like_mono() {
 }
 
 /// A rebind whose two types an instance closes apart fails the
-/// elaboration in the pin's words, as it fails `mono`'s.
+/// elaboration in the pin's words.
 #[test]
 fn elaborating_fails_a_rebind_whose_types_disagree() {
     use mojito::dialect::pliron::context::Context;
@@ -2124,13 +1941,14 @@ fn elaborating_fails_a_rebind_whose_types_disagree() {
 }
 
 /// A call passes a pack whole, a witness or method call keeping its spread
-/// past the receiver it now passes, and an instance's packs are expanded as
-/// `mono` expands them: an LLVM intrinsic call takes the elements its
+/// past the receiver it now passes, and an instance's packs are expanded:
+/// an LLVM intrinsic call takes the elements its
 /// `kgen.struct_load_indirect` loads, and a `kgen.struct_concat` of closed
-/// structs is their elements' struct.
+/// structs is their elements' struct. Each generic's instance is
+/// accepted.
 #[test]
-fn elaborates_pack_spreads_like_mono() {
-    let spreads = elaborate_source_like_mono(
+fn elaborates_pack_spreads() {
+    let spreads = elaborate_source_instances(
         "struct Sink:\n    var base: Int\n\n    def __init__(out self):\n        self.base = 3\n\n\
              \x20   def take[*Ts: Intable](self, *args: *Ts) -> Int:\n        var s = self.base\n\
              \x20       comptime for i in range(args.__len__()):\n            s += Int(args[i])\n        return s\n\n\n\
@@ -2169,7 +1987,7 @@ fn elaborates_pack_spreads_like_mono() {
         ),
         ("assets/ok/pack_concat_call.mojo", "total_with_ends$mono"),
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         assert!(
             elaborated
                 .accepted
@@ -2182,48 +2000,54 @@ fn elaborates_pack_spreads_like_mono() {
 
 /// An instance's lane gather breaking its bound, a shuffle's mask element
 /// past its operands' lanes or an array index past its size, fails the
-/// elaboration in `mono`'s words.
+/// elaboration with the message its fixture pins.
 #[test]
-fn elaborating_fails_a_lane_gather_like_mono() {
-    use mojito::dialect::pliron::context::Context;
-    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
-    use mojito::native::target::NativeTarget;
-
+fn elaborating_fails_a_lane_gather() {
     for path in [
         "assets/type_error/mlir_simd_shuffle_instance_mask_out_of_bounds.mojo",
         "assets/type_error/mlir_pop_array_instance_get_out_of_bounds.mojo",
     ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} checks: {error}"));
-        let program = compiled.elaborated_mir();
-        let bodies = compiled.imported_package().map(|package| &package.bodies);
-        let entries = mojito::mir::entry_roots(program);
-        let target = NativeTarget::host();
-        let Err(expected) =
-            mojito::native::mono::specialize_importing(program, bodies, &entries, target.as_ref())
-        else {
-            panic!("{path} specializes");
-        };
-        let mut ctx = Context::new();
-        mojito::dialect::register(&mut ctx).unwrap();
-        let locate = |span: &_| compiled.source_point(span);
-        let Err(error) = elaborate(
-            &mut ctx,
-            &locate,
-            None,
-            program,
-            bodies,
-            &entries,
-            ElaboratorOptions {
-                target: target.as_ref(),
-                optimize_interpreter: false,
-            },
-        ) else {
-            panic!("{path} elaborates");
-        };
-        assert_eq!(error.to_string(), expected.to_string(), "{path}");
+        assert_elaboration_fails_as_pinned(path);
     }
+}
+
+/// The elaborator fails the program at `path`, its error holding the
+/// fixture's `# expect:` substring.
+fn assert_elaboration_fails_as_pinned(path: &str) {
+    use mojito::dialect::pliron::context::Context;
+    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
+    use mojito::native::target::NativeTarget;
+
+    let source = std::fs::read_to_string(path).expect("the fixture reads");
+    let expected = source
+        .lines()
+        .find_map(|line| line.strip_prefix("# expect:"))
+        .map_or_else(|| panic!("{path} pins its message"), str::trim);
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .unwrap_or_else(|error| panic!("{path} checks: {error}"));
+    let program = compiled.elaborated_mir();
+    let bodies = compiled.imported_package().map(|package| &package.bodies);
+    let entries = mojito::mir::entry_roots(program);
+    let target = NativeTarget::host();
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).unwrap();
+    let locate = |span: &_| compiled.source_point(span);
+    let Err(error) = elaborate(
+        &mut ctx,
+        &locate,
+        None,
+        program,
+        bodies,
+        &entries,
+        ElaboratorOptions {
+            target: target.as_ref(),
+            optimize_interpreter: false,
+        },
+    ) else {
+        panic!("{path} elaborates");
+    };
+    assert!(error.to_string().contains(expected), "{path}: {error}");
 }
 
 /// A `comptime if` is decided under each instance, closed and symbolic
@@ -2231,7 +2055,7 @@ fn elaborating_fails_a_lane_gather_like_mono() {
 /// whose arms return, an arm yielding the op's result, and an arm that
 /// returns before a `comptime assert` the dead tail still judges.
 #[test]
-fn elaborates_comptime_ifs_like_mono() {
+fn elaborates_comptime_ifs() {
     for (source, generics) in [
         (
             "def pick[n: Int]() -> Int:\n    comptime if n > 2:\n        return n * 2\n    elif n > 0:\n        return n\n    else:\n        return 0\n\n\n\
@@ -2245,7 +2069,7 @@ fn elaborates_comptime_ifs_like_mono() {
             ["first$mono", "first$mono"],
         ),
     ] {
-        let elaborated = elaborate_source_like_mono(source);
+        let elaborated = elaborate_source_instances(source);
         assert_eq!(elaborated.refused, Vec::new(), "{source}");
         for generic in generics {
             assert!(
@@ -2257,7 +2081,6 @@ fn elaborates_comptime_ifs_like_mono() {
                 elaborated.accepted
             );
         }
-        assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
     }
 }
 
@@ -2319,7 +2142,7 @@ fn elaborate_refusals(compiled: &mojito::compiler::CompiledProgram) -> Vec<(&'st
 /// The constructs W1.19 closed, none of which the elaborator refuses any
 /// longer. `drop-by-parts` now names only a `mojito.drop_reg` no corpus
 /// program reaches; a destroy of `Variant` storage is destroyed by its
-/// parts ([`elaborates_a_variant_destroy_by_parts_like_mono`]).
+/// parts ([`elaborates_a_variant_destroy_by_parts`]).
 const STRUCT_INSTANCE_CONSTRUCTS: [&str; 4] = [
     "variant-copy",
     "value-parameter-read",
@@ -2327,7 +2150,7 @@ const STRUCT_INSTANCE_CONSTRUCTS: [&str; 4] = [
     "verifier",
 ];
 
-fn assert_no_struct_instance_refusal(path: &str, elaborated: &ElaboratedLikeMono) {
+fn assert_no_struct_instance_refusal(path: &str, elaborated: &ElaboratedInstances) {
     let refused: Vec<_> = elaborated
         .refused
         .iter()
@@ -2336,18 +2159,19 @@ fn assert_no_struct_instance_refusal(path: &str, elaborated: &ElaboratedLikeMono
     assert_eq!(refused, Vec::<&(&str, String)>::new(), "{path}");
 }
 
-/// Struct instances declare as `mono` declares them, and a body's copies,
-/// moves, and drops of them call the lifecycle members `mono` names, each
-/// call's result slot passed as the member's declaration asks.
+/// Struct instances declare, and a body's copies, moves, and drops of them
+/// call their lifecycle members, each call's result slot passed as the
+/// member's declaration asks: no instance is refused for a construct W1.19
+/// closed, and some parametric instance is accepted.
 #[test]
-fn elaborates_struct_instances_and_their_lifecycle_like_mono() {
+fn elaborates_struct_instances_and_their_lifecycle() {
     for path in [
         "assets/ok/comptime_template_body_bindings.mojo",
         "assets/ok/comptime_specialization_call.mojo",
         "assets/ok/mlir_op_pointer_ops_register_passable.mojo",
         "assets/ok/mlir_pop_array_operand_bits.mojo",
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         assert_no_struct_instance_refusal(path, &elaborated);
         assert!(
             elaborated
@@ -2361,16 +2185,17 @@ fn elaborates_struct_instances_and_their_lifecycle_like_mono() {
 }
 
 /// An array index, a variant index, and a source location's inline count
-/// that a parameter names close at the instance, as `mono` closes them.
+/// that a parameter names close at the instance, none refused for a
+/// construct W1.19 closed.
 #[test]
-fn elaborates_the_missed_parameter_sites_like_mono() {
+fn elaborates_the_missed_parameter_sites() {
     for path in [
         "assets/ok/reflection_source_location.mojo",
         "assets/ok/mlir_pop_array_ops.mojo",
         "assets/ok/variant_owning_api.mojo",
         "assets/ok/static_tuple.mojo",
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         assert_no_struct_instance_refusal(path, &elaborated);
     }
 }
@@ -2380,16 +2205,15 @@ fn elaborates_the_missed_parameter_sites_like_mono() {
 #[test]
 fn elaborates_collections_many_without_w1_19_refusals() {
     let path = "benchmarks/compile/collections_many.mojo";
-    assert_no_struct_instance_refusal(path, &elaborate_path_like_mono(path));
+    assert_no_struct_instance_refusal(path, &elaborate_path_instances(path));
 }
 
-/// A reflected field-name list read whole at an `Array` is built as `mono`
-/// builds it, by the list-literal initializer over its names: the
-/// instances the construction calls are demanded, and the program
-/// elaborates whole like `mono`'s.
+/// A reflected field-name list read whole at an `Array` is built by the
+/// list-literal initializer over its names: the instances the construction
+/// calls are demanded and accepted, and the program elaborates whole.
 #[test]
-fn elaborates_a_reflected_name_list_read_whole_like_mono() {
-    let elaborated = elaborate_source_like_mono(
+fn elaborates_a_reflected_name_list_read_whole() {
+    let elaborated = elaborate_source_instances(
         "@fieldwise_init\nstruct Point:\n    var x: Int\n    var y: Int\n\n\n\
          def count[T: AnyType]() -> Int:\n    comptime names = reflect[T].field_names()\n\
          \x20   var all = materialize[names]()\n    return len(all)\n\n\n\
@@ -2423,11 +2247,11 @@ fn elaborates_a_name_list_construction_in_a_body_of_both_forms() {
 
 /// A generic instance calling through a trait bound binds its witness
 /// call to the member the receiver's conformance records, as upstream's
-/// `processCallOp` concretizes a `kgen.call_param`, and elaborates with its
-/// caller like `mono`'s.
+/// `processCallOp` concretizes a `kgen.call_param`, and elaborates whole
+/// with its caller.
 #[test]
-fn elaborates_witness_calls_like_mono() {
-    let elaborated = elaborate_source_like_mono(
+fn elaborates_witness_calls() {
+    let elaborated = elaborate_source_instances(
         "trait Shifted:\n    def shift(self, x: Int) -> Int:\n        ...\n\n\n\
          struct S(Shifted):\n    var n: Int\n\n    def __init__(out self, n: Int):\n        self.n = n\n\n\
          \x20   def shift(self, by: Int) -> Int:\n        return self.n + by\n\n\n\
@@ -2445,17 +2269,16 @@ fn elaborates_witness_calls_like_mono() {
             elaborated.accepted
         );
     }
-    assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
 }
 
 /// Each construction through an initializer's witness (`T()`, `Ts[i]()`,
-/// `T(copy=x)`) folds as `mono` folds it: at template time a scalar's zero,
+/// `T(copy=x)`) folds: at template time a scalar's zero,
 /// a member's call, or a value copy reading an addressed source first, and
 /// per `comptime for` clone a pack element's zero. Each instance holding
-/// one is accepted and matches `mono`'s text.
+/// one is accepted.
 #[test]
-fn elaborates_initializer_witnesses_like_mono() {
-    let elaborated = elaborate_source_like_mono(
+fn elaborates_initializer_witnesses() {
+    let elaborated = elaborate_source_instances(
         "def build[*Ts: Movable & Defaultable & Deinitable]() -> Int:\n    \
          var n = 0\n    comptime for i in range(len(Ts)):\n        \
          var value = Ts[i]()\n        _ = value^\n        n += i\n    \
@@ -2478,7 +2301,7 @@ fn elaborates_initializer_witnesses_like_mono() {
     // Reads of addressed sources (plain, inlined, in a loop body) and
     // copy initializers' calls.
     let elaborated =
-        elaborate_path_like_mono("assets/ok/type_param_copy_construction_addressed_source.mojo");
+        elaborate_path_instances("assets/ok/type_param_copy_construction_addressed_source.mojo");
     for instance in [
         "make$mono$TBox",
         "make$mono$TCounted",
@@ -2499,10 +2322,10 @@ fn elaborates_initializer_witnesses_like_mono() {
 /// its struct's callable witness, a raising call keeping its flag and
 /// error slot, and operators on structs, a comparison's `pop.cmp` and a
 /// resolved operator's `mojito.operator_call`, each bind the member the
-/// receiver's type records and elaborate like `mono`'s, none refused as a
-/// method call's shape.
+/// receiver's type records, none refused as a method call's shape, and
+/// some parametric instance is accepted.
 #[test]
-fn elaborates_method_and_operator_calls_like_mono() {
+fn elaborates_method_and_operator_calls() {
     for path in [
         "assets/ok/bool_declared_operators.mojo",
         "assets/ok/bound_operator_requirement_call.mojo",
@@ -2510,7 +2333,7 @@ fn elaborates_method_and_operator_calls_like_mono() {
         "assets/ok/sized_library_traits.mojo",
         "assets/ok/traits.mojo",
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         let shapes: Vec<_> = elaborated
             .refused
             .iter()
@@ -2530,11 +2353,11 @@ fn elaborates_method_and_operator_calls_like_mono() {
 
 /// A result adapter whose member returns a reference is the call of that
 /// reference, then its read and copy after the call, minted past the
-/// instance's registers as `mono` mints them.
+/// instance's registers, none refused as a method call's shape.
 #[test]
-fn elaborates_a_result_adapter_like_mono() {
+fn elaborates_a_result_adapter() {
     let elaborated =
-        elaborate_path_like_mono("assets/ok/copyable_iterator_reference_aggregate.mojo");
+        elaborate_path_instances("assets/ok/copyable_iterator_reference_aggregate.mojo");
     let shapes: Vec<_> = elaborated
         .refused
         .iter()
@@ -2546,8 +2369,8 @@ fn elaborates_a_result_adapter_like_mono() {
 /// A call of a nested `def` calls its environment's storage method, an
 /// instance of a struct's method, which elaborates with its caller.
 #[test]
-fn elaborates_a_nested_call_like_mono() {
-    let elaborated = elaborate_source_like_mono(
+fn elaborates_a_nested_call() {
+    let elaborated = elaborate_source_instances(
         "def counter() -> Int:\n    var total: Int = 0\n    def add(x: Int) {mut total}:\n        total = total + x\n    add(5)\n    return total\n\n\n\
          def main():\n    _ = counter()\n",
     );
@@ -2562,10 +2385,10 @@ fn elaborates_a_nested_call_like_mono() {
 }
 
 /// Generic functions over scalars elaborate whole, each parametric
-/// instance closed to `mono`'s: a dtype binding a `Scalar`, a value binding
-/// an `Int`, and both binding a `SIMD`.
+/// instance closed and accepted: a dtype binding a `Scalar`, a value
+/// binding an `Int`, and both binding a `SIMD`.
 #[test]
-fn elaborates_generic_functions_over_scalars_like_mono() {
+fn elaborates_generic_functions_over_scalars() {
     for (source, generic) in [
         (
             "def add[dt: DType](a: Scalar[dt], b: Scalar[dt]) -> Scalar[dt]:\n    return a + b\n\n\n\
@@ -2583,7 +2406,7 @@ fn elaborates_generic_functions_over_scalars_like_mono() {
             "mul$mono",
         ),
     ] {
-        let elaborated = elaborate_source_like_mono(source);
+        let elaborated = elaborate_source_instances(source);
         assert_eq!(elaborated.refused, Vec::new(), "{source}");
         assert!(
             elaborated
@@ -2593,20 +2416,20 @@ fn elaborates_generic_functions_over_scalars_like_mono() {
             "{generic} is accepted: {:?}",
             elaborated.accepted
         );
-        assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
     }
 }
 
-/// The parametric instances of programs generic over scalars elaborate to
-/// `mono`'s, a value bound by a constructor's call run at compile time
-/// among them, save those calling a refused instance.
+/// The parametric instances of programs generic over scalars elaborate, a
+/// value bound by a constructor's call run at compile time among them:
+/// none of the program's own is refused save for calling a refused
+/// instance.
 #[test]
-fn elaborates_scalar_generic_fixtures_like_mono() {
+fn elaborates_scalar_generic_fixtures() {
     for path in [
         "assets/ok/scalar_parameter_dependent_dtype.mojo",
         "assets/ok/int_literal_parameter_value.mojo",
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         let refused: Vec<_> = elaborated
             .refused
             .iter()
@@ -2631,12 +2454,12 @@ fn elaborates_scalar_generic_fixtures_like_mono() {
 /// A type whose substitution applies a function only running answers
 /// (`SIMD[DType.int32, h(n)]`) runs it, over the instance of `h` the
 /// elaborator built and exported for the VM, and the instances holding
-/// the type elaborate to `mono`'s.
+/// the type are accepted.
 #[test]
-fn elaborates_an_application_in_a_type_like_mono() {
+fn elaborates_an_application_in_a_type() {
     let path = "assets/ok/comptime_call_signature.mojo";
     let source = std::fs::read_to_string(path).expect("the fixture reads");
-    let elaborated = elaborate_path_like_mono(path);
+    let elaborated = elaborate_path_instances(path);
     // An instance of a function the fixture defines, not a library one.
     let defined = |instance: &str| {
         let base = instance.split('$').next().unwrap_or(instance);
@@ -2659,11 +2482,11 @@ fn elaborates_an_application_in_a_type_like_mono() {
 }
 
 /// The fixtures whose instances only running compile-time applications
-/// kept from elaborating elaborate to `mono`'s: the instance each
+/// kept from elaborating elaborate: the instance each
 /// application runs is built and accepted, and what still refuses an
 /// instance is owned by a later slice.
 #[test]
-fn elaborates_compile_time_applications_like_mono() {
+fn elaborates_compile_time_applications() {
     use mojito::native::elaborate::Construct;
 
     for (path, run) in [
@@ -2682,7 +2505,7 @@ fn elaborates_compile_time_applications_like_mono() {
         ),
         ("assets/ok/comptime_if_struct_equality.mojo", "R.__eq__"),
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         assert!(
             elaborated.accepted.iter().any(|name| name == run),
             "{path}: {run} is accepted: {:?}",
@@ -2728,33 +2551,25 @@ fn elaborating_refuses_an_application_reaching_a_refused_instance() {
 /// A call of a generator without its unused arguments, upstream's
 /// `_REMOVED_ARG` clone, drops the operands its callee removed, whether a
 /// direct, method, witness, or indirect call, and an instance of such a
-/// generator is built from it; each program elaborates whole like `mono`.
+/// generator is built from it; each program elaborates whole.
 #[test]
-fn elaborates_removed_arguments_like_mono() {
+fn elaborates_removed_arguments() {
     for path in [
         "assets/ok/zero_sized_register_passable_argument.mojo",
         "assets/ok/dict_keep_if_get_or_insert.mojo",
         "assets/ok/variant_hash_dict_key.mojo",
     ] {
-        let elaborated = elaborate_path_like_mono(path);
+        let elaborated = elaborate_path_instances(path);
         assert_eq!(elaborated.refused, Vec::new(), "{path}");
-        assert_eq!(
-            elaborated.main_callees, elaborated.mono_main_callees,
-            "{path}"
-        );
     }
 }
 
-/// An instance `mono` fails fails the elaborator with `mono`'s words: a
-/// reached atomic ordering its op refuses, a laneless SIMD lane, a
-/// constraint or a field its bindings disprove, and an output the
+/// An instance the elaborator cannot close fails it with the message its
+/// fixture pins: a reached atomic ordering its op refuses, a laneless SIMD
+/// lane, a constraint or a field its bindings disprove, and an output the
 /// verifier's concrete mode refuses.
 #[test]
-fn elaborating_fails_as_mono_fails() {
-    use mojito::dialect::pliron::context::Context;
-    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
-    use mojito::native::target::NativeTarget;
-
+fn elaborating_fails_an_instance_as_its_fixture_expects() {
     for path in [
         "assets/type_error/atomic_fence_relaxed_ordering.mojo",
         "assets/type_error/atomic_store_acquire_ordering.mojo",
@@ -2763,34 +2578,6 @@ fn elaborating_fails_as_mono_fails() {
         "assets/type_error/simd_lane_dtype_unsupported.mojo",
         "assets/type_error/variant_init_with_no_match.mojo",
     ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let program = compiled.elaborated_mir();
-        let bodies = compiled.imported_package().map(|package| &package.bodies);
-        let entries = mojito::mir::entry_roots(program);
-        let target = NativeTarget::host();
-        let expected =
-            mojito::native::mono::specialize_importing(program, bodies, &entries, target.as_ref())
-                .err()
-                .unwrap_or_else(|| panic!("{path}: mono fails"));
-        let mut ctx = Context::new();
-        mojito::dialect::register(&mut ctx).unwrap();
-        let locate = |span: &_| compiled.source_point(span);
-        let found = elaborate(
-            &mut ctx,
-            &locate,
-            None,
-            program,
-            bodies,
-            &entries,
-            ElaboratorOptions {
-                target: target.as_ref(),
-                optimize_interpreter: false,
-            },
-        )
-        .err()
-        .unwrap_or_else(|| panic!("{path}: the elaborator fails"));
-        assert_eq!(found.to_string(), expected.to_string(), "{path}");
+        assert_elaboration_fails_as_pinned(path);
     }
 }

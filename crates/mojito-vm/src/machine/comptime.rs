@@ -62,17 +62,7 @@ impl VmBackend {
         fuel: usize,
     ) -> Result<(CtValue, usize), RuntimeError> {
         let target = self.native_target()?;
-        let fragment = program.loaded(|mir| {
-            let structs = mojito_mir::mir::struct_field_index(&mir.declarations);
-            let program = LoadedProgram::load(
-                mir,
-                LayoutCx {
-                    target: &target,
-                    structs: &structs,
-                },
-            );
-            LoadedFragment::new(program, structs)
-        });
+        let fragment = program.loaded();
         let cx = LayoutCx {
             target: &target,
             structs: &fragment.structs,

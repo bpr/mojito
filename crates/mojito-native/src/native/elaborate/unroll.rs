@@ -1,17 +1,16 @@
 //! Unrolling an `hlcf.comptime_for` where the elaborator's walk reaches
-//! it, as upstream's `processComptimeForOp` (`Elaborator.cpp:1249`) and
-//! `mono`'s `unroll.rs` do: the op becomes an `hlcf.loop` labeled
-//! `param_for_outer` holding one unlabeled `hlcf.loop` per iterator the
-//! protocol steps to, the exhausted one included, each holding a clone of
-//! the body walked under its iterator's binding; `simplifyParamForLoop`
-//! (`:1182`) then folds the loops the clones leave trivial.
+//! it, as upstream's `processComptimeForOp` (`Elaborator.cpp:1249`) does:
+//! the op becomes an `hlcf.loop` labeled `param_for_outer` holding one
+//! unlabeled `hlcf.loop` per iterator the protocol steps to
+//! ([`Specializer::comptime_for_iterators`]), the exhausted one included,
+//! each holding a clone of the body walked under its iterator's binding;
+//! `simplifyParamForLoop` (`:1182`) then folds the loops the clones leave
+//! trivial.
 //!
-//! What upstream's output does not show follows `mono`, whose text every
-//! accepted instance exports to: the iterations are elaborated first to
-//! last, and each clone names the values it defines from the instance's
-//! running register count, in the order `mono` mints them
-//! ([`defined_values`]): the clone's own, then its nested clones', then
-//! its initializer witnesses' reads, then its constructions, then its
+//! The iterations are elaborated first to last, and each clone names the
+//! values it defines from the instance's running register count, in this
+//! order ([`defined_values`]): the clone's own, then its nested clones',
+//! then its initializer witnesses' reads, then its constructions, then its
 //! loop's results.
 
 use std::collections::{HashMap, HashSet};
@@ -131,8 +130,8 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(Flow::Continues)
     }
 
-    /// The binder and the sequence of the `comptime for` `op`, as `mono`
-    /// reads them; `None` when one does not export.
+    /// The binder and the sequence of the `comptime for` `op`; `None` when
+    /// one does not export.
     fn comptime_for_header(
         &self,
         op: ComptimeForOp,
@@ -226,8 +225,8 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Decide the `has_next` test a clone's `block` opens with under
-    /// `iteration`, as `mono` does before it renames the clone: the suite's
-    /// element application answered, the taken arm spliced unwalked.
+    /// `iteration`, before the clone is renamed: the suite's element
+    /// application answered, the taken arm spliced unwalked.
     /// Whether it was decided; a test the instance does not decide, or one
     /// only a refused instance answers, is refused.
     fn take_test_arm(
@@ -298,7 +297,7 @@ impl Instantiation<'_, '_, '_, '_> {
     /// body, the iterations its breakless body erases with the outer loop's
     /// break, and forget what the walk recorded of them: their calls,
     /// lifecycle sites, and constructions. The instances their calls
-    /// demanded stay demanded, as `mono`'s worklist keeps them.
+    /// demanded stay on the shared worklist.
     fn erase_later_iterations(&mut self, looped: Ptr<Operation>) {
         let ctx = &*self.ctx;
         let later = mojito_dialect::ops_after(ctx, looped);
@@ -335,10 +334,9 @@ enum Simplified {
 }
 
 /// Upstream's `simplifyParamForLoop` on the `hlcf.loop` `looped`, counting
-/// the breaks that leave it as [`parent_node`] resolves them, as `mono`'s
-/// `loop_breaks_mut` does: a loop whose one break ends its body is
-/// spliced where it stood, and one no break leaves is breakless, left for
-/// the caller; any other stays.
+/// the breaks that leave it as [`parent_node`] resolves them: a loop whose
+/// one break ends its body is spliced where it stood, and one no break
+/// leaves is breakless, left for the caller; any other stays.
 fn simplify_param_for_loop(ctx: &mut Context, looped: Ptr<Operation>) -> Simplified {
     let block = body_block(ctx, looped);
     let breaks: Vec<Ptr<Operation>> = nested_ops(ctx, looped)
@@ -443,8 +441,8 @@ fn replace_arguments(
 }
 
 /// Rename the error slot each `lit.try` of the clone's `block` names by its
-/// register through `renamed`, as `mono` renames a handler's error address
-/// with the clone's registers.
+/// register through `renamed`, so a handler's error address follows the
+/// clone's registers.
 fn rename_error_slots(ctx: &Context, block: Ptr<BasicBlock>, renamed: &HashMap<u32, u32>) {
     let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
     for op in ops

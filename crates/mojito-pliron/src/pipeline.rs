@@ -1,7 +1,7 @@
 //! The profile-to-pipeline table: the single owner of native optimization
 //! policy. Both profiles share the pliron cleanup stage (per-function
 //! punned-slot pinning, mem2reg, dead block arguments, then DCE, run
-//! between module verifications by `compile`);
+//! between module verifications by `compile_staged`);
 //! profiles diverge only at the LLVM stage, where `release` runs the pinned
 //! `default<O1>` pipeline through an external `opt` over emitted bitcode
 //! (pliron-llvm exposes no in-process pass manager). Changing a pass list, the
@@ -68,8 +68,8 @@ impl Pipeline {
         module_passes.add_pass(NestedOpsPass::new(per_func));
         let mut analyses = AnalysisManager::default();
         // The instrumented lane: verify around every individual pass, not
-        // just the whole pipeline (`compile` always verifies before and
-        // after). Off unless requested — verification is quadratic-ish.
+        // just the whole pipeline (`compile_staged` always verifies before
+        // and after). Off unless requested — verification is quadratic-ish.
         if std::env::var_os("MOJITO_PLIRON_VERIFY_EACH_PASS").is_some() {
             analyses.set_config(pliron::pass::PMConfig {
                 verify_before_all: true,

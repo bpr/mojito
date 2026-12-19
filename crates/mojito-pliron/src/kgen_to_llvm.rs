@@ -2,9 +2,9 @@
 //!
 //! `Mojo/lib/Compiler/ObjectCompiler/KGENToLLVMPipeline.cpp` runs as Pliron
 //! passes from the concrete program's `kgen.func` ops to Pliron's `llvm`
-//! dialect, a second lowering below the MIR waist beside [`crate::lower`]
+//! dialect, the native lowering below the elaborator
 //! (`docs/notes/dialect-lowering.md`). [`crate::compile_staged`] takes it
-//! under [`crate::NativeLowering::Dialects`] ([`lower_native`]).
+//! ([`lower_native`]).
 //!
 //! The program is the elaborator's `kgen.func` ops, over which the rest of
 //! its concrete pipeline runs ahead of the lowering ([`finish_staged`],
@@ -59,8 +59,9 @@
 //! finds none unless a pass left a reader.
 //!
 //! Before them, `guard-pointer-offsets` ([`guard_pointer_offsets`])
-//! checks each address a `pop.offset` derives before its first use, as the
-//! MIR lowering's pointer guards do; upstream has no such check.
+//! checks each address a `pop.offset` derives before its first use,
+//! trapping on a dangling or freed pointer as the VM does; upstream has no
+//! such check.
 //!
 //! Before the passes, each op is given the one location upstream's has from
 //! its source ([`place_for_lowering`]), and every conversion gives it to
@@ -73,8 +74,8 @@
 //! refusal keeps its place in the source. A cast that survives
 //! `reconcile-unrealized-casts` is refused there, as the op that left it
 //! when there is one ([`legality::LeftoverOpFirst`]).
-//! The module verifies once, after the last pass, as [`crate::compile`]
-//! verifies its module: the IR between the passes is mixed.
+//! The module verifies once, after the last pass: the IR between the
+//! passes is mixed.
 
 pub mod constants;
 pub mod debug_info_to_llvm;
@@ -257,12 +258,12 @@ pub fn finish_staged(
 }
 
 /// Lower `staged`, whose ops [`finish_staged`] has finished, through the
-/// dialects ([`lower_to_llvm`]), as [`crate::compile_staged`] does. Every entry of `concrete_entries` is exported, as
-/// upstream's `KGENCompiler` exports the function it compiles, but `main`
-/// and `__toplevel__`, which the executable wrapper calls from the same
-/// module. The facts kept of each entry are those of the native signature
-/// `lower-kgen-to-llvm` gives it, the one both lowerings give a function
-/// (`docs/notes/dialect-lowering.md`, decision 4).
+/// dialects ([`lower_to_llvm`]), as [`crate::compile_staged`] does. Every
+/// entry of `concrete_entries` is exported, as upstream's `KGENCompiler`
+/// exports the function it compiles, but `main` and `__toplevel__`, which
+/// the executable wrapper calls from the same module. The facts kept of
+/// each entry are those of the native signature `lower-kgen-to-llvm`
+/// gives it (`docs/notes/dialect-lowering.md`, decision 4).
 ///
 /// # Errors
 ///

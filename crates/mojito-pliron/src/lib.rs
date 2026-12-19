@@ -18,8 +18,7 @@
 //! Pins, divergence policies, and design notes: `docs/notes/pliron-stage4.md`
 //! (earlier stages: `pliron-stage1.md` through `pliron-stage3.md`).
 
-use mojito_types::types::TyKind;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::fmt;
 
 use pliron::builtin::ops::ModuleOp;
@@ -32,11 +31,8 @@ use std::path::Path;
 use mojito_analysis::analysis::ConcretePipeline;
 use mojito_common::token::LineIndex;
 use mojito_common::token::SourceSpan;
-use mojito_mir::mir::{
-    ConcreteMir, LoweredMir, MirFunction, MirInstr, MirProgram, MirStructDeclaration, SourcePoint,
-};
-use mojito_native::native::mono::{MonoError, MonoErrorKind, SpecializedProgram};
-use mojito_types::types::{Ty, TyArg};
+use mojito_mir::mir::{MirProgram, SourcePoint};
+use mojito_native::native::mono::{MonoError, MonoErrorKind};
 
 pub use emit::link_object;
 pub use mojito_native::native::target::{DebugInfo, EmitKind, NativeTarget, OptLevel};
@@ -64,8 +60,8 @@ pub struct StagedProgram<'a> {
     pub module: ModuleOp,
     /// The instance each requested entry names.
     pub entries: HashMap<String, String>,
-    /// The pipeline whose passes run over `module`, from the elaborated
-    /// symbol passes on (`mojito_analysis::analysis::ELABORATED_SYMBOL_PASSES`).
+    /// The pipeline whose passes run over `module`, from the elaborator's
+    /// symbol passes on (`mojito_dialect::transforms::finish`).
     pub pipeline: ConcretePipeline,
     /// The symbols the compilation exports beside its entries.
     pub exports: &'a [String],
@@ -73,54 +69,21 @@ pub struct StagedProgram<'a> {
     pub locate: &'a dyn Fn(&SourceSpan) -> Option<SourcePoint>,
 }
 
-/// Compile the call-graph closure of `options.entries` in a concrete
-/// program to an LLVM-dialect module by the MIR-to-LLVM lowering.
-///
-/// It runs `lower-memory` last ([`mojito_mir::mir::lower_memory`]) and
-/// lowers the resulting `LoweredMir`, as the VM does: entry registers,
-/// stack allocations, GEPs, loads, and stores, never a slot or a place.
-/// It verifies the constructed IR, runs the mem2reg/DCE cleanup pipeline,
-/// and verifies again. `specialized` is the elaborator's output, which this backend never
-/// elaborates again; every entry in `options.entries` must be one of its
-/// entry roots. The supported-subset contract applies to the reachable set;
-/// the first construct outside it fails compilation with a contextual
-/// diagnostic.
-///
-/// # Panics
-///
-/// Panics if the verified MIR names a register or declaration absent from the
-/// program it came from, which `mir::verify` rules out.
-///
-/// # Errors
-///
-/// A lowered program the lowered verifier refuses reports its findings as
-/// invariant violations. [`NativeLowering::Dialects`] is refused by name:
-/// it reads the elaborator's `kgen.func` ops ([`compile_staged`]).
-pub fn compile(
-    specialized: &SpecializedProgram,
-    options: &CompileOptions,
-) -> Result<NativeModule, PlironError> {
-    check_invariants(&specialized.program)?;
-    let lowered = lowered_memory(specialized.program.clone())?;
-    let lowered = pipeline::timing("lower-to-llvm", || {
-        lower_to_llvm(specialized, &lowered, options)
-    })?;
-    cleaned(lowered, specialized.entries.clone(), options)
-}
-
 /// Compile the concrete program `staged`, the elaborator's `kgen.func`
-/// ops, to an LLVM-dialect module by the lowering through the dialects
-/// ([`NativeLowering::Dialects`]).
+/// ops, to an LLVM-dialect module by the lowering through the dialects.
 ///
 /// The rest of the program's pipeline runs over the ops, and the whole of
-/// it is lowered, or refused naming the first op no pass converts.
-/// [`compile`]'s cleanup passes end it.
+/// it is lowered, or refused naming the first op no pass converts. It
+/// verifies the lowered IR, runs the mem2reg/DCE cleanup pipeline, and
+/// verifies again. Every entry in `options.entries` must be one of the
+/// program's entry roots.
 ///
 /// # Errors
 ///
 /// What LLVM translation rejects is a failed instantiation, as the driver
-/// reports it of the final concrete program. Every other refusal is as
-/// [`compile`]'s. [`NativeLowering::Mir`] is refused by name.
+/// reports it of the final concrete program. An entry the program does not
+/// hold, and the first construct outside the lowering's supported subset,
+/// are refused with a contextual diagnostic.
 pub fn compile_staged(
     staged: StagedProgram<'_>,
     options: &CompileOptions,
@@ -128,35 +91,6 @@ pub fn compile_staged(
     let entries = staged.entries.clone();
     let lowered = pipeline::timing("lower-to-llvm", || lower_staged_to_llvm(staged, options))?;
     cleaned(lowered, entries, options)
-}
-
-/// Lower `lowered`, [`mojito_mir::mir::lower_memory`]'s output over
-/// `specialized`'s program, to a verified `llvm` dialect module.
-///
-/// [`compile`] does this between `lower-memory` and the cleanup passes, and
-/// `scripts/bench-pliron-dialect` compares it with
-/// [`lower_staged_to_llvm`].
-///
-/// # Errors
-///
-/// An entry the program does not hold, the first construct outside the
-/// lowering's supported subset, and [`NativeLowering::Dialects`], which
-/// lowers no program whose final passes have run.
-pub fn lower_to_llvm(
-    specialized: &SpecializedProgram,
-    lowered: &LoweredMir,
-    options: &CompileOptions,
-) -> Result<LoweredModule, PlironError> {
-    if options.lowering != NativeLowering::Mir {
-        return Err(unsupported(
-            "lowering through the dialects of a program whose final passes have run",
-        ));
-    }
-    lower_through_mir(
-        lowered,
-        &concrete_entries(&specialized.entries, options)?,
-        options,
-    )
 }
 
 /// Run the rest of the pipeline of `staged` over its `kgen.func` ops and
@@ -172,7 +106,6 @@ pub fn lower_staged_to_llvm(
     mut staged: StagedProgram<'_>,
     options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
-    refuse_from_mir(options)?;
     let entries = concrete_entries(&staged.entries, options)?;
     finish_through_dialects(&mut staged, options)?;
     lower_through_dialects(staged, &entries, options)
@@ -181,10 +114,7 @@ pub fn lower_staged_to_llvm(
 /// Run the rest of the pipeline of `staged` over its `kgen.func` ops, its
 /// spans placed against `options.sources`.
 ///
-/// It is the first step of [`lower_staged_to_llvm`], which
-/// `scripts/bench-pliron-dialect` leaves out of the lowering it compares
-/// with [`lower_to_llvm`], as the MIR path runs the same passes before
-/// `lower-memory`.
+/// It is the first step of [`lower_staged_to_llvm`].
 ///
 /// # Errors
 ///
@@ -193,7 +123,6 @@ pub fn finish_staged_program(
     staged: &mut StagedProgram<'_>,
     options: &CompileOptions,
 ) -> Result<(), PlironError> {
-    refuse_from_mir(options)?;
     finish_through_dialects(staged, options)
 }
 
@@ -208,43 +137,30 @@ pub fn lower_finished_to_llvm(
     staged: StagedProgram<'_>,
     options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
-    refuse_from_mir(options)?;
     let entries = concrete_entries(&staged.entries, options)?;
     lower_through_dialects(staged, &entries, options)
 }
 
-/// Elaborate drop-elaborated MIR from `options.entries`, run the
-/// post-elaboration pipeline over it, and compile it by `options.lowering`.
+/// Elaborate drop-elaborated MIR from `options.entries` and compile it.
+///
+/// The elaborator's `kgen.func` ops
+/// ([`mojito_native::native::elaborate::elaborate`]) are compiled by
+/// [`compile_staged`], the optimizing pipeline run over them, their spans
+/// and call sites placed against `options.sources`.
 ///
 /// This is the entry for a root a caller requests by name (a scalar entry
-/// under test), which the driver's cached concrete graph does not hold.
+/// under test), which the driver's elaboration does not hold.
+///
+/// # Errors
+///
+/// A program its producer recorded invariant errors in, an instance the
+/// elaborator refuses, and every refusal of [`compile_staged`].
 pub fn compile_mir(
     program: &MirProgram,
     options: &CompileOptions,
 ) -> Result<NativeModule, PlironError> {
     check_invariants(program)?;
-    let pipeline = ConcretePipeline::Optimizing;
-    match options.lowering {
-        NativeLowering::Mir => {
-            let specialized = mojito_native::native::mono::specialize(
-                program,
-                &options.entries,
-                Some(&options.target),
-            )
-            .and_then(|concrete| {
-                concrete.rewritten(&[], |program, roots| {
-                    pipeline.run_before_final(program, roots)
-                })
-            })?
-            .pruned(&[], mojito_analysis::analysis::eliminate_elaborated_symbols)?
-            .rewritten(&[], |program, roots| pipeline.run_final(program, roots))?
-            .pruned(&[], |program, roots| {
-                pipeline.eliminate_symbols(program, roots);
-            })?;
-            compile(&specialized, options)
-        }
-        NativeLowering::Dialects => compile_mir_through_dialects(program, pipeline, options),
-    }
+    compile_mir_through_dialects(program, ConcretePipeline::Optimizing, options)
 }
 
 /// Render the textual LLVM declarations of the runtime ABI contract table
@@ -291,8 +207,8 @@ pub fn runtime_declarations() -> String {
     out
 }
 
-/// A program lowered to a verified `llvm` dialect module, by either
-/// [`NativeLowering`], before the cleanup passes [`compile`] runs over it.
+/// A program lowered to a verified `llvm` dialect module, before the
+/// cleanup passes [`compile_staged`] runs over it.
 pub struct LoweredModule {
     context: Context,
     module: ModuleOp,
@@ -737,49 +653,11 @@ pub struct CompileOptions {
     /// The checked native target. Its triple and pinned data-layout string
     /// stamp every emitted LLVM module; JIT execution requires the host.
     pub target: NativeTarget,
-    /// Emit ordered lifecycle-event reports (`mjrt_trace`) at destructor
-    /// dispatches, consumes, raises, and catches. Test-lane only: default
-    /// emission never traces, and the trace writes to stderr so stdout byte
-    /// parity is untouched.
+    /// Ask for ordered lifecycle-event reports (`mjrt_trace`) at destructor
+    /// dispatches, consumes, raises, and catches, written to stderr so
+    /// stdout byte parity is untouched. Test-lane only; the lowering
+    /// through the dialects emits none yet (R3343).
     pub trace_lifecycle: bool,
-    /// The lowering that takes the concrete program to the `llvm` dialect.
-    pub lowering: NativeLowering,
-}
-
-/// The two lowerings of a concrete program to the `llvm` dialect
-/// (`docs/notes/dialect-lowering.md`).
-///
-/// The default, [`Self::Dialects`], is the production path; [`Self::Mir`]
-/// remains behind `--native-lowering mir` until the VM's MIR loader goes
-/// (R3257).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum NativeLowering {
-    /// The MIR-to-LLVM lowering (`lower/`) of the concrete MIR `mono`
-    /// elaborates.
-    Mir,
-    /// The lowering through the dialects: the elaborator's `kgen.func` ops,
-    /// the rest of the pipeline run over them, lowered by upstream's
-    /// `LowerToLLVMPipeline` (`kgen_to_llvm`), whole or refused naming the
-    /// first op no pass converts.
-    #[default]
-    Dialects,
-}
-
-impl NativeLowering {
-    /// The lowering `name` spells: `mir` or `dialects`.
-    ///
-    /// # Errors
-    ///
-    /// Any other name.
-    pub fn parse(name: &str) -> Result<Self, String> {
-        match name {
-            "mir" => Ok(Self::Mir),
-            "dialects" => Ok(Self::Dialects),
-            other => Err(format!(
-                "unknown native lowering '{other}' (expected mir or dialects)"
-            )),
-        }
-    }
 }
 
 /// A native-compilation failure with enough context to act on: the MIR
@@ -894,252 +772,6 @@ impl fmt::Display for PlironErrorKind {
     }
 }
 
-/// The transitive call-graph closure of `entries`: direct `MirInstr::Call`
-/// edges (a constructor call names its `__init__`, a method call its
-/// method), and lifecycle edges — every struct type a
-/// reachable function mentions (transitively through declared field types)
-/// contributes its compiled `__deinit__`/`__copyinit__`, because drops and
-/// copies execute those bodies without any call instruction naming them.
-/// Edges to names with no MIR function (builtins, unknowns) are left for body
-/// lowering to reject with per-call context.
-fn reachable_set<'p>(
-    program: &'p MirProgram,
-    entries: &[String],
-) -> Result<HashSet<&'p str>, PlironError> {
-    let functions: HashMap<&str, &MirFunction> = program
-        .functions
-        .iter()
-        .map(|(name, function)| (name.as_str(), function))
-        .collect();
-    let structs: HashMap<&str, &MirStructDeclaration> = program
-        .declarations
-        .structs
-        .iter()
-        .map(|decl| (decl.name.as_str(), decl))
-        .collect();
-    let declarations: HashMap<&str, &mojito_mir::mir::MirFunctionDeclaration> = program
-        .declarations
-        .functions
-        .iter()
-        .map(|decl| (decl.lowered_name.as_str(), decl))
-        .collect();
-    let mut reachable = HashSet::new();
-    let mut queue = VecDeque::new();
-    for entry in entries {
-        let Some((name, _)) = functions.get_key_value(entry.as_str()) else {
-            return Err(PlironError {
-                function: None,
-                kind: PlironErrorKind::Unsupported {
-                    construct: format!("entry function `{entry}` (not found in the MIR program)"),
-                },
-                location: None,
-            });
-        };
-        if reachable.insert(*name) {
-            queue.push_back(*name);
-        }
-    }
-    let mut seen_structs: HashSet<&str> = HashSet::new();
-    while let Some(name) = queue.pop_front() {
-        let function = functions[name];
-        // The signature is the declaration's, its receiver and collectors
-        // typed by the body's entries.
-        let declared = declarations.get(name).into_iter().flat_map(|declaration| {
-            declaration
-                .param_types
-                .iter()
-                .chain(std::iter::once(&declaration.ret_ty))
-        });
-        let mut discovered = Vec::new();
-        for ty in declared
-            .chain(function.var_tys.values())
-            .chain(function.reg_types.values())
-        {
-            collect_struct_types(ty, &structs, &mut seen_structs, &mut discovered);
-        }
-        for struct_name in discovered {
-            for method in ["__deinit__", "__copyinit__"] {
-                let Some(lifecycle) = structs
-                    .get(struct_name)
-                    .and_then(|declaration| declaration.member(method))
-                else {
-                    continue;
-                };
-                if let Some((callee, _)) = functions.get_key_value(lifecycle)
-                    && reachable.insert(*callee)
-                {
-                    queue.push_back(*callee);
-                }
-            }
-        }
-        // An omitted argument whose default is a recorded constructor
-        // (`dir: Optional[String] = None`) calls it from the caller's
-        // lowering: an edge no call instruction spells. A lowered default
-        // function is called by the call that leaves the slot out.
-        if let Some(declaration) = declarations.get(name) {
-            for default in declaration.defaults.iter().flatten() {
-                use mojito_checked::checked::CheckedConst;
-                if let CheckedConst::Construct { target, .. } = default
-                    && let Some((callee, _)) = functions.get_key_value(target.as_str())
-                    && reachable.insert(*callee)
-                {
-                    queue.push_back(*callee);
-                }
-            }
-        }
-        visit_call_edges(&function.body, &functions, &mut reachable, &mut queue);
-    }
-    Ok(reachable)
-}
-
-/// Collect the call edges under `blocks` into the reachability worklist,
-/// recursing into every region (call sites inside an arm, a loop body, or a
-/// `try` part execute like any other).
-fn visit_call_edges<'p>(
-    block: &'p mojito_mir::mir::MirBlock,
-    functions: &HashMap<&'p str, &'p MirFunction>,
-    reachable: &mut HashSet<&'p str>,
-    queue: &mut VecDeque<&'p str>,
-) {
-    for instr in &block.instrs {
-        for region in mojito_mir::mir::instruction_regions(instr) {
-            visit_call_edges(region, functions, reachable, queue);
-        }
-        if matches!(&instr.instr, MirInstr::Try { .. }) {
-            continue;
-        }
-        let mut edges = CallEdges {
-            functions,
-            targets: Vec::new(),
-        };
-        edges.dispatch_edges(instr);
-        edges.lifecycle_edges(instr);
-        for callee in edges.targets {
-            if reachable.insert(callee) {
-                queue.push_back(callee);
-            }
-        }
-    }
-}
-
-/// The callees one instruction reaches, gathered by [`visit_call_edges`].
-struct CallEdges<'p, 'a> {
-    functions: &'a HashMap<&'p str, &'p MirFunction>,
-    targets: Vec<&'p str>,
-}
-
-impl<'p> CallEdges<'p, '_> {
-    fn push_named(&mut self, name: &str) {
-        if let Some((callee, _)) = self.functions.get_key_value(name) {
-            self.targets.push(*callee);
-        }
-    }
-
-    /// The edges of a call: the callee it names.
-    fn dispatch_edges(&mut self, instr: &'p MirInstr) {
-        if let MirInstr::Call { func, .. } = instr
-            && let Some((callee, _)) = self.functions.get_key_value(func.0.as_str())
-        {
-            self.targets.push(*callee);
-        }
-    }
-
-    /// The edges of an instruction that names its targets as symbols: a
-    /// closure, a constant function, and the
-    /// constructors and destructors a copy, a move, a store, or a destroy
-    /// names.
-    fn lifecycle_edges(&mut self, instr: &'p MirInstr) {
-        match instr {
-            // A retained callable names its lifted body on the
-            // instruction; the per-target thunk calls it, so the body
-            // must be declared and compiled even when every invocation
-            // is indirect.
-            MirInstr::MakeClosure {
-                function: target, ..
-            } => self.push_named(target),
-            MirInstr::Const {
-                k: mojito_mir::mir::Const::Function(function),
-                ..
-            } => {
-                self.push_named(function);
-            }
-            // A closed constant holding a function (a frozen `OptionalReg`
-            // of one, a static array of callables) stores its thunk.
-            MirInstr::Const {
-                k: mojito_mir::mir::Const::Value(value),
-                ..
-            }
-            | MirInstr::GlobalConstant {
-                value: mojito_mir::mir::Const::Value(value),
-                ..
-            } => {
-                for function in value.func_symbols() {
-                    self.push_named(&function.symbol);
-                }
-            }
-            // A copy or a `^` transfer runs the constructor it names, and
-            // a variant construction moves its payload by the constructor
-            // it names.
-            MirInstr::UseVar {
-                mode: mojito_mir::mir::UseMode::Move | mojito_mir::mir::UseMode::Copy,
-                constructor: Some(constructor),
-                ..
-            }
-            | MirInstr::CopyValue {
-                constructor: Some(constructor),
-                ..
-            }
-            | MirInstr::MakeVariant {
-                constructor: Some(constructor),
-                ..
-            }
-            | MirInstr::VariantCopy {
-                constructor: Some(constructor),
-                ..
-            } => self.push_named(constructor),
-            _ => {}
-        }
-    }
-}
-
-/// Record every declared struct name `ty` mentions — transitively through
-/// declared field types — that `seen` has not recorded yet, appending fresh
-/// names to `discovered`.
-fn collect_struct_types<'p>(
-    ty: &'p Ty,
-    structs: &HashMap<&'p str, &'p MirStructDeclaration>,
-    seen: &mut HashSet<&'p str>,
-    discovered: &mut Vec<&'p str>,
-) {
-    match ty.kind() {
-        struct_ty if let Some((name, args)) = struct_ty.as_non_simd_struct() => {
-            if let Some((key, decl)) = structs.get_key_value(name.as_str())
-                && seen.insert(*key)
-            {
-                discovered.push(*key);
-                for (_, field) in &decl.fields {
-                    collect_struct_types(field, structs, seen, discovered);
-                }
-            }
-            for arg in args {
-                if let TyArg::Ty(inner) = arg {
-                    collect_struct_types(inner, structs, seen, discovered);
-                }
-            }
-        }
-        TyKind::Tuple(elements) | TyKind::RuntimePack(elements) | TyKind::Variant(elements) => {
-            for element in elements {
-                collect_struct_types(element, structs, seen, discovered);
-            }
-        }
-        pointer if let Some((element, _)) = pointer.pointer_layout() => {
-            collect_struct_types(element, structs, seen, discovered);
-        }
-        TyKind::Ref(ref_ty) => collect_struct_types(&ref_ty.referent, structs, seen, discovered),
-        _ => {}
-    }
-}
-
 /// Run the pliron verifier over the whole module.
 fn verify_module(context: &Context, module: ModuleOp) -> Result<(), PlironError> {
     pliron::op::verify_op(&module, context).map_err(|error| {
@@ -1167,99 +799,7 @@ fn check_invariants(program: &MirProgram) -> Result<(), PlironError> {
     })
 }
 
-/// Lower the call-graph closure of `concrete_entries` in `program` from
-/// MIR ([`NativeLowering::Mir`]).
-fn lower_through_mir(
-    program: &MirProgram,
-    concrete_entries: &[String],
-    options: &CompileOptions,
-) -> Result<LoweredModule, PlironError> {
-    let reachable = reachable_set(program, concrete_entries)?;
-
-    let mut context = Context::new();
-    let locator = lower::Locator::new(&context, &options.sources);
-    let module = ModuleOp::new(&mut context, "mojito".try_into().expect("valid identifier"));
-    let mut shared = lower::ModuleShared::new(module);
-    let declarations: HashMap<String, mojito_mir::mir::MirFunctionDeclaration> = program
-        .declarations
-        .functions
-        .iter()
-        .map(|decl| (decl.lowered_name.clone(), decl.clone()))
-        .collect();
-    let struct_decls: HashMap<&str, &MirStructDeclaration> = program
-        .declarations
-        .structs
-        .iter()
-        .map(|decl| (decl.name.as_str(), decl))
-        .collect();
-    let struct_index = mojito_mir::mir::struct_field_index(&program.declarations);
-    let layout = mojito_native::native::layout::LayoutCx {
-        target: &options.target,
-        structs: &struct_index,
-    };
-
-    let reachable_functions: Vec<(&str, &MirFunction)> = program
-        .functions
-        .iter()
-        .filter(|(name, _)| reachable.contains(name.as_str()))
-        .map(|(name, function)| (name.as_str(), function))
-        .collect();
-    // Declare every reachable function first (program order, so output is
-    // deterministic and calls may reference any of them), then lower bodies.
-    let mut signatures = HashMap::new();
-    let mut functions = HashMap::new();
-    let mut declared = Vec::new();
-    for &(name, function) in &reachable_functions {
-        let (func_op, signature) = lower::declare_function(
-            &mut context,
-            module,
-            name,
-            function,
-            declarations.get(name),
-            &layout,
-            &program.declarations,
-        )?;
-        functions.insert(name.to_string(), FnMeta::of(&signature, function.n_params));
-        signatures.insert(name.to_string(), signature);
-        declared.push((name, function, func_op));
-    }
-    let env = lower::LowerEnv {
-        signatures: &signatures,
-        declarations: &declarations,
-        struct_decls: &struct_decls,
-        mir_declarations: &program.declarations,
-        layout,
-        locator: &locator,
-        trace_lifecycle: options.trace_lifecycle,
-    };
-    for (name, function, func_op) in declared {
-        lower::lower_body(&mut context, name, function, func_op, &env, &mut shared)?;
-    }
-
-    // Region lowering leaves unreachable blocks, the continuation of a
-    // region op none of whose regions falls off; pliron's dominance
-    // verifier does not tolerate value uses inside unreachable blocks, so
-    // prune them before verifying.
-    let mut rewriter =
-        pliron::irbuild::rewriter::IRRewriter::<pliron::irbuild::listener::Recorder>::default();
-    pliron::opts::simplify_cfg::remove_blocks_inside_op(
-        module.get_operation(),
-        &mut context,
-        &mut rewriter,
-    );
-
-    pipeline::timing("verify-module", || verify_module(&context, module))?;
-
-    Ok(LoweredModule {
-        context,
-        module,
-        functions,
-        unhandled_error_declared: shared.declared_rt("mjrt_unhandled_error"),
-    })
-}
-
-/// Lower the whole of `staged` through the dialects
-/// ([`NativeLowering::Dialects`]).
+/// Lower the whole of `staged` through the dialects.
 fn lower_through_dialects(
     staged: StagedProgram<'_>,
     concrete_entries: &[String],
@@ -1358,17 +898,6 @@ fn cleaned(
     })
 }
 
-/// `program` through `lower-memory`, the form both lowerings read.
-fn lowered_memory(program: ConcreteMir) -> Result<LoweredMir, PlironError> {
-    pipeline::timing("lower-memory", || mojito_mir::mir::lower_memory(program)).map_err(
-        |findings| PlironError {
-            function: None,
-            kind: PlironErrorKind::InvariantViolations(findings),
-            location: None,
-        },
-    )
-}
-
 /// The symbol each of `options.entries` has, by the instance `entries`
 /// maps it to.
 fn concrete_entries(
@@ -1386,18 +915,6 @@ fn concrete_entries(
             })
         })
         .collect()
-}
-
-/// Refuse a lowering of the elaborator's `kgen.func` ops by `options` when
-/// it names the lowering from MIR.
-fn refuse_from_mir(options: &CompileOptions) -> Result<(), PlironError> {
-    if options.lowering == NativeLowering::Dialects {
-        Ok(())
-    } else {
-        Err(unsupported(
-            "lowering from MIR of the elaborator's `kgen.func` ops",
-        ))
-    }
 }
 
 /// The refusal of `construct`, which no function or span places.
@@ -1444,8 +961,6 @@ impl<'s> SourceLines<'s> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_mir::mir::Reg;
-    use mojito_types::symbol_ref::SymbolRef;
 
     /// "Invalid IR fails verification": a value-returning function whose body
     /// returns nothing is rejected by the pliron verifier as a
@@ -1474,136 +989,6 @@ mod tests {
         assert!(error.to_string().contains("verification failed"), "{error}");
     }
 
-    /// Reachability follows constructor calls to their `__init__` overload and
-    /// pulls the lifecycle methods (`__deinit__`/`__copyinit__`) of every
-    /// struct type a reachable function mentions — those bodies run at drops
-    /// and copies without any call instruction naming them.
-    #[test]
-    fn reachability_follows_constructor_and_lifecycle_edges() {
-        use mojito_mir::mir::{FuncRef, MirDeclarations};
-
-        fn test_function(param_types: Vec<Ty>, instrs: Vec<MirInstr>) -> MirFunction {
-            let n_params = param_types.len();
-            MirFunction {
-                body: mojito_mir::mir::MirBlock {
-                    instrs: mojito_mir::mir::unlocated(instrs),
-                    term: mojito_mir::mir::MirTerm::Return(None),
-                },
-                n_regs: 8,
-                n_vars: n_params,
-                var_names: (0..n_params).map(|i| format!("v{i}")).collect(),
-                n_params,
-                ref_bindings: std::collections::BTreeSet::new(),
-                var_tys: (0..).zip(param_types).collect(),
-                error_slot: None,
-                entry_regs: Vec::new(),
-                spans: mojito_mir::mir::SpanTable::default(),
-                reg_types: HashMap::new(),
-                removed_params: Vec::new(),
-                callee_removed_params: Vec::new(),
-                callee_removed_args: Vec::new(),
-                removed_args: Vec::new(),
-                lowered_calls: Vec::new(),
-                fresh_splices: Vec::new(),
-            }
-        }
-
-        let point = Ty::new(TyKind::Struct(SymbolRef::new("Point"), Vec::new()));
-        let init_symbol = mojito_symbol::symbol::method_symbol(
-            "Point",
-            "__init__",
-            &mojito_symbol::symbol::SignatureKey::from_tys([&Ty::int()]),
-        );
-        let constructor_call = MirInstr::Call {
-            dest: Reg(0),
-            func: FuncRef(SymbolRef::new(init_symbol.as_str())),
-            raises: None,
-            args: vec![Reg(1)],
-            capture_accesses: Vec::new(),
-            param_arg_regs: Vec::new(),
-            receiver: None,
-            instantiated_args: Vec::new(),
-            spread: None,
-            result: None,
-        };
-        let program = MirProgram {
-            functions: vec![
-                (
-                    "main".to_string(),
-                    test_function(Vec::new(), vec![constructor_call]),
-                ),
-                (
-                    init_symbol.clone(),
-                    test_function(vec![point.clone(), Ty::int()], Vec::new()),
-                ),
-                (
-                    "Point.__deinit__".to_string(),
-                    test_function(vec![point.clone()], Vec::new()),
-                ),
-                (
-                    "Point.__copyinit__".to_string(),
-                    test_function(vec![point.clone(), point], Vec::new()),
-                ),
-                (
-                    "unrelated".to_string(),
-                    test_function(Vec::new(), Vec::new()),
-                ),
-            ],
-            declarations: MirDeclarations {
-                structs: vec![MirStructDeclaration {
-                    name: "Point".to_string(),
-                    module: String::new(),
-                    fields: vec![("x".to_string(), Ty::int())],
-                    param_decls: Vec::new(),
-                    explicit_destructors: HashMap::new(),
-                    provided_defaults: Vec::new(),
-                    explicit_destroy: None,
-                    conformances: Vec::new(),
-                    declared: Vec::new(),
-                    register_passable: false,
-                    transparent_wrapper: false,
-                    associated_types: Vec::new(),
-                    parameterized_associated_types: Vec::new(),
-                    associated_values: Vec::new(),
-                    parameterized_associated_values: Vec::new(),
-                    witness_tables: Vec::new(),
-                    members: vec![
-                        mojito_mir::mir::MirStructMember {
-                            member: "__copyinit__".to_string(),
-                            symbol: "Point.__copyinit__".to_string(),
-                        },
-                        mojito_mir::mir::MirStructMember {
-                            member: "__deinit__".to_string(),
-                            symbol: "Point.__deinit__".to_string(),
-                        },
-                    ],
-                }],
-                functions: Vec::new(),
-                traits: Vec::new(),
-                imported: None,
-                collectors: mojito_mir::mir::variadics::CollectorParams::default(),
-            },
-            invariant_errors: Vec::new(),
-        };
-
-        let reachable = reachable_set(&program, &["main".to_string()])
-            .expect("reachability over a well-formed program succeeds");
-        assert!(reachable.contains("main"));
-        assert!(
-            reachable.contains(init_symbol.as_str()),
-            "the constructor a call names is a call edge"
-        );
-        assert!(
-            reachable.contains("Point.__deinit__"),
-            "struct types reachable functions mention pull their destructor"
-        );
-        assert!(
-            reachable.contains("Point.__copyinit__"),
-            "struct types reachable functions mention pull their copy constructor"
-        );
-        assert!(!reachable.contains("unrelated"));
-    }
-
     /// A program carrying producer invariant errors is refused up front.
     #[test]
     fn pliron_compile_refuses_invariant_errors() {
@@ -1617,7 +1002,6 @@ mod tests {
             sources: Vec::new(),
             target: NativeTarget::host().expect("supported host"),
             trace_lifecycle: false,
-            lowering: NativeLowering::Mir,
         };
         let Err(error) = compile_mir(&program, &options) else {
             panic!("a program with invariant errors must be refused");

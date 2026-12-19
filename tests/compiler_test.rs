@@ -4234,14 +4234,9 @@ fn comptime_for_nested_unread_binders_leave_the_instance_key() {
         .expect("compile the fixture");
     // The elaborator's own instances, before `eliminate-duplicate-functions`
     // merges identical ones.
-    let mir = program.elaborated_mir();
-    let concrete = mojito::native::mono::specialize_importing(
-        mir,
-        program.imported_package().map(|package| &package.bodies),
-        &mojito::mir::entry_roots(mir),
-        mojito::native::target::NativeTarget::host().as_ref(),
-    )
-    .expect("elaborate");
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let concrete = program.elaborate_generators(&mut ctx).expect("elaborate");
     let instances = |template: &str| {
         concrete
             .counts
@@ -4288,14 +4283,9 @@ fn comptime_for_nested_unused_arguments_leave(fixture: &str) {
         .expect("compile the fixture");
     // The elaborator's own instances, before `eliminate-duplicate-functions`
     // merges identical ones.
-    let mir = program.elaborated_mir();
-    let concrete = mojito::native::mono::specialize_importing(
-        mir,
-        program.imported_package().map(|package| &package.bodies),
-        &mojito::mir::entry_roots(mir),
-        mojito::native::target::NativeTarget::host().as_ref(),
-    )
-    .expect("elaborate");
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let concrete = program.elaborate_generators(&mut ctx).expect("elaborate");
     let instances = |template: &str| {
         concrete
             .counts
@@ -4320,8 +4310,7 @@ fn comptime_for_nested_unused_arguments_leave(fixture: &str) {
         );
     }
     let names: Vec<&str> = concrete
-        .program
-        .functions
+        .instances
         .iter()
         .map(|(name, _)| name.as_str())
         .collect();
@@ -4444,14 +4433,9 @@ fn fieldwise_constructions_leave_the_instance_key() {
         .expect("compile the fixture");
     // The elaborator's own instances, before `eliminate-duplicate-functions`
     // merges identical ones.
-    let mir = program.elaborated_mir();
-    let concrete = mojito::native::mono::specialize_importing(
-        mir,
-        program.imported_package().map(|package| &package.bodies),
-        &mojito::mir::entry_roots(mir),
-        mojito::native::target::NativeTarget::host().as_ref(),
-    )
-    .expect("elaborate");
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let concrete = program.elaborate_generators(&mut ctx).expect("elaborate");
     let instances = |template: &str| {
         concrete
             .counts
@@ -4474,14 +4458,9 @@ fn generic_struct_slots_leave_the_instance_key() {
         .expect("compile the fixture");
     // The elaborator's own instances, before `eliminate-duplicate-functions`
     // merges identical ones.
-    let mir = program.elaborated_mir();
-    let concrete = mojito::native::mono::specialize_importing(
-        mir,
-        program.imported_package().map(|package| &package.bodies),
-        &mojito::mir::entry_roots(mir),
-        mojito::native::target::NativeTarget::host().as_ref(),
-    )
-    .expect("elaborate");
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let concrete = program.elaborate_generators(&mut ctx).expect("elaborate");
     let instances = |template: &str| {
         concrete
             .counts
@@ -4512,14 +4491,9 @@ fn nested_method_unread_owner_parameters_leave_the_instance_key() {
         .expect("compile the fixture");
     // The elaborator's own instances, before `eliminate-duplicate-functions`
     // merges identical ones.
-    let mir = program.elaborated_mir();
-    let concrete = mojito::native::mono::specialize_importing(
-        mir,
-        program.imported_package().map(|package| &package.bodies),
-        &mojito::mir::entry_roots(mir),
-        mojito::native::target::NativeTarget::host().as_ref(),
-    )
-    .expect("elaborate");
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let concrete = program.elaborate_generators(&mut ctx).expect("elaborate");
     let instances = |template: &str| {
         concrete
             .counts
@@ -4545,8 +4519,7 @@ fn nested_method_unread_owner_parameters_leave_the_instance_key() {
         assert_eq!(instances(template), count, "instances of `{template}`");
     }
     let names: Vec<&str> = concrete
-        .program
-        .functions
+        .instances
         .iter()
         .map(|(name, _)| name.as_str())
         .filter(|name| name.starts_with("Counter"))

@@ -12,13 +12,13 @@
 //! `match` below rather than introducing dynamic dispatch.
 
 use crate::runtime::RuntimeError;
-use mojito_mir::mir::{LoweredMir, MirDeclarations, MirProgram};
+use mojito_mir::mir::MirDeclarations;
 use mojito_types::ct::CtValue;
 
 pub use crate::machine::VmBackend;
 
-/// A statically dispatched execution backend. The frontend hands it concrete
-/// MIR and it executes, capturing output.
+/// A statically dispatched execution backend. The frontend hands it the
+/// elaborator's finished `kgen.func` ops and it executes, capturing output.
 pub enum Backend {
     Vm(Box<VmBackend>),
 }
@@ -44,15 +44,6 @@ impl Backend {
     ) -> Result<(CtValue, usize), RuntimeError> {
         match self {
             Self::Vm(vm) => vm.evaluate(program, name, args, fuel),
-        }
-    }
-
-    /// Run concrete MIR, the elaborator's verified output, after
-    /// `lower-memory`: the production execution entry for source programs
-    /// and artifacts alike.
-    pub fn run_lowered(&mut self, program: LoweredMir) -> Result<(), RuntimeError> {
-        match self {
-            Self::Vm(vm) => vm.run_lowered(program),
         }
     }
 
@@ -179,28 +170,15 @@ impl BackendKind {
     }
 }
 
-/// A concrete fragment prepared for compile-time calls.
-///
-/// It holds the struct instances it declares, and its functions as the VM
-/// loaded them, from its lowered concrete MIR the first time the VM runs
-/// one, or from the elaborator's `kgen.func` ops
-/// ([`VmBackend::load_fragment`]).
+/// A concrete fragment prepared for compile-time calls: the struct
+/// instances it declares, and its functions as the VM loaded them from the
+/// elaborator's `kgen.func` ops ([`VmBackend::load_fragment`]).
 pub struct ConcreteProgram {
     structs: std::collections::HashSet<String>,
-    form: Form,
+    loaded: Box<crate::machine::LoadedFragment>,
 }
 
 impl ConcreteProgram {
-    /// Prepare `mir`, whose structured control flow the VM loads as it
-    /// stands.
-    pub fn new(mir: &LoweredMir) -> Self {
-        let mir: MirProgram = (**mir).clone();
-        Self {
-            structs: struct_names(&mir.declarations),
-            form: Form::Mir(Box::new((mir, std::cell::OnceCell::new()))),
-        }
-    }
-
     /// The fragment whose functions are `loaded`, declared by
     /// `declarations`.
     pub(crate) fn loaded_from(
@@ -209,7 +187,7 @@ impl ConcreteProgram {
     ) -> Self {
         Self {
             structs: struct_names(declarations),
-            form: Form::Loaded(Box::new(loaded)),
+            loaded: Box::new(loaded),
         }
     }
 
@@ -219,30 +197,10 @@ impl ConcreteProgram {
         self.structs.contains(name)
     }
 
-    /// The fragment's functions as the VM loaded them, loading its MIR by
-    /// `load` the first time.
-    pub(crate) fn loaded(
-        &self,
-        load: impl FnOnce(&MirProgram) -> crate::machine::LoadedFragment,
-    ) -> &crate::machine::LoadedFragment {
-        match &self.form {
-            Form::Mir(mir) => mir.1.get_or_init(|| load(&mir.0)),
-            Form::Loaded(loaded) => loaded,
-        }
+    /// The fragment's functions as the VM loaded them.
+    pub(crate) fn loaded(&self) -> &crate::machine::LoadedFragment {
+        &self.loaded
     }
-}
-
-/// What a [`ConcreteProgram`] was prepared from.
-enum Form {
-    /// Lowered concrete MIR, and its load once the VM has run it.
-    Mir(
-        Box<(
-            MirProgram,
-            std::cell::OnceCell<crate::machine::LoadedFragment>,
-        )>,
-    ),
-    /// The elaborator's `kgen.func` ops, already loaded.
-    Loaded(Box<crate::machine::LoadedFragment>),
 }
 
 /// The names of the struct instances `declarations` declares.

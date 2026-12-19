@@ -1,13 +1,10 @@
-//! The memory, address, and `!pop.array` ops of `lower-pop-to-llvm`, each
-//! as the MIR lowering lowers the MIR form it stands for
-//! (`lower/places.rs`, `lower/ctors.rs`, `lower/pointers.rs`), laid out by
-//! the native ABI.
+//! The memory, address, and `!pop.array` ops of `lower-pop-to-llvm`, laid
+//! out by the native ABI.
 //!
 //! - `pop.stack_allocation` is byte storage of its element's layout at the
-//!   start of the function's entry block, as `lower_stack_allocation`
-//!   hoists it; a `Never` element, the error slot of a `raises Never`
+//!   start of the function's entry block; a `Never` element, the error slot of a `raises Never`
 //!   instance, is zero-sized storage no raise writes. Its lifetime markers
-//!   lower to nothing, as the MIR lowering drops them (R3143).
+//!   lower to nothing (R3143).
 //! - `pop.load` reads the value its address holds and `pop.store` writes
 //!   one ([`load_value`], [`store_value`]): a scalar loaded or stored, an
 //!   aggregate's bytes copied. An atomic access, one carrying an
@@ -18,13 +15,12 @@
 //!   ([`super::super::guard_pointer_offsets`]). `pop.pointer_to_index` is
 //!   the address as an `i64`.
 //! - `pop.variant_bitcast` is the variant's address advanced to its
-//!   payload, whichever alternative it names, reading no tag, as
-//!   `lower_gep` does. `pop.variant_discr_gep`, which no concrete program
-//!   holds, stays for the legality check to name.
+//!   payload, whichever alternative it names, reading no tag.
+//!   `pop.variant_discr_gep`, which no concrete program holds, stays for
+//!   the legality check to name.
 //! - `pop.pointer_bitcast`, `lit.ref_to_pointer`, and the
 //!   `mojito.pointer_convert` gap retype an address, one `ptr` within its
-//!   address space or an `addrspacecast` between two, as
-//!   `lower_pointer_retype` does.
+//!   address space or an `addrspacecast` between two.
 //! - `pop.array_create`, `pop.array_repeat`, `pop.array_get`, and
 //!   `pop.array_replace` build, read, and copy `!pop.array` storage, each
 //!   element at its stride.
@@ -194,8 +190,8 @@ impl Site<'_, '_> {
     }
 
     /// An address retyped: the same `ptr`, or an `addrspacecast` between
-    /// two address spaces. A value held in storage is copied, as the MIR
-    /// lowering's `lower_copy_value` copies it.
+    /// two address spaces. A value held in storage is copied into fresh
+    /// storage.
     fn retype(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
         let to = self.convert(ctx, result)?;
@@ -221,8 +217,7 @@ impl Site<'_, '_> {
     }
 
     /// `pop.array_create`: fresh storage holding each of `elements` at
-    /// its offset, as the MIR lowering's `collect_pack_elements` lays out
-    /// that many fields of the element type.
+    /// its offset, laid out as that many fields of the element type.
     fn array_create(&mut self, ctx: &mut Context, elements: &[Value]) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
         let Some(element) = self.array_ty(ctx, result)?.map(|(element, _)| element) else {

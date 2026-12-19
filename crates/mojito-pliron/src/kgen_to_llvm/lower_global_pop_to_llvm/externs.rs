@@ -1,6 +1,5 @@
 //! `pop.external_call` in `lower-global-pop-to-llvm`: a C call of the op's
-//! libc callee (`mojito_types::ffi::CALLEES`), as `lower/externs.rs` lowers
-//! MIR's `external_call`.
+//! libc callee (`mojito_types::ffi::CALLEES`).
 //!
 //! The callee is an `llvm.func` the pass declares once in the module, as
 //! upstream's `ConvertPOPExternalCall` does, by the runtime contract's row
@@ -91,8 +90,7 @@ impl Site<'_, '_> {
         }
     }
 
-    /// The integer `value` resized to the C kind's width, as
-    /// `c_integer_operand` resizes it.
+    /// The integer `value` resized to the C kind's width.
     fn c_integer(&mut self, ctx: &mut Context, value: Value, kind: CType) -> Result<Value> {
         let ty = value.get_type(ctx);
         let scalar = if self.converter.ty(ctx, ty)?.kind().is_numeric_literal() {
@@ -120,9 +118,8 @@ impl Site<'_, '_> {
 
     /// A `Pointer`'s address, or the pointer field of a view struct
     /// (`CStringSpan`), loaded from its storage unless the value is the
-    /// field, as `c_pointer_operand` reads it. An address outside the
-    /// generic address space is refused, as the native ABI records none at
-    /// the C boundary (R2432).
+    /// field. An address outside the generic address space is refused, as
+    /// the native ABI records none at the C boundary (R2432).
     fn c_pointer(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let ty = self.converter.ty(ctx, value.get_type(ctx))?;
         if ty.is_pointer_layout() {
@@ -193,8 +190,7 @@ impl Site<'_, '_> {
         self.converter.lower(ctx, &self.function, ty)
     }
 
-    /// The width of the op's integer result, as `c_integer_result` reads
-    /// its destination's.
+    /// The width of the op's integer result.
     fn c_result_width(&self, ctx: &Context) -> Result<u32> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
         let ty = self.converter.ty(ctx, result)?;

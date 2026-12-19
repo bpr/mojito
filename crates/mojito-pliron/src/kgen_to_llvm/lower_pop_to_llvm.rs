@@ -7,24 +7,20 @@
 //! it declares nothing in the module. Each op's operands are cast to the
 //! types the module's type converter gives them, and its result is the
 //! `llvm` value it computes, cast back only for a reader yet to convert. A
-//! value lowers as the MIR lowering lowers the MIR form the op stands for,
-//! by the [`ScalarTy`] of its operands, so both lowerings compute the same
-//! lanes ([`arith`]):
+//! value lowers by the [`ScalarTy`] of its operands, computing the lanes
+//! the VM computes ([`arith`]):
 //!
 //! - the lane ops, `pop.cmp`, and the `index` ops, MIR's `binary`,
-//!   `unary -`, and `pop` forms, as `lower/binops.rs`, `lower/arith.rs`,
-//!   and the scalar `pop` lowering compute them, under the fast-math flags
-//!   a `pop.add`, `pop.sub`, `pop.mul`, or `pop.fma` carries;
+//!   `unary -`, and `pop` forms, under the fast-math flags a `pop.add`,
+//!   `pop.sub`, `pop.mul`, or `pop.fma` carries;
 //! - `mojito.not`, the condition `xor` true, as MIR's `unary not`;
 //! - `pop.cast`, a lane converted as MIR's `simd.cast` converts it;
 //! - the `pop.simd` ops, `pop.bitcast`, and a lane op, `pop.cmp`,
 //!   `pop.neg`, `mojito.not`, or `pop.cast` over a multi-lane
-//!   `!kgen.simd` ([`simd`]), each as `lower/simd.rs` lowers the MIR form
-//!   it stands for: a multi-lane value is its storage's address, so its
+//!   `!kgen.simd` ([`simd`]): a multi-lane value is its storage's address, so its
 //!   lanes load as an LLVM vector, compute, and store into fresh storage;
 //! - `pop.select`, an `llvm.select` of two scalars, or of two aggregates'
-//!   addresses whose chosen bytes are copied into fresh storage, as
-//!   `lower/pointers.rs` selects them;
+//!   addresses whose chosen bytes are copied into fresh storage;
 //! - `pop.cast_to_builtin`, `pop.cast_from_builtin`, `pop.dtype_to_ui8`,
 //!   and `pop.dtype_from_ui8`, each its operand, of one LLVM type;
 //! - `pop.string_size` and `pop.string_address`, the fields of a
@@ -35,20 +31,20 @@
 //!   an `llvm.undef` empty struct; and
 //!   `kgen.is_run_in_comptime_interpreter`, false. A pointer or aggregate
 //!   constant is `lower-global-pop-to-llvm`'s;
-//! - the memory, address, and `pop.array` ops ([`memory`]), each as the
-//!   MIR lowering lowers the MIR form it stands for;
+//! - the memory, address, and `pop.array` ops ([`memory`]), laid out by
+//!   the native ABI;
 //! - the atomic ops ([`atomics`]), `pop.atomic_rmw`, `pop.atomic_cmpxchg`,
 //!   `pop.fence`, and an atomic `pop.load` or `pop.store`, LLVM's atomics
-//!   through the element's address as `lower/atomics.rs` builds them;
-//! - `pop.call_llvm_intrinsic` ([`simd`]), the intrinsic called as
-//!   `lower_llvm_intrinsic` calls it, its name mangled by its overloaded
-//!   operands' and result's vector or lane types.
+//!   through the element's address;
+//! - `pop.call_llvm_intrinsic` ([`simd`]), the intrinsic called by its
+//!   name mangled by its overloaded operands' and result's vector or lane
+//!   types.
 //!
 //! An integer division or remainder that the VM traps on a zero divisor
 //! traps by a `mojito.trap_if` on that divisor, which `lower-control-flow`
-//! turns into a branch to the function's trap block, as the MIR lowering's
-//! is. `lower-global-pop-to-llvm` declares `mjrt_trap`, which that block
-//! calls, for each op that [`traps`], and converts `pop.external_call`, whose
+//! turns into a branch to the function's trap block.
+//! `lower-global-pop-to-llvm` declares `mjrt_trap`, which that block calls,
+//! for each op that [`traps`], and converts `pop.external_call`, whose
 //! callee it declares.
 //!
 //! A `mojito.operator_call`, an operator through a trait bound that
@@ -572,8 +568,7 @@ impl Site<'_, '_> {
 
     /// A scalar or zero-sized constant: the `llvm.constant` of its
     /// image's bytes, an `llvm.undef` scalar for `#interp.uninitmem`, and
-    /// an `llvm.undef` empty struct for a zero-sized value, as the MIR
-    /// lowering's `lower_const` erases its register.
+    /// an `llvm.undef` empty struct for a zero-sized value.
     fn constant(&mut self, ctx: &mut Context) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
         let data = ConstantData::of(ctx, self.converter, self.op)
@@ -675,9 +670,8 @@ impl Site<'_, '_> {
     }
 
     /// `pop.select`: an `llvm.select` of two scalars, or of two aggregates'
-    /// addresses, the chosen bytes copied into fresh storage, as the MIR
-    /// lowering's `lower_select` does; an `llvm.undef` empty struct for a
-    /// zero-sized result.
+    /// addresses, the chosen bytes copied into fresh storage; an
+    /// `llvm.undef` empty struct for a zero-sized result.
     fn select(
         &mut self,
         ctx: &mut Context,
@@ -719,9 +713,8 @@ impl Site<'_, '_> {
     }
 
     /// Trap with `category` when `condition` holds, or when any lane of
-    /// an `<N x i1>` `condition` does ([`trap_if`]), as the MIR lowering's
-    /// `emit_trap_guard` does. [`traps`] holds of the op, so the module
-    /// declares what the trap calls.
+    /// an `<N x i1>` `condition` does ([`trap_if`]). [`traps`] holds of
+    /// the op, so the module declares what the trap calls.
     fn trap_if(
         &mut self,
         ctx: &mut Context,

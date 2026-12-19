@@ -1,8 +1,7 @@
 //! `kgen.call` and `kgen.call_indirect` to `llvm.call`, as upstream's
 //! `lower-kgen-to-llvm` converts a call, by the native ABI's signature of
 //! the callee ([`native_signature`](crate::lower::native_signature)) or of
-//! the callable value's contract ([`contract_abi`]): the shapes the MIR
-//! lowering's `lower_call` and `lower_call_indirect` give the same call
+//! the callable value's contract ([`contract_abi`])
 //! (`docs/notes/dialect-lowering.md`, decision 4).
 //!
 //! - Each argument passes at its parameter's physical type, cast from its
@@ -16,12 +15,11 @@
 //!   `llvm.alloca`.
 //! - The raise edge: the flag is the outcome's tag compared with the error
 //!   tag, and an `hlcf.if` on it copies the outcome's error into the
-//!   call's error slot, as the MIR lowering's raising call lands its error
-//!   on the raise path before its error region. A fieldless typed error's
-//!   slot (`StopIteration`) holds the value itself, of no fields, so the
-//!   `MjError` naming its type is released there instead, as the MIR
-//!   lowering's `land_edge_error` releases it. A call the callee cannot
-//!   raise from raises a false flag.
+//!   call's error slot on the raise path, before its error region. A
+//!   fieldless typed error's slot (`StopIteration`) holds the value
+//!   itself, of no fields, so the `MjError` naming its type is released
+//!   there instead. A call the callee cannot raise from raises a false
+//!   flag.
 //! - An indirect call loads its value's `invoke` thunk and environment
 //!   pointer, and passes the environment after any out-pointer.
 //!
@@ -48,7 +46,7 @@ use pliron::r#type::{TypeHandle, Typed, TypedHandle};
 use pliron::value::Value;
 use pliron_llvm::attributes::ICmpPredicateAttr;
 use pliron_llvm::ops::{CallOp, FuncOp, ICmpOp, LoadOp, UndefOp};
-use pliron_llvm::types::FuncType;
+use pliron_llvm::types::{FuncType, PointerType};
 
 use mojito_dialect::hlcf::ops::IfOp;
 use mojito_dialect::kgen::call::{
@@ -61,7 +59,7 @@ use mojito_dialect::lit::types::RefType;
 use mojito_dialect::mojito::call::CallMethodOp;
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::MJ_TAG_ERR;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
 use super::{HeldError, KgenToLlvm, enclosing_function};
 use crate::kgen_to_llvm::carried;
@@ -400,6 +398,15 @@ impl KgenToLlvm<'_> {
             .converter
             .convert(ctx, &site.caller, value.get_type(ctx))?;
         if converted != expected {
+            let space = pointer_space(ctx, converted);
+            if space != 0 && space != pointer_space(ctx, expected) {
+                return Err(site.refuse(format!(
+                    "a `ref` or `mut` argument in {} as the {what} of a call in `{}`, whose \
+                     native ABI records no address space (R2432)",
+                    AddressSpaceSlot::Known(space),
+                    site.caller
+                )));
+            }
             return Err(site.refuse(format!(
                 "the {what} of a call in `{}`, whose type converts to other than the one the call passes",
                 site.caller
@@ -455,8 +462,7 @@ impl KgenToLlvm<'_> {
 
     /// Land the error the call raised, the `MjError` at `error` in its
     /// outcome, in the call's error slot when `raised`, by an `hlcf.if` on
-    /// it, as the MIR lowering's raising call lands the error on its raise
-    /// path: an `MjError` slot copies it, and a fieldless typed error's
+    /// it: an `MjError` slot copies it, and a fieldless typed error's
     /// slot, which holds the value itself, releases it by `Error`'s drop
     /// glue. `held` is what the call's error slot `slot` holds.
     fn land_error(
@@ -626,4 +632,12 @@ fn entry_alloca(
         return input_err!(site.loc.clone(), "a call's function has its entry block");
     };
     Ok(entry_storage(ctx, rewriter, entry, layout))
+}
+
+/// The address space of the LLVM pointer type `ty`, generic for any other
+/// type.
+fn pointer_space(ctx: &Context, ty: TypeHandle) -> u32 {
+    ty.deref(ctx)
+        .downcast_ref::<PointerType>()
+        .map_or(0, PointerType::address_space)
 }

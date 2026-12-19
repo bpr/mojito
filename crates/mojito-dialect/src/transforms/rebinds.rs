@@ -4,8 +4,7 @@
 //! Once an instance's types are concrete, each rebind's operand and
 //! result types must agree, and its result is then its operand.
 //!
-//! The rules are `mono`'s (`discharge_rebinds`), applied in its order so the
-//! instance exports to its text:
+//! The rules, in order:
 //!
 //! - Every rebind is judged first, in body order; the first whose types
 //!   disagree fails the instance ([`Undischarged::Mismatch`]). A rebind of
@@ -24,7 +23,7 @@
 //!
 //!   A retyped root a `pop.load` defines through an address whose pointee
 //!   `LowerLIT` types apart reads through that address bitcast to its new
-//!   type, as `mono` reads it.
+//!   type.
 //!
 //! A rebind of a constant other ops read is a shape no program reaches: it
 //! is refused by name ([`Undischarged::Refused`]).
@@ -67,7 +66,7 @@ pub enum Undischarged {
 /// closed, by `judge`.
 ///
 /// `judge` tells whether a rebind's two types agree. New values are named
-/// by `rewriter`, in `mono`'s minting order: each reference bitcast's two
+/// by `rewriter`, in this order: each reference bitcast's two
 /// addresses in body order, then each retyped `pop.load`'s addresses, then
 /// each retyped `kgen.struct_create`'s element addresses.
 ///
@@ -438,8 +437,7 @@ fn retyped_roots(
 /// The address types a `pop.load` defining `root` reads through once
 /// `root` is retyped to `ty`, when its address's pointee is not `ty` as
 /// `LowerLIT` types it: the `!kgen.pointer` the address converts to first,
-/// unless it is one, and the bitcast of that pointer to `ty`, as `mono`
-/// reads such a root through a bitcast of its address.
+/// unless it is one, and the bitcast of that pointer to `ty`.
 fn loaded_root(
     ctx: &Context,
     params: &ExportContext,

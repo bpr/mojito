@@ -5,11 +5,10 @@
 //! (`ToLLVMOptions::debug_info`) gives each function with a located op a
 //! `DISubprogram` and every instruction a `!dbg` from the location of the
 //! op it converts from, line 0 for an op without one. An op's location is
-//! its MIR op's ([`crate::lower::Locator::locate`]): code a plain
+//! its source position and call-site chain: code a plain
 //! `@always_inline` or automatically inlined callee brought keeps its own
 //! line, scoped to an inlined subprogram named by the callee, `inlinedAt`
-//! the call, and a `nodebug` callee's code is located at the call. The
-//! lowering through the dialects gives its ops the same locations
+//! the call, and a `nodebug` callee's code is located at the call
 //! (`kgen_to_llvm/debug_info_to_llvm.rs`). The
 //! level is the pin's `-g1`: line tables and inlined frames only.
 

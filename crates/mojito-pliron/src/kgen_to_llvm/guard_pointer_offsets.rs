@@ -3,12 +3,11 @@
 //!
 //! Upstream has no such pass: its GEP checks nothing. The VM, the
 //! executable oracle, traps when a program accesses memory through a
-//! dangling or freed pointer, and the MIR lowering keeps that trap by
+//! dangling or freed pointer, and the native code keeps that trap by
 //! asking the runtime's allocation registry about the pointer before the
-//! access (`FnLowering::guard_offset_operands`). This pass inserts the
-//! same check into each `kgen.func` before the lowering's other passes
-//! run, while every `pop.offset` is still in the body, following the MIR
-//! lowering's rules over the dialect's values:
+//! access. This pass inserts that check into each `kgen.func` before the
+//! lowering's other passes run, while every `pop.offset` is still in the
+//! body, by these rules over the dialect's values:
 //!
 //! - A `pop.offset` over an element with a size is the root of its result;
 //!   a zero-sized element is never accessed, so its offset is not one.
@@ -16,8 +15,7 @@
 //!   address or reads one as an integer: it checks nothing, and its
 //!   results that may hold an address (a type no lane holds) derive from
 //!   its operands' roots. Any other op's results derive from none, as does
-//!   a block argument, so an address a region carries checks nothing
-//!   (the MIR lowering's `bind_carried`).
+//!   a block argument, so an address a region carries checks nothing.
 //! - Any other op checks the pointer of each root its operands derive
 //!   from, but the value a `pop.store` stores, which it carries, not
 //!   accesses. A block's terminator carries its operands out and checks

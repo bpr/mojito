@@ -1,5 +1,5 @@
 //! The atomic ops of `lower-pop-to-llvm`, each LLVM's atomic through the
-//! element's address, as `lower/atomics.rs` lowers MIR's `atomic`.
+//! element's address.
 //!
 //! An atomic `pop.load` is an `llvm.load atomic` and an atomic `pop.store`
 //! an `llvm.store atomic`, each aligned to its element's width;
@@ -7,9 +7,9 @@
 //! takes over its element; `pop.atomic_cmpxchg` is an `llvm.cmpxchg`,
 //! whose `{ value, i1 }` pair is stored into fresh storage of its
 //! `!kgen.struct` result; and `pop.fence` is an `llvm.fence`. An
-//! `unordered` access lowers `monotonic` and a weak exchange strong, as
-//! the MIR lowering's do, and a load or store at `not_atomic` is the plain
-//! access it is ([`super::memory`]).
+//! `unordered` access lowers `monotonic` and a weak exchange strong, and a
+//! load or store at `not_atomic` is the plain access it is
+//! ([`super::memory`]).
 
 use pliron::context::Context;
 use pliron::op::Op;
@@ -161,7 +161,7 @@ impl Site<'_, '_> {
     }
 
     /// The scalar an atomic op's element `value` lowers to, an element
-    /// LLVM's atomics take, as `atomic_scalar` reads it.
+    /// LLVM's atomics take.
     fn element(&self, ctx: &Context, value: Value) -> Result<ScalarTy> {
         match self.lowered(ctx, value.get_type(ctx))? {
             LowerTy::Scalar(scalar) if atomic_element(scalar) => Ok(scalar),
@@ -173,8 +173,7 @@ impl Site<'_, '_> {
     }
 
     /// A `cmpxchg`'s `{ value, i1 }` `pair` stored into fresh storage of
-    /// the op's `!kgen.struct` of the value and its `!kgen.scalar<bool>`,
-    /// as `store_cmpxchg_pair` stores it.
+    /// the op's `!kgen.struct` of the value and its `!kgen.scalar<bool>`.
     fn store_pair(&mut self, ctx: &mut Context, pair: Value) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
         let ty = self.converter.ty(ctx, result)?;

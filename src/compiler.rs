@@ -13,11 +13,13 @@ use crate::module::{
     LinkOptions, LinkedProgram, ModuleError, inject_prelude, inject_prelude_with_package,
     link_source_with_options, link_source_with_package, link_with_options, link_with_package,
 };
-use crate::native::mono::{MonoError, SpecializedProgram};
+use crate::native::elaborate::{Elaborated, Placing};
+use crate::native::mono::{ElaborationCounts, MonoError, MonoErrorKind};
 use crate::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
 use crate::runtime::RuntimeError;
 use crate::timing;
 use crate::{Stmt, ast::StmtKind, parse};
+use mojito_dialect::pliron::printable::Printable;
 use std::fmt;
 
 use crate::locations::SourceTexts;
@@ -27,10 +29,11 @@ use std::sync::{Arc, OnceLock};
 /// A program that has passed linking, comptime elaboration, semantic checking,
 /// and ownership analysis and is therefore ready for any backend.
 ///
-/// It holds the three MIR phases apart: parametric MIR ([`Self::mir`]),
+/// It holds the two MIR phases apart: parametric MIR ([`Self::mir`]) and
 /// drop-elaborated MIR ([`Self::drop_elaborated_mir`], drops inserted,
-/// lifetime-only markers erased, and the pre-elaboration pipeline run), and concrete MIR
-/// ([`Self::concrete_mir`]). The last two are computed once, on first use.
+/// lifetime-only markers erased, and the pre-elaboration pipeline run),
+/// which is computed once, on first use, as is the concrete program the
+/// elaborator builds of it ([`Self::concrete_mir`]).
 #[derive(Debug, Clone)]
 pub struct CompiledProgram {
     checked: CheckedProgram,
@@ -42,10 +45,9 @@ pub struct CompiledProgram {
     /// With an imported package, the elaborated program with the package
     /// bodies its elaboration reached joined to it.
     artifact: OnceLock<MirProgram>,
-    concrete: OnceLock<Result<SpecializedProgram, MonoError>>,
-    /// The concrete program before its final passes, when a consumer runs
-    /// those itself.
-    staged: OnceLock<Result<SpecializedProgram, MonoError>>,
+    concrete: OnceLock<Result<FinishedProgram, MonoError>>,
+    /// The elaborator's output before its final passes, exported.
+    staged: OnceLock<Result<FinishedProgram, MonoError>>,
     /// The native target the elaborator answers layout queries for.
     target: Option<crate::native::target::NativeTarget>,
     /// The compile-time defines the elaborator's `get_env` folds read.
@@ -167,54 +169,50 @@ impl CompiledProgram {
         })
     }
 
-    /// Concrete MIR: the drop-elaborated program elaborated by
-    /// `native::mono` from its entry roots and verified concrete. Every
-    /// backend consumes this one graph; no backend elaborates again. An
-    /// imported package's body is lowered from its unit when the elaboration first
-    /// reaches it.
+    /// The concrete program as MIR: the elaborator's `kgen.func` ops,
+    /// built from the entry roots ([`Self::elaborate_generators`]) and
+    /// placed for the VM, with the rest of the pipeline run over them
+    /// ([`finish_elaborated`]), exported. It is what `run` executes, read
+    /// back as MIR for a consumer that inspects it; no backend reads it.
+    ///
+    /// # Errors
     ///
     /// A program whose own bodies failed verification is refused, and so is
-    /// one whose elaboration reaches a package body that failed it, or a
-    /// package declaration that does not decode.
-    pub fn concrete_mir(&self) -> Result<&SpecializedProgram, CompilerError> {
+    /// one whose elaboration reaches a package body that failed it, a
+    /// package declaration that does not decode, or an instance the
+    /// elaborator refuses.
+    pub fn concrete_mir(&self) -> Result<&FinishedProgram, CompilerError> {
         self.refuse_unverified()?;
         self.concrete
             .get_or_init(|| {
-                let concrete = self
-                    .staged
-                    .get()
-                    .cloned()
-                    .unwrap_or_else(|| self.body_optimized())
-                    .and_then(|concrete| self.finished(concrete));
-                self.count_elaboration(&concrete);
-                concrete
+                let finished = self.finished_program();
+                self.count_elaboration(&finished);
+                finished
             })
             .as_ref()
             .map_err(|error| CompilerError::Elaborate(error.clone()))
     }
 
     /// The concrete program before the final passes of its pipeline
-    /// ([`Self::concrete_pipeline`]): the elaborator's output with its slots
-    /// lowered (`lower-memory`), before the elaborated symbol passes
-    /// ([`crate::analysis::ELABORATED_SYMBOL_PASSES`]), every body pass
-    /// after `lower-memory` ([`ConcretePipeline::final_body_passes`]), the
-    /// resolution of its `kgen.source_loc` ops, and the pipeline's symbol
-    /// passes.
+    /// ([`Self::concrete_pipeline`]): the elaborator's `kgen.func` ops as it
+    /// builds them, unplaced, exported to MIR.
     ///
-    /// It is the MIR path's point between the two parts of the pipeline,
-    /// where the tests of each pass the dialects hold compare the two
-    /// copies; the lowering through the dialects starts from the
-    /// elaborator's own `kgen.func` ops instead
-    /// (`Self::elaborate_generators`). [`Self::concrete_mir`] starts from
-    /// it once it is computed.
+    /// It is the point between the two parts of the pipeline where the
+    /// tests of each pass both MIR and the dialects hold compare the two
+    /// copies.
     ///
     /// # Errors
     ///
-    /// When the program does not elaborate, as [`Self::concrete_mir`].
-    pub fn concrete_before_final_passes(&self) -> Result<&SpecializedProgram, CompilerError> {
+    /// As [`Self::concrete_mir`].
+    pub fn concrete_before_final_passes(&self) -> Result<&FinishedProgram, CompilerError> {
         self.refuse_unverified()?;
         self.staged
-            .get_or_init(|| self.body_optimized())
+            .get_or_init(|| {
+                let mut ctx = crate::dialect::pliron::context::Context::new();
+                crate::dialect::register(&mut ctx).map_err(|error| refusal(error.disp(&ctx)))?;
+                let elaborated = self.elaborate_verified(&mut ctx, None)?;
+                exported(&ctx, elaborated)
+            })
             .as_ref()
             .map_err(|error| CompilerError::Elaborate(error.clone()))
     }
@@ -232,13 +230,13 @@ impl CompiledProgram {
     ///
     /// # Errors
     ///
-    /// When the program does not elaborate, as [`Self::concrete_mir`], and
-    /// when the elaborator refuses an instance
+    /// When the program's own bodies failed verification, and when it does
+    /// not elaborate or the elaborator refuses an instance
     /// ([`crate::native::elaborate::Elaborated::whole`]).
     pub fn elaborate_generators(
         &self,
         ctx: &mut crate::dialect::pliron::context::Context,
-    ) -> Result<crate::native::elaborate::Elaborated, CompilerError> {
+    ) -> Result<Elaborated, CompilerError> {
         self.elaborate_generators_placed(ctx, None)
     }
 
@@ -254,8 +252,8 @@ impl CompiledProgram {
     pub fn elaborate_generators_placed(
         &self,
         ctx: &mut crate::dialect::pliron::context::Context,
-        place: Option<&crate::native::elaborate::Placing<'_>>,
-    ) -> Result<crate::native::elaborate::Elaborated, CompilerError> {
+        place: Option<&Placing<'_>>,
+    ) -> Result<Elaborated, CompilerError> {
         self.elaborate_generators_for(
             ctx,
             place.map(|place| {
@@ -272,12 +270,20 @@ impl CompiledProgram {
     fn elaborate_generators_for(
         &self,
         ctx: &mut crate::dialect::pliron::context::Context,
-        place: Option<(
-            &crate::native::elaborate::Placing<'_>,
-            crate::dialect::lowering_detail::PlacementFor,
-        )>,
-    ) -> Result<crate::native::elaborate::Elaborated, CompilerError> {
+        place: Option<(&Placing<'_>, crate::dialect::lowering_detail::PlacementFor)>,
+    ) -> Result<Elaborated, CompilerError> {
         self.refuse_unverified()?;
+        self.elaborate_verified(ctx, place)
+            .map_err(CompilerError::Elaborate)
+    }
+
+    /// [`Self::elaborate_generators_for`] of a program whose own bodies
+    /// verified.
+    fn elaborate_verified(
+        &self,
+        ctx: &mut crate::dialect::pliron::context::Context,
+        place: Option<(&Placing<'_>, crate::dialect::lowering_detail::PlacementFor)>,
+    ) -> Result<Elaborated, MonoError> {
         let mir = self.elaborated_mir();
         let _elaborate = timing::span("elaborate");
         with_compile_time_defines(&self.defines, || {
@@ -294,8 +300,7 @@ impl CompiledProgram {
                 },
             )
         })
-        .and_then(crate::native::elaborate::Elaborated::whole)
-        .map_err(CompilerError::Elaborate)
+        .and_then(Elaborated::whole)
     }
 
     /// The pipeline this program's concrete MIR runs through.
@@ -316,7 +321,7 @@ impl CompiledProgram {
     /// imported package bodies its elaboration reached joined to it, as a
     /// linked executable holds only what its entry points reach. Elaborating
     /// it from its entry roots looks up no other package body
-    /// ([`SpecializedProgram::imported`]).
+    /// ([`FinishedProgram::imported`]).
     ///
     /// # Errors
     ///
@@ -374,57 +379,34 @@ impl CompiledProgram {
         }
     }
 
-    /// Elaborate the program from its entry roots and lower its slots: the
-    /// pipeline's body passes before the final ones (`lower-memory`).
-    fn body_optimized(&self) -> Result<SpecializedProgram, MonoError> {
-        let mir = self.elaborated_mir();
-        let _elaborate = timing::span("elaborate");
-        let concrete = with_compile_time_defines(&self.defines, || {
-            crate::native::mono::specialize_importing(
-                mir,
-                self.package.as_deref().map(|package| &package.bodies),
-                &crate::mir::entry_roots(mir),
-                self.target.as_ref(),
-            )
-        })?;
-        let _passes = self
-            .pre_elaboration
-            .then(|| timing::span("post_elaboration"));
-        concrete.rewritten(&self.exports, |program, roots| {
-            self.concrete_pipeline().run_before_final(program, roots)
-        })
-    }
-
-    /// Run the final passes over `concrete`, as [`Self::body_optimized`]
-    /// leaves it: the elaborated symbol passes, the pipeline's final body
-    /// passes, the resolution of its `kgen.source_loc` ops, and the
-    /// pipeline's symbol passes; the optimizing one then refuses what LLVM
-    /// translation rejects.
-    fn finished(&self, concrete: SpecializedProgram) -> Result<SpecializedProgram, MonoError> {
-        let _elaborate = timing::span("elaborate");
-        let _passes = self
-            .pre_elaboration
-            .then(|| timing::span("post_elaboration"));
-        let pipeline = self.concrete_pipeline();
-        let concrete = concrete
-            .pruned(&self.exports, crate::analysis::eliminate_elaborated_symbols)?
-            .rewritten(&self.exports, |program, roots| {
-                let mut changed = pipeline.run_final(program, roots);
-                changed.extend(self.sources.resolve(&mut program.functions));
-                changed
-            })?
-            .pruned(&self.exports, |program, roots| {
-                pipeline.eliminate_symbols(program, roots);
-            })?;
-        match pipeline {
-            ConcretePipeline::Optimizing => concrete.translated(),
-            ConcretePipeline::Mandatory => Ok(concrete),
-        }
+    /// The program elaborated as `run` runs it, its module finished and
+    /// exported ([`Self::concrete_mir`]).
+    fn finished_program(&self) -> Result<FinishedProgram, MonoError> {
+        use crate::dialect::lowering_detail::PlacementFor;
+        let mut ctx = crate::dialect::pliron::context::Context::new();
+        crate::dialect::register(&mut ctx).map_err(|error| refusal(error.disp(&ctx)))?;
+        let locate = |span: &crate::token::SourceSpan| self.source_point(span);
+        let elaborated =
+            self.elaborate_verified(&mut ctx, Some((&locate, PlacementFor::Interpreter)))?;
+        let roots: Vec<String> = self
+            .exports
+            .iter()
+            .chain(elaborated.entries.values())
+            .cloned()
+            .collect();
+        finish_elaborated(
+            &mut ctx,
+            elaborated.module,
+            &roots,
+            self.concrete_pipeline(),
+            &locate,
+        )?;
+        exported(&ctx, elaborated)
     }
 
     /// Record what the elaboration of `concrete` multiplied and what it
     /// read from the imported package.
-    fn count_elaboration(&self, concrete: &Result<SpecializedProgram, MonoError>) {
+    fn count_elaboration(&self, concrete: &Result<FinishedProgram, MonoError>) {
         if let Ok(concrete) = concrete {
             timing::count(
                 "concrete_functions",
@@ -475,6 +457,25 @@ impl CompiledProgram {
             );
         }
     }
+}
+/// The concrete program the elaborator builds and the rest of the pipeline
+/// finishes, exported to MIR ([`CompiledProgram::concrete_mir`]), with the
+/// concrete identity of every entry root.
+#[derive(Debug, Clone)]
+pub struct FinishedProgram {
+    pub program: MirProgram,
+    /// The instance each entry root names.
+    pub entries: std::collections::HashMap<String, String>,
+    /// What the elaboration multiplied, counted over [`Self::program`].
+    pub counts: ElaborationCounts,
+    /// Every imported package function the elaboration looked up, in
+    /// package order.
+    pub imported: Vec<String>,
+    /// The standard output the elaboration's compile-time applications
+    /// wrote, in the order they ran.
+    pub compile_time_output: String,
+    /// The standard error the compile-time applications wrote.
+    pub compile_time_stderr: String,
 }
 /// A program checked against its imports and lowered no further, as
 /// [`Compiler::check_source`] leaves it.
@@ -529,36 +530,6 @@ pub struct ExecutionFailure {
     pub compile_time_stderr: String,
 }
 
-/// Which form of the concrete program the VM runs (`--vm-input`).
-///
-/// The default is the elaborator's `kgen.func` ops once the rest of the
-/// pipeline has run over them, as upstream's interpreter runs what its
-/// elaborator built; [`Self::Mir`], the concrete MIR `native::mono`
-/// elaborates and the driver finishes, remains until the VM's MIR loader
-/// goes (R3257).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum VmInput {
-    Mir,
-    #[default]
-    Dialects,
-}
-
-impl VmInput {
-    /// The input `--vm-input NAME` names.
-    ///
-    /// # Errors
-    ///
-    /// A name that is neither `mir` nor `dialects`.
-    pub fn parse(name: &str) -> Result<Self, String> {
-        match name {
-            "mir" => Ok(Self::Mir),
-            "dialects" => Ok(Self::Dialects),
-            other => Err(format!(
-                "unknown VM input '{other}' (expected: mir, dialects)"
-            )),
-        }
-    }
-}
 /// The stage at which the authoritative pipeline stopped.
 #[derive(Debug)]
 pub enum CompilerError {
@@ -626,8 +597,6 @@ pub struct Compiler {
     /// `export` symbols: a native entry a caller compiles from
     /// [`CompiledProgram::drop_elaborated_mir`].
     exports: Vec<String>,
-    /// The form of the concrete program the VM runs.
-    vm_input: VmInput,
 }
 /// Reject runtime statements at module scope, matching Mojo's source rules.
 /// Declarations, imports, compile-time constants, and `pass` are permitted.
@@ -685,7 +654,6 @@ impl Compiler {
             std_package: None,
             pre_elaboration: None,
             exports: Vec::new(),
-            vm_input: VmInput::default(),
             target: crate::native::target::NativeTarget::host(),
             defines: CompileTimeDefines::default(),
         }
@@ -743,12 +711,6 @@ impl Compiler {
     #[must_use]
     pub fn with_exports<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
         self.exports = names.into_iter().map(Into::into).collect();
-        self
-    }
-    /// Run `input`, a form of the concrete program, on the VM.
-    #[must_use]
-    pub const fn with_vm_input(mut self, input: VmInput) -> Self {
-        self.vm_input = input;
         self
     }
     /// Permit executable module-scope statements for isolated compiler tests.
@@ -1049,14 +1011,25 @@ impl Compiler {
                         unimplemented,
                     )))
                 })?;
+        Self::execute_on(program, &mut backend)
+    }
+
+    /// Execute as [`Self::execute_keeping_output`] does, on `backend`, a
+    /// backend the caller configured (a VM fed standard input, or logging
+    /// lifecycle events), which it may read once the run returns.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_keeping_output`].
+    pub fn execute_on(
+        program: &CompiledProgram,
+        backend: &mut crate::backend::Backend,
+    ) -> Result<Execution, Box<ExecutionFailure>> {
         {
             let _prepare = timing::span("prepare");
             program.elaborated_mir();
         }
-        let compile_time = match self.vm_input {
-            VmInput::Mir => Self::execute_mir(program, &mut backend)?,
-            VmInput::Dialects => Self::execute_through_dialects(program, &mut backend)?,
-        };
+        let compile_time = Self::execute_through_dialects(program, backend)?;
         Ok(Execution {
             output: backend.output(),
             stderr: backend.stderr(),
@@ -1066,65 +1039,20 @@ impl Compiler {
         })
     }
 
-    /// Run `program`'s concrete MIR on `backend`, after `lower-memory`:
-    /// what its compile-time applications wrote.
-    fn execute_mir(
-        program: &CompiledProgram,
-        backend: &mut crate::backend::Backend,
-    ) -> Result<Ran, Box<ExecutionFailure>> {
-        let (concrete, compile_time) = {
-            let _prepare = timing::span("prepare");
-            let concrete = program
-                .concrete_mir()
-                .map_err(|error| Ran::default().failed(error))?;
-            let compile_time = Ran {
-                output: concrete.compile_time_output.clone(),
-                stderr: concrete.compile_time_stderr.clone(),
-            };
-            let _clone = timing::span("mir_clone");
-            (concrete.program.clone(), compile_time)
-        };
-        let lowered = {
-            let _lower = timing::span("lower_memory");
-            crate::mir::lower_memory(concrete)
-                .map_err(|findings| compile_time.failed(CompilerError::Verify(findings)))?
-        };
-        {
-            let _run = timing::span("vm");
-            backend.run_lowered(lowered)
-        }
-        .map_err(|error| compile_time.ran(backend, error))?;
-        Ok(compile_time)
-    }
-
-    /// Run `program` on `backend` as the elaborator's `kgen.func` ops, the
-    /// production path ([`VmInput::Dialects`]): its generators elaborated,
-    /// each placed for the VM as it is imported, what elaboration made
-    /// placed after it
-    /// ([`crate::dialect::lowering_detail::place_for_interpreter`]), the
-    /// rest of the pipeline run over them
-    /// ([`crate::dialect::transforms::finish::finish_concrete`]), and the
-    /// module loaded and run: what its compile-time applications wrote.
+    /// Run `program` on `backend` as the elaborator's `kgen.func` ops: its
+    /// generators elaborated, each placed for the VM as it is imported,
+    /// the rest of the pipeline run over them ([`finish_elaborated`]), and
+    /// the module loaded and run: what its compile-time applications wrote.
     fn execute_through_dialects(
         program: &CompiledProgram,
         backend: &mut crate::backend::Backend,
     ) -> Result<Ran, Box<ExecutionFailure>> {
-        use crate::dialect::lowering_detail::{PlacementFor, place_for_interpreter};
-        use crate::dialect::pliron::printable::Printable;
-        use crate::dialect::transforms::finish::{FinishError, FinishPlan, finish_concrete};
-        use crate::dialect::transforms::translation_check::Untranslatable;
-        use crate::native::mono::MonoErrorKind;
+        use crate::dialect::lowering_detail::PlacementFor;
 
-        let refused = |construct: String| {
-            CompilerError::Elaborate(MonoError {
-                kind: MonoErrorKind::Unsupported,
-                function: None,
-                construct,
-            })
-        };
         let mut ctx = crate::dialect::pliron::context::Context::new();
-        crate::dialect::register(&mut ctx)
-            .map_err(|error| Ran::default().failed(refused(error.disp(&ctx).to_string())))?;
+        crate::dialect::register(&mut ctx).map_err(|error| {
+            Ran::default().failed(CompilerError::Elaborate(refusal(error.disp(&ctx))))
+        })?;
         let locate = |span: &crate::token::SourceSpan| program.source_point(span);
         let elaborated = {
             let _prepare = timing::span("prepare");
@@ -1143,38 +1071,14 @@ impl Compiler {
             .chain(elaborated.entries.values())
             .cloned()
             .collect();
-        let pipeline = program.concrete_pipeline();
-        let plan = FinishPlan {
-            body: pipeline
-                .final_body_passes()
-                .iter()
-                .map(crate::analysis::Pass::name)
-                .collect(),
-            optimizing: pipeline == ConcretePipeline::Optimizing,
-        };
-        {
-            let _passes = timing::span("post_elaboration");
-            place_for_interpreter(&ctx, module, &locate, &locate)
-                .map_err(|error| refused(error.disp(&ctx).to_string()))
-                .and_then(|()| {
-                    finish_concrete(&mut ctx, module, &plan, &roots).map_err(|error| match error {
-                        FinishError::Unheld(name) => {
-                            refused(format!("`{name}`, a final pass the dialects do not hold"))
-                        }
-                        FinishError::Failed(error) => {
-                            match error.err.downcast::<Untranslatable>() {
-                                Ok(untranslatable) => CompilerError::Elaborate(MonoError {
-                                    kind: MonoErrorKind::Instantiation,
-                                    function: Some(untranslatable.function),
-                                    construct: untranslatable.construct,
-                                }),
-                                Err(other) => refused(other.to_string()),
-                            }
-                        }
-                    })
-                })
-                .map_err(|error| compile_time.failed(error))?;
-        }
+        finish_elaborated(
+            &mut ctx,
+            module,
+            &roots,
+            program.concrete_pipeline(),
+            &locate,
+        )
+        .map_err(|error| compile_time.failed(CompilerError::Elaborate(error)))?;
         {
             let _run = timing::span("vm");
             backend.run_module(&ctx, module, &elaborated.entries)
@@ -1187,6 +1091,84 @@ impl Compiler {
     pub fn run_path(&self, entry: &Path) -> Result<Execution, CompilerError> {
         let program = self.compile_path(entry)?;
         self.execute(&program)
+    }
+}
+
+/// Run the rest of `pipeline` over `module`, the elaborator's `kgen.func`
+/// ops in `ctx`, placed for the VM.
+///
+/// What elaboration made is placed by `locate`
+/// ([`crate::dialect::lowering_detail::place_for_interpreter`]), then the
+/// passes after `lower-memory`, the resolution of each `kgen.source_loc`,
+/// and the pipeline's symbol passes run, which keep `roots`
+/// ([`crate::dialect::transforms::finish::finish_concrete`]).
+///
+/// # Errors
+///
+/// What LLVM translation rejects, as a failed instantiation, and any other
+/// failure of a pass, as a construct the elaborator does not instantiate.
+pub fn finish_elaborated(
+    ctx: &mut crate::dialect::pliron::context::Context,
+    module: crate::dialect::pliron::builtin::ops::ModuleOp,
+    roots: &[String],
+    pipeline: ConcretePipeline,
+    locate: &Placing<'_>,
+) -> Result<(), MonoError> {
+    use crate::dialect::lowering_detail::place_for_interpreter;
+    use crate::dialect::transforms::finish::{FinishError, FinishPlan, finish_concrete};
+    use crate::dialect::transforms::translation_check::Untranslatable;
+
+    let plan = FinishPlan {
+        body: pipeline
+            .final_body_passes()
+            .iter()
+            .map(crate::analysis::Pass::name)
+            .collect(),
+        optimizing: pipeline == ConcretePipeline::Optimizing,
+    };
+    let _passes = timing::span("post_elaboration");
+    place_for_interpreter(ctx, module, locate, locate).map_err(|error| refusal(error.disp(ctx)))?;
+    finish_concrete(ctx, module, &plan, roots).map_err(|error| match error {
+        FinishError::Unheld(name) => {
+            refusal(format!("`{name}`, a final pass the dialects do not hold"))
+        }
+        FinishError::Failed(error) => match error.err.downcast::<Untranslatable>() {
+            Ok(untranslatable) => MonoError {
+                kind: MonoErrorKind::Instantiation,
+                function: Some(untranslatable.function),
+                construct: untranslatable.construct,
+            },
+            Err(other) => refusal(other),
+        },
+    })
+}
+
+/// The concrete program `elaborated` holds in `ctx`, exported to MIR, its
+/// counts recounted over it.
+fn exported(
+    ctx: &crate::dialect::pliron::context::Context,
+    elaborated: Elaborated,
+) -> Result<FinishedProgram, MonoError> {
+    let params = crate::dialect::types::ExportContext::from(crate::param_expr::ParamContext::new());
+    let program = crate::native::elaborate::concrete_program(ctx, &params, elaborated.module)?;
+    let mut counts = elaborated.counts;
+    counts.recount(&program);
+    Ok(FinishedProgram {
+        program,
+        entries: elaborated.entries,
+        counts,
+        imported: elaborated.imported,
+        compile_time_output: elaborated.compile_time_output,
+        compile_time_stderr: elaborated.compile_time_stderr,
+    })
+}
+
+/// The refusal of `construct`, which no function names.
+fn refusal(construct: impl fmt::Display) -> MonoError {
+    MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: construct.to_string(),
     }
 }
 

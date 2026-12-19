@@ -2,10 +2,10 @@
 //! `ElaborateGenerators` (`Elaborator.cpp`), building each instance a
 //! program demands as a `kgen.func` of the dialects.
 //!
-//! It shares `mono`'s worklist, instance keys and names, and call binding
-//! ([`crate::native::mono`]): [`elaborate`] demands each entry, pops each
-//! pending instance, and materializes it by cloning its generator, never
-//! through `mono`'s own `materialize`.
+//! It drives the shared specializer's worklist, instance keys and names,
+//! and call binding ([`crate::native::mono`]): [`elaborate`] demands each
+//! entry, pops each pending instance, and builds it by cloning its
+//! generator.
 //!
 //! - An instance is a detached `kgen.func` built from its generator's
 //!   `functionType`, its declaration's conventions and effects, and its
@@ -24,132 +24,132 @@
 //! the slice of `docs/pliron-backend-pivot-plan.md` that owns it. A
 //! refusal is a value: the instance is dropped, and its direct calls are
 //! still bound and their instances demanded, so a census sees past it. A
-//! failure `mono` raises in the code it shares ends the run, as in `mono`.
+//! failure the shared specializer raises ends the run.
 //!
-//! `mono` keeps `kgen.is_run_in_comptime_interpreter`, which upstream folds
-//! to `false` once it has elaborated (`Elaborator.cpp:3040`); the
-//! elaborator copies `mono`, whose output it is checked against.
+//! The elaborator keeps `kgen.is_run_in_comptime_interpreter`, which
+//! upstream folds to `false` once it has elaborated (`Elaborator.cpp:3040`).
 //!
 //! A callee's receiver type is read from its MIR template's entry slot
-//! when its call holds none (`mono`'s `receiver_pattern`): each generator
+//! when its call holds none (the shared `receiver_pattern`): each generator
 //! is imported from that template, so the fact is the generator's
 //! entry-block argument, read where it was made until R3276 (W4.1) moves
 //! what the dialects need of MIR below both crates.
 //!
 //! An instance binding parameters is cloned like any other, then each
-//! parameter use on the cloned ops is closed under its bindings by the code
-//! `mono` closes it with (`mono`'s seam), as upstream's `processOp`
-//! (`:1718`) concretizes each op it lists: every value type, a parameter
-//! constant (`:649`), an assertion (`:265`), a call's compile-time facts
-//! (`:913`), and every other attribute (`:327`).
+//! parameter use on the cloned ops is closed under its bindings by the
+//! shared specializer's closing code (`mono`'s seam), as upstream's
+//! `processOp` (`:1718`) concretizes each op it lists: every value type, a
+//! parameter constant (`:649`), an assertion (`:265`), a call's
+//! compile-time facts (`:913`), and every other attribute (`:327`).
 //!
-//! A compile-time application a use applies runs on `mono`'s one evaluator
-//! (`demand_application`), as upstream's `IREvaluator` asks the same
-//! elaborator for the concrete function it interprets
+//! A compile-time application a use applies runs on the shared specializer's
+//! one evaluator (`demand_application`), as upstream's `IREvaluator` asks the
+//! same elaborator for the concrete function it interprets
 //! (`Elaborator::getConcreteFunction`, `:490`). The fragment the VM runs
 //! holds instances the elaborator builds itself: a member it has not built
-//! blocks the closing ([`Blocker`]), as upstream's evaluator answers null
-//! and registers a blocker, and the elaborator builds that instance by its
-//! own walk, its own scratch state suspended, then closes the use again, as
+//! blocks the closing ([`Blocker`]), as upstream's evaluator answers null and
+//! registers a blocker, and the elaborator builds that instance by its own
+//! walk, its own scratch state suspended, then closes the use again, as
 //! upstream revisits a node once its blocker completes. A member the
 //! elaborator refused refuses the use ([`Construct::ApplicationRefused`])
-//! once the rest of the fragment is built. The members are built in the
-//! order `mono` materializes them, so the instances and their names are
-//! `mono`'s. Once every member is built, the fragment is loaded from clones
-//! of the accepted instances ([`fragments`]), as upstream's
-//! `compileIfNecessary` compiles a concrete function for its interpreter
-//! (`:70`): each clone typed by its callees' instances, run through the
-//! interpreter's passes at `-O0` ([`ElaboratorOptions::optimize_interpreter`]),
-//! and loaded by the VM before `lower-arg-conventions`.
+//! once the rest of the fragment is built. The members are built in the order
+//! the walk of the application's reference closure reaches them. Once every
+//! member is built, the fragment is loaded from clones of the accepted
+//! instances ([`fragments`]), as upstream's `compileIfNecessary` compiles a
+//! concrete function for its interpreter (`:70`): each clone typed by its
+//! callees' instances, run through the interpreter's passes at `-O0`
+//! ([`ElaboratorOptions::optimize_interpreter`]), and loaded by the VM before
+//! `lower-arg-conventions`.
 //!
 //! A `comptime if` is decided where the walk reaches it, as upstream's
-//! `processComptimeIfOp` (`:1084`) and `mono`'s `select.rs` decide it: the
-//! first condition that holds under the instance picks its arm, else the
-//! `else` region, by `mono`'s own test. The taken arm is walked, then spliced
-//! where the op stood (`replace_with_region`): its `hlcf.comptime_yield`
-//! gives the op's results their values, and any other terminator ends the
-//! block, whose ops after the op go once their assertions are decided, as
-//! `mono` drops the dead tail where upstream leaves a dead block for the
-//! canonicalizer.
+//! `processComptimeIfOp` (`:1084`) decides it: the first condition that
+//! holds under the instance picks its arm, else the `else` region, by the
+//! shared specializer's test (`Specializer::decide_comptime_if`). The
+//! taken arm is walked, then spliced where the op stood
+//! (`replace_with_region`): its `hlcf.comptime_yield` gives the op's
+//! results their values, and any other terminator ends the block, whose
+//! ops after the op go once their assertions are decided, where upstream
+//! leaves a dead block for the canonicalizer.
 //!
 //! A `comptime for` is unrolled where the walk reaches it, as upstream's
-//! `processComptimeForOp` (`:1249`) and `mono`'s `unroll.rs` unroll it
-//! ([`unroll`]): its iterators step on `mono`'s trip, and each iteration's
-//! clone of the body is walked under its iterator's binding.
+//! `processComptimeForOp` (`:1249`) unrolls it ([`unroll`]): its iterators
+//! step on the shared specializer's trip
+//! (`Specializer::comptime_for_iterators`), and each iteration's clone of
+//! the body is walked under its iterator's binding.
 //!
 //! Once an instance's walk ends, its `kgen.rebind`s are judged and erased
-//! as upstream's `processRebindOp` (`:235`) erases each, by `mono`'s rules
-//! (`mojito_dialect::transforms::rebinds`): a mismatch fails the run in
-//! the pin's words, and the types are judged equal as LLVM translation
-//! sees them, `mono`'s rule (R514). It runs after the loops are unrolled
-//! and before the instance's own constructions are minted, where `mono`'s
-//! `discharge_rebinds` runs.
+//! as upstream's `processRebindOp` (`:235`) erases each
+//! (`mojito_dialect::transforms::rebinds`): a mismatch fails the run in the
+//! pin's words, and the types are judged equal as LLVM translation sees
+//! them (R514), by the shared judgment
+//! (`Specializer::rebind_types_agree`). It runs after the loops are
+//! unrolled and before the instance's own constructions are minted.
 //!
 //! A call passes a pack whole, as upstream's call passes the
 //! `VariadicPack`; a witness or method call keeps its spread when it
 //! becomes its member's call. Once the walk ends, and before the rebinds
-//! are discharged, the instance's packs are expanded as `mono` expands
-//! them, by the decision the two share ([`spreads`]): each
-//! `kgen.struct_concat` of closed structs, each `kgen.struct_load_indirect`
-//! of a struct of pointers, and each pack an LLVM intrinsic call spreads,
-//! which is checked once it takes its elements.
+//! are discharged, the instance's packs are expanded by MIR's spread
+//! decision ([`spreads`]): each `kgen.struct_concat` of closed structs,
+//! each `kgen.struct_load_indirect` of a struct of pointers, and each pack
+//! an LLVM intrinsic call spreads, which is checked once it takes its
+//! elements.
 //!
-//! A parameter constant `mono` builds at run time, a reflected name list
-//! read at an `Array`, is that construction instead
+//! A parameter constant built at run time, a reflected name list read at
+//! an `Array`, is that construction instead
 //! ([`Specializer::construct_constant`]): the list-literal initializer's
-//! call over the names, as `mono` builds it, over registers past the
-//! instance's own, each call it makes bound and its instance demanded. Its
-//! ops replace the constant once the walk ends
-//! (`GeneratorModule::import_ops`).
+//! call over the names, over registers past the instance's own, each call
+//! it makes bound and its instance demanded. Its ops replace the constant
+//! once the walk ends (`GeneratorModule::import_ops`).
 //!
 //! A struct type an instance holds concretizes to the struct instance the
 //! module declares, as upstream's types name their instance: each accepted
-//! instance seeds `mono`'s struct discovery with its value types, and the
-//! module's `lit.struct_decl` ops are replaced by `mono`'s declarations of
-//! the instances (`GeneratorModule::declare_structs`). The lifecycle members
-//! a body demands without naming them (a drop's destructor, a copy's or
-//! move's constructor) are demanded from the same summary `mono` takes of
-//! its body.
+//! instance seeds the shared struct discovery with its value types
+//! (`Specializer::discover_instance_structs`), and the module's
+//! `lit.struct_decl` ops are replaced by the shared specializer's
+//! declarations of the instances (`GeneratorModule::declare_structs`). The
+//! lifecycle members a body demands without naming them (a drop's
+//! destructor, a copy's or move's constructor) are demanded from the values
+//! its body tears down, copies, and moves
+//! (`Specializer::demand_lifecycle_members`).
 //!
 //! A lifecycle op becomes the direct call its witness concretizes to
 //! (`mojito_dialect::transforms::lifecycle_calls`): a copy or move calls the
-//! member `mono` names, forwarding where the member runs no code, and a drop
-//! calls the destructor or is erased where none runs. A drop of a register
-//! whose type names no destructor yet runs code, which no corpus program
-//! reaches, is refused by name.
+//! member the shared specializer names, forwarding where the member runs no
+//! code, and a drop calls the destructor or is erased where none runs. A
+//! drop of a register whose type names no destructor yet runs code, which
+//! no corpus program reaches, is refused by name.
 //!
 //! A destroy through `Deinitable`'s witness, upstream's destructor call
-//! through a bound, is folded before the walk as `mono` folds it at template
-//! time (`fold_destroy_witnesses`), minting its index constant past the
-//! template's registers, so a loop's clones copy it. Its witness type closes
-//! where the walk reaches it, and it lowers with the instance's lifecycle
-//! sites, before the drops, as `mono` lowers it (`lower_instance_consumes`):
-//! by `mono`'s own decision ([`Specializer::destroy_lowering`]) it becomes
-//! its destructor's `kgen.call`, as upstream's `concretizeCallee`
-//! (`KGENOps.cpp:769`) makes it the member's call, on the reference or on the
-//! element read through it, or `none`. One `mono` leaves to destroy by its
-//! parts, of `Variant` storage, is written as `mono` writes it, by its own
-//! code ([`Specializer::destroy_storage_by_parts`], [`by_parts`]): once
-//! every destroy is lowered and before the drops, its storage is read and
-//! each payload whose destroy runs code is destroyed under a `variant.is`
-//! test, through its destructor's call. Upstream makes those tests in
-//! library code (`_DefaultVariantStorage.__deinit__`); the gap is R3206.
+//! through a bound, is folded before the walk (`fold_destroy_witnesses`),
+//! minting its index constant past the template's registers, so a loop's
+//! clones copy it. Its witness type closes where the walk reaches it, and
+//! it lowers with the instance's lifecycle sites, before the drops: by the
+//! shared decision ([`Specializer::destroy_lowering`]) it becomes its
+//! destructor's `kgen.call`, as upstream's `concretizeCallee`
+//! (`KGENOps.cpp:769`) makes it the member's call, on the reference or on
+//! the element read through it, or `none`. One left to destroy by its
+//! parts, of `Variant` storage, is written by the shared code
+//! ([`Specializer::destroy_storage_by_parts`], [`by_parts`]): once every
+//! destroy is lowered and before the drops, its storage is read and each
+//! payload whose destroy runs code is destroyed under a `variant.is` test,
+//! through its destructor's call. Upstream makes those tests in library
+//! code (`_DefaultVariantStorage.__deinit__`); the gap is R3206.
 //!
 //! A construction through an initializer's witness (`T()`, `Ts[i]()`,
-//! `T(copy=x)`) is folded as `mono` folds it, by its own code
+//! `T(copy=x)`) is folded by the shared code
 //! ([`Specializer::construct_initializer`], [`initializers`]): once before
 //! the walk, over the whole body, for each one the instance's bindings
 //! close, and once per `comptime for` clone, after its walk, for those its
 //! iteration closes. It becomes a scalar's zero, the member's `kgen.call`,
 //! or a value copy, reading an addressed source first. One left unfolded
-//! fails the run in `mono`'s words. Upstream concretizes it where
-//! `processCallOp` reaches it (`concretizeCallee`, `KGENOps.cpp:769`); the
-//! gap is R3324.
+//! fails the run (`Specializer::unconstructed`). Upstream concretizes it
+//! where `processCallOp` reaches it (`concretizeCallee`,
+//! `KGENOps.cpp:769`); the gap is R3324.
 //!
 //! A function value is named at its instance where the walk reaches it,
 //! as upstream's `processParamConstantOp` (`:649`) concretizes each bound
-//! symbol within a value (`concretizeSymbolsWithin`, `:598`), by `mono`'s
-//! own per-site steps in `mono`'s order ([`function_values`]): a
+//! symbol within a value (`concretizeSymbolsWithin`, `:598`), by the shared
+//! specializer's per-site steps ([`function_values`]): a
 //! `kgen.param_constant` naming a function, a `pop.global_constant`'s
 //! symbols, and a `mojito.closure_make`'s callee. Each instance named is a
 //! reference of the instance, which is refused once that one is. A direct
@@ -164,7 +164,7 @@
 //! instance names, it is the `kgen.call` of the instance that value's body
 //! binds to, as upstream's call through a compile-time callee is the
 //! callee's `kgen.call` (`processCallOp`, `:913`); through any other it
-//! stays indirect. Both are decided by `mono`'s own code
+//! stays indirect. Both are decided by the shared code
 //! ([`Specializer::bind_known_callee`]). A `deinit` receiver it takes is
 //! spilled among the method-call postludes, and each generic function's
 //! value no op reads once they are minted is erased. Mojito makes the first
@@ -174,27 +174,26 @@
 //! `_REMOVED_ARG` clone, is built from that generator, imported beside the
 //! others when the program and its package hold none
 //! ([`Specializer::reduced_generator`]). Each call bound to one drops the
-//! operands its callee removed, by `mono`'s own positions
+//! operands its callee removed, by the shared positions
 //! (`drop_removed_call_arguments`, `drop_removed_arguments`), whether a
 //! direct, method, witness, indirect, or construction call. A copy of
-//! `Variant` storage naming no constructor is written as `mono`'s
-//! `expand_by_type_copies` writes it ([`by_parts`]).
+//! `Variant` storage naming no constructor is written as the copies of its
+//! alternatives' payloads ([`by_parts`]).
 //!
-//! A built instance is checked as `mono` checks one it materialized, on its
-//! body exported ([`Specializer::check_instance`]): a reached atomic
-//! ordering its op refuses fails the run, and so does a finding of the
-//! verifier's concrete mode. A failure names the instance's template, as
-//! `mono`'s does.
+//! A built instance is checked on its body exported
+//! ([`Specializer::check_instance`]): a reached atomic ordering its op
+//! refuses fails the run, and so does a finding of the verifier's concrete
+//! mode. A failure names the instance's template.
 //!
 //! Once every instance is built, each call of an instance whose declaration
 //! passes its result in a slot is rewritten to pass one, as upstream's
 //! `LowerArgConventions` rewrites a call by its concrete callee
 //! (`lower_arg_conventions::pass_result_slot`). A run that refuses no
-//! instance is exported whole and admitted by the verifier as `mono`'s
-//! output is ([`Specializer::verified_output`]).
+//! instance is exported whole and admitted by the verifier's concrete mode
+//! ([`Specializer::verified_output`]).
 //!
 //! The whole build, the generators' module and its `Context` included,
-//! runs on the deep stack `mono` runs on ([`on_elaborator_stack`]), since
+//! runs on the elaborator's deep stack ([`on_elaborator_stack`]), since
 //! parametric instances recurse through types.
 
 use std::collections::HashMap;
@@ -295,8 +294,8 @@ use mojito_types::types::{LaneMask, Ty, TyKind};
 
 use crate::native::mono::{
     Bindings, Blocker, CallFacts, CallReceiver, Closed, Construction, DirectBinding,
-    DirectReceiver, InstanceKey, MonoError, MonoErrorKind, Specializer, calls_operator_method,
-    on_elaborator_stack,
+    DirectReceiver, ElaborationCounts, InstanceKey, MonoError, MonoErrorKind, Specializer,
+    calls_operator_method, on_elaborator_stack,
 };
 
 mod by_parts;
@@ -328,17 +327,25 @@ pub struct ElaboratorOptions<'a> {
 pub struct Elaborated {
     /// The module, its body rebuilt to hold the accepted instances.
     pub module: ModuleOp,
-    /// The instance each requested entry names, as `mono` answers it.
+    /// The instance each requested entry names.
     pub entries: HashMap<String, String>,
     /// Each accepted instance and its template, in demand order.
     pub instances: Vec<(String, String)>,
     /// Each construct an instance was refused for, in demand order.
     pub refusals: Vec<Refusal>,
     /// The standard output the compile-time applications wrote, in the
-    /// order they ran, as `mono`'s `SpecializedProgram` holds it.
+    /// order they ran.
     pub compile_time_output: String,
     /// The standard error the compile-time applications wrote.
     pub compile_time_stderr: String,
+    /// Every imported package function the elaboration looked up, in
+    /// package order: the package bodies an artifact of the program carries
+    /// beside its own, since an elaboration of that artifact looks up no
+    /// others.
+    pub imported: Vec<String>,
+    /// What the elaboration multiplied, counted over the rebuilt module
+    /// when no instance was refused.
+    pub counts: ElaborationCounts,
 }
 
 impl Elaborated {
@@ -347,9 +354,9 @@ impl Elaborated {
     ///
     /// # Errors
     ///
-    /// The first refusal, as `mono` reports a construct it does not
-    /// instantiate, naming the instance's template: one refused for a
-    /// construct of its own before one refused for its callee's.
+    /// The first refusal, as an unsupported construct naming the
+    /// instance's template: one refused for a construct of its own before
+    /// one refused for its callee's.
     pub fn whole(self) -> Result<Self, MonoError> {
         let first = self
             .refusals
@@ -405,16 +412,16 @@ pub enum Construct {
     /// literals, a receiver of no nominal type, a method with no body, or
     /// a result adapter's postlude that opens or enters an arm.
     MethodCallShape,
-    /// A `kgen.call_indirect` through a function value `mono` reaches
+    /// A `kgen.call_indirect` through a function value reached
     /// through a copy, a variable, or a generic allocation, or kept
     /// indirect binding a parameter that is no origin, which no program
     /// reaches.
     CallIndirect,
     /// A `mojito.drop_reg` of an owned value whose type names no destructor
-    /// and whose death runs code, which `mono` would destroy by its parts
+    /// and whose death runs code, which would be destroyed by its parts
     /// and no corpus program reaches.
     DropByParts,
-    /// A `mojito.variant_copy`, which `mono` copies by its alternatives.
+    /// A `mojito.variant_copy`, a copy by the value's alternatives.
     VariantCopy,
     /// A `mojito.field_get` reading a value parameter of its receiver's
     /// struct.
@@ -503,9 +510,9 @@ impl fmt::Display for Construct {
     }
 }
 
-/// Elaborate the program `generators` holds from `entries`, as
-/// `mono::specialize_importing` elaborates `program`, the MIR it was
-/// imported from, against `package`, as `options` ask.
+/// Elaborate the program `generators` holds from `entries`, over
+/// `program`, the MIR it was imported from, against `package`, as
+/// `options` ask.
 ///
 /// `locate` places the spans and call sites of the generators it
 /// imports. With `place`, a reader's placement of a span, each generator
@@ -515,11 +522,10 @@ impl fmt::Display for Construct {
 ///
 /// # Errors
 ///
-/// Every failure `mono` raises in the code the two share: an entry with
-/// no body or an unbound parameter, a member its bindings disprove, an
-/// instance past the budget, a colliding symbol, a call that does not
-/// bind, an instance `mono`'s checks fail, and an output the verifier
-/// refuses, each in `mono`'s words.
+/// Every failure the shared specializer raises: an entry with no body or
+/// an unbound parameter, a member its bindings disprove, an instance past
+/// the budget, a colliding symbol, a call that does not bind, an instance
+/// whose checks fail, and an output the verifier refuses.
 pub fn elaborate(
     ctx: &mut Context,
     locate: &Placing<'_>,
@@ -536,12 +542,16 @@ pub fn elaborate(
             None => GeneratorModule::new(ctx, program, locate),
         };
         drop(import);
-        let mut generators = generators.map_err(|error| MonoError {
-            kind: MonoErrorKind::Unsupported,
-            function: None,
-            construct: format!("the program does not import: {}", error.disp(ctx)),
-        })?;
-        elaborate_generators(ctx, &mut generators, program, package, entries, options)
+        let elaborated = generators
+            .map_err(|error| MonoError {
+                kind: MonoErrorKind::Unsupported,
+                function: None,
+                construct: format!("the program does not import: {}", error.disp(ctx)),
+            })
+            .and_then(|mut generators| {
+                elaborate_generators(ctx, &mut generators, program, package, entries, options)
+            });
+        undecodable_declarations(program).map_or(elaborated, Err)
     })
 }
 
@@ -596,12 +606,12 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
     found
 }
 
-/// The concrete program `module` holds once it is rebuilt, as `mono`
-/// outputs it: each instance's body and declaration, and the struct and
-/// trait declarations, importing no package.
+/// The concrete program `module` holds once it is rebuilt: each
+/// instance's body and declaration, and the struct and trait
+/// declarations, importing no package.
 ///
 /// A program no instance of which is refused is the whole elaboration,
-/// which the verifier admits as it admits `mono`'s output.
+/// which the verifier's concrete mode admits.
 ///
 /// # Errors
 ///
@@ -652,9 +662,7 @@ fn elaborate_generators(
     entries: &[String],
     options: ElaboratorOptions<'_>,
 ) -> Result<Elaborated, MonoError> {
-    let mut specializer = Specializer::new(program, options.target)
-        .importing(package)
-        .elaborating();
+    let mut specializer = Specializer::new(program, options.target).importing(package);
     let mut entry_map = HashMap::new();
     for entry in entries {
         entry_map.insert(entry.clone(), specializer.demand_entry(entry)?);
@@ -686,9 +694,12 @@ fn elaborate_generators(
         })?;
     let module = generators.module();
     let instances = rebuild_module(ctx, module, accepted, &mut refusals);
-    if refusals.is_empty() {
-        Specializer::verified_output(concrete_program(ctx, &params, module)?)?;
-    }
+    let counts = if refusals.is_empty() {
+        let output = Specializer::verified_output(concrete_program(ctx, &params, module)?)?;
+        specializer.counts(&output)
+    } else {
+        ElaborationCounts::default()
+    };
     let (compile_time_output, compile_time_stderr) = specializer.compile_time_output();
     Ok(Elaborated {
         module,
@@ -697,6 +708,8 @@ fn elaborate_generators(
         refusals,
         compile_time_output,
         compile_time_stderr,
+        imported: specializer.imported(),
+        counts,
     })
 }
 
@@ -744,8 +757,7 @@ fn build(
         references,
         ..
     } = instance;
-    // A failure is the instance's, as `mono` names its template on each
-    // failure its body's substitution raises.
+    // A failure is the instance's, naming its template.
     let made = made.map_err(|mut error| {
         error.function.get_or_insert_with(|| template.clone());
         error
@@ -893,10 +905,9 @@ struct Instantiation<'e, 'a, 's, 'g> {
     callables: HashMap<Value, String>,
 }
 
-/// A constant `mono` builds at run time, met by the walk, whose
-/// construction waits for the walk of its body or clone to end, as `mono`
-/// builds a body's after the loops it unrolls and a clone's after the
-/// loops nested in it.
+/// A constant built at run time, met by the walk, whose construction
+/// waits for the walk of its body or clone to end: a body's after the
+/// loops it unrolls and a clone's after the loops nested in it.
 struct Pending {
     constant: ParamConstantOp,
     /// The constant's closed value and the type it is read at.
@@ -904,7 +915,7 @@ struct Pending {
     bindings: Bindings,
 }
 
-/// The construction `mono` builds in place of a constant
+/// The construction built in place of a constant
 /// ([`Specializer::construct_constant`]).
 struct Built {
     constant: ParamConstantOp,
@@ -955,6 +966,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 )
                 .map(Some),
             (None, Some(bodies)) => {
+                package_body_failure(bodies, &self.template).map_or(Ok(()), Err)?;
                 self.shared
                     .generators
                     .materialize(self.ctx, bodies, &self.template)
@@ -1047,9 +1059,9 @@ impl Instantiation<'_, '_, '_, '_> {
         }
     }
 
-    /// Check the built `instance` as `mono` checks one it materialized
-    /// ([`Specializer::check_instance`]), on its body exported; one that
-    /// does not export is refused.
+    /// Check the built `instance` by the shared check
+    /// ([`Specializer::check_instance`]), on its body exported; one that does
+    /// not export is refused.
     fn check(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         match export_body(self.ctx, self.params, instance) {
             Ok((_, function, _)) => {
@@ -1064,13 +1076,12 @@ impl Instantiation<'_, '_, '_, '_> {
         }
     }
 
-    /// Record the instance's closed `declaration`, declare each struct
-    /// instance the types of `instance`'s values and its signature reach,
-    /// and demand the lifecycle members its sites run without naming them,
-    /// as `mono` discovers an instance's structs before it names its
-    /// sites: a drop tears its value down, a destroy its element, a copy or
-    /// move relocates its result, and a `kgen.variant_create` naming no
-    /// constructor copies its payload in.
+    /// Record the instance's closed `declaration`, declare each struct instance
+    /// the types of `instance`'s values and its signature reach, and demand the
+    /// lifecycle members its sites run without naming them, its structs
+    /// discovered before its sites are named: a drop tears its value down, a
+    /// destroy its element, a copy or move relocates its result, and a
+    /// `kgen.variant_create` naming no constructor copies its payload in.
     fn declare(
         &mut self,
         instance: Ptr<Operation>,
@@ -1092,8 +1103,8 @@ impl Instantiation<'_, '_, '_, '_> {
             }
         }
         let mut seen = std::collections::HashSet::new();
-        // A destroy's element seeds discovery as `mono` seeds the element
-        // its storage intrinsic names (`push_instruction_types`).
+        // A destroy's element seeds discovery, as the element its storage
+        // intrinsic names does (`push_instruction_types`).
         let destroyed: Vec<Ty> = self
             .lifecycle
             .iter()
@@ -1143,18 +1154,15 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// Lower each lifecycle op the walk met to the call of the member its
-    /// type names in the instance, as `mono` names and lowers an instance's
-    /// sites: every destroy first, in MIR's order
-    /// (`lower_instance_consumes`), then each one `mono` destroys by its
-    /// parts (`expand_by_type_drops`, [`Self::destroy_by_parts`]), then
-    /// every drop (`lower_drops`), then
-    /// every copy and move
-    /// (`lower_copies_and_moves`), then each copy constructor's call taking
-    /// a memory-only value in a register spilled (`address_copied_values`),
-    /// then each site whose member runs no code forwarded. A drop of a
-    /// register the instance ends by its parts, and a site naming a member
-    /// it cannot call, are refused.
+    /// Lower each lifecycle op the walk met to the call of the member its type
+    /// names in the instance, in turn: every destroy first, in MIR's order
+    /// (`lower_instance_consumes`), then each one destroyed by its parts
+    /// (`expand_by_type_drops`, [`Self::destroy_by_parts`]), then every drop
+    /// (`lower_drops`), then every copy and move (`lower_copies_and_moves`),
+    /// then each copy constructor's call taking a memory-only value in a
+    /// register spilled (`address_copied_values`), then each site whose member
+    /// runs no code forwarded. A drop of a register the instance ends by its
+    /// parts, and a site naming a member it cannot call, are refused.
     fn lower_lifecycle(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         let declarations = MirDeclarations::default();
         let types = TrivialTypes::new(declarations);
@@ -1212,8 +1220,7 @@ impl Instantiation<'_, '_, '_, '_> {
         self.destroy_by_parts(&mut rewriter, by_parts)?;
         // A copy of `Variant` storage naming no constructor whose copy runs
         // code copies its payload by the constructor each alternative
-        // names, in MIR's order, where `mono`'s `expand_by_type_copies`
-        // does.
+        // names, in MIR's order, as `expand_by_type_copies` does.
         let (mut copies, named): (Vec<_>, Vec<_>) =
             named.into_iter().partition(|(site, ty, member)| {
                 member.is_none()
@@ -1294,10 +1301,10 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// The type of the value the lifecycle op `site` copies, moves, drops,
-    /// or destroys, and the member that runs on it, as `mono` names a site:
-    /// a copy's or move's result type, a drop's operand type, a destroy's
-    /// witness type, and the payload a `kgen.variant_create` moves in.
+    /// The type of the value the lifecycle op `site` copies, moves, drops, or
+    /// destroys, and the member that runs on it: a copy's or move's result
+    /// type, a drop's operand type, a destroy's witness type, and the payload a
+    /// `kgen.variant_create` moves in.
     fn lifecycle_site(&mut self, site: Ptr<Operation>) -> Option<(Ty, &'static str)> {
         if let Some(call) = Operation::get_op::<CallParamOp>(site, self.ctx) {
             let element = call.callee(self.ctx).map(|witness| witness.type_value);
@@ -1338,12 +1345,11 @@ impl Instantiation<'_, '_, '_, '_> {
         }
     }
 
-    /// Lower the destroy `call` of an element of `ty` naming `destructor`,
-    /// or none, as `mono`'s `lower_instance_consumes` decides it
-    /// ([`Specializer::destroy_lowering`]): the destructor's call, `none`,
-    /// or the element read and dropped, its drop lowered as any other
-    /// naming no destructor. One `mono` destroys by its parts joins
-    /// `by_parts`, destroyed once every destroy is lowered
+    /// Lower the destroy `call` of an element of `ty` naming `destructor`, or
+    /// none, by the shared decision ([`Specializer::destroy_lowering`]): the
+    /// destructor's call, `none`, or the element read and dropped, its drop
+    /// lowered as any other naming no destructor. One destroyed by its parts
+    /// joins `by_parts`, destroyed once every destroy is lowered
     /// ([`Self::destroy_by_parts`]).
     fn lower_destroy_site(
         &mut self,
@@ -1389,8 +1395,8 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// Lower the `mojito.drop_reg` `drop` of a value of `ty`: the call of
     /// its `destructor`, or nothing where its death runs no code; a death
-    /// `mono` ends by the value's parts, which no corpus program reaches,
-    /// is refused.
+    /// that ends by the value's parts, which no corpus program reaches, is
+    /// refused.
     fn lower_drop_site(
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
@@ -1420,8 +1426,7 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Spill the value each copy constructor's call of `instance` takes in
-    /// a register of a memory-only type that is no reference, as `mono`'s
-    /// `address_copied_values` does.
+    /// a register of a memory-only type that is no reference.
     fn address_copied_values(
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
@@ -1464,10 +1469,9 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Mint the index constant of each destroy through `Deinitable`'s
-    /// witness `instance` holds, in MIR's order, as `mono` folds each at
-    /// template time (`fold_destroy_witnesses`) before it elaborates
-    /// anything: the constants take the registers right past the
-    /// template's, and every register the walk counts follows them.
+    /// witness `instance` holds, in MIR's order, before the walk: the
+    /// constants take the registers right past the template's, and every
+    /// register the walk counts follows them.
     fn fold_destroy_witnesses(&mut self, instance: Ptr<Operation>) {
         let calls: Vec<CallParamOp> = mir_ordered_ops(self.ctx, instance)
             .into_iter()
@@ -1523,11 +1527,11 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// Judge and erase every `kgen.rebind` of `instance` once its walk has
     /// closed every type, as upstream's `processRebindOp`
-    /// (`Elaborator.cpp:235`) and `mono`'s `discharge_rebinds` do, after the
-    /// loops are unrolled and before the instance's own constructions are
-    /// minted: the values the rewrite mints take the registers past the
-    /// instance's. A mismatch fails the run in the pin's words, as `mono`
-    /// fails it; a shape no program reaches is refused.
+    /// (`Elaborator.cpp:235`) does, after the loops are unrolled and before
+    /// the instance's own constructions are minted: the values the rewrite
+    /// mints take the registers past the instance's. A mismatch fails the
+    /// run in the pin's words ([`Specializer::rebind_mismatch`]); a shape no
+    /// program reaches is refused.
     fn discharge_rebinds(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         self.prime_registers(instance);
         let declarations = MirDeclarations::default();
@@ -1556,11 +1560,10 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Check each lane gather of `instance` once its types are concrete, in
-    /// MIR's order, as `mono` checks them when it closes the instance's lane
-    /// masks (`close_lane_masks`) and the pin's verifier checks them: a
-    /// two-operand `pop.simd_shuffle` with a known mask, and a
-    /// `pop.array_get` or `pop.array_replace` with a known index. A broken
-    /// bound fails the run in `mono`'s words.
+    /// MIR's order, as the pin's verifier checks them: a two-operand
+    /// `pop.simd_shuffle` with a known mask, and a `pop.array_get` or
+    /// `pop.array_replace` with a known index. A broken bound fails the run
+    /// ([`Specializer::check_shuffle`], [`Specializer::check_array_index`]).
     fn check_lane_gathers(&self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         let ctx = &*self.ctx;
         let ty = |value: Value| export_type(ctx, self.params, value.get_type(ctx)).ok();
@@ -1614,16 +1617,15 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// Walk the ops of `block`: close each block argument's and each
-    /// result's type under `bindings`, then process the op by its kind:
-    /// close a parameter constant, decide an assertion, bind a direct call,
-    /// decide a `comptime if` and splice its taken arm
-    /// ([`Self::process_comptime_if`]), and refuse each other construct.
-    /// The walk ends where a taken arm leaves the block. A refused op's
-    /// regions are not walked, since `mono` elaborates them only once it
-    /// has decided the op (each iteration of a `comptime for`), nor is what
-    /// follows a refused compile-time op one of whose regions may leave the
-    /// block.
+    /// Walk the ops of `block`: close each block argument's and each result's
+    /// type under `bindings`, then process the op by its kind: close a
+    /// parameter constant, decide an assertion, bind a direct call, decide a
+    /// `comptime if` and splice its taken arm ([`Self::process_comptime_if`]),
+    /// and refuse each other construct. The walk ends where a taken arm leaves
+    /// the block. A refused op's regions are not walked, since they are
+    /// elaborated only once the op is decided (each iteration of a
+    /// `comptime for`), nor is what follows a refused compile-time op one of
+    /// whose regions may leave the block.
     fn walk_block(&mut self, block: Ptr<BasicBlock>, bindings: &Bindings) -> Result<(), MonoError> {
         let arguments: Vec<Value> = block.deref(self.ctx).arguments().collect();
         for argument in arguments {
@@ -1705,17 +1707,16 @@ impl Instantiation<'_, '_, '_, '_> {
         self.walk(op, bindings)
     }
 
-    /// Decide the `comptime if` `op` under `bindings` and splice its taken
-    /// arm where it stood, as upstream's `processComptimeIfOp`
-    /// (`Elaborator.cpp:1084`) and `mono`'s `select.rs` do: the first
-    /// condition that holds picks its arm, else the `else` region; the
-    /// arm's ops are walked, then moved before `op`. An arm ending in
-    /// `hlcf.comptime_yield` gives the op's results its values; one ending
-    /// in any other terminator ends the block, whose ops after `op` go,
-    /// their assertions decided first ([`dead_tail_asserts`]), as `mono`
-    /// still judges them. A condition only running an application decides
-    /// is refused when its fragment reaches a refused instance, its arms
-    /// unwalked. Whether the block goes on past `op`.
+    /// Decide the `comptime if` `op` under `bindings` and splice its taken arm
+    /// where it stood, as upstream's `processComptimeIfOp`
+    /// (`Elaborator.cpp:1084`) does: the first condition that holds picks its
+    /// arm, else the `else` region; the arm's ops are walked, then moved before
+    /// `op`. An arm ending in `hlcf.comptime_yield` gives the op's results its
+    /// values; one ending in any other terminator ends the block, whose ops
+    /// after `op` go, their assertions decided first ([`dead_tail_asserts`]),
+    /// since the instance still judges them. A condition only running an
+    /// application decides is refused when its fragment reaches a refused
+    /// instance, its arms unwalked. Whether the block goes on past `op`.
     fn process_comptime_if(
         &mut self,
         op: ComptimeIfOp,
@@ -1784,8 +1785,8 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Count the registers a construction mints from the instance's body
-    /// before a splice drops a region, as `mono` mints them past the
-    /// registers of its template, untaken arms included.
+    /// before a splice drops a region, so they follow the registers of its
+    /// template, untaken arms included.
     fn prime_registers(&mut self, op: Ptr<Operation>) {
         if self.next_register.is_some() {
             return;
@@ -1810,11 +1811,11 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// The type `handle` closes to under `bindings`, as `mono` substitutes
-    /// every type a body holds, a compile-time application it applies run
+    /// The type `handle` closes to under `bindings`
+    /// ([`Specializer::close_type`]), a compile-time application it applies run
     /// ([`Self::answered`]), or its refusal: a substitution that fails, an
-    /// application whose fragment reaches a refused instance, or a closed
-    /// type the dialects do not import.
+    /// application whose fragment reaches a refused instance, or a closed type
+    /// the dialects do not import.
     fn close_handle(
         &mut self,
         handle: TypeHandle,
@@ -1855,12 +1856,12 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// Close the `kgen.param_constant` `constant`'s value under `bindings`
     /// and retype its result by it, as upstream's `processParamConstantOp`
-    /// does (`Elaborator.cpp:649`): `mono`'s answer for it, a compile-time
-    /// application it applies run ([`Self::answered`]), or the refusal of
-    /// one whose fragment reaches a refused instance, or of one the
-    /// instance leaves open. A value `mono` builds at run time is its construction
-    /// instead ([`Self::construct_constant`]). Whether it closed to a
-    /// constant.
+    /// does (`Elaborator.cpp:649`): the shared answer for it
+    /// ([`Specializer::close_constant`]), a compile-time application it
+    /// applies run ([`Self::answered`]), or the refusal of one whose
+    /// fragment reaches a refused instance, or of one the instance leaves
+    /// open. A value built at run time is its construction instead
+    /// ([`Self::construct_constant`]). Whether it closed to a constant.
     fn process_constant(
         &mut self,
         constant: ParamConstantOp,
@@ -1942,9 +1943,9 @@ impl Instantiation<'_, '_, '_, '_> {
         }
     }
 
-    /// Mint each of the constructions `pending` in turn, as `mono` builds a
-    /// reflected name list read at an `Array`
-    /// ([`Specializer::construct_constant`]) once the walk of the body or
+    /// Mint each of the constructions `pending` in turn, each a reflected
+    /// name list read at an `Array`
+    /// ([`Specializer::construct_constant`]), once the walk of the body or
     /// clone that holds it ends: over registers past the instance's count,
     /// each call it makes bound and its instance demanded. Its ops replace
     /// the constant once the instance's walk ends
@@ -2010,11 +2011,10 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// Build each construction the walk met in place of its constant, as
-    /// `mono` builds it: its ops imported before the constant, each at the
-    /// constant's location and the constant's register's span on the value
-    /// defining it, each call naming the instance it binds, and every use
-    /// of the constant that value's.
+    /// Build each construction the walk met in place of its constant: its ops
+    /// imported before the constant, each at the constant's location and the
+    /// constant's register's span on the value defining it, each call naming
+    /// the instance it binds, and every use of the constant that value's.
     fn build_constructions(&mut self) {
         for built in std::mem::take(&mut self.constructions) {
             let op = built.constant.get_operation();
@@ -2098,7 +2098,7 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Close the `pop.simd_shuffle` `shuffle`'s mask under `bindings` to
-    /// its lanes, as `mono` closes a lane mask, a compile-time application
+    /// its lanes ([`Specializer::close_mask`]), a compile-time application
     /// it applies run, or refuse it. Whether it closed.
     fn process_shuffle(
         &mut self,
@@ -2327,8 +2327,8 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(op)
     }
 
-    /// Bind the direct call `call` and name the instance it demands, as
-    /// `mono`'s `call` rewrite does, or refuse it by what it holds.
+    /// Bind the direct call `call` and name the instance it demands
+    /// ([`Specializer::bind_direct_call`]), or refuse it by what it holds.
     fn bind_call(&mut self, call: CallOp, bindings: &Bindings) -> Result<(), MonoError> {
         let ctx = &*self.ctx;
         let (Some(callee), Some(gap)) = (call.callee(ctx), call.gap(ctx)) else {
@@ -2371,8 +2371,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 return Ok(());
             }
         };
-        // A binding reads the call's facts as the instance closes them,
-        // which `mono` does before it binds.
+        // A binding reads the call's facts as the instance closes them.
         let template = self.template.clone();
         let facts = match self.answered(|specializer| {
             specializer.close_call_facts(&template, &callee.symbol, facts.clone(), bindings)
@@ -2387,9 +2386,8 @@ impl Instantiation<'_, '_, '_, '_> {
             }
         };
         // A body nested in a `comptime for`'s region is named under the
-        // clone's iteration, as `mono` names each region copy's calls; any
-        // other callee, a body nested in this one among them, binds under
-        // the instance.
+        // clone's iteration; any other callee, a body nested in this one
+        // among them, binds under the instance.
         let binding = self.answered(|specializer| {
             let binding =
                 match specializer.bind_region_call(&template, &callee.symbol, &facts, bindings)? {
@@ -2436,10 +2434,9 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Make `call`, of the generator without the unused arguments of its
-    /// template `target`, pass no operand for them, as `mono` drops them
-    /// from each call of it ([`Specializer::drop_removed_call_arguments`]),
-    /// as upstream's `RemoveUnusedParams` rewrote it. What computed them
-    /// stays, as it stays in `mono`'s instance.
+    /// template `target`, pass no operand for them, at the shared positions
+    /// ([`Specializer::drop_removed_call_arguments`]), as upstream's
+    /// `RemoveUnusedParams` rewrote it. What computed them stays.
     fn drop_removed_call_operands(&self, call: CallOp, target: &str) {
         let ctx = &*self.ctx;
         let Some(callee) = call.callee(ctx) else {
@@ -2457,7 +2454,7 @@ impl Instantiation<'_, '_, '_, '_> {
         call.drop_arguments(ctx, &dropped, callee.signature);
     }
 
-    /// Export what `mono`'s binding reads of a call.
+    /// Export what the shared call binding reads of a call.
     fn call_facts(
         &self,
         receiver: Option<(Value, bool)>,
@@ -2492,7 +2489,7 @@ impl Instantiation<'_, '_, '_, '_> {
     /// compile-time application once its processor has run, as upstream's
     /// `processGenericOp` concretizes every attribute an op holds
     /// (`Elaborator.cpp:327`): a `kgen.param_expr` that is not closed or
-    /// applies a function is closed as `mono` closes the op's property
+    /// applies a function is closed by the shared code
     /// ([`Specializer::close_attribute`]) and set back by the op's own
     /// rule, each compile-time application it applies run. One whose
     /// fragment reaches a refused instance, one left open, one no rule sets
@@ -2602,9 +2599,10 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// Check the LLVM intrinsic `call` names once its name is closed, as
-    /// `mono` checks it; one that spreads a pack is checked once it takes
-    /// the pack's elements ([`Self::expand_pack_spreads`]).
+    /// Check the LLVM intrinsic `call` names once its name is closed
+    /// ([`Specializer::decide_llvm_intrinsic`]); one that spreads a pack is
+    /// checked once it takes the pack's elements
+    /// ([`Self::expand_pack_spreads`]).
     fn check_intrinsic(&self, call: CallLlvmIntrinsicOp) -> Result<(), MonoError> {
         if call.spread(self.ctx).is_some() {
             return Ok(());
@@ -2632,12 +2630,11 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Close the property constant of `op` an instance answers as a value,
-    /// as `mono`'s `close_property` closes a `pop.array_get`'s, a
-    /// `pop.array_replace`'s, or a `kgen.struct_extract`'s index and a
-    /// `kgen.source_loc`'s inline count:
-    /// a parameter expression, closed or not, is set back as the value it
-    /// evaluates to. Answers the property's key, which no other rule
-    /// closes, when `op` has one.
+    /// a `pop.array_get`'s, a `pop.array_replace`'s, or a
+    /// `kgen.struct_extract`'s index and a `kgen.source_loc`'s inline count
+    /// ([`Specializer::close_attribute`]): a parameter expression, closed
+    /// or not, is set back as the value it evaluates to. Answers the
+    /// property's key, which no other rule closes, when `op` has one.
     fn process_property(
         &mut self,
         op: Ptr<Operation>,
@@ -2706,7 +2703,7 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Refuse a `mojito.field_get` that reads a value parameter of its
-    /// receiver's struct, which `mono` folds to the instance's constant.
+    /// receiver's struct.
     fn check_field_get(&mut self, field_get: FieldGetOp) {
         let ctx = &*self.ctx;
         let op = field_get.get_operation().deref(ctx);
@@ -2968,12 +2965,10 @@ fn refuse_callers_of_refused(
     }
 }
 
-/// Locate each op of `imported`, the construction standing for `op`, at
-/// `op`'s location, as `mono` locates the instructions it splices in for
-/// one: the value standing for `op`'s result, when `kept` pairs them,
-/// keeps that result's span, and every other value has none. An op the
-/// regions of an imported op hold takes its enclosing op's location, as
-/// `mono` locates an op it builds with its regions (`MirOp::located`).
+/// Locate each op of `imported`, the construction standing for `op`, at `op`'s
+/// location: the value standing for `op`'s result, when `kept` pairs them,
+/// keeps that result's span, and every other value has none. An op the regions
+/// of an imported op hold takes its enclosing op's location.
 fn locate_imported(
     ctx: &Context,
     imported: &[Ptr<Operation>],
@@ -3070,14 +3065,12 @@ fn may_leave(ctx: &Context, op: Ptr<Operation>) -> bool {
     })
 }
 
-/// The assertions of the ops after `op` in its block, which a taken arm
-/// that leaves drops and the instance still judges, as `mono`'s
-/// `tail_asserts` (`select.rs`) collects them: those of the tail and of
-/// its runtime regions, never those under a `comptime if` or
-/// `comptime for` it holds, which are never elaborated, nor those of a
-/// callee `inline-parametric` spliced into it ([`ParamAssertOp::spliced`],
-/// or under its `inlined_cf_scope` loop), nor one standing for a `pop`
-/// operation's verifier
+/// The assertions of the ops after `op` in its block, which a taken arm that
+/// leaves drops and the instance still judges: those of the tail and of its
+/// runtime regions, never those under a `comptime if` or `comptime for` it
+/// holds, which are never elaborated, nor those of a callee `inline-parametric`
+/// spliced into it ([`ParamAssertOp::spliced`], or under its `inlined_cf_scope`
+/// loop), nor one standing for a `pop` operation's verifier
 /// ([`mojito_types::types::is_operand_verification_message`]).
 fn dead_tail_asserts(
     ctx: &Context,
@@ -3329,7 +3322,7 @@ fn classify_constant(
 
 /// What the elaborator makes of the `pop.global_constant` `op`: its value
 /// closes as any op's attributes do, and a closed one naming a function
-/// names each symbol's instance, as `mono` respells it.
+/// names each symbol's instance.
 fn classify_global_constant(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
     let global = Operation::get_op::<GlobalConstantOp>(op, ctx);
     let names_function = global
@@ -3342,7 +3335,7 @@ fn classify_global_constant(ctx: &Context, params: &ExportContext, op: Ptr<Opera
     }
 }
 
-/// Whether the value `k` names a function, a symbol `mono` respells as the
+/// Whether the value `k` names a function, a symbol respelled as the
 /// instance it names.
 fn names_function(k: &Const) -> bool {
     match k {
@@ -3352,8 +3345,8 @@ fn names_function(k: &Const) -> bool {
     }
 }
 
-/// The ops selecting a variant's alternative by an `index` `mono` closes
-/// as a variant index ([`Specializer::close_variant_index`]).
+/// The ops selecting a variant's alternative by an `index` closed as a
+/// variant index ([`Specializer::close_variant_index`]).
 const VARIANT_INDEXED: [&str; 6] = [
     "kgen.variant_create",
     "kgen.variant_is",
@@ -3472,7 +3465,7 @@ fn same_operand_type(ctx: &Context, site: Ptr<Operation>) -> bool {
 }
 
 /// Whether an operand of the `pop` or `index` op `op` is a struct that is
-/// no pointer, whose operator `mono` makes its method's call.
+/// no pointer, whose operator becomes its method's call.
 fn operates_on_struct(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> bool {
     let types: Vec<TypeHandle> = op
         .deref(ctx)
@@ -3482,6 +3475,39 @@ fn operates_on_struct(ctx: &Context, params: &ExportContext, op: Ptr<Operation>)
     types
         .into_iter()
         .any(|ty| export_type(ctx, params, ty).is_ok_and(|ty| calls_operator_method(&ty)))
+}
+
+/// The failure of a package declaration the elaboration of `program`
+/// reached that does not decode: a miss to every lookup that reached it, so
+/// it outranks whatever that miss made the elaboration conclude, an
+/// import's failure and an instance's refusal included.
+fn undecodable_declarations(program: &MirProgram) -> Option<MonoError> {
+    let failures = program
+        .declarations
+        .imported
+        .as_ref()
+        .map_or_default(mojito_mir::mir::link::ImportedDeclarations::failures);
+    (!failures.is_empty()).then(|| MonoError {
+        kind: MonoErrorKind::Decode,
+        function: None,
+        construct: failures.join("; "),
+    })
+}
+
+/// The failure of the package body `template` when the elaboration
+/// reaches it: a package declaration its lowering reached that does not
+/// decode, which outranks the symptoms its miss caused, then its finish's
+/// and the verifier's findings.
+fn package_body_failure(bodies: &PackageBodies, template: &str) -> Option<MonoError> {
+    let failure = |kind, findings: &[String]| {
+        (!findings.is_empty()).then(|| MonoError {
+            kind,
+            function: Some(template.to_string()),
+            construct: findings.join("; "),
+        })
+    };
+    failure(MonoErrorKind::Decode, bodies.reached(template))
+        .or_else(|| failure(MonoErrorKind::Verify, bodies.findings(template)))
 }
 
 #[cfg(test)]

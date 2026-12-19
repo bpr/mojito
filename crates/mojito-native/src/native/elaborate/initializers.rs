@@ -1,18 +1,17 @@
 //! The elaborator's initializer witnesses: a `kgen.call_param` of an
 //! initializer's witness, which takes no receiver (`T()`, `Ts[i]()`,
-//! `T(copy=x)`), folded into the bound type's construction by the code
-//! `mono` folds it with ([`Specializer::construct_initializer`]): a
-//! scalar's zero, the `kgen.call` of the member the conformance records,
-//! or a value copy, reading an addressed source first.
+//! `T(copy=x)`), folded into the bound type's construction by the shared
+//! specializer's code ([`Specializer::construct_initializer`]): a scalar's
+//! zero, the `kgen.call` of the member the conformance records, or a value
+//! copy, reading an addressed source first.
 //!
-//! The fold runs where `mono`'s does, whose text each instance is checked
-//! against: once before the walk, over the whole body, for every call the
-//! instance's bindings close, its reads numbered past the template's
+//! The fold runs once before the walk, over the whole body, for every call
+//! the instance's bindings close, its reads numbered past the template's
 //! registers and the destroy constants, untaken arms and `comptime for`
 //! bodies included; then once per `comptime for` clone, after its walk and
 //! before its constructions are minted, for each call its iteration closes.
-//! A call left unfolded fails the run in `mono`'s words. Upstream instead
-//! concretizes the call where `processCallOp` reaches it
+//! A call left unfolded fails the run ([`Specializer::unconstructed`]).
+//! Upstream instead concretizes the call where `processCallOp` reaches it
 //! (`Elaborator.cpp:913`), making it the `kgen.call` of the witness's member
 //! (`KGENOps.cpp:769`), a scalar's `__init__` among them (R3324).
 
@@ -37,10 +36,9 @@ use crate::native::mono::{Bindings, InitializerSite, MonoError, Specializer};
 
 impl Instantiation<'_, '_, '_, '_> {
     /// Fold each initializer witness call of `instance` that `bindings`
-    /// close, in MIR's order, before the walk, as `mono` folds each at
-    /// template time (`default_construct_parameters`): the reads take the
-    /// registers past the template's and the destroy constants, and every
-    /// register the walk counts follows them. The walk then meets the
+    /// close, in MIR's order, before the walk: the reads take the registers
+    /// past the template's and the destroy constants, and every register the
+    /// walk counts follows them. The walk then meets the
     /// imported ops as it meets any of the template's.
     pub(super) fn fold_initializers(
         &mut self,
@@ -64,10 +62,10 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Fold each initializer witness call a clone's walk met under its
-    /// iteration's bindings, as `mono` folds a clone's once its nested
-    /// loops are unrolled: the reads count from the instance's running
-    /// count, each member call is bound and its instance demanded, and each
-    /// value copy joins the lifecycle sites where the call stood.
+    /// iteration's bindings, once its nested loops are unrolled: the reads
+    /// count from the instance's running count, each member call is bound
+    /// and its instance demanded, and each value copy joins the lifecycle
+    /// sites where the call stood.
     pub(super) fn fold_clone_initializers(
         &mut self,
         pending: Vec<PendingInitializer>,
@@ -92,8 +90,7 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Fail the run on the first initializer witness call `instance` still
-    /// holds once its walk ends, as `mono` rejects a call no fold closed
-    /// (`reject_unconstructed`).
+    /// holds once its walk ends ([`Specializer::unconstructed`]).
     pub(super) fn reject_unconstructed(&self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         let left = mir_ordered_ops(self.ctx, instance)
             .into_iter()
@@ -105,9 +102,10 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// Fold the initializer witness `call` under `bindings` into the
-    /// construction `mono` builds for it, a read counting from `first`: its
-    /// ops imported before `call` at its location, `call`'s result replaced
-    /// by the value they define, and `call` erased. The ops and the
+    /// construction [`Specializer::construct_initializer`] builds for it, a
+    /// read counting from `first`: its ops imported before `call` at its
+    /// location, `call`'s result replaced by the value they define, and
+    /// `call` erased. The ops and the
     /// register count past them; `None` while the call stays open, or once
     /// it is refused.
     fn construct_at(
@@ -185,7 +183,7 @@ impl Instantiation<'_, '_, '_, '_> {
         }))
     }
 
-    /// What `mono` folds of the initializer witness `call`, as its body
+    /// What the fold reads of the initializer witness `call`, as its body
     /// holds it; the detail of what does not export.
     fn fold_site(&self, call: CallParamOp) -> Result<FoldSite, String> {
         let ctx = &*self.ctx;
@@ -230,7 +228,7 @@ struct Folded {
     n_regs: u32,
 }
 
-/// An initializer witness call as `mono` folds it, its registers and
+/// An initializer witness call as the fold reads it, its registers and
 /// types as the body holds them.
 struct FoldSite {
     witness: MirWitness,

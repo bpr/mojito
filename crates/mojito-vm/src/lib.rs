@@ -1,15 +1,10 @@
 //! The register VM: the sole runtime and executable semantic oracle, plus the
 //! statically dispatched `Backend` enum. It runs the elaborator's verified
-//! concrete output as its loader lays it out: the elaborator's finished
-//! `kgen.func` ops, or, behind `--vm-input mir`, concrete MIR.
+//! concrete output, its finished `kgen.func` ops, as its loader lays them
+//! out.
 
 pub mod backend;
 pub mod crossing;
 pub mod runtime;
 
 mod machine;
-
-/// The VM's loader of `kgen.func` ops, beside its loader of MIR.
-pub mod dialect {
-    pub use crate::machine::dialect::{LoadComparison, compare_loads};
-}

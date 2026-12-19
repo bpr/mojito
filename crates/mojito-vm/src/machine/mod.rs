@@ -1,9 +1,9 @@
 //! The register VM: a concrete program interpreted over an emulated byte
 //! address space at the native data layout, as upstream's elaborator runs a
 //! concrete function on its interpreter (`docs/vm-memory-plan.md`). It runs
-//! what its loaders lay out (`load.rs` over concrete MIR, `dialect.rs` over
-//! the elaborator's `kgen.func` ops), each function's ops, blocks, and
-//! region ops, and reads no MIR once a program is loaded.
+//! what its loader lays out (`dialect.rs` over the elaborator's finished
+//! `kgen.func` ops, into `load.rs`'s frames, blocks, and region ops), and
+//! reads no IR once a program is loaded.
 //!
 //! A register holds the bytes of its MIR type's layout in its frame's
 //! register block, and an op reads it through its static type, never a
@@ -31,7 +31,7 @@ use load::{
 };
 use memory::{AddressSpace, AllocationKind, Held};
 use mojito_ast::ast::InfixOp;
-use mojito_mir::mir::{LoweredMir, MirProgram, Reg};
+use mojito_mir::mir::Reg;
 use mojito_native_core::layout::LayoutCx;
 use mojito_native_core::materialize::{Image, Target};
 use mojito_native_core::rt_abi;
@@ -122,24 +122,6 @@ impl VmBackend {
     /// executable identical bytes.
     pub fn set_input_override(&mut self, bytes: Vec<u8>) {
         self.host.set_input(bytes);
-    }
-
-    /// Run lowered concrete MIR: module initialization, then `main()` when
-    /// present.
-    pub fn run_lowered(&mut self, mir: LoweredMir) -> Result<(), RuntimeError> {
-        let mir: MirProgram = mir.into_program();
-        let target = self.native_target()?;
-        let structs = mojito_mir::mir::struct_field_index(&mir.declarations);
-        let loaded = LoadedProgram::load(
-            &mir,
-            LayoutCx {
-                target: &target,
-                structs: &structs,
-            },
-        );
-        drop(mir);
-        let (toplevel, main) = (loaded.index_of("__toplevel__"), loaded.index_of("main"));
-        self.run_loaded(&loaded, &structs, toplevel, main)
     }
 
     /// The final top-level bindings: each named variable of

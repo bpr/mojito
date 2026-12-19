@@ -30,7 +30,6 @@ pub use mojito_native::native;
 pub use mojito_parser::parser;
 pub use mojito_symbol::symbol;
 pub use mojito_types::{conformance, ct, origin, param_expr, symbol_ref, types};
-pub use mojito_vm::dialect as vm_dialect;
 pub use mojito_vm::runtime;
 
 pub mod artifact;
@@ -59,8 +58,8 @@ pub use checked::{
 };
 pub use checker::{Checker, check, check_program};
 pub use compiler::{
-    CheckedSource, CompiledProgram, Compiler, CompilerError, Execution, ExecutionFailure, VmInput,
-    validate_module_scope,
+    CheckedSource, CompiledProgram, Compiler, CompilerError, Execution, ExecutionFailure,
+    FinishedProgram, finish_elaborated, validate_module_scope,
 };
 pub use comptime::{ComptimeError, elaborate};
 pub use ct::CtValue;

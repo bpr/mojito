@@ -2,17 +2,20 @@
 //!
 //! This module composes the artifact loading gate (`mir::text::load_artifact`,
 //! which parses and runs the canonical MIR semantic verifier) with the
-//! elaborator and the backend's concrete-MIR execution entry. It deliberately
-//! bypasses [`crate::compiler::Compiler`]: artifacts carry no Mojo source,
-//! imports, or checked AST — the serialized, drop-elaborated MIR is the
-//! complete program, and it is elaborated after it is loaded.
+//! elaborator and the backend's execution entry. It deliberately bypasses
+//! [`crate::compiler::Compiler`]: artifacts carry no Mojo source, imports,
+//! or checked AST — the serialized, drop-elaborated MIR is the complete
+//! program, and it is elaborated after it is loaded.
 
 use crate::analysis::ConcretePipeline;
 use crate::backend::BackendKind;
-use crate::compiler::Execution;
+use crate::compiler::{Execution, finish_elaborated};
+use crate::dialect::lowering_detail::PlacementFor;
+use crate::dialect::pliron::printable::Printable;
 use crate::mir::entry_roots;
 use crate::mir::text::{ArtifactReport, load_artifact};
-use crate::native::mono::{MonoError, specialize};
+use crate::native::elaborate::{Elaborated, ElaboratorOptions, elaborate};
+use crate::native::mono::{MonoError, MonoErrorKind};
 use crate::runtime::RuntimeError;
 use std::fmt;
 
@@ -21,54 +24,67 @@ use std::fmt;
 ///
 /// The loading gate (parse + canonical verify) is the artifact's semantic
 /// gate: the loaded program is not drop-elaborated or ownership-analyzed
-/// again. It is elaborated to concrete MIR from its entry roots, and the
-/// post-elaboration pipeline runs over that, as for a compiled source
-/// program.
+/// again, and only a body not yet lowered runs `lower-lit`. Its generators
+/// are elaborated from its entry roots as the
+/// elaborator's `kgen.func` ops, the rest of the optimizing pipeline runs
+/// over them, and the VM runs the module, as for a compiled source program.
 pub fn run_artifact(
     input: &[u8],
     source_name: impl Into<String>,
     backend: BackendKind,
 ) -> Result<Execution, ArtifactRunError> {
-    let parsed = load_artifact(input, source_name).map_err(ArtifactRunError::Load)?;
+    let mut program = load_artifact(input, source_name)
+        .map_err(ArtifactRunError::Load)?
+        .program;
+    // The elaborator imports bodies `lower-lit` has lowered; one the
+    // artifact holds unlowered is lowered as the compiler lowers its own
+    // after drop elaboration.
+    crate::analysis::lower_lit_program(&mut program);
     let target = crate::native::target::NativeTarget::host();
     let mut backend = backend
         .instantiate(target.clone())
         .map_err(ArtifactRunError::Backend)?;
-    let concrete = specialize(
-        &parsed.program,
-        &entry_roots(&parsed.program),
-        target.as_ref(),
+    let mut ctx = crate::dialect::pliron::context::Context::new();
+    crate::dialect::register(&mut ctx).map_err(|error| {
+        ArtifactRunError::Elaborate(MonoError {
+            kind: MonoErrorKind::Unsupported,
+            function: None,
+            construct: error.disp(&ctx).to_string(),
+        })
+    })?;
+    let unplaced = |_: &crate::token::SourceSpan| None;
+    let elaborated = elaborate(
+        &mut ctx,
+        &unplaced,
+        Some((&unplaced, PlacementFor::Interpreter)),
+        &program,
+        None,
+        &entry_roots(&program),
+        ElaboratorOptions {
+            target: target.as_ref(),
+            optimize_interpreter: false,
+        },
     )
-    .and_then(|concrete| {
-        concrete.rewritten(&[], |program, roots| {
-            ConcretePipeline::Optimizing.run_before_final(program, roots)
-        })
-    })
-    .and_then(|concrete| concrete.pruned(&[], crate::analysis::eliminate_elaborated_symbols))
-    .and_then(|concrete| {
-        let sources = crate::locations::SourceTexts::default();
-        concrete.rewritten(&[], |program, roots| {
-            let mut changed = ConcretePipeline::Optimizing.run_final(program, roots);
-            changed.extend(sources.resolve(&mut program.functions));
-            changed
-        })
-    })
-    .and_then(|concrete| {
-        concrete.pruned(&[], |program, roots| {
-            ConcretePipeline::Optimizing.eliminate_symbols(program, roots);
-        })
-    })
+    .and_then(Elaborated::whole)
     .map_err(ArtifactRunError::Elaborate)?;
-    let lowered = crate::mir::lower_memory(concrete.program).map_err(ArtifactRunError::Lower)?;
+    let roots: Vec<String> = elaborated.entries.values().cloned().collect();
+    finish_elaborated(
+        &mut ctx,
+        elaborated.module,
+        &roots,
+        ConcretePipeline::Optimizing,
+        &unplaced,
+    )
+    .map_err(ArtifactRunError::Elaborate)?;
     backend
-        .run_lowered(lowered)
+        .run_module(&ctx, elaborated.module, &elaborated.entries)
         .map_err(ArtifactRunError::Runtime)?;
     Ok(Execution {
         output: backend.output(),
         stderr: backend.stderr(),
         bindings: backend.bindings(),
-        compile_time_output: concrete.compile_time_output,
-        compile_time_stderr: concrete.compile_time_stderr,
+        compile_time_output: elaborated.compile_time_output,
+        compile_time_stderr: elaborated.compile_time_stderr,
     })
 }
 
@@ -85,8 +101,6 @@ pub enum ArtifactRunError {
     /// The elaborator refused to instantiate a body the artifact's entry
     /// roots reach.
     Elaborate(MonoError),
-    /// `lower-memory`'s output failed the lowered-MIR verifier.
-    Lower(Vec<String>),
     /// The artifact loaded but execution failed.
     Runtime(RuntimeError),
 }
@@ -97,7 +111,6 @@ impl fmt::Display for ArtifactRunError {
             Self::Load(report) => write!(formatter, "{report}"),
             Self::Backend(message) => write!(formatter, "{message}"),
             Self::Elaborate(error) => write!(formatter, "Elaboration error: {error}"),
-            Self::Lower(findings) => write!(formatter, "MIR error: {}", findings.join("; ")),
             Self::Runtime(error) => write!(formatter, "{error}"),
         }
     }

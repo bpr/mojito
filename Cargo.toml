@@ -178,8 +178,8 @@ harness = false
 [[test]]
 name = "dialect_test"
 
-# The census of the elaborator over `kgen.generator` ops (R3241, W1.17 of
-# docs/pliron-backend-pivot-plan.md).
+# The census of what the elaborator over `kgen.generator` ops refuses and
+# reaches (docs/pliron-backend-pivot-plan.md).
 [[example]]
 name = "elaborate_census"
 

@@ -1,19 +1,13 @@
-//! The per-instance closing of a template's lane gathers.
+//! The per-instance checks of a template's lane gathers.
 //!
-//! A `shuffle`, `slice`, or `join` whose receiver width or own compile-time
-//! arguments name a template's binders keeps its method's form of the mask
-//! in MIR. Substitution closes the form's expressions; once the instance's
-//! register types name the receiver's width, the elaborator checks the mask
-//! against the method's constraints and folds it to its lane indices, as the
-//! pin's `comptime assert`s run at instantiation. A violated constraint
-//! fails the instance.
-//!
-//! A `pop.simd.shuffle` op's mask may be known in the template, or an
-//! attribute it computes from its parameters (`_shuffle_list`'s
-//! `mask._array`), which the instance lowers to its lanes; and a width
-//! the mask is checked against may be a binder. The instance runs that part
-//! of the op's verifier, as the pin's pass manager does. So does a `pop.array.get`
-//! or `pop.array.replace` whose index or array size a binder names.
+//! A `pop.simd_shuffle`'s mask, or a width it is checked against, may be an
+//! attribute a template's binders name (`_shuffle_list`'s `mask._array`),
+//! and so may a `pop.array_get`'s or `pop.array_replace`'s index or array
+//! size. Once the instance closes them, the elaborator runs that part of the
+//! op's verifier, as the pin's pass manager does: a mask's lanes
+//! ([`mask_lanes`]) against the operands' widths ([`verify_shuffle_lanes`]),
+//! and an index against the array's size ([`verify_array_index`]). A
+//! violated check fails the instance.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -21,18 +15,6 @@ use mojito_types::types::LaneMask;
 use mojito_types::types::TyKind;
 
 impl Specializer<'_> {
-    /// Fold every lane mask the instance `function` of `template` reaches to
-    /// its indices; one the bindings leave open stays for the verifier's
-    /// concrete mode to name.
-    pub(super) fn close_lane_masks(
-        &self,
-        template: &str,
-        function: &mut MirFunction,
-    ) -> Result<(), MonoError> {
-        close_blocks(&mut function.body, &function.reg_types)
-            .map_err(|message| self.instantiation_failure(template, message))
-    }
-
     pub(super) fn instantiation_failure(&self, template: &str, message: String) -> MonoError {
         MonoError {
             kind: MonoErrorKind::Instantiation,
@@ -46,51 +28,6 @@ impl Specializer<'_> {
 pub(super) fn mask_lanes(constant: &CtValue) -> Result<Vec<usize>, String> {
     LaneMask::attribute_lanes(constant)
         .ok_or_else(|| "'pop.simd.shuffle' op expected mask to be a list of indices".to_string())
-}
-
-/// Close the masks of one block list and the regions below it; the first
-/// constraint a gather breaks is returned.
-fn close_blocks(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) -> Result<(), String> {
-    for instruction in &mut block.instrs {
-        match &mut **instruction {
-            MirInstr::SimdShuffle {
-                dest,
-                value,
-                other,
-                mask: mask @ LaneMask::Attribute(_),
-            } => {
-                let LaneMask::Attribute(attribute) = &*mask else {
-                    continue;
-                };
-                let Some(constant) = attribute.as_constant() else {
-                    continue;
-                };
-                let lanes = mask_lanes(constant)?;
-                if other.is_some() {
-                    verify_shuffle_lanes(reg_types.get(&dest.0), reg_types.get(&value.0), &lanes)?;
-                }
-                *mask = LaneMask::Known(lanes);
-            }
-            MirInstr::SimdShuffle {
-                dest,
-                value,
-                other: Some(_),
-                mask: LaneMask::Known(lanes),
-            } => verify_shuffle_lanes(reg_types.get(&dest.0), reg_types.get(&value.0), lanes)?,
-            MirInstr::ArrayGet { array, index, .. } => {
-                verify_array_index("get", reg_types.get(&array.0), index)?;
-            }
-            MirInstr::ArrayReplace { array, index, .. } => {
-                verify_array_index("replace", reg_types.get(&array.0), index)?;
-            }
-            instruction => {
-                for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-                    close_blocks(region, reg_types)?;
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Upstream's `pop.array.get` and `pop.array.replace` bound check over an

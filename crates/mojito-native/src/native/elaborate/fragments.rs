@@ -58,8 +58,8 @@ impl Instantiation<'_, '_, '_, '_> {
     ///
     /// # Errors
     ///
-    /// A fragment reaching the program's input, as `mono` refuses one, and
-    /// one the VM cannot load.
+    /// A fragment reaching the program's input, and one the VM cannot
+    /// load.
     ///
     /// [`Blocker::Fragment`]: crate::native::mono::Blocker::Fragment
     pub(super) fn answer_fragment(
@@ -178,8 +178,7 @@ impl Instantiation<'_, '_, '_, '_> {
 
 /// The input-reading function (the library `input`) the application
 /// `request` asks a fragment for reaches through its members, by every
-/// instance each one references, as `mono`'s `effectful_callee` walks the
-/// fragment's MIR: nothing feeds a compile-time read.
+/// instance each one references: nothing feeds a compile-time read.
 fn effectful_member(
     shared: &Shared<'_, '_>,
     specializer: &Specializer<'_>,

@@ -55,7 +55,6 @@ fn compile_fresh() -> NativeModule {
         sources: vec![(FIXTURE_NAME.to_string(), PROGRAM.to_string())],
         target: host_target(),
         trace_lifecycle: false,
-        lowering: native::NativeLowering::Mir,
     };
     native::compile_mir(compiled.drop_elaborated_mir(), &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)))

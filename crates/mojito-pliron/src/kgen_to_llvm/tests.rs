@@ -319,8 +319,7 @@ fn a_stack_slot_stores_and_loads_its_value() {
 }
 
 /// A load through a `pop.offset` checks the offset's pointer through the
-/// runtime's registry first, trapping on a dangling or freed one, as the
-/// MIR lowering's `guard_offset_operands` does.
+/// runtime's registry first, trapping on a dangling or freed one.
 #[test]
 fn an_access_through_an_offset_checks_its_pointer() {
     use mojito_types::mlir::PopOp;
@@ -1411,7 +1410,7 @@ fn a_multi_lane_sum_adds_vectors_through_storage() {
 
 /// A `pop.cast` of `Float32` vector lanes to `Int8` takes one `fptosi`
 /// when every lane is below `2^31` in magnitude, and otherwise each lane's
-/// saturating `i128` conversion, as `simd_cast_float_to_int_vector` does.
+/// saturating `i128` conversion.
 #[test]
 fn a_vector_float_cast_to_an_integer_guards_its_fast_path() {
     use mojito_ast::ast::Dtype;

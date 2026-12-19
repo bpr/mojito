@@ -28,16 +28,16 @@
 //! upstream has none of, then becomes an `llvm.cond_br` at the check's
 //! location, to the function's trap block for its category or on to the ops
 //! after it. A trap block calls `mjrt_trap` with the category and has no
-//! location, as no one check owns it: the MIR lowering's `trap_block`.
+//! location, as no one check owns it.
 //!
 //! Every value along an edge takes its converted type, the type converter
 //! the whole lowering shares. An aggregate converts to its storage's
 //! pointer (`docs/notes/dialect-lowering.md`, decision 4), so an edge
 //! carrying one copies its bytes into the target argument's staging
 //! storage, and the target block copies the argument into fresh storage
-//! of its own, as the MIR lowering's region carriers copy it. A `continue`
-//! that permutes its loop's arguments stays a parallel copy, and a value
-//! never aliases storage a later iteration rewrites.
+//! of its own. A `continue` that permutes its loop's arguments stays a
+//! parallel copy, and a value never aliases storage a later iteration
+//! rewrites.
 //!
 //! `hlcf.return`, `hlcf.unreachable`, and `lit.error_return`, which
 //! upstream's pass also lowers as a fallback, are lowered by

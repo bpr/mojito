@@ -1,39 +1,21 @@
 #!/usr/bin/env python3
-"""Paired measurements of what the dialects cost a compile.
+"""Paired measurements of what the dialect shadow costs a compile.
 
     scripts/bench-pliron-dialect inputs [--out target/pliron-dialect]
     scripts/bench-pliron-dialect run --bin PATH --inputs FILE --out DIRECTORY
                                      --warmup N --runs N [--jobs N]
-                                     [--comparison shadow|lowering]
 
-Two comparisons, each a pair of modes of `examples/pliron_dialect.rs`:
+The comparison is a pair of modes of `examples/pliron_dialect.rs`: a
+compile to `elaborated_mir` against the same with the dialect shadow
+(docs/notes/hlcf-dialect.md, Measurement). A sample is the whole process:
+its wall time and peak memory.
 
-- `shadow` (the default): a compile to `elaborated_mir` against the same
-  with the dialect shadow (docs/notes/hlcf-dialect.md, Measurement). A
-  sample is the whole process: its wall time and peak memory.
-- `lowering`: the MIR-to-LLVM lowering against the lowering through the
-  dialects, to a verified `llvm` dialect module: from the `LoweredMir` for
-  one, and for the other from the elaborator's module once the concrete
-  pipeline's passes have run over it (docs/notes/dialect-lowering.md,
-  Measurement). A sample is the lowering alone: its time and the most its
-  live heap grew. The whole paths around them, from the drop-elaborated
-  program both share, go to `path-samples.tsv` and `path-summary.tsv`,
-  and the same pairs' whole processes to `process-samples.tsv` and
-  `process-summary.tsv`.
-
-`inputs` freezes each comparison's two input lists (`focused-inputs.tsv`
-and `corpus-inputs.tsv`, `lowering-focused-inputs.tsv` and
-`lowering-corpus-inputs.tsv`: path, sha256, category) and writes the
-stress inputs. A focused lane is the compile benchmarks and
-`trait_defaults` repeated under distinct names, each copy's `main` its own
-`run<N>`: 16 and 64 times for the shadow, 16 and 32 for the lowering, as
-64 copies pass the elaborator's instance budget. A corpus lane is the
-focused one and every `assets/ok` fixture the comparison covers: less the
-`NOT_ROUND_TRIPPED` rows of tests/heavy/round_trip.rs for the shadow, and
-less those that do not elaborate (the owners `REFUSALS` in
-tests/heavy/dialect_path.rs names) or that the MIR-to-LLVM lowering
-refuses (`MIR_REFUSES`) or the lowering through the dialects refuses
-(`DIALECTS_REFUSE`) for the lowering.
+`inputs` freezes the two input lists (`focused-inputs.tsv` and
+`corpus-inputs.tsv`: path, sha256, category) and writes the stress
+inputs. The focused lane is the compile benchmarks and `trait_defaults`
+repeated under distinct names, each copy's `main` its own `run<N>`, 16 and
+64 times. The corpus lane is the focused one and every `assets/ok`
+fixture less the `NOT_ROUND_TRIPPED` rows of tests/heavy/round_trip.rs.
 
 `run` measures each input: one fresh child process per sample, timed and
 measured through wait4, so a peak is that input's own. Each run pairs a
@@ -48,7 +30,6 @@ Run it on a quiet machine.
 
 import argparse
 import hashlib
-import json
 import os
 import re
 import subprocess
@@ -58,22 +39,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MODES = {"shadow": ("baseline", "shadow"), "lowering": ("mir", "dialects")}
-COPIES = {"shadow": (16, 64), "lowering": (16, 32)}
+MODES = ("baseline", "shadow")
+COMPARISON = "shadow"
+COPIES = (16, 64)
 STRESS = "benchmarks/compile/trait_defaults.mojo"
 ROUND_TRIP = "tests/heavy/round_trip.rs"
-DIALECT_PATH = "tests/heavy/dialect_path.rs"
-# The fixtures the MIR-to-LLVM lowering refuses (R3217).
-MIR_REFUSES = {
-    "dunder_forwarded_argument_instances",
-    "dunder_unused_argument_instances",
-    "recursive_argument_instances",
-    "reflection_list_materialized_whole",
-    "struct_member_unread_struct_parameter_instances",
-}
-# The fixtures the lowering through the dialects refuses once they
-# elaborate, each with the open entry that owns it; a fixed one's row goes.
-DIALECTS_REFUSE = {}
 
 
 def stress(copies):
@@ -105,14 +75,9 @@ def listed(path, name):
     return dict(re.findall(r'\("([^"]+)",\s*"(R\d+)"\)', rows))
 
 
-def skipped(comparison):
-    """The `assets/ok` fixtures, by stem, `comparison` cannot cover."""
-    if comparison == "shadow":
-        return set(listed(ROUND_TRIP, "NOT_ROUND_TRIPPED"))
-    owners = set(listed(DIALECT_PATH, "REFUSALS").values())
-    rows = listed(ROUND_TRIP, "NOT_CONCRETE_ROUND_TRIPPED")
-    elaborated = {stem for stem, owner in rows.items() if owner in owners}
-    return elaborated | MIR_REFUSES | set(DIALECTS_REFUSE)
+def skipped():
+    """The `assets/ok` fixtures, by stem, the shadow cannot cover."""
+    return set(listed(ROUND_TRIP, "NOT_ROUND_TRIPPED"))
 
 
 def row(path, category):
@@ -123,31 +88,29 @@ def row(path, category):
 def freeze(arguments):
     out = Path(arguments.out)
     (ROOT / out / "stress").mkdir(parents=True, exist_ok=True)
-    for comparison in MODES:
-        prefix = "" if comparison == "shadow" else f"{comparison}-"
-        focused = {}
-        for path in sorted((ROOT / "benchmarks/compile").glob("*.mojo")):
-            focused[str(path.relative_to(ROOT))] = "benchmark"
-        for copies in COPIES[comparison]:
-            path = out / "stress" / f"trait_defaults_x{copies}.mojo"
-            (ROOT / path).write_text(stress(copies))
-            focused[str(path)] = "stress"
+    focused = {}
+    for path in sorted((ROOT / "benchmarks/compile").glob("*.mojo")):
+        focused[str(path.relative_to(ROOT))] = "benchmark"
+    for copies in COPIES:
+        path = out / "stress" / f"trait_defaults_x{copies}.mojo"
+        (ROOT / path).write_text(stress(copies))
+        focused[str(path)] = "stress"
 
-        left_out = skipped(comparison)
-        corpus = {
-            str(path.relative_to(ROOT)): "ok"
-            for path in sorted((ROOT / "assets/ok").glob("*.mojo"))
-            if path.stem not in left_out
-        }
-        corpus.update(focused)
+    left_out = skipped()
+    corpus = {
+        str(path.relative_to(ROOT)): "ok"
+        for path in sorted((ROOT / "assets/ok").glob("*.mojo"))
+        if path.stem not in left_out
+    }
+    corpus.update(focused)
 
-        header = "path\tsha256\tcategory\n"
-        for lane, inputs in (("focused", focused), ("corpus", corpus)):
-            name = f"{prefix}{lane}-inputs.tsv"
-            rows = "".join(row(path, inputs[path]) for path in sorted(inputs))
-            (ROOT / out / name).write_text(header + rows)
-            print(f"{out / name}: {len(inputs)} inputs")
-        print(f"{comparison} leaves out: {', '.join(sorted(left_out)) or 'none'}")
+    header = "path\tsha256\tcategory\n"
+    for lane, inputs in (("focused", focused), ("corpus", corpus)):
+        name = f"{lane}-inputs.tsv"
+        rows = "".join(row(path, inputs[path]) for path in sorted(inputs))
+        (ROOT / out / name).write_text(header + rows)
+        print(f"{out / name}: {len(inputs)} inputs")
+    print(f"the shadow leaves out: {', '.join(sorted(left_out)) or 'none'}")
 
 
 def measure(binary, source, mode, metrics, stderr):
@@ -168,32 +131,19 @@ def measure(binary, source, mode, metrics, stderr):
     }
 
 
-def window_sample(sample, metrics, window):
-    """`sample` with the time and heap of its metrics row's `window`
-    (`lowering` or `path`) in place of its process's."""
-    if sample["status"] != "ok":
-        return sample
-    own = json.loads(Path(metrics).read_text())
-    return sample | {
-        "wall_ns": own[f"{window}_ns"],
-        "peak_kib": own[f"{window}_heap_peak_bytes"] / 1024,
-    }
-
-
 def sample_row(source, mode, run, sample):
     return (f"{source}\t{mode}\t{run}\t{sample['wall_ns']}\t"
             f"{sample['peak_kib']}\t{sample['status']}\n")
 
 
 def measure_input(arguments, out, index, source):
-    """Every sample of one input: the compared rows, the process rows, the
-    whole-path rows, the detail rows, and whether a sample failed."""
-    raw, process, path, detail, failed = [], [], [], [], False
-    modes = MODES[arguments.comparison]
+    """Every sample of one input: the compared rows, the detail rows, and
+    whether a sample failed."""
+    raw, detail, failed = [], [], False
     for run in range(-arguments.warmup, arguments.runs):
         # Alternate which mode goes first, so neither always runs on the
         # cache the other warmed.
-        order = modes if run % 2 == 0 else modes[::-1]
+        order = MODES if run % 2 == 0 else MODES[::-1]
         for mode in order:
             tag = f"{index:04d}.{mode}.{run}"
             metrics = str(out / "metrics" / f"{tag}.jsonl")
@@ -203,28 +153,22 @@ def measure_input(arguments, out, index, source):
             failed |= sample["status"] != "ok"
             if run < 0:
                 continue
-            compared = sample
-            if arguments.comparison == "lowering":
-                compared = window_sample(sample, metrics, "lowering")
-                path.append(sample_row(
-                    source, mode, run, window_sample(sample, metrics, "path")))
-            raw.append(sample_row(source, mode, run, compared))
-            process.append(sample_row(source, mode, run, sample))
+            raw.append(sample_row(source, mode, run, sample))
             detail.append(
                 f"{source}\t{mode}\t{run}\t{sample['wall_ns']}\t"
                 f"{sample['user_ns']}\t{sample['sys_ns']}\t"
                 f"{sample['peak_kib']}\t{sample['status']}\n")
-    return raw, process, path, detail, failed
+    return raw, detail, failed
 
 
-def summarize(arguments, out, prefix, rows):
+def summarize(arguments, out, rows):
     """Write `rows` as raw samples and their summary, and return it."""
-    samples = out / f"{prefix}samples.tsv"
+    samples = out / "samples.tsv"
     samples.write_text("input\tmode\trun\twall_ns\tpeak_kib\tstatus\n" + "".join(rows))
     summary = subprocess.run(
-        [arguments.bin, "--summarize", str(samples), "--comparison", arguments.comparison],
+        [arguments.bin, "--summarize", str(samples), "--comparison", COMPARISON],
         check=True, capture_output=True, text=True).stdout
-    (out / f"{prefix}summary.tsv").write_text(summary)
+    (out / "summary.tsv").write_text(summary)
     return summary
 
 
@@ -260,13 +204,8 @@ def bench(arguments):
     failed = [source for source, (*_, bad) in zip(inputs, results) if bad]
     (out / "samples-detail.tsv").write_text(
         "input\tmode\trun\twall_ns\tuser_ns\tsys_ns\tpeak_kib\tstatus\n"
-        + "".join(line for *_, detail, _ in results for line in detail))
-    if arguments.comparison == "lowering":
-        summarize(arguments, out, "process-",
-                  [line for _, process, *_ in results for line in process])
-        summarize(arguments, out, "path-",
-                  [line for _, _, path, *_ in results for line in path])
-    print(summarize(arguments, out, "", [line for raw, *_ in results for line in raw]), end="")
+        + "".join(line for _, detail, _ in results for line in detail))
+    print(summarize(arguments, out, [line for raw, *_ in results for line in raw]), end="")
     if failed:
         sys.exit(f"{len(failed)} inputs failed a sample ({failed[0]} first): "
                  "coverage is incomplete, and no verdict follows")
@@ -284,7 +223,6 @@ def main():
     run.add_argument("--warmup", type=int, required=True)
     run.add_argument("--runs", type=int, required=True)
     run.add_argument("--jobs", type=int, default=1)
-    run.add_argument("--comparison", choices=MODES, default="shadow")
     arguments = parser.parse_args()
     if arguments.command == "inputs":
         freeze(arguments)

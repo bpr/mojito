@@ -16,8 +16,7 @@ use mojito::backend::pliron::kgen_to_llvm::lower_pop_to_llvm::LowerPopToLlvmPass
 use mojito::backend::pliron::kgen_to_llvm::type_converter::TypeConverter;
 use mojito::backend::pliron::kgen_to_llvm::{finish_staged, lower_to_llvm, on_each_function};
 use mojito::backend::pliron::{
-    CompileOptions, NativeLowering, NativeModule, NativeTarget, OptLevel, PlironError,
-    StagedProgram, compile_mir,
+    CompileOptions, NativeModule, NativeTarget, OptLevel, PlironError, StagedProgram, compile_mir,
 };
 use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use mojito::dialect::pliron::builtin::ops::ModuleOp;
@@ -150,8 +149,8 @@ fn a_program_that_calls_a_function_lowers_to_llvm() {
     assert!(!module.contains("unrealized_conversion_cast"), "{module}");
 }
 
-/// Compile the program `source` under [`NativeLowering::Dialects`] from
-/// `entries`, as `mojito compile --native-lowering dialects` does.
+/// Compile the program `source` through the dialects from `entries`, as
+/// `mojito compile` does.
 fn compile_through_dialects(source: &str, entries: &[&str]) -> Result<NativeModule, PlironError> {
     let compiled = Compiler::default()
         .with_exports(entries.iter().copied())
@@ -162,7 +161,6 @@ fn compile_through_dialects(source: &str, entries: &[&str]) -> Result<NativeModu
         sources: vec![("probe.mojo".to_string(), source.to_string())],
         target: NativeTarget::host().expect("the host is a native target"),
         trace_lifecycle: false,
-        lowering: NativeLowering::Dialects,
     };
     compile_mir(compiled.drop_elaborated_mir(), &options)
 }

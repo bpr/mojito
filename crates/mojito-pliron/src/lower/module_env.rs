@@ -1,6 +1,7 @@
-//! Module-wide lowering environment: compiled-signature construction
-//! ([`ModuleShared`] helpers), [`declare_function`], the synthesized `main`
-//! exe wrapper, the target-attribute stamp, and the intercepted-call filter.
+//! Module-wide pieces of the lowering: compiled-signature and contract-ABI
+//! construction, the callable-value thunks, the synthesized `main` exe
+//! wrapper, the target-attribute stamp, and the string and static-image
+//! globals.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -10,172 +11,6 @@ use mojito_types::types::{FuncTy, TyKind};
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron_llvm::attributes::{AggregateAttr, SymbolAddrAttr};
 use pliron_llvm::types::{StructLayout, StructType};
-
-impl ModuleShared {
-    pub(crate) fn new(module: ModuleOp) -> Self {
-        Self {
-            module,
-            rt_types: HashMap::new(),
-            extern_types: HashMap::new(),
-            strings: HashMap::new(),
-            thunks: HashMap::new(),
-            images: HashMap::new(),
-            comptime_images: 0,
-        }
-    }
-
-    /// Whether body lowering already declared the runtime symbol (the
-    /// executable wrapper must not redeclare it).
-    pub(crate) fn declared_rt(&self, symbol: &str) -> bool {
-        self.rt_types.contains_key(symbol)
-    }
-
-    /// Intern `bytes` as a private constant-pool global `mjstr_<n>` —
-    /// deduplicated by content and numbered in first-interning order, so
-    /// emission is deterministic — and return its symbol. The constant is the
-    /// bytes and then a NUL, which no length counts (`MjStrDesc` carries the
-    /// length), so a static `String` over them is NUL-terminated, as the
-    /// library's `FLAG_HAS_NUL_TERMINATOR` records for a literal.
-    pub(super) fn intern_string(&mut self, ctx: &mut Context, bytes: &[u8]) -> Identifier {
-        if let Some(name) = self.strings.get(bytes) {
-            return name.clone();
-        }
-        let name: Identifier = format!("mjstr_{}", self.strings.len())
-            .try_into()
-            .expect("constant-pool names are identifier-safe");
-        let global = string_global(ctx, name.clone(), bytes);
-        self.module.append_operation(ctx, global.get_operation(), 0);
-        self.strings.insert(bytes.to_vec(), name.clone());
-        name
-    }
-
-    /// Intern a materialized image (`mojito_native_core::materialize`) as
-    /// a private constant global `mjconst_<n>` of `align`, deduplicated by
-    /// content and numbered in first-interning order, and return its
-    /// symbol. Each of `relocations` puts its symbol's address in the
-    /// pointer-sized slot at its offset, as upstream's LLVM lowering emits a
-    /// constant holding an address.
-    pub(super) fn intern_image(
-        &mut self,
-        ctx: &mut Context,
-        image: StaticImage<'_>,
-        align: u64,
-    ) -> Identifier {
-        let key = (image.bytes.to_vec(), image.relocations.to_vec(), align);
-        if let Some(name) = self.images.get(&key) {
-            return name.clone();
-        }
-        let name: Identifier = format!("mjconst_{}", self.images.len())
-            .try_into()
-            .expect("constant-pool names are identifier-safe");
-        let global = image_global(ctx, name.clone(), image, align);
-        global.set_constant(ctx, true);
-        self.module.append_operation(ctx, global.get_operation(), 0);
-        self.images.insert(key, name.clone());
-        name
-    }
-
-    /// A fresh private global `mjcomptime_<n>` holding `image`: the
-    /// compile-time memory a frozen `#lit.store_to_mem` reference
-    /// addresses, which the program may write and never frees.
-    pub(super) fn comptime_image(
-        &mut self,
-        ctx: &mut Context,
-        image: StaticImage<'_>,
-        align: u64,
-    ) -> Identifier {
-        let name: Identifier = format!("mjcomptime_{}", self.comptime_images)
-            .try_into()
-            .expect("constant-pool names are identifier-safe");
-        self.comptime_images += 1;
-        let global = image_global(ctx, name.clone(), image, align);
-        self.module.append_operation(ctx, global.get_operation(), 0);
-        name
-    }
-
-    /// Declare the runtime-contract symbol `symbol` (a `rt_abi::RT_SYMBOLS`
-    /// row) once and return its call type. The declared LLVM signature comes
-    /// mechanically from the contract table's `CAbiTy` row.
-    pub(super) fn ensure_rt(
-        &mut self,
-        ctx: &mut Context,
-        symbol: &'static str,
-    ) -> TypedHandle<FuncType> {
-        if let Some(ty) = self.rt_types.get(symbol) {
-            return *ty;
-        }
-        let sig = mojito_native::native::rt_abi::find_symbol(symbol)
-            .unwrap_or_else(|| panic!("`{symbol}` is not in the runtime contract table"));
-        let ret = match sig.ret {
-            Some(ty) => c_abi_type(ctx, ty),
-            None => VoidType::get(ctx).to_handle(),
-        };
-        let mut params = Vec::with_capacity(sig.params.len());
-        for (_, ty) in sig.params {
-            params.push(c_abi_type(ctx, *ty));
-        }
-        let func_ty = FuncType::get(ctx, ret, params, false);
-        let identifier: Identifier = sig
-            .symbol
-            .try_into()
-            .expect("runtime symbols are identifier-safe");
-        let func = FuncOp::new(ctx, identifier, func_ty);
-        self.module.append_operation(ctx, func.get_operation(), 0);
-        self.rt_types.insert(symbol, func_ty);
-        func_ty
-    }
-
-    /// Declare an allowlisted libc callee (`mojito_types::ffi::CALLEES` row)
-    /// once and return its call type. The declared C signature comes from the
-    /// row: `open` is variadic (`int open(const char *, int, ...)`), so its
-    /// `mode` travels as a promoted `i32` vararg exactly as C passes it.
-    /// A runtime entry point (`mjrt_alloc`) is the one declaration its
-    /// runtime contract row gives ([`Self::ensure_rt`]), which the row's C
-    /// kinds lay out alike.
-    pub(super) fn ensure_extern(
-        &mut self,
-        ctx: &mut Context,
-        row: &'static super::externs::LibcCallee,
-    ) -> TypedHandle<FuncType> {
-        if mojito_native::native::rt_abi::find_symbol(row.name).is_some() {
-            return self.ensure_rt(ctx, row.name);
-        }
-        if let Some(ty) = self.extern_types.get(row.name) {
-            return *ty;
-        }
-        let func_ty = super::externs::c_function_type(ctx, row);
-        let identifier: Identifier = row
-            .name
-            .try_into()
-            .expect("libc callee names are identifier-safe");
-        let func = FuncOp::new(ctx, identifier, func_ty);
-        self.module.append_operation(ctx, func.get_operation(), 0);
-        self.extern_types.insert(row.name, func_ty);
-        func_ty
-    }
-
-    /// Intern the `invoke` thunk of compiled `target` over `captures`
-    /// leading capture parameters ([`thunk_function`]) and return its
-    /// symbol.
-    pub(super) fn ensure_thunk(
-        &mut self,
-        ctx: &mut Context,
-        target: &FnSignature,
-        captures: usize,
-    ) -> Identifier {
-        let key = (target.mangled.clone(), captures);
-        if let Some(name) = self.thunks.get(&key) {
-            return name.clone();
-        }
-        let name: Identifier = format!("mjthunk_{}", self.thunks.len())
-            .try_into()
-            .expect("thunk names are identifier-safe");
-        let func = thunk_function(ctx, name.clone(), target, captures);
-        self.module.append_operation(ctx, func.get_operation(), 0);
-        self.thunks.insert(key, name.clone());
-        name
-    }
-}
 
 /// The `invoke` thunk named `name` adapting compiled `target` to the
 /// uniform indirect-call ABI, its body emitted, not yet in a module.
@@ -226,44 +61,9 @@ pub fn thunk_function(
     func
 }
 
-/// Convert a function's checked signature and append an empty `llvm.func`
-/// shell to `module`. Scalars pass and return by value; aggregates pass by
-/// pointer and return through a prepended sret out-pointer.
-pub fn declare_function(
-    ctx: &mut Context,
-    module: ModuleOp,
-    name: &str,
-    func: &MirFunction,
-    declaration: Option<&mojito_mir::mir::MirFunctionDeclaration>,
-    layout: &LayoutCx<'_>,
-    declarations: &MirDeclarations,
-) -> Result<(FuncOp, FnSignature), PlironError> {
-    let signature = mojito_mir::mir::Signature::of(declaration);
-    let slot_tys: Vec<Option<Ty>> = (0..signature.slot_count())
-        .map(|slot| signature.param_ty(slot, func))
-        .collect();
-    let native = native_signature(
-        ctx,
-        name,
-        signature,
-        &slot_tys,
-        layout,
-        declarations,
-        &|ty| lower_ty(name, ty, layout, declarations, None),
-    )?;
-    let identifier: Identifier = native
-        .mangled
-        .as_str()
-        .try_into()
-        .expect("mangled names are identifier-safe");
-    let func_op = FuncOp::new(ctx, identifier, native.func_ty);
-    module.append_operation(ctx, func_op.get_operation(), 0);
-    Ok((func_op, native))
-}
-
 /// The native signature of the function `name` of `signature`, its slots
-/// typed by `slot_tys`: the one classification both lowerings give every
-/// function (`docs/notes/dialect-lowering.md`, decision 4). `lower` gives
+/// typed by `slot_tys`: the one classification every function takes
+/// (`docs/notes/dialect-lowering.md`, decision 4). `lower` gives
 /// each type's representation, as [`lower_ty`] does. A slot its entry types
 /// by nothing is refused.
 pub fn native_signature(
@@ -555,8 +355,7 @@ pub fn contract_abi(
         owned_params.push(owned);
         by_reference.push(by_ref);
     }
-    let kw_pack_index = if let Some(element) = kw_variadic {
-        let index = lowered_params.len();
+    if let Some(element) = kw_variadic {
         let arguments = vec![mojito_symbol::symbol::InstanceArg::Ty(element.clone())];
         let instance =
             mojito_symbol::symbol::instance_symbol(LangItem::StringDict.linked(), &arguments);
@@ -571,10 +370,7 @@ pub fn contract_abi(
         // The owned collector `lower-arg-conventions` keeps in memory
         // passes the pointer to the caller's temporary.
         by_reference.push(mojito_mir::mir::owned_in_memory(&ty, declarations));
-        Some(index)
-    } else {
-        None
-    };
+    }
     let func_ty = FuncType::get(ctx, result, param_handles, false);
     Ok(ContractAbi {
         func_ty,
@@ -585,7 +381,6 @@ pub fn contract_abi(
         outcome,
         owned_params,
         ref_params: by_reference,
-        kw_pack_index,
     })
 }
 
@@ -776,7 +571,7 @@ pub fn stamp_target_attributes(
 }
 
 /// The private constant-pool global `name` holding `bytes` and then a NUL,
-/// the global `ModuleShared::intern_string` interns.
+/// the global the lowering interns each text as (`mjstr_<n>`).
 pub fn string_global(ctx: &mut Context, name: Identifier, bytes: &[u8]) -> GlobalOp {
     let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
     let terminated: Vec<u8> = bytes.iter().copied().chain([0]).collect();

@@ -158,7 +158,7 @@ fn vm_runs_memory_ops() {
 
 /// Aggregates: a struct built of fields and read by value and through a
 /// reference, a tuple element, an array built, copied, replaced, repeated,
-/// and indexed, and `Variant`s made, tested, read, copied through
+/// and indexed, and `Variant`s made, tested, read, copied by type through
 /// `__copyinit__`, made through `__moveinit__`, and taken. The division
 /// traps only when the parts sum to 310, and reading alternative 0 of a
 /// `Variant` holding a `Pair` is a tag mismatch. An array element built of

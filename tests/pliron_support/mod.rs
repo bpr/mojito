@@ -1,6 +1,7 @@
-//! Helpers shared by the Pliron test targets: the host target, the runtime
-//! JIT symbol mapping, fixture enumeration, and the corpus-sweep worker pool
-//! with its memory budget.
+//! Helpers shared by the Pliron test targets: the host target, the
+//! production compile of a checked program, the runtime JIT symbol mapping,
+//! fixture enumeration, and the corpus-sweep worker pool with its memory
+//! budget.
 //!
 //! Included with `#[path]` by `tests/pliron_backend_test.rs` and
 //! `tests/heavy/main.rs`; it is not a test target of its own (Cargo
@@ -13,7 +14,8 @@
 use std::path::Path;
 
 use mojito::backend::pliron as native;
-use native::{JitValue, NativeTarget};
+use mojito::{CompiledProgram, CompilerError};
+use native::{CompileOptions, JitValue, NativeModule, NativeTarget, PlironError};
 
 /// The host triple with the `x86-64` baseline CPU; every Pliron test
 /// elaborates and compiles for (and JITs or runs on) the host. The CPU is
@@ -24,6 +26,40 @@ pub const fn host_target() -> NativeTarget {
         mojito::native::target::Triple::host()
             .expect("pliron tests require a supported host target"),
     )
+}
+
+/// Compile `compiled` natively as `mojito compile` does: its generators
+/// elaborated as `kgen.func` ops, placed against `options.sources`, and the
+/// rest of its pipeline run over them before they lower
+/// ([`native::compile_staged`]).
+///
+/// # Panics
+///
+/// When the dialects do not register, or the program fails before it
+/// elaborates (its own bodies failed verification).
+pub fn compile_program(
+    compiled: &CompiledProgram,
+    options: &CompileOptions,
+) -> Result<NativeModule, PlironError> {
+    let mut context = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut context).expect("the dialects register");
+    let lines = native::SourceLines::new(&options.sources);
+    let elaborated = compiled
+        .elaborate_generators_placed(&mut context, Some(&|span| lines.point(span)))
+        .map_err(|error| match error {
+            CompilerError::Elaborate(error) => PlironError::from(error),
+            error => panic!("the program elaborates: {error}"),
+        })?;
+    let locate = |span: &mojito::token::SourceSpan| compiled.source_point(span);
+    let staged = native::StagedProgram {
+        context,
+        module: elaborated.module,
+        entries: elaborated.entries,
+        pipeline: compiled.concrete_pipeline(),
+        exports: compiled.exports(),
+        locate: &locate,
+    };
+    native::compile_staged(staged, options)
 }
 
 /// The linked `mojito-runtime` exports as an explicit JIT symbol mapping, so

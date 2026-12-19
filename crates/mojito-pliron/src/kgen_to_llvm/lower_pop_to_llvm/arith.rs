@@ -1,8 +1,5 @@
 //! The lanes `lower-pop-to-llvm` computes, by the [`ScalarTy`] its
-//! operands are held as, each as the MIR lowering computes its MIR form:
-//! a `binary` as `lower/binops.rs` does, a compare as `lower_compare`, a
-//! `pop` op as the scalar path of `lower_pop`, and `unary -` as
-//! `lower_unop`.
+//! operands are held as, each as the VM computes it.
 //!
 //! - Integer arithmetic wraps; a shift masks its count to the lane width.
 //! - `/` and `pop.rem` on integer lanes trap on a zero divisor, the
@@ -12,11 +9,11 @@
 //! - `Float16` and `Float32` binary arithmetic computes at `f64` and rounds
 //!   once to the lane, as the VM does; a `pop` op computes a `Float32` lane
 //!   at its own width and a `Float16` lane at `f64`.
-//! - `pop.cast` converts a lane as the scalar path of `lower_simd_cast`
-//!   does, a float to an integer lane saturating at `i128`.
+//! - `pop.cast` converts a lane, a float to an integer lane saturating at
+//!   `i128`.
 //!
-//! Over an LLVM vector of [`Site::lanes`] lanes each computes as
-//! `lower/simd.rs` computes its vector form: every constant splats, every
+//! Over an LLVM vector of [`Site::lanes`] lanes each computes its vector
+//! form: every constant splats, every
 //! intrinsic is named for the vector, a trap's condition is any lane's,
 //! `Float32` binary arithmetic computes at `f32`, as rounding the `f64`
 //! result once gives the same lanes, and a float to integer cast takes
@@ -87,11 +84,11 @@ impl Site<'_, '_> {
         }
     }
 
-    /// A compare of `scalar` lanes under `predicate`, as `lower_compare`
-    /// does: `Bool` orders unsigned, a `DType` or a pointer compares by
-    /// identity, an integer by its signedness unless the predicate names
-    /// an unsigned ordering, and a float under `pop.cmp`'s predicates,
-    /// every one but the unordered `!=` false for a NaN operand.
+    /// A compare of `scalar` lanes under `predicate`: `Bool` orders
+    /// unsigned, a `DType` or a pointer compares by identity, an integer
+    /// by its signedness unless the predicate names an unsigned ordering,
+    /// and a float under `pop.cmp`'s predicates, every one but the
+    /// unordered `!=` false for a NaN operand.
     pub(super) fn compare(
         &mut self,
         ctx: &mut Context,
@@ -125,7 +122,7 @@ impl Site<'_, '_> {
 
     /// MIR's `pop` of `op` over `scalar` lanes, under `fastmath`: a float
     /// lane by its intrinsic, a `bool` lane's `max` and `min` as `or` and
-    /// `and`, and an integer lane as `pop_int_value` computes it.
+    /// `and`, and an integer lane as [`Self::int_pop`] computes it.
     pub(super) fn pop(
         &mut self,
         ctx: &mut Context,
@@ -182,14 +179,13 @@ impl Site<'_, '_> {
         }
     }
 
-    /// `pop.cast` of a `source` lane `value` to a `target` lane, as the
-    /// MIR lowering's scalar `lower_simd_cast` computes it: an integer
-    /// lane resizes along its value, a float target converts through
-    /// `f64` and a narrow one rounds once, and a float to an integer lane
-    /// truncates toward zero saturating at `i128` before it wraps. A
-    /// `bool` lane casts as `bool_lane_cast` does: it widens to a `0` or
-    /// `1` byte, and a lane cast to `bool` is its low bit, a float lane's
-    /// taken from its `Int64` cast.
+    /// `pop.cast` of a `source` lane `value` to a `target` lane: an
+    /// integer lane resizes along its value, a float target converts
+    /// through `f64` and a narrow one rounds once, and a float to an
+    /// integer lane truncates toward zero saturating at `i128` before it
+    /// wraps. A `bool` lane widens to a `0` or `1` byte, and a lane cast
+    /// to `bool` is its low bit, a float lane's taken from its `Int64`
+    /// cast.
     pub(super) fn numeric_cast(
         &mut self,
         ctx: &mut Context,
@@ -289,8 +285,7 @@ impl Site<'_, '_> {
     }
 
     /// LLVM's overloaded-intrinsic suffix for a lane of `dtype`, or for a
-    /// vector of [`Self::lanes`] of them (`v4f32`), as `lane_mangle`
-    /// names it.
+    /// vector of [`Self::lanes`] of them (`v4f32`).
     pub(super) fn mangle(&self, dtype: Dtype) -> String {
         self.lanes.map_or_else(
             || lane_suffix(dtype),
@@ -384,9 +379,9 @@ impl Site<'_, '_> {
         Ok(self.push(ctx, op))
     }
 
-    /// `pop.div` or `pop.rem` on an integer lane, as `pop_int_value`
-    /// computes them: a trap on a zero divisor, then a truncating
-    /// division whose overflowing signed `MIN / -1` divides by one.
+    /// `pop.div` or `pop.rem` on an integer lane: a trap on a zero
+    /// divisor, then a truncating division whose overflowing signed
+    /// `MIN / -1` divides by one.
     fn int_division(
         &mut self,
         ctx: &mut Context,
@@ -415,9 +410,8 @@ impl Site<'_, '_> {
 
     /// `//` on an integer lane: on `Int`, a trap on a zero divisor, then
     /// the truncating quotient less one when the remainder is nonzero and
-    /// the operands' signs differ (`floor_div_value`); on `UInt`, a trap
-    /// and `udiv`; on a sized lane, the same floor with a zero divisor
-    /// yielding zero (`sized_floor_divmod_value`).
+    /// the operands' signs differ; on `UInt`, a trap and `udiv`; on a
+    /// sized lane, the same floor with a zero divisor yielding zero.
     fn int_floor_division(
         &mut self,
         ctx: &mut Context,
@@ -592,9 +586,8 @@ impl Site<'_, '_> {
         Ok(self.floor(ctx, widened, Dtype::Float64))
     }
 
-    /// A `pop` op on a float lane of `dtype`, as `pop_float_value`
-    /// computes it: `rem` is `frem`, and each other op its LLVM
-    /// intrinsic, whose call carries `fastmath`.
+    /// A `pop` op on a float lane of `dtype`: `rem` is `frem`, and each
+    /// other op its LLVM intrinsic, whose call carries `fastmath`.
     fn float_pop(
         &mut self,
         ctx: &mut Context,
@@ -628,11 +621,10 @@ impl Site<'_, '_> {
         Ok(self.intrinsic(ctx, &name, ty, values, fastmath))
     }
 
-    /// A `pop` op on an integer lane, as `pop_int_value` computes it:
-    /// `rem` traps on a zero divisor, `abs` wraps a signed minimum and is
-    /// the identity on an unsigned lane, the rounding ops are the
-    /// identity, `max` and `min` select by the lane's order, and `fma` is
-    /// a wrapping `a * b + c`.
+    /// A `pop` op on an integer lane: `rem` traps on a zero divisor, `abs`
+    /// wraps a signed minimum and is the identity on an unsigned lane, the
+    /// rounding ops are the identity, `max` and `min` select by the lane's
+    /// order, and `fma` is a wrapping `a * b + c`.
     fn int_pop(
         &mut self,
         ctx: &mut Context,

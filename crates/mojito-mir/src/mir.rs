@@ -270,53 +270,6 @@ impl ConcreteMir {
         }
     }
 
-    /// Run `rewrite` over the admitted program and re-admit it, verifying
-    /// again only the bodies `rewrite` reports it changed, by index into the
-    /// function list it leaves.
-    ///
-    /// `rewrite` rewrites bodies, leaving the declarations of the functions
-    /// that stay as admitted, and may remove a function no remaining body
-    /// names, with its declaration, as [`Self::pruned`]'s symbol pass does:
-    /// the call-graph pass of a pipeline erases each function its walk left
-    /// dead. A debug build re-verifies the whole program, which catches a
-    /// change `rewrite` did not report and a removal a remaining symbol
-    /// still names.
-    pub fn rewrite_program(
-        mut self,
-        rewrite: impl FnOnce(&mut MirProgram) -> Vec<usize>,
-    ) -> Result<Self, Vec<String>> {
-        let changed = rewrite(&mut self.0);
-        if cfg!(debug_assertions) {
-            return Self::verified(self.0);
-        }
-        let findings: Vec<String> = changed
-            .into_iter()
-            .filter_map(|at| self.0.functions.get(at))
-            .flat_map(|(name, function)| {
-                verify::verify_concrete_function_in(name, function, &self.0.declarations)
-            })
-            .collect();
-        if findings.is_empty() {
-            Ok(self)
-        } else {
-            Err(findings)
-        }
-    }
-
-    /// Run `prune` over the admitted program and re-admit it: a symbol
-    /// pass that only removes functions and declarations, after pointing
-    /// every reference to a removed function at an identical one that
-    /// stays, so every remaining body is as admitted up to the functions
-    /// it names. A debug build re-verifies the whole program, which catches
-    /// a removal a remaining symbol still names.
-    pub fn pruned(mut self, prune: impl FnOnce(&mut MirProgram)) -> Result<Self, Vec<String>> {
-        prune(&mut self.0);
-        if cfg!(debug_assertions) {
-            return Self::verified(self.0);
-        }
-        Ok(self)
-    }
-
     pub fn into_program(self) -> MirProgram {
         self.0
     }

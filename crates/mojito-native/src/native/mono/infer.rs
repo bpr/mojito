@@ -1,25 +1,11 @@
-//! Call-site binding: subscript rewrites, and the binding of a direct or
-//! receiver call's compile-time parameters from the call's record under
-//! the enclosing instance, never from an operand or result type.
+//! Call-site binding: the binding of a direct or receiver call's compile-time
+//! parameters from the call's record under the enclosing instance, never from
+//! an operand or result type.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
-
-/// The accessor a subscript instruction calls, and the operand indexes it
-/// sheds for the accessor's removed arguments, as upstream's rewritten call
-/// passes none for them.
-pub(super) struct DroppedOperands {
-    /// The accessor's template, whose generator the call names.
-    pub(super) target: String,
-    /// Whether the call names the generator without the accessor's unused
-    /// arguments ([`Bindings::reduced`]).
-    pub(super) reduced: bool,
-    /// The operands, past the receiver, that bind a removed argument: none
-    /// unless `reduced`.
-    pub(super) positional: BTreeSet<usize>,
-}
 
 /// A call's receiver as [`Specializer::infer_call`] reads it: the facts
 /// a call holds, never its caller's body, so a call over MIR registers and
@@ -70,182 +56,6 @@ pub(super) struct ReceiverCall<'a> {
 }
 
 impl Specializer<'_> {
-    /// Retarget one checker-selected subscript invocation (the
-    /// `__getitem__`/`__setitem__` family) to its concrete instance. The
-    /// receiver binds the owner's parameters and the call's recorded
-    /// application the accessor's own binders, one the receiver's place
-    /// decides (`ref[_, a] self`, `mut=m`) and an anonymous `Some[Trait]`
-    /// index's among them. A subscript is a call of its accessor, so it
-    /// names the generator without the accessor's unused arguments, as
-    /// upstream's rewritten call does, and its contract loses the arguments
-    /// that bound them: returns the accessor and the operand indexes the
-    /// instruction sheds of the `operands` it passes past the receiver, in
-    /// the accessor's layout, or `None` when no instance is named.
-    pub(super) fn rewrite_subscript_call(
-        &mut self,
-        owner: &str,
-        function: &MirFunction,
-        receiver: Reg,
-        operands: usize,
-        dest: Option<Reg>,
-        call: &mut mojito_mir::mir::MirSubscriptCall,
-    ) -> Result<Option<DroppedOperands>, MonoError> {
-        let Some(receiver_ty) = function.reg_types.get(&receiver.0) else {
-            return Ok(None);
-        };
-        let receiver_ty = peel_refs(receiver_ty).clone();
-        let Some((receiver_name, _)) = mojito_types::types::nominal_parts(&receiver_ty) else {
-            return Ok(None);
-        };
-        let method = if dest.is_some() {
-            "__getitem__"
-        } else {
-            "__setitem__"
-        };
-        let target = if mojito_symbol::symbol::is_trait_dispatch_symbol(&call.target) {
-            self.witness(owner, receiver_name, &call.target)?
-        } else {
-            mojito_symbol::symbol::resolve_method_symbol(
-                &self.functions,
-                nominal_template(receiver_name),
-                method,
-                Some(&call.target),
-                call.arguments.len(),
-            )
-        };
-        if !self.functions.contains_key(target.as_str()) {
-            return Ok(None);
-        }
-        let callable_parameter =
-            self.declarations[target.as_str()]
-                .argument_binders()
-                .any(|decl| {
-                    matches!(
-                        decl,
-                        ParamDecl::Type {
-                            callable_bound: Some(_),
-                            ..
-                        }
-                    )
-                });
-        // An accessor keyed on a value parameter of its own
-        // (`Tuple.__getitem_param__[index: Int]`) varies by it: the constant
-        // index binds before the receiver is inferred, so the result type
-        // over it closes, and joins the instance identity.
-        let mut explicit = Vec::new();
-        let removed = self.removed_params(&target, true);
-        for (decl, param_arg) in
-            mojito_mir::mir::supplied_parameter_arguments(&call.param_decls, &call.param_arg_regs)
-        {
-            // The argument of a parameter the accessor removed is no longer
-            // passed ([`mojito_mir::mir::with_removed_forwards_erased`]).
-            let erased = param_arg.value.is_none()
-                && param_arg.expr.is_none()
-                && removed.contains(decl.id());
-            if !matches!(decl, ParamDecl::Value { .. }) || erased {
-                continue;
-            }
-            // A constant register is the value; an index built from the
-            // caller's binders is its recorded expression under the caller
-            // instance's bindings.
-            // One that applies a lowered function keys the instance by the
-            // application, which the register's constant has evaluated.
-            let residual = param_arg
-                .expr
-                .as_ref()
-                .and_then(|expr| closed_argument(expr, &self.enclosing).ok())
-                .filter(is_closed_residual);
-            let value = residual
-                .or_else(|| {
-                    param_arg.value.and_then(|reg| {
-                        self.constant_values
-                            .get(&reg.0)
-                            .cloned()
-                            .or_else(|| const_reg_value(function, reg))
-                            .and_then(value_binding)
-                    })
-                })
-                .or_else(|| {
-                    param_arg
-                        .expr
-                        .as_ref()
-                        .and_then(|expr| eval_ct(expr, &self.enclosing).ok())
-                        .and_then(value_binding)
-                });
-            let Some(value) = value else {
-                return Ok(None);
-            };
-            explicit.push((decl.binder(), value));
-        }
-        let (target, mut bindings, mut arguments) = if callable_parameter {
-            let receiver =
-                CallReceiver::of(function, Some(receiver), dest.unwrap_or(receiver), owner)?;
-            self.infer_call(
-                owner,
-                &target,
-                receiver.as_ref(),
-                &call.param_arg_regs,
-                &call.instantiated_args,
-                None,
-                None,
-            )?
-        } else {
-            let (bindings, arguments, _) = self.infer_receiver_call(
-                owner,
-                &target,
-                &receiver_ty,
-                ReceiverCall {
-                    explicit: &explicit,
-                    reduced: true,
-                    instantiated: &call.instantiated_args,
-                },
-            )?;
-            (target, bindings, arguments)
-        };
-        let declared = self.declarations[target.as_str()].argument_view();
-        for (binder, value) in explicit {
-            if bindings.values.contains_key(&binder) {
-                continue;
-            }
-            bindings.values.insert(binder.clone(), value.clone());
-            if !declared.iter().any(|decl| decl.binder() == binder) {
-                arguments.push(InstanceArg::Value(value));
-            }
-        }
-        let reduced = bindings.reduced;
-        call.target = SymbolRef::new(self.enqueue(&target, bindings, arguments)?);
-        call.param_arg_regs.clear();
-        call.param_decls.clear();
-        call.instantiated_args.clear();
-        let (true, Some(declaration), Some(generator)) = (
-            reduced,
-            self.declarations.get(target.as_str()),
-            self.functions.get(target.as_str()),
-        ) else {
-            return Ok(Some(DroppedOperands {
-                target,
-                reduced: false,
-                positional: BTreeSet::new(),
-            }));
-        };
-        let positional = mojito_mir::mir::removed_argument_operands(
-            declaration,
-            &generator.removed_args,
-            operands,
-        );
-        mojito_mir::mir::shed_subscript_contract(
-            call,
-            declaration,
-            &generator.removed_args,
-            &positional,
-        );
-        Ok(Some(DroppedOperands {
-            target,
-            reduced: true,
-            positional,
-        }))
-    }
-
     /// Bind a direct or method call's compile-time arguments and name its
     /// instance. Every binder is bound from the call's record under the
     /// enclosing instance's bindings, as upstream's elaborator evaluates the
@@ -559,12 +369,11 @@ impl Specializer<'_> {
         Ok((bindings, arguments, result))
     }
 
-    /// The arguments the checker solved for the call, substituted under
-    /// the enclosing instance's bindings before this runs
-    /// (`materialize_body`), bind the callee's own binders. The verified
-    /// application holds no placeholder at any depth (`verify_application`),
-    /// so the substituted record is closed; a type argument still symbolic
-    /// here binds nothing.
+    /// The arguments the checker solved for the call, substituted under the
+    /// enclosing instance's bindings before this runs, bind the callee's own
+    /// binders. The verified application holds no placeholder at any depth
+    /// (`verify_application`), so the substituted record is closed; a type
+    /// argument still symbolic here binds nothing.
     pub(super) fn bind_instantiated_arguments(
         &self,
         owner: &str,

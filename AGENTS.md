@@ -27,9 +27,9 @@ build, and LLVM stays behind the `backend-pliron` feature. The elaborator's
 `kgen.func` ops in `mojito-dialect`, which the dialects' verifier checks, are
 the concrete program both the VM and the native lowering consume, and the VM
 remains the executable semantic oracle. MIR remains the pre-elaboration form
-the elaborator's `kgen.generator` ops are imported from, the serialized
-backend-independent artifact (`.mir`, `exec`, `opt`), and the input of
-`--vm-input mir` and `--native-lowering mir` until R3257 retires them.
+the elaborator's `kgen.generator` ops are imported from, and the serialized
+backend-independent artifact (`.mir`, `exec`, `opt`), which `exec`
+elaborates as `run` does.
 `docs/pliron-future.md` assesses what a Pliron-centered architecture would
 cost above the waist, and `docs/pliron-backend-pivot-plan.md` stages the move
 below `CheckedProgram`, from the native lowering upward. The arrangement here
@@ -132,9 +132,8 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    register-typed MIR that has passed `mir::verify` plus ownership analysis,
    with checked declaration metadata, rather than rediscovering language
    rules from AST syntax. The VM and the native backend both run the
-   elaborator's verified `kgen.func` ops, which `mojito-dialect` holds;
-   `native::mono`'s concrete MIR remains only behind `--vm-input mir`,
-   `--native-lowering mir`, and `exec` until R3257. Moving the waist further
+   elaborator's verified `kgen.func` ops, which `mojito-dialect` holds, and
+   no concrete MIR program is built. Moving the waist further
    is a staged decision recorded in `docs/pliron-future.md` and
    `docs/pliron-backend-pivot-plan.md`, never an incidental consequence of
    another change.

@@ -1,12 +1,10 @@
-//! The method call rewrite `mono` and the elaborator over the dialects
-//! share: a method call, a witness call once it is its requirement's, or an
-//! operator once it is its dunder's, bound to the member it calls and that
-//! member's instance demanded, as upstream's elaborator folds a
-//! `kgen.call_param` of `#kgen.get_witness` into the `kgen.call` of the
-//! member the receiver's conformance records (`processCallOp`,
-//! `CallParamOp::concretizeCallee`). `mono`'s `rewrite_blocks` and the
-//! elaborator each ask the same questions of a call here, so neither copy
-//! decides one itself.
+//! The method call binding the elaborator over the dialects asks of the
+//! shared specializer: a method call, a witness call once it is its
+//! requirement's, or an operator once it is its dunder's, bound to the member
+//! it calls and that member's instance demanded, as upstream's elaborator
+//! folds a `kgen.call_param` of `#kgen.get_witness` into the `kgen.call` of
+//! the member the receiver's conformance records (`processCallOp`,
+//! `CallParamOp::concretizeCallee`).
 
 use super::specializer::{comparison_of_dunder, declared_operator_receiver};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -44,10 +42,9 @@ pub(in crate::native) struct ResolvedMethod {
     pub(in crate::native) returns_reference: bool,
 }
 
-/// How a dispatched `copy()` of `method` resolved to `resolved`, raising
-/// when `raises`, passing `arguments` past a receiver of type `receiver`,
-/// is the receiver's copy, as `mono`'s `copy_builtin_receivers` rewrites
-/// it: `Some(true)` for the read of a receiver passed by address,
+/// How a dispatched `copy()` of `method` resolved to `resolved`, raising when
+/// `raises`, passing `arguments` past a receiver of type `receiver`, is the
+/// receiver's copy: `Some(true)` for the read of a receiver passed by address,
 /// `Some(false)` for the value's copy, `None` for a call it keeps.
 pub(in crate::native) fn copies_builtin_receiver(
     method: &str,
@@ -74,7 +71,7 @@ impl Specializer<'_> {
     /// count select on the receiver's struct. A witness binds the
     /// requirement's compile-time arguments, `param_args`, by position in
     /// its own list. `None` for a receiver of no nominal type, and for a
-    /// method with no body, which `mono` leaves a method call.
+    /// method with no body, which stays a method call.
     ///
     /// # Errors
     ///
@@ -152,10 +149,10 @@ impl Specializer<'_> {
         }))
     }
 
-    /// Whether `mono` makes the comparison requirement `method`, called
-    /// through the dispatch symbol `resolved` on a `receiver` passing
-    /// `arguments` past it, the builtin's own comparison: a receiver that
-    /// is no struct instance, `SIMD`, or witness of the requirement.
+    /// Whether the comparison requirement `method`, called through the dispatch
+    /// symbol `resolved` on a `receiver` passing `arguments` past it, is the
+    /// builtin's own comparison: a receiver that is no struct instance, `SIMD`,
+    /// or witness of the requirement.
     pub(in crate::native) fn compares_as_builtin(
         &self,
         method: &str,
@@ -176,8 +173,7 @@ impl Specializer<'_> {
     }
 
     /// Whether a builtin `receiver` answers the requirement the dispatch
-    /// symbol `resolved` names itself, no witness declaring it, as `mono`'s
-    /// `builtin_dispatch_by_address` dispatches it.
+    /// symbol `resolved` names itself, no witness declaring it.
     pub(in crate::native) fn answers_requirement_itself(
         &self,
         resolved: Option<&str>,
@@ -199,7 +195,7 @@ impl Specializer<'_> {
     }
 
     /// Whether a binary operator on a `lhs` left operand, resolved to
-    /// `resolved`, calls its operator method, as `mono` rewrites it.
+    /// `resolved`, calls its operator method.
     pub(in crate::native) fn operator_calls_method(
         &self,
         lhs: &Ty,

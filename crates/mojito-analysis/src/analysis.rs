@@ -58,11 +58,7 @@ use mojito_mir::mir::{
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use moves::*;
 pub use opt::{OptError, opt};
-pub use post_elaboration::{
-    ConcretePipeline, ELABORATED_SYMBOL_PASSES, FINAL_SYMBOL_PASSES, MANDATORY_PIPELINE,
-    MANDATORY_SYMBOL_PASSES, POST_ELABORATION_PIPELINE, eliminate_elaborated_symbols,
-    run_symbol_passes,
-};
+pub use post_elaboration::{ConcretePipeline, MANDATORY_PIPELINE, POST_ELABORATION_PIPELINE};
 pub use pre_elaboration::{
     BodiesPass, BodyPass, CallGraphPass, Callees, Cycles, ELABORATE_DROPS, PIPELINE, Pass,
     ProgramPass, finish_package_body, finish_package_drops, pass_named, pass_names,

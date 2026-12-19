@@ -4,8 +4,8 @@
 //! Upstream's pass rewrites the `debuginfo` dialect's attributes inside op
 //! locations to the `llvm` dialect's. Mojito's locations carry a
 //! `#mojito.span` in place of them, and the pass rewrites each op's to the
-//! location the MIR lowering gives the same code
-//! ([`crate::lower::Locator`]), which pliron-llvm's conversion makes the
+//! location of its source position and call-site chain, which
+//! pliron-llvm's conversion makes the
 //! subprograms, line tables, and inlined frames from ([`crate::debug`]):
 //!
 //! - a span is its source position alone, in the file its DWARF names

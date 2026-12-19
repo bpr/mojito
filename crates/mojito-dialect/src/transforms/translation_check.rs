@@ -41,8 +41,7 @@ pub const PASS_NAME: &str = "check-llvm-translation";
 /// The refusal of a function LLVM translation rejects.
 ///
 /// The pass carries it at the function's location: a failed function
-/// instantiation of `function` for `construct`, in the words `mono`'s
-/// translation check gives it.
+/// instantiation of `function` for `construct`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the instance `{function}` does not translate to LLVM: {construct}")]
 pub struct Untranslatable {

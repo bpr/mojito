@@ -4,8 +4,7 @@
 //! `docs/notes/dialect-lowering.md`: the per-compile shadow with each
 //! phase timed on its own, and the summary that applies their one pair of
 //! budgets to paired samples, the shadow's against a compile without it
-//! ([`SHADOW`]) or the lowering through the dialects' against the
-//! MIR-to-LLVM lowering's ([`LOWERING`]).
+//! ([`SHADOW`]).
 //!
 //! The shadow is what a compile would add: import into a fresh context,
 //! verify, one `operation_hash` of the live module, and export. The export
@@ -40,12 +39,6 @@ pub struct Comparison {
 pub const SHADOW: Comparison = Comparison {
     baseline: "baseline",
     measured: "shadow",
-};
-
-/// The lowering through the dialects against the MIR-to-LLVM lowering.
-pub const LOWERING: Comparison = Comparison {
-    baseline: "mir",
-    measured: "dialects",
 };
 
 /// The compile-time budget: the measured mode's paired ratio stays strictly below.
@@ -406,17 +399,21 @@ mod tests {
 
     #[test]
     fn a_comparison_reads_its_own_modes() {
+        const OTHER: Comparison = Comparison {
+            baseline: "before",
+            measured: "after",
+        };
         let mut samples = steady(1.0, 1.0);
         for sample in &mut samples {
             sample.mode = match sample.mode.as_str() {
-                "baseline" => LOWERING.baseline,
-                _ => LOWERING.measured,
+                "baseline" => OTHER.baseline,
+                _ => OTHER.measured,
             }
             .to_string();
         }
-        let rows = summarize(&samples, LOWERING);
+        let rows = summarize(&samples, OTHER);
         assert_eq!(rows[0].time, Verdict::Pass);
-        assert!(summary_tsv(&rows, LOWERING).starts_with("input\tmir_median_ms\t"));
+        assert!(summary_tsv(&rows, OTHER).starts_with("input\tbefore_median_ms\t"));
         assert_eq!(summarize(&samples, SHADOW)[0].time, Verdict::Incomplete);
     }
 }

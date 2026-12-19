@@ -7,31 +7,29 @@
 //! (`Elaborator.cpp:913`) concretizes its callee; any other stays indirect,
 //! as upstream's `CallIndirectOp` through a dynamic value (`:2077`).
 //!
-//! Both are decided by the code `mono`'s `CallIndirect` rewrite decides them
-//! with ([`Specializer::bind_known_callee`], [`kept_indirect_call`]), in
-//! `mono`'s order: the value is named before its call, which binds the
-//! body `mono`'s `callable_targets` reads, the symbol before its instance
-//! is named. A memory-only `deinit` receiver of the direct call is spilled
-//! to storage the call consumes, its registers minted with the result
-//! adapters' postludes, as `mono` mints both in its walk
+//! Both are decided by the shared specializer's code
+//! ([`Specializer::bind_known_callee`], [`kept_indirect_call`]), in this
+//! order: the value is named before its call, which binds the body the
+//! value names, the symbol before its instance is named. A memory-only
+//! `deinit` receiver of the direct call is spilled to storage the call
+//! consumes, its registers minted with the result adapters' postludes
 //! ([`Instantiation::mint_postludes`]). Once those are minted, each generic
-//! function's value no op reads is erased, as `mono` erases a folded
-//! callee's definition (`erase_folded_generic_callees`): upstream's
-//! `kgen.call` names such a callee as an attribute, never a value.
+//! function's value no op reads is erased: upstream's `kgen.call` names
+//! such a callee as an attribute, never a value.
 //!
 //! A generic function's value stored in a `pop.stack_allocation` and loaded
 //! back, as `-O0` leaves a bracketed `lambda`'s callee, names the callable
 //! every store into it names while nothing but whole stores, loads, and
-//! lifetime markers use it, as `mono`'s `callable_targets` reads such an
-//! allocation; once the call is direct, the load, the allocation, and its
-//! stores and markers are erased with the value, as `mono` erases them
-//! (`erase_unread_generic_allocations`).
+//! lifetime markers use it; once the call is direct, the load, the
+//! allocation, and its stores and markers are erased with the value.
 //!
-//! A call through a value `mono` reaches through a copy or a variable, and
+//! A call through a value reached through a copy or a variable, and
 //! one that stays indirect binding a parameter that is no origin, are
 //! refused by name: no program reaches either. Mojito spells the
 //! devirtualized call as `kgen.call_indirect` where upstream never makes
 //! it indirect, nor spills its callee (R3327).
+//!
+//! [`Specializer::bind_known_callee`]: crate::native::mono::Specializer::bind_known_callee
 
 use mojito_dialect::fold::defined_by;
 use mojito_dialect::kgen::call::{
@@ -69,7 +67,7 @@ impl Instantiation<'_, '_, '_, '_> {
     /// value naming a known body, the `kgen.call` of the instance it binds
     /// to, demanded; through any other, the call kept, its contract of
     /// origins cleared and its dispatch target named for the callee's
-    /// concrete type, as `mono`'s `CallIndirect` rewrite does.
+    /// concrete type.
     pub(super) fn process_call_indirect(
         &mut self,
         call: CallIndirectOp,
@@ -117,9 +115,8 @@ impl Instantiation<'_, '_, '_, '_> {
     /// `mojito.closure_make` of a `!kgen.generator`, and each load, store,
     /// lifetime marker, and `pop.stack_allocation` of a generic allocation
     /// ([`generic_allocation`]) nothing reads but its stores and markers,
-    /// until none is left, as `mono` erases a folded callee's definitions,
-    /// slots, and allocations (`erase_folded_generic_callees`). The
-    /// instance's register count is kept first, as `mono`'s never drops.
+    /// until none is left. The instance's register count is kept first, so
+    /// it never drops.
     pub(super) fn erase_unread_generic_callees(&mut self, instance: Ptr<Operation>) {
         loop {
             let unread = unread_generic_values(self.ctx, instance);
@@ -156,6 +153,8 @@ impl Instantiation<'_, '_, '_, '_> {
     /// it binds to from the facts `gap` holds closed under `bindings`
     /// ([`Specializer::bind_indirect_call`]); a `deinit` receiver it takes
     /// in a register is spilled once the postludes are minted.
+    ///
+    /// [`Specializer::bind_indirect_call`]: crate::native::mono::Specializer::bind_indirect_call
     fn devirtualize(
         &mut self,
         call: CallIndirectOp,
@@ -239,7 +238,7 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// What `mono`'s binding reads of the indirect `call` carrying `gap`
+    /// What the shared binding reads of the indirect `call` carrying `gap`
     /// over `operands`: its compile-time arguments and its contract's
     /// solved values, and the types of its first argument and its value,
     /// one of which a callee's receiver is.
@@ -269,14 +268,14 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok((facts, first, out))
     }
 
-    /// Keep `call`, through the run-time value `callee`, as `mono` keeps it
+    /// Keep `call`, through the run-time value `callee`
     /// ([`kept_indirect_call`]): its contract of origins alone cleared, as
     /// the import spells a call declaring none, and a `__trait_dispatch.`
     /// target named for the callee's concrete type. One through a generic
     /// function's value that no constant, closure, or generic allocation
-    /// names, or a copy of a function value, which `mono` reaches through a
-    /// copy or a variable, and one binding a parameter that is no origin,
-    /// are refused.
+    /// names, or a copy of a function value, reached through a copy or a
+    /// variable, and one binding a parameter that is no origin, are
+    /// refused.
     fn keep_indirect(
         &mut self,
         call: CallIndirectOp,
@@ -338,8 +337,7 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// The body a call through `value` calls: the one its constant or
     /// closure names, or, for a load of a generic allocation
-    /// ([`generic_allocation`]), the one every store into it names alike,
-    /// as `mono`'s `callable_targets` resolves a `pop.load` of one.
+    /// ([`generic_allocation`]), the one every store into it names alike.
     /// `visiting` holds the allocations whose loads are being resolved.
     fn callable_of(&self, value: Value, visiting: &mut Vec<Value>) -> Option<String> {
         if let Some(callable) = self.callables.get(&value) {
@@ -392,8 +390,8 @@ struct AllocationUses {
 
 /// The uses of `allocation` when it is a generic allocation: a
 /// `pop.stack_allocation` of a `!kgen.generator` that no op uses but to
-/// store a value whole into it, load it, or mark its lifetime, as `mono`'s
-/// `generic_allocations` admits one; `None` for any other value.
+/// store a value whole into it, load it, or mark its lifetime; `None` for
+/// any other value.
 fn generic_allocation(ctx: &Context, allocation: Value) -> Option<AllocationUses> {
     defined_by::<StackAllocationOp>(ctx, allocation)?;
     let element = allocation
@@ -469,7 +467,7 @@ fn unread_generic_allocations(
 
 /// Erase the generic `allocation` and every use of it: its loads and
 /// stores, and its operand of each lifetime marker, a marker left naming
-/// none with it, as `mono`'s `erase_allocation_mentions` does.
+/// none with it.
 fn erase_allocation(ctx: &mut Context, (allocation, uses): (Ptr<Operation>, AllocationUses)) {
     let value = allocation.deref(ctx).get_result(0);
     for op in uses.loads.into_iter().chain(uses.stores) {

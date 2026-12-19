@@ -1,25 +1,20 @@
-//! Loading a `kgen.func`: [`LoadedProgram::load`]'s counterpart over the
-//! dialects, as upstream's interpreter compiles a concrete function's
-//! region (`FunctionIRBytecode::compile`) before it runs it.
+//! Loading a `kgen.func`, as upstream's interpreter compiles a concrete
+//! function's region (`FunctionIRBytecode::compile`) before it runs it.
 //!
 //! A value is the register its name `r<N>` gives it, so a function the
-//! import made of MIR lays its registers out as MIR's loader lays them; an
-//! unnamed value takes the next register past every named one. A value's
-//! type is the MIR type its dialect type stands for ([`export_type`]), and
-//! an op's attributes are read as the constants and indices MIR spells
-//! them by. Each op is decoded by the decoder its MIR instruction shares,
-//! into the same [`Op`], and the frame and parameter bindings come from
-//! the same code, the function's declaration read at its op as the lowering
-//! to LLVM reads it.
+//! import made of MIR keeps MIR's register numbering; an unnamed value takes
+//! the next register past every named one. A value's type is the MIR type
+//! its dialect type stands for ([`export_type`]), and an op's attributes are
+//! read as the constants and indices MIR spells them by. Each op is decoded
+//! into its [`Op`], and the frame and parameter bindings come from the
+//! function's declaration read at its op as the lowering to LLVM reads it.
 //!
 //! A region op the region cursor runs (`hlcf.if`, `hlcf.loop`,
 //! `hlcf.match`, `lit.try`) loads as [`Op::Region`], its regions laid out
 //! right after the block holding it in the order MIR lists its
-//! instruction's blocks, so the ops of a function load in the order MIR's
-//! loader gives them, and each block's terminator is read as `export`
+//! instruction's blocks, and each block's terminator is read as `export`
 //! reads it. Any op the engine does not run loads as [`Op::Unsupported`],
-//! which traps when control reaches it. [`compare_loads`] checks the loader
-//! against MIR's over one program, and [`super::VmBackend::run_module`]
+//! which traps when control reaches it. [`super::VmBackend::run_module`]
 //! runs a finished module.
 
 use std::collections::{HashMap, HashSet};
@@ -80,9 +75,8 @@ use mojito_dialect::pop::simd::{
 };
 use mojito_dialect::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
 use mojito_dialect::types::{ExportContext, export_type};
-use mojito_mir::mir::{Const, MirDeclarations, MirProgram, Reg, entry_parameter_bindings_of};
+use mojito_mir::mir::{Const, MirDeclarations, Reg, entry_parameter_bindings_of};
 use mojito_native_core::layout::LayoutCx;
-use mojito_native_core::target::NativeTarget;
 use mojito_types::mlir::{AtomicOp, SimdReduction};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
@@ -94,87 +88,6 @@ use super::LoadedFragment;
 use super::load::{
     Binding, BlockId, Body, Elif, LoadedFunction, LoadedProgram, Loader, Op, Raise, RegionOp, Term,
 };
-
-/// How the loader over the dialects loads a program against MIR's
-/// loader, function by function.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct LoadComparison {
-    /// Each function that loads to what MIR's loader gives.
-    pub alike: Vec<String>,
-    /// Each other function, with the first fact of its loading that
-    /// differs: MIR's, then the dialects'.
-    pub differing: Vec<(String, String, String)>,
-}
-
-/// Compare MIR's loading of the lowered concrete `program` with the
-/// dialects' loading of `module`, its form in `ctx`, function by function.
-///
-/// Both lay memory out for `target`, the host's when `None`. Each
-/// register's place, the frame, the parameter bindings, where each block
-/// starts, and each op are compared; an op neither loader decodes is alike
-/// whatever its message.
-///
-/// # Errors
-///
-/// No target, a module whose functions are not the program's in order, or
-/// a module the loader over the dialects cannot read.
-pub fn compare_loads(
-    ctx: &Context,
-    module: ModuleOp,
-    program: &MirProgram,
-    target: Option<NativeTarget>,
-) -> Result<LoadComparison, String> {
-    let target = target
-        .or_else(NativeTarget::host)
-        .ok_or_else(|| "no native target to lay memory out for".to_string())?;
-    let structs = mojito_mir::mir::struct_field_index(&program.declarations);
-    let mir = LoadedProgram::load(
-        program,
-        LayoutCx {
-            target: &target,
-            structs: &structs,
-        },
-    );
-    let declarations = export_type_declarations(ctx, &ExportContext::default(), module)
-        .map_err(|error| error.disp(ctx).to_string())?;
-    let dialect_structs = mojito_mir::mir::struct_field_index(&declarations);
-    let dialect = LoadedProgram::load_module(
-        ctx,
-        module,
-        &declarations,
-        LayoutCx {
-            target: &target,
-            structs: &dialect_structs,
-        },
-        SourceLocations::Reported,
-    )?;
-    let funcs = functions(ctx, module).len();
-    if funcs != program.functions.len() {
-        return Err(format!(
-            "the module holds {funcs} functions, the program {}",
-            program.functions.len()
-        ));
-    }
-    let mut comparison = LoadComparison::default();
-    for (at, (name, _)) in program.functions.iter().enumerate() {
-        if dialect.index_of(name) != Some(at) {
-            return Err(format!("the module's function {at} is not `{name}`"));
-        }
-        let expected = facts(&mir, at);
-        let found = facts(&dialect, at);
-        let first = (0..expected.len().max(found.len()))
-            .find(|line| expected.get(*line) != found.get(*line));
-        match first {
-            None => comparison.alike.push(name.clone()),
-            Some(line) => comparison.differing.push((
-                name.clone(),
-                expected.get(line).cloned().unwrap_or_default(),
-                found.get(line).cloned().unwrap_or_default(),
-            )),
-        }
-    }
-    Ok(comparison)
-}
 
 impl super::VmBackend {
     /// Run the concrete `module` in `ctx`, the elaborator's `kgen.func` ops
@@ -221,8 +134,7 @@ impl super::VmBackend {
     /// whose struct, trait, and function declarations are `declarations`,
     /// as upstream's interpreter compiles a concrete function before it runs
     /// it (`FunctionIRBytecode::compile`). A `kgen.source_loc` answers the
-    /// pin's parameter-context placeholder, as MIR's loader answers it in a
-    /// fragment.
+    /// pin's parameter-context placeholder.
     ///
     /// # Errors
     ///
@@ -344,8 +256,7 @@ impl Loader<'_> {
     }
 
     /// Load `block`'s ops in program order, each region op's regions right
-    /// after the op, as MIR's loader loads a MIR block: a block's ops stay
-    /// contiguous. Its terminator is decoded last. The block's id.
+    /// after the op, so a block's ops stay contiguous. Its terminator is decoded last. The block's id.
     fn load_dialect_block(
         &self,
         ctx: &Context,
@@ -1223,8 +1134,8 @@ fn region_op(
 }
 
 /// The terminator `op` is, as `export`'s terminator reads it; a
-/// compile-time region's terminator is refused by name, as concrete MIR
-/// carries none.
+/// compile-time region's terminator is refused by name, as a finished
+/// program carries none.
 fn decode_terminator(ctx: &Context, func: &FuncBody, op: Ptr<Operation>) -> Result<Term, String> {
     let values = || {
         op.deref(ctx)
@@ -1304,41 +1215,6 @@ fn is_vector(ctx: &Context, op: Ptr<Operation>) -> bool {
         || Operation::is_op::<ReduceAndOp>(op, ctx)
         || Operation::is_op::<ReduceOrOp>(op, ctx)
         || Operation::is_op::<CallLlvmIntrinsicOp>(op, ctx)
-}
-
-/// What one function's loading fixed, one fact a line, an op the engine
-/// does not run alike whatever its message.
-fn facts(program: &LoadedProgram, at: usize) -> Vec<String> {
-    let function = &program.functions[at];
-    let mut allocations: Vec<_> = function.allocations.iter().collect();
-    allocations.sort_by_key(|(reg, _)| **reg);
-    let mut traces: Vec<_> = function.traces.iter().collect();
-    traces.sort_by_key(|(reg, _)| **reg);
-    let mut facts = vec![
-        format!("bindings {:?}", program.bindings(at)),
-        format!("registers {:?}", function.registers),
-        format!("attributes {:?}", function.attributes),
-        format!("register block {}", function.block_size),
-        format!("frame {:?}", function.frame),
-        format!("allocations {allocations:?}"),
-        format!("params {:?}", function.params),
-        format!("named {:?}", function.named),
-        format!("error {:?}", function.error),
-        format!("traces {traces:?}"),
-        format!("blocks {:?}", function.block_bases()),
-    ];
-    facts.extend(
-        function
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(at, block)| format!("block {at} {} {:?}", block.len, block.term)),
-    );
-    facts.extend(function.ops.iter().enumerate().map(|(at, op)| match op {
-        Op::Unsupported(_) => format!("op {at} unsupported"),
-        op => format!("op {at} {op:?}"),
-    }));
-    facts
 }
 
 /// Push every value `block` defines, at any depth, onto `out`: its

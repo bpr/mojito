@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3342**.
+Next free ID: **R3344**.
 
 ## Ordered Work
 
@@ -498,43 +498,21 @@ Track: `native`.
 The ABI-bump collector is last whatever else moves, because it batches every
 change that needs a new `MJRT_ABI_VERSION`.
 
-- [ ] **R3217 The MIR-to-LLVM lowering refuses five `assets/ok` fixtures
-  the VM and the lowering through the dialects both run**
-
-  `run --backend pliron` stops at a register typed as a generic struct
-  without its arguments: "unsupported type `Struct("Grid", [])` (struct
-  'Grid' has no MIR declaration to lay out)". The fixtures' parity rows
-  say `exe-differential`.
-  - Probe: `recursive_argument_instances`,
-    `dunder_forwarded_argument_instances`,
-    `dunder_unused_argument_instances`,
-    `struct_member_unread_struct_parameter_instances`, and
-    `reflection_list_materialized_whole`, each refused in `main`.
-  - `--native-lowering dialects` runs all five to the VM's output, so the
-    concrete program holds what a lowering needs.
-  - The failure is older than the `lowering` track: `01bdeb615`
-    (2026-12-12) has it. Small programs of the same shape run, so start
-    from the fixture.
-  - `scripts/bench-pliron-dialect` leaves the five out of its lowering
-    lane (`MIR_REFUSES`). Delete that list with this entry.
-  - Found while landing R3197 (2026-12-17).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2325 The native backend's contextual-rejection test has no
-  construct left that the backend rejects**
+- [ ] **R2325 The native backend's contextual-rejection test expects a
+  diagnostic the lowering through the dialects does not give**
 
   `pliron_backend_test::unsupported_constructs_produce_contextual_diagnostics`
-  fails with "the backend must reject this fixture": its one case,
-  `var d = q - 1` over a `Pointer`, now compiles natively and runs (`1`).
-  - The pointer `-` no longer reaches the raw `BinOp` rejection
-    ("operator `Sub` on Pointer operands", `lower/arith.rs`,
-    `lower/binops.rs`), so the test pins nothing.
-  - Fix: replace the case with a construct the backend still rejects
-    contextually, or delete the test and the dead rejections if none is
-    left.
-  - Probe: `scripts/smoke --suites` reports the failure on master before
-    R2321 landed.
+  asserts its one case, `sp(q[])` over a SHARED `Pointer` (R2432), names
+  `AddressSpace.shared`, "`ref` or `mut` argument", and `R2432`. The
+  lowering through the dialects refuses it without naming any of them.
+  - Probe: `run --backend pliron` on the case with a `main` stops with
+    "unsupported the argument 0 of a call in `main`, whose type converts
+    to other than the one the call passes", where the VM prints `6`.
+  - Site: `pass_at` in
+    `crates/mojito-pliron/src/kgen_to_llvm/lower_kgen_to_llvm/calls.rs`.
+  - Fix: refuse a `ref` or `mut` argument in a non-generic space by name
+    there, as `lower_global_pop_to_llvm/externs.rs` does at the C
+    boundary (R2432), or retarget the test's phrases.
   - Found while landing R2321 (2026-11-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -543,22 +521,19 @@ change that needs a new `MJRT_ABI_VERSION`.
   pointer that no `pop.offset` computes**
 
   `p[]` reads its pointee through `lit.ref.from_pointer`, a
-  `pointer.convert` from the pointer to a reference. The native backend
+  `mojito.pointer_convert` from the pointer to a reference. The native
+  backend's `guard-pointer-offsets`
+  (`crates/mojito-pliron/src/kgen_to_llvm/guard_pointer_offsets.rs`)
   checks a pointer against its allocation registry only at a use of an
-  address derived from a `pop.offset` (`guard_offset_operands`,
-  `mojito-pliron/src/lower/pointers.rs`), so that read is never checked,
+  address derived from a `pop.offset`, so that read is never checked,
   where the VM checks every access.
   - Probe: `run --backend pliron` on
     `assets/runtime_error/allocation_use_after_dealloc.mojo` prints `1`,
     where the VM traps "use after Pointer deallocation" and
     `conformance/pliron-parity.tsv` records `error-differential`.
-  - Lever: make a `pointer.convert` from a pointer to a reference a root
-    of its own in `track_offset_results`, the pointer it converts being
+  - Lever: make a `mojito.pointer_convert` from a pointer to a reference
+    a root of its own beside `offset_root`, the pointer it converts being
     the base its uses check.
-  - The lowering through the dialects has the same gap: its
-    `guard-pointer-offsets` (`kgen_to_llvm/guard_pointer_offsets.rs`)
-    follows the MIR lowering's roots, so the fix makes
-    `mojito.pointer_convert` a root there too.
   - Probe: the fixture is the one row of `DIVERGENCES` in
     `tests/heavy/dialect_path.rs`; delete it when the fixture traps
     through the dialects.
@@ -619,92 +594,42 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Depends on R2434 (a caller's register must carry the space it passes).
   - Model: Fable, Planned.
 
-- [ ] **R2054 A `for ref` target assigned in its body has no slot type,
-  so Pliron rejects the loop**
+- [ ] **R2093 Natively, a typed error with fields raised across a call
+  stops the backend**
 
-  `for ref x in l: x = x + 10` over a `List[Int]` stops natively with
-  "unsupported untyped variable `x`", where the VM prints `11`.
-  - The loop's alias slot `x` has no `var_tys` entry in concrete MIR, and
-    `var_lower_ty` (`crates/mojito-pliron/src/lower/emit.rs`) needs one
-    for the `ref.make` the assignment writes through.
-  - A read-only `for ref` body runs natively; only the write needs the
-    slot typed.
-  - Probe: the same loop over a `List[Inner]` with `x = Inner(x.v + 10)`
-    destroys each replaced element on the VM (R1216) and fails natively
-    the same way.
-  - Found while landing R1216 (2026-11-08).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2093 Natively, a raised or caught typed error with fields stops
-  the backend**
-
-  Problem: `def m() raises V: raise V(3)` caught by `try: m() except e:
-  print(e.code)` stops natively with "unsupported a caught error of type
-  `V` with fields", where the VM and the pin print `3`.
-  - `store_raised`'s caller in `crates/mojito-pliron/src/lower/errors.rs`
-    stores only an `Error` or a zero-sized error into a `try`'s error slot;
-    any other layout is refused.
-  - `store_raised` refuses the raise itself too: its outcome's `MjError`
-    takes only an `Error`, a `String`, or a zero-sized struct, so the
-    error payload must become the function's error type, as upstream's
-    by-reference error argument is (`native::layout::outcome_layout`,
-    `docs/native-abi.md` §Errors).
-  - Probe: `def f(x: Int) raises IOError: raise IOError(.not_found,
-    "nope", operation="open")` stops natively in `f` with "unsupported
-    raised value in register", even when its caller `def g(x: Int)
-    raises: f(x)` converts the error to `Error`, where the VM and the pin
-    print `open: nope`.
-  - Probe: the same over `struct V(Movable)` with one `Int` field and an
-    `@implicit` constructor from another typed error `W`, raised through
-    `def m() raises V: k()` for `def k() raises W`.
-  - Probe: a `for` loop whose iterator's `__next__` raises
-    `struct Boom(Copyable, Writable)` with one `Int` field at exhaustion,
-    which the loop catches and ends on (R2689), stops natively the same
-    way, where the VM and the pin end the loop.
+  Problem: a `@no_inline def f(x: Int) raises Bad -> Int` that raises
+  `Bad(x)`, a struct with one `Int` field, caught by `try: print(f(1))
+  except e: print(e.code)` stops natively with "unsupported an error slot
+  in `f` of a typed error `Bad` with fields, which the outcome carries no
+  value of (R2093)", where the VM and the pin print `1`.
+  - Site: `held_error` in
+    `crates/mojito-pliron/src/kgen_to_llvm/lower_kgen_to_llvm.rs` refuses
+    a raise edge into, or an error return out of, the slot of a typed
+    error with fields, where it lands a fieldless one (R3209).
+  - Cause: the outcome's `MjError` takes only an `Error`, a `String`, or
+    a fieldless error, so the error payload must become the function's
+    error type, as upstream's by-reference error argument is
+    (`native::layout::outcome_layout`, `docs/native-abi.md` §Errors).
+  - A raise that inlines into its handler never crosses an outcome and
+    runs natively.
+  - Probe: `@no_inline def f(x: Int) raises IOError: raise
+    IOError(.not_found, "nope", operation="open")` stops natively in `f`
+    the same way, even when its caller `def g(x: Int) raises: f(x)`
+    converts the error to `Error`, where the VM and the pin print `open:
+    nope`.
+  - Probe: `tests/dialect_lowering_test.rs`
+    `a_native_compile_through_the_dialects_refuses_by_name` pins the
+    refusal over `TYPED_ERROR_PROGRAM`, and must take another refusal
+    once this lands.
   - Probe: `tests/evaluator_test.rs`
-    `try_binds_the_typed_common_type_its_raises_unify_to`: a `try` whose
-    raises unify to a typed `CErr`, one binding the `Int` that `raise 7`
-    raises, and an inner handler binding `AErr` all stop natively the same
-    way. Move them into `assets/ok/try_unifies_raised_error_types.mojo`
-    once they run.
-  - Probe: `tests/evaluator_test.rs`
-    `typed_except_clauses_route_errors_with_fields`: typed `except`
-    clauses binding `BErr`, `CErr`, and the `Int` a catch-all takes stop
-    natively the same way. Move them into
-    `assets/ok/try_typed_except_clauses.mojo` once they run.
-  - The lowering through the dialects refuses the same slots:
-    `lower-kgen-to-llvm`'s `held_error` refuses a raise edge into, or an
-    error return out of, the slot of a typed error with fields, naming
-    R2093, where it lands a fieldless one (R3209).
+    `try_binds_the_typed_common_type_its_raises_unify_to` and
+    `typed_except_clauses_route_errors_with_fields` already run natively,
+    their raises inlined. Move them into
+    `assets/ok/try_unifies_raised_error_types.mojo` and
+    `assets/ok/try_typed_except_clauses.mojo` with this entry.
   - Found while landing R1152 (2026-11-10).
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R3224 The MIR-to-LLVM lowering returns an error it never wrote
-  when an inlined callee raises a fieldless typed error**
-
-  A raise of `StopIteration` writes no bytes, and the lowering writes the
-  `MjError` that stands for it at the raise's `pop.store`
-  (`stage_error`, `crates/mojito-pliron/src/lower/errors.rs`). Once the
-  raising callee is inlined, the function's `lit.error_return` can follow
-  no such store, and its propagate block copies an error slot nothing
-  wrote into the outcome.
-  - Probe: `run --backend pliron` on
-    `assets/runtime_error/pliron_raise_iter_stop_unhandled.mojo` prints
-    "unhandled error:" with no name at `--native-opt 0` and dies of a
-    signal at `release`, where the VM names the error and
-    `conformance/pliron-parity.tsv` records `error-differential`.
-  - Probe: `def outer(x: Int) raises StopIteration` under `@no_inline`,
-    calling a `stop(x)` that raises it, hands its caller the same unwritten
-    24 bytes, which a `try` there releases as an `MjError`.
-  - The lowering through the dialects runs the fixture as the VM does: it
-    writes the static message at the `lit.error_return` itself (R3209).
-    Doing the same in `lower_error_return` is the lever.
-  - Found while landing R3219 (2026-12-17); the MIR path did the same
-    before it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2080 Concrete MIR reads a register in a region its definition
   does not dominate, which only Pliron's verifier catches**
@@ -904,21 +829,21 @@ change that needs a new `MJRT_ABI_VERSION`.
 - [ ] **R2039 Natively, scalar `Float32` and `Float16` arithmetic computes
   at f64 and rounds, where upstream emits it at the lane width**
 
-  `lower_narrow_float_binop` (`lower/binops.rs`) widens a scalar `Float32`
-  or `Float16` `+`, `-`, `*`, or `/` to f64, operates, and truncates, while
-  the pin writes one `fadd float`; a `pop` op's fast-math flags land on the
-  f64 instruction.
+  `Site::binary`
+  (`crates/mojito-pliron/src/kgen_to_llvm/lower_pop_to_llvm/arith.rs`)
+  widens a scalar `Float32` or `Float16` `+`, `-`, `*`, or `/` to f64,
+  operates, and truncates, while the pin writes one `fadd float`. A `pop`
+  op's fast-math flags land on the f64 instruction.
   - The result is the same: f64 holds more than twice either lane's
     precision plus two bits, so a basic operation rounded twice equals one
     rounded once. This is shape, not semantics.
-  - `simd_float_binop_vectors` (`lower/simd.rs`) already computes `Float32`
-    vectors at the lane width; `Float16` vectors widen too
-    (`lower_simd_binop`, `pop_float_value`).
-  - Probe: `pop.add` with `#pop.fmf<nnan>` over two `Float32` lowers to
-    `fpext`, `fadd nnan double`, `fptrunc`, where the pin writes
-    `fadd nnan float`.
-  - Probe: `Float16(1.5) + Float16(2.0)` lowers through `double`, where the
-    pin writes `fadd half`.
+  - The same function already computes `Float32` vectors at the lane
+    width. `Float16` vectors widen too.
+  - Probe: `compile --backend pliron --emit ll` over `@no_inline def
+    add32(a: Float32, b: Float32) -> Float32: return a + b` writes
+    `fpext`, `fadd double`, `fptrunc`, where the pin writes `fadd float`.
+  - Probe: the same over `Float16` lowers through `double`, where the pin
+    writes `fadd half`.
   - Found while landing R1600 (2026-11-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -960,37 +885,13 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2053 An initializer's `out self` over a held scalar passes as a
-  pointer to caller storage natively, where the pin returns the value**
-
-  The pin's unoptimized LLVM defines a held struct's copy constructor as
-  `i64 @"C::__init__(copy:C)"(i64)`: it takes the source by value and
-  returns the result. Pliron's `FnSignature::out_receiver` instead passes
-  the caller's result storage as a pointer parameter and reads it back.
-  - The output is right; only the generated-code calling convention
-    differs from Mojo's.
-  - Every scalar `out self` takes this path: a one-lane `SIMD`'s
-    `__init__` and a held struct's `__init__`, `__copyinit__`, and
-    `__moveinit__` (`declare_function` in `lower/module_env.rs`).
-  - Lever: declare a scalar-held initializer to return its scalar, with
-    `out self` as a local slot, and have `lower_call`'s `out self` path
-    (`lower/calls.rs`), `emit_constructor_call` (`lower/pointers.rs`),
-    and function values of an initializer (`lower/support.rs`) take the
-    returned value, then update `docs/native-abi.md` §Calling convention.
-  - Probe: `mojito compile --backend pliron --emit ll` over
-    `assets/ok/register_passable_one_field_lifecycle.mojo` defines
-    `C.__copyinit__` as `void (ptr, i64)`, where the pin's is
-    `i64 (i64)`.
-  - Found while landing R1984 (2026-11-08).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3143 Natively, a stack allocation's lifetime markers lower to
   nothing, where the pin emits LLVM's lifetime intrinsics**
 
   MIR's `pop.stack_alloc.lifetime.start` and `.end` (R3119) reach the
-  native backend, which drops them (`lower/instr.rs`), so every alloca
-  lives its whole frame. The pin's `pop` lowering emits
+  native backend, whose `lower-pop-to-llvm` drops them (`Form::LifetimeMarker`
+  in `crates/mojito-pliron/src/kgen_to_llvm/lower_pop_to_llvm/memory.rs`),
+  so every alloca lives its whole frame. The pin's `pop` lowering emits
   `llvm.lifetime.start` and `llvm.lifetime.end` for them, which lets
   LLVM's stack coloring overlap allocations whose lifetimes do not.
   - Probe: `mojito compile --backend pliron --emit ll` over a body with
@@ -1118,9 +1019,9 @@ change that needs a new `MJRT_ABI_VERSION`.
   constant global.
   - The shared materializer (`mojito-native-core/src/materialize.rs`)
     images a frozen `CtValue::Pointer` nested in an aggregate as
-    `Target::Memory`, which Pliron's `store_image`
-    (`mojito-pliron/src/lower/consts.rs`) allocates with `emit_alloc`
-    (`mjrt_alloc`) and writes, at every materialization.
+    `Target::Memory`, which `store_image`
+    (`mojito-pliron/src/kgen_to_llvm/lower_global_pop_to_llvm.rs`)
+    allocates with `mjrt_alloc` and writes, at every materialization.
   - The pin holds a static-origin view's memory as a `const_global`
     (`#interp.memory_handle<…, const_global>` in its diagnostics), with a
     trailing NUL byte that Mojito's frozen bytes lack.
@@ -1206,11 +1107,9 @@ Track: `lowering`.
 
 Step 3 of `docs/pliron-future.md`: upstream's `LowerToLLVMPipeline` as
 Pliron dialect conversions, from the concrete program as `kgen.func` ops to
-Pliron's `llvm` dialect, beside the MIR-to-LLVM lowering in
-`crates/mojito-pliron/src/lower` and checked against it. The decisions,
-exit criteria, and slices are in `docs/notes/dialect-lowering.md`. The
-lowering through the dialects is the production path since R3255, and the
-`waist` track deletes the MIR-to-LLVM lowering (R3257).
+Pliron's `llvm` dialect. The decisions, exit criteria, and slices are in
+`docs/notes/dialect-lowering.md`. The lowering through the dialects is the
+production path since R3255 and the only native lowering since R3257.
 
 Where concrete MIR's shape differs from upstream's, a `lowering` session
 carries the difference as a `mojito` op, type, or attribute and lists it in
@@ -1240,6 +1139,44 @@ release carries it.
     `LocationUniquer`, `uniqued`, and `uniqued_copy`, and its row in
     `docs/notes/hlcf-dialect.md` §Gaps.
   - Waits on a Pliron release with uniqued locations.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3342 The lowering moves a whole vector by `llvm.memcpy`, so a
+  multi-lane slot is never promoted at `-O0`**
+
+  The deleted MIR-to-LLVM lowering loaded and stored a `SIMD` value whole,
+  so `mem2reg` promoted its slot and a loop carried the vector in a `phi`.
+  The lowering through the dialects copies it with `llvm.memcpy`, which
+  `mem2reg` does not promote, so the vector stays in memory at `-O0`.
+  - The copies are a region argument's `Carrier::Aggregate` in `bind` and
+    `edge_operands` (`crates/mojito-pliron/src/kgen_to_llvm/lower_control_flow.rs`).
+    A vector is a first-class LLVM type, so it can move by `load` and
+    `store`, or as a block argument.
+  - Probe: `cargo nextest run --features backend-pliron
+    simd_slots_promote_at_o0 -- --ignored`
+    (`tests/pliron_backend_test.rs`).
+  - Found while landing R3257 (2026-12-19).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3343 The lowering through the dialects emits no lifecycle trace
+  events**
+
+  With lifecycle tracing on, the VM records each drop, raise, and catch,
+  and the deleted MIR-to-LLVM lowering emitted the same events from
+  its drop and error sites, so a native run's trace matched the VM's. The
+  lowering through the dialects emits none, so the trace comparison has
+  nothing to compare.
+  - `CompileOptions::trace_lifecycle` (`crates/mojito-pliron/src/lib.rs`)
+    is read by no lowering. The sites that would emit `mjrt_trace` are a
+    drop in `lower_kgen_to_llvm/drops.rs` and the raise and catch
+    lowering in `lower_kgen_to_llvm/calls.rs` and `lower_control_flow.rs`,
+    all under `crates/mojito-pliron/src/kgen_to_llvm/`.
+  - Probe: `cargo nextest run --features backend-pliron
+    lifecycle_event_traces_match_the_vm -- --ignored`
+    (`tests/pliron_backend_test.rs`).
+  - Found while landing R3257 (2026-12-19).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1305,29 +1242,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3257 The MIR half of the elaborator, the native lowering, and the
-  VM's loader have no user left**
-
-  Slice W1.33 of `docs/pliron-backend-pivot-plan.md`.
-  - Delete the MIR-to-LLVM lowering in `crates/mojito-pliron/src/lower`,
-    keeping what `kgen_to_llvm` shares with it: signatures, types, thunks,
-    globals, and the atomic and foreign call helpers.
-  - Delete the post-elaboration driver, `mono`'s work on bodies, and the
-    VM's MIR loader.
-  - The function passes stay, since the pre-elaboration pipeline still runs
-    them on MIR until W2.
-  - `exec` (`artifact::run_artifact`) still runs `mono` and
-    `Backend::run_lowered`. Before the loader goes, `exec` elaborates the
-    loaded program with `native::elaborate`, as
-    `pliron::compile_mir_through_dialects` elaborates a `&MirProgram` with
-    no package, and runs the result through `finish_concrete` and
-    `run_module`.
-  - `--vm-input mir` and `--native-lowering mir` go with them.
-  - Done when nothing of them has a caller and the goldens of the kept
-    passes still run.
-  - Depends on R3256 (W1.32).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3258 Which parameters and arguments a generator's body reads is
   known of MIR alone**
@@ -5506,8 +5420,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `MOJITO_PRE_ELABORATION=0 cargo run -- run
     assets/type_error/comptime_assert_string_message.mojo` reports the
     refusal, where the fixture's `# expect:` line wants "size 2 is too
-    small". `--vm-input mir` reports the assertion with an empty
-    message, because MIR's elaborator drops the failed message.
+    small".
   - No test runs `type_error` fixtures at `-O0`, so no gate sees it.
   - Found while landing R3256 (2026-12-19).
   - Depends on nothing.
@@ -7281,7 +7194,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Its run-time form is a reference to fresh storage holding the
     referent: the shared materializer images one as `Target::Comptime`,
     which the VM writes into compile-time memory and Pliron into a
-    private `mjcomptime_<n>` global (`store_image`, `lower/consts.rs`).
+    private `mjcomptime_<n>` global (`comptime_image`,
+    `mojito-pliron/src/kgen_to_llvm/lower_global_pop_to_llvm.rs`).
   - Found while landing R793 (2026-10-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -12434,8 +12348,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `Pointer` (LLVM's `ptr`).
   - The VM's `runtime::llvm_intrinsic` reads only lanes. A pointer operand
     needs a rule over the VM's typed memory, as `pop.pointer.*` has.
-  - `FnLowering::lower_llvm_intrinsic` (`mojito-pliron`, `lower/simd.rs`)
-    lowers only lane operands too.
+  - The native `Site::lower_llvm_intrinsic`
+    (`mojito-pliron/src/kgen_to_llvm/lower_pop_to_llvm/simd.rs`) lowers
+    only lane operands too.
   - Probe: `std.memory`'s `memcpy` at compile time calls
     `llvm.memcpy(dest, src, n.__mlir_index__())`, and `memmove` calls
     `llvm.memmove(dest, src, n, False)`, both over `Byte` pointers.
@@ -13289,9 +13204,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`Specializer::capture_arguments`, the `captures_are_empty` flag of
     `mir::callable_targets`) in `native/mono`.
   - Drop the VM's closure environment (`vm/exec.rs`) and Pliron's
-    environment slots (`pliron/lower/support.rs`,
-    `pliron/lower/closures.rs`), keeping the two-word callable value's
-    layout until a thin function value needs no environment word.
+    environment slots (the thunk bodies in `pliron/lower/support.rs`,
+    `closure_make` in
+    `pliron/kgen_to_llvm/lower_kgen_to_llvm/aggregates.rs`), keeping the
+    two-word callable value's layout until a thin function value needs
+    no environment word.
   - Probe: `size_of[def(Int) thin -> Int]()` prints `16`, where the pin
     prints `8`, a thin function value being one code pointer.
   - Probe: the dialect carries `closure.make` (18 in 8 fixtures, none
@@ -13316,7 +13233,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R2677 `MirInstr::StoreRef` outlives its last producer**
 
   Since R2668 no lowering emits `place.store_ref`, and upstream has no such op: its `lit.ref.store` of a reference into a `!lit.ref` field is a plain `place.store`.
-  - Delete the variant (`crates/mojito-mir/src/mir/ir.rs`) and every arm: `verify.rs`, `verify/{instr,places,regs}.rs`, `visit.rs`, `param_uses.rs`, `text.rs`, `text/write.rs`, `text/parse/instrs.rs`, the analysis `interior.rs`, `moves.rs`, `loans.rs`, and `scan.rs`, `lower-memory`, the VM's `exec.rs`, and Pliron's `lower/instr.rs` arm and `capability.rs`.
+  - Delete the variant (`crates/mojito-mir/src/mir/ir.rs`) and every arm: `verify.rs`, `verify/{instr,places,regs}.rs`, `visit.rs`, `param_uses.rs`, `text.rs`, `text/write.rs`, `text/parse/instrs.rs`, the analysis `interior.rs`, `moves.rs`, `loans.rs`, and `scan.rs`, `lower-memory`, the VM's `exec.rs`, and Pliron's `capability.rs` row.
   - Drop its rows from `conformance/pliron-capability.tsv`, `docs/vm-instruction-set.md`, `docs/mir-text-format.md`, and `docs/notes/pliron-stage4.md`.
   - Check first that every older artifact spelling `place.store_ref` declares a `ref` field, which the 1.241 reader rejects; if one does not, bump the schema and reject the op at load.
   - Tests: `tests/verify_test.rs`'s `verifier_checks_store_ref_source_type_and_permission`, the `parse/tests.rs` sample instruction, and `tests/mir_test.rs`'s `StoreRef` assertion.
@@ -14329,9 +14246,10 @@ follow-ups the landed producer stages filed come last.
     memory-only initializer into direct calls that pass no result slot,
     which the per-pass verifier refuses.
   - Probe: `value.copy` and `variant.make` naming a constructor (the VM's
-    `constructor_call`, `crates/mojito-vm/src/machine/load.rs`), and
-    Pliron's converting-constructor default argument (`entry_alloca` in
-    `crates/mojito-pliron/src/lower/calls.rs`).
+    `constructor_call`, `crates/mojito-vm/src/machine/load.rs`), and the
+    native lowering's fresh storage for a call that passes no `result`
+    slot (`entry_alloca` in
+    `crates/mojito-pliron/src/kgen_to_llvm/lower_kgen_to_llvm/calls.rs`).
   - Probe: compile-time evaluation refuses an argument bound to a
     `byref_result` (`crates/mojito-vm/src/machine/comptime.rs`).
   - Lever: give `call.param` and `call.indirect` the `result` operand,
@@ -14858,38 +14776,36 @@ follow-ups the landed producer stages filed come last.
   walk into a scalar's zero or a value copy, where upstream concretizes it
   into the member's call where `processCallOp` reaches it**
 
-  Both copies fold `T()`, `Ts[i]()`, and `T(copy=x)` by `mono`'s rules,
-  which number the read of an addressed `copy=` source past the template's
-  registers, so the fold runs before the walk and the oracle text matches.
-  - Probe: `mir::construct_initializer` is called from
-    `Specializer::substituted` (template time) and `mono/unroll.rs` (per
-    clone), and from `elaborate/initializers.rs`
-    (`fold_initializers`, `fold_clone_initializers`) at the same moments.
+  The elaborator folds `T()`, `Ts[i]()`, and `T(copy=x)` by the
+  specializer's rules, which number the read of an addressed `copy=`
+  source past the template's registers, so the fold runs before the walk.
+  - Probe: `Specializer::construct_initializer` (`mono/seam.rs`, over
+    `mir::construct_initializer`) is called from `elaborate/initializers.rs`
+    (`fold_initializers`, `fold_clone_initializers`), at template time and
+    per clone.
   - Probe: `CallParamOp::concretizeCallee` (`KGENOps.cpp:769`) makes the
     `kgen.call` of the witness's member, a scalar's `__init__` and a
     fieldwise struct's copy initializer included, where `processCallOp`
     (`Elaborator.cpp:913`) reaches the op.
-  - Lever: once `mono`'s work on bodies is deleted (R3257, W1.33), no
-    oracle holds the elaborator to `mono`'s text. Then concretize the call
-    where the walk reaches it, and write scalars' zeros and fieldwise
-    copies as their members' calls.
+  - Lever: since R3257 deleted `mono`'s work on bodies, no oracle holds
+    the elaborator to `mono`'s text. Concretize the call where the walk
+    reaches it, and write scalars' zeros and fieldwise copies as their
+    members' calls.
   - Found landing R3322 (2026-12-18).
-  - Depends on R3257.
+  - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R3325 Both elaborators expand a pack concatenation, an indirect
+- [ ] **R3325 The elaborator expands a pack concatenation, an indirect
   pack load, and an LLVM intrinsic's pack operand per instance, where
   upstream expands them after elaboration**
 
-  `mono`'s `expand_pack_spreads` and the dialects'
-  `transforms::pack_spreads` rewrite `kgen.struct_concat`,
+  The dialects' `transforms::pack_spreads` rewrites `kgen.struct_concat`,
   `kgen.struct_load_indirect`, and a spread `pop.call_llvm_intrinsic` as
-  each instance is built, before its rebinds, so the oracle text matches
-  and the concrete verifier can reject a concatenation left behind.
-  - Probe: `mono/spread.rs`'s `expand_pack_spreads` runs from
-    `Specializer::materialize`, and `elaborate/spreads.rs`'s
-    `Instantiation::expand_pack_spreads` from `instantiate`, both by
-    `mir::spread_expansion` and `mir::concat_operand_elements`.
+  each instance is built, before its rebinds, so the concrete verifier
+  can reject a concatenation left behind.
+  - Probe: `elaborate/spreads.rs`'s `Instantiation::expand_pack_spreads`
+    runs from `instantiate`, by `mir::spread_expansion` and
+    `mir::concat_operand_elements`.
   - Probe: upstream expands the first two in `LowerCallingConventions`
     (`LowerCallingConventions.cpp:247-272`), a post-elaboration pass
     (`Pipeline.cpp:184`), and the third in `LowerPOPToLLVM`
@@ -14897,13 +14813,13 @@ follow-ups the landed producer stages filed come last.
     `expandPackOperandIdx`).
   - Probe: `mir/verify/concrete.rs` rejects a `kgen.struct.concat` in
     elaborated MIR.
-  - Lever: once `mono`'s work on bodies is deleted (R3257), no oracle
-    holds the elaborator to `mono`'s text. Then run the concat and load
+  - Lever: since R3257 deleted `mono`'s work on bodies, no oracle holds
+    the elaborator to `mono`'s text. Run the concat and load
     rewrites as a `lower-calling-conventions` pass after
     `lower-arg-conventions`, move the operand splice into the native
     lowering, and drop the concrete verifier's concat check.
   - Found landing R3247 (2026-12-18).
-  - Depends on R3257.
+  - Depends on nothing.
   - Model: Fable, Not Planned.
 
 - [ ] **R3144 A stack allocation made after `lower-lit` marks no

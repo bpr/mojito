@@ -1,12 +1,11 @@
 //! The `pop.simd` ops and `pop.bitcast` of `lower-pop-to-llvm`, and the
-//! lane ops over a multi-lane `!kgen.simd`, each as `lower/simd.rs` lowers
-//! the MIR form it stands for.
+//! lane ops over a multi-lane `!kgen.simd`.
 //!
 //! The native ABI holds a multi-lane value as its storage's address and a
 //! width-one value as its lane. A multi-lane operand loads as one LLVM
 //! vector at its lane's alignment, `bool` lanes as the `<N x i1>` they
 //! compute as, and a multi-lane result stores so into fresh storage of its
-//! layout, as `simd_load_vector` and `simd_store_vector` move them:
+//! layout:
 //!
 //! - `pop.simd_splat` is its lane, or the lane in every lane of a vector;
 //! - `pop.bitcast` is one LLVM `bitcast` between the two sides' compute
@@ -205,8 +204,7 @@ impl Site<'_, '_> {
     }
 
     /// A lane op over multi-lane lanes: its lanes computed as vectors of
-    /// its result's width, stored into fresh storage, as
-    /// `lower_simd_binop` and `lower_pop` compute them.
+    /// its result's width, stored into fresh storage.
     pub(super) fn lower_lanes(&mut self, ctx: &mut Context, form: Form) -> Result<Value> {
         let operands: Vec<Value> = self.op.deref(ctx).operands().collect();
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
@@ -259,7 +257,7 @@ impl Site<'_, '_> {
     }
 
     /// Whether any lane of the `<N x i1>` `mask` is set:
-    /// `llvm.vector.reduce.or`, as `simd_mask_any` reads it.
+    /// `llvm.vector.reduce.or`.
     pub(super) fn any_lane(&mut self, ctx: &mut Context, mask: Value) -> Result<Value> {
         let ty = mask.get_type(ctx);
         let width = ty
@@ -273,13 +271,12 @@ impl Site<'_, '_> {
         Ok(self.call(ctx, &name, i1(ctx), vec![mask]))
     }
 
-    /// A float to an integer cast of [`Self::lanes`] lanes, as
-    /// `simd_cast_float_to_int_vector` computes it: when every lane's
-    /// magnitude is below `2^(k-1)`, one `fptosi` at `k` bits (32 for a
-    /// target of up to 32, else 64) resized to `bits`; otherwise each
-    /// lane through `llvm.fptosi.sat.i128.f64`, as a scalar cast converts
-    /// it. An `hlcf.if` on the guard stores either into fresh storage,
-    /// which `lower-control-flow` turns into the MIR lowering's blocks.
+    /// A float to an integer cast of [`Self::lanes`] lanes: when every
+    /// lane's magnitude is below `2^(k-1)`, one `fptosi` at `k` bits (32
+    /// for a target of up to 32, else 64) resized to `bits`; otherwise
+    /// each lane through `llvm.fptosi.sat.i128.f64`, as a scalar cast
+    /// converts it. An `hlcf.if` on the guard stores either into fresh storage,
+    /// which `lower-control-flow` turns into blocks.
     pub(super) fn float_to_int_lanes(
         &mut self,
         ctx: &mut Context,
@@ -427,8 +424,7 @@ impl Site<'_, '_> {
     }
 
     /// `lane` in every one of `width` lanes: an insert into lane 0 of a
-    /// poison vector and a zero-mask shuffle, as `simd_splat_value`
-    /// builds it.
+    /// poison vector and a zero-mask shuffle.
     fn splat_value(&mut self, ctx: &mut Context, lane: Value, width: u32) -> Value {
         let lane_ty = lane.get_type(ctx);
         let vector_ty = VectorType::get(ctx, lane_ty, width, VectorTypeKind::Fixed).into();
@@ -461,7 +457,7 @@ impl Site<'_, '_> {
     }
 
     /// The alignment of one `dtype` lane, which every vector load and
-    /// store declares, as the MIR lowering's `simd_lane_layout` gives it.
+    /// store declares: the layout of a one-lane `SIMD` of it.
     fn lane_align(&self, ctx: &Context, dtype: Dtype) -> Result<u64> {
         self.converter
             .layout()
@@ -485,8 +481,7 @@ impl Site<'_, '_> {
     }
 
     /// The `i64` position `position`, after a trap unless it is below
-    /// `width`, as the MIR lowering's `emit_index_guard` checks a lane
-    /// index.
+    /// `width`.
     fn lane_guard(&mut self, ctx: &mut Context, position: Value, width: u32) -> Result<Value> {
         let position = self.scalar(ctx, position, ScalarTy::Int);
         let limit = integer(ctx, self.rewriter, &self.loc, 64, u64::from(width));
@@ -523,8 +518,7 @@ impl Site<'_, '_> {
     }
 
     /// Each vector of an intrinsic's literal-struct result `value` stored
-    /// at its offset in fresh storage laid out as `elements`, as
-    /// `store_struct_result` stores them.
+    /// at its offset in fresh storage laid out as `elements`.
     fn store_elements(
         &mut self,
         ctx: &mut Context,
@@ -557,7 +551,7 @@ impl Site<'_, '_> {
     }
 
     /// `value`'s lanes as a vector, a width-one value's lane lifted to a
-    /// one-lane one, as `simd_operand_vector` reads a shuffle's operand.
+    /// one-lane one, as a shuffle reads its operand.
     fn vector_operand(
         &mut self,
         ctx: &mut Context,
@@ -585,7 +579,7 @@ impl Site<'_, '_> {
     }
 
     /// `pop.bitcast`: one `bitcast` between the operand's and the
-    /// result's compute types, as `lower_simd_bitcast` does.
+    /// result's compute types.
     fn bitcast(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let (source_dtype, source_width) = self.vector_shape(ctx, value.get_type(ctx))?;
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
@@ -607,7 +601,7 @@ impl Site<'_, '_> {
     }
 
     /// `pop.simd_shuffle`: lane `mask[i]` of the operands' lanes, one
-    /// after the other, as `lower_simd_shuffle` gathers them.
+    /// after the other.
     fn shuffle(&mut self, ctx: &mut Context, lhs: Value, rhs: Value) -> Result<Value> {
         let mask = Operation::get_op::<ShuffleOp>(self.op, ctx).and_then(|op| op.mask(ctx));
         let Some(mask) = mask else {
@@ -645,7 +639,7 @@ impl Site<'_, '_> {
     }
 
     /// `pop.simd_select`: each lane of `yes` whose lane of `condition` is
-    /// set, else of `no`, as `lower_simd_select` selects them.
+    /// set, else of `no`.
     fn simd_select(
         &mut self,
         ctx: &mut Context,
@@ -669,7 +663,7 @@ impl Site<'_, '_> {
     }
 
     /// `pop.simd_extractelement`: lane `position` of `vector`, which
-    /// traps past its lanes, as `lower_simd_extract` reads it.
+    /// traps past its lanes.
     fn extract(&mut self, ctx: &mut Context, vector: Value, position: Value) -> Result<Value> {
         let (dtype, width) = self.vector_shape(ctx, vector.get_type(ctx))?;
         let position = self.lane_guard(ctx, position, width)?;
@@ -682,8 +676,7 @@ impl Site<'_, '_> {
     }
 
     /// `pop.simd_insertelement`: `vector` with lane `position` replaced by
-    /// `value`, which traps past its lanes, as `lower_simd_insert` writes
-    /// it.
+    /// `value`, which traps past its lanes.
     fn insert_lane(
         &mut self,
         ctx: &mut Context,
@@ -706,8 +699,7 @@ impl Site<'_, '_> {
     }
 
     /// `pop.simd_reduce_and` or `_or`: `llvm.vector.reduce.and` or `.or`
-    /// over the lanes, as `lower_simd_reduce` reduces them; a width-one
-    /// vector's lane.
+    /// over the lanes; a width-one vector's lane.
     fn reduce(&mut self, ctx: &mut Context, operator: InfixOp, vector: Value) -> Result<Value> {
         let (dtype, width) = self.vector_shape(ctx, vector.get_type(ctx))?;
         let lane = ScalarTy::of_dtype(dtype);
@@ -729,8 +721,8 @@ impl Site<'_, '_> {
 }
 
 /// The lane a vector of `dtype` lanes computes over: an `Int` or `UInt`
-/// lane is a 64-bit sized lane, as `lower_simd_binop` computes it, so `//`
-/// by a zero lane is zero rather than a trap.
+/// lane is a 64-bit sized lane, so `//` by a zero lane is zero rather
+/// than a trap.
 pub(super) const fn vector_lane(dtype: Dtype) -> ScalarTy {
     match ScalarTy::of_dtype(dtype) {
         ScalarTy::Int => ScalarTy::Sized(Dtype::Int64),

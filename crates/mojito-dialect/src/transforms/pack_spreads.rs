@@ -14,9 +14,8 @@
 //! the pack's elements. Any other call passes its pack whole.
 //!
 //! Upstream runs them after elaboration. Here they run on each instance
-//! before its rebinds are discharged, as `mono`'s `expand_pack_spreads`
-//! does, by the decision the two share ([`spread_expansion`],
-//! [`concat_operand_elements`]); the gap is R3325.
+//! before its rebinds are discharged, by MIR's decision
+//! ([`spread_expansion`], [`concat_operand_elements`]); the gap is R3325.
 
 use pliron::builtin::op_interfaces::{OneOpdInterface, OneResultInterface};
 use pliron::context::{Context, Ptr};
@@ -48,8 +47,8 @@ use crate::types::{ExportContext, export_type, import_type};
 /// Why an instance's packs were not expanded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unexpanded {
-    /// The construct `mono` fails the instance for: a spread pack its
-    /// bindings leave open.
+    /// The construct the instance fails for: a spread pack its bindings
+    /// leave open.
     Unsupported(&'static str),
     /// A type that does not export or import: what it is.
     Refused(String),
@@ -57,7 +56,7 @@ pub enum Unexpanded {
 
 /// Expand the packs of `function`, whose types are closed: every
 /// concatenation, then every indirect load, then every intrinsic call's
-/// spread, each in MIR's order, as `mono` expands them.
+/// spread, each in MIR's order.
 ///
 /// New values are named by `rewriter` in that order. Returns the intrinsic
 /// calls whose spread was expanded, which take their elements now.
@@ -211,7 +210,7 @@ fn expand_struct_load_indirect(
     Ok(())
 }
 
-/// Expand the pack the call `op` spreads by `mono`'s decision: an
+/// Expand the pack the call `op` spreads by [`spread_expansion`]'s decision: an
 /// intrinsic call takes the pack's elements, extracted, or the fields of
 /// the struct its block creates it as; any other call passes it whole.
 /// Returns the intrinsic call when it was expanded.

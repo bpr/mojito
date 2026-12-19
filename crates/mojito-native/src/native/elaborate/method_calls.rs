@@ -7,16 +7,15 @@
 //! (`KGENOps.cpp:769`).
 //!
 //! `mojito.call_method` and `mojito.operator_call` are gaps upstream emits
-//! as `kgen.call_param` (R3140); they take the same path. What does not
-//! show in upstream's output follows `mono`, whose text each instance is
-//! checked against: its `witness_calls_as_method_calls`, its
-//! `copy_builtin_receivers`, and the arms of its `rewrite_blocks`, whose
-//! questions both copies ask of `mono`'s shared method call code
-//! ([`Specializer::resolve_method_call`]). A result adapter keeping the
-//! member's reference is read and copied after the call, and a `deinit`
-//! receiver a call through a method's value takes is spilled before it
-//! ([`Instantiation::mint_postludes`]), their registers minted once the
-//! instance's constructions are, as `mono` mints both in `rewrite_blocks`.
+//! as `kgen.call_param` (R3140); they take the same path. Each is bound by
+//! the shared specializer's method call code
+//! ([`Specializer::resolve_method_call`], [`copies_builtin_receiver`]). A
+//! result adapter keeping the member's reference is read and copied after
+//! the call, and a `deinit` receiver a call through a method's value takes
+//! is spilled before it ([`Instantiation::mint_postludes`]), their
+//! registers minted once the instance's constructions are.
+//!
+//! [`Specializer::resolve_method_call`]: crate::native::mono::Specializer::resolve_method_call
 
 use mojito_dialect::export::{binary_operator, mir_ordered_ops, prefix_operator};
 use mojito_dialect::fold::FoldAdaptor;
@@ -74,10 +73,10 @@ impl Postlude {
 impl Instantiation<'_, '_, '_, '_> {
     /// Bind the method call, witness call, or operator `op` under
     /// `bindings` and make it the `kgen.call` of the member's instance, or
-    /// the read or copy a builtin receiver's `copy()` is, as `mono`'s
-    /// method call rewrite does; refuse a shape no program reaches. Whether
-    /// `op` was one: an operator `mono` leaves a builtin operator is not,
-    /// and is processed as any other op.
+    /// the read or copy a builtin receiver's `copy()` is
+    /// ([`copies_builtin_receiver`]); refuse a shape no program reaches.
+    /// Whether `op` was one: an operator that stays builtin is not, and is
+    /// processed as any other op.
     pub(super) fn process_method_call(
         &mut self,
         op: Ptr<Operation>,
@@ -163,12 +162,12 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(true)
     }
 
-    /// Mint each postlude the walk left to `postludes`, in the order
-    /// `mono`'s `rewrite_blocks` visits the final body, over registers past
-    /// the instance's and its constructions': read and copy the reference a
-    /// call returns ([`read_reference_result`]), each copy a lifecycle
-    /// site, and spill a call's `deinit` receiver ([`spill_deinit_receiver`]).
-    /// A result adapter's postlude `mono` puts into an arm is refused.
+    /// Mint each postlude the walk left to `postludes`, in MIR's order of
+    /// their calls, over registers past the instance's and its
+    /// constructions': read and copy the reference a call returns
+    /// ([`read_reference_result`]), each copy a lifecycle site, and spill a
+    /// call's `deinit` receiver ([`spill_deinit_receiver`]). A result
+    /// adapter's postlude placed anywhere but after its call is refused.
     pub(super) fn mint_postludes(&mut self, instance: Ptr<Operation>) {
         if self.postludes.is_empty() {
             return;
@@ -226,9 +225,8 @@ impl Instantiation<'_, '_, '_, '_> {
         self.next_register = rewriter.next_register();
     }
 
-    /// The method call `op` holds; `None` for an operator `mono` leaves a
-    /// builtin operator, and the refusal of one whose shape no program
-    /// reaches.
+    /// The method call `op` holds; `None` for an operator that stays
+    /// builtin, and the refusal of one whose shape no program reaches.
     fn read_method_call(
         &self,
         op: Ptr<Operation>,
@@ -285,13 +283,12 @@ impl Instantiation<'_, '_, '_, '_> {
         self.read_operator(op)
     }
 
-    /// The method call the operator `op` on a struct is, as `mono`'s
-    /// `UnOp` and `BinOp` arms rewrite it: a binary operator whose left
-    /// operand declares its operator method, or answers the requirement a
-    /// bound names by its witness dunder, is that method's call on it,
-    /// passing the right operand. `None` for an operator `mono` leaves
-    /// builtin; a prefix dunder's call, an operator over numeric literals,
-    /// and a resolved operator `mono` makes builtin are refused.
+    /// The method call the operator `op` on a struct is: a binary operator
+    /// whose left operand declares its operator method, or answers the
+    /// requirement a bound names by its witness dunder, is that method's
+    /// call on it, passing the right operand. `None` for an operator that
+    /// stays builtin; a prefix dunder's call, an operator over numeric
+    /// literals, and a resolved operator made builtin are refused.
     fn read_operator(&self, op: Ptr<Operation>) -> Result<Option<MethodCall>, (Construct, String)> {
         let ctx = &*self.ctx;
         let name = Operation::get_opid(op, ctx).to_string();
@@ -362,7 +359,7 @@ impl Instantiation<'_, '_, '_, '_> {
         }
     }
 
-    /// Export what `mono`'s binding reads of the method call `call` on a
+    /// Export what the shared binding reads of the method call `call` on a
     /// receiver of type `receiver`.
     fn method_call_facts(&self, call: &MethodCall, receiver: Ty) -> Result<CallFacts, String> {
         let ctx = &*self.ctx;
@@ -395,9 +392,8 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// Bind the method call `call`, which `op` holds, from its `facts`
     /// closed under `bindings`, and make `op` the `kgen.call` of the
-    /// instance it names, as `mono`'s `MethodCall` arm and
-    /// `method_call_as_call` do; a kept result adapter's postlude waits for
-    /// the constructions ([`Self::mint_postludes`]).
+    /// instance it names; a kept result adapter's postlude waits for the
+    /// constructions ([`Self::mint_postludes`]).
     fn bind_method_call(
         &mut self,
         op: Ptr<Operation>,
@@ -421,8 +417,7 @@ impl Instantiation<'_, '_, '_, '_> {
             param_decls: &param_decls,
         };
         let template = self.template.clone();
-        // A binding reads the call's facts as the instance closes them,
-        // which `mono` does before it binds.
+        // A binding reads the call's facts as the instance closes them.
         let facts = match self.answered(|specializer| {
             specializer.close_method_facts(&template, site, facts.clone(), bindings)
         })? {
@@ -467,7 +462,7 @@ impl Instantiation<'_, '_, '_, '_> {
         };
         // The call of the generator without the method's unused arguments
         // passes none for them, its receiver included where it removed
-        // that, as `mono`'s `method_call_as_call` drops them.
+        // that.
         let mut spread = match call.spread {
             OptionalNumber::Some(position) => Some(position as usize),
             OptionalNumber::Absent => None,
@@ -489,8 +484,8 @@ impl Instantiation<'_, '_, '_, '_> {
             .chain(kept)
             .chain(call.error_slot)
             .collect();
-        // The receiver leads the member's arguments, as `mono`'s
-        // `method_call_as_call` passes it, so a spread names one past it.
+        // The receiver leads the member's arguments, so a spread names one
+        // past it.
         let spread = spread.map_or(OptionalNumber::Absent, |position| {
             OptionalNumber::Some((position + usize::from(receiver)) as u32)
         });
@@ -505,8 +500,7 @@ impl Instantiation<'_, '_, '_, '_> {
     /// Bind the `def(...)` bound's `__call__` `call`, which `op` holds, on
     /// a receiver of the inflated function type `receiver`, as the direct
     /// call of the function the type names, and make `op` the `kgen.call`
-    /// of its instance, as `mono`'s `direct_from_inflated_bound_call` and
-    /// `call` rewrite do: upstream's `#__CALL__#` is the inflated type's
+    /// of its instance: upstream's `#__CALL__#` is the inflated type's
     /// `__call__` witness, whose receiver, holding no field, is dropped,
     /// the callee's own compile-time arguments leading the call's, and the
     /// call's renamed from the bound's parameters to the callee's.
@@ -637,8 +631,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 reduced,
             }) => {
                 // The direct call of the generator without the callee's
-                // unused arguments passes none for them, as `mono` drops
-                // them from the call the bound's `__call__` becomes.
+                // unused arguments passes none for them.
                 let mut spread = match call.spread {
                     OptionalNumber::Some(position) => Some(position as usize),
                     OptionalNumber::Absent => None,

@@ -50,7 +50,6 @@
 //! corpus.
 
 use libtest_mimic::{Arguments, Failed, Trial};
-use mojito::backend::VmBackend;
 use mojito::mir::text::{disassemble, parse_artifact};
 use mojito::{Compiler, CompilerError, OwnershipError};
 use std::collections::HashSet;
@@ -320,33 +319,21 @@ fn fixture_stdin(path: &Path) -> Option<&'static [u8]> {
     }
 }
 
-/// Run `program` on a fresh VM, capturing its output or its error text; a
-/// panic is an error outcome.
-fn vm_outcome(program: mojito::mir::ConcreteMir) -> Result<String, String> {
-    catch_unwind(AssertUnwindSafe(|| {
-        let lowered = mojito::mir::lower_memory(program)
-            .map_err(|findings| format!("lower-memory: {findings:?}"))?;
-        let mut vm = VmBackend::new();
-        vm.run_lowered(lowered)
-            .map(|()| vm.output())
-            .map_err(|error| error.to_string())
-    }))
-    .unwrap_or_else(|_| Err("the VM panicked".to_string()))
-}
-
-/// Run the fixture as production does, on concrete MIR, and require the
-/// program's serialized artifact, loaded and elaborated, to reach the same
-/// outcome: output or error text.
+/// Run the fixture as production does, and require the program's
+/// serialized artifact, loaded and elaborated, to reach the same outcome:
+/// output or error text.
 fn artifact_runs_as_source(path: &Path) -> Result<(), Failed> {
-    let compiled = Compiler::default()
+    let compiler = Compiler::default();
+    let compiled = compiler
         .compile_path(path)
         .map_err(|error| fail(format!("compile: {error}")))?;
-    let concrete = compiled
-        .concrete_mir()
-        .map_err(|error| fail(format!("elaborate: {error}")))?
-        .program
-        .clone();
-    let source = vm_outcome(concrete);
+    let source = catch_unwind(AssertUnwindSafe(|| {
+        compiler
+            .execute(&compiled)
+            .map(|execution| execution.output)
+            .map_err(|error| error.to_string())
+    }))
+    .unwrap_or_else(|_| Err("the VM panicked".to_string()));
     let text = compiled
         .emit_mir()
         .map_err(|error| fail(format!("emit: {error}")))?;
@@ -418,21 +405,19 @@ fn pipeline_outcome(path: &Path, run: bool) -> Result<(String, Option<String>), 
             "verifier findings (pipeline {setting}): {findings:?}"
         )));
     }
-    let concrete = compiled
-        .concrete_mir()
-        .map_err(|error| fail(format!("elaborate (pipeline {setting}): {error}")))?
-        .program
-        .clone();
-    Ok(catch_unwind(AssertUnwindSafe(|| {
-        let lowered = match mojito::mir::lower_memory(concrete) {
-            Ok(lowered) => lowered,
-            Err(findings) => return (String::new(), Some(format!("lower-memory: {findings:?}"))),
-        };
-        let mut vm = VmBackend::new();
-        let error = vm.run_lowered(lowered).err().map(|error| error.to_string());
-        (vm.output(), error)
+    let ran = catch_unwind(AssertUnwindSafe(|| {
+        Compiler::default()
+            .with_pre_elaboration(run)
+            .execute_keeping_output(&compiled)
     }))
-    .unwrap_or_else(|_| (String::new(), Some("the VM panicked".to_string()))))
+    .map_err(|_| fail(format!("the VM panicked (pipeline {setting})")))?;
+    match ran {
+        Ok(execution) => Ok((execution.output, None)),
+        Err(failure) => match failure.error {
+            CompilerError::Runtime(error) => Ok((failure.output, Some(error.to_string()))),
+            error => Err(fail(format!("elaborate (pipeline {setting}): {error}"))),
+        },
+    }
 }
 
 /// The built binary's run of a fixture that reads `stdin`, with the

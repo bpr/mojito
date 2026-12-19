@@ -1,24 +1,29 @@
 //! The elaborator's destroys and copies by parts, of storage whose type
 //! names no lifecycle member yet runs code (`Variant` storage).
 //!
-//! - A destroy through `Deinitable`'s witness, which `mono` leaves in place
-//!   ([`mojito_mir::mir::DestroyLowering::Stays`]) and then writes as the
-//!   destroys of its parts (`expand_by_type_drops`): the storage read, and
-//!   per alternative whose destroy runs code a `variant.is` test whose arm
-//!   destroys the payload through its pointer.
-//! - A `mojito.value_copy` naming no constructor, which `mono` writes as
-//!   the copies of its alternatives' payloads (`expand_by_type_copies`): a
-//!   `variant.is` switch whose arm per alternative is that payload's
-//!   `variant.copy`, naming its copy constructor.
+//! - A destroy through `Deinitable`'s witness that its lowering leaves in
+//!   place ([`mojito_mir::mir::DestroyLowering::Stays`]) is written as the
+//!   destroys of its parts ([`mojito_mir::mir::destroy_storage_by_parts`]):
+//!   the storage read, and per alternative whose destroy runs code a
+//!   `variant.is` test whose arm destroys the payload through its pointer.
+//! - A `mojito.value_copy` naming no constructor is written as the copies
+//!   of its alternatives' payloads
+//!   ([`mojito_mir::mir::copy_storage_by_parts`]): a `variant.is` switch
+//!   whose arm per alternative is that payload's `variant.copy`, naming its
+//!   copy constructor.
 //!
-//! The ops are `mono`'s own ([`Specializer::destroy_storage_by_parts`],
+//! The ops are the shared specializer's
+//! ([`Specializer::destroy_storage_by_parts`],
 //! [`Specializer::copy_storage_by_parts`]), built once every destroy of the
-//! instance is lowered and before its drops, the destroys first, where
-//! `mono` expands them, and imported in each site's place. Upstream has no
+//! instance is lowered and before its drops, the destroys first, and
+//! imported in each site's place. Upstream has no
 //! destroy or copy by type: `_DefaultVariantStorage.__deinit__` and
 //! `__init__(copy=)` make the same tests in library code, which its
 //! elaborator concretizes like any other body. The gap is the bundled
 //! `Variant`'s intrinsic storage (R3206).
+//!
+//! [`Specializer::destroy_storage_by_parts`]: crate::native::mono::Specializer::destroy_storage_by_parts
+//! [`Specializer::copy_storage_by_parts`]: crate::native::mono::Specializer::copy_storage_by_parts
 
 use std::collections::HashMap;
 
@@ -47,11 +52,14 @@ use super::{Construct, Instantiation, locate_imported, member_symbol, nested_ops
 use crate::native::mono::{ByParts, MonoError, StorageCopy, StorageDestroy};
 
 impl Instantiation<'_, '_, '_, '_> {
-    /// Destroy each of `destroys`, in MIR's order, by its parts, as `mono`
-    /// does once its first `lower_instance_consumes` is done: the ops it
-    /// writes for each imported before the destroy, at its location, each
-    /// destructor call naming its instance, and the destroy erased. The
-    /// registers count from the rewriter's next, which resumes past them.
+    /// Destroy each of `destroys`, in MIR's order, by its parts, once the
+    /// instance's destroys are lowered: the ops
+    /// [`Specializer::destroy_storage_by_parts`] writes for each imported
+    /// before the destroy, at its location, each destructor call naming its
+    /// instance, and the destroy erased. The registers count from the
+    /// rewriter's next, which resumes past them.
+    ///
+    /// [`Specializer::destroy_storage_by_parts`]: crate::native::mono::Specializer::destroy_storage_by_parts
     pub(super) fn destroy_by_parts(
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
@@ -99,13 +107,15 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// Copy each of `copies`, in MIR's order, by its parts, as `mono` does
-    /// once its destroys by parts are lowered: the ops it writes for each
-    /// imported before the copy, at its location, each `variant.copy`
-    /// naming its copy constructor's instance, and the copy's result
-    /// theirs. A copy one of whose alternatives names nothing stays, as
-    /// `mono` leaves it. The registers count from the rewriter's next, which
-    /// resumes past them.
+    /// Copy each of `copies`, in MIR's order, by its parts, once its
+    /// destroys by parts are lowered: the ops
+    /// [`Specializer::copy_storage_by_parts`] writes for each imported
+    /// before the copy, at its location, each `variant.copy` naming its copy
+    /// constructor's instance, and the copy's result theirs. A copy one of
+    /// whose alternatives names nothing stays. The registers count from the
+    /// rewriter's next, which resumes past them.
+    ///
+    /// [`Specializer::copy_storage_by_parts`]: crate::native::mono::Specializer::copy_storage_by_parts
     pub(super) fn copy_by_parts(
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
@@ -148,8 +158,7 @@ impl Instantiation<'_, '_, '_, '_> {
             if let Some(values) = self.import_by_parts(op, &operands, copied)
                 && let Some(&value) = values.get(&site.dest.0)
             {
-                // Each register the copy mints takes its result's span, as
-                // `mono` mints them.
+                // Each register the copy mints takes its result's span.
                 for (_, &defined) in values.iter().filter(|(reg, _)| **reg != site.source.0.0) {
                     locate_value(self.ctx, defined, span.clone());
                 }
@@ -160,7 +169,7 @@ impl Instantiation<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// The destroy `call` of an `element`, as `mono` destroys it by its
+    /// The destroy `call` of an `element`, as a site to destroy by its
     /// parts; the detail of one whose result is read or whose reference
     /// does not export.
     fn storage_destroy(&self, call: CallParamOp, element: Ty) -> Result<StorageDestroy, String> {
@@ -183,8 +192,8 @@ impl Instantiation<'_, '_, '_, '_> {
         })
     }
 
-    /// The copy `copy` of `Variant` storage of type `ty`, as `mono` copies
-    /// it by its parts; the detail of one whose registers are unnamed.
+    /// The copy `copy` of `Variant` storage of type `ty`, as a site to copy
+    /// by its parts; the detail of one whose registers are unnamed.
     fn storage_copy(&self, copy: ValueCopyOp, ty: Ty) -> Result<StorageCopy, String> {
         let ctx = &*self.ctx;
         let shown = |error: mojito_dialect::pliron::result::Error| error.disp(ctx).to_string();

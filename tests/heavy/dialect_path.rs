@@ -2,10 +2,10 @@
 //! (`docs/notes/dialect-lowering.md`, the differential path).
 //!
 //! Every fixture with an `exe-differential` or `error-differential` row in
-//! `conformance/pliron-parity.tsv` compiles under
-//! [`NativeLowering::Dialects`]. A program the pipeline lowers runs as an
-//! `O0` executable, which must run as its row pins the MIR path's: the VM's
-//! stdout and stderr and exit 0, or the VM's trap category and stderr. A
+//! `conformance/pliron-parity.tsv` compiles through the dialects. A program
+//! the pipeline lowers runs as an `O0` executable, which must run as its
+//! row pins: the VM's stdout and stderr and exit 0, or the VM's trap
+//! category and stderr. A
 //! program the pipeline refuses, or one that does not elaborate, must be
 //! refused for a cause [`REFUSALS`] names. The program is the elaborator's
 //! `kgen.func` ops (`CompiledProgram::elaborate_generators`), as the CLI
@@ -17,9 +17,7 @@
 use std::path::Path;
 
 use mojito::Compiler;
-use mojito::backend::pliron::{
-    self as native, CompileOptions, DebugInfo, NativeLowering, OptLevel, StagedProgram,
-};
+use mojito::backend::pliron::{self as native, CompileOptions, DebugInfo, OptLevel, StagedProgram};
 
 use crate::support::{fixture_stdin, host_target, parallel_map, run_executable};
 use crate::{vm_run, vm_trap};
@@ -172,7 +170,6 @@ fn run_through_dialects(rel: &str, status: &str) -> Outcome {
         sources: vec![(rel.to_string(), source)],
         target: host_target(),
         trace_lifecycle: false,
-        lowering: NativeLowering::Dialects,
     };
     let staged = StagedProgram {
         context,

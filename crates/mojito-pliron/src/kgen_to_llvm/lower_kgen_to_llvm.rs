@@ -10,58 +10,55 @@
 //! (`docs/notes/dialect-lowering.md`, decision 4).
 //!
 //! - A `kgen.func` becomes an `llvm.func` of the native ABI's signature
-//!   ([`native_signature`]), the signature the MIR lowering gives the same
-//!   body. Its linkage is internal unless the compile exports it
-//!   (upstream's `getLinkageKind`), and its inline level is `alwaysinline`
-//!   or `noinline` as upstream's `convertInlineLevel` sets it. Its body
+//!   ([`native_signature`]). Its linkage is internal unless the compile
+//!   exports it (upstream's `getLinkageKind`), and its inline level is
+//!   `alwaysinline` or `noinline` as upstream's `convertInlineLevel` sets
+//!   it. Its body
 //!   moves into the new function, whose entry block takes the physical
 //!   arguments: the readers of each old argument take the value its
-//!   parameter binding (`mir::parameter_bindings`) gives, as the MIR
-//!   lowering's `bind_entry_registers` binds it. A value-bound
+//!   parameter binding (`mir::parameter_bindings`) gives. A value-bound
 //!   one is its physical argument (loaded when a scalar passes by
 //!   reference), or an `llvm.undef` empty struct when it is zero-sized and
 //!   none carries it, as `dropEmptyStructArguments` materializes it; an
 //!   address-bound one is its incoming pointer, a by-value scalar spilled
 //!   to an alloca, or one-byte entry storage when none carries it.
-//! - `hlcf.return` becomes `llvm.return`, as the MIR lowering's
-//!   `lower_return` emits it: of its operand cast to the function's result
-//!   type, or of nothing once it copies an aggregate result into the
-//!   prepended sret pointer, or writes a raising function's ok payload and
-//!   ok tag into its prepended outcome. A value-less return from a function
+//! - `hlcf.return` becomes `llvm.return`: of its operand cast to the
+//!   function's result type, or of nothing once it copies an aggregate
+//!   result into the prepended sret pointer, or writes a raising
+//!   function's ok payload and ok tag into its prepended outcome. A
+//!   value-less return from a function
 //!   returning a value is `llvm.unreachable`.
 //! - `lit.error_return` copies the function's error slot, the register
 //!   `mojito.body`'s `error_slot` names, into its outcome under the error
-//!   tag and returns, as the MIR lowering's propagate block does. The slot
-//!   holds the raised error as an owned `MjError`, which the outcome
-//!   carries. A fieldless typed error's slot (`StopIteration`) holds none:
-//!   its error return writes the static message `Name()` into the outcome,
-//!   the `MjError` the MIR lowering's `store_raised` stages for the raise.
-//!   A typed error with fields is refused naming its owner (R2093). A
+//!   tag and returns. The slot holds the raised error as an owned
+//!   `MjError`, which the outcome carries. A fieldless typed error's slot
+//!   (`StopIteration`) holds none: its error return writes the static
+//!   message `Name()` into the outcome, the `MjError` that stands for the
+//!   raised value. A typed error with fields is refused naming its owner
+//!   (R2093). A
 //!   `raises Never` function, of the nonraising ABI, has no outcome, and
 //!   its error return is `llvm.unreachable`.
 //! - `hlcf.unreachable` becomes a call of `llvm.trap` then
 //!   `llvm.unreachable`, as upstream's `ConvertKGENUnreachable` does.
 //! - `kgen.call` and `kgen.call_indirect` become `llvm.call` by the
-//!   callee's native signature, with the raise edge the MIR lowering's
-//!   raising call builds ([`calls`]), which releases the `MjError` it lands
-//!   in a fieldless typed error's slot by its type's drop glue ([`drops`]).
+//!   callee's native signature, with a raising call's raise edge
+//!   ([`calls`]), which releases the `MjError` it lands in a fieldless
+//!   typed error's slot by its type's drop glue ([`drops`]).
 //! - `kgen.source_loc` becomes the constants its location is, as upstream's
 //!   `ConvertKGENSourceLoc` makes of one no fold resolved: nothing inlines
 //!   its function any more, so it reports the site its count names, or the
 //!   outermost ([`resolve_source_loc`]).
 //! - The `kgen.struct` ops and the `mojito.field_get` and
 //!   `mojito.closure_make` gaps build and read a struct's storage, laid out
-//!   by the native ABI, as `lower/ctors.rs` and `lower/places.rs` do
-//!   ([`aggregates`]); a closure's `invoke` is its target's thunk, which
+//!   by the native ABI ([`aggregates`]); a closure's `invoke` is its target's thunk, which
 //!   the pass interns in the lowering's shared [`Thunks`].
 //! - The `kgen.variant` value ops and the `mojito.variant_tag`,
 //!   `mojito.variant_take`, and `mojito.variant_copy` gaps build and read a
-//!   variant's tag and payload storage, as `lower/variants.rs` does
-//!   ([`variants`]); a `kgen.variant_get` of a wrong tag traps through
+//!   variant's tag and payload storage ([`variants`]); a `kgen.variant_get` of a wrong tag traps through
 //!   `mjrt_trap`, which the pass then declares.
 //!
 //! Each static message an error return writes is a private `mjstr_<n>`
-//! global, as the MIR lowering interns one, added to the module once the
+//! global, interned once per text, added to the module once the
 //! conversion ends, with the thunks the pass interned. The pass records
 //! each function's native signature in [`Thunks`] before converting, so a
 //! later pass can build a function value's thunk.
@@ -233,9 +230,8 @@ const TYPED_ERROR_FIELDS: &str = "R2093";
 struct FunctionAbi {
     symbol: String,
     signature: FnSignature,
-    /// The lowering of the value a return hands back, as the MIR
-    /// lowering's `return_value_lower` gives it: `None` for a `None` or
-    /// `Never` result.
+    /// The lowering of the value a return hands back: `None` for a
+    /// `None` or `Never` result.
     ret: Option<LowerTy>,
     inline: InlineLevel,
 }
@@ -430,9 +426,7 @@ impl KgenToLlvm<'_> {
     }
 
     /// Give `entry` the physical arguments of `abi`'s signature, and bind
-    /// each old argument, by its parameter's binding, to the value the MIR
-    /// lowering's `bind_entry_registers` binds its entry
-    /// register to.
+    /// each old argument to the value its parameter's binding gives.
     ///
     /// A value-bound parameter is its incoming argument, loaded when its
     /// signature passes a scalar by reference, or an `llvm.undef` empty
@@ -554,9 +548,8 @@ impl KgenToLlvm<'_> {
     }
 
     /// `hlcf.return` to `llvm.return`, upstream's `ConvertKGENReturn`,
-    /// following the MIR lowering's `lower_return` for each result kind:
-    /// an aggregate result is copied into the sret pointer, and a raising
-    /// function's return writes its outcome.
+    /// for each result kind: an aggregate result is copied into the sret
+    /// pointer, and a raising function's return writes its outcome.
     fn convert_return(
         &self,
         ctx: &mut Context,
@@ -595,8 +588,7 @@ impl KgenToLlvm<'_> {
         Ok(())
     }
 
-    /// The return `op` of the raising function `abi`, as the MIR
-    /// lowering's `lower_raising_return` writes it: the ok payload
+    /// The return `op` of the raising function `abi`: the ok payload
     /// `operand` into `outcome`, a scalar stored and an aggregate copied,
     /// then the ok tag, and a return of nothing.
     fn convert_raising_return(
@@ -638,8 +630,7 @@ impl KgenToLlvm<'_> {
 
     /// `lit.error_return` of the function `abi`: its error slot copied into
     /// its outcome's error area under the error tag, and a return of
-    /// nothing, as the MIR lowering's propagate block hands the staged
-    /// error out.
+    /// nothing, which hands the staged error out.
     fn convert_error_return(
         &self,
         ctx: &mut Context,
@@ -709,9 +700,8 @@ impl KgenToLlvm<'_> {
     }
 
     /// Store the static `String` over `message`'s interned bytes into the
-    /// `MjError` storage at `storage`, as the MIR lowering's
-    /// `store_static_message` builds one: its data pointer, its length,
-    /// and a capacity field of 0.
+    /// `MjError` storage at `storage`: its data pointer, its length, and
+    /// a capacity field of 0.
     fn store_static_message(
         &self,
         ctx: &mut Context,
@@ -751,7 +741,7 @@ impl KgenToLlvm<'_> {
     /// the slot's element is an `Error`, or a `String`, which a raise
     /// converts to one, as the outcome carries it; otherwise a typed
     /// error, which the outcome carries no value of, refused unless it is
-    /// fieldless, as the MIR lowering's `fieldless_error` refuses it.
+    /// fieldless.
     fn held_error(
         &self,
         ctx: &Context,
@@ -806,7 +796,7 @@ enum HeldError {
 }
 
 /// The name of the global holding the static string interned at `index`,
-/// `mjstr_<index>`, as the MIR lowering names its constant pool.
+/// `mjstr_<index>`, the constant pool's naming.
 fn string_name(index: usize) -> Result<Identifier> {
     Identifier::try_from(format!("mjstr_{index}").as_str())
 }

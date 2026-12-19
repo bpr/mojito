@@ -2,12 +2,10 @@
 //! types, each `kgen.struct_concat` of closed structs, each
 //! `kgen.struct_load_indirect` of a struct of pointers, and each pack an
 //! LLVM intrinsic call spreads is expanded
-//! (`mojito_dialect::transforms::pack_spreads`), by the decision `mono`'s
-//! `expand_pack_spreads` takes ([`mojito_mir::mir::spread_expansion`]) and
-//! where it takes it: after the loops are unrolled and before the rebinds
-//! are discharged, so the values it makes take the registers `mono`'s do.
-//! An intrinsic call it expands is checked once it takes its elements, as
-//! `mono` checks it.
+//! (`mojito_dialect::transforms::pack_spreads`), by the decision
+//! [`mojito_mir::mir::spread_expansion`] takes, after the loops are unrolled
+//! and before the rebinds are discharged. An intrinsic call it expands is
+//! checked once it takes its elements.
 //!
 //! Upstream expands the first two in `LowerCallingConventions` and the
 //! third in its LLVM lowering, after elaboration; the gap is R3325.
@@ -26,10 +24,9 @@ use super::{Construct, Instantiation};
 use crate::native::mono::{MonoError, MonoErrorKind};
 
 impl Instantiation<'_, '_, '_, '_> {
-    /// Expand the packs of `instance`, its walk done, as `mono` expands an
-    /// instance's before its rebinds: a pack still open fails the run in
-    /// `mono`'s words, and a type the dialects do not hold refuses the
-    /// instance.
+    /// Expand the packs of `instance`, its walk done and before its rebinds
+    /// are discharged: a pack still open fails the run, and a type the
+    /// dialects do not hold refuses the instance.
     pub(super) fn expand_pack_spreads(
         &mut self,
         instance: Ptr<Operation>,

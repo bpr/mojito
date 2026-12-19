@@ -1,8 +1,7 @@
-//! The drop glue `lower-kgen-to-llvm` runs by type, as the MIR lowering's
-//! `emit_drop_value` does: concrete bodies hold no drop, since the
-//! elaborator writes each as its value's destructor calls, so only an
-//! `MjError` the native error ABI releases on a raise edge
-//! ([`super::calls`]) is destroyed here.
+//! The drop glue `lower-kgen-to-llvm` runs by type: concrete bodies hold
+//! no drop, since the elaborator writes each as its value's destructor
+//! calls, so only an `MjError` the native error ABI releases on a raise
+//! edge ([`super::calls`]) is destroyed here.
 //!
 //! A struct with a compiled `__deinit__`, the member its declaration's
 //! table records and the module defines, is destroyed by an `llvm.call`

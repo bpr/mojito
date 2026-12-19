@@ -14,16 +14,14 @@
 //!   its operand 0 ([`concretize_callee`]);
 //! - a dispatched `copy()` of a builtin receiver is no call: the read of a
 //!   receiver passed by address, or the copy of one passed by value
-//!   ([`builtin_copy`]), as `mono`'s `copy_builtin_receivers` writes it;
+//!   ([`builtin_copy`]);
 //! - a `__next__` whose result adapter copies the element out of the
 //!   reference the member returns calls for that reference, then reads and
 //!   copies it after the error region that decides it defined
-//!   ([`read_reference_result`], placed by [`postlude_placement`]), as
-//!   `mono`'s `read_reference_result` writes it.
+//!   ([`read_reference_result`], placed by [`postlude_placement`]).
 //!
 //! Every op made sits at the call's location, and each value it mints is
-//! named after a fresh register in `mono`'s minting order, so the instance
-//! exports to `mono`'s text.
+//! named after a fresh register, in the order the ops are made.
 
 use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
@@ -133,7 +131,7 @@ pub fn builtin_copy(
     made
 }
 
-/// Where the postlude of `call`'s result adapter goes, as `mono` places it.
+/// Where the postlude of `call`'s result adapter goes.
 ///
 /// A raising call's goes after the first later `hlcf.if` of its block on
 /// its raise flag, which decides its result defined, or into that `if`'s
@@ -174,8 +172,8 @@ pub fn postlude_placement(ctx: &Context, call: CallOp) -> Placement {
 /// Call for the reference the member `call` names returns, then read it
 /// and copy the element out right after `after` ([`postlude_placement`]).
 ///
-/// This is how `mono` writes the result adapter of a `__next__` whose
-/// member returns a reference to `referent`.
+/// This is the result adapter of a `__next__` whose member returns a
+/// reference to `referent`.
 ///
 /// The call made in place of `call` keeps its raise flag, and its value is
 /// an untracked immutable reference to `referent`, named after a fresh

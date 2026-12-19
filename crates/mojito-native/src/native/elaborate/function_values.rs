@@ -5,8 +5,8 @@
 //! (`Elaborator.cpp:649`) replaces each bound function symbol within a
 //! value by its concrete function (`concretizeSymbolsWithin`, `:598`).
 //!
-//! Each is named by the code `mono` names it with
-//! ([`Specializer::name_value`]), in `mono`'s order at the one site: a body
+//! Each is named by the shared specializer's code
+//! ([`Specializer::name_value`]), in this order at the one site: a body
 //! nested in a `comptime for`'s region under the clone's iteration, then a
 //! body nested in the instance's template under the instance, then a
 //! generic function's value at its bracket's arguments, then a concrete
@@ -19,6 +19,8 @@
 //! to a function of the module over its enclosing binders
 //! (`promoteClosure`), whose value is its symbol's constant, not a closure
 //! (R1431, R1947).
+//!
+//! [`Specializer::name_value`]: crate::native::mono::Specializer::name_value
 
 use std::collections::HashMap;
 
@@ -185,6 +187,8 @@ impl Instantiation<'_, '_, '_, '_> {
     /// reference, and the body a call through `result` calls recorded as
     /// its callable; `None` when a compile-time application its naming runs
     /// reaches a refused instance.
+    ///
+    /// [`Specializer::name_value`]: crate::native::mono::Specializer::name_value
     fn name_function_values(
         &mut self,
         instruction: &MirInstr,

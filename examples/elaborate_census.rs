@@ -1,6 +1,5 @@
 //! The census of the elaborator over `kgen.generator` ops
-//! (`mojito::native::elaborate`, slices W1.17 to W1.25 of
-//! `docs/pliron-backend-pivot-plan.md`).
+//! (`mojito::native::elaborate`).
 //!
 //! ```text
 //! cargo run --release --example elaborate_census -- [--jobs N] [PATH...]
@@ -8,32 +7,24 @@
 //!
 //! Each `.mojo` file under the given paths (by default `assets/ok`) is
 //! compiled with `Compiler::default()`, and its `elaborated_mir` is
-//! elaborated twice from its entry roots: by `mono`, and by the elaborator
-//! over the generators `GeneratorModule` imports of it. Two columns are
-//! counted.
+//! elaborated from its entry roots over the generators `GeneratorModule`
+//! imports of it. Two columns are counted.
 //!
-//! - **What blocks the elaborator.** Each accepted instance is exported
-//!   and compared with `mono`'s by `same_body` and by its declaration's
-//!   `Debug` text; a mismatch is counted with its first differing line.
-//!   Each refusal is counted by its construct: the instances it refuses,
-//!   the fixtures it refuses one in, and the fixtures it alone keeps from
-//!   being whole. Each struct instance the elaborated module declares is
-//!   compared with `mono`'s declaration of the same name by its `Debug`
-//!   text: equal, lacking member rows `mono`'s has (rows an instance the
-//!   elaborator refused demands), holding a row `mono`'s lacks, or
-//!   differing otherwise, listed with its first differing field.
-//! - **What the reach holds.** Every generator whose instances `mono`'s
-//!   output holds is walked by the same rule, with no elaboration
-//!   (`generator_constructs`): the ops each construct counts, the
-//!   generators holding one, and the fixtures reaching one.
+//! - **What blocks the elaborator.** Each refusal is counted by its
+//!   construct: the instances it refuses, the fixtures it refuses one in,
+//!   and the fixtures it alone keeps from being whole. A fixture is whole
+//!   when the elaborator refuses no instance of it.
+//! - **What the reach holds.** Every generator the elaboration reached (the
+//!   template of an instance it accepted or refused) is walked by the same
+//!   rule, with no elaboration (`generator_constructs`): the ops each
+//!   construct counts, the generators holding one, and the fixtures
+//!   reaching one.
 //!
-//! A fixture `mono` fails is elaborated too, and counted by whether the
-//! elaborator fails with the same words.
+//! A fixture that fails to compile or elaborate is counted as failed, with
+//! its error's first line.
 //!
 //! The Markdown tables go to stdout. With `MOJITO_CENSUS_DETAIL` set, each
-//! refusal and mismatch is also written to stderr with its detail, and with
-//! `MOJITO_CENSUS_DUMP=DIR` each mismatched instance's two texts are
-//! written to `DIR`.
+//! refusal and failure is also written to stderr with its detail.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -44,18 +35,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mojito::Compiler;
-use mojito::dialect::export::{ExportedItem, export_items};
 use mojito::dialect::import::GeneratorModule;
 use mojito::dialect::pliron::context::Context;
-use mojito::dialect::types::ExportContext;
-use mojito::mir::text::disassemble_functions;
-use mojito::mir::text::package::same_body;
-use mojito::mir::{
-    MirDeclarations, MirFunction, MirProgram, MirStructDeclaration as StructDeclaration,
-};
 use mojito::native::elaborate::{Construct, ElaboratorOptions, elaborate, generator_constructs};
 use mojito::native::target::NativeTarget;
-use mojito::param_expr::ParamContext;
 
 fn main() -> ExitCode {
     match run() {
@@ -79,38 +62,18 @@ struct Fixture {
     accepted: usize,
     /// Accepted instances binding a parameter (`$mono` names).
     parametric: usize,
-    /// Each mismatched instance, with its first differing line.
-    mismatches: Vec<(String, String)>,
     /// The instances each construct refused.
     refused: BTreeMap<Construct, BTreeSet<String>>,
     /// The ops of the reached generators each construct counts, and the
     /// generators holding one.
     reach_ops: BTreeMap<Construct, usize>,
     reach_generators: BTreeMap<Construct, BTreeSet<String>>,
-    /// Instances `mono` made.
+    /// The instances the elaborator demanded, accepted or refused.
     instances: usize,
     /// The detail of each refusal no slice owns.
     unowned: Vec<String>,
     /// The constructs refusing each instance a refusal names.
     per_instance: BTreeMap<String, BTreeSet<Construct>>,
-    /// How the struct instances the elaborated module declares compare
-    /// with `mono`'s.
-    structs: StructCounts,
-}
-
-/// The struct instances a module declares, compared with `mono`'s by name.
-#[derive(Default)]
-struct StructCounts {
-    declared: usize,
-    equal: usize,
-    /// Differing in member rows alone, the elaborator's a subset of
-    /// `mono`'s.
-    rows_missing: usize,
-    /// Differing in member rows alone, the elaborator holding one `mono`
-    /// lacks.
-    rows_extra: Vec<String>,
-    /// Any other difference, with its first differing field.
-    other: Vec<String>,
 }
 
 fn run() -> Result<(), String> {
@@ -208,19 +171,6 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
     let entries = mojito::mir::entry_roots(program);
     let target = NativeTarget::host();
     let locate = |span: &_| compiled.source_point(span);
-    let mono = match mojito::native::mono::specialize_importing(
-        program,
-        bodies,
-        &entries,
-        target.as_ref(),
-    ) {
-        Ok(mono) => mono,
-        Err(error) => return Err(failed_alike(&error.to_string(), program, bodies, &locate)),
-    };
-    let mut fixture = Fixture {
-        instances: mono.program.functions.len(),
-        ..Fixture::default()
-    };
 
     let mut ctx = context()?;
     let elaborated = elaborate(
@@ -236,6 +186,15 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
         },
     )
     .map_err(|error| format!("elaborate: {}", first_line(&error.to_string())))?;
+    let mut fixture = Fixture {
+        accepted: elaborated.instances.len(),
+        parametric: elaborated
+            .instances
+            .iter()
+            .filter(|(name, _)| name.contains("$mono"))
+            .count(),
+        ..Fixture::default()
+    };
     let detailed = std::env::var_os("MOJITO_CENSUS_DETAIL").is_some();
     for refusal in &elaborated.refusals {
         if detailed {
@@ -266,65 +225,26 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
             .or_default()
             .insert(refusal.construct);
     }
-    let params = ExportContext::from(ParamContext::new());
-    let mut exported = Vec::new();
-    let mut structs = Vec::new();
-    export_items(&ctx, &params, elaborated.module, |item| match item {
-        ExportedItem::Body {
-            name,
-            function,
-            declaration,
-        } => exported.push((name, function, declaration)),
-        ExportedItem::Struct(declaration) => structs.push(declaration),
-        ExportedItem::Declaration(_) | ExportedItem::Trait(_) => {}
-    })
-    .map_err(|error| format!("export: {}", first_line(&error.err.to_string())))?;
-    fixture.structs = compare_structs(&structs, &mono.program.declarations);
-    for (name, function, declaration) in exported {
-        fixture.accepted += 1;
-        if name.contains("$mono") {
-            fixture.parametric += 1;
-        }
-        let expected = mono
-            .program
-            .functions
-            .iter()
-            .find(|(known, _)| *known == name)
-            .map(|(_, function)| function);
-        let expected_declaration = mono.program.declarations.function(&name);
-        let detail = match expected {
-            None => Some("no instance of `mono`'s".to_string()),
-            Some(expected) if !same_body(&function, expected) => Some(first_difference(
-                &name,
-                &function,
-                expected,
-                &mono.program.declarations,
-            )),
-            Some(_)
-                if format!("{declaration:?}") != format!("{:?}", expected_declaration.cloned()) =>
-            {
-                Some("the declaration differs".to_string())
-            }
-            Some(_) => None,
-        };
-        if let Some(detail) = detail {
-            if detailed {
-                eprintln!("\nmismatch {} `{name}`: {detail}", path.display());
-            }
-            fixture.mismatches.push((name, detail));
-        }
-    }
+    fixture.instances = fixture.accepted + fixture.per_instance.len();
 
+    let reached: BTreeSet<&str> = elaborated
+        .instances
+        .iter()
+        .map(|(_, template)| template.as_str())
+        .chain(
+            elaborated
+                .refusals
+                .iter()
+                .map(|refusal| refusal.template.as_str()),
+        )
+        .collect();
     let mut reach = context()?;
     let mut generators = GeneratorModule::new(&mut reach, program, &locate)
         .map_err(|error| format!("import: {}", first_line(&error.err.to_string())))?;
-    for row in &mono.counts.generators {
-        if row.instances == 0 {
-            continue;
-        }
+    for template in reached {
         let op = match bodies {
-            Some(bodies) => generators.materialize(&mut reach, bodies, &row.template),
-            None => Ok(generators.function(&row.template)),
+            Some(bodies) => generators.materialize(&mut reach, bodies, template),
+            None => Ok(generators.function(template)),
         };
         let Ok(Some(op)) = op else {
             continue;
@@ -335,168 +255,16 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
                 .reach_generators
                 .entry(construct)
                 .or_default()
-                .insert(row.template.clone());
+                .insert(template.to_string());
         }
     }
     Ok(fixture)
-}
-
-/// The failure of a fixture `mono` fails with `expected`, its kind saying
-/// whether the elaborator fails with the same words.
-fn failed_alike(
-    expected: &str,
-    program: &MirProgram,
-    bodies: Option<&mojito::mir::text::package::PackageBodies>,
-    locate: &(dyn Fn(&mojito::token::SourceSpan) -> Option<mojito::mir::SourcePoint> + Sync),
-) -> String {
-    let entries = mojito::mir::entry_roots(program);
-    let target = NativeTarget::host();
-    let elaborated = context().and_then(|mut ctx| {
-        elaborate(
-            &mut ctx,
-            locate,
-            None,
-            program,
-            bodies,
-            &entries,
-            ElaboratorOptions {
-                target: target.as_ref(),
-                optimize_interpreter: false,
-            },
-        )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-    });
-    match elaborated {
-        Err(found) if found == expected => {
-            format!("mono, the elaborator alike: {}", first_line(expected))
-        }
-        Err(found) => format!(
-            "mono, the elaborator otherwise: {} / elaborator: {}",
-            first_line(expected),
-            first_line(&found)
-        ),
-        Ok(()) => format!("mono, the elaborator not: {}", first_line(expected)),
-    }
-}
-
-/// How each struct instance of `structs` compares with `mono`'s
-/// declaration of it in `declarations`.
-fn compare_structs(structs: &[StructDeclaration], declarations: &MirDeclarations) -> StructCounts {
-    let mut counts = StructCounts {
-        declared: structs.len(),
-        ..StructCounts::default()
-    };
-    for declaration in structs {
-        let Some(expected) = declarations
-            .structs
-            .iter()
-            .find(|known| known.name == declaration.name)
-        else {
-            counts
-                .other
-                .push(format!("`{}` is no struct of `mono`'s", declaration.name));
-            continue;
-        };
-        // A map's `Debug` text follows its iteration order.
-        let (declaration, expected) =
-            if declaration.explicit_destructors == expected.explicit_destructors {
-                let unmapped = |declaration: &StructDeclaration| StructDeclaration {
-                    explicit_destructors: std::collections::HashMap::new(),
-                    ..declaration.clone()
-                };
-                (&unmapped(declaration), &unmapped(expected))
-            } else {
-                (declaration, expected)
-            };
-        if format!("{declaration:?}") == format!("{expected:?}") {
-            counts.equal += 1;
-            continue;
-        }
-        let without_rows = |declaration: &StructDeclaration| {
-            let mut declaration = declaration.clone();
-            declaration.members.clear();
-            declaration.witness_tables.clear();
-            format!("{declaration:?}")
-        };
-        if without_rows(declaration) != without_rows(expected) {
-            let field = first_field_difference(declaration, expected);
-            counts
-                .other
-                .push(format!("`{}` differs in {field}", declaration.name));
-            continue;
-        }
-        let rows = |declaration: &StructDeclaration| -> BTreeSet<String> {
-            declaration
-                .members
-                .iter()
-                .map(|member| format!("{member:?}"))
-                .chain(
-                    declaration
-                        .witness_tables
-                        .iter()
-                        .map(|table| format!("{table:?}")),
-                )
-                .collect()
-        };
-        if rows(declaration).is_subset(&rows(expected)) {
-            counts.rows_missing += 1;
-        } else {
-            counts.rows_extra.push(format!("`{}`", declaration.name));
-        }
-    }
-    counts
-}
-
-/// The first top-level field of `left`'s `Debug` text that differs from
-/// `right`'s, by its line.
-fn first_field_difference(left: &StructDeclaration, right: &StructDeclaration) -> String {
-    let (left, right) = (format!("{left:#?}"), format!("{right:#?}"));
-    left.lines()
-        .zip(right.lines())
-        .find(|(left, right)| left != right)
-        .map_or_else(
-            || "its length".to_string(),
-            |(left, right)| format!("`{}` / `mono`: `{}`", left.trim(), right.trim()),
-        )
 }
 
 fn context() -> Result<Context, String> {
     let mut ctx = Context::new();
     mojito::dialect::register(&mut ctx).map_err(|error| format!("register: {}", error.err))?;
     Ok(ctx)
-}
-
-/// The first line on which `function`'s text and `expected`'s differ,
-/// each printed as a one-function program under `declarations`.
-fn first_difference(
-    name: &str,
-    function: &MirFunction,
-    expected: &MirFunction,
-    declarations: &MirDeclarations,
-) -> String {
-    let print = |function: &MirFunction| {
-        disassemble_functions(&MirProgram {
-            functions: vec![(name.to_string(), function.clone())],
-            declarations: declarations.clone(),
-            invariant_errors: Vec::new(),
-        })
-        .unwrap_or_default()
-    };
-    let (left, right) = (print(function), print(expected));
-    if let Some(dump) = std::env::var_os("MOJITO_CENSUS_DUMP") {
-        let dump = Path::new(&dump);
-        let _ = std::fs::create_dir_all(dump);
-        let _ = std::fs::write(dump.join(format!("{name}.elaborated.mir")), &left);
-        let _ = std::fs::write(dump.join(format!("{name}.mono.mir")), &right);
-    }
-    left.lines()
-        .zip(right.lines())
-        .find(|(left, right)| left != right)
-        .map_or_else(
-            || "the bodies differ beyond their text".to_string(),
-            |(left, right)| format!("`{}` / `mono`: `{}`", left.trim(), right.trim()),
-        )
 }
 
 fn first_line(text: &str) -> String {
@@ -509,8 +277,6 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
     let mut whole = Vec::new();
     let mut instances = 0;
     let mut accepted = 0;
-    let mut mismatches: BTreeMap<String, usize> = BTreeMap::new();
-    let mut mismatched_fixtures = 0;
     let mut refused: BTreeMap<Construct, (usize, usize, usize)> = BTreeMap::new();
     let mut reach: BTreeMap<Construct, (usize, BTreeSet<String>, usize)> = BTreeMap::new();
     let mut refused_instances = BTreeSet::new();
@@ -518,9 +284,7 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
     let mut parametric = 0;
     let mut unowned: BTreeMap<String, usize> = BTreeMap::new();
     let mut combinations: BTreeMap<Vec<&'static str>, usize> = BTreeMap::new();
-    let mut mismatched: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
-    let mut structs = StructCounts::default();
     for (path, outcome) in paths.iter().zip(outcomes) {
         let fixture = match outcome {
             Outcome::Counted(fixture) => fixture,
@@ -535,30 +299,11 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
             }
         };
         counted += 1;
-        structs.declared += fixture.structs.declared;
-        structs.equal += fixture.structs.equal;
-        structs.rows_missing += fixture.structs.rows_missing;
-        for (rows, list) in [
-            (&fixture.structs.rows_extra, &mut structs.rows_extra),
-            (&fixture.structs.other, &mut structs.other),
-        ] {
-            list.extend(
-                rows.iter()
-                    .map(|row| format!("`{}`: {row}", path.display())),
-            );
-        }
         for detail in &fixture.unowned {
             *unowned.entry(detail.clone()).or_default() += 1;
         }
         instances += fixture.instances;
         accepted += fixture.accepted;
-        if !fixture.mismatches.is_empty() {
-            mismatched_fixtures += 1;
-        }
-        for (name, detail) in &fixture.mismatches {
-            *mismatches.entry(detail.clone()).or_default() += 1;
-            mismatched.push(format!("`{}` `{name}`", path.display()));
-        }
         for constructs in fixture.per_instance.values() {
             let key = constructs
                 .iter()
@@ -566,7 +311,7 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
                 .collect();
             *combinations.entry(key).or_default() += 1;
         }
-        if fixture.refused.is_empty() && fixture.mismatches.is_empty() {
+        if fixture.refused.is_empty() {
             whole.push(path.display().to_string());
         }
         for (construct, names) in &fixture.refused {
@@ -599,40 +344,16 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
     for (kind, count) in &failures {
         println!("| Fixtures failing at `{kind}` | {count} |");
     }
-    println!("| Instances `mono` made (summed) | {instances} |");
+    println!("| Instances demanded, accepted or refused (summed) | {instances} |");
     println!("| Instances accepted (summed) | {accepted} |");
     println!("| Parametric instances accepted (summed) | {parametric} |");
-    println!("| Fixtures with a mismatched instance | {mismatched_fixtures} |");
-    println!(
-        "| Fixtures whole (no refusal, no mismatch) | {} |",
-        whole.len()
-    );
+    println!("| Fixtures whole (no refusal) | {} |", whole.len());
     println!(
         "| Distinct instance names refused | {} |",
         refused_instances.len()
     );
     println!(
         "| Instances refused of a generator without its unused arguments (summed) | {reduced} |"
-    );
-    println!(
-        "| Struct instances declared (summed) | {} |",
-        structs.declared
-    );
-    println!(
-        "| Struct instances equal to `mono`'s (summed) | {} |",
-        structs.equal
-    );
-    println!(
-        "| Struct instances lacking member rows `mono` has (summed) | {} |",
-        structs.rows_missing
-    );
-    println!(
-        "| Struct instances holding a member row `mono` lacks (summed) | {} |",
-        structs.rows_extra.len()
-    );
-    println!(
-        "| Struct instances differing otherwise (summed) | {} |",
-        structs.other.len()
     );
     println!("\n## What blocks the elaborator\n");
     println!(
@@ -659,32 +380,12 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
             generators.len()
         );
     }
-    if !mismatches.is_empty() {
-        println!("\n## Mismatches\n");
-        let mut rows: Vec<_> = mismatches.into_iter().collect();
-        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
-        for (detail, count) in rows.into_iter().take(40) {
-            println!("- {count}: {detail}");
-        }
-    }
     println!("\n## Refused instances by the constructs refusing them\n");
     println!("| Constructs | Instances (summed) |\n|---|---|");
     let mut rows: Vec<_> = combinations.into_iter().collect();
     rows.sort_by_key(|row| std::cmp::Reverse(row.1));
     for (constructs, count) in rows.into_iter().take(30) {
         println!("| {} | {count} |", constructs.join(", "));
-    }
-    if !mismatched.is_empty() {
-        println!("\n## Mismatched instances\n");
-        for line in mismatched.iter().take(60) {
-            println!("- {line}");
-        }
-    }
-    if !structs.rows_extra.is_empty() || !structs.other.is_empty() {
-        println!("\n## Struct instances differing from `mono`'s\n");
-        for line in structs.rows_extra.iter().chain(&structs.other).take(60) {
-            println!("- {line}");
-        }
     }
     if !unowned.is_empty() {
         println!("\n## Refusals no slice owns\n");

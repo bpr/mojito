@@ -37,8 +37,8 @@ mod round_trip;
 mod support;
 
 use support::{
-    assert_jit_matches, fixture_sources, fixture_stdin, has_compute_entry, host_target,
-    parallel_map, ret_kind_name, run_executable, runtime_jit_symbols,
+    assert_jit_matches, compile_program, fixture_sources, fixture_stdin, has_compute_entry,
+    host_target, parallel_map, ret_kind_name, run_executable, runtime_jit_symbols,
 };
 
 /// The runtime-error fixtures whose run is undefined at the pin, by file stem.
@@ -104,7 +104,6 @@ fn scalar_capability_manifest_and_differential() {
             sources: vec![(rel.clone(), src)],
             target: host_target(),
             trace_lifecycle: false,
-            lowering: native::NativeLowering::Mir,
         };
         match native::compile_mir(compiled.drop_elaborated_mir(), &options) {
             Err(error) => {
@@ -167,12 +166,8 @@ fn scalar_capability_manifest_and_differential() {
             sources: vec![(rel.clone(), src)],
             target: host_target(),
             trace_lifecycle: false,
-            lowering: native::NativeLowering::Mir,
         };
-        let concrete = compiled
-            .concrete_mir()
-            .unwrap_or_else(|error| panic!("{rel}: must elaborate: {error}"));
-        let mut module = native::compile(concrete, &options)
+        let mut module = compile_program(&compiled, &options)
             .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
         let dir = tempfile::tempdir().expect("tempdir");
         for (level, opt) in [("O0", OptLevel::O0), ("release", OptLevel::Release)] {
@@ -307,14 +302,9 @@ fn parity_exe_manifest_and_differential() {
             sources: vec![(rel.clone(), src)],
             target: host_target(),
             trace_lifecycle: false,
-            lowering: native::NativeLowering::Mir,
         };
-        // The driver's concrete graph, its source locations resolved, as
-        // `mojito compile` hands it to the backend.
-        let concrete = compiled
-            .concrete_mir()
-            .unwrap_or_else(|error| panic!("{rel}: must elaborate: {error}"));
-        match native::compile(concrete, &options) {
+        // The program compiled as `mojito compile` compiles it.
+        match compile_program(&compiled, &options) {
             Err(error) => {
                 let detail = error.display_with_sources(&options.sources);
                 (rel, "main".into(), "excluded".to_string(), detail)
@@ -408,12 +398,8 @@ fn parity_exe_manifest_and_differential() {
             sources: vec![(rel.clone(), src)],
             target: host_target(),
             trace_lifecycle: false,
-            lowering: native::NativeLowering::Mir,
         };
-        let concrete = compiled
-            .concrete_mir()
-            .unwrap_or_else(|error| panic!("{rel}: must elaborate: {error}"));
-        let mut module = native::compile(concrete, &options)
+        let mut module = compile_program(&compiled, &options)
             .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
         if UNDEFINED_RUNS
             .iter()
@@ -538,16 +524,12 @@ fn vm_run(rel: &str, compiler: &Compiler, compiled: &CompiledProgram) -> (String
             .unwrap_or_else(|error| panic!("{rel}: fixture must run on the VM: {error}"));
         return (execution.output, execution.stderr);
     };
-    let concrete = compiled
-        .concrete_mir()
-        .unwrap_or_else(|error| panic!("{rel}: must elaborate: {error}"));
     let mut vm = mojito::backend::VmBackend::new();
     vm.set_input_override(bytes.to_vec());
-    let lowered = mojito::mir::lower_memory(concrete.program.clone())
-        .unwrap_or_else(|findings| panic!("{rel}: fixture must lower: {findings:?}"));
-    vm.run_lowered(lowered)
-        .unwrap_or_else(|error| panic!("{rel}: fixture must run on the VM: {error}"));
-    (vm.output(), vm.stderr())
+    let mut backend = mojito::Backend::Vm(Box::new(vm));
+    let execution = Compiler::execute_on(compiled, &mut backend)
+        .unwrap_or_else(|failure| panic!("{rel}: fixture must run on the VM: {}", failure.error));
+    (execution.output, execution.stderr)
 }
 
 /// The trap category of the runtime-error fixture `rel`'s VM run, and the
@@ -602,10 +584,9 @@ fn negative_ownership_fixtures_fail_before_the_backend() {
     });
 }
 
-/// Debug information converts corpus-wide: every runnable fixture writes,
-/// under each native lowering, bitcode with line tables from its op
-/// locations, inlined frames included, and the LLVM verifier, which
-/// conversion runs, accepts it.
+/// Debug information converts corpus-wide: every runnable fixture writes
+/// bitcode with line tables from its op locations, inlined frames included,
+/// and the LLVM verifier, which conversion runs, accepts it.
 #[test]
 fn pliron_debug_info_verifies_across_the_corpus() {
     let mut fixtures = fixture_sources("assets/ok");
@@ -619,29 +600,19 @@ fn pliron_debug_info_verifies_across_the_corpus() {
             return None;
         };
         let dir = tempfile::tempdir().expect("tempdir");
-        let failures: Vec<String> = [
-            native::NativeLowering::Mir,
-            native::NativeLowering::Dialects,
-        ]
-        .into_iter()
-        .filter_map(|lowering| {
-            let options = CompileOptions {
-                entries: vec!["main".to_string()],
-                sources: vec![(rel.clone(), src.clone())],
-                target: host_target(),
-                trace_lifecycle: false,
-                lowering,
-            };
-            // Ineligible for native compilation (no main); the parity
-            // manifest pins which ones.
-            let module = native::compile_mir(compiled.drop_elaborated_mir(), &options).ok()?;
-            module
-                .write_bitcode(&dir.path().join("debug.bc"), OptLevel::O0, DebugInfo::Lines)
-                .err()
-                .map(|error| format!("{rel} under {lowering:?}: {error}"))
-        })
-        .collect();
-        (!failures.is_empty()).then(|| failures.join("\n"))
+        let options = CompileOptions {
+            entries: vec!["main".to_string()],
+            sources: vec![(rel.clone(), src.clone())],
+            target: host_target(),
+            trace_lifecycle: false,
+        };
+        // Ineligible for native compilation (no main); the parity manifest
+        // pins which ones.
+        let module = native::compile_mir(compiled.drop_elaborated_mir(), &options).ok()?;
+        module
+            .write_bitcode(&dir.path().join("debug.bc"), OptLevel::O0, DebugInfo::Lines)
+            .err()
+            .map(|error| format!("{rel}: {error}"))
     })
     .into_iter()
     .flatten()

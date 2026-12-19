@@ -2,9 +2,8 @@
 //! lower them: `kgen.param_constant`, `pop.global_constant`, and
 //! `kgen.is_run_in_comptime_interpreter`.
 //!
-//! A constant lowers as the MIR lowering's `lower/consts.rs` lowers the
-//! MIR constant it stands for. Its value materializes at its type by the
-//! one materializer ([`materialize`]) both lowerings take an image from:
+//! A constant's value materializes at its type by the one materializer
+//! ([`materialize`]) the lowering takes an image from:
 //! a scalar is the `llvm.constant` of the image's bytes
 //! ([`scalar_constant`], in `lower-pop-to-llvm`), and a pointer or an
 //! aggregate is the image written from interned `llvm.global` ops (in
@@ -49,8 +48,7 @@ pub enum ConstantData {
 impl ConstantData {
     /// What the constant op `op` holds, or why the lowering takes none of
     /// it: a parameter expression or an unelaborated function instance,
-    /// which elaboration leaves in no concrete program, as the MIR
-    /// lowering refuses its `Const::Param` and `Const::FunctionInstance`.
+    /// which elaboration leaves in no concrete program.
     /// The compiled program never runs in the compile-time interpreter, so
     /// `kgen.is_run_in_comptime_interpreter` holds false.
     pub fn of(
@@ -131,9 +129,8 @@ pub fn materialized(converter: &TypeConverter, value: &CtValue, ty: &Ty) -> Resu
 
 /// The `llvm.constant` of `scalar` whose bytes are `bytes`.
 ///
-/// As the MIR lowering's scalar constants hold the lane the materializer
-/// writes, it is an integer of the lane's width, a float of its format,
-/// or the `i1` of a `Bool`'s low bit.
+/// It holds the lane the materializer writes: an integer of the lane's
+/// width, a float of its format, or the `i1` of a `Bool`'s low bit.
 pub fn scalar_constant(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,

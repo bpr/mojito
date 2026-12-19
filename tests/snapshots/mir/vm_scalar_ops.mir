@@ -44,7 +44,7 @@ artifact {
       },
       fn {
         name: main,
-        registers: 8,
+        registers: 9,
         vars: 0,
         var_names: [],
         params: 0,
@@ -57,7 +57,7 @@ artifact {
         return_type: present(kgen_simd { dtype: int, width: 1 }),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: kgen_simd { dtype: int, width: 1 } }],
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r8, type: kgen_simd { dtype: int, width: 1 } }],
         locations: [],
         blocks: [
           bb0 {
@@ -69,8 +69,8 @@ artifact {
               pop { dest: %r4, op: abs, operands: [%r3] },
               unary { op: neg, dest: %r5, a: %r4, raises: absent },
               const { dest: %r6, value: int(7) },
-              pop { dest: %r3, op: div, operands: [%r5, %r6] },
-              binary { op: floor_div, dest: %r7, a: %r3, b: %r2, resolved: absent, raises: absent }
+              binary { op: floor_div, dest: %r8, a: %r5, b: %r6, resolved: absent, raises: absent },
+              binary { op: floor_div, dest: %r7, a: %r8, b: %r2, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r7) }
           }

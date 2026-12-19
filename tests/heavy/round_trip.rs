@@ -9,7 +9,7 @@
 //! - The concrete sweep takes the module of `kgen.func` ops the lowering
 //!   through the dialects reads, the elaborator's
 //!   (`CompiledProgram::elaborate_generators`): it verifies, and the
-//!   program it exports, admitted as `mono`'s output is and through
+//!   program it exports, admitted as concrete and through
 //!   `lower_memory`, round-trips (`round_trip_concrete`). Only the fixtures
 //!   [`NOT_CONCRETE_ROUND_TRIPPED`] names may fail.
 //!

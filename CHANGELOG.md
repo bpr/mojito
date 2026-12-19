@@ -40,6 +40,17 @@ to evolve under the `0.x` compatibility rules.
   step 3's time limit is judged after it. Only packages need a Pliron
   bytecode, and they come last. No program compiles differently (R3218).
 
+### Removed
+
+- The elaborator over the Pliron dialects is now the only elaborator and
+  its `kgen.func` ops the only concrete program: the MIR-to-LLVM lowering,
+  `mono`'s work on bodies, the MIR post-elaboration driver, and the VM's
+  MIR loader are deleted, with `--vm-input` and `--native-lowering`.
+  `exec` now elaborates its artifact over the dialects as `run` does, and
+  prints what `run` prints. The `lowering` comparison of
+  `scripts/bench-pliron-dialect` goes with the MIR side it measured.
+  No program compiles differently (R3257).
+
 ### Fixed
 
 - At `-O0`, `run --vm-input dialects` now runs `Pointer`'s

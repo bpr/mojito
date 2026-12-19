@@ -12,65 +12,12 @@ use super::load::{LaneSlot, LoadedFunction, Loader, Op, Slot, register};
 use super::registers::Block;
 use crate::runtime::RuntimeError;
 use mojito_ast::ast::Dtype;
-use mojito_mir::mir::{Const, MirInstr, Reg};
+use mojito_mir::mir::{Const, Reg};
 use mojito_types::llvm_intrinsic::{IntrinsicFault, LlvmIntrinsic};
 use mojito_types::mlir::{Lane, SimdReduction};
 use mojito_types::types::{LaneMask, Ty, TyKind};
 
 impl Loader<'_> {
-    /// The lane op `instruction` is, `None` when it is no lane op.
-    pub(super) fn decode_vector(
-        &self,
-        instruction: &MirInstr,
-        loaded: &LoadedFunction,
-    ) -> Option<Result<Op, String>> {
-        Some(match instruction {
-            MirInstr::BuiltinCast { dest, value } => self.copy(*value, *dest, loaded),
-            MirInstr::IsRunInComptimeInterpreter { dest } => {
-                self.decode_in_comptime_interpreter(*dest, loaded)
-            }
-            MirInstr::MakeSimd { dest, elems, .. } => self.decode_splat(*dest, elems, loaded),
-            MirInstr::SimdCast { dest, value, .. } => self.decode_simd_cast(*dest, *value, loaded),
-            MirInstr::SimdBitcast { dest, value, .. } => {
-                self.decode_simd_bitcast(*dest, *value, loaded)
-            }
-            MirInstr::SimdShuffle {
-                dest,
-                value,
-                other,
-                mask,
-            } => {
-                let sources: Vec<Reg> = std::iter::once(*value).chain(*other).collect();
-                self.decode_shuffle(*dest, &sources, mask, loaded)
-            }
-            MirInstr::SimdSelect {
-                dest,
-                mask,
-                on_true,
-                on_false,
-            } => self.decode_lane_select(*dest, [*mask, *on_true, *on_false], loaded),
-            MirInstr::SimdExtract { dest, value, index } => {
-                self.decode_lane_extract(*dest, *value, *index, loaded)
-            }
-            MirInstr::SimdInsert {
-                dest,
-                value,
-                element,
-                index,
-            } => self.decode_lane_insert(*dest, *value, *element, *index, loaded),
-            MirInstr::SimdReduce { dest, value, op } => {
-                self.decode_reduce(*op, *dest, *value, loaded)
-            }
-            MirInstr::CallLlvmIntrinsic {
-                dest,
-                intrinsic,
-                args,
-                ..
-            } => self.decode_intrinsic(*dest, intrinsic, args, loaded),
-            _ => return None,
-        })
-    }
-
     /// `simd.make` of `elements` into `dest`: one element per lane, or
     /// one element in every lane.
     pub(super) fn decode_splat(

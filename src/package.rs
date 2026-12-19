@@ -1008,15 +1008,10 @@ mod tests {
     fn elaborate_linked(
         compiled: &crate::compiler::CompiledProgram,
         package: &crate::mir::text::package::Package,
-    ) -> Result<crate::native::mono::SpecializedProgram, crate::native::mono::MonoError> {
+    ) -> Result<(), crate::native::mono::MonoError> {
         let mut mir = compiled.elaborated_mir().clone();
         crate::mir::link::link_declarations(&mut mir.declarations, &package.declarations);
-        crate::native::mono::specialize_importing(
-            &mir,
-            Some(&package.bodies),
-            &crate::mir::entry_roots(&mir),
-            None,
-        )
+        elaborate_importing(&mir, &package.bodies)
     }
 
     /// A private copy of the bundled package whose every body, finished as
@@ -1063,13 +1058,28 @@ mod tests {
     fn elaborate_against(
         compiled: &crate::compiler::CompiledProgram,
         bodies: &PackageBodies,
-    ) -> Result<crate::native::mono::SpecializedProgram, crate::native::mono::MonoError> {
-        let mir = compiled.elaborated_mir();
-        crate::native::mono::specialize_importing(
+    ) -> Result<(), crate::native::mono::MonoError> {
+        elaborate_importing(compiled.elaborated_mir(), bodies)
+    }
+
+    /// Elaborate `mir` from its entry roots against `bodies`, as the
+    /// elaborator's `kgen.func` ops.
+    fn elaborate_importing(
+        mir: &crate::mir::MirProgram,
+        bodies: &PackageBodies,
+    ) -> Result<(), crate::native::mono::MonoError> {
+        let mut ctx = crate::dialect::pliron::context::Context::new();
+        crate::dialect::register(&mut ctx).expect("the dialects register");
+        crate::native::elaborate::elaborate(
+            &mut ctx,
+            &|_| None,
+            None,
             mir,
             Some(bodies),
             &crate::mir::entry_roots(mir),
-            None,
+            crate::native::elaborate::ElaboratorOptions::default(),
         )
+        .and_then(crate::native::elaborate::Elaborated::whole)
+        .map(|_| ())
     }
 }

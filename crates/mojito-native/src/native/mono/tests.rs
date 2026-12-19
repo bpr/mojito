@@ -1,11 +1,48 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_mir::mir::MirTerm;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 fn host_target() -> Option<NativeTarget> {
     NativeTarget::host()
+}
+
+/// The elaborator's concrete program from `roots`, exported back to MIR so
+/// a test reads its instances.
+#[derive(Debug)]
+struct SpecializedProgram {
+    program: MirProgram,
+    compile_time_output: String,
+}
+
+/// Elaborate `program` from `roots` over the dialects, unplaced, and export
+/// its `kgen.func` ops.
+fn specialize(
+    program: &MirProgram,
+    roots: &[String],
+    target: Option<&NativeTarget>,
+) -> Result<SpecializedProgram, MonoError> {
+    let mut ctx = mojito_dialect::pliron::context::Context::new();
+    mojito_dialect::register(&mut ctx).expect("register the dialects");
+    let elaborated = crate::native::elaborate::elaborate(
+        &mut ctx,
+        &|_| None,
+        None,
+        program,
+        None,
+        roots,
+        crate::native::elaborate::ElaboratorOptions {
+            target,
+            optimize_interpreter: false,
+        },
+    )
+    .and_then(crate::native::elaborate::Elaborated::whole)?;
+    let params =
+        mojito_dialect::types::ExportContext::from(mojito_types::param_expr::ParamContext::new());
+    Ok(SpecializedProgram {
+        program: crate::native::elaborate::concrete_program(&ctx, &params, elaborated.module)?,
+        compile_time_output: elaborated.compile_time_output,
+    })
 }
 use mojito_types::types::{ConstraintOperand, GenericConstraint};
 
@@ -1133,26 +1170,6 @@ fn demanded_member_its_instance_disproves_is_an_error() {
     assert!(error.construct.contains("unavailable"), "{error}");
 }
 
-#[test]
-fn available_member_that_does_not_materialize_is_an_error() {
-    let compiler = mojito::Compiler::default().with_snippet_module_scope();
-    let compiled = compiler
-        .compile_source(CONDITIONAL_MEMBERS, std::path::Path::new("mono_test.mojo"))
-        .expect("compile conditional members");
-    let program = compiled.drop_elaborated_mir();
-    let mut specializer = Specializer::new(program, None);
-    // The empty tuple is `Defaultable`, and `T()` has no construction for it.
-    let bindings = slot_bindings(&specializer, TyKind::Tuple(Vec::new()).into());
-    specializer
-        .enqueue(&nullary_slot_init(), bindings, Vec::new())
-        .expect("the clause holds");
-    let error = specializer.run(&[]).unwrap_err();
-    assert!(
-        error.construct.contains("default-constructing `Tuple[]`"),
-        "{error}"
-    );
-}
-
 const TRIVIAL_AND_VALUE_MEMBERS: &str = "from std.traits import IsTriviallyCopyable\n\
      \n\
      @fieldwise_init\n\
@@ -1965,179 +1982,6 @@ fn reflected_field_type_construction_closes_per_unrolled_copy() {
         )),
         "the `Float64` field constructs as `0.0`"
     );
-}
-
-#[test]
-fn method_call_spread_passes_the_bound_pack_itself() {
-    let pack = Ty::new(TyKind::Tuple(vec![Ty::int(), Ty::bool()]));
-    let collector = MirPlace::root(0, Some(pack.clone()));
-    let mut call = dunder_method_call(
-        Reg(3),
-        Reg(1),
-        "tagged",
-        Some(SymbolRef::new("Sink.tagged")),
-        None,
-        vec![Reg(2), Reg(0)],
-    );
-    if let MirInstr::MethodCall { spread, .. } = &mut call {
-        *spread = Some(1);
-    }
-    let mut function = MirFunction {
-        body: MirBlock {
-            instrs: vec![
-                MirInstr::LoadPlace {
-                    dest: Reg(0),
-                    place: collector,
-                }
-                .into(),
-                call.into(),
-            ],
-            term: MirTerm::Return(None),
-        },
-        n_regs: 4,
-        n_vars: 1,
-        var_names: vec!["a".into()],
-        n_params: 1,
-        ref_bindings: std::collections::BTreeSet::new(),
-        var_tys: HashMap::from([(0, pack.clone())]),
-        error_slot: None,
-        entry_regs: Vec::new(),
-        spans: mojito_mir::mir::SpanTable::default(),
-        reg_types: HashMap::from([(0, pack), (2, Ty::int())]),
-        removed_params: Vec::new(),
-        callee_removed_params: Vec::new(),
-        callee_removed_args: Vec::new(),
-        removed_args: Vec::new(),
-        lowered_calls: Vec::new(),
-        fresh_splices: Vec::new(),
-    };
-    let before = format!("{:?}", function.body.instrs);
-    expand_pack_spreads("fwd", &mut function).expect("check the method-call spread");
-    assert_eq!(
-        format!("{:?}", function.body.instrs),
-        before,
-        "the call passes the caller's pack, read whole, at its spread position"
-    );
-}
-
-#[test]
-fn llvm_intrinsic_spread_passes_the_moved_pack_elements() {
-    let int32 = mojito_types::types::canonical_simd_ty(mojito_ast::ast::Dtype::Int32, 1);
-
-    let pack = Ty::new(TyKind::Tuple(vec![int32.clone(), Ty::bool()]));
-    let mut function = MirFunction {
-        body: MirBlock {
-            instrs: vec![
-                MirInstr::UseVar {
-                    dest: Reg(0),
-                    var: 0,
-                    mode: mojito_mir::mir::UseMode::Move,
-                    constructor: None,
-                }
-                .into(),
-                MirInstr::CallLlvmIntrinsic {
-                    dest: Some(Reg(1)),
-                    intrinsic: Const::Value(CtValue::KgenString("llvm.ctlz".into())),
-                    has_side_effect: Const::Value(CtValue::Bool(false)),
-                    args: vec![Reg(0)],
-                    spread: Some(0),
-                }
-                .into(),
-                MirInstr::Drop {
-                    reg: Reg(0),
-                    destructor: None,
-                }
-                .into(),
-            ],
-            term: MirTerm::Return(Some(Reg(1))),
-        },
-        n_regs: 2,
-        n_vars: 1,
-        var_names: vec!["loaded_pack".into()],
-        n_params: 0,
-        ref_bindings: std::collections::BTreeSet::new(),
-        var_tys: HashMap::from([(0, pack.clone())]),
-        error_slot: None,
-        entry_regs: Vec::new(),
-        spans: mojito_mir::mir::SpanTable::default(),
-        reg_types: HashMap::from([(0, pack), (1, int32)]),
-        removed_params: Vec::new(),
-        callee_removed_params: Vec::new(),
-        callee_removed_args: Vec::new(),
-        removed_args: Vec::new(),
-        lowered_calls: Vec::new(),
-        fresh_splices: Vec::new(),
-    };
-    expand_pack_spreads("llvm_intrinsic", &mut function).expect("expand the intrinsic's spread");
-    let instrs = function.body.instructions();
-    assert!(
-        matches!(
-            instrs.as_slice(),
-            [
-                MirInstr::MovePlace { dest: first, .. },
-                MirInstr::MovePlace { dest: second, .. },
-                MirInstr::CallLlvmIntrinsic { args, spread: None, .. },
-                MirInstr::Drop { reg: drop_first, .. },
-                MirInstr::Drop { reg: drop_second, .. },
-            ] if *args == vec![*first, *second]
-                && *drop_first == *first
-                && *drop_second == *second
-        ),
-        "the call passes the moved pack's elements, which it then drops: {instrs:?}"
-    );
-    assert!(
-        !function.reg_types.contains_key(&0),
-        "the pack's read is gone"
-    );
-}
-
-#[test]
-fn spread_of_an_unbound_pack_is_the_instance_boundary() {
-    let pack = Ty::new(TyKind::VariadicPack(Ty::int()));
-    let collector = MirPlace::root(0, Some(pack.clone()));
-    let mut call = dunder_method_call(
-        Reg(3),
-        Reg(1),
-        "tagged",
-        Some(SymbolRef::new("Sink.tagged")),
-        None,
-        vec![Reg(0)],
-    );
-    if let MirInstr::MethodCall { spread, .. } = &mut call {
-        *spread = Some(0);
-    }
-    let mut function = MirFunction {
-        body: MirBlock {
-            instrs: vec![
-                MirInstr::LoadPlace {
-                    dest: Reg(0),
-                    place: collector,
-                }
-                .into(),
-                call.into(),
-            ],
-            term: MirTerm::Return(None),
-        },
-        n_regs: 4,
-        n_vars: 1,
-        var_names: vec!["a".into()],
-        n_params: 1,
-        ref_bindings: std::collections::BTreeSet::new(),
-        var_tys: HashMap::from([(0, pack.clone())]),
-        error_slot: None,
-        entry_regs: Vec::new(),
-        spans: mojito_mir::mir::SpanTable::default(),
-        reg_types: HashMap::from([(0, pack)]),
-        removed_params: Vec::new(),
-        callee_removed_params: Vec::new(),
-        callee_removed_args: Vec::new(),
-        removed_args: Vec::new(),
-        lowered_calls: Vec::new(),
-        fresh_splices: Vec::new(),
-    };
-    let error = expand_pack_spreads("fwd", &mut function)
-        .expect_err("a spread of a pack the bindings leave open is unsupported");
-    assert_eq!(error.construct, "a spread's pack is still a parameter");
 }
 
 #[test]
@@ -3120,19 +2964,14 @@ fn a_string_literal_tables_its_members_in_its_text_s_instance() {
     for text in ["hi", "a(b", "a)b"] {
         let ty = Ty::string_literal_of(text);
         let name = mojito_symbol::symbol::member_table_name(&ty).expect("a known text names one");
-        let (_, arguments) = name
-            .split_once("$mono")
-            .expect("the text's instance spells its value");
         // The field-less receiver is an unused argument, so each call names
-        // its member's reduced generator, which spells the text's value.
+        // its member's reduced generator under the text's own instance.
+        let member = format!("{name}.write_repr_to");
         let named: Vec<&str> = program
             .functions
             .iter()
             .map(|(function, _)| function.as_str())
-            .filter(|function| {
-                function.starts_with("StringLiteral.write_repr_to")
-                    && function.contains(&format!("$mono{arguments}"))
-            })
+            .filter(|function| function.starts_with(&member) && function.contains("$REMOVED$ARG"))
             .collect();
         let [instance] = named.as_slice() else {
             panic!("`{name}` has one `write_repr_to` instance, got {named:?}");

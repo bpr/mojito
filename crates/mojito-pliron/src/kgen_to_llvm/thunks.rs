@@ -4,13 +4,11 @@
 //! A function value, a `mojito.closure_make` or a constant of a
 //! `#kgen.func.symbol`, is the two-word `{ invoke, env }` callable whose
 //! `invoke` is a thunk adapting its function to the uniform indirect-call
-//! ABI, as the MIR lowering's `ModuleShared::ensure_thunk` builds it
-//! ([`thunk_function`]). `lower-kgen-to-llvm` records every function's
+//! ABI ([`thunk_function`]). `lower-kgen-to-llvm` records every function's
 //! native signature here as it computes them, and the passes after it
 //! intern a thunk by the function's MIR symbol. The thunks are named
-//! `mjthunk_<n>`, as the MIR lowering names them, outside the `mj_`
-//! mangle image, and join the module at the end of the pass that interned
-//! them.
+//! `mjthunk_<n>`, outside the `mj_` mangle image, and join the module at
+//! the end of the pass that interned them.
 
 use std::collections::HashMap;
 

@@ -37,7 +37,7 @@ lang-item table) →
 pipeline order: `mojito-native` sits **above** the VM because the elaborator
 owns its compile-time executor (`VmBackend::evaluate`), as upstream's
 elaborator owns its interpreter (what a compile-time `print` writes is the
-elaboration's output, `SpecializedProgram::compile_time_output`, which the
+elaboration's output, `Elaborated::compile_time_output`, which the
 CLI prints before a run's output or at compile time and an executable never
 prints), and `mojito-comptime` sits above the
 checker because it elaborates the program the check consumes. `mojito-dialect`
@@ -49,29 +49,28 @@ needs `pliron` but never LLVM, so the default build holds it
 ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
-`llvm` dialect, the lowering beside MIR's `lower/`,
-which a native compile takes by default (`CompileOptions::lowering`,
-`NativeLowering::Dialects`; `--native-lowering mir` takes `lower/`) and
-which never mixes with `lower/` in one program
+`llvm` dialect, the one native lowering; `lower/` keeps only the pieces
+it shares: signatures, types, thunks, globals, and the atomic and foreign
+call helpers
 ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)).
 In `mojito-native`, `native::elaborate` builds a program's instances as `kgen.func` ops cloned from their
 `kgen.generator` ops, sharing `native::mono`'s worklist, instance keys and
 names, and call binding, closing each parameter use of a parametric
 instance with `mono`'s own rules, running each compile-time application on
-`mojito-vm` over the instances it builds itself, exported to MIR, unrolling
+`mojito-vm` over the instances it builds itself, unrolling
 each `comptime for` it reaches as upstream's `processComptimeForOp` does,
 and refusing by name every construct it has not taken yet. It runs on `mono`'s
-elaborator stack. The lowering through the dialects elaborates with it
-(`Compiler::elaborate_generators`, `pliron::compile_mir`), refusing a
-program with any instance it refuses (`Elaborated::whole`).
-In `mojito-vm`, `machine/dialect.rs` loads a concrete module's `kgen.func` ops into the engine's `Op`s by
-the decoders MIR's loader uses, as upstream's interpreter compiles a
+elaborator stack. It is the only elaborator: `run`, `exec`, and the
+native lowering elaborate with it (`Compiler::elaborate_generators`,
+`artifact::run_artifact`, `pliron::compile_mir`), refusing a program with
+any instance it refuses (`Elaborated::whole`); `mono` holds no work on
+bodies of its own.
+In `mojito-vm`, `machine/dialect.rs` loads a concrete module's `kgen.func` ops into the engine's `Op`s,
+as upstream's interpreter compiles a
 concrete function (`FunctionIRBytecode::compile`), regions, terminators,
-and vector ops included. Either loader lays out the blocks and region ops
-the engine's cursor runs, so the engine reads no MIR once a program is
-loaded. It is checked against MIR's loader
-(`mojito_vm::dialect::compare_loads`), and `run` runs it by default
-(`VmInput::Dialects`; `--vm-input mir` runs MIR's loader until R3257): the generators
+and vector ops included. It lays out the blocks and region ops
+the engine's cursor runs, so the engine reads no IR once a program is
+loaded. `run` and `exec` run it: the generators
 elaborated and placed for the VM (`lowering_detail::PlacementFor::Interpreter`,
 which keeps each named allocation's name), the rest of the concrete
 pipeline run over the instances by `mojito-dialect`'s
@@ -108,10 +107,12 @@ Vec<Stmt>
   -> MIR
   -> ownership / borrow / liveness analysis
   -> drop elaboration
+  -> lower-memory
   -> pre-elaboration pipeline
-  -> elaboration to concrete MIR (native::mono)
-  -> post-elaboration pipeline
-  -> source-location resolution
+  -> kgen.generator ops
+  -> elaboration to kgen.func ops (native::elaborate)
+  -> placement for the VM
+  -> post-elaboration pipeline (finish_concrete)
   -> register VM
 ```
 
@@ -136,9 +137,9 @@ each named by its accessor and each computed once:
 | Parametric MIR | `mir()` | The ownership-verified, pre-drop `MirProgram` the driver lowered; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | Ownership analysis |
 | Drop-elaborated MIR | `elaborated_mir()` | Parametric MIR with drops inserted, `lower-lit` run on every program body (`analysis::lower_lit_program`), which erases the lifetime-only markers and lowers memory, and the pre-elaboration pipeline run on it, re-verified; may still be generic, and its control flow is still structured (one block per region) | The elaborator, beside an imported package's bodies |
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
-| Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`SpecializedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
-| Concrete MIR | `concrete_mir()` | The elaborator's entry-rooted output, a `SpecializedProgram` whose `mir::ConcreteMir` passed `verify_concrete`, lowered by `lower-memory` at the head of the post-elaboration (or mandatory) pipeline, so its bodies hold stack allocations, GEPs, loads, and stores, never a slot | The VM and the native backend |
-| Concrete MIR before its final passes | `concrete_before_final_passes()` | The elaborator's output with its slots lowered (`lower-memory`), before its pipeline's final passes (`concrete_pipeline()`): the elaborated symbol passes (`analysis::ELABORATED_SYMBOL_PASSES`), every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`), and the final symbol passes not run, and its `kgen.source_loc` ops unresolved; `concrete_mir()` starts from it once computed | `concrete_mir()`, and the oracles that compare a dialect pass with its MIR pass |
+| Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`FinishedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
+| Concrete MIR | `concrete_mir()` | The elaborator's `kgen.func` ops from the entry roots, placed for the VM, finished by `finish_elaborated` (the rest of the post-elaboration or mandatory pipeline, `dialect::transforms::finish::finish_concrete`), and exported to MIR (`native::elaborate::concrete_program`) as a `FinishedProgram` with its entries, counts, imported package functions, and compile-time output; its bodies hold stack allocations, GEPs, loads, and stores, never a slot | Consumers that inspect the finished program (`artifact_mir()`, tests, censuses); no backend reads it, since `run` and native compiles run the ops themselves |
+| Concrete MIR before its final passes | `concrete_before_final_passes()` | The elaborator's `kgen.func` ops, unplaced, exported to MIR before `finish_elaborated` runs: the elaborator's symbol passes, every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`), and the pipeline's symbol passes not run, and its `kgen.source_loc` ops unresolved | The oracles that compare a dialect pass with its MIR pass |
 
 ### The Bundled Library Is An Imported Package
 
@@ -171,10 +172,12 @@ import (every compilation that links the bundled library):
     -> verify + ownership (own functions)
     -> drop elaboration + lower-lit + pre-elaboration pipeline
        (own functions)
-    -> native::mono, which, when it first reaches a package body,
-       lowers the body's unit (checked arena -> HIR region tree -> MIR),
-       inserts its drops, runs lower-lit, and runs the pipeline then
-    -> lower-memory, then the post-elaboration pipeline -> VM
+    -> the elaborator (native::elaborate), which, when it first reaches a
+       package body, lowers the body's unit (checked arena -> HIR region
+       tree -> MIR), inserts its drops, runs lower-lit, and runs the
+       pipeline then, before importing it as a kgen.generator
+    -> the rest of the post-elaboration pipeline over the kgen.func ops
+       (finish_concrete) -> VM
 ```
 
 - **The package file** (`mir::text::package`) is a header followed by
@@ -427,7 +430,8 @@ import (every compilation that links the bundled library):
   elaborator from the struct's declared conformances and the trait
   declarations' parents, as upstream decides a conformance when a clause
   asks it.
-- **The elaborator** (`native::mono::specialize_importing`) reads a callee
+- **The elaborator** (`native::elaborate::elaborate`, given the package's
+  bodies) reads a callee
   the program does not define from the package. The body is lowered from
   its unit, drop-elaborated, and verified when first reached. Upstream's
   precompiled package likewise holds each body as checked, before its
@@ -469,14 +473,15 @@ import (every compilation that links the bundled library):
   defaults included, from its declaration record. A declaration's overload
   facts restate what its lowered functions imply (`pmir` track).
 
-`native::mono` is the one elaborator below the waist. `concrete_mir()` runs it
-from the program's entry roots and caches the graph, so the VM and the native
-backend read one elaboration and no backend elaborates again.
-`mir::ConcreteMir` has one constructor, which runs concrete verification, so
-a holder never has to know which verifier mode ran. A body the elaborator
-refuses is `CompilerError::Elaborate`; there is no other execution path.
-`concrete_mir()` refuses a program whose own bodies carry verifier findings
-(`CompilerError::Verify`), for every backend, and the elaborator refuses a
+`native::elaborate` is the one elaborator below the waist, with `native::mono`
+the specializer it shares (instance identity, parameter substitution, and
+selection, never a body). `Compiler` runs it from the program's entry roots
+for each consumer, in that consumer's context: `run` elaborates each
+generator placed for the VM, a native compile places it for the lowering,
+and `concrete_mir()` caches one exported elaboration for inspection. A
+body the elaborator refuses is `CompilerError::Elaborate`; there is no other
+execution path. The compiler refuses a program whose own bodies carry
+verifier findings (`CompilerError::Verify`), for every backend, and the elaborator refuses a
 package body it materializes whose finish or verify left findings
 (`PackageBodies::findings`, `MonoErrorKind::Verify`). The verdict is the
 body's own, so a body no compilation reaches fails none, as upstream's
@@ -493,7 +498,8 @@ The entry roots are defined once, by `mir::entry_roots`: `main` and
 the module initializer `__toplevel__`, each when the program defines it.
 Source execution, artifact execution, and a native executable all elaborate
 from them. A native caller that wants another root (a scalar entry under
-test) names it to `mono::specialize`, through `pliron::compile_mir`.
+test) names it to `native::elaborate::elaborate`, through
+`pliron::compile_mir`.
 
 `lower-memory` (`analysis::LOWER_MEMORY`, `mir::lower_functions_memory`)
 opens both concrete pipelines, `POST_ELABORATION_PIPELINE` and
@@ -504,12 +510,10 @@ as `LowerLIT` makes them (`types::lit_lowered_type`), so `lower-memory`
 bitcasts no address between two types that differ only in origins or in
 reading a `!lit.ref.pack` as its pointers, and the use census reads a
 `pointer.convert` as an address cast, as `LowerLIT` makes a reference
-cast its operand. `Compiler::execute` admits that
-program with `mir::lower_memory`, which lowers only a body not yet
-lowered (`MirFunction::is_lowered_only`), and runs the `LoweredMir` it
-returns through `Backend::run_lowered`, the VM's one executable entry: the VM interprets
-lowered concrete MIR and nothing else, which holds no variable slot and no
-place (`verify::verify_lowered`), each parameter an entry register and
+cast its operand. `Compiler::execute` runs the elaborator's finished
+`kgen.func` ops through `Backend::run_module`, the VM's one executable
+entry: the VM interprets a finished concrete program and nothing else,
+which holds no variable slot and no place, each parameter an entry register and
 every memory access a `pop.stack_allocation`, a GEP, a `pop.load`, or a
 `pop.store`, as upstream's IR after `LowerLIT`;
 an initializer's `out self` is its result, as upstream's `out` argument
@@ -528,14 +532,10 @@ last promoting a slot back where an instance returns the value, as
 inliner bind the callee's `out self` to the caller's storage;
 and a parametric instruction, terminator, or constant reaching it is a
 compiler invariant error, since `verify_concrete` rejects each before a
-program runs. Compile-time evaluation under `mono` runs concrete fragments
-it builds (`VmBackend::evaluate`), whose calls the caller half of
-`lower-arg-conventions` (`mir::load_register_passable_operands`) loads
-first (`Specializer::verified_fragment`), so a fragment's call passes a
-by-value parameter its value as the program's calls do, and which
-`lower-memory` lowers before the VM loads it
-(`Specializer::lowered_fragment`). The native backend runs it last too
-(`mojito_pliron::compile`) and lowers only `LoweredMir`. `sroa` and `mem-2-reg` dispatch on
+program runs. Compile-time evaluation runs the elaborator's own instances
+of a fragment (`Backend::load_fragment`, `VmBackend::evaluate`), loaded
+before `lower-arg-conventions`, so a fragment's call passes a by-value
+parameter as the program's calls do. `sroa` and `mem-2-reg` dispatch on
 a body's form (`MirFunction::is_lowered`): on a lowered body they run
 their ports of upstream's `SROA.cpp` and `Mem2Reg.cpp` over the
 allocations. `inline-parametric` and `automatic-inline` splice a callee
@@ -734,10 +734,8 @@ source -> Compiler -> ownership-verified, post-drop verified MIR
 Pliron is a required IR framework: `pliron` and the dialects are in the
 default build, and the elaborator's `kgen.func` ops are the concrete
 handoff the VM and the native lowering consume. MIR remains the
-pre-elaboration waist and the serialized artifact; `native::mono`'s concrete
-MIR, verified by `mir::verify_concrete`, remains only behind
-`--vm-input mir`, `--native-lowering mir` (`lower/`), and `exec` until
-R3257. Moving the waist further is staged (`docs/pliron-future.md`,
+pre-elaboration waist and the serialized artifact, which `exec`
+elaborates as `run` does. Moving the waist further is staged (`docs/pliron-future.md`,
 `docs/pliron-backend-pivot-plan.md`, the roadmap's `waist` track). A
 backend consumes the elaborated program; it does not import AST,
 HIR, checker, ownership, or call-binding policy. The native interface accepts a
@@ -754,7 +752,7 @@ unwinding stays out until it has its own semantic, ABI, and portability
 specification.
 
 Region ops lower as upstream's `LowerControlFlow` lowers `hlcf` and
-`lit.try` (`lower/regions.rs`, `lower/try_flow.rs`). Each region's single
+`lit.try` (`kgen_to_llvm/lower_control_flow.rs`). Each region's single
 block becomes an LLVM block: `if` enters its regions with a conditional
 branch, `loop` and `match` with a plain one, and each region terminator
 becomes a branch carrying its values to the block it enters. A scalar value
@@ -771,8 +769,8 @@ arguments, the body's `try.yield` the `else`'s (the results without
 one), and the handlers' and `else`'s the results; a landing block binds
 them before it binds the staged error.
 `hlcf.unreachable` is `llvm.unreachable`.
-Concrete MIR reaches `compile` structured, every region one block, as
-`mir::verify` requires. MIR destroys every register it owns
+The concrete program reaches the lowering structured, every region one
+block, as `mir::verify` requires. MIR destroys every register it owns
 (`mir::RegisterEnds`): drop elaboration places a `drop.reg` at each owned
 register's death, and the operand that takes it ends it otherwise, so
 Pliron keeps no register bookkeeping of its own and releases no register
@@ -781,7 +779,9 @@ its arguments (`MirDeclarations::drop_runs_no_code`) owns nothing, as
 upstream's `CheckLifetimes` binds a struct's
 `__unsafe_is_trivially_deinitable` witness to the instance and calls no
 destructor where it is `True`. A `raise` of a `String` register MIR owns consumes it, so its
-buffer becomes the error's message (`FnLowering::mir_owned`).
+buffer becomes the error's message (a `String` error slot holds the
+`MjError` the raise converts it to, `held_error` in
+`kgen_to_llvm/lower_kgen_to_llvm.rs`).
 
 Variant storage lowering (the `__VariantStorage` primitive behind the
 self-hosted `std.utils.Variant`) uses the shared native tag/payload layout
@@ -813,12 +813,11 @@ calls, checked traps, explicit error propagation, target-independent
 aggregate constants, or lifecycle normalization. Do not reproduce the MIR
 schema as a second operation set, except as a migration bridge. The
 `hlcf`/`kgen`/`lit`/`pop` dialects of `crates/mojito-dialect` are that
-bridge: a shadow of `CompiledProgram::elaborated_mir`, and of the lowered
-concrete program `mojito_pliron::compile` lowers (each body upstream's
-`kgen.func`), that is imported, verified, and exported back to byte-equal
-MIR text, which no phase consumes
-and which replaces nothing until a migration stage lands
-([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). That policy governs
+bridge: the elaborator imports `CompiledProgram::elaborated_mir` into
+them as `kgen.generator` ops, and its `kgen.func` ops are the concrete
+program the VM runs and the native lowering lowers; the shadow of
+`elaborated_mir` is imported, verified, and exported back to byte-equal
+MIR text ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). That policy governs
 the backend as it exists. The stages of
 `docs/pliron-backend-pivot-plan.md`, which make the same dialects the waist,
 would supersede it, and only a landed stage does so. Every custom operation needs textual syntax, a
@@ -901,15 +900,15 @@ policy or data-model responsibilities to focused children:
   lifted function without storage (a capture-free `def`) is a generator over its enclosing declarations'
   binders: its declaration names the declaration it is nested in
   (`MirFunctionDeclaration::enclosing`), whose binders the verifier's scope
-  admits in its body, and `native::mono` instantiates it under each instance
-  of that declaration (`Specializer::instantiate_nested_bodies`). A
+  admits in its body, and the elaborator instantiates it under each instance
+  of that declaration (`Specializer::{bind_region_call, name_nested_value}`). A
   bracket binding its own parameters read as a value (`var f =
   inner[1]`) is a `MakeClosure` carrying the bracket's arguments, which
   the elaborator resolves to that instance's closure, as upstream's
   bracket names the specialization. One
   declared inside a kept `comptime for` is a generator over the loop's
   index too (`MirFunctionDeclaration::region_binders`), instantiated once
-  per unrolled copy of the loop (`instantiate_region_references`). Every
+  per unrolled copy of the loop (`Specializer::region_reference`). Every
   statement-declared `def` with a non-empty capture list
   (`CheckedDef::capture_list`) builds its closure's storage struct at its
   declaration (`NestedInfo::storage`, `<lifted>$__storage`, one field per
@@ -1275,10 +1274,10 @@ as the op's attribute (`CheckedStmtOp::ComptimeIf::values`,
 `ComptimeIf` region op (`hlcf.comptime.if`), every value first, then one
 region per arm, each value the `i1` attribute upstream's op takes — a
 `Bool` constant or a parameter expression over the function's binders
-(or, once inlined, the caller's types), not a register — and `native::mono` decides it under the
-instance's bindings after drop elaboration, before substituting the
-instance (`elaborate_comptime_ops`), keeping the taken arm and erasing the
-others before any call in them is enqueued or any compile-time op in them
+(or, once inlined, the caller's types), not a register — and the elaborator decides it under the
+instance's bindings as its walk reaches it
+(`Instantiation::process_comptime_if`), splicing the taken arm and erasing the
+others before any call in them is bound or any compile-time op in them
 reached. Every leaf of a condition is the check's: a leaf the constraint
 compiler does not close (`h(n) > 4`, a `Bool` binder, `Self.flag`) is the
 one parameter expression a bracket argument spelling it is, compared with
@@ -1307,11 +1306,12 @@ function body only) crosses the same way, as upstream's
 condition and never judges it (`Checker::check_comptime_assert`), it rides
 the checked handoff and HIR as `CheckedStmtOp::ComptimeAssert` and
 `HirInstr::ComptimeAssert`, MIR carries it as the straight-line
-`MirInstr::ComptimeAssert` (`comptime.assert`), and `native::mono` decides
+`MirInstr::ComptimeAssert` (`comptime.assert`), imported as a
+`kgen.param_assert`, and the elaborator decides
 it with the instance's `comptime if`s — so an unrolled `comptime for` copy
 decides it at its own index — dropping one that holds and failing the
 instance at one that does not, if the instance reaches it
-(`failure::discharge_comptime_asserts`), as `constraint failed: MESSAGE`.
+(`Instantiation::process_assert`, over `Specializer::decide_assertion`), as `constraint failed: MESSAGE`.
 A `comptime if` arm that leaves drops the tail after the op unelaborated,
 save the tail's own assertions, which the instance still judges as the pin
 does (R1587), but neither one a call graph pass spliced in with its callee
@@ -1336,10 +1336,10 @@ condition lazily, as upstream folds a `ParamOperatorAttr`, from its value
 conformance, a pack query, an `IsTrivially*` — is answered by the oracle
 that decides a `where` clause, `decide_proposition`), and each `comptime if` is decided in order on its region op,
 its taken arm spliced where the op stood before the walk goes on
-(`Specializer::decide_comptime_op`, as `processComptimeIfOp` elaborates
+(`Instantiation::process_comptime_if`, over `Specializer::decide_comptime_if`, as `processComptimeIfOp` elaborates
 only that arm), so an `elif` past a taken arm, or an enum payload read
 guarded by its tag, never runs. The same in-order walk unrolls each
-`comptime for` it reaches (`unroll.rs::elaborate_in`), as upstream's one
+`comptime for` it reaches (`Instantiation::process_comptime_for`, `native/elaborate/unroll.rs`), as upstream's one
 work list does, so a loop header, a nested condition, or a local
 `comptime` binding in an untaken arm is never evaluated.
 A `comptime match` is that same conditional chain, as upstream emits its
@@ -1398,7 +1398,7 @@ attribute: the checker records it as a `CheckedOp::ParamConstant`
 (`Checker::infer_member` over `struct_value_field`), its root never read,
 and `native::mono` answers the `Const::Param` per instance with the
 field's constant, typed by the read's register, a `String` field
-included (`answer_param_constants`). A display over the binders in a
+included (`Specializer::param_constant`). A display over the binders in a
 loop header is the receiver of the spelled `__iter__()` call MIR lifts,
 which `native::mono` demands, runs on the VM, and freezes
 (`Freezer::freeze`, `machine/comptime.rs`, which freezes a nominal `Tuple`
@@ -1639,7 +1639,7 @@ leading argument is the owner instance of a generic struct's static method
 and whose trailing arguments are the callee's runtime parameters), closes
 the instance's values before it answers nested applications
 (`Specializer::applied`), and demands the applications a struct instance's
-field types carry (`discover_structs`). A struct whose own static method is
+field types carry (`discover_instance_structs`). A struct whose own static method is
 being run is declared by the body that uses it, once the method has run, so
 a field type may apply a static method of its own struct. A display
 binding is served by syntax alone
@@ -1655,9 +1655,9 @@ the binder, the slot the body reads it through, and the
 sequence, as upstream's `hlcf.comptime.for` iterates a compile-time sequence —
 the ownership analysis and drop
 elaboration decide it as the loop of the same shape with its trip count
-unknown, and `native::mono` unrolls it under the instance's bindings before
-substitution, where the in-order walk of the instance's compile-time ops
-reaches it (`elaborate_comptime_ops`), on its region op as upstream's
+unknown, and the elaborator unrolls it under the instance's bindings
+where its in-order walk reaches it (`Instantiation::process_comptime_for`),
+on its region op as upstream's
 `processComptimeForOp` does: the body's one block is cloned once per
 iterator, the exhausted one included, each clone's own registers fresh
 and its arguments the previous iteration's results, the binder's reads
@@ -1730,7 +1730,7 @@ declares as upstream does: a `kgen.struct.load_indirect`,
 the loaded tuple sees through to the pack (`Checker::param_list_tuple`,
 `ParamExpr::rebound_list`); the elaborator discharges the `rebind`
 (`types_agree`), passing each element of the root `struct.create` as its
-`!kgen.pointer` (`retype_created_roots`), and
+`!kgen.pointer` (`mojito_dialect::transforms::rebinds::discharge_rebinds`), and
 expands the load into one `struct.extract`, `pointer.convert`, and
 `ref.read` per element and their `tuple.make`, and `canonicalize` folds a
 `struct.extract` of a literal struct's `struct.create` (which `lower-lit`
@@ -1738,7 +1738,7 @@ makes of a `lit.ref.pack.create`), or of a copy of a pack's, to the
 element's operand, as upstream's `StructExtractOp::fold` does, so the post-elaboration pipeline promotes a constant operand to
 the `immarg` the intrinsic needs; a loaded struct passed straight from a
 call, which no collector slot holds, is read element by element out of its
-register, `spread_register_elements`); a spread `inline-parametric` leaves in an
+register, `mojito_dialect::transforms::pack_spreads::expand_pack_spreads`); a spread `inline-parametric` leaves in an
 inlined body, its collector already bound, is passed the same way. A method
 call carries the same position (`MirInstr::MethodCall::spread`, schema
 1.24). The checker types the spread against the
@@ -1762,8 +1762,8 @@ read as a runtime value — `Ts.length`, `len(Ts)`, `Ts.contains[X]()`,
 query as `CheckedOp::ParamConstant`, MIR lowers it as the constant
 `Const::Param` (schema 1.20) without lowering the pack operand, the
 parametric verifier checks its binders and the concrete verifier rejects a
-survivor, and `native::mono` folds it per instance
-(`answer_param_constants`, after the `comptime if`s are decided): a length
+survivor, and the elaborator folds it per instance
+(`Specializer::param_constant`, past the `comptime if`s before it): a length
 through `eval_ct`, a membership or conformance through the oracle that
 decides a `comptime if`. A reflection query over a parameter crosses the
 same way (below). A clone binds every pack before materialization
@@ -1782,9 +1782,10 @@ symbol, `Checker::record_default_construction`, or `Copyable`'s
 (`Flatten::initializer_witness_call`, schema 1.278), as upstream builds
 `kgen.call_param` over `#kgen.get_witness<T, @Trait, "__init__">` with
 the result as the initializer's `out self`. The
-elaborator's `default_construct_parameters` (`mono/substitute.rs`) wraps
-`mir::construct_type_parameters` (`mojito-mir/src/mir/type_construction.rs`),
-which writes every initializer witness call whose type the bindings decide as that
+elaborator's `Instantiation::fold_initializers`
+(`native/elaborate/initializers.rs`, over `Specializer::construct_initializer`)
+runs `mir::construct_initializer` (`mojito-mir/src/mir/type_construction.rs`,
+which `mir::construct_type_parameters` also calls), which writes every initializer witness call whose type the bindings decide as that
 type's own — a nullary one as its default construction, at a struct (a
 `SIMD` among them) the call of the `__init__` its `Defaultable` witness table records
 (`MirDeclarations::witness`), `T(copy=x)` as the value copy or
@@ -1973,8 +1974,8 @@ the elaborator closes it per instance as it closes a register type. A
 `!pop.array`'s size slot (`types::ArraySize`, `Known` or an `index`-valued
 `Expr` such as `Self.size.__mlir_index__()`) follows the same rule, and so
 does the `index` attribute of `array.get` and `array.replace`, a MIR
-`Const` the elaborator closes in `answer_param_constants` and checks
-against the instance's size in `mono/gather.rs`, as the pin's pass manager
+`Const` the elaborator closes (`Specializer::close_index`) and checks
+against the instance's size (`Specializer::check_array_index`, over `mono/gather.rs`), as the pin's pass manager
 verifies an instance. A `#pop.array` attribute is `CtValue::PopArray`, a
 compile-time value carrying its element type, so it keeps its own meta-type
 in every table a constant passes through. A `pop.simd.shuffle` mask is judged
@@ -2352,14 +2353,14 @@ or of the `!lit.ref` the `ref` overload rebinds; a refinement rebind is a
 value rebind or a place's `Proj::Rebind` step typed at the target. The
 elaborator judges each one against the type it applies to
 per instance once its `comptime if`s are decided and erases it, as upstream's
-`processRebindOp` does (`native::mono`'s `discharge_rebinds`,
-`mono/rebind.rs`), failing the instance with a `MonoErrorKind::Instantiation`
+`processRebindOp` does (`mojito_dialect::transforms::rebinds::discharge_rebinds`,
+by `Specializer::rebind_types_agree`, `mono/rebind.rs`), failing the instance with a `MonoErrorKind::Instantiation`
 error on a mismatch. A value rebind's result is its operand's register,
 retyped at the rebind's type when rebinds alone read it, all at one type
 (several where `cse` merged their operands' identical `struct.create`s);
 a retyped root a `struct.create` or `lit.ref.pack.create` defines passes
 each element reference as its `!kgen.pointer`, as `LowerLIT` lowers
-`lit.ref.pack.create` (`retype_created_roots`); a rebind
+`lit.ref.pack.create`; a rebind
 of a `const` other instructions read too, as the folder's one constant per
 value is, becomes that constant at the rebind's type, as `kgen.rebind`
 folds over a constant attribute (R1256). A field reference at a symbolic index
@@ -2378,7 +2379,7 @@ loads through its address bitcast to the new type. A value rebind of two
 spells, is judged by their referents, the pointees of the `!kgen.pointer`s
 `LowerLIT` lowers both to, and where `LowerLIT` types the referents apart it
 becomes the `pop.pointer.bitcast` of the reference's address, converted
-back to the result reference (`bitcast_references`). A `Proj::FieldAt` step is
+back to the result reference. A `Proj::FieldAt` step is
 a `kgen.struct.gep` whose `types::FieldIndex` is the step's parameter, which
 substitution closes to a known index; a `Variant` step at a parameter alternative is likewise a
 `pop.variant.bitcast` at its `types::VariantIndex`.
@@ -2396,7 +2397,7 @@ demands of its own parameters is a fact about the template.
 
 A method with compile-time parameters of its own is a generator, as in the
 pin: its binders are its struct's followed by its own, its template crosses
-MIR, and `native::mono` instantiates it per call. The checker records each
+MIR, and the elaborator instantiates it per call. The checker records each
 call's solved arguments on its op (`CheckedCallee::instantiated_args`,
 a literal argument at its own type, as a `def`'s), MIR carries them on the call
 (`MirInstr::MethodCall::instantiated_args`, text schema 1.22, beside the
@@ -2408,7 +2409,7 @@ respells to the constructor's instance), a method keyed on its own `DType`
 or lane binder (the checker closes the binder in the call's result type),
 and a body whose `comptime if` or `comptime for` reads only its own binders,
 which the elaborator keeps in the template (`comptime/elab.rs:def_body`)
-and decides per call. `native::mono` finds what such a body reaches from its MIR.
+and decides per call. The elaborator finds what such a body reaches from its generator.
 A construction's bracket list is its type's alone, as upstream reads
 `T[ps](…)` as `T[ps].__init__(…)`: the initializer's own parameters,
 explicit (`T[ps].__init__[ks](…)`) or inferred, reach MIR only in the
@@ -2426,9 +2427,9 @@ body fails as the pin's `function instantiation failed`, a
 `MonoErrorKind::Instantiation` error reported only where the program
 reaches an instance, where a parameter constant its instance reaches cannot be
 computed (`comptime q = [1, 2][i]` past the display): an unrolled
-iteration's failure waits in `unreached_failures` until branch selection
-has pruned the arms the instance never takes (`reached_failure`,
-`mono/failure.rs`). A member of a vector- or struct-keyed
+iteration's failure waits until branch selection
+has pruned the arms the instance never takes, and fails the instance only
+once it reaches the constant. A member of a vector- or struct-keyed
 specialization that its template serves keeps its own binders and mints no
 clone, as a non-generic struct's method does. In the checker,
 `instantiate_method_generics` resolves an inferred pack's variadic element to
@@ -2518,17 +2519,17 @@ construction) as they do an initializer list or a t-string.
 
 `Compiler::compile_linked` elaborates once and checks once (since
 2026-10-08): no check feeds a second elaboration, and the instances a
-program needs are found below the MIR waist by `native::mono`'s worklist
+program needs are found below the MIR waist by the elaborator's worklist
 from the entry roots. Nothing is cloned above the check: every generic
 `def`, struct, and method is a template the one check infers once, with its
-parameters symbolic, and `native::mono` instantiates below MIR.
+parameters symbolic, and the elaborator instantiates below MIR.
 
 Methods with their own compile-time parameters (`def isa[T: AnyType](self)`,
 a constructor `__init__[T: AnyType, //, F: def() -> T](out self, *,
 init_with: F)`) are served by their templates. The checker's method paths
 record the call's declaration-order arguments on its node (an infer-only
 `T` also solves through a callable-bounded sibling's contract), MIR carries
-them on the call, and `native::mono` instantiates the template's MIR per
+them on the call, and the elaborator instantiates the template's generator per
 call. A call whose arguments stay symbolic (inside
 a generic body) is instantiated where the body's own instance is.
 
@@ -2536,7 +2537,7 @@ An *ordinary* generic struct (`struct Optional[T: AnyType]`, every parameter
 a plain type parameter) keeps its template in the program — checked once
 with `T` as `TyKind::Param` (Mojo's generic pre-check). A method with no
 compile-time construct in its body is a generator: its template's MIR serves
-every instance, and `native::mono` substitutes into it for both
+every instance, and the elaborator closes its parameter uses for both
 backends, so nothing is cloned, checked, or derived per instance. What the
 elaborator resolves there is what the instance's own check used to: the
 witness of an operator or a bound call, a `!=` served by a negated `__eq__`,
@@ -2549,7 +2550,7 @@ A `comptime if` or a `comptime for` over the struct's parameters stays in
 the template, as a generic `def`'s does: the elaborator's struct walk keeps
 every method body's `comptime` constructs as written, reading the
 struct's type packs as `Self.`-qualified names (`comptime/elab.rs:def_body`), so
-`native::mono` decides the branch and
+the elaborator decides the branch and
 unrolls the loop per instance; a `rebind`, a nested `def`, and a lambda stay
 too. No method mints a per-instantiation clone, whatever its body holds or
 reaches. A type name over the struct's parameters
@@ -2567,8 +2568,8 @@ variable's type) is solved from `MirStructDeclaration.associated_types` once
 `C` is bound, and a parameterized one (`C.IteratorType[origin_of(xs)]`, a
 split loop iterator's type) from `parameterized_associated_types`;
 `inline-parametric` reads the same rows to close a projection its
-substitution made concrete. `native::mono` finds the closed instances a template body
-reaches (`Box[List[Self.T]]`) from its MIR, transitively, and resolves a
+substitution made concrete. The elaborator finds the closed instances a template body
+reaches (`Box[List[Self.T]]`), transitively, and resolves a
 call or subscript through a bound at a struct instance to the member its
 template's witness table records for the requirement
 (`Specializer::witness`), as upstream's specialization folds
@@ -2577,7 +2578,7 @@ no dispatch name is composed. Copying, moving, destruction, and the by-name disp
 backends perform on a runtime struct name (a writer's `write_string`
 under `$write_formatted`, and `len`/`abs`/`Bool`/
 `Int` and the prefix operators through their dunders) select the method by
-the instance struct `native::mono` built on concrete MIR.
+the instance struct the elaborator built.
 
 Under the production compiler, the erased-dispatch machinery
 (`__trait_dispatch.*` requirement symbols, which the elaborator resolves
@@ -2608,8 +2609,8 @@ parameter expression (an `Apply` of the callee, or of a
 function the check names for a general expression, which MIR lifts,
 `ComptimeThunks::request_applications`), and served by
 the elaborator below MIR, which runs the instance's reference closure as
-concrete MIR on the VM (`Specializer::demand_application`,
-`VmBackend::evaluate`). A closed value is the check's too: a
+`kgen.func` ops on the VM (`Specializer::demand_application`,
+`Backend::load_fragment`, `VmBackend::evaluate`). A closed value is the check's too: a
 crossing (`materialize[X]()`, `comptime(e)`) is the parameter value of its
 operand, `conforms_to(T, Tr)` a `Bool` parameter value
 (`Checker::conformance_query`, a `Conforms` node mono decides per
@@ -3052,7 +3053,7 @@ binds a parameter passed a reference register with no place to that
 register (`HandleSource::Register`).
 Backends read the operand: the VM binds the reference, and Pliron passes
 its pointer as upstream's LLVM lowering passes a `!lit.ref`
-(`call_operand_value`, `by_address_operand`, `lower/abi.rs`); a reference
+(`kgen_to_llvm/lower_kgen_to_llvm/calls.rs`); a reference
 operand never reaches a slot its lowered signature takes as a scalar, since
 `lower-arg-conventions` loads it first, and one that did would be
 unsupported. So do the analyses that place a
@@ -3354,8 +3355,8 @@ collects. On the VM an element pointer is the element's address in the
 caller's frame and the span's pointer the address of the array's first
 element, which pointer arithmetic (`pop.offset`) moves along that array. A spread
 (`show(*args)`, `take(*args^)`) passes the caller's pack itself: Pliron
-binds a `read` collector to the caller's storage in place and an owning one
-to the moved pack (`call_operand_value`). A call spreading the caller's
+passes a `read` collector as the caller's storage in place and an owning one
+as the moved pack (`kgen_to_llvm/lower_kgen_to_llvm/calls.rs`). A call spreading the caller's
 pack fills its omitted defaults as any call does (`fill_omitted_arguments`).
 
 A call that mixes plain arguments and unpacked packs in one collector
@@ -4399,7 +4400,7 @@ declaration's return ABI and, only for a reference ABI, writes the semantic
 read and `__copyinit__` as instructions: the `call` of the witness returns
 the reference, and its `ref.read` and a `value.copy` into the destination
 follow the call's error region, as lowering reads a reference result in a
-value context (`Specializer::method_call_as_call`). This ABI test is
+value context (`transforms::method_calls::read_reference_result`). This ABI test is
 essential because a value-returning method may legitimately return a
 reference-valued element. MIR verification requires the adapter on abstract
 value-result `__next__` calls; concrete MIR, which holds no method call,
@@ -4450,8 +4451,8 @@ operand removal (`removed_call_operands`), `inline-parametric`,
 and the ownership readers of a `deinit` receiver
 (`MirInstr::consumed_receiver`, through `OperandAddresses`). The VM binds
 a receiver `call`'s operands as any call's, by the callee's parameter
-`Binding`s, and the native backend lowers it in `lower_receiver_call`
-(`lower/methods.rs`).
+`Binding`s, and the native backend lowers the `kgen.call` it imports as
+any call (`kgen_to_llvm/lower_kgen_to_llvm/calls.rs`).
 
 Opaque trait-bounded collection indexing uses the requirement signature for its
 index and result types, then executes through concrete dunder dispatch after
@@ -4663,7 +4664,7 @@ A value parameter the call leaves to inference (`size(Counter[4](1))` binds
 arguments. The verifier accepts a value slot only where the instantiated
 arguments hold it (`verify_param_arguments`), a type argument's slot never
 holds a register, and concrete MIR keeps no slot
-(`drop_parameter_slots`, `verify_concrete`). A compile-time value is
+(`verify_concrete`). A compile-time value is
 checked against its declared type closed under the call's instantiated
 arguments and the receiver's (`owner_arguments`, a `SIMD`'s
 through `nominal_parts`), and the checker closes a declared contract
@@ -5144,7 +5145,7 @@ that way are erased before they lower, as `LowerSemanticCF`'s `eraseOpToEndOfBlo
 ops after a terminator, so they reach no slot, block, or nested function
 (`CheckedTables::nested_defs` reads the same rule). MIR lowering builds the matching
 MIR region ops (`Flatten::hir_region`), which every MIR phase reads; only
-Pliron lowers them to blocks (`lower/regions.rs`), as upstream's
+Pliron lowers them to blocks (`kgen_to_llvm/lower_control_flow.rs`), as upstream's
 `LowerControlFlow` lowers `hlcf` on its way to LLVM.
 
 Each HIR block has:
@@ -5807,15 +5808,15 @@ The handler reads the error from the slot, which dies as a variable: drop
 elaboration destroys it where it dies, right after the store when the
 handler never reads it. Both backends stage a store into an error slot as
 the raise's: the VM's test-only lifecycle log records the raise and its
-catch there (`load::Trace`), and Pliron, reading the `pop.store`
+catch there (`load::Trace`), and Pliron lowers the `pop.store`
 through the slot's allocation address that `lower-memory` makes of the
-store, stores an owned `MjError` into an `Error`-typed allocation
-(`FnLowering::stage_error`), a typed error being the value itself. A
+store as any other (`kgen_to_llvm/lower_pop_to_llvm/memory.rs`, `store_value`),
+an `Error` being the runtime's owned `MjError` and a typed error the value itself. A
 store into the function's error slot stages its raise the same way,
 logging no catch: the VM keeps the error in the slot until
-`error_return` moves it out into the caller's raise edge, and Pliron
-stores it into the function's `MjError` staging slot, which the
-propagate block hands out and a drop of the slot releases. MIR lowering labels each `try` with the
+`error_return` moves it out into the caller's raise edge, and Pliron's
+`lit.error_return` copies the slot into the function's outcome under the
+error tag (`convert_error_return`, `kgen_to_llvm/lower_kgen_to_llvm.rs`). MIR lowering labels each `try` with the
 function's next `try` number (`Flatten::next_try`, upstream's
 `tryCounter`) and lowers a raise in its body naming it and its slot
 (`Flatten::raise_target`, a `TryTarget`), and one in its handler, `else`, or `finally`
@@ -5861,9 +5862,10 @@ before storing it into the nearest slot and raising
 (`Flatten::convert_raised`), as upstream's `emitRaise` converts the
 raised value to its error slot's type. The VM sets the flag and writes
 the slot when the instruction raises, a child frame's `raise` popping
-into its caller's call; Pliron joins the callee's outcome branch after
-the instruction, its raise path copying the outcome's error area into
-the slot's allocation (`FnLowering::land_edge_error`), and branches on
+into its caller's call; Pliron compares the callee's outcome tag with the error tag after
+the call, an `hlcf.if` on that flag copying the outcome's error into
+the slot's allocation on the raise path (`land_error`,
+`kgen_to_llvm/lower_kgen_to_llvm/calls.rs`), and branches on
 the flag;
 `inline-parametric` binds an inlined callee's error slot to the call's
 edge slot (the caller's own when the call has no edge), so the body's
@@ -5986,7 +5988,7 @@ method's struct, a generic callable signature enclosing the occurrence, or a
 contract binder spelled by the contract or witness request that holds it)
 and that every expression is well-kinded for its slot
 (`docs/notes/param-expr-attributes.md` §Register types). `verify_concrete` is for
-concrete MIR, the form the VM and the native backend run: it applies the same rules and then rejects what only
+concrete MIR, the form the elaborator's exported program takes: it applies the same rules and then rejects what only
 parametric MIR may carry (`verify/concrete.rs`) — a symbolic type in any
 signature, slot, register, place, instruction, or declaration; a compile-time
 parameter a declaration or a call contract still declares; a parameter
@@ -6017,8 +6019,9 @@ every region, the body included, is one `MirBlock` by its type, as
 `SizedRegion<1>` constrains an op upstream, so no finding guards it and a
 finding names its function alone (`MIR function 'f': …`). `verify_concrete` rejects every compile-time region
 op and its region terminators.
-`native::mono` verifies its output in the concrete mode, and asks
-`concrete_function_findings` per instance so that a failure names the
+The elaborator verifies its exported program in the concrete mode
+(`Specializer::verified_output`), and asks `concrete_function_findings`
+per instance (`Specializer::check_instance`) so that a failure names the
 instance it came from. The concrete mode also rejects a declaration that
 still carries an availability clause or a conformance condition. It admits
 a type with no LLVM type (`types::has_no_llvm_type`, `!kgen.deferred`,
@@ -6230,8 +6233,8 @@ The whole of a slot whose type is a pointer value (a `Pointer`, its
 the pointer, not its pointee, unless the place reads through the slot
 (`through` naming its root, an inlined handle parameter) or the slot is a
 `mut`/`ref` parameter, whose handle addresses the caller's pointer: the
-verifier's `make_ref_target` and Pliron's `designated_ty`
-(`lower/places.rs`) share that rule, which the VM's loader keeps
+verifier's `make_ref_target` and the dialect import share that rule, which
+the VM's loader keeps
 (a `!lit.ref` slot's address is its value, since the slot's declaration
 does not make it an address, `mir::address_parameters`), as upstream
 addresses a pointer local only through a `!lit.ref`. The verifier's loan check
@@ -6822,7 +6825,7 @@ same symbol with its own binders left open, a module or static generic
 function, a nested generic `def`, or a capture-free generic lambda, so no
 register carries it: the elaborator names a nested generator's symbol at a
 `GenericFunc` register as that generator under the instance its symbol
-applies it to (`Specializer::instantiate_nested_bodies`), and each call
+applies it to (`Specializer::name_nested_value`), and each call
 through the binder binds the rest. A
 function named where a compile-time
 value is read (`comptime h = sq`, `comptime f: OptionalReg[F] = sq`) is the
@@ -7071,7 +7074,7 @@ conditional expression whose condition the checker found a parameter value,
 `CheckedOp::IfExpr::comptime`, is a `ComptimeIf` with results,
 as upstream's `IfElseOpNode` emits `hlcf.comptime.if`), and every MIR
 phase reads those region ops: the VM runs them as they stand, and Pliron's
-`lower/regions.rs` is the only lowering to blocks, as upstream's
+`kgen_to_llvm/lower_control_flow.rs` is the only lowering to blocks, as upstream's
 `LowerControlFlow` lowers `hlcf` on its way to LLVM.
 Register typing (`close_register_types`, which types an `If`'s or
 `ComptimeIf`'s results from the first arm yielding them typed), named-result
@@ -7500,7 +7503,7 @@ keeps it under its template name. Like upstream's, it holds nothing at
 run time: the native layout is zero-sized, so the VM holds it as no
 bytes, and every
 reader (a builtin's argument, an operator operand, a compile-time
-crossing, Pliron's `string_constant`) takes the text from the register's
+crossing, Pliron's constant lowering in `kgen_to_llvm/constants.rs`) takes the text from the register's
 closed type. The MIR verifier holds a literal to its own type, so two
 texts are two types. Its copy, operators, and register passability are
 the declared struct's, and `as_non_simd_struct` answers its application as
@@ -7819,12 +7822,12 @@ each field at entry by its own named `drop.place`, so a drop of the struct names
 fields' through its body, and the pre-elaboration inliner inlines it at the
 drop. A drop of a type whose destruction runs no code, or of a symbolic
 type, names none; the elaborator names the instance's
-(`Specializer::name_lifecycle_calls`), and the verifier reports a drop that
+(`Instantiation::lower_lifecycle`, over `Specializer::lifecycle_member`), and the verifier reports a drop that
 names another symbol than its struct's `__deinit__`, or none where the
 struct has one. Neither backend traces a synthesized destructor's drop or
 consume. Every named drop is then the call upstream leaves
 (`mir::lower_drops`, `mir/drop_calls.rs`, run by `name_destructors` and
-again by the elaborator once `name_lifecycle_calls` has named an
+again by the elaborator once `lower_lifecycle` has named an
 instance's): drop elaboration decides each drop where it places it, since a
 value live at a point is initialized there, the move scan rejecting every
 use of one only some paths initialize, so the drop destroys
@@ -7913,7 +7916,7 @@ tag test), and an owned closure capture (released at the closure's death)
 name theirs the same way, from MIR lowering on
 (`mir::name_teardown_destructors`, `mir/teardown_calls.rs`, rerun by
 `name_destructors` and by a pass that retypes one), respelled by the same
-`name_lifecycle_calls`. A storage destroy, `pointer.destroy`, and a
+`lower_lifecycle`. A storage destroy, `pointer.destroy`, and a
 `pointer.take` are upstream's `lit.load.consume` of
 `__get_address_as_owned_value`, which `LowerLIT` makes a plain load:
 `lower-lit` lowers each to a `pointer.convert` of the address to an
@@ -7932,15 +7935,15 @@ verifier refuses `pointer.take` and `pointer.destroy` in a lowered body.
 The elaborator folds each such witness call in an instance, and
 `inline-parametric` each one a splice closes, back into the unnamed
 destroy of its element (`mir::fold_destroy_witnesses`), which
-`name_lifecycle_calls` (or `name_destructors`) names and the consume
+`lower_lifecycle` (or `name_destructors`) names and the consume
 lowering calls, as upstream's elaborator folds the `kgen.call_param` into
 the `kgen.call` of the witness's member. The
 pre-elaboration inliner binds a `deinit` receiver passed by such a
 reference as the parameter's handle, and `canonicalize` keeps a call's
 by-address operand the `!lit.ref` it was converted to, since the backends
-key the operand's passing on its type. Pliron's `emit_drop` calls the
-variant store's and capture's destructors, which the VM runs as the
-`call`s concrete MIR names. A `Tuple`'s private storage is upstream's trivially
+key the operand's passing on its type. Both backends run the
+variant store's and capture's destructors as the `call`s the elaborator
+writes for them. A `Tuple`'s private storage is upstream's trivially
 destructible `!kgen.struct`: its drop runs no code
 (`MirDeclarations::drop_runs_no_code`), since the declared
 `Tuple.__deinit__` destroys each element through `unsafe_deinit_pointee`.
@@ -7953,10 +7956,10 @@ code, then, for a whole slot and in drop elaboration alone, a
 `VariadicPack.__deinit__` unrolls a `comptime for` of `unsafe_deinit_pointee`,
 the collector's last to first. Drop elaboration refines a concrete pack's before
 `name_destructors`, and the elaborator an instance's before
-`name_lifecycle_calls`, so each element's drop names its destructor as a
+`lower_lifecycle`, so each element's drop names its destructor as a
 field's does. A consumed residue's fields still find their destructor
-from the type (`mir::destroyed_structs`, Pliron's
-`FnLowering::type_destructor`); a named drop's fields are its
+from the type (`mir::destroyed_structs`, and the drop glue of
+`kgen_to_llvm/lower_kgen_to_llvm/drops.rs`); a named drop's fields are its
 destructor's to name.
 
 Copies and moves name their constructor the same way, from MIR lowering on:
@@ -7977,7 +7980,7 @@ and each later producer of a copy or move reruns it: drop elaboration after
 copy elision, `inline-parametric` after a splice substitutes a callee's
 types (which names the drops it substitutes the same way, by
 `name_destructors`), and the elaborator per instance
-(`Specializer::name_lifecycle_calls`). The verifier holds a copy or move to
+(`Instantiation::lower_lifecycle`, over `Specializer::lifecycle_member`). The verifier holds a copy or move to
 the same rule as a drop. A borrow, a forward, and a copy or move of a type
 whose struct records no such member (a trivial or built-in type, or a
 struct whose every field copies or moves without running code) name none
@@ -8087,7 +8090,7 @@ constructor taking anything else, or raising, or a value type applying
 fewer arguments than it restates, keeps the use. It runs where `lower_drops`
 runs: at the end of drop elaboration, after `name_constructors`; in
 `inline-parametric` after a splice names the copies it substitutes; and
-in the elaborator once `name_lifecycle_calls` has named an instance's
+in the elaborator once `lower_lifecycle` has named an instance's
 (the template's declaration, found through the instance's key, answers
 the parameter), so a site whose type was symbolic in the template is
 lowered per instance. Both backends run the call as any constructor call:
@@ -8106,9 +8109,10 @@ arguments at the struct parameters the constructor kept
 (`member_instruction`), and `inline-parametric` records in the caller's
 removal snapshot each constructor a lowered call names that no spliced
 callee listed (`record_lowered_callees`), as the call-graph pass will. A read out of storage and a store copy
-nothing in either backend: Pliron's `FnLowering::load_from` takes a byte
-snapshot sharing its storage's buffers and `FnLowering::store_to` stores
-what the MIR hands it, as the VM does. The instruction
+nothing in either backend: Pliron's `pop.load` copies an aggregate's
+bytes, sharing its storage's buffers, and `pop.store` stores
+what it is handed (`kgen_to_llvm/lower_pop_to_llvm/memory.rs`, over
+`llvm_lowering_utils.rs`'s `load_value` and `store_value`), as the VM does. The instruction
 stays a slot use rather than a call, for the tombstone and `String`
 bridges the backends attach to it.
 
@@ -9798,7 +9802,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `_REMOVED_ARG`: the callee's default for it is never applied
   (`unify::apply_defaults`' `removed` list, which `infer_call` and
   `infer_receiver_call` pass), and an argument that is an application
-  nothing has answered is erased (`Specializer::erase_valueless_removed_arguments`),
+  nothing has answered is erased (`Specializer::erase_valueless_call_arguments`),
   so `_constraint: NoneType = _constrain[dtype]()` runs no constraint at
   an instance that never reads it. A kept parameter's argument that still
   applies a lowered function once closed and folded keys the instance by
@@ -9817,7 +9821,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   It is evaluated only where a read the instance keeps materializes the
   binder: `Specializer::applied` closes a read over it to the application
   and demands it, a struct's field layout demands it through
-  `discover_structs`' retry, and an application nested in a struct type's
+  `discover_instance_structs`' resumption, and an application nested in a struct type's
   value argument is never demanded for the type
   (`symbolic::keyed_applications`). The elaborated-MIR concreteness check
   treats such an argument as concrete
@@ -9852,7 +9856,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `MethodCall` arm drops its argument as the `Call` arms do. An operator
   on a struct operand is a `MethodCall` of its dunder by then, so it drops
   the operand too (R1033), and a subscript names its accessor's reduced
-  generator through `rewrite_subscript_call` (`ReceiverCall::reduced`):
+  generator (`mir::rewrite_removed_argument_calls`):
   its contract loses the arguments the removed slots bound
   (`mir::shed_subscript_contract`), a multi-subscript sheds the operands
   they named, and an `index.get` or a slice whose one operand goes
@@ -9865,10 +9869,9 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `mir::store_operands`, the last unless a keyword-only index follows
   it, a built collector its spread operand), which then drops its
   operands and receiver as any method call does, becoming the `call` of
-  the setter's instance (`Specializer::method_call_as_call`, R1109). `inline-parametric`
+  the setter's instance (`Instantiation::process_method_call`, R1109). `inline-parametric`
   reads an inlined callee's reduced generator through
-  `with_removed_argument_forwards_erased`, as `Specializer::materialize_body`
-  reads an instance: the callee's own forwards to its callees' removed
+  `with_removed_argument_forwards_erased`: the callee's own forwards to its callees' removed
   arguments are erased before its arguments go, and the operands stay for
   the elaborator to drop at each call. A borrowed collector is a candidate too (R1014): the reduced
   declaration collects nothing, its call drops every overflow operand of
@@ -9882,7 +9885,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   passed on, a copied or moved capture of a body used other than by name,
   a sibling-captured closure) keeps
   a full instance beside the reduced one
-  (`Specializer::instantiate_nested_bodies`), and the enclosing function
+  (`Specializer::nested_value_instance`), and the enclosing function
   reads every binder through such a body, whose entry joins the snapshot
   with no removals. A method's unused receiver
   is a candidate too (R1012): the reduced declaration has no receiver,
@@ -9995,7 +9998,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   its left operand, a reflected operator's swapped in already), and a
   subscript as its accessor's call shed of the operands and contract
   arguments the removed slots bound, by the helpers
-  `rewrite_subscript_call` uses (R1110); a self-recursive call through
+  `mir::rewrite_removed_argument_calls` uses (R1110); a self-recursive call through
   either is one too (`SelfCall::of`). The erased instructions are a
   whole-place or field load, a borrow, a copy of a slot whose type has no
   destructor, or a move of a parameter whose drop runs no code. A copy of any other value is a call of its own and
@@ -10027,7 +10030,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `fb$mono` takes `Box$mono$V$REMOVED$ARG` for every `Box[n]`. The erased
   instance binds no erased parameter (`unify::bind_ty_args` records it in
   `Bindings::removed` instead, and `apply_defaults` skips it) and is
-  declared with its substituted fields (`Specializer::discover_structs`),
+  declared with its substituted fields (`Specializer::discover_instance_structs`),
   so it lays out as every instance agreeing on the kept arguments, upstream's
   structural layout type; one only a struct argument or a pointee names
   needs no layout and is declared only if it has one. A field or a member
@@ -10040,7 +10043,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `List[Box[_REMOVED_ARG]]` lay out their addresses alone. Its destructor
   is the drops' to demand: the elaborator names, at each `drop.var` and
   `drop.place`, the `__deinit__` instance `enqueue` makes for the dropped
-  type (`Specializer::name_lifecycle_calls`), which the struct's concrete
+  type (`Instantiation::lower_lifecycle`, over `Specializer::lifecycle_member`), which the struct's concrete
   member table records, names the destructor a storage destroy, a variant
   store, and an owned capture run the same way, and demands by type only
   what no instruction names (`destroyed_structs`), and names each copy's and move's constructor
@@ -10048,7 +10051,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`relocated_structs`); and, as for every struct, a constructor the
   calls' (R993), a `__call__` the calls' (R1009), and a copy or move
   constructor the copies' and moves'
-  (`Specializer::enqueue_lifecycle_members`, R994); a copy or move of an
+  (`Specializer::{enqueue_lifecycle_demands, demand_lifecycle_members}`, R994); a copy or move of an
   erased instance or of one over an erased type
   (`Holder[Box[_REMOVED_ARG]]`) demands its constructor only when that
   member removed every erased parameter, as the generator copying or
@@ -10149,20 +10152,22 @@ Upstream's first optimization pipeline after `ElaborateGenerators`
 `SCCP`, `Canonicalizer`, and `CSEPass`. Mojito's is
 `analysis::POST_ELABORATION_PIPELINE`
 (`crates/mojito-analysis/src/analysis/post_elaboration.rs`, R840):
-`lower-memory`, which lowers the slots the elaborator wrote into an
-instance, then the elaborated symbol passes
-(`analysis::ELABORATED_SYMBOL_PASSES`, run by the driver between the two
-parts of the pipeline), then `lower-arg-conventions`, its callee half
+`lower-memory`, which the program's MIR runs before the elaborator
+imports it, then `lower-arg-conventions`, its callee half
 (`lowerFuncOp`, `mir::rebind_entry_registers`) before its caller half,
 `mem-2-reg`, `automatic-inline`, `sroa`,
 `mem-2-reg`, `canonicalize`, `sroa`, `mem-2-reg`, `sccp`, `canonicalize`,
 then `cse`. Upstream's `RaiseForLoops` and `LoopUnrolling` between the
-last two runs are not ported. Every pass reads the structured instance the
+last two runs are not ported. The passes after `lower-memory`
+(`ConcretePipeline::final_body_passes`) run by name over the
+elaborator's `kgen.func` ops, after the elaborator's symbol passes
+(`eliminate-duplicate-functions`, then `eliminate-dead-symbols`), in
+`mojito_dialect::transforms::finish::finish_concrete`; the MIR passes of the
+same names remain for `mojito opt` and the pass goldens. Every pass reads the structured instance the
 elaborator emits; the VM runs it as it stands, and Pliron lowers it at its
 entry.
 
-After the pipeline, `analysis::FINAL_SYMBOL_PASSES`
-(`ConcretePipeline::eliminate_symbols`) runs `dead-argument-elimination` and then
+After the pipeline, `finish_concrete` runs `dead-argument-elimination` and then
 `eliminate-dead-symbols` over the concrete program, as upstream's
 optimizing pipeline ends with `DeadArgumentElimination` and
 `EliminateDeadSymbols` (R2306); upstream's `ArgPromotion`, its later
@@ -10187,18 +10192,18 @@ computed an operand it no longer passes, which LLVM removes. The
 arguments, and a method's receiver is an argument like any other. So
 `take[E]` over `@no_inline def take[T: G](e: T) -> Int: return e.tag()` at
 a field-less memory-only `E` takes no pointer once `E.tag` inlines, where
-`remove-unused-params` over the template still saw `e` read. The lowering
-through the dialects runs the same survey over its `kgen.func` ops instead
+`remove-unused-params` over the template still saw `e` read. `finish_concrete`
+runs the same survey over the elaborator's `kgen.func` ops
 (`mojito_dialect::transforms::dead_argument_elimination`, R3292), reading
 the effects each dialect op declares (`mojito_dialect::effects::op_effects`),
 which answer as MIR's `core::effects` does. The pin runs neither pass at `-O0`;
 Mojito's switch for the pre-elaboration pipeline turns both off.
 
-After the pipeline and the last `eliminate-dead-symbols`, the driver
+After the pipeline and the last `eliminate-dead-symbols`, `finish_concrete`
 refuses what upstream's LLVM translation refuses in the folded program
-(`SpecializedProgram::translated`, `mir::verify::llvm_translation_findings`,
-R1519; the lowering through the dialects asks the same of its `kgen.func`
-ops, `mojito_dialect::transforms::translation_check`): an `llvm_intrinsic` call whose `immarg` index no `const` defines,
+(`check-llvm-translation`, `mojito_dialect::transforms::translation_check`,
+R1519, asking of each `kgen.func` what `mir::verify::llvm_translation_findings`
+asks of a MIR function): an `llvm_intrinsic` call whose `immarg` index no `const` defines,
 or whose index LLVM's verifier rejects. It also refuses a surviving
 function whose signature, call whose result, or other value has no LLVM
 type, with `LowerKGENToLLVM`'s "failed to convert func signature" and
@@ -10288,9 +10293,8 @@ it stands for upstream's `byref_error` argument, a value of the function.
   it from a function that stays (`isAllInlined`, or no root reaches it).
   MIR's copy is `analysis::erase_dead_functions` over the whole program,
   which a body pass cannot remove a function from, so the call-graph pass
-  says it ends that way (`CallGraphPass::erases_dead`) and the seams that
-  hold the program run it after the walk: `ConcretePipeline::run*`, under
-  the inliner's timing span, and `opt`. The dialects' copy is
+  says it ends that way (`CallGraphPass::erases_dead`) and the seam that
+  holds the program, `opt`, runs it after the walk. The dialects' copy is
   `transforms::eliminate_dead_symbols::erase_dead_functions`, which
   `AutomaticInlinePass` runs at the end of its own `run`, keeping the
   exports its registration passes it. The uses are the ones
@@ -10445,8 +10449,9 @@ an instance knows: the elaborator answers a parameter read
 fold and an `if` it decides keeps its taken arm, and a copy whose type
 substitution made trivial is forwarded. A dispatched `x.copy()` whose
 instance makes the receiver a built-in arrives as such a copy: the
-elaborator writes it as `value.copy`
-(`mono/substitute.rs:copy_builtin_receivers`), as `Copyable.copy`'s body
+elaborator writes it as the receiver's copy
+(`mojito_dialect::transforms::method_calls::builtin_copy`, by
+`copies_builtin_receiver`), as `Copyable.copy`'s body
 `Self(copy=self)` is at that `Self`. A receiver read through a `ref`
 binding (`for value in values: value.copy()`) folds the same way: the
 instance keeps the substituted generic register type, which types a
@@ -10458,9 +10463,9 @@ concrete verifier rejects a reference slot read as its handle.
 
 - **Dead symbols.** Upstream runs `EliminateDeadSymbols` straight out of
   the elaborator and again after the function pipeline (`Pipeline.cpp`).
-  So does Mojito: `SpecializedProgram::pruned` runs
-  `analysis::eliminate_dead_concrete_symbols` over the concrete program on
-  each side of the pipeline, rooted at the entry roots, the requested
+  So does Mojito: `finish_concrete` runs `eliminate-dead-symbols`
+  (`mojito_dialect::transforms::eliminate_dead_symbols`) over the
+  elaborator's `kgen.func` ops on each side of the pipeline, rooted at the entry roots, the requested
   entries' instances, and the compilation's exports
   (`Compiler::with_exports`). Every concrete call names its callee, so a
   method, constructor, or overload nothing names goes, an inlined method
@@ -10473,26 +10478,24 @@ concrete verifier rejects a reference slot read as its handle.
   instances the elaborator made only to run a compile-time application on
   the VM, such as the `paramfor_*` stubs, `range` iterator methods, and
   `$comptime$` thunks, leave the concrete program. Compile-time
-  evaluation runs fragments built apart (`Specializer::fragments`), so the
+  evaluation runs fragments built apart (`Specializer::record_fragment`), so the
   pruning changes no evaluation. The elaboration counts keep only the
   instances that remain. Upstream runs both symbol passes out of the
   elaborator at `-O0` too, and `EliminateDeadSymbols` again after its
   mandatory lowering, so the pre-elaboration switch keeps them: with it
-  off, `CompiledProgram::concrete_mir` runs
-  `analysis::eliminate_elaborated_symbols` after `MANDATORY_PIPELINE`'s
-  `lower-memory` and before the rest of it, and
-  `analysis::MANDATORY_SYMBOL_PASSES` (`eliminate-dead-symbols` alone)
-  after it (R2799). The lowering through the dialects runs that last
-  `eliminate-dead-symbols` over its `kgen.func` ops instead
-  (`mojito_dialect::transforms::eliminate_dead_symbols`, R3226), reading
+  off, `finish_concrete` runs the elaborator's symbol passes before
+  `MANDATORY_PIPELINE`'s passes after `lower-memory`, and
+  `eliminate-dead-symbols` alone after them (R2799). The dialects'
+  `eliminate-dead-symbols` (R3226) reads
   each type, constant, and declaration as the MIR value it stands for and
   searching it with the same `mir::SymbolTable`.
 
 - **Duplicate functions.** Before that first dead-symbol run, upstream's
   `EliminateDuplicateFunctions` keeps one of each set of identical
   functions, and so does `analysis::eliminate_duplicate_functions`
-  (`analysis/duplicate_functions.rs`, R990), the first of
-  `analysis::ELABORATED_SYMBOL_PASSES`. Functions are identical when they
+  (`analysis/duplicate_functions.rs`, R990), whose dialect copy
+  (`mojito_dialect::transforms::eliminate_duplicate_functions`) is the first
+  of the elaborator's symbol passes `finish_concrete` runs. Functions are identical when they
   share a `mir::text::package::function_identity`: the body's encoding,
   with each reference to the function itself spelled alike and its
   registers numbered in the order it names them, as MLIR's region
@@ -10518,7 +10521,7 @@ concrete verifier rejects a reference slot read as its handle.
   and upstream's `kgen.call` names it, or the `#kgen.param.decl.ref` of
   the binder holding it, as an attribute, so once the call through its
   register folds to the callee's direct call the elaborator erases the
-  register's definition (`erase_folded_generic_callees`), with the
+  register's definition (`Instantiation::erase_unread_generic_callees`), with the
   whole-slot reads and the local slot a body without the pre-elaboration
   pipeline spills the callee through, once only stores, declarations, and
   drops mention it; a `GenericFunc` register or slot still read fails the
@@ -10578,85 +10581,73 @@ concrete verifier rejects a reference slot read as its handle.
   `SIMD[dtype, width]` result merges whatever its parameters, since every
   instance is register-passable trivial; a register of a parameter type
   (`T`) is never merged, since an instance may own memory.
-  The lowering through the dialects runs the last `cse` of the pipeline
-  over its `kgen.func` ops instead (`mojito_dialect::transforms::cse`,
-  R3227), by the same rules over the effects each op declares
+  The concrete program's `cse` runs over the elaborator's `kgen.func` ops
+  (`mojito_dialect::transforms::cse`, R3227), by the same rules over the effects each op declares
   (`mojito_dialect::effects::op_effects`).
 - **The seam.** `analysis::ConcretePipeline` is the pipeline the concrete
-  program runs through, `Optimizing` or `Mandatory`, and its `run` runs
-  each body pass over every concrete function but `__toplevel__`, on the driver thread after
-  `native::mono` returns (timing counters are thread-local, and the
+  program runs through, `Optimizing` or `Mandatory`, and names its body
+  passes; `compiler::finish_elaborated` and `kgen_to_llvm::finish_staged`
+  hand their names to `finish_concrete`, which runs each over every
+  concrete function but `__toplevel__`, on the driver thread after the
+  elaborator returns (timing counters are thread-local, and the
   elaborator runs on its own deep-stack thread). It runs under the
-  `post_elaboration` `--timings` span, nested in `elaborate`, so its
-  counters read `elaborate.post_elaboration.sccp.folded_constants` and so
-  on. `native::mono` does not depend on `mojito-analysis`: the driver hands
-  the pipeline to `SpecializedProgram::rewritten`, which knows no pass.
+  `post_elaboration` `--timings` span. `native::mono` and
+  `native::elaborate` do not depend on `mojito-analysis`: the driver runs
+  the pipeline, which the elaborator knows nothing of.
 - **Source locations.** Upstream's `kgen.source_loc` (`MirInstr::SourceLoc`)
   carries its own call-site chain, innermost first: lowering starts it at
   the op's span, and each splice of `inline-parametric` or
   `automatic-inline` relocates it as MLIR's inliner relocates an op, an
   `@always_inline` or automatic callee's sites gaining the call as their
   next frame, a `nodebug` or `builtin` callee's taking the call's location
-  alone. After the pipeline and before its symbol passes, the driver
-  resolves each op to the `(line, column, file)` constants of the site its
-  `inline_count` names, saturating at the outermost
-  (`mir::resolve_source_locations` against `locations::SourceTexts`). The
-  lowering through the dialects places the elaborator's op with the point
-  of each site beside it: the elaborator places each generator as it
-  imports it (`lowering_detail::Placement`), and
-  `lowering_detail::place_for_lowering` places what elaboration made and
-  unnames the values. Its `canonicalize` folds the op once its chain reaches the
-  frame `inline_count` names, as upstream's does, and `lower-kgen-to-llvm`
-  converts one left (`mojito_dialect::kgen::constant::resolve_source_loc`).
-  The resolution
-  sits in the driver because only the driver holds source text: a span is
-  a byte range, and the entry compiled from memory exists nowhere else.
-  The VM evaluates an op a compile-time application meets to the pin's
-  `<unknown location in parameter context>:0:0`, and `translated` refuses
-  one left for Pliron.
-- **Final passes.** The pipeline runs in two parts
-  (`ConcretePipeline::{run_before_final, run_final}`). The driver caches the
-  program between them (`concrete_before_final_passes`). The lowering
-  through the dialects never reads it: it runs the elaborator over the
-  imported generators (`native::elaborate`), whose instances are built
-  lowered, so the first part, `lower-memory` alone, has nothing left to do
-  there, and it runs the second part itself over the `kgen.func` ops. The
-  elaborated symbol passes (`ELABORATED_SYMBOL_PASSES`) open the second
-  part, in the driver (`SpecializedProgram::pruned`) and in the dialects
-  alike (`mojito_dialect::transforms::finish::finish_concrete`, which
+  alone. The elaborator's op carries the point of each site beside it:
+  the elaborator places each generator as it imports it
+  (`lowering_detail::Placement`), and
+  `lowering_detail::{place_for_interpreter, place_for_lowering}` place
+  what elaboration made before the passes run, the lowering's also
+  unnaming the values. `canonicalize` folds the op once its chain reaches
+  the frame `inline_count` names, saturating at the outermost, as
+  upstream's does; the VM reads one left as its reported site
+  (`SourceLocations::Reported`, `machine/dialect.rs`) and
+  `lower-kgen-to-llvm` converts one
+  (`mojito_dialect::kgen::constant::resolve_source_loc`). The placement
+  takes its points from the driver because only the driver holds source
+  text (`locations::SourceTexts`): a span is a byte range, and the entry
+  compiled from memory exists nowhere else. The VM evaluates an op a
+  compile-time application meets to the pin's
+  `<unknown location in parameter context>:0:0`
+  (`SourceLocations::Placeholder`).
+- **Final passes.** The pipeline's body passes come in two parts: the
+  program's MIR runs `lower-memory` before the elaborator imports it, so
+  the elaborator builds its instances lowered, and
+  `final_body_passes`, every pass after `lower-memory`,
+  `lower-arg-conventions` first, runs over the `kgen.func` ops. The
+  elaborator's symbol passes open that second part
+  (`mojito_dialect::transforms::finish::finish_concrete`, which
   `kgen_to_llvm::finish_staged` runs for the lowering and
-  `Compiler::execute_keeping_output` for `run`).
-  `final_body_passes` names the body passes in the second part: every
-  pass after `lower-memory`, `lower-arg-conventions` first.
-- **Re-admission and recount.** Each `BodyPass` returns whether it changed
-  the body, `false` being MLIR's `markAllAnalysesPreserved`, and
-  `ConcretePipeline::run` returns the indices of the functions some pass
-  changed (counter `elaborate.post_elaboration.unchanged_functions`).
-  `SpecializedProgram::rewritten` runs the rewrite through
-  `ConcreteMir::rewrite_program`, rooted at the compilation's exports and
-  entries, and re-admits the program by verifying only the changed bodies
-  (`verify::verify_concrete_function_in`); a debug build re-verifies the
-  whole program. The rewrite leaves the declarations of the functions that
-  stay as they were, and removes only what the inliner's walk left dead
-  (below). It then recounts the `ElaborationCounts`
+  `compiler::finish_elaborated` for `run`, `exec`, and `concrete_mir`).
+  `concrete_before_final_passes` exports the elaborator's ops before it.
+- **Recount.** Each `BodyPass` returns whether it changed the body,
+  `false` being MLIR's `markAllAnalysesPreserved`. Once the program is
+  finished and exported, the driver recounts the `ElaborationCounts`
   (`ElaborationCounts::recount`, from each generator's
   `GeneratorCount::instance_names`), so `concrete_instructions` measures
   what the backends receive. Every count walks regions
   (`MirFunction::instruction_count`/`block_count`): a region op counts as
-  one instruction beside its regions' own. No body is verified after each pass.
-- **Callers.** `CompiledProgram::{concrete_mir,
-  concrete_before_final_passes}` (behind the switch),
-  `artifact::run_artifact` (`exec`, always), and
-  `mojito_pliron::compile_mir` (a scalar entry requested by name, always).
+  one instruction beside its regions' own.
+- **Callers.** `compiler::finish_elaborated` (`Compiler::execute_on`,
+  `CompiledProgram::concrete_mir`, and `artifact::run_artifact`) and
+  `kgen_to_llvm::finish_staged` (`mojito_pliron::compile_staged` and
+  `compile_mir`).
   The compile-time applications the elaborator runs on the VM read the
   elaborator's unfolded fragments.
 - **The switch.** `MOJITO_PRE_ELABORATION=0` and
   `Compiler::with_pre_elaboration(false)` turn this pipeline off along with
   the pre-elaboration one, so the `pre_elaboration::*` differential covers
   both. What the switch never turns off is the symbol passes around the
-  pipeline (§Dead symbols) and `MANDATORY_PIPELINE`, which the
-  driver runs over the concrete program in their place
-  (`ConcretePipeline::Mandatory`), before it resolves `kgen.source_loc`:
+  pipeline (§Dead symbols) and `MANDATORY_PIPELINE`, which
+  `finish_concrete` runs over the concrete program in their place
+  (`ConcretePipeline::Mandatory`):
   `lower-arg-conventions` (`analysis::LOWER_ARG_CONVENTIONS`), then
   `mem-2-reg` over the temporaries it leaves, as the pin runs `Mem2Reg`
   between `LowerArgConventions` and `AutomaticInline` at every level
@@ -10737,9 +10728,8 @@ destructor calls (`mir::expand_by_type_drops`).
 
 Concrete verification (`verify/concrete.rs::require_core`) refuses an op
 with no row (`mir::core::instruction_row`), so `ConcreteMir::verified`
-never hands a backend one. Pliron's dispatch (`lower_instr_body`) names
-every op with no row in one arm, which reports a verifier bypass
-(`mir::core::verifier_bypass`) rather than lowering it, and the VM loads
+never admits one. Pliron's lowering refuses an op no pass converted by
+its own name (`kgen_to_llvm/legality.rs`), and the VM loads
 every op it does not run, a rowless one included, as `Op::Unsupported`,
 which traps only when control reaches it. Concrete verification also
 refuses an operand a
@@ -10792,12 +10782,13 @@ Module:
 crates/mojito-vm/src/machine/mod.rs
 ```
 
-The register VM executes concrete MIR and nothing else: production hands
-it `Backend::run_concrete`, in which every call names an instance, and
-the elaborator hands it each compile-time application
-(`Backend::evaluate`). A parametric instruction, terminator, or constant
-it meets is a compiler invariant error, never a runtime branch. It runs
-concrete MIR as upstream's elaborator runs a concrete function on its
+The register VM executes the elaborator's concrete `kgen.func` ops and
+nothing else: production hands it the finished module
+(`Backend::run_module`), in which every call names an instance, and the
+elaborator hands it each compile-time application's fragment
+(`Backend::load_fragment`, then `Backend::evaluate`). A parametric op or
+constant it meets is a compiler invariant error, never a runtime branch.
+It runs a concrete function as upstream's elaborator runs one on its
 interpreter, over an emulated byte address space at the native data
 layout [`native-abi.md`](native-abi.md) fixes
 ([`vm-memory-plan.md`](vm-memory-plan.md) is the design record):
@@ -10824,11 +10815,11 @@ layout [`native-abi.md`](native-abi.md) fixes
 - calls push an explicit frame, so neither nesting nor recursion grows the
   host stack
 
-A function loads once (`machine/load.rs`, upstream's
-`FunctionIRBytecode`): each register's offset in the block, each call's
+A function loads once (`machine/load.rs`, its ops decoded by
+`machine/dialect.rs`, upstream's `FunctionIRBytecode`): each register's offset in the block, each call's
 callee index, and each field read's and place projection's byte offset are
 fixed then, from the `LayoutCx` Pliron lays the same types out with. The
-VM sees no place: `lower-memory` made each one a GEP chain by Pliron's
+VM sees no place: `lower-memory` made each one a GEP chain by its
 `place_address` rule, so the VM and the native backend address one place
 alike. Constants, interned literal text, function values, and
 compile-time arguments are written by the one materializer
@@ -11126,8 +11117,8 @@ it at `AnnotationSite::{FunctionParamDefault, MethodParamDefault}`
 (`CheckedSignature::default_param`), the type `lower_default` evaluates
 the default at.
 
-The VM is a consumer of concrete MIR at the native layout, not a second
-checker.
+The VM is a consumer of the elaborator's concrete `kgen.func` ops at the
+native layout, not a second checker.
 
 ## Unsupported Constructs
 
@@ -11241,10 +11232,11 @@ canonical `MIR function '<name>' [block <n>]` message prefixes — the one
 sanctioned consumer of that spelling. `load_artifact` bundles parse-then-verify
 as the loading gate artifact execution sits behind; verification policy itself
 never moves out of `mir::verify`. `artifact::run_artifact` composes that gate
-with the elaborator and `Backend::run_concrete` (the CLI `exec` subcommand's
-engine): the artifact is drop-elaborated MIR, which may be generic, and the
-loaded program is elaborated to concrete MIR from its entry roots exactly as
-a compiled source program is. It is not drop-elaborated or
+with the elaborator, `compiler::finish_elaborated`, and `Backend::run_module`
+(the CLI `exec` subcommand's engine): the artifact is drop-elaborated MIR,
+which may be generic, and the loaded program is elaborated to the
+elaborator's `kgen.func` ops from its entry roots and finished with the
+optimizing pipeline, as a compiled source program is. It is not drop-elaborated or
 ownership-analyzed again. The composition lives in
 `src/artifact.rs`, beside rather than inside `Compiler`: the artifact path
 deliberately bypasses the source pipeline, and `mir::text` cannot host it
@@ -11264,7 +11256,7 @@ serialize to long artifacts. It must support:
 - disassembly of verified in-memory programs (implemented)
 - execution by the register VM without reconstructing source AST semantics
   (implemented: `artifact::run_artifact` composes `load_artifact` with
-  `native::mono` and `Backend::run_concrete`. The serialized program is
+  the elaborator, `compiler::finish_elaborated`, and `Backend::run_module`. The serialized program is
   already drop-elaborated — re-running `elaborate_drops_program` is unsound
   because drop elaboration is not idempotent, and the pre-drop ownership
   analysis has no meaning post-drop; verify-at-load is the consumer gate)

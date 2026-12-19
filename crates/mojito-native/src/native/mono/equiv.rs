@@ -86,22 +86,6 @@ pub(super) fn ty_equivalent(a: &Ty, b: &Ty) -> bool {
     }
 }
 
-/// An unresolved method-call shell for a VM by-name dunder dispatch
-/// (`call_dunder`): the `MethodCall` rewrite arm resolves and retargets it
-/// through the shared resolver like any source-level method call.
-/// The compile-time value of a register defined by a `Const` in `function`,
-/// when that constant has a `CtValue` form — the resolver for value-parameter
-/// arguments spelled as materialized literal registers.
-pub(super) fn const_reg_value(function: &MirFunction, reg: Reg) -> Option<CtValue> {
-    let instructions = nested_instructions(&function.body);
-    register_constant(
-        &function.reg_types,
-        &ConstantDefinitions::new(&instructions),
-        reg,
-        &mut HashSet::new(),
-    )
-}
-
 pub(super) fn function_constant_values(function: &MirFunction) -> HashMap<u32, CtValue> {
     let instructions = nested_instructions(&function.body);
     let definitions = ConstantDefinitions::new(&instructions);
@@ -116,23 +100,6 @@ pub(super) fn function_constant_values(function: &MirFunction) -> HashMap<u32, C
                 &mut HashSet::new(),
             )
             .map(|value| (*reg, value))
-        })
-        .collect()
-}
-
-/// The environment each lifted body is closed over in this function, keyed
-/// by the lifted body's name: a direct call devirtualized from one of its
-/// indirect calls passes these places as the body's leading parameters.
-pub(super) fn function_closure_captures(
-    function: &MirFunction,
-) -> HashMap<String, Vec<MirClosureCapture>> {
-    nested_instructions(&function.body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MakeClosure {
-                function, captures, ..
-            } if !captures.is_empty() => Some((function.to_string(), captures.clone())),
-            _ => None,
         })
         .collect()
 }

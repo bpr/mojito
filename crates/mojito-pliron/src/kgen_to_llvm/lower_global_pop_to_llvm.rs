@@ -8,16 +8,15 @@
 //! of the module is added here, as upstream adds it:
 //!
 //! - `pop.external_call` ([`externs`]) is a C call of its libc callee, each
-//!   operand and the result resized to its C kind as `lower/externs.rs`
-//!   resizes them, against an `llvm.func` declared once in the module;
+//!   operand and the result resized between its checked width and its C
+//!   kind, against an `llvm.func` declared once in the module;
 //! - `mjrt_trap` is declared when a check `lower-pop-to-llvm` writes calls
 //!   it ([`traps`]), found by a walk before the conversion, as upstream
 //!   inserts the functions its `pop.cast` lowering calls.
 //!
 //! Each constant materializes at its type ([`ConstantData`],
-//! [`materialized`]) and lowers as the MIR lowering's `lower/consts.rs`
-//! lowers the MIR constant it stands for, its result cast back for the ops
-//! that read it:
+//! [`materialized`]) and lowers by the native ABI's layout of the value it
+//! stands for, its result cast back for the ops that read it:
 //!
 //! - `pop.global_constant`, MIR's `global_constant`, is the address of a
 //!   read-only global holding its value's image at the pointer's element
@@ -25,10 +24,10 @@
 //! - A `kgen.param_constant` of a type the native ABI holds as its
 //!   storage's address (a struct, a `!kgen.string` descriptor, a vector, a
 //!   callable) is fresh entry-block storage its image is copied into from
-//!   an interned constant global, as `store_image` writes it. Its
+//!   an interned constant global (`store_image`). Its
 //!   `#interp.uninitmem` is the storage, unwritten.
 //! - A `kgen.param_constant` of a pointer type is the address its image's
-//!   one relocation names, or null, as `parameter_pointer` lowers it.
+//!   one relocation names, or null.
 //!
 //! Each address an image holds is a relocation: interned text
 //! (`mjstr_<n>`), compile-time memory a frozen `#lit.store_to_mem`
@@ -273,8 +272,8 @@ impl ConstantPool {
         }
     }
 
-    /// The private global holding `bytes` and a NUL, as the MIR
-    /// lowering's `intern_string` interns text.
+    /// The private global holding `bytes` and a NUL, one per distinct
+    /// text.
     fn intern_string(&mut self, ctx: &mut Context, bytes: &[u8]) -> Result<Identifier> {
         if let Some(name) = self.strings.get(bytes) {
             return Ok(name.clone());
@@ -285,8 +284,8 @@ impl ConstantPool {
         Ok(name)
     }
 
-    /// The private constant global of `align` holding `image`, as the MIR
-    /// lowering's `intern_image` interns it.
+    /// The private constant global of `align` holding `image`, one per
+    /// distinct image and alignment.
     fn intern_image(
         &mut self,
         ctx: &mut Context,
@@ -306,8 +305,7 @@ impl ConstantPool {
     }
 
     /// A fresh private global holding `image`: compile-time memory the
-    /// program may write and never frees, as the MIR lowering's
-    /// `comptime_image` makes it.
+    /// program may write and never frees.
     fn comptime_image(
         &mut self,
         ctx: &mut Context,
@@ -448,8 +446,7 @@ impl Site<'_, '_> {
 
     /// Write `image` at `address`: its bytes and every address a symbol
     /// holds copied from its interned constant, then each address into
-    /// owned memory, or past a symbol's start, stored over it, as the MIR
-    /// lowering's `store_image` writes it.
+    /// owned memory, or past a symbol's start, stored over it.
     fn store_image(
         &mut self,
         ctx: &mut Context,

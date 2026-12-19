@@ -3,10 +3,8 @@
 //! elaboration reaches it, and both looked up by name or name prefix, as
 //! upstream's symbol table finds a callee's overload set.
 //!
-//! Every body arrives with its structured control flow, as upstream's
-//! generators keep `hlcf`, and the elaborator instantiates it as it is: an
-//! instance keeps its regions, which the VM runs and Pliron lowers to LLVM
-//! blocks.
+//! Every body keeps its structured control flow, as upstream's generators
+//! keep `hlcf`.
 
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{MirFunction, MirProgram};
@@ -67,48 +65,8 @@ impl<'a> Bodies<'a> {
             })
     }
 
-    /// What made the package body of `name` unusable when its importer
-    /// finished it; empty for the program's own, whose findings its driver
-    /// refuses before the elaboration.
-    pub(super) fn findings(&self, name: &str) -> &'a [String] {
-        match self.package {
-            Some(package) if !self.resident.contains_key(name) => {
-                self.note(name);
-                package.findings(name)
-            }
-            _ => &[],
-        }
-    }
-
-    /// Why each package declaration the package body of `name` reached
-    /// when its importer lowered and finished it does not decode; empty for
-    /// the program's own, whose view its driver refuses before the
-    /// elaboration.
-    pub(super) fn reached(&self, name: &str) -> &'a [String] {
-        match self.package {
-            Some(package) if !self.resident.contains_key(name) => {
-                self.note(name);
-                package.reached(name)
-            }
-            _ => &[],
-        }
-    }
-
     pub(super) fn contains_key(&self, name: &str) -> bool {
         self.resident.contains_key(name) || self.note(name)
-    }
-
-    /// The position of `name` in output order: the program's own functions
-    /// in program order, then the package's in lowering order, a clone at
-    /// its generator's.
-    pub(super) fn position(&self, name: &str) -> Option<usize> {
-        self.resident
-            .get(name)
-            .map(|(index, _)| *index)
-            .or_else(|| {
-                self.note(name);
-                self.package?.row(name).map(|row| self.resident.len() + row)
-            })
     }
 
     /// Every function whose name starts with `prefix`, by its name and

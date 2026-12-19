@@ -1,54 +1,10 @@
-//! Scalar/lowered type classification: [`Locator`] span resolution,
-//! [`ScalarTy`]/[`LowerTy`] helpers, and `lower_ty`.
+//! Lowered type classification: [`ScalarTy`]/[`LowerTy`] helpers,
+//! `lower_ty`, and address spaces.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::debug::{dwarf_file_label, inlined_location};
 use mojito_ast::lang_items::LangItem;
-use mojito_mir::mir::MirLoc;
 use mojito_types::types::{AddressSpaceSlot, ScalarKind, SimdDtype, SimdWidth, TyKind};
-
-impl Locator {
-    /// Register each of `sources`, a label and its text, under its DWARF
-    /// file name ([`dwarf_file_label`]), the name the debug data embeds.
-    pub(crate) fn new(ctx: &Context, sources: &[(String, String)]) -> Self {
-        let sources = sources
-            .iter()
-            .map(|(name, text)| {
-                let source = pliron::location::Source::new_from_file(
-                    ctx,
-                    dwarf_file_label(name).to_string(),
-                );
-                (name.clone(), source, LineIndex::new(text))
-            })
-            .collect();
-        Self { sources }
-    }
-
-    /// The location of an op at `loc`: its span's source position, or, for
-    /// code inlined at a call, its call-site chain ([`inlined_location`]).
-    /// A span in a source not registered here has no location.
-    pub(super) fn locate(&self, loc: &MirLoc) -> Option<Location> {
-        let own = self.locate_span(&loc.span);
-        let Some(frame) = &loc.inlined_at else {
-            return own;
-        };
-        inlined_location(&frame.callee, own, self.locate(&frame.call))
-    }
-
-    fn locate_span(&self, span: &SourceSpan) -> Option<Location> {
-        let name = span.source.as_deref()?;
-        let (_, source, lines) = self.sources.iter().find(|(n, _, _)| n == name)?;
-        let (line, column) = lines.line_column(span.span.0);
-        Some(Location::SrcPos {
-            src: *source,
-            pos: pliron::combine::stream::position::SourcePosition {
-                line: line as i32,
-                column: column as i32,
-            },
-        })
-    }
-}
 
 impl ScalarTy {
     /// A pointer in the generic address space: every runtime-owned address
@@ -131,8 +87,8 @@ impl ScalarTy {
 /// holding no bits; struct, tuple, and `!kgen.string`-descriptor aggregates take
 /// their shared-engine layout, as does the two-word `{ invoke, env }`
 /// retained-callable value. A multi-lane storage keeps the lane-aligned
-/// aggregate as its storage and ABI form; `lower/simd.rs` computes on it as
-/// an LLVM fixed vector between the loads and stores.
+/// aggregate as its storage and ABI form; the lane ops compute on it as an
+/// LLVM fixed vector between the loads and stores.
 pub fn lower_ty(
     function: &str,
     ty: &Ty,

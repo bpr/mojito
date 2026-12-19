@@ -2,8 +2,8 @@
 //! lowered memory ops (`pop.stack_allocation`, `kgen.struct.gep`,
 //! `pop.store`, `pop.load`, `pop.variant.discr_gep`,
 //! `pop.variant.bitcast`, and the allocations' lifetime markers), which no
-//! lowering emits yet: each backend runs
-//! it and prints what the source prints.
+//! lowering emits yet: the VM runs it through the artifact path and prints
+//! what the source prints.
 
 use mojito::ct::{CtLane, CtValue};
 use mojito::mir::{Const, MirFunction, MirInstr, MirProgram, Reg};

@@ -1,6 +1,5 @@
 //! The variant ops of `lower-kgen-to-llvm`, and the `mojito.variant_tag`,
-//! `mojito.variant_take`, and `mojito.variant_copy` gaps, each as the MIR
-//! lowering lowers the MIR form it stands for (`lower/variants.rs`): a
+//! `mojito.variant_take`, and `mojito.variant_copy` gaps: a
 //! `!kgen.variant` is storage holding its `i32` tag at offset 0 and its
 //! payload past it, laid out by the native ABI.
 //!
@@ -84,8 +83,7 @@ impl AggregateSite<'_, '_> {
         self.read_at(ctx, *operand, layout.payload_offset, selected)
     }
 
-    /// `kgen.variant_create` of `payload`, as the MIR lowering's
-    /// `lower_make_variant`.
+    /// `kgen.variant_create` of `payload`.
     fn variant_create(&mut self, ctx: &mut Context, payload: Value) -> Result<Value> {
         let (alternatives, layout) = self.variant_shape(ctx, self.result_type(ctx))?;
         let (index, selected) = self.selected(ctx, &alternatives)?;
@@ -106,8 +104,7 @@ impl AggregateSite<'_, '_> {
     }
 
     /// `mojito.variant_copy` of the variant at `source`, holding the
-    /// alternative `selected` at `index`, as the MIR lowering's
-    /// `lower_variant_copy`.
+    /// alternative `selected` at `index`.
     fn variant_copy(
         &mut self,
         ctx: &mut Context,
@@ -138,11 +135,10 @@ impl AggregateSite<'_, '_> {
     }
 
     /// Run the copy or move constructor `member`, `(source) -> Self`, from
-    /// the value at `source` into the storage at `dest`, as the MIR
-    /// lowering's `emit_constructor_call`: its result written through its
-    /// `byref_result` parameter or sret pointer, or stored when it returns
-    /// a scalar. A variant's storage is in the generic address space, so
-    /// neither address is staged.
+    /// the value at `source` into the storage at `dest`: its result
+    /// written through its `byref_result` parameter or sret pointer, or
+    /// stored when it returns a scalar. A variant's storage is in the
+    /// generic address space, so neither address is staged.
     fn construct(
         &mut self,
         ctx: &mut Context,

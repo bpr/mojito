@@ -45,12 +45,12 @@ and the slices. The roadmap's `lowering` track schedules the slices.
 
 ## Where this stands against the architecture
 
-The lowering through the dialects is native production, the default of
-`compile` and `run --backend pliron` since R3255 (W1.31), with
-`crates/mojito-pliron/src/lower` beside it behind `--native-lowering mir`.
-It is not yet a new waist: MIR stays the handoff and the VM stays the
-oracle until R3256 (W1.32), and R3257 (W1.33) deletes the MIR-to-LLVM
-lowering.
+The lowering through the dialects is the only native lowering: the default
+of `compile` and `run --backend pliron` since R3255 (W1.31), and alone
+since R3257 (W1.33) deleted the MIR-to-LLVM lowering, keeping in
+`crates/mojito-pliron/src/lower` only the pieces this lowering shares. The
+VM runs the same finished `kgen.func` ops (R3256, W1.32) and stays the
+oracle; MIR stays the pre-elaboration handoff.
 
 ## Decisions
 
@@ -288,6 +288,8 @@ lowering.
    with an op no conversion handles yet is refused by name, and the
    differential sweep lists it under the entry that owns that op. No
    function mixes the two lowerings.
+   - Since R3257 (2026-12-19) the dialect path is the only native
+     lowering, so no program can mix the two.
    - Landed 2026-12-16 (R3189): `CompileOptions::lowering`
      (`NativeLowering::Dialects`, the CLI's `--native-lowering dialects`
      on `compile` and `run --backend pliron`) has
@@ -649,7 +651,10 @@ measured both lanes again on 2026-12-18, once the import had ended, and its
 section holds the current verdict. Each used step 2's harness
 (`hlcf-dialect.md` §Measurement), extended by a second comparison:
 `examples/pliron_dialect.rs`'s `mir` and `dialects` modes and
-`scripts/bench-pliron-dialect run --comparison lowering`.
+`scripts/bench-pliron-dialect run --comparison lowering`. R3257 deleted that
+comparison with the MIR-to-LLVM lowering it measured against, so the
+tables below are the record and the commands under §Reproducing no longer
+run.
 
 ### What is compared
 
@@ -1636,6 +1641,9 @@ waited only on R3330, since landed, which owned the one refusal.
 
 ### Reproducing
 
+These are the commands as they ran before R3257 deleted the `lowering`
+comparison.
+
 ```sh
 export LLVM_SYS_231_PREFIX="$(scripts/llvm-prefix)"
 scripts/bench-pliron-dialect inputs
@@ -1756,9 +1764,8 @@ checks are no op's verifier and are left out of the sorting by op.
 - The AGENTS.md Clippy command.
 - The slice's named tests, the isolation test
   (`cargo nextest run --test backend_isolation_test`), and
-  `target/debug/mojito run --backend pliron --native-lowering dialects`
-  on the fixtures the slice converts, built with
-  `--features backend-pliron,pliron-dialect`.
+  `target/debug/mojito run --backend pliron` on the fixtures the slice
+  converts, built with `--features backend-pliron`.
 - `MOJITO_PARITY_ONLY=<fixtures> cargo nextest run --features
   backend-pliron,pliron-dialect --test heavy
   the_parity_manifest_runs_through_the_dialects` checks chosen fixtures

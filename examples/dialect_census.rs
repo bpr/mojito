@@ -1772,7 +1772,9 @@ fn round_trip_concrete_program(census: &mut Census, compiled: &mojito::CompiledP
         census.add("concrete_round_trip", "concrete-error".to_string());
         return;
     };
-    let Ok(lowered) = mojito::mir::lower_memory(concrete.program.clone()) else {
+    let Ok(lowered) = mojito::mir::ConcreteMir::verified(concrete.program.clone())
+        .and_then(mojito::mir::lower_memory)
+    else {
         census.add("concrete_round_trip", "lower-error".to_string());
         return;
     };

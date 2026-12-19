@@ -1,19 +1,14 @@
-//! Binding substitution over functions, declarations, instructions,
-//! places, and types.
+//! Binding substitution over declarations, signatures, types, and their
+//! arguments; the closing of an op's lane-mask, field-index, and
+//! variant-index attributes; and the run-time constructions a closed
+//! constant takes.
 
-use super::method_call::copies_builtin_receiver;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::{LangItem, LangMethod};
-use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::AssociatedLookupError;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::variadics::FrameTables;
-use mojito_mir::mir::visit::{
-    MutTypeVisitor, ParamArgSite, ParamDeclSite, TySite, walk_blocks_mut, walk_function_mut,
-    walk_instruction_mut,
-};
-use mojito_mir::mir::{MirParamArg, Proj};
 use mojito_types::param_expr::ParamRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::LaneMask;
@@ -91,98 +86,10 @@ impl FrameTables for FrameSlots<'_> {
     }
 }
 
-/// Rewrite the type constructions these bindings decide into the bound
-/// type's own ([`mojito_mir::mir::construct_type_parameters`]). A
-/// construction they leave open — an element whose `comptime for` index is
-/// not yet unrolled — stays for the copy that binds it.
-pub(super) fn default_construct_parameters(
-    block: &mut MirBlock,
-    bindings: &Bindings,
-    declarations: &MirDeclarations,
-    registers: &mut mojito_mir::mir::RegisterTable<'_>,
-) -> Result<(), MonoError> {
-    mojito_mir::mir::construct_type_parameters(block, bindings, declarations, registers)
-}
-
-/// Substitute `bindings` through `function`. Each
-/// `conforms_to` query in a call's bracket argument is the `Bool`
-/// `conforms` answers for it, as upstream's elaborator folds
-/// `#kgen.type_conforms_to_trait` over a concrete type.
-pub(super) fn substitute_function(
-    function: &mut MirFunction,
-    bindings: &Bindings,
-    conforms: &ConformsAnswer<'_>,
-) -> Result<(), MonoError> {
-    walk_function_mut(
-        &mut Substitution {
-            bindings,
-            conforms: Some(conforms),
-        },
-        function,
-    )?;
-    copy_builtin_receivers(&mut function.body, &function.reg_types);
-    Ok(())
-}
-
 /// What answers a `conforms_to` query at the instance a substitution
 /// builds: whether the subject conforms to the named trait, or `None` for a
 /// subject the instance leaves open.
 pub(super) type ConformsAnswer<'a> = dyn Fn(&ParamExpr, &str) -> Option<bool> + 'a;
-
-/// Rewrite each dispatched `copy()` whose receiver this instance makes a
-/// built-in with a value-read copy into that value copy. `Copyable.copy` is
-/// `Self(copy=self)`, so at such a `Self` it is the [`MirInstr::CopyValue`]
-/// [`mojito_mir::mir::construct_type_parameters`] writes for `T(copy=x)`,
-/// or the [`MirInstr::PopLoad`] of a receiver passed by address, at the
-/// call's location. The copy is no call, so a binding of its result is no
-/// longer in place.
-pub(super) fn copy_builtin_receivers(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) {
-    let mut copied = HashSet::new();
-    for instruction in &mut block.instrs {
-        match &mut **instruction {
-            MirInstr::MethodCall {
-                dest,
-                recv,
-                method,
-                resolved,
-                raises,
-                args,
-                ..
-            } if let Some(by_reference) = reg_types.get(&recv.0).and_then(|receiver| {
-                copies_builtin_receiver(
-                    method,
-                    resolved.as_deref(),
-                    raises.is_some(),
-                    args.len(),
-                    receiver,
-                )
-            }) =>
-            {
-                copied.insert(dest.0);
-                **instruction = if by_reference {
-                    MirInstr::PopLoad {
-                        dest: *dest,
-                        pointer: *recv,
-                    }
-                } else {
-                    MirInstr::CopyValue {
-                        dest: *dest,
-                        value: *recv,
-                        constructor: None,
-                    }
-                };
-            }
-            MirInstr::DefVar { src, in_place, .. } if copied.contains(&src.0) => {
-                *in_place = false;
-            }
-            instruction => {
-                for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-                    copy_builtin_receivers(region, reg_types);
-                }
-            }
-        }
-    }
-}
 
 /// How a dispatched `copy()` reaches a receiver operand of type `ty` whose
 /// copy is a value read: `Some(false)` for the value itself, `Some(true)`
@@ -235,25 +142,6 @@ pub(super) fn substitute_declaration(
         }
     }
     Ok(())
-}
-
-/// Substitute `bindings` through `block`, a region copy's, answering each
-/// `conforms_to` query in a call's bracket argument as
-/// [`substitute_function`] does: a query over the copy's own element
-/// (`conforms_to(Self.Ts[i], Deinitable)` in a `comptime for`) closes only
-/// under the copy's bindings.
-pub(super) fn substitute_blocks_metadata(
-    block: &mut MirBlock,
-    bindings: &Bindings,
-    conforms: &ConformsAnswer<'_>,
-) -> Result<(), MonoError> {
-    walk_blocks_mut(
-        &mut Substitution {
-            bindings,
-            conforms: Some(conforms),
-        },
-        block,
-    )
 }
 
 /// A closed struct type's source declaration, with its own parameters bound
@@ -1115,115 +1003,6 @@ pub(super) fn answer_arg_conformances(
         .map_err(|error| unsupported_param(&error))
 }
 
-/// `bindings` substituted through every type and parameter site of a body,
-/// as upstream's elaborator substitutes through MLIR's `AttrTypeReplacer`.
-struct Substitution<'b> {
-    bindings: &'b Bindings,
-    conforms: Option<&'b ConformsAnswer<'b>>,
-}
-
-impl MutTypeVisitor for Substitution<'_> {
-    type Error = MonoError;
-
-    fn visit_ty(&mut self, ty: &mut Ty, site: TySite) -> Result<(), MonoError> {
-        if let Some(conforms) = self.conforms {
-            *ty = answer_type_conformances(ty, conforms)?;
-        }
-        match (substitute_ty(ty, self.bindings), site) {
-            (Ok(closed), _) => *ty = closed,
-            // A subscript parameter type naming the callee's own binder
-            // stays as the contract wrote it.
-            (Err(_), TySite::SubscriptParameter) => {}
-            (Err(error), _) => return Err(error),
-        }
-        Ok(())
-    }
-
-    fn visit_ty_arg(&mut self, arg: &mut TyArg) -> Result<(), MonoError> {
-        if let Some(conforms) = self.conforms {
-            *arg = answer_arg_conformances(arg, conforms)?;
-        }
-        *arg = substitute_arg(arg, self.bindings)?;
-        Ok(())
-    }
-
-    fn visit_variant_alternatives(&mut self, alternatives: &mut Vec<Ty>) -> Result<(), MonoError> {
-        *alternatives = sub_spread_types(alternatives, self.bindings)?;
-        Ok(())
-    }
-
-    fn visit_variant_index(&mut self, index: &mut VariantIndex) -> Result<(), MonoError> {
-        close_variant_index(index, self.bindings)
-    }
-
-    fn visit_field_index(&mut self, index: &mut FieldIndex) -> Result<(), MonoError> {
-        close_field_index(index, self.bindings);
-        Ok(())
-    }
-
-    fn visit_field_step(&mut self, step: &mut Proj, base: Option<&Ty>) -> Result<(), MonoError> {
-        close_field_step(step, base, self.bindings)
-    }
-
-    /// A template's lane-mask attribute closes to its constant; the
-    /// instance checks the closed mask against its operands
-    /// (`close_lane_masks`).
-    fn visit_lane_mask(&mut self, mask: &mut LaneMask) -> Result<(), MonoError> {
-        close_lane_mask(mask, self.bindings);
-        Ok(())
-    }
-
-    /// A subscript's compile-time index over binders the bindings close (a
-    /// `comptime for` index in its iteration's copy) is its value from here.
-    /// A call's are answered by `answer_param_constants`.
-    fn visit_param_arg(
-        &mut self,
-        arg: &mut MirParamArg,
-        site: ParamArgSite,
-    ) -> Result<(), MonoError> {
-        if site == ParamArgSite::Subscript
-            && let Some(value) = arg
-                .expr
-                .as_ref()
-                .and_then(|expr| eval_ct(expr, self.bindings).ok())
-                .and_then(|value| ParamContext::detached().constant(value).ok())
-        {
-            arg.expr = Some(value);
-        }
-        Ok(())
-    }
-
-    /// A contract's own binders are bound by its callee, not substituted.
-    fn visit_param_decls(
-        &mut self,
-        _: &mut [ParamDecl],
-        _: ParamDeclSite,
-    ) -> Result<(), MonoError> {
-        Ok(())
-    }
-
-    /// Parameter constants are answered by `answer_param_constants`.
-    fn visit_constant(&mut self, _: &mut mojito_mir::mir::Const) -> Result<(), MonoError> {
-        Ok(())
-    }
-
-    /// A constructed type parameter is rewritten by [`Self::visit_instruction`]
-    /// first; a `comptime for` binder is bound by the unroller.
-    fn visit_param_ref(&mut self, _: &mut ParamRef) -> Result<(), MonoError> {
-        Ok(())
-    }
-
-    /// A `comptime for` sequence is stepped by the unroller.
-    fn visit_sequence(&mut self, _: &mut ComptimeSequence) -> Result<(), MonoError> {
-        Ok(())
-    }
-
-    fn visit_instruction(&mut self, instruction: &mut MirInstr) -> Result<(), MonoError> {
-        reject_unconstructed(instruction)?;
-        walk_instruction_mut(self, instruction)
-    }
-}
-
 /// The elaborator's bindings decide a construction as its instance's
 /// substitution does: a pack element's index evaluates under them, and a
 /// selected element closes through them.
@@ -1236,7 +1015,7 @@ impl mojito_mir::mir::ConstructionTypes for Bindings {
 }
 
 /// The failure of an initializer witness call of `witness` an instance
-/// left unfolded ([`reject_unconstructed`]).
+/// left unfolded ([`Specializer::unconstructed`]).
 pub(super) fn unconstructed_error(witness: &mojito_mir::mir::MirWitness) -> MonoError {
     let verb = if witness.requirement.as_str()
         == mojito_mir::mir::TraitDeclaration::copy_initializer().dispatch
@@ -1253,63 +1032,6 @@ pub(super) fn unconstructed_error(witness: &mojito_mir::mir::MirWitness) -> Mono
             witness.ty, witness.trait_name
         ),
     }
-}
-
-/// Reject an initializer witness call the instance left: every one its
-/// bindings close was folded into the bound type's construction before
-/// substitution ([`default_construct_parameters`]).
-fn reject_unconstructed(instruction: &MirInstr) -> Result<(), MonoError> {
-    match instruction {
-        MirInstr::CallParam {
-            callee, recv: None, ..
-        } => Err(unconstructed_error(callee)),
-        _ => Ok(()),
-    }
-}
-
-/// Close a template's symbolic field step once the instance binds its index
-/// and the struct it selects into: the field at that position of the
-/// struct's declaration, as upstream's `lit.ref.struct.ger` folds. A step
-/// the bindings leave open stays for a later instance.
-fn close_field_step(
-    step: &mut Proj,
-    base: Option<&Ty>,
-    bindings: &Bindings,
-) -> Result<(), MonoError> {
-    let Proj::FieldAt(index) = &*step else {
-        return Ok(());
-    };
-    let Some(position) = eval_ct(index, bindings)
-        .ok()
-        .and_then(|value| mojito_types::param_expr::fold::integer_value(&value))
-        .and_then(|value| value.to_u64())
-    else {
-        return Ok(());
-    };
-    let Some(base) = base.filter(|base| !is_symbolic(base)) else {
-        return Ok(());
-    };
-    let Some(instance) = declared_struct_instance(base, bindings)? else {
-        return Err(MonoError {
-            kind: MonoErrorKind::Instantiation,
-            function: None,
-            construct: format!("a field reference into '{base}', which is not a struct"),
-        });
-    };
-    let name = usize::try_from(position)
-        .ok()
-        .and_then(|position| instance.declaration.fields.get(position))
-        .map(|(name, _)| name.clone())
-        .ok_or_else(|| MonoError {
-            kind: MonoErrorKind::Instantiation,
-            function: None,
-            construct: format!(
-                "field index {position} is out of range for '{base}' with {} fields",
-                instance.declaration.fields.len()
-            ),
-        })?;
-    *step = Proj::Field(name);
-    Ok(())
 }
 
 /// Close a template's lane-mask attribute to its constant once the

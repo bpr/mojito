@@ -1,20 +1,18 @@
-//! The elaborator: MIR monomorphization for every backend.
+//! The specializer the elaborator over the dialects
+//! ([`crate::native::elaborate`]) drives.
 //!
-//! This pass consumes only verified, drop-elaborated MIR and returns an owned
-//! entry-rooted concrete graph, which the VM and the native backend both
-//! consume. It never mutates the canonical MIR artifact.
+//! It holds the worklist of instances, their keys and names, the bindings
+//! that close a template's types and parameter expressions, the
+//! compile-time applications it runs on the VM, struct discovery, and the
+//! decisions an instance's sites take. It reads verified, drop-elaborated MIR templates and their checked
+//! declarations, and never mutates the canonical MIR artifact.
 
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
-use mojito_mir::mir::{
-    Destroyed, Relocated, addressed_slots, callable_targets, destroyed_structs, dunder_method_call,
-    nested_instructions, relocated_structs, retire_slots,
-};
+use mojito_mir::mir::{Destroyed, Relocated, nested_instructions};
 use mojito_types::symbol_ref::SymbolRef;
-#[allow(clippy::wildcard_imports, reason = "pages of this split module")]
-use spread::*;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use substitute::*;
@@ -27,14 +25,13 @@ use availability::Availability;
 use catalog::{Catalog, StructCatalog};
 pub(in crate::native) use indirect::{KnownCallee, kept_indirect_call};
 pub(in crate::native) use infer::CallReceiver;
-use infer::{DroppedOperands, ReceiverCall};
+use infer::ReceiverCall;
 pub(in crate::native) use method_call::{MethodCallSite, copies_builtin_receiver};
 use mojito_checked::checked::CheckedConst;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
-    ConcreteMir, Const, LoweredMir, MirBlock, MirClosureCapture, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirOp, MirPlace, MirProgram, MirStructDeclaration, OpBuilder,
-    Reg, Signature,
+    ConcreteMir, Const, MirBlock, MirClosureCapture, MirDeclarations, MirFunction,
+    MirFunctionDeclaration, MirInstr, MirOp, MirProgram, MirStructDeclaration, Reg, Signature,
 };
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
@@ -52,150 +49,6 @@ pub(in crate::native) use seam::{
     Blocker, ByParts, CallFacts, Closed, Construction, DirectBinding, FragmentRequest,
     InitializerSite, NamedValue, StorageCopy, StorageDestroy, calls_operator_method,
 };
-
-/// A concrete program and the concrete identity of every requested public
-/// entry.
-#[derive(Debug, Clone)]
-pub struct SpecializedProgram {
-    pub program: ConcreteMir,
-    pub entries: HashMap<String, String>,
-    pub counts: ElaborationCounts,
-    /// Every imported package function the elaboration looked up, in
-    /// package order: the package bodies an artifact of the program carries
-    /// beside its own, since an elaboration of that artifact looks up no
-    /// others.
-    pub imported: Vec<String>,
-    /// The standard output the elaboration's compile-time applications
-    /// wrote, in the order they ran: what upstream's interpreter prints
-    /// while it elaborates, which a program's run shows before its own
-    /// output and its native executable never prints.
-    pub compile_time_output: String,
-    /// The standard error the elaboration's compile-time applications
-    /// wrote, which a program's run and build write to stderr.
-    pub compile_time_stderr: String,
-}
-
-impl SpecializedProgram {
-    /// Run `rewrite` over the concrete program, rooted at `exports` and
-    /// every requested entry's instance, re-admit its result as concrete,
-    /// and recount it: the seam a post-elaboration pipeline runs at, as
-    /// upstream nests its per-function pipeline after
-    /// `ElaborateGenerators`. `rewrite` returns the index of each body it
-    /// changed, and only those are verified again; it may also remove a
-    /// function no root reaches, as the call-graph pass erases what its
-    /// walk left dead ([`ConcreteMir::rewrite_program`]).
-    pub fn rewritten(
-        self,
-        exports: &[String],
-        rewrite: impl FnOnce(&mut MirProgram, &[String]) -> Vec<usize>,
-    ) -> Result<Self, MonoError> {
-        let roots = self.roots(exports);
-        let Self {
-            program,
-            entries,
-            mut counts,
-            imported,
-            compile_time_output,
-            compile_time_stderr,
-        } = self;
-        let program = program
-            .rewrite_program(|program| rewrite(program, &roots))
-            .map_err(|findings| MonoError {
-                kind: MonoErrorKind::Unsupported,
-                function: None,
-                construct: format!(
-                    "concrete MIR that does not verify after the post-elaboration pipeline: {}",
-                    findings.join("; ")
-                ),
-            })?;
-        counts.recount(&program);
-        Ok(Self {
-            program,
-            entries,
-            counts,
-            imported,
-            compile_time_output,
-            compile_time_stderr,
-        })
-    }
-
-    /// Refuse what LLVM translation rejects in the folded program
-    /// ([`mojito_mir::mir::verify::llvm_translation_findings`]), the first
-    /// finding of the first function holding one: the pin's verifier
-    /// rejects it once its pipeline has folded every instance, so neither
-    /// backend runs a call the pin cannot compile.
-    pub fn translated(self) -> Result<Self, MonoError> {
-        let finding = self.program.functions.iter().find_map(|(name, function)| {
-            mojito_mir::mir::verify::llvm_translation_findings(
-                function,
-                self.program.declarations.signature(name),
-            )
-            .into_iter()
-            .next()
-            .map(|finding| (name.clone(), finding))
-        });
-        match finding {
-            None => Ok(self),
-            Some((function, construct)) => Err(MonoError {
-                kind: MonoErrorKind::Instantiation,
-                function: Some(function),
-                construct,
-            }),
-        }
-    }
-
-    /// Run `eliminate`, a symbol pass that removes functions and
-    /// declarations, those its roots do not reach or those identical to a
-    /// function that stays, over the concrete program, rooted at `exports`
-    /// and every requested entry's instance, and recount it: the seam
-    /// upstream's `EliminateDuplicateFunctions` and `EliminateDeadSymbols`
-    /// run at straight out of the elaborator, and `EliminateDeadSymbols`
-    /// again after its post-elaboration pipeline ([`ConcreteMir::pruned`]).
-    pub fn pruned(
-        self,
-        exports: &[String],
-        eliminate: impl FnOnce(&mut MirProgram, &[String]),
-    ) -> Result<Self, MonoError> {
-        let roots = self.roots(exports);
-        let Self {
-            program,
-            entries,
-            mut counts,
-            imported,
-            compile_time_output,
-            compile_time_stderr,
-        } = self;
-        let program = program
-            .pruned(|program| eliminate(program, &roots))
-            .map_err(|findings| MonoError {
-                kind: MonoErrorKind::Unsupported,
-                function: None,
-                construct: format!(
-                    "concrete MIR that does not verify after symbol elimination: {}",
-                    findings.join("; ")
-                ),
-            })?;
-        counts.recount(&program);
-        Ok(Self {
-            program,
-            entries,
-            counts,
-            imported,
-            compile_time_output,
-            compile_time_stderr,
-        })
-    }
-
-    /// `exports` and every requested entry's instance: the roots a symbol
-    /// pass over the program keeps.
-    fn roots(&self, exports: &[String]) -> Vec<String> {
-        exports
-            .iter()
-            .chain(self.entries.values())
-            .cloned()
-            .collect()
-    }
-}
 
 /// What the elaboration multiplied: each generator it reached and the
 /// instances it made of it, and the size of the concrete output. These are
@@ -314,8 +167,8 @@ pub enum MonoErrorKind {
     /// instantiation does (`rebind input type 'String' does not match
     /// result type 'Int'`).
     Instantiation,
-    /// A package body the elaboration materializes failed verification
-    /// when its importer finished it.
+    /// A package body the elaboration reaches failed verification when its
+    /// importer finished it.
     Verify,
     /// A package declaration the elaboration reached does not decode.
     Decode,
@@ -369,34 +222,6 @@ impl From<mojito_mir::mir::TypeConstructionError> for MonoError {
             construct: error.to_string(),
         }
     }
-}
-
-/// Specialize the graph reachable from `entries` without modifying `program`.
-///
-/// `target` is the native target the elaboration answers layout queries
-/// for; a program that asks none elaborates without one.
-pub fn specialize(
-    program: &MirProgram,
-    entries: &[String],
-    target: Option<&NativeTarget>,
-) -> Result<SpecializedProgram, MonoError> {
-    specialize_importing(program, None, entries, target)
-}
-
-/// [`specialize`] for a program that imports a compiled package: a callee
-/// the program does not define is the package's, whose body is decoded the
-/// first time the elaboration reaches it.
-pub fn specialize_importing(
-    program: &MirProgram,
-    package: Option<&PackageBodies>,
-    entries: &[String],
-    target: Option<&NativeTarget>,
-) -> Result<SpecializedProgram, MonoError> {
-    on_elaborator_stack(|| {
-        Specializer::new(program, target)
-            .importing(package)
-            .run(entries)
-    })
 }
 
 /// Run `elaborate` once on the elaborator's own thread.
@@ -456,7 +281,7 @@ pub(in crate::native) struct Bindings {
     /// constant (an elaborated one, [`ParamContext::elaborated_constant`])
     /// or a closed application keyed unevaluated.
     values: HashMap<ParamRef, ParamExpr>,
-    /// When materializing a generic struct's method: the owner's template name
+    /// When building a generic struct's method: the owner's template name
     /// and its concrete instance type, the receiver's `Self` at the call's
     /// bindings, which keys the instance on its owner.
     self_instance: Option<(String, Ty)>,
@@ -550,11 +375,11 @@ pub(in crate::native) struct Specializer<'a> {
     instance_index: HashMap<InstanceKey, usize>,
     /// Each instance's position in `instances`, by its name.
     instance_names: HashMap<String, usize>,
-    /// The instances each instance's materialization demanded, by its
-    /// position in `instances`: the edges a compile-time demand follows to
-    /// the fragment it runs.
+    /// The instances each instance's build demanded, by its position in
+    /// `instances`: the edges a compile-time demand follows to the fragment
+    /// it runs.
     references: Vec<Vec<String>>,
-    /// The references of each materialization under way, innermost last.
+    /// The references of each build under way, innermost last.
     reference_frames: Vec<Vec<String>>,
     /// The positions in `instances` of each struct instance's lifecycle
     /// members, by the struct's name: what a value of the struct runs
@@ -576,7 +401,7 @@ pub(in crate::native) struct Specializer<'a> {
     recorded_fragment: Option<String>,
     /// The types each instance the elaborator built holds, its signature's
     /// first, by its name: where a fragment finds the lifecycle members
-    /// its values run, as `mono` reads them off a materialized body.
+    /// its values run.
     instance_types: HashMap<String, Vec<Ty>>,
     /// The applications the instances' types and parameter arguments carry
     /// ([`Bindings::applications`]).
@@ -587,12 +412,9 @@ pub(in crate::native) struct Specializer<'a> {
     /// owns its interpreter: the engine the compilation's backend selects
     /// ([`Backend::compile_time`]).
     vm: Backend,
-    /// The struct types [`Specializer::discover_structs`] has walked: a type
-    /// met again in a later body has nothing left to discover.
+    /// The struct types [`Specializer::discover_struct_stack`] has walked: a
+    /// type met again in a later body has nothing left to discover.
     discovered_types: HashSet<Ty>,
-    output_functions: Vec<(String, MirFunction)>,
-    /// Each output function's position in `output_functions`, by name.
-    output_positions: HashMap<String, usize>,
     output_function_decls: Vec<MirFunctionDeclaration>,
     /// Each output function declaration's position in
     /// `output_function_decls`, by name, until the finished program sorts
@@ -619,18 +441,14 @@ pub(in crate::native) struct Specializer<'a> {
     conformance_answers: RefCell<HashMap<(Ty, String), Option<bool>>>,
     constant_values: HashMap<u32, CtValue>,
     callable_targets: HashMap<u32, (SymbolRef, bool)>,
-    /// The environment of each lifted body closed over in the function being
-    /// specialized (see [`equiv::function_closure_captures`]).
+    /// The environment of each lifted body closed over in the instance being
+    /// built.
     closure_captures: HashMap<String, Vec<MirClosureCapture>>,
     /// The bindings of the instance being specialized: an erased body
     /// forwarding its own binder as a callee's type argument
     /// (`hash[Self.H](key)`), or building a value argument from its own
     /// value binders (`successor[n, 1 + n]()`), resolves them here.
     enclosing: Bindings,
-    /// The parameter constants an unrolled iteration of the function being
-    /// specialized could not compute, by destination register: each fails
-    /// the instantiation once the instance is found to reach it.
-    unreached_failures: HashMap<u32, MonoError>,
     /// Whether the body being specialized is lowered MIR
     /// ([`MirFunction::is_lowered_only`]): what the elaborator adds to it
     /// is lowered ops, a value it spills lying in a `pop.stack_allocation`
@@ -641,9 +459,6 @@ pub(in crate::native) struct Specializer<'a> {
     /// template and the enclosing bindings, which a call binding the body's
     /// own parameters extends.
     nested_generators: HashMap<String, (String, Bindings)>,
-    /// Who builds the instances a compile-time application's fragment
-    /// runs ([`seam::Builder`]).
-    builder: seam::Builder,
     /// The first blocker met while the elaborator over the dialects builds
     /// a fragment's instances (the seam's `closing`): kept here, so a
     /// caller that swallows the error it raised cannot turn it into a
@@ -673,8 +488,8 @@ const INSTANCE_BUDGET: usize = 4096;
 ///
 /// A reference edge (a call in a body) enqueues and never waits, so
 /// recursion through references is valid; a demand edge (a compile-time
-/// application the elaborator must evaluate now) materializes the instance
-/// at once, and a demand on an `Active` instance is upstream's "function
+/// application the elaborator must evaluate now) builds the instance at
+/// once, and a demand on an `Active` instance is upstream's "function
 /// instantiation in parameter domain that recursively requires itself".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InstanceState {
@@ -684,8 +499,9 @@ enum InstanceState {
     Failed,
 }
 
-/// The per-function scratch state `materialize` overwrites, saved around a
-/// nested materialization a compile-time demand performs.
+/// The per-instance scratch state an instance's build overwrites, saved
+/// around a nested build a compile-time demand performs
+/// ([`Specializer::suspend`]).
 #[derive(Default)]
 struct FunctionFrame {
     constant_values: HashMap<u32, CtValue>,
@@ -958,7 +774,6 @@ mod availability;
 mod bodies;
 mod catalog;
 mod equiv;
-mod failure;
 mod gather;
 mod indirect;
 mod infer;
@@ -968,7 +783,6 @@ mod rebind;
 mod seam;
 mod select;
 mod specializer;
-mod spread;
 mod substitute;
 mod symbolic;
 mod unify;

@@ -1,5 +1,5 @@
 use mojito::{
-    BackendKind, Compiler, CompilerError, LinkOptions, ModuleError, ParseError, VmInput, lex,
+    BackendKind, Compiler, CompilerError, LinkOptions, ModuleError, ParseError, lex,
     parse_diagnostics,
 };
 use std::io::Read;
@@ -50,24 +50,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if !matches!(command, Some("compile" | "run"))
-        && (cli.native_opt.is_some()
-            || cli.native_debug.is_some()
-            || cli.native_lowering.is_some()
-            || cli.has_target_flags())
+        && (cli.native_opt.is_some() || cli.native_debug.is_some() || cli.has_target_flags())
     {
         eprintln!(
-            "--native-opt, --target, --target-cpu, --target-features, --native-debug, and \
-             --native-lowering are only valid with the compile and run commands"
+            "--native-opt, --target, --target-cpu, --target-features, and --native-debug are \
+             only valid with the compile and run commands"
         );
         return ExitCode::FAILURE;
     }
     warn_unknown_target_features(&cli);
     if !matches!(command, Some("compile" | "run" | "link")) && cli.runtime_lib.is_some() {
         eprintln!("--runtime-lib is only valid with the compile, run, and link commands");
-        return ExitCode::FAILURE;
-    }
-    if command != Some("run") && cli.vm_input.is_some() {
-        eprintln!("--vm-input is only valid with the run command");
         return ExitCode::FAILURE;
     }
     if command != Some("opt") && !cli.passes.is_empty() {
@@ -154,15 +147,6 @@ struct CliArgs {
     /// by the backend; raw here so the default build carries no backend
     /// types).
     native_debug: Option<String>,
-    /// `--native-lowering NAME` for `compile`/`run --backend pliron`: the
-    /// lowering to the `llvm` dialect, from the elaborator's `kgen.func` ops
-    /// (`dialects`, the default) or from concrete MIR (`mir`) (parsed by
-    /// the backend; raw here for the same reason).
-    native_lowering: Option<String>,
-    /// `--vm-input NAME` for `run` on the VM: the form of the concrete
-    /// program it runs, the elaborator's `kgen.func` ops (`dialects`, the
-    /// default) or concrete MIR (`mir`).
-    vm_input: Option<VmInput>,
     /// `--runtime-lib PATH` for `compile`/`run`/`link`: explicit runtime
     /// archive, first in the backend's ordered discovery contract.
     runtime_lib: Option<String>,
@@ -183,9 +167,7 @@ impl CliArgs {
     /// A compiler over the command line's module roots and compile-time
     /// defines that runs on `backend`.
     fn compiler(&self, backend: BackendKind) -> Compiler {
-        Compiler::new(self.link_options.clone(), backend)
-            .with_defines(self.defines.clone())
-            .with_vm_input(self.vm_input.unwrap_or_default())
+        Compiler::new(self.link_options.clone(), backend).with_defines(self.defines.clone())
     }
 }
 
@@ -204,8 +186,6 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
     let mut print_toolchain = false;
     let mut timings = false;
     let mut native_debug = None;
-    let mut native_lowering = None;
-    let mut vm_input = None;
     let mut runtime_lib = None;
     let mut passes = Vec::new();
     let mut defines = Vec::new();
@@ -272,16 +252,6 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
             native_debug = Some(level.to_string());
         } else if arg == "--native-debug" {
             native_debug = Some(iter.next().ok_or("--native-debug requires a level")?);
-        } else if let Some(name) = arg.strip_prefix("--native-lowering=") {
-            native_lowering = Some(name.to_string());
-        } else if arg == "--native-lowering" {
-            native_lowering = Some(iter.next().ok_or("--native-lowering requires a name")?);
-        } else if let Some(name) = arg.strip_prefix("--vm-input=") {
-            vm_input = Some(VmInput::parse(name)?);
-        } else if arg == "--vm-input" {
-            vm_input = Some(VmInput::parse(
-                &iter.next().ok_or("--vm-input requires a name")?,
-            )?);
         } else if let Some(path) = arg.strip_prefix("--runtime-lib=") {
             runtime_lib = Some(path.to_string());
         } else if arg == "--runtime-lib" {
@@ -322,8 +292,6 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
         print_toolchain,
         timings,
         native_debug,
-        native_lowering,
-        vm_input,
         runtime_lib,
         passes,
         defines,
@@ -660,8 +628,6 @@ fn compile_native_module(
     file: Option<&str>,
     cli: &CliArgs,
 ) -> Result<mojito::backend::pliron::NativeModule, String> {
-    use mojito::backend::pliron;
-
     // Read the source once (stdin cannot be re-read), compile it through the
     // production pipeline, and hand the cached post-drop MIR to the backend.
     let source = read_source(file).map_err(|e| format!("cannot read input: {e}"))?;
@@ -682,31 +648,13 @@ fn compile_native_module(
     for warning in compiled.warnings() {
         eprintln!("{}", format_warning(warning, &label, &source));
     }
-    // Each phase computes once and caches; time the first call of each as
-    // its own phase, then borrow the cached concrete graph.
+    // Each phase computes once and caches; time the first call as its own
+    // phase.
     cli_timing("mir-elaborate", || {
         compiled.elaborated_mir();
     });
-    let lowering = native_lowering(cli)?;
     let target = native_target(cli)?;
-    let sources = vec![(label, source)];
-    match lowering {
-        pliron::NativeLowering::Mir => {
-            let concrete = cli_timing("mir-concrete", || compiled.concrete_mir())
-                .map_err(|error| error.to_string())?;
-            // What the elaboration's compile-time applications printed is
-            // the compiler's output, as `mojo build` prints it; the
-            // executable never does.
-            print!("{}", concrete.compile_time_output);
-            eprint!("{}", concrete.compile_time_stderr);
-            let options = native_options(&concrete.entries, sources, target, lowering);
-            cli_timing("pliron-compile", || pliron::compile(concrete, &options))
-                .map_err(|error| error.display_with_sources(&options.sources))
-        }
-        pliron::NativeLowering::Dialects => {
-            compile_through_dialects(&compiled, sources, target, lowering)
-        }
-    }
+    compile_through_dialects(&compiled, vec![(label, source)], target)
 }
 
 /// The options compiling a program whose requested entries name the
@@ -718,7 +666,6 @@ fn native_options(
     entries: &std::collections::HashMap<String, String>,
     sources: Vec<(String, String)>,
     target: mojito::backend::pliron::NativeTarget,
-    lowering: mojito::backend::pliron::NativeLowering,
 ) -> mojito::backend::pliron::CompileOptions {
     mojito::backend::pliron::CompileOptions {
         entries: std::iter::once("main".to_string())
@@ -731,7 +678,6 @@ fn native_options(
         sources,
         target,
         trace_lifecycle: false,
-        lowering,
     }
 }
 
@@ -743,7 +689,6 @@ fn compile_through_dialects(
     compiled: &mojito::CompiledProgram,
     sources: Vec<(String, String)>,
     target: mojito::backend::pliron::NativeTarget,
-    lowering: mojito::backend::pliron::NativeLowering,
 ) -> Result<mojito::backend::pliron::NativeModule, String> {
     use mojito::backend::pliron;
 
@@ -760,7 +705,7 @@ fn compile_through_dialects(
     // compiler's output, as `mojo build` prints it; the executable never does.
     print!("{}", elaborated.compile_time_output);
     eprint!("{}", elaborated.compile_time_stderr);
-    let options = native_options(&elaborated.entries, sources, target, lowering);
+    let options = native_options(&elaborated.entries, sources, target);
     let locate = |span: &mojito::token::SourceSpan| compiled.source_point(span);
     let staged = pliron::StagedProgram {
         context,
@@ -792,15 +737,6 @@ fn native_debug_level(cli: &CliArgs) -> Result<mojito::backend::pliron::DebugInf
         Some(level) => mojito::backend::pliron::DebugInfo::parse(level),
         None => Ok(mojito::backend::pliron::DebugInfo::Lines),
     }
-}
-
-/// The `--native-lowering` lowering (default `dialects`).
-#[cfg(feature = "backend-pliron")]
-fn native_lowering(cli: &CliArgs) -> Result<mojito::backend::pliron::NativeLowering, String> {
-    cli.native_lowering.as_deref().map_or_else(
-        || Ok(mojito::backend::pliron::NativeLowering::default()),
-        mojito::backend::pliron::NativeLowering::parse,
-    )
 }
 
 /// The `--native-opt` level (default `O0`).
@@ -1087,8 +1023,6 @@ fn print_usage() {
          \x20 --target-cpu CPU       native target CPU (default: the host CPU)\n\
          \x20 --target-features LIST native target feature edits, e.g. +avx2,-fma (default: the CPU's)\n\
          \x20 --native-debug LEVEL   native debug info: none|lines (default lines)\n\
-         \x20 --native-lowering NAME native lowering to LLVM: mir|dialects (default dialects)\n\
-         \x20 --vm-input NAME        what run executes on the VM: mir|dialects (default dialects)\n\
          \x20 --runtime-lib PATH     explicit runtime archive (first in discovery order)\n\
          \x20 --print-toolchain      report the resolved native toolchain (compile only)\n\
          \x20 --timings              print per-phase timings and counters to stderr\n\

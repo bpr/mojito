@@ -1,12 +1,13 @@
-//! Loading: the VM's `FunctionIRBytecode`. Each function of lowered MIR
-//! is loaded once, before it runs, fixing what upstream's interpreter
+//! Loading: the VM's `FunctionIRBytecode`. Each `kgen.func` of a finished
+//! program is loaded once (`dialect.rs` decodes its ops), before it runs,
+//! fixing what upstream's interpreter
 //! fixes when it compiles a function: each register's offset in the
 //! frame's register block (at the native layout), each
 //! `pop.stack_allocation`'s storage in the frame, each call's callee index
 //! and how it binds each operand, each GEP's byte offset, and each op
 //! decoded into the [`Op`] the engine runs, each block's place and
 //! terminator ([`LoadedBlock`]), and each region op's regions
-//! ([`RegionOp`]), so the engine runs the function without its MIR. An op
+//! ([`RegionOp`]), so the engine runs the function without its ops. An op
 //! the engine does not run loads as [`Op::Unsupported`], which traps only
 //! when control reaches it.
 
@@ -14,11 +15,7 @@ use super::host::Callee;
 use super::lanes::Shape;
 use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_mir::mir::text::instruction_mnemonic;
-use mojito_mir::mir::{
-    Const, ErrorSlot, LoopLabel, MirBlock, MirDeclarations, MirInstr, MirProgram, MirTerm, Raises,
-    Reg, TryLabel,
-};
+use mojito_mir::mir::{Const, LoopLabel, MirDeclarations, Raises, Reg, TryLabel};
 use mojito_native_core::layout::{Layout, LayoutCx, LayoutError};
 use mojito_native_core::materialize::Image;
 use mojito_types::ct::{CtLane, CtValue};
@@ -48,64 +45,6 @@ pub(super) struct LoadedProgram {
 }
 
 impl LoadedProgram {
-    /// Load every function of `mir`, lowered MIR, laying registers out by
-    /// `layout`.
-    pub(super) fn load(mir: &MirProgram, layout: LayoutCx<'_>) -> Self {
-        let index = mir
-            .functions
-            .iter()
-            .enumerate()
-            .map(|(at, (name, _))| (name.clone(), at))
-            .collect();
-        let bindings = mir
-            .functions
-            .iter()
-            .map(|(name, function)| {
-                mojito_mir::mir::entry_parameter_bindings(name, function, &mir.declarations)
-            })
-            .collect();
-        let entries = mir
-            .functions
-            .iter()
-            .map(|(_, function)| {
-                function
-                    .entry_regs
-                    .iter()
-                    .map(|reg| function.reg_types.get(&reg.0).cloned())
-                    .collect()
-            })
-            .collect();
-        let mut loaded = Self {
-            functions: Vec::with_capacity(mir.functions.len()),
-            declarations: mir.declarations.clone(),
-            bindings,
-            entries,
-            index,
-        };
-        let functions = mir
-            .functions
-            .iter()
-            .map(|(name, function)| {
-                Loader {
-                    program: &loaded,
-                    declarations: &mir.declarations,
-                    body: Body {
-                        name,
-                        n_params: function.n_params,
-                        reg_types: &function.reg_types,
-                        registers: function.n_regs,
-                        entry_regs: &function.entry_regs,
-                        error_slot: function.error_slot.and_then(ErrorSlot::address),
-                    },
-                    layout,
-                }
-                .load(&function.body)
-            })
-            .collect();
-        loaded.functions = functions;
-        loaded
-    }
-
     /// The index of the function `name`.
     pub(super) fn index_of(&self, name: &str) -> Option<usize> {
         self.index.get(name).copied()
@@ -189,11 +128,6 @@ impl LoadedFunction {
             .extend(std::iter::repeat_with(|| Op::Nothing).take(len));
         id
     }
-
-    /// The index in `ops` of each block's first op, in order.
-    pub(super) fn block_bases(&self) -> Vec<usize> {
-        self.blocks.iter().map(|block| block.first).collect()
-    }
 }
 
 /// A block of a loaded function, by its index among the function's blocks.
@@ -253,49 +187,10 @@ pub(super) enum Term {
 }
 
 impl Term {
-    /// The terminator `term`, a block's of concrete MIR.
-    fn of(term: &MirTerm) -> Self {
-        match term {
-            MirTerm::Return(value) => Self::Return(*value),
-            MirTerm::TryYield(values) => Self::TryYield(values.clone()),
-            MirTerm::Yield(values) => Self::Yield(values.clone()),
-            MirTerm::ElifCond { cond, values } => Self::ElifCond {
-                cond: *cond,
-                values: values.clone(),
-            },
-            MirTerm::Break { label, values } => Self::Break {
-                label: *label,
-                values: values.clone(),
-            },
-            MirTerm::Continue { label, values } => Self::Continue {
-                label: *label,
-                values: values.clone(),
-            },
-            MirTerm::MatchNext(values) => Self::MatchNext(values.clone()),
-            MirTerm::MatchComplete(values) => Self::MatchComplete(values.clone()),
-            MirTerm::TryRaise {
-                label,
-                handler,
-                values,
-            } => Self::TryRaise {
-                label: *label,
-                handler: *handler,
-                values: values.clone(),
-            },
-            MirTerm::ErrorReturn => Self::ErrorReturn,
-            MirTerm::Unreachable => Self::Unreachable,
-            MirTerm::ComptimeYield(_)
-            | MirTerm::ComptimeBreak(_)
-            | MirTerm::ComptimeContinue(_) => {
-                Self::unsupported(mojito_mir::mir::text::terminator_mnemonic(term))
-            }
-        }
-    }
-
     /// The terminator spelled `mnemonic`, which the engine does not run.
     pub(super) fn unsupported(mnemonic: &str) -> Self {
         Self::Unsupported(format!(
-            "concrete MIR carries no the region terminator `{mnemonic}`"
+            "a finished program carries no region terminator `{mnemonic}`"
         ))
     }
 }
@@ -876,31 +771,6 @@ pub(super) struct Body<'l> {
 }
 
 impl Loader<'_> {
-    /// The function `body` holds, loaded.
-    fn load(&self, body: &MirBlock) -> LoadedFunction {
-        let instructions = mojito_mir::mir::nested_instructions(body);
-        let sites: Vec<(Reg, Option<String>)> = instructions
-            .iter()
-            .filter_map(|instruction| match instruction {
-                MirInstr::StackAllocation { dest, name, .. } => Some((*dest, name.clone())),
-                _ => None,
-            })
-            .collect();
-        let catches: Vec<Reg> = instructions
-            .iter()
-            .flat_map(|instruction| match instruction {
-                MirInstr::Try { handlers, .. } => handlers
-                    .iter()
-                    .filter_map(|handler| handler.error.and_then(ErrorSlot::address))
-                    .collect(),
-                _ => Vec::new(),
-            })
-            .collect();
-        let mut loaded = self.frame(&sites, &catches);
-        self.load_block(body, &mut loaded);
-        loaded
-    }
-
     /// The function's registers and frame, its ops not yet decoded:
     /// `sites` are its `pop.stack_allocation` ops' results, each with the
     /// variable it holds when the source names one, and `catches` the
@@ -1139,243 +1009,6 @@ impl Loader<'_> {
         frame
     }
 
-    /// Load `block`'s ops in program order, each region op's regions
-    /// right after the op, so a reference is decoded after the binding it
-    /// reads; a block's ops stay contiguous. The block's id.
-    fn load_block(&self, block: &MirBlock, loaded: &mut LoadedFunction) -> BlockId {
-        let id = loaded.place_block(block.instrs.len());
-        let base = loaded.blocks[id].first;
-        for (at, instruction) in block.instrs.iter().enumerate() {
-            let regions: Vec<BlockId> = regions(instruction)
-                .into_iter()
-                .map(|region| self.load_block(region, loaded))
-                .collect();
-            loaded.ops[base + at] = match region_op(instruction, &regions) {
-                Some(region) => Op::Region(Box::new(region)),
-                None => self.decode(instruction, loaded),
-            };
-        }
-        loaded.blocks[id].term = Term::of(&block.term);
-        id
-    }
-
-    fn decode(&self, instruction: &MirInstr, loaded: &LoadedFunction) -> Op {
-        self.try_decode(instruction, loaded).unwrap_or_else(|what| {
-            Op::Unsupported(format!("vm: {}{what}", instruction_mnemonic(instruction)))
-        })
-    }
-
-    /// The op `instruction` is, or what keeps the engine from running it.
-    fn try_decode(&self, instruction: &MirInstr, loaded: &LoadedFunction) -> Result<Op, String> {
-        if let Some(op) = self
-            .decode_aggregate(instruction, loaded)
-            .or_else(|| self.decode_vector(instruction, loaded))
-        {
-            return op;
-        }
-        if let Some(op) = self.decode_memory(instruction, loaded)? {
-            return Ok(op);
-        }
-        let flag = |raises: &Option<Raises>| raises.as_ref().map(|raises| raises.flag);
-        match instruction {
-            MirInstr::Const { dest, k } => self.decode_const(*dest, k, loaded),
-            // The driver resolves every `kgen.source_loc` before the VM
-            // runs, so one left is outside every source.
-            MirInstr::SourceLoc { dest, .. } => self.decode_source_location(
-                *dest,
-                &mojito_mir::mir::unknown_source_location(),
-                loaded,
-            ),
-            MirInstr::MaterializeLiteral { dest, value, .. } => {
-                self.decode_literal(*dest, *value, loaded)
-            }
-            MirInstr::GlobalConstant { dest, value } => {
-                self.decode_global_constant(*dest, value, self.slot(*dest, loaded)?)
-            }
-            MirInstr::MakeClosure {
-                dest,
-                function,
-                captured,
-                ..
-            } => self.decode_make_closure(*dest, function, captured, loaded),
-            MirInstr::CallIndirect {
-                dest,
-                callee,
-                raises,
-                args,
-                ..
-            } => self.decode_call_indirect(
-                *dest,
-                *callee,
-                args,
-                raises.as_ref().map(Raise::from),
-                loaded,
-            ),
-            MirInstr::BinOp {
-                op,
-                dest,
-                a,
-                b,
-                raises,
-                ..
-            } => self.decode_binary(*op, *dest, [*a, *b], flag(raises), loaded),
-            MirInstr::UnOp {
-                op,
-                dest,
-                a,
-                raises,
-            } => self.decode_unary(*op, *dest, *a, flag(raises), loaded),
-            MirInstr::Pop {
-                dest, op, operands, ..
-            } => self.decode_pop(*op, *dest, operands, loaded),
-            MirInstr::Select {
-                dest,
-                condition,
-                on_true,
-                on_false,
-            } => self.decode_select(*dest, [*condition, *on_true, *on_false], loaded),
-            MirInstr::Call {
-                dest,
-                func,
-                raises,
-                args,
-                result,
-                ..
-            } => self.decode_call(
-                &func.0,
-                args,
-                *result,
-                *dest,
-                raises.as_ref().map(Raise::from),
-                loaded,
-            ),
-            MirInstr::ExternalCall { dest, symbol, args } => {
-                self.decode_external_call(symbol, args, *dest, loaded)
-            }
-            _ => Err(String::new()),
-        }
-    }
-
-    /// The memory or pointer op `instruction` is, `None` when it is none
-    /// of them.
-    fn decode_memory(
-        &self,
-        instruction: &MirInstr,
-        loaded: &LoadedFunction,
-    ) -> Result<Option<Op>, String> {
-        Ok(Some(match instruction {
-            MirInstr::PopLoad { dest, pointer } => self.decode_load(*dest, *pointer, loaded)?,
-            MirInstr::PopStore { value, pointer } => self.decode_store(*value, *pointer, loaded)?,
-            // A lifetime marker does nothing at run time, as upstream's
-            // interpreter folds it away.
-            MirInstr::StackAllocLifetimeStart { .. } | MirInstr::StackAllocLifetimeEnd { .. } => {
-                Op::Nothing
-            }
-            MirInstr::StackAllocation { dest, .. } => {
-                self.decode_stack_allocation(*dest, loaded)?
-            }
-            MirInstr::StructGep {
-                dest,
-                container,
-                index,
-            } => self.decode_struct_gep(*dest, *container, index, loaded)?,
-            MirInstr::VariantBitcast { dest, variant, .. } => {
-                self.decode_variant_bitcast(*dest, *variant, loaded)?
-            }
-            MirInstr::VariantDiscrGep { dest, variant } => self.gep(*dest, *variant, 0, loaded)?,
-            MirInstr::StoreToMem { dest, src } => self.decode_store_to_mem(*dest, *src, loaded)?,
-            MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value } => {
-                self.copy(*value, *dest, loaded)?
-            }
-            MirInstr::ArrayGep { dest, array, index } => {
-                self.decode_array_gep(*dest, *array, *index, loaded)?
-            }
-            MirInstr::Atomic {
-                dest,
-                op,
-                reference,
-                operands,
-                ..
-            } => self.decode_atomic(*op, *dest, *reference, operands, loaded)?,
-            _ => return Ok(None),
-        }))
-    }
-
-    /// The aggregate op `instruction` is, `None` when it is no aggregate
-    /// op.
-    fn decode_aggregate(
-        &self,
-        instruction: &MirInstr,
-        loaded: &LoadedFunction,
-    ) -> Option<Result<Op, String>> {
-        Some(match instruction {
-            MirInstr::GetField { dest, base, field } => {
-                self.decode_get_field(*dest, *base, field, loaded)
-            }
-            MirInstr::MakeStruct { dest, fields } => self.decode_make_struct(*dest, fields, loaded),
-            MirInstr::MakeArray { dest, elems } => self.decode_make_array(*dest, elems, loaded),
-            MirInstr::ArrayRepeat { dest, value } => {
-                self.decode_array_repeat(*dest, *value, loaded)
-            }
-            MirInstr::StructExtract { dest, base, index } => {
-                self.decode_struct_extract(*dest, *base, index, loaded)
-            }
-            MirInstr::ArrayGet { dest, array, index } => {
-                self.decode_array_get(*dest, *array, index, loaded)
-            }
-            MirInstr::ArrayReplace {
-                dest,
-                array,
-                value,
-                index,
-            } => self.decode_array_replace(*dest, *array, *value, index, loaded),
-            MirInstr::CopyValue {
-                dest,
-                value,
-                constructor,
-            } => self.decode_copy_value(*dest, *value, constructor.as_deref(), loaded),
-            MirInstr::MakeVariant {
-                dest,
-                alternatives,
-                index,
-                value,
-                constructor,
-            } => self.decode_make_variant(
-                *dest,
-                alternatives,
-                index,
-                *value,
-                constructor.as_deref(),
-                loaded,
-            ),
-            MirInstr::VariantIs {
-                dest,
-                variant,
-                index,
-            } => self.decode_variant_is(*dest, *variant, index, loaded),
-            MirInstr::VariantTag { dest, variant } => {
-                self.decode_variant_tag(*dest, *variant, loaded)
-            }
-            MirInstr::VariantGet {
-                dest,
-                variant,
-                index,
-            } => self.decode_variant_get(*dest, *variant, index, loaded),
-            MirInstr::VariantTake {
-                dest,
-                variant,
-                index,
-            } => self.decode_variant_take(*dest, *variant, index, loaded),
-            MirInstr::VariantCopy {
-                dest,
-                variant,
-                index,
-                constructor,
-            } => self.decode_variant_copy(*dest, *variant, index, constructor.as_deref(), loaded),
-            _ => return None,
-        })
-    }
-
     /// A constant into `dest`: `#interp.uninitmem`, an attribute, nothing
     /// for a zero-sized register, its bytes when the lane encoder covers
     /// it, or its image.
@@ -1415,7 +1048,7 @@ impl Loader<'_> {
     }
 
     /// `kgen.source_loc` into `dest`, materializing `point`: where the op
-    /// reports. In concrete MIR only a compile-time application still
+    /// reports. In a finished program only a compile-time application still
     /// holds one, as the driver resolved every run-time op to constants,
     /// and it answers the pin's parameter-context placeholder.
     pub(super) fn decode_source_location(
@@ -2664,120 +2297,6 @@ fn scalar(ty: &Ty) -> bool {
 /// Whether a value of `ty` is an address: a reference or a pointer.
 fn address(ty: &Ty) -> bool {
     ty.kind().address_parts().is_some()
-}
-
-/// The region op `instruction` is, its regions loaded as `blocks`, in the
-/// order [`regions`] lists them; `None` when it is no region op.
-fn region_op(instruction: &MirInstr, blocks: &[BlockId]) -> Option<RegionOp> {
-    let mut blocks = blocks.iter().copied();
-    let mut next = || blocks.next();
-    Some(match instruction {
-        MirInstr::If {
-            results,
-            cond,
-            elifs,
-            else_args,
-            ..
-        } => RegionOp::If {
-            cond: *cond,
-            then: next()?,
-            elifs: elifs
-                .iter()
-                .map(|elif| {
-                    Some(Elif {
-                        cond_args: elif.cond_args.clone(),
-                        cond: next()?,
-                        then_args: elif.then_args.clone(),
-                        then: next()?,
-                    })
-                })
-                .collect::<Option<_>>()?,
-            else_args: else_args.clone(),
-            orelse: next()?,
-            results: results.clone(),
-        },
-        MirInstr::Loop {
-            label,
-            operands,
-            args,
-            results,
-            ..
-        } => RegionOp::Loop {
-            label: *label,
-            operands: operands.clone(),
-            args: args.clone(),
-            body: next()?,
-            results: results.clone(),
-        },
-        MirInstr::Match {
-            results,
-            cases,
-            else_args,
-            ..
-        } => RegionOp::Match {
-            cases: cases
-                .iter()
-                .map(|case| Some((case.args.clone(), next()?)))
-                .collect::<Option<_>>()?,
-            else_args: else_args.clone(),
-            orelse: next()?,
-            results: results.clone(),
-        },
-        MirInstr::Try {
-            label,
-            results,
-            handlers,
-            else_args,
-            orelse,
-            ..
-        } => RegionOp::Try {
-            label: *label,
-            body: next()?,
-            handlers: handlers
-                .iter()
-                .map(|handler| Some((handler.args.clone(), next()?)))
-                .collect::<Option<_>>()?,
-            else_args: else_args.clone(),
-            orelse: match orelse {
-                Some(_) => Some(next()?),
-                None => None,
-            },
-            results: results.clone(),
-        },
-        _ => return None,
-    })
-}
-
-/// The regions of the region op `instruction`, in the order the cursor
-/// names them.
-fn regions(instruction: &MirInstr) -> Vec<&MirBlock> {
-    match instruction {
-        MirInstr::If {
-            then,
-            elifs,
-            orelse,
-            ..
-        } => std::iter::once(&**then)
-            .chain(elifs.iter().flat_map(|elif| [&elif.cond, &elif.then]))
-            .chain(std::iter::once(&**orelse))
-            .collect(),
-        MirInstr::Loop { body, .. } => vec![body],
-        MirInstr::Match { cases, orelse, .. } => cases
-            .iter()
-            .map(|case| &case.body)
-            .chain(std::iter::once(&**orelse))
-            .collect(),
-        MirInstr::Try {
-            body,
-            handlers,
-            orelse,
-            ..
-        } => std::iter::once(&**body)
-            .chain(handlers.iter().map(|handler| &handler.block))
-            .chain(orelse.as_deref())
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// The bytes of the closed scalar or vector `value` in `shape`.

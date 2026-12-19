@@ -457,12 +457,15 @@ Rules:
   by-address slot keeps its pointer even when the pointee is empty: a
   `mut`/`ref` argument (`mut r: R` is a `ptr`), and any memory-only
   argument (`take[E]` at a field-less memory-only `E` takes a `ptr`).
-- An initializer's `out self` receiver (`__init__`, `__copyinit__`,
-  `__moveinit__`) is a pointer to the caller's result storage, a scalar one
-  (a one-lane `SIMD`, a held struct) included: the caller allocates it, and
-  reads a scalar result back after the call. A zero-sized register-passable
-  receiver passes nothing (`R.__init__()` returns `void`), and the
-  constructed value erases.
+- An initializer's `out self` (`__init__`, `__copyinit__`,
+  `__moveinit__`) is its result, as upstream's `out` argument is: an
+  initializer of a register-passable struct that does not raise returns
+  the value (a held one-`Int` struct's `__copyinit__` is `i64 (i64)`, as
+  at the pin), and any other takes the caller's result storage as a
+  trailing pointer parameter after its arguments, which the caller
+  allocates (`FunctionDeclaration::byref_result`). A zero-sized
+  register-passable result passes nothing (`R.__init__()` returns
+  `void`), and the constructed value erases.
 - The synthesized executable wrapper is the plain C `main() -> i32`: it calls
   `mjrt_version`, then the mangled `__toplevel__` (when present), then the
   mangled `main`, then returns 0.

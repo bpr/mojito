@@ -1,7 +1,5 @@
 //! The struct ops of `lower-kgen-to-llvm`, and the `mojito.field_get` and
-//! `mojito.closure_make` gaps, each as the MIR lowering lowers the MIR
-//! form it stands for (`lower/ctors.rs`, `lower/places.rs`,
-//! `lower/closures.rs`), laid out by the native ABI.
+//! `mojito.closure_make` gaps, laid out by the native ABI.
 //!
 //! - `kgen.struct_create` is fresh storage holding each field at its
 //!   offset; a register-passable struct of one field is that field, as
@@ -21,8 +19,7 @@
 //! The variant ops, which share this conversion, are [`variants`]'s.
 //!
 //! `kgen.struct_concat` and `kgen.struct_load_indirect`, which no concrete
-//! program holds, as the MIR lowering lowers neither, stay for the
-//! legality check to name.
+//! program holds, stay for the legality check to name.
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
@@ -122,7 +119,9 @@ pub(super) struct AggregateSite<'a, 'r> {
 }
 
 impl AggregateSite<'_, '_> {
-    /// `kgen.struct_create`, as the MIR lowering's `lower_struct_create`.
+    /// `kgen.struct_create`: its fields stored into fresh storage, a held
+    /// struct's one field cast to its scalar, or an `llvm.undef` for a
+    /// zero-sized struct.
     fn struct_create(&mut self, ctx: &mut Context, fields: &[Value]) -> Result<Value> {
         let result = self.result_type(ctx);
         let ty = self.pass.converter.ty(ctx, result)?;
@@ -153,8 +152,7 @@ impl AggregateSite<'_, '_> {
         }
     }
 
-    /// `kgen.struct_extract`: the literal struct's element at its offset,
-    /// as the MIR lowering's `lower_struct_extract`.
+    /// `kgen.struct_extract`: the literal struct's element at its offset.
     fn struct_extract(&mut self, ctx: &mut Context, operands: &[Value]) -> Result<Value> {
         let [base] = operands else {
             return Err(self.refuse(ctx, "which takes one struct"));
@@ -177,7 +175,7 @@ impl AggregateSite<'_, '_> {
     }
 
     /// `kgen.struct_gep`: the container's address advanced to the field's
-    /// offset, as the MIR lowering's `lower_gep`.
+    /// offset.
     fn struct_gep(&mut self, ctx: &mut Context, operands: &[Value]) -> Result<Value> {
         let [container] = operands else {
             return Err(self.refuse(ctx, "which takes one address"));
@@ -217,8 +215,7 @@ impl AggregateSite<'_, '_> {
         Ok(self.push(ctx, generic))
     }
 
-    /// `mojito.field_get`: the named field of a struct value, as the MIR
-    /// lowering's `lower_get_field`.
+    /// `mojito.field_get`: the named field of a struct value.
     fn field_get(&mut self, ctx: &mut Context, operands: &[Value]) -> Result<Value> {
         let [base] = operands else {
             return Err(self.refuse(ctx, "which takes one struct"));
@@ -257,8 +254,7 @@ impl AggregateSite<'_, '_> {
     }
 
     /// `mojito.closure_make`: the `{ invoke, env }` callable of its callee
-    /// over the captured addresses `captures`, as the MIR lowering's
-    /// `lower_make_closure`.
+    /// over the captured addresses `captures`.
     fn closure_make(&mut self, ctx: &mut Context, captures: &[Value]) -> Result<Value> {
         let Some(callee) =
             Operation::get_op::<ClosureMakeOp>(self.op, ctx).and_then(|make| make.callee(ctx))

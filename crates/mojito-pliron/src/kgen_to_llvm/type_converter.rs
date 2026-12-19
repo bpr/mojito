@@ -1,9 +1,8 @@
-//! Upstream's `POPToLLVMTypeConverter`, built on the MIR lowering's
-//! [`lower_ty`].
+//! Upstream's `POPToLLVMTypeConverter`, built on [`lower_ty`].
 //!
 //! A `kgen`, `pop`, or `lit` type exports to the MIR type it stands for,
-//! which the native ABI lays out (`docs/native-abi.md`), so both lowerings
-//! give every value the same representation
+//! which the native ABI lays out (`docs/native-abi.md`), so every value
+//! takes the representation the native ABI gives its type
 //! (`docs/notes/dialect-lowering.md`, decision 4).
 
 use std::cell::RefCell;
@@ -145,8 +144,8 @@ impl TypeConverter {
     }
 
     /// The LLVM type of a value of the dialect type `ty` in the function
-    /// `function`: a scalar's own, a pointer to an aggregate's storage, as
-    /// the MIR lowering holds an aggregate register, and the empty struct
+    /// `function`: a scalar's own, a pointer to an aggregate's storage,
+    /// which holds an aggregate value, and the empty struct
     /// for a zero-sized type, which upstream's signature conversion drops
     /// ([`is_empty`]). An LLVM type is its own, as MLIR's
     /// `LLVMTypeConverter` keeps an LLVM-compatible type.

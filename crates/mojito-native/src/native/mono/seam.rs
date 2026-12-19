@@ -1,16 +1,16 @@
 //! What the elaborator over `kgen.generator` ops (`native::elaborate`)
 //! asks of the specializer beside its worklist: an instance begun and
-//! settled outside [`Specializer::materialize`], each parameter use of a
-//! cloned body closed under the instance, and a direct call bound and its
-//! instance demanded from the facts a `kgen.call` holds.
+//! settled ([`Specializer::begin`], [`Specializer::settle`]), each
+//! parameter use of a cloned body closed under the instance, and a direct
+//! call bound and its instance demanded from the facts a `kgen.call` holds.
 //!
-//! Each use is closed by the code `mono` closes it with, as upstream's
-//! elaborator has one evaluator (`IREvaluator::concretizeParameterExpr`)
-//! for every op it processes. A compile-time application a closing meets
-//! runs on `mono`'s evaluator (`demand_application`), over a fragment whose
-//! instances the elaborator builds: in its run ([`Specializer::elaborating`])
-//! a member of the fragment it has not built blocks the closing
-//! ([`Blocker`]), as upstream's `getConcreteFunction` answers null for a
+//! Every use is closed by the one substitution and evaluator here, as
+//! upstream's elaborator has one evaluator
+//! (`IREvaluator::concretizeParameterExpr`) for every op it processes. A
+//! compile-time application a closing meets runs on the specializer's
+//! evaluator (`demand_application`), over a fragment whose instances the
+//! elaborator builds: a member of the fragment it has not built blocks the
+//! closing ([`Blocker`]), as upstream's `getConcreteFunction` answers null for a
 //! callee not built yet and registers a blocker, and so does a fragment
 //! whose members are all built but not yet loaded, which the elaborator
 //! loads from clones of its own instances, as upstream's interpreter
@@ -28,19 +28,6 @@ use super::*;
 use mojito_checked::checked::ComptimeSequence;
 use mojito_mir::mir::MirWitness;
 use mojito_types::types::{FieldIndex, LaneMask, VariantIndex};
-
-/// Who builds the instances a compile-time application's fragment runs
-/// ([`Specializer::elaborating`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::native) enum Builder {
-    /// `mono`: each pending member of the fragment's closure is
-    /// materialized on demand.
-    #[default]
-    Mono,
-    /// The elaborator over the dialects: a member it has not built, or a
-    /// fragment it has not loaded, blocks the demand ([`Blocker`]).
-    Elaborator,
-}
 
 /// What a closing needs of the elaborator before it is closed again, as
 /// upstream's evaluator registers a blocker when a callee it would
@@ -176,7 +163,7 @@ pub(in crate::native) struct StorageDestroy {
     pub(in crate::native) element: Ty,
 }
 
-/// The ops `mono` writes in place of a site it writes by its parts: a
+/// The ops written in place of a site written by its parts: a
 /// [`StorageDestroy`]'s, each part's destroy lowered to its destructor's
 /// call, or a [`StorageCopy`]'s, each payload's `variant.copy` naming its
 /// copy constructor.
@@ -191,9 +178,9 @@ pub(in crate::native) struct ByParts {
 }
 
 /// One copy of `Variant` storage naming no constructor whose copy runs
-/// code, which `mono` writes as the copies of its alternatives' payloads
-/// (`expand_by_type_copies`), as the elaborator holds it for
-/// [`Specializer::copy_storage_by_parts`].
+/// code, written as the copies of its alternatives' payloads
+/// ([`mojito_mir::mir::expand_by_type_copies`]), as the elaborator holds
+/// it for [`Specializer::copy_storage_by_parts`].
 pub(in crate::native) struct StorageCopy {
     /// The register copied, and its type.
     pub(in crate::native) source: (Reg, Ty),
@@ -202,7 +189,7 @@ pub(in crate::native) struct StorageCopy {
 }
 
 /// Whether an operator over a `ty` operand, a reference's referent
-/// included, is its operator method's call, as `mono` rewrites it.
+/// included, is its operator method's call.
 pub(in crate::native) fn calls_operator_method(ty: &Ty) -> bool {
     declared_operator_receiver(peel_refs(ty))
 }
@@ -215,18 +202,8 @@ impl InstanceKey {
 }
 
 impl Specializer<'_> {
-    /// The specializer the elaborator over the dialects runs: the instances
-    /// a compile-time application's fragment runs are the elaborator's
-    /// ([`Builder::Elaborator`]), never materialized by `mono`.
-    #[must_use]
-    pub(in crate::native) const fn elaborating(mut self) -> Self {
-        self.builder = Builder::Elaborator;
-        self
-    }
-
     /// Save the scratch state of the instance being built, whose closing
-    /// blocked, while the elaborator builds another, as `mono` saves it
-    /// around a demand's materializations.
+    /// blocked, while the elaborator builds another.
     pub(in crate::native) fn suspend(&mut self) -> Suspended {
         Suspended(self.take_frame())
     }
@@ -237,9 +214,8 @@ impl Specializer<'_> {
     }
 
     /// Enter the demand of the instance `application`, whose fragment the
-    /// elaborator builds the members of, as `mono` enters it around its
-    /// closure's materialization: a demand on it from within is a cycle in
-    /// the parameter domain.
+    /// elaborator builds the members of: a demand on it from within is a
+    /// cycle in the parameter domain.
     pub(in crate::native) fn enter_demand(&mut self, application: &str) {
         self.demand_stack.push(application.to_string());
     }
@@ -287,10 +263,21 @@ impl Specializer<'_> {
         (self.vm.output(), self.vm.stderr())
     }
 
-    /// Begin the instance `key` outside [`Self::materialize`]: it is
-    /// active, the calls bound in it bind under `bindings`, and the
-    /// instances they demand are its references. Answers the bindings its
-    /// body substitutes under, as `materialize` substitutes it.
+    /// Every imported package function the elaboration looked up, in
+    /// package order.
+    pub(in crate::native) fn imported(&self) -> Vec<String> {
+        self.functions.imported()
+    }
+
+    /// What the elaboration multiplied, counted over `program`, its
+    /// output.
+    pub(in crate::native) fn counts(&self, program: &MirProgram) -> ElaborationCounts {
+        super::specializer::elaboration_counts(&self.instances, &self.functions, program)
+    }
+
+    /// Begin the instance `key`: it is active, the calls bound in it bind
+    /// under `bindings`, and the instances they demand are its references.
+    /// Answers the bindings its body substitutes under.
     pub(in crate::native) fn begin(&mut self, key: &InstanceKey, bindings: &Bindings) -> Bindings {
         let index = self.instance_index[key];
         self.states[index] = InstanceState::Active;
@@ -322,7 +309,7 @@ impl Specializer<'_> {
 
     /// Whether reading `field` of a `receiver` into a `dest` reads a value
     /// parameter of the receiver's struct, which the instance's constant
-    /// answers, as `mono`'s `field.get` rewrite folds it.
+    /// answers.
     pub(in crate::native) fn reads_value_parameter(
         &self,
         receiver: &Ty,
@@ -335,8 +322,8 @@ impl Specializer<'_> {
     /// The generator the instance of `template` that `bindings` carry is
     /// of when it is the one without its unused arguments, upstream's
     /// `_REMOVED_ARG` clone, which the program and its package do not hold:
-    /// its body and declaration without those arguments, as `mono`
-    /// instantiates them ([`mojito_mir::mir::without_removed_arguments`]).
+    /// its body and declaration without those arguments
+    /// ([`mojito_mir::mir::without_removed_arguments`]).
     /// `None` for an instance of the full generator.
     pub(in crate::native) fn reduced_generator(
         &self,
@@ -360,8 +347,7 @@ impl Specializer<'_> {
         self.declarations.get(name)
     }
 
-    /// Record `declaration`, the declaration of the instance `name`, as
-    /// `mono` declares a materialized instance.
+    /// Record `declaration`, the declaration of the instance `name`.
     pub(in crate::native) fn declare_instance(
         &mut self,
         name: &str,
@@ -374,15 +360,15 @@ impl Specializer<'_> {
         }
     }
 
-    /// Check `function`, the instance `name` of `template` exported, as
-    /// `mono` checks an instance it materialized: a reached atomic op whose
+    /// Check `function`, the instance `name` of `template` exported: a
+    /// reached atomic op whose
     /// ordering it refuses fails the instance ([`atomic_failure`]), and so
     /// does a finding of the verifier's concrete mode
     /// ([`ensure_concrete_function`]).
     ///
     /// # Errors
     ///
-    /// The failure `mono` raises for the instance.
+    /// The instance's failure.
     pub(in crate::native) fn check_instance(
         &self,
         template: &str,
@@ -401,12 +387,12 @@ impl Specializer<'_> {
         ensure_concrete_function(template, name, (function, self.instance_signature(name)))
     }
 
-    /// Admit `program`, the elaborated program exported, as `mono` admits
-    /// its output: the verifier's concrete mode finds nothing in it.
+    /// Admit `program`, the elaborated program exported: the verifier's
+    /// concrete mode finds nothing in it.
     ///
     /// # Errors
     ///
-    /// The verifier's findings, as `mono` reports them.
+    /// The verifier's findings.
     pub(in crate::native) fn verified_output(
         program: MirProgram,
     ) -> Result<ConcreteMir, MonoError> {
@@ -415,15 +401,14 @@ impl Specializer<'_> {
 
     /// Declare each struct instance the signature of the instance `name` of
     /// `owner` and `types`, the types its body holds, reach
-    /// ([`Self::discover_struct_types`]), as `mono` discovers a
-    /// materialized instance's structs. A discovery a blocker stopped
+    /// ([`Self::discover_struct_stack`]). A discovery a blocker stopped
     /// resumes where it stopped when it is closed again. The types are
     /// the instance's for the lifecycle members a fragment holding it
-    /// runs, as `mono` reads a materialized body's.
+    /// runs.
     ///
     /// # Errors
     ///
-    /// A struct instance whose layout fails, as `mono` fails it.
+    /// A struct instance whose layout fails.
     pub(in crate::native) fn discover_instance_structs(
         &mut self,
         owner: &str,
@@ -458,8 +443,7 @@ impl Specializer<'_> {
     }
 
     /// Enqueue the members an instance of `owner` runs without naming
-    /// them, as `mono` demands an instance's before it names its sites
-    /// ([`Self::enqueue_lifecycle_demands`]): the destructor of each struct
+    /// them ([`Self::enqueue_lifecycle_demands`]): the destructor of each struct
     /// `torn_down` reaches, the copy constructor of each `copied` reaches,
     /// and the move constructor of each `moved` reaches, each closed over
     /// the fields of a struct recording none. `types` are the types the
@@ -467,7 +451,7 @@ impl Specializer<'_> {
     ///
     /// # Errors
     ///
-    /// A member's binding failure, as `mono` raises it.
+    /// A member's binding failure.
     pub(in crate::native) fn demand_lifecycle_members(
         &mut self,
         owner: &str,
@@ -516,20 +500,18 @@ impl Specializer<'_> {
         self.enqueue_lifecycle_demands(owner, destroyed, relocated, types)
     }
 
-    /// The struct instances declared so far, in declaration order, as
-    /// `mono`'s output declares them.
+    /// The struct instances declared so far, in declaration order.
     pub(in crate::native) fn output_structs(&self) -> &[MirStructDeclaration] {
         &self.output_structs
     }
 
     /// The `member` (`__copyinit__`, `__moveinit__`, or `__deinit__`)
     /// instance of the struct instance `ty` a site in an instance of
-    /// `owner` runs, demanded, as `mono` names a lifecycle site's call;
-    /// `None` when `ty` names none.
+    /// `owner` runs, demanded; `None` when `ty` names none.
     ///
     /// # Errors
     ///
-    /// The member's binding failure, as `mono` raises it.
+    /// The member's binding failure.
     pub(in crate::native) fn lifecycle_member(
         &mut self,
         owner: &str,
@@ -539,8 +521,8 @@ impl Specializer<'_> {
         self.closing(|this| this.lifecycle_instance(owner, ty, member))
     }
 
-    /// Whether copying a value of `ty` runs no code in an instance, as
-    /// `mono` forwards a copy naming no constructor.
+    /// Whether copying a value of `ty` runs no code in an instance, so a
+    /// copy naming no constructor forwards its value.
     pub(in crate::native) fn copy_runs_no_code(&self, ty: &Ty) -> bool {
         self.instance_copy_runs_no_code(ty)
     }
@@ -558,8 +540,8 @@ impl Specializer<'_> {
     }
 
     /// What a destroy of an `element` naming `destructor`, or none, lowers
-    /// to in an instance, by the judge `mono` lowers an instance's
-    /// consuming loads with ([`mojito_mir::mir::destroy_lowering`]).
+    /// to in an instance, by the judge of an instance's consuming loads
+    /// ([`mojito_mir::mir::destroy_lowering`]).
     pub(in crate::native) fn destroy_lowering(
         &self,
         element: &Ty,
@@ -585,7 +567,7 @@ impl Specializer<'_> {
     }
 
     /// The base bindings an instance's own declaration substitutes under,
-    /// with the layout and application answers `materialize` gives it.
+    /// with the specializer's layout and application answers.
     pub(in crate::native) fn instance_bindings(&self, bindings: &Bindings) -> Bindings {
         Bindings {
             layout: self.layout_oracle(),
@@ -596,13 +578,11 @@ impl Specializer<'_> {
 
     /// Bind the direct call of `callee` in the instance of `owner` begun
     /// ([`Self::begin`]) from what the call holds, and demand the instance
-    /// it names, as `mono`'s `call` rewrite does: its receiver, its
-    /// compile-time arguments, the arguments the checker solved, and the
-    /// receiver a static call spells.
+    /// it names: its receiver, its compile-time arguments, the arguments
+    /// the checker solved, and the receiver a static call spells.
     ///
     /// A binding whose compile-time application blocks demands nothing
-    /// ([`DirectBinding::Blocked`]); every other failure is the error
-    /// `mono` raises.
+    /// ([`DirectBinding::Blocked`]); every other failure is an error.
     pub(in crate::native) fn bind_direct_call(
         &mut self,
         owner: &str,
@@ -643,8 +623,8 @@ impl Specializer<'_> {
     }
 
     /// Bind the direct call of `callee`, a body nested in `owner`'s
-    /// `comptime for` region, in the clone `iteration` binds, as `mono`
-    /// names each region copy's call ([`Self::region_reference`]): the
+    /// `comptime for` region, in the clone `iteration` binds
+    /// ([`Self::region_reference`]): the
     /// instance of a body of no parameters of its own, `reduced` when the
     /// call stops passing its unused arguments, or a generic body's
     /// generator under the copy, bound from `facts`
@@ -679,8 +659,8 @@ impl Specializer<'_> {
     }
 
     /// Bind the direct call of the nested body `callee` a `def(...)`
-    /// bound's `__call__` on its inflated function type makes in `owner`,
-    /// as `mono`'s `call` rewrite binds it: its leading solved arguments,
+    /// bound's `__call__` on its inflated function type makes in `owner`:
+    /// its leading solved arguments,
     /// over the view of its declared list its generator scope binds, apply
     /// its generator to the instance it is declared in
     /// ([`Self::apply_nested_generator`]), and the call binds that
@@ -689,7 +669,7 @@ impl Specializer<'_> {
     /// # Errors
     ///
     /// A callee binding fewer arguments than its enclosing binders, or a
-    /// binding that fails, as `mono` raises them.
+    /// binding that fails.
     pub(in crate::native) fn bind_nested_bound_call(
         &mut self,
         owner: &str,
@@ -720,7 +700,7 @@ impl Specializer<'_> {
     }
 
     /// Name the instances the function value `instruction` of `owner` names
-    /// in the clone `iteration` binds, as `mono` names it: a body nested in
+    /// in the clone `iteration` binds: a body nested in
     /// a `comptime for` region under the copy's iteration
     /// ([`Self::region_reference`]), then a body nested in `owner` under
     /// its instance ([`Self::name_nested_value`]), then a generic
@@ -729,12 +709,11 @@ impl Specializer<'_> {
     /// constant's symbols ([`Self::name_reached_value`]). `reg_types` types
     /// its result. Answers the instruction renamed, each instance it now
     /// names, and the body a call through a closure's or a function
-    /// constant's value calls: its symbol before the instance is named,
-    /// which `mono`'s `callable_targets` reads before its walk names it.
+    /// constant's value calls: its symbol before the instance is named.
     ///
     /// # Errors
     ///
-    /// A binding that fails, as `mono` raises it.
+    /// A binding that fails.
     pub(in crate::native) fn name_value(
         &mut self,
         owner: &str,
@@ -797,13 +776,12 @@ impl Specializer<'_> {
     /// Bind the call in an instance of `owner` through a value naming the
     /// known body `callable`, whose function type declares `contract`, from
     /// its closed `facts` ([`Self::close_indirect_facts`]) and demand the
-    /// instance it names, as `mono`'s `CallIndirect` rewrite does
-    /// ([`Self::bind_known_callee`]); `receiver` types the receiver operand
-    /// the callee binds.
+    /// instance it names ([`Self::bind_known_callee`]); `receiver` types
+    /// the receiver operand the callee binds.
     ///
     /// # Errors
     ///
-    /// A binding that fails, as `mono` raises it.
+    /// A binding that fails.
     pub(in crate::native) fn bind_indirect_call(
         &mut self,
         owner: &str,
@@ -829,15 +807,15 @@ impl Specializer<'_> {
     }
 
     /// Bind the method call `site` in the instance of `owner` from its
-    /// closed `facts` and demand the instance it names, as `mono`'s method
-    /// call rewrite does ([`Self::resolve_method_call`]); `None` inside for
-    /// a call `mono` leaves a method call, on a receiver of no nominal
-    /// type or of a method with no body.
+    /// closed `facts` and demand the instance it names
+    /// ([`Self::resolve_method_call`]); `None` inside for a call that stays
+    /// a method call, on a receiver of no nominal type or of a method with
+    /// no body.
     ///
     /// # Errors
     ///
     /// A receiver whose struct records no witness for the requirement, or
-    /// a binding that fails, as `mono` raises them.
+    /// a binding that fails.
     pub(in crate::native) fn bind_method_call(
         &mut self,
         owner: &str,
@@ -853,9 +831,8 @@ impl Specializer<'_> {
         })
     }
 
-    /// `ty` closed under the instance `bindings` stand for, as `mono`
-    /// substitutes every type a body holds: each conformance it asks
-    /// answered, then substituted.
+    /// `ty` closed under the instance `bindings` stand for: each
+    /// conformance it asks answered, then substituted.
     ///
     /// # Errors
     ///
@@ -875,9 +852,9 @@ impl Specializer<'_> {
     }
 
     /// The parameter constant `value` of `template`, read at the type `ty`,
-    /// closed under the instance `bindings` stand for, as `mono` answers
-    /// it: `None` inside when the instance leaves it open. `ty` is closed
-    /// first, as `mono` substitutes the register's type.
+    /// closed under the instance `bindings` stand for: `None` inside when
+    /// the instance leaves it open. `ty` is closed first
+    /// ([`Self::close_type`]).
     ///
     /// # Errors
     ///
@@ -890,8 +867,8 @@ impl Specializer<'_> {
         bindings: &Bindings,
         ty: Option<&Ty>,
     ) -> Result<Closed<Option<Const>>, MonoError> {
-        // The type is the register's, which `mono`'s body substitution
-        // closes, answering what it applies; the value is closed past it.
+        // The type is the register's, closed answering what it applies;
+        // the value is closed past it.
         let ty = match ty
             .map(|ty| self.close_type(template, ty, bindings))
             .transpose()?
@@ -910,7 +887,7 @@ impl Specializer<'_> {
     }
 
     /// The declaration of the instance `name` of `template` from the
-    /// template's `declaration` under `bindings`, as `mono` declares it.
+    /// template's `declaration` under `bindings`.
     ///
     /// # Errors
     ///
@@ -929,8 +906,8 @@ impl Specializer<'_> {
     }
 
     /// The property `constant` of an op in `template`, closed under the
-    /// instance `bindings` stand for, as `mono` closes an op's index,
-    /// fast-math flags, ordering, scope, or intrinsic name.
+    /// instance `bindings` stand for: an op's index, fast-math flags,
+    /// ordering, scope, or intrinsic name.
     ///
     /// # Errors
     ///
@@ -950,7 +927,7 @@ impl Specializer<'_> {
     }
 
     /// The field or alternative index `index` of an op in the instance
-    /// `bindings` stand for, as `mono` closes a `kgen.struct_gep`'s or a
+    /// `bindings` stand for, a `kgen.struct_gep`'s or a
     /// `pop.variant_bitcast`'s: `None` inside when the instance leaves it
     /// open.
     ///
@@ -975,14 +952,14 @@ impl Specializer<'_> {
     }
 
     /// The alternative index `index` of a variant op in the instance
-    /// `bindings` stand for, as `mono` closes a `variant.make`'s, a
-    /// `variant.is`'s, or a `pop.variant_bitcast`'s: a
+    /// `bindings` stand for, a `variant.make`'s, a `variant.is`'s, or a
+    /// `pop.variant_bitcast`'s: a
     /// `_get_type_index[T, *Ts]()` is `T`'s position in the bound pack.
     /// `None` inside when the instance leaves it open.
     ///
     /// # Errors
     ///
-    /// A `T` the pack lacks, `constraint failed`, as `mono` fails it.
+    /// A `T` the pack lacks, `constraint failed`.
     pub(in crate::native) fn close_variant_index(
         &mut self,
         template: &str,
@@ -1001,8 +978,8 @@ impl Specializer<'_> {
     }
 
     /// Check the two-operand shuffle of `template`'s instance yielding a
-    /// `dest`, of `value`'s width, gathering `lanes`, as `mono` checks it
-    /// once the instance's types are concrete.
+    /// `dest`, of `value`'s width, gathering `lanes`, once the instance's
+    /// types are concrete.
     pub(in crate::native) fn check_shuffle(
         &self,
         template: &str,
@@ -1015,8 +992,7 @@ impl Specializer<'_> {
     }
 
     /// Check the `pop.array.{op}` of `template`'s instance reading `array`
-    /// at `index`, as `mono` checks it once the instance's types are
-    /// concrete.
+    /// at `index`, once the instance's types are concrete.
     pub(in crate::native) fn check_array_index(
         &self,
         template: &str,
@@ -1029,8 +1005,7 @@ impl Specializer<'_> {
     }
 
     /// The lanes of a `pop.simd_shuffle`'s `mask` in `template`, closed
-    /// under the instance `bindings` stand for, as `mono` closes a lane
-    /// mask: `None` inside when the instance leaves it open.
+    /// under the instance `bindings` stand for: `None` inside when the instance leaves it open.
     ///
     /// # Errors
     ///
@@ -1065,16 +1040,16 @@ impl Specializer<'_> {
         Ok(Closed::Value(lanes))
     }
 
-    /// The run-time construction `mono` builds in place of the closed
+    /// The run-time construction built in place of the closed
     /// constant `k` of `template`'s instance, read into `dest` at the type
     /// `ty`: a reflected name list read at an `Array` is the list-literal
     /// initializer over its names ([`array_display_construction`]).
     /// `None` for a constant read as a constant.
     ///
-    /// The construction's registers count from `first_register`, as `mono`
-    /// mints them past the instance's own. Each call it makes is bound
-    /// under `bindings` and its instance demanded, as `mono`'s call
-    /// rewrite binds it ([`Self::bind_direct_call`]), with the constants
+    /// The construction's registers count from `first_register`, past the
+    /// instance's own. Each call it makes is bound under `bindings` and its
+    /// instance demanded, as a direct call is ([`Self::bind_direct_call`]),
+    /// with the constants
     /// the construction reads into its compile-time arguments; it keeps
     /// its template's callee, which the elaborator renames once its ops
     /// are imported, and the constants only those arguments read are
@@ -1082,7 +1057,7 @@ impl Specializer<'_> {
     ///
     /// # Errors
     ///
-    /// A construction `mono` fails, or a call that does not bind.
+    /// A construction that fails, or a call that does not bind.
     pub(in crate::native) fn construct_constant(
         &mut self,
         template: &str,
@@ -1133,15 +1108,15 @@ impl Specializer<'_> {
         bound.map(Some)
     }
 
-    /// The construction `mono` folds the initializer witness call `site`
+    /// The construction the initializer witness call `site`
     /// of `template`'s instance into once `bindings` close its type
     /// ([`mojito_mir::mir::construct_initializer`]), as a fragment whose
     /// body defines the call's result: a scalar's zero, the member call
     /// its conformance records, or a value copy, reading an addressed
     /// source first. `None` inside while the call stays open.
     ///
-    /// The register types are the body's, as `mono` folds before it
-    /// substitutes them, and a read takes `site.first_register`.
+    /// The register types are the body's, and a read takes
+    /// `site.first_register`.
     ///
     /// # Errors
     ///
@@ -1188,19 +1163,18 @@ impl Specializer<'_> {
         })
     }
 
-    /// The ops `mono` writes in place of each destroy of `sites`, in the
-    /// MIR order of an instance of `owner`, that it destroys by its parts
+    /// The ops written in place of each destroy of `sites`, in the MIR
+    /// order of an instance of `owner`, that destroys by its parts
     /// ([`mojito_mir::mir::destroy_storage_by_parts`]), each part's
     /// destructor demanded; `None` for a site one of whose parts names
-    /// nothing, which `mono` leaves in place.
+    /// nothing, which stays in place.
     ///
-    /// The registers count from `first_register` in `mono`'s order: every
-    /// site's expansion, then every part's destroy lowered
-    /// (`lower_instance_consumes`).
+    /// The registers count from `first_register`: every site's expansion,
+    /// then every part's destroy lowered (`lower_instance_consumes`).
     ///
     /// # Errors
     ///
-    /// A destructor's binding failure, as `mono` raises it.
+    /// A destructor's binding failure.
     pub(in crate::native) fn destroy_storage_by_parts(
         &mut self,
         owner: &str,
@@ -1221,17 +1195,17 @@ impl Specializer<'_> {
         ))
     }
 
-    /// The ops `mono` writes in place of each copy of `sites`, in the MIR
-    /// order of an instance of `owner`
+    /// The ops written in place of each copy of `sites`, in the MIR order
+    /// of an instance of `owner`
     /// ([`mojito_mir::mir::copy_storage_by_parts`]), each alternative's
     /// copy constructor demanded and named by its `variant.copy`; `None`
-    /// for a site one of whose alternatives names nothing, which `mono`
-    /// leaves in place. Each fragment defines the site's `dest`, and its
-    /// registers count from `first_register` in `mono`'s order.
+    /// for a site one of whose alternatives names nothing, which stays in
+    /// place. Each fragment defines the site's `dest`, and its registers
+    /// count from `first_register`.
     ///
     /// # Errors
     ///
-    /// A copy constructor's binding failure, as `mono` raises it.
+    /// A copy constructor's binding failure.
     pub(in crate::native) fn copy_storage_by_parts(
         &mut self,
         owner: &str,
@@ -1252,7 +1226,7 @@ impl Specializer<'_> {
     }
 
     /// The failure of an initializer witness call of `witness` that
-    /// `template`'s instance left unfolded, as `mono` fails it.
+    /// `template`'s instance left unfolded.
     pub(in crate::native) fn unconstructed(template: &str, witness: &MirWitness) -> MonoError {
         MonoError {
             function: Some(template.to_string()),
@@ -1262,7 +1236,7 @@ impl Specializer<'_> {
 
     /// Check the call of the closed LLVM intrinsic `intrinsic` in
     /// `template`'s instance, with its result and operand types when they
-    /// export, as `mono` checks one.
+    /// export.
     ///
     /// # Errors
     ///
@@ -1277,13 +1251,13 @@ impl Specializer<'_> {
     }
 
     /// Decide the `comptime assert` of `template` whose condition is
-    /// `cond`, under the instance `bindings` stand for, as `mono` decides
-    /// it: `Value(())` when it holds.
+    /// `cond`, under the instance `bindings` stand for: `Value(())` when it
+    /// holds.
     ///
     /// # Errors
     ///
-    /// A failed assertion, `constraint failed: MESSAGE`, as `mono` reports
-    /// it, with `message` closed; a condition the instance does not decide.
+    /// A failed assertion, `constraint failed: MESSAGE`, with `message`
+    /// closed; a condition the instance does not decide.
     pub(in crate::native) fn decide_assertion(
         &mut self,
         template: &str,
@@ -1316,8 +1290,8 @@ impl Specializer<'_> {
     }
 
     /// The arm of the `comptime if` of `template` whose conditions are
-    /// `conds` that the instance `bindings` stand for takes, as `mono`
-    /// decides it ([`Specializer::decide_comptime_op`]): the first whose
+    /// `conds` that the instance `bindings` stand for takes, each condition
+    /// tested by [`Specializer::decide_comptime_test`]: the first whose
     /// condition holds, `None` for the `else`. A condition past the one
     /// that holds is never decided.
     ///
@@ -1342,13 +1316,13 @@ impl Specializer<'_> {
     }
 
     /// The iterators the `comptime for` of `template` binding `binder` over
-    /// `source` steps to under the instance `bindings` stand for, as
-    /// `mono`'s unroll steps them ([`Specializer::trip_elements`]): each
-    /// iterator its `has_next` test accepts, then the exhausted one.
+    /// `source` steps to under the instance `bindings` stand for
+    /// ([`Specializer::trip_elements`]): each iterator its `has_next` test
+    /// accepts, then the exhausted one.
     ///
     /// A trip a blocker stops gives back the unroll fuel it spent, so the
-    /// trip stepped again once the blocker is answered spends what `mono`'s
-    /// one trip spends; the applications it ran stay answered.
+    /// trip stepped again once the blocker is answered spends what one
+    /// unblocked trip spends; the applications it ran stay answered.
     ///
     /// # Errors
     ///
@@ -1373,7 +1347,8 @@ impl Specializer<'_> {
     }
 
     /// `bindings` with the `comptime for` binder `binder` bound to one
-    /// iteration's `iterator`, as `mono` binds each clone of the body.
+    /// iteration's `iterator`, the bindings of that iteration's clone of
+    /// the body.
     pub(in crate::native) fn iteration_bindings(
         bindings: &Bindings,
         binder: &ParamRef,
@@ -1385,8 +1360,8 @@ impl Specializer<'_> {
     }
 
     /// Run the element application `element` of the `comptime for` of
-    /// `template` under one iteration's bindings, as `mono` answers it
-    /// before a clone that takes the suite reads it
+    /// `template` under one iteration's bindings, before a clone that
+    /// takes the suite reads it
     /// ([`Specializer::answer_element`]).
     ///
     /// # Errors
@@ -1402,15 +1377,15 @@ impl Specializer<'_> {
         self.closing(|this| this.answer_element(template, element, &iteration))
     }
 
-    /// Whether `mono` builds the closed constant `k`, read at the type
-    /// `ty`, at run time ([`Self::construct_constant`]).
+    /// Whether the closed constant `k`, read at the type `ty`, is built at
+    /// run time ([`Self::construct_constant`]).
     pub(in crate::native) fn constructs_constant(k: &Const, ty: &Ty) -> bool {
         constructed_parameter_constant(k, ty).is_some()
     }
 
     /// The facts of a direct call of `callee` in `template` closed under
-    /// the instance `bindings` stand for, as `mono` closes a call before
-    /// binding it: each argument binding a parameter `callee` removed that
+    /// the instance `bindings` stand for, before the call binds: each
+    /// argument binding a parameter `callee` removed that
     /// has no value erased, each type substituted, each solved argument and
     /// each compile-time argument closed, its conformance queries answered.
     ///
@@ -1438,10 +1413,9 @@ impl Specializer<'_> {
     }
 
     /// The facts of a call through a function value in `template` closed
-    /// under the instance `bindings` stand for, as `mono` closes them
-    /// before binding: as [`Self::close_call_facts`] closes a direct call's,
-    /// but erasing no argument, since `mono` erases none of an indirect
-    /// call's.
+    /// under the instance `bindings` stand for, before the call binds: as
+    /// [`Self::close_call_facts`] closes a direct call's, but erasing no
+    /// argument, since an indirect call's arguments are never erased.
     ///
     /// # Errors
     ///
@@ -1460,7 +1434,7 @@ impl Specializer<'_> {
     /// instance `bindings` stand for, as [`Self::close_call_facts`] closes a
     /// direct call's, except that the arguments erased are those binding a
     /// parameter the symbol the call resolved removed, by the parameters
-    /// the call declares, as `mono` erases a method call's.
+    /// the call declares.
     ///
     /// # Errors
     ///
@@ -1487,12 +1461,9 @@ impl Specializer<'_> {
 
     /// The blocker the member at `index` of the fragment of the application
     /// of `application` raises in the elaborator's run: a pending instance
-    /// it has not built, and one it refused. `None` in `mono`'s own run, and
-    /// for a member the fragment can hold.
+    /// it has not built, and one it refused. `None` for a member the
+    /// fragment can hold.
     pub(super) fn closure_blocker(&self, application: &str, index: usize) -> Option<Blocker> {
-        if self.builder != Builder::Elaborator {
-            return None;
-        }
         let instance = &self.instances[index].1;
         Some(match self.states[index] {
             InstanceState::Pending => {
@@ -1536,12 +1507,10 @@ impl Specializer<'_> {
         )
     }
 
-    /// `close`, as a substitution of `mono`'s body pass runs it: until no
-    /// compile-time application it met is left unanswered, each demanded
-    /// under `template`'s instance `bindings` and `close` run again
-    /// ([`Self::answer_pending`]), as `materialize` substitutes a body
-    /// again; or until the elaborator must answer a blocker first
-    /// ([`Self::closing`]).
+    /// `close`, run until no compile-time application it met is left
+    /// unanswered, each demanded under `template`'s instance `bindings` and
+    /// `close` run again ([`Self::answer_pending`]); or until the elaborator
+    /// must answer a blocker first ([`Self::closing`]).
     ///
     /// # Errors
     ///
@@ -1555,9 +1524,9 @@ impl Specializer<'_> {
         self.closing_answering(Some((template, bindings)), close)
     }
 
-    /// `close`, as `mono`'s code past its body's substitution runs it: an
-    /// application a substitution in it meets with no value is left, as
-    /// `mono` leaves it, unless the code answers it itself (`answering`).
+    /// `close`, run once: an application a substitution in it meets with
+    /// no value is left unanswered, unless the code answers it itself
+    /// (`answering`).
     /// A blocker its demands met ([`Closed::Blocked`]) drops what `close`
     /// made, a wrong value a caller made of the blocked demand's failure
     /// among it, for the elaborator to answer first.
@@ -1606,7 +1575,7 @@ impl Specializer<'_> {
 }
 
 /// `ty` with each conformance it asks answered by `conforms`, then
-/// substituted by `bindings`, as `mono`'s substitution closes a type.
+/// substituted by `bindings`.
 fn close_ty(ty: &Ty, bindings: &Bindings, conforms: &ConformsAnswer<'_>) -> Result<Ty, MonoError> {
     substitute_ty(&answer_type_conformances(ty, conforms)?, bindings)
 }
@@ -1680,12 +1649,6 @@ impl Specializer<'_> {
         })
     }
 
-    /// Bind each call the construction `fragment` makes in `template`'s
-    /// instance, as `mono`'s call rewrite binds a direct call, each call
-    /// keeping its template callee and losing its compile-time arguments,
-    /// then erase the constants only the registers `arguments` read: the
-    /// construction built, or the first call that binds as no call the
-    /// elaborator makes.
     /// `fragment`, a destroy by its parts, with each call naming its
     /// destructor instance's template, as a body's import signs it, and
     /// the instances in walk order.

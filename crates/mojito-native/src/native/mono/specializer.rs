@@ -1,22 +1,23 @@
-//! The specialization driver: the worklist, instance naming and
-//! materialization, block rewriting, and struct discovery.
+//! The specializer's core: the worklist and instance naming, the
+//! arguments a generator removed, compile-time applications and the
+//! fragments they run in, compile-time tests and closed properties,
+//! function values named at their instances, struct discovery, and the
+//! lifecycle members and by-parts expansions an instance demands.
 
-use super::method_call::MethodCallSite;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_hir::hir::VarId;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::ParamOp;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_vm::runtime::RuntimeError;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 impl<'a> Specializer<'a> {
-    /// The elaborator of `source`: `mono`'s own, and the worklist,
-    /// instance keys and names, and call binding the elaborator over
-    /// `kgen.generator` ops shares (`native::elaborate`).
+    /// The specializer of `source`: the worklist, instance keys and names,
+    /// and call binding the elaborator over `kgen.generator` ops
+    /// (`native::elaborate`) runs on.
     pub(in crate::native) fn new(source: &'a MirProgram, target: Option<&'a NativeTarget>) -> Self {
         Self {
             source,
@@ -65,8 +66,6 @@ impl<'a> Specializer<'a> {
             fuel: mojito_vm::crossing::CTFE_FUEL,
             vm: Backend::compile_time(target.cloned()),
             discovered_types: HashSet::new(),
-            output_functions: Vec::new(),
-            output_positions: HashMap::new(),
             output_function_decls: Vec::new(),
             output_decl_positions: HashMap::new(),
             output_structs: Vec::new(),
@@ -79,10 +78,8 @@ impl<'a> Specializer<'a> {
             callable_targets: HashMap::new(),
             closure_captures: HashMap::new(),
             enclosing: Bindings::default(),
-            unreached_failures: HashMap::new(),
             lowered_body: false,
             nested_generators: HashMap::new(),
-            builder: seam::Builder::Mono,
             blocked: None,
             discoveries: HashMap::new(),
             unroll_spent: 0,
@@ -104,89 +101,6 @@ impl<'a> Specializer<'a> {
             functions: &self.declarations,
             structs: &self.structs,
         }
-    }
-
-    pub(super) fn run(mut self, entries: &[String]) -> Result<SpecializedProgram, MonoError> {
-        let demanded = self.demand(entries);
-        // A package declaration the elaboration reached that does not decode
-        // was a miss to every lookup that reached it, so its failure outranks
-        // whatever that miss made the elaboration conclude.
-        let failures = self
-            .source
-            .declarations
-            .imported
-            .as_ref()
-            .map_or_default(mojito_mir::mir::link::ImportedDeclarations::failures);
-        if !failures.is_empty() {
-            return Err(MonoError {
-                kind: MonoErrorKind::Decode,
-                function: None,
-                construct: failures.join("; "),
-            });
-        }
-        let entry_map = demanded?;
-        let instance_templates = self
-            .instances
-            .iter()
-            .map(|(key, name)| (name.as_str(), key.template.as_str()))
-            .collect::<HashMap<_, _>>();
-        self.output_functions.sort_by_key(|(name, _)| {
-            let template = instance_templates
-                .get(name.as_str())
-                .copied()
-                .unwrap_or(name);
-            self.functions.position(template).unwrap_or(usize::MAX)
-        });
-        self.output_function_decls.sort_by_key(|decl| {
-            let template = instance_templates
-                .get(decl.lowered_name.as_str())
-                .copied()
-                .unwrap_or(decl.lowered_name.as_str());
-            self.functions.position(template).unwrap_or(usize::MAX)
-        });
-        let program = MirProgram {
-            functions: self.output_functions,
-            declarations: MirDeclarations {
-                structs: self.output_structs,
-                functions: self.output_function_decls,
-                traits: self.source.declarations.traits.clone(),
-                imported: None,
-                collectors: mojito_mir::mir::variadics::CollectorParams::default(),
-            },
-            invariant_errors: self.source.invariant_errors.clone(),
-        };
-        // Each call of an instance passes its result slot by the instance's
-        // signature, as upstream's `LowerArgConventions` rewrites a call
-        // by its concrete callee.
-        let mut program = program;
-        for (_, function) in &mut program.functions {
-            mojito_mir::mir::pass_result_slots(function, &program.declarations);
-        }
-        // Each instance keeps its runtime structured control flow, as
-        // upstream's elaborator emits `hlcf`; the VM runs it, and Pliron
-        // lowers it to LLVM blocks.
-        let program = verified_output(program)?;
-        let counts = elaboration_counts(&self.instances, &self.functions, &program);
-        Ok(SpecializedProgram {
-            program,
-            entries: entry_map,
-            counts,
-            imported: self.functions.imported(),
-            compile_time_output: self.vm.output(),
-            compile_time_stderr: self.vm.stderr(),
-        })
-    }
-
-    /// Demand every entry of `entries` and elaborate all it reaches,
-    /// answering each entry's instance name.
-    fn demand(&mut self, entries: &[String]) -> Result<HashMap<String, String>, MonoError> {
-        let mut entry_map = HashMap::new();
-        for entry in entries {
-            let name = self.demand_entry(entry)?;
-            entry_map.insert(entry.clone(), name);
-        }
-        self.drain()?;
-        Ok(entry_map)
     }
 
     /// Enqueue the instance of the entry `entry` and answer its name. An
@@ -334,282 +248,6 @@ impl<'a> Specializer<'a> {
             operands.args.len(),
         );
         operands.remove(&positional)
-    }
-
-    /// Rewrite the resolved method call `instruction`, whose `resolved`
-    /// names the instance of `target`, into the `call` of that instance,
-    /// as upstream's method call is a `kgen.call` of the method with the
-    /// receiver as its operand 0 ([`mojito_mir::mir::passes_receiver`]).
-    ///
-    /// Where `reduced`, the call passes no operand for a removed argument
-    /// ([`Self::drop_removed_arguments`]) and, where the generator removed
-    /// its receiver, no receiver either, as upstream's rewritten call names
-    /// `k3(q::Holder)_REMOVED_ARG()`. A result adapter over a method that
-    /// returns a reference is that reference's read and copy, as lowering
-    /// reads a reference result in a value context: the call's destination
-    /// becomes a fresh reference, and the instructions that read and copy
-    /// it into the old destination are returned, to follow the call.
-    pub(super) fn method_call_as_call(
-        &self,
-        target: &str,
-        reduced: bool,
-        function: &mut MirFunction,
-        instruction: &mut MirInstr,
-    ) -> Vec<MirInstr> {
-        let MirInstr::MethodCall {
-            dest,
-            recv,
-            resolved: Some(concrete),
-            raises,
-            result_adapter,
-            args,
-            capture_accesses,
-            spread,
-            ..
-        } = instruction
-        else {
-            return Vec::new();
-        };
-        if reduced {
-            self.drop_removed_arguments(target, mojito_mir::mir::CallOperands { args, spread });
-        }
-        let receiver = !(reduced && self.removes_receiver(target));
-        let operands: Vec<Reg> = receiver
-            .then_some(*recv)
-            .into_iter()
-            .chain(args.drain(..))
-            .collect();
-        let (result, postlude) = result_adapter
-            .take()
-            .and_then(|adapter| {
-                read_reference_result(function, *dest, adapter.constructor, self.lowered_body)
-            })
-            .unwrap_or((*dest, Vec::new()));
-        *instruction = MirInstr::Call {
-            dest: result,
-            func: mojito_mir::mir::FuncRef::named(concrete),
-            raises: raises.take(),
-            args: operands,
-            capture_accesses: std::mem::take(capture_accesses),
-            param_arg_regs: Vec::new(),
-            receiver: None,
-            instantiated_args: Vec::new(),
-            spread: spread.map(|position| position + usize::from(receiver)),
-            result: None,
-        };
-        postlude
-    }
-
-    /// Pass the `deinit` receiver of a direct call of `target` (a template
-    /// or one of its instances), the owned value an indirect call of the
-    /// method's value passed, as the storage upstream's call consumes, its
-    /// `DeinitMem` operand: a memory-only value moves into fresh storage
-    /// whose mutable reference replaces `operand`, and the call ends that
-    /// storage ([`Self::spill_operand`]). A register-passable value, or a
-    /// reference already, is the operand itself. It gives the instructions
-    /// that address the value, to precede the call.
-    fn address_deinit_receiver(
-        &self,
-        target: &str,
-        function: &mut MirFunction,
-        operand: Option<&mut Reg>,
-    ) -> Option<Vec<MirInstr>> {
-        let operand = operand?;
-        let ty = function.reg_types.get(&operand.0)?.clone();
-        if !self.spills_deinit_receiver(target, &ty) {
-            return None;
-        }
-        let handle = TyKind::Ref(mojito_types::origin::RefTy {
-            referent: ty.clone(),
-            origin: mojito_types::origin::Origin::Untracked { mutable: true },
-            mutability: mojito_types::origin::Mutability::Mutable,
-            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-        })
-        .into();
-        self.spill_operand(
-            function,
-            operand,
-            (ty, handle),
-            format!("$deinit_receiver_r{}", operand.0),
-        )
-    }
-
-    /// Pass the source of each copy constructor's call in `block`, of the
-    /// body `function`, that holds a memory-only value in a register (a
-    /// promoted parameter's) as the storage its `read copy: Self` takes:
-    /// the value's bits go to fresh storage whose immutable reference the
-    /// call passes ([`Self::spill_operand`]), as upstream materializes a
-    /// temporary for a value passed to a `read` parameter of a memory-only
-    /// type. The register keeps the value; the storage, which only the copy
-    /// reads, destroys nothing.
-    fn address_copied_values(&self, function: &mut MirFunction, block: &mut MirBlock) {
-        let mut out = OpBuilder::with_capacity(block.instrs.len());
-        for mut instruction in std::mem::take(&mut block.instrs) {
-            out.at(&instruction);
-            for region in mojito_mir::mir::instruction_regions_mut(&mut instruction) {
-                self.address_copied_values(function, region);
-            }
-            if let MirInstr::Call { func, args, .. } = &mut *instruction
-                && let [operand] = args.as_mut_slice()
-                && self
-                    .template_declaration(&func.0)
-                    .is_some_and(|declaration| {
-                        mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
-                            .is_some_and(|(_, member)| member.starts_with("__copyinit__"))
-                            && mojito_mir::mir::returns_out_self(
-                                &declaration.lowered_name,
-                                declaration,
-                            )
-                    })
-                && let Some(ty) = function.reg_types.get(&operand.0).cloned()
-                && !matches!(ty.kind(), TyKind::Ref(_))
-                && !self.source.declarations.register_passable(&ty)
-            {
-                let handle = TyKind::Ref(mojito_types::origin::RefTy {
-                    referent: ty.clone(),
-                    origin: mojito_types::origin::Origin::Untracked { mutable: false },
-                    mutability: mojito_types::origin::Mutability::Immutable,
-                    address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-                })
-                .into();
-                let name = format!("$copied_r{}", operand.0);
-                let spill = self
-                    .spill_operand(function, operand, (ty, handle), name)
-                    .unwrap_or_default();
-                // The copy reads the spilled value last.
-                let end = spill.iter().find_map(|spilled| match spilled {
-                    MirInstr::StackAllocation { dest, .. } => {
-                        Some(MirInstr::StackAllocLifetimeEnd {
-                            values: vec![*dest],
-                        })
-                    }
-                    _ => None,
-                });
-                out.extend(spill);
-                out.push_op(instruction);
-                out.extend(end);
-                continue;
-            }
-            out.push_op(instruction);
-        }
-        block.instrs = out.finish();
-    }
-
-    /// Spill the value `operand` holds, of type `ty`, to fresh storage of
-    /// `function`'s and replace `operand` by a reference of type `handle`
-    /// to it: the instructions that address the value. A lowered body's
-    /// storage is a `pop.stack_allocation`
-    /// ([`mojito_mir::mir::spill_to_allocation`]); any other body's is a
-    /// slot named `name`, which `lower-memory` lowers so.
-    fn spill_operand(
-        &self,
-        function: &mut MirFunction,
-        operand: &mut Reg,
-        (ty, handle): (Ty, Ty),
-        name: String,
-    ) -> Option<Vec<MirInstr>> {
-        let span = function
-            .spans
-            .0
-            .get(&operand.0)
-            .map(|(span, _)| span.clone());
-        let reference = mojito_mir::mir::fresh_register(function, handle, span.as_ref());
-        if self.lowered_body {
-            let value = std::mem::replace(operand, reference);
-            let (_, spill) =
-                mojito_mir::mir::spill_to_allocation(value, &ty, reference, &mut |ty| {
-                    mojito_mir::mir::fresh_register(function, ty, span.as_ref())
-                });
-            return Some(spill.into());
-        }
-        let slot = VarId::try_from(function.n_vars).ok()?;
-        let value = std::mem::replace(operand, reference);
-        function.n_vars += 1;
-        function.var_names.push(name);
-        function.var_tys.insert(slot, ty.clone());
-        Some(vec![
-            MirInstr::DefVar {
-                var: slot,
-                src: value,
-                binding_ty: Some(ty.clone()),
-                in_place: false,
-            },
-            MirInstr::MakeRef {
-                dest: reference,
-                place: MirPlace::root(slot, Some(ty)),
-            },
-        ])
-    }
-
-    /// Rewrite the subscript read `instruction` of `accessor`, whose
-    /// contract names its instance, into the `call` of that instance, as
-    /// upstream's `a[i]` is the call `a.__getitem__(i)`: the receiver is
-    /// operand 0 and the indexes follow in the accessor's layout
-    /// ([`Self::method_call_as_call`]). A reference the accessor returns
-    /// that the read's destination holds as a value is read and copied
-    /// into it by the instructions returned, to follow the call. A read of
-    /// a generator without its receiver is the receiverless call
-    /// [`Self::shed_subscript_read`] makes.
-    fn subscript_read_as_call(
-        &self,
-        accessor: &DroppedOperands,
-        function: &mut MirFunction,
-        instruction: &mut MirInstr,
-    ) -> Vec<MirInstr> {
-        let target = accessor.target.as_str();
-        let declared = self
-            .declarations
-            .get(target)
-            .filter(|_| !accessor.reduced || !self.removes_receiver(target));
-        let Some(declared) = declared else {
-            self.shed_subscript_read(instruction, accessor);
-            return Vec::new();
-        };
-        let dest = match instruction {
-            MirInstr::Index { dest, .. } | MirInstr::MultiIndex { dest, .. } => Some(*dest),
-            _ => None,
-        };
-        let value_of_reference = declared.returns_reference
-            && dest
-                .and_then(|dest| function.reg_types.get(&dest.0))
-                .is_some_and(|ty| mojito_mir::mir::addressed_receiver(ty).is_none());
-        if !mojito_mir::mir::subscript_read_call(instruction, &declared.call_layout()) {
-            self.shed_subscript_read(instruction, accessor);
-            return Vec::new();
-        }
-        let postlude = self.method_call_as_call(target, accessor.reduced, function, instruction);
-        let (Some(dest), true, MirInstr::Call { dest: result, .. }) =
-            (dest, value_of_reference, &mut *instruction)
-        else {
-            return postlude;
-        };
-        let Some((reference, postlude)) =
-            read_reference_result(function, dest, None, self.lowered_body)
-        else {
-            return postlude;
-        };
-        *result = reference;
-        postlude
-    }
-
-    /// Shed from the subscript read `instruction` of an accessor's reduced
-    /// generator the operands `dropped` names, as upstream's rewritten call
-    /// passes none for the accessor's removed arguments: an `index.get`
-    /// whose one operand goes becomes a multi-subscript with none, and a
-    /// read of a generator without its receiver the `call` of it.
-    fn shed_subscript_read(&self, instruction: &mut MirInstr, dropped: &DroppedOperands) {
-        let declared = self
-            .declarations
-            .get(dropped.target.as_str())
-            .filter(|_| self.removes_receiver(&dropped.target));
-        if let Some(declared) = declared
-            && mojito_mir::mir::receiverless_subscript_call(instruction, declared)
-            && let MirInstr::Call { args, spread, .. } = instruction
-        {
-            mojito_mir::mir::CallOperands { args, spread }.remove(&dropped.positional);
-            return;
-        }
-        mojito_mir::mir::shed_subscript_operands(instruction, &dropped.positional);
     }
 
     /// [`Self::removed_params`] of `template` as binders, each with the
@@ -921,7 +559,7 @@ impl<'a> Specializer<'a> {
             .insert(name.clone(), self.instances.len());
         // A destructor, a copy, and a move constructor are references of
         // each body that drops, copies, or moves its struct
-        // (`enqueue_lifecycle_members`), and a constructor of each body that
+        // (`enqueue_lifecycle_demands`), and a constructor of each body that
         // calls it, not members of every value's closure.
         if let Some((owner, method)) = mojito_symbol::symbol::split_method_symbol(&name)
             && method.starts_with("__del__")
@@ -1053,30 +691,21 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// Materialize every pending instance on the queue, the instances their
-    /// bodies enqueue included.
-    fn drain(&mut self) -> Result<(), MonoError> {
-        while let Some((key, bindings)) = self.next_pending() {
-            self.materialize(&key, &bindings)?;
-        }
-        Ok(())
-    }
-
-    /// Record `name` as a reference of the instance being materialized.
+    /// Record `name` as a reference of the instance being built.
     fn note_reference(&mut self, name: &str) {
         if let Some(frame) = self.reference_frames.last_mut() {
             frame.push(name.to_string());
         }
     }
 
-    /// Materialize the reference closure of the instances at `roots` — the
-    /// instances their bodies demanded, the destructors its drops run among
-    /// them, the other lifecycle members of every struct its types name,
-    /// theirs, and so on — and return the positions of its
-    /// completed members. A pending instance off the closure stays queued
-    /// for the outer drain, so a failure there is not this demand's. A path
-    /// into an instance being materialized is a cycle in the parameter
-    /// domain.
+    /// The positions of the completed members of the reference closure of
+    /// the instances at `roots` — the instances their bodies demanded, the
+    /// destructors its drops run among them, the other lifecycle members of
+    /// every struct its types name, theirs, and so on. A member the
+    /// elaborator has not built blocks the demand. A pending instance off
+    /// the closure stays queued for the outer drain, so a failure there is
+    /// not this demand's. A path into an instance being built is a cycle in
+    /// the parameter domain.
     fn materialize_closure(&mut self, roots: &[usize]) -> Result<Vec<usize>, MonoError> {
         // Each member beside whether a call reaches it, rather than only a
         // value of its struct.
@@ -1085,10 +714,10 @@ impl<'a> Specializer<'a> {
         let mut structs = HashSet::new();
         let mut closure = Vec::new();
         // A member the elaborator refused refuses the application once the
-        // closure past it is built, as `mono` materializes all of it.
+        // closure past it is built.
         let mut refused = None;
         while let Some((index, called)) = pending.pop() {
-            // A lifecycle member being materialized is the struct whose
+            // A lifecycle member being built is the struct whose
             // layout this evaluation answers; no call reaches it.
             if self.states[index] == InstanceState::Active && !called || !seen.insert(index) {
                 continue;
@@ -1107,14 +736,13 @@ impl<'a> Specializer<'a> {
             }
             match self.states[index] {
                 InstanceState::Pending => {
-                    let key = self.instances[index].0.clone();
-                    let bindings = self
-                        .queue
-                        .iter()
-                        .find(|(queued, _)| *queued == key)
-                        .map(|(_, bindings)| bindings.clone())
-                        .expect("a pending instance is queued");
-                    self.materialize(&key, &bindings)?;
+                    return Err(self.error(
+                        None,
+                        format!(
+                            "`{}` is pending while no compile-time application demands it",
+                            self.instances[index].1
+                        ),
+                    ));
                 }
                 InstanceState::Failed => {
                     return Err(self.error(
@@ -1164,24 +792,15 @@ impl<'a> Specializer<'a> {
 
     /// The lifecycle members of the structs the completed instance at
     /// `index` names in its types, fields of fields included, that no
-    /// earlier member named (`structs`): its materialized body's, or those
-    /// the elaborator listed of the instance it built.
+    /// earlier member named (`structs`): those the elaborator listed of the
+    /// instance it built.
     fn lifecycle_references(&self, index: usize, structs: &mut HashSet<String>) -> Vec<usize> {
         let instance = &self.instances[index].1;
-        let mut types: Vec<Ty> = match self.output_positions.get(instance) {
-            Some(&position) => {
-                let (name, function) = &self.output_functions[position];
-                let mut types: Vec<Ty> =
-                    function_types(function, self.instance_signature(name)).collect();
-                push_instruction_types(&function.body, &mut types);
-                types
-            }
-            None => self
-                .instance_types
-                .get(instance)
-                .cloned()
-                .unwrap_or_default(),
-        };
+        let mut types: Vec<Ty> = self
+            .instance_types
+            .get(instance)
+            .cloned()
+            .unwrap_or_default();
         let mut references = Vec::new();
         while let Some(ty) = types.pop() {
             collect_nested_types(&ty, &mut types);
@@ -1213,282 +832,6 @@ impl<'a> Specializer<'a> {
     pub(in crate::native) fn instance_name(&self, key: &InstanceKey) -> &str {
         let index = self.instance_index[key];
         self.instances[index].1.as_str()
-    }
-
-    pub(super) fn materialize(
-        &mut self,
-        key: &InstanceKey,
-        bindings: &Bindings,
-    ) -> Result<(), MonoError> {
-        if self.builder == seam::Builder::Elaborator {
-            return Err(self.error(
-                Some(&key.template),
-                format!(
-                    "`{}` would be materialized by `mono` while the elaborator over the \
-                     dialects builds the instances",
-                    self.instance_name(key)
-                ),
-            ));
-        }
-        let index = self.instance_index[key];
-        self.states[index] = InstanceState::Active;
-        self.reference_frames.push(Vec::new());
-        let enclosing_lowered = self.lowered_body;
-        let result = self.materialize_body(key, bindings);
-        self.lowered_body = enclosing_lowered;
-        self.references[index] = self.reference_frames.pop().unwrap_or_default();
-        self.states[index] = if result.is_ok() {
-            InstanceState::Completed
-        } else {
-            InstanceState::Failed
-        };
-        result
-    }
-
-    fn materialize_body(
-        &mut self,
-        key: &InstanceKey,
-        bindings: &Bindings,
-    ) -> Result<(), MonoError> {
-        let name = self.instance_name(key).to_string();
-        // A package record the body's materialization reached that does
-        // not decode outranks the symptom its miss caused, as the program's
-        // own view's does in `run`.
-        let reached = self.functions.reached(&key.template);
-        if !reached.is_empty() {
-            return Err(MonoError {
-                kind: MonoErrorKind::Decode,
-                function: Some(key.template.clone()),
-                construct: reached.join("; "),
-            });
-        }
-        let findings = self.functions.findings(&key.template);
-        let template = self.functions.get(key.template.as_str()).ok_or_else(|| {
-            let reason = if findings.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", findings.join("; "))
-            };
-            self.error(
-                Some(&key.template),
-                format!("callee `{}` has no MIR body{reason}", key.template),
-            )
-        })?;
-        if !findings.is_empty() {
-            return Err(MonoError {
-                kind: MonoErrorKind::Verify,
-                function: Some(key.template.clone()),
-                construct: findings.join("; "),
-            });
-        }
-        self.lowered_body = template.is_lowered_only();
-        // Each direct call of a generator that removed an argument passes
-        // it no operand, as upstream's `RemoveUnusedParams` rewrote the call
-        // to name the clone without it, so the instance computes none, nor
-        // the default of one the call leaves out. The callees whose removals
-        // the body was read through answer first, then every other callee
-        // ([`Self::drop_removed_arguments`]).
-        let arguments = mojito_mir::mir::with_removed_argument_forwards_erased(
-            &key.template,
-            template,
-            &self.source.declarations,
-            &|callee| {
-                template
-                    .callee_removed_args
-                    .iter()
-                    .find(|(name, _)| name == callee)
-                    .map(|(_, slots)| slots.as_slice())
-                    .or_else(|| {
-                        self.functions
-                            .get(callee)
-                            .map(|function| function.removed_args.as_slice())
-                    })
-            },
-        );
-        let template = arguments.as_ref().map_or(template, |(view, _)| view);
-        let mut undefined_operands = arguments.as_ref().map(|(_, operands)| operands.clone());
-        // The generator a direct call names has its unused arguments
-        // removed, from its body and its declaration alike.
-        let reduced = key
-            .reduced
-            .then(|| self.declarations.get(key.template.as_str()))
-            .flatten()
-            .map(|declaration| {
-                mojito_mir::mir::without_removed_arguments(
-                    template,
-                    declaration,
-                    &template.removed_args,
-                )
-            });
-        // A removed argument's entry register a call still passes keeps
-        // its type until the call drops it, as a kept operand does.
-        if let Some((view, _)) = &reduced {
-            undefined_operands.get_or_insert_with(Vec::new).extend(
-                template
-                    .entry_regs
-                    .iter()
-                    .filter(|reg| {
-                        !view.entry_regs.contains(reg) && view.reg_types.contains_key(&reg.0)
-                    })
-                    .copied(),
-            );
-        }
-        let template = reduced.as_ref().map_or(template, |(view, _)| view);
-        // Each call of a generator that removed a parameter passes it no
-        // argument, as upstream's `RemoveUnusedParams` rewrote the call, so
-        // the instance evaluates none.
-        let forwarded = mojito_mir::mir::with_removed_forwards_erased(
-            &key.template,
-            template,
-            &self.source.declarations,
-            &|callee| Some(self.removed_params(callee, true)),
-        );
-        let template = forwarded.as_ref().unwrap_or(template);
-        let bindings = &self.body_bindings(key, bindings);
-        // A type or a parameter argument may carry the application of a
-        // lowered function (`SIMD[dt, L[0]]`), which only running it
-        // answers: each one a substitution meets is demanded, and the
-        // template is substituted again with its value.
-        let mut function = loop {
-            self.applications.pending.borrow_mut().clear();
-            self.unreached_failures.clear();
-            let substituted = self.substituted(&key.template, template, bindings);
-            if !self.answer_pending(&key.template, bindings)? {
-                break substituted?;
-            }
-        };
-        let unreached_failures = std::mem::take(&mut self.unreached_failures);
-        function.removed_params.clear();
-        function.callee_removed_params.clear();
-        function.callee_removed_args.clear();
-        function.removed_args.clear();
-        expand_pack_spreads(&key.template, &mut function)?;
-        failure::discharge_comptime_asserts(&mut function).map_err(|construct| MonoError {
-            kind: MonoErrorKind::Instantiation,
-            ..self.error(Some(&key.template), construct)
-        })?;
-        self.discharge_rebinds(&key.template, &mut function)?;
-        let mut blocks = std::mem::take(&mut function.body);
-        let answered = self.answer_param_constants(
-            &key.template,
-            &mut blocks,
-            bindings,
-            &mut FrameSlots {
-                n_regs: &mut function.n_regs,
-                reg_types: &mut function.reg_types,
-                n_vars: &mut function.n_vars,
-                var_names: &mut function.var_names,
-                var_tys: &mut function.var_tys,
-                lowered: self.lowered_body,
-            },
-            true,
-        );
-        function.body = blocks;
-        answered
-            .and_then(|()| failure::reached_failure(&function.body, unreached_failures))
-            .map_err(|mut error| {
-                error.function.get_or_insert_with(|| key.template.clone());
-                error
-            })?;
-        self.close_lane_masks(&key.template, &mut function)?;
-        self.enclosing.clone_from(bindings);
-        self.instantiate_nested_bodies(&key.template, &function.reg_types, &mut function.body)?;
-        self.name_function_value_instances(&key.template, &mut function.body)?;
-        self.constant_values = function_constant_values(&function);
-        self.callable_targets = callable_targets(&function);
-        self.closure_captures = function_closure_captures(&function);
-        self.constant_values
-            .extend(self.callable_targets.iter().map(|(reg, (target, _))| {
-                (
-                    *reg,
-                    CtValue::FuncSymbol(FuncSymbolRef::bare(target.as_str())),
-                )
-            }));
-        // Take the blocks out so call rewriting can read the function's
-        // substituted register-type table without aliasing its body.
-        let mut blocks = std::mem::take(&mut function.body);
-        let arguments = parameter_argument_regs(&mut blocks);
-        self.rewrite_blocks(&key.template, &mut function, &mut blocks)?;
-        function.body = blocks;
-        erase_dropped_argument_reads(&mut function, &arguments);
-        if let Some(operands) = undefined_operands {
-            shed_dropped_operand_types(&mut function, &operands);
-        }
-        erase_folded_generic_callees(&mut function);
-
-        let mut owned_pack = None;
-        if let Some(declaration) = reduced
-            .map(|(_, declaration)| declaration)
-            .or_else(|| self.declarations.get(key.template.as_str()).cloned())
-        {
-            let declaration =
-                self.function_instance_declaration(&key.template, declaration, bindings, &name)?;
-            owned_pack = mojito_mir::mir::owned_pack_slot(&declaration);
-            self.output_decl_positions
-                .insert(name.clone(), self.output_function_decls.len());
-            self.output_function_decls.push(declaration);
-        }
-        self.discover_structs(&key.template, &name, &function)?;
-        // The `comptime for` of a pack's library destructor, unrolled
-        // after `lower-lit`, so no `consume.var` ends its slot.
-        mojito_mir::mir::refine_pack_drops(&mut function, owned_pack, false, &|ty| {
-            self.source.declarations.drop_runs_no_code(ty)
-        });
-        self.name_lifecycle_calls(&key.template, &mut function)?;
-        // An instance's destructor names only a member available in it.
-        self.lower_instance_consumes(&mut function);
-        // A symbolic literal's truth test is its instance's `__bool__` body.
-        mojito_mir::mir::lower_scalar_truth(&mut function);
-        // A drop naming no destructor destroys its parts, each by the
-        // destructor it names: a lowered body's storage through the
-        // destroys the consumes then lower.
-        self.expand_by_type_drops(&key.template, &mut function)?;
-        self.lower_instance_consumes(&mut function);
-        // A copy of `Variant` storage naming no constructor copies its
-        // payload by the constructor each alternative names.
-        self.expand_by_type_copies(&key.template, &mut function)?;
-        mojito_mir::mir::lower_drops(&mut function, &|ty| {
-            self.source.declarations.register_passable(ty)
-        });
-        mojito_mir::mir::lower_copies_and_moves(
-            &mut function,
-            &|instance| self.template_declaration(instance),
-            false,
-        );
-        let mut body = std::mem::take(&mut function.body);
-        self.address_copied_values(&mut function, &mut body);
-        function.body = body;
-        // A register move whose type names no `__moveinit__` moves its
-        // bits.
-        mojito_mir::mir::forward_unnamed_moves(&mut function);
-        // A copy whose type's copy runs no code is the value itself.
-        mojito_mir::mir::forward_trivial_copies(&mut function, &|ty| {
-            self.instance_copy_runs_no_code(ty)
-        });
-        // A lowered body's instance is lowered MIR, which holds no slot.
-        if self.lowered_body && !function.is_lowered() {
-            return Err(self.error(
-                Some(&key.template),
-                format!(
-                    "the instance of a lowered body keeps {} variable slots",
-                    function.n_vars
-                ),
-            ));
-        }
-        // The ops the instance folded or erased take their registers'
-        // types and spans with them, as MLIR's do, and the instance counts
-        // only the registers it names, as a function op's values are the
-        // ones its ops define.
-        mojito_mir::mir::settle_registers(&mut function);
-        ensure_concrete_function(
-            &key.template,
-            &name,
-            (&function, self.instance_signature(&name)),
-        )?;
-        self.output_positions
-            .insert(name.clone(), self.output_functions.len());
-        self.output_functions.push((name, function));
-        Ok(())
     }
 
     /// The bindings the body of the instance `key`, demanded under
@@ -1531,114 +874,10 @@ impl<'a> Specializer<'a> {
         Ok(declaration)
     }
 
-    /// A copy of `template` with its compile-time ops elaborated and
-    /// `bindings` substituted through it.
-    fn substituted(
-        &mut self,
-        name: &str,
-        template: &MirFunction,
-        bindings: &Bindings,
-    ) -> Result<MirFunction, MonoError> {
-        let mut function = template.clone();
-        // A destroy through `Deinitable`'s witness is the destroy of its
-        // element, which substitution closes and the instance names.
-        mojito_mir::mir::fold_destroy_witnesses(&mut function, &|_| true);
-        // The instance folds each witness call as the call of its
-        // requirement, which `rewrite_blocks` resolves to the member the
-        // receiver's conformance records, as upstream's elaborator folds a
-        // `kgen.call_param` of `#kgen.get_witness` into a `kgen.call`.
-        mojito_mir::mir::witness_calls_as_method_calls(&mut function.body);
-        default_construct_parameters(
-            &mut function.body,
-            bindings,
-            &self.source.declarations,
-            &mut mojito_mir::mir::RegisterTable {
-                n_regs: &mut function.n_regs,
-                reg_types: &mut function.reg_types,
-                lowered: true,
-            },
-        )?;
-        self.elaborate_comptime_ops(name, &mut function, bindings)?;
-        self.erase_valueless_removed_arguments(&mut function.body, bindings);
-        let conforms = |subject: &ParamExpr, trait_name: &str| {
-            self.subject_conforms(subject, trait_name, bindings)
-        };
-        substitute_function(&mut function, bindings, &conforms).map_err(|mut e| {
-            e.function.get_or_insert_with(|| name.to_string());
-            e
-        })?;
-        Ok(function)
-    }
-
-    /// Erase (`_REMOVED_ARG`) each argument in `block` and their regions
-    /// that binds a parameter its callee removed and has no value under
-    /// `bindings` (`10 // n` at `n == 0`), in a call's `instantiated_args`
-    /// (a method or subscript call's included) or its static receiver:
-    /// upstream's `RemoveUnusedParams` rewrote the call without it, so
-    /// nothing evaluates it. An application nothing has
-    /// run is no value: upstream's call never evaluates it. One with a value
-    /// stays, which binds the callee's removed parameter for inference.
-    fn erase_valueless_removed_arguments(&self, block: &mut MirBlock, bindings: &Bindings) {
-        for instruction in &mut block.instrs {
-            for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-                self.erase_valueless_removed_arguments(region, bindings);
-            }
-            let (target, decls, instantiated_args, receiver) = match &mut **instruction {
-                MirInstr::Call {
-                    func,
-                    instantiated_args,
-                    receiver,
-                    ..
-                } => {
-                    let Some(declaration) = self.declarations.get(func.0.as_str()) else {
-                        continue;
-                    };
-                    (
-                        func.0.as_str(),
-                        declaration.param_decls.as_slice(),
-                        instantiated_args,
-                        receiver.as_mut(),
-                    )
-                }
-                MirInstr::MethodCall {
-                    resolved: Some(target),
-                    param_decls,
-                    instantiated_args,
-                    ..
-                } => (
-                    target.as_str(),
-                    param_decls.as_slice(),
-                    instantiated_args,
-                    None,
-                ),
-                instruction => {
-                    let Some(call) = mojito_mir::mir::instruction_subscript_call_mut(instruction)
-                    else {
-                        continue;
-                    };
-                    (
-                        call.target.as_str(),
-                        call.param_decls.as_slice(),
-                        &mut call.instantiated_args,
-                        None,
-                    )
-                }
-            };
-            self.erase_valueless_call_arguments(
-                target,
-                decls,
-                instantiated_args,
-                receiver,
-                bindings,
-            );
-        }
-    }
-
     /// Erase (`_REMOVED_ARG`) each argument of one call of `target`, whose
     /// parameters `decls` declares, that binds a parameter `target`
     /// removed and has no value under `bindings`: an instantiated one, or
-    /// one of its static `receiver`'s
-    /// ([`Self::erase_valueless_removed_arguments`]).
+    /// one of its static `receiver`'s.
     pub(super) fn erase_valueless_call_arguments(
         &self,
         target: &str,
@@ -1941,8 +1180,8 @@ impl<'a> Specializer<'a> {
     }
 
     /// Evaluate the application of `function` to `args` under `bindings` by
-    /// demanding its instance: the instance's reference closure is
-    /// materialized now and verified as the fragment the VM runs, and the
+    /// demanding its instance: the instance's reference closure, which the
+    /// elaborator builds, is verified as the fragment the VM runs, and the
     /// frozen result is cached by the instance's name. The leading
     /// arguments bind the function's compile-time parameters but its
     /// origins, in declared order ([`MirFunctionDeclaration::application_view`]),
@@ -1953,8 +1192,8 @@ impl<'a> Specializer<'a> {
     /// function removed is not keyed, as a call's is, and is bound only when
     /// its argument resolves: the caller may have removed the parameter it
     /// would forward. Every argument, compile-time or runtime, is valued by
-    /// [`Self::argument_value`]. A demand on an instance being materialized
-    /// is a cycle in the parameter domain.
+    /// [`Self::argument_value`]. A demand on an instance being built is a
+    /// cycle in the parameter domain.
     fn demand_application(
         &mut self,
         template: &str,
@@ -2242,27 +1481,18 @@ impl<'a> Specializer<'a> {
             // The elaborator loads the fragment from its own instances, as
             // upstream's interpreter compiles the concrete functions the
             // elaborator built.
-            if self.builder == seam::Builder::Elaborator {
-                let closure = self.fragment_closure(template, &name, &function_values)?;
-                let request = seam::FragmentRequest {
-                    key: fragment_key,
-                    application: name.clone(),
-                    template: template.to_string(),
-                    members: closure
-                        .iter()
-                        .map(|&member| self.instances[member].1.clone())
-                        .collect(),
-                    declarations: self.fragment_declarations(&closure),
-                };
-                return Err(self.block_on(&name, seam::Blocker::Fragment(Box::new(request))));
-            }
-            let fragment = Rc::new(ConcreteProgram::new(&self.lowered_fragment(
-                template,
-                &name,
-                &function_values,
-            )?));
-            self.fragments.insert(fragment_key, Rc::clone(&fragment));
-            fragment
+            let closure = self.fragment_closure(template, &name, &function_values)?;
+            let request = seam::FragmentRequest {
+                key: fragment_key,
+                application: name.clone(),
+                template: template.to_string(),
+                members: closure
+                    .iter()
+                    .map(|&member| self.instances[member].1.clone())
+                    .collect(),
+                declarations: self.fragment_declarations(&closure),
+            };
+            return Err(self.block_on(&name, seam::Blocker::Fragment(Box::new(request))));
         };
         if recorded {
             self.recorded_fragment = None;
@@ -2302,8 +1532,6 @@ impl<'a> Specializer<'a> {
         Ok(value)
     }
 
-    /// The verified concrete fragment the instance `name` runs in: its
-    /// reference closure, materialized now, and nothing else.
     /// The value of an application's argument under `bindings`, the
     /// argument's own applications demanded first, a lifted `$comptime$…`
     /// thunk's included, as the pin folds an `apply` operand before the
@@ -2424,31 +1652,11 @@ impl<'a> Specializer<'a> {
         Ok(bound)
     }
 
-    /// [`Self::verified_fragment`] after `lower-memory`, as the VM runs
-    /// it.
-    fn lowered_fragment(
-        &mut self,
-        template: &str,
-        name: &str,
-        function_values: &[String],
-    ) -> Result<LoweredMir, MonoError> {
-        let fragment = self.verified_fragment(template, name, function_values)?;
-        mojito_mir::mir::lower_memory(fragment).map_err(|findings| {
-            self.error(
-                Some(template),
-                format!(
-                    "compile-time application `{name}` over MIR that does not lower: {}",
-                    findings.join("; ")
-                ),
-            )
-        })
-    }
-
     /// The members of the fragment the application of instance `name`
-    /// runs, by their positions: its reference closure, materialized now
-    /// in `mono`'s run, and those of the function instances
-    /// `function_values` its run-time arguments hold. A demand on an
-    /// instance being materialized is a cycle in the parameter domain.
+    /// runs, by their positions: its reference closure, and those of the
+    /// function instances `function_values` its run-time arguments hold. A
+    /// demand on an instance being built is a cycle in the parameter
+    /// domain.
     fn fragment_closure(
         &mut self,
         template: &str,
@@ -2539,62 +1747,6 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// The verified fragment the application of instance `name` runs:
-    /// its closure, and those of the function instances `function_values`
-    /// its run-time arguments hold.
-    fn verified_fragment(
-        &mut self,
-        template: &str,
-        name: &str,
-        function_values: &[String],
-    ) -> Result<ConcreteMir, MonoError> {
-        let closure = self.fragment_closure(template, name, function_values)?;
-        let mut program = MirProgram {
-            functions: closure
-                .iter()
-                .filter_map(|&member| self.output_positions.get(&self.instances[member].1))
-                .map(|&position| self.output_functions[position].clone())
-                .collect(),
-            declarations: self.fragment_declarations(&closure),
-            invariant_errors: Vec::new(),
-        };
-        // The fragment runs as a concrete program, so it takes
-        // `LowerArgConventions` first, as the concrete pipelines do: each
-        // instance's entry registers are rebound as it binds them, then an
-        // operand an instance makes register-passable is loaded for its
-        // by-value callee.
-        for (name, function) in &mut program.functions {
-            mojito_mir::mir::rebind_entry_registers(name, function, &program.declarations);
-            mojito_mir::mir::load_register_passable_operands(function, &program.declarations);
-            mojito_mir::mir::pass_result_slots(function, &program.declarations);
-        }
-        let fragment = ConcreteMir::verified(program).map_err(|findings| {
-            self.error(
-                Some(template),
-                format!(
-                    "compile-time application `{name}` over MIR that does not verify: {}",
-                    findings.join("; ")
-                ),
-            )
-        })?;
-        let template_of = |callee: &str| {
-            self.instance_names
-                .get(callee)
-                .map_or(callee, |&index| self.instances[index].0.template.as_str())
-                .to_string()
-        };
-        if let Some(effectful) = effectful_callee(&fragment, name, template_of) {
-            return Err(self.error(
-                Some(template),
-                format!(
-                    "'{name}' is not safe for VM-backed compile-time execution: it reaches \
-                     `{effectful}`"
-                ),
-            ));
-        }
-        Ok(fragment)
-    }
-
     /// `query`'s answer for the concrete `ty` under the `!kgen.target`
     /// `target`: the layout application a type or a condition carries.
     fn demand_layout(
@@ -2637,8 +1789,8 @@ impl<'a> Specializer<'a> {
             })
     }
 
-    /// What answers a layout application in the instance being
-    /// materialized: the target and every struct declaration known so far —
+    /// What answers a layout application in the instance being built: the
+    /// target and every struct declaration known so far —
     /// the instances discovered before it and the source's non-generic
     /// structs. `None` on a host with no native target.
     pub(super) fn layout_oracle(&self) -> Option<Rc<LayoutOracle>> {
@@ -2788,145 +1940,6 @@ impl<'a> Specializer<'a> {
             })
     }
 
-    /// Fold every parameter constant of the instance, and every bracket
-    /// argument's expression, to the value its
-    /// expression denotes under the bindings: a pack's length by
-    /// replacement, a pack's membership, conformance, or predicate by the
-    /// oracle that decides a `comptime if`, and a compile-time application
-    /// by demanding it. One the bindings leave open stays for
-    /// the verifier's concrete mode to name; one the bindings close with no
-    /// answer (a reflection query of a field the struct lacks) fails the
-    /// instantiation. A display constant is the frozen `Array` its lifted
-    /// application built; a reflected field-name list read at an `Array` is
-    /// constructed at the read's register type instead
-    /// ([`array_display_construction`]), minting
-    /// its parts' registers and slots in `frame`. A failure in blocks
-    /// the instance has not yet `reached` (an unrolled iteration, before
-    /// its branches are decided) is held in `unreached_failures` and
-    /// reported only if the instance reaches the read.
-    pub(super) fn answer_param_constants(
-        &mut self,
-        template: &str,
-        block: &mut MirBlock,
-        bindings: &Bindings,
-        frame: &mut FrameSlots<'_>,
-        reached: bool,
-    ) -> Result<(), MonoError> {
-        let mut instrs = OpBuilder::with_capacity(block.instrs.len());
-        for mut instruction in std::mem::take(&mut block.instrs) {
-            instrs.at(&instruction);
-            let regions = mojito_mir::mir::instruction_regions_mut(&mut instruction);
-            if !regions.is_empty() {
-                for region in regions {
-                    self.answer_param_constants(template, region, bindings, frame, reached)?;
-                }
-                instrs.push_op(instruction);
-                continue;
-            }
-            // A bracket argument read off a local `comptime` binding
-            // (`g[e]()` after `comptime e = L[1]`) is the application
-            // the callee's instance is keyed by.
-            // One that applies a lowered function once closed keys it by
-            // that application, unevaluated ([`symbolic::closed_argument`]).
-            // A `conforms_to` query in one is the `Bool` the instance
-            // answers, as in a bracket's recorded argument
-            // ([`substitute_function`]).
-            for argument in mojito_mir::mir::instruction_param_args_mut(&mut instruction) {
-                if let Some(expr) = &argument.expr {
-                    let expr = mojito_types::param_expr::ParamContext::detached()
-                        .answer_conformances(expr, &mut |subject, trait_name| {
-                            self.subject_conforms(subject, trait_name, bindings)
-                        })
-                        .unwrap_or_else(|_| expr.clone());
-                    argument.expr = Some(match symbolic::closed_argument(&expr, bindings) {
-                        Ok(closed) if symbolic::is_closed_residual(&closed) => closed,
-                        _ => self.applied(template, &expr, bindings)?,
-                    });
-                }
-            }
-            // A `pop.array` op's or `kgen.struct.extract`'s index attribute
-            // is the instance's, and so are a `kgen.source_loc`'s inline
-            // count and a `pop.global_constant`'s value.
-            if let MirInstr::ArrayGet { index, .. }
-            | MirInstr::ArrayReplace { index, .. }
-            | MirInstr::StructExtract { index, .. }
-            | MirInstr::SourceLoc {
-                inline_count: index,
-                ..
-            }
-            | MirInstr::GlobalConstant { value: index, .. } = &mut *instruction
-            {
-                self.close_property(template, index, bindings)?;
-            }
-            if let Some(fastmath) = instruction.fastmath_mut() {
-                self.close_fastmath(template, fastmath, bindings, reached)?;
-            }
-            if let MirInstr::Atomic { .. } = &*instruction {
-                self.close_atomic(template, &mut instruction, bindings, reached)?;
-            }
-            if let MirInstr::CallLlvmIntrinsic { .. } = &*instruction {
-                self.close_llvm_intrinsic(
-                    template,
-                    &mut instruction,
-                    bindings,
-                    frame.reg_types,
-                    reached,
-                )?;
-            }
-            let MirInstr::Const {
-                dest,
-                k: Const::Param(value),
-            } = &*instruction
-            else {
-                instrs.push_op(instruction);
-                continue;
-            };
-            let dest = *dest;
-            let ty = frame.reg_types.get(&dest.0).cloned();
-            let constant = match self
-                .answer_conformance_subjects(template, value, bindings)
-                .and_then(|()| self.judge_param_rebinds(template, value, bindings))
-                .and_then(|()| self.applied(template, value, bindings))
-                .and_then(|value| self.param_constant(&value, bindings, ty.as_ref()))
-            {
-                // An unrolled iteration's arm may be one the instance
-                // never takes: its failure waits for the branches.
-                // It keeps its value closed over the iteration's
-                // binders, which the reached pass meets again.
-                Err(error) if !reached && error.kind == MonoErrorKind::Instantiation => {
-                    self.unreached_failures.insert(dest.0, error);
-                    ParamContext::detached()
-                        .replace(value, &symbolic::ct_bindings(bindings))
-                        .ok()
-                        .map(Const::Param)
-                }
-                constant => constant?,
-            };
-            match constant {
-                // A reflected field-name list read at an `Array` is
-                // built by its list-literal initializer; any other value
-                // is the constant typed by `dest`'s register.
-                Some(k)
-                    if let Some(ty) = &ty
-                        && let Some(owned) = constructed_parameter_constant(&k, ty) =>
-                {
-                    instrs.extend(array_display_construction(
-                        dest,
-                        &owned,
-                        ty,
-                        frame,
-                        (self.construction_decls(), bindings),
-                    )?);
-                }
-                Some(k) => instrs.push(MirInstr::Const { dest, k }),
-                None => instrs.push_op(instruction),
-            }
-        }
-        block.instrs = instrs.finish();
-
-        Ok(())
-    }
-
     /// Close the property `constant` of an op in `template`'s instance, as
     /// upstream's elaboration concretizes an op's attribute: a parameter
     /// value with its applications run, then evaluated. One the bindings
@@ -2946,104 +1959,6 @@ impl<'a> Specializer<'a> {
             }
         }
         Ok(())
-    }
-
-    /// Close an LLVM intrinsic call's name and side-effect flag for the
-    /// instance, and, once it is reached, reject a name outside the table
-    /// or a signature the intrinsic does not take, as LLVM translation
-    /// rejects the reached call, on the result type it sees
-    /// ([`Self::translated_type`]).
-    /// Close a `pop` op's `fastmathFlags` attribute in `template`'s
-    /// instance, as upstream's elaboration closes the property: an
-    /// application such as `flags(c)` runs at compile time. On a reached
-    /// instance a closed attribute must be a `#pop.fmf<flag>` one, the
-    /// pin's property conversion; an open one stays a parameter.
-    fn close_fastmath(
-        &mut self,
-        template: &str,
-        fastmath: &mut Const,
-        bindings: &Bindings,
-        reached: bool,
-    ) -> Result<(), MonoError> {
-        self.close_property(template, fastmath, bindings)?;
-        match fastmath {
-            Const::Value(closed) if reached && !is_fastmath_value(closed) => Err(MonoError {
-                kind: MonoErrorKind::Instantiation,
-                ..self.error(
-                    Some(template),
-                    format!("Invalid attribute `fastmathFlags` in property conversion: {closed}"),
-                )
-            }),
-            _ => Ok(()),
-        }
-    }
-
-    /// Close an atomic op's ordering, failure ordering, and scope for the
-    /// instance, as upstream's elaboration closes the properties, and,
-    /// once it is reached, reject an ordering the op refuses
-    /// ([`mojito_types::mlir::AtomicOp::ordering_error`]), as the pin's
-    /// verifier rejects the reached op.
-    fn close_atomic(
-        &mut self,
-        template: &str,
-        instruction: &mut MirInstr,
-        bindings: &Bindings,
-        reached: bool,
-    ) -> Result<(), MonoError> {
-        let MirInstr::Atomic {
-            ordering,
-            failure_ordering,
-            syncscope,
-            ..
-        } = instruction
-        else {
-            return Ok(());
-        };
-        for constant in std::iter::once(&mut *ordering)
-            .chain(failure_ordering.as_mut())
-            .chain(syncscope.as_mut())
-        {
-            self.close_property(template, constant, bindings)?;
-        }
-        if !reached {
-            return Ok(());
-        }
-        atomic_failure(instruction).map_or(Ok(()), |reason| {
-            Err(MonoError {
-                kind: MonoErrorKind::Instantiation,
-                ..self.error(Some(template), reason)
-            })
-        })
-    }
-
-    fn close_llvm_intrinsic(
-        &mut self,
-        template: &str,
-        instruction: &mut MirInstr,
-        bindings: &Bindings,
-        reg_types: &HashMap<u32, Ty>,
-        reached: bool,
-    ) -> Result<(), MonoError> {
-        let MirInstr::CallLlvmIntrinsic {
-            dest,
-            intrinsic,
-            has_side_effect,
-            args,
-            spread,
-        } = instruction
-        else {
-            return Ok(());
-        };
-        for constant in [&mut *intrinsic, &mut *has_side_effect] {
-            self.close_property(template, constant, bindings)?;
-        }
-        if !reached || spread.is_some() {
-            return Ok(());
-        }
-        let ty = |reg: &Reg| reg_types.get(&reg.0).cloned();
-        let result = dest.as_ref().map_or_else(|| Some(Ty::none()), ty);
-        let operands = args.iter().map(ty).collect::<Option<Vec<_>>>();
-        self.check_llvm_intrinsic(template, intrinsic, result.zip(operands))
     }
 
     /// Check the call of the closed LLVM intrinsic `intrinsic` in an
@@ -3322,37 +2237,9 @@ impl<'a> Specializer<'a> {
         )
     }
 
-    /// Point each closure and function value naming a body nested in
-    /// `owner` at that body's full instance under the instance of `owner`
-    /// being specialized: the nested body is a generator over `owner`'s
-    /// binders, not a function of its own. A call of it by name is a
-    /// direct call, which names its reduced generator as any direct call
-    /// does. A generic nested body's value names its generator under this
-    /// instance, its enclosing binders bound and its own open, which a call
-    /// binding its own parameters extends. A nested generator's symbol at
-    /// a generic function register (a `def[...] thin` value binder's
-    /// argument) names that generator under the instance its symbol
-    /// applies it to, its own binders left for each call through the
-    /// register to bind, as the pin's `#kgen.func.symbol` of a nested
-    /// `def` leaves them.
-    fn instantiate_nested_bodies(
-        &mut self,
-        owner: &str,
-        reg_types: &HashMap<u32, Ty>,
-        block: &mut MirBlock,
-    ) -> Result<(), MonoError> {
-        for instruction in &mut block.instrs {
-            self.name_nested_value(owner, reg_types, instruction)?;
-            for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-                self.instantiate_nested_bodies(owner, reg_types, region)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// [`Self::instantiate_nested_bodies`] at the one `instruction`, a
-    /// constant or closure naming a body nested in `owner`; any other is
-    /// left.
+    /// Name the instance the one `instruction`, a constant or closure
+    /// naming a body nested in `owner`, names under `owner`'s instance; any
+    /// other is left.
     pub(super) fn name_nested_value(
         &mut self,
         owner: &str,
@@ -3473,26 +2360,8 @@ impl<'a> Specializer<'a> {
         self.enqueue(target, bindings, instance_arguments)
     }
 
-    /// Name the instance each generic function's value in `block` names
-    /// at the arguments its bracket bound, as the pin's value of a
-    /// specialized function is the constant symbol of its instance: a
-    /// call through it is then a call of a known callee.
-    fn name_function_value_instances(
-        &mut self,
-        owner: &str,
-        block: &mut MirBlock,
-    ) -> Result<(), MonoError> {
-        for instruction in &mut block.instrs {
-            for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-                self.name_function_value_instances(owner, region)?;
-            }
-            self.name_function_value(owner, instruction)?;
-        }
-        Ok(())
-    }
-
-    /// [`Self::name_function_value_instances`] at the one `instruction`, a
-    /// generic function's value; any other is left.
+    /// Name the instance the one `instruction`, a generic function's value,
+    /// names at its bracket's arguments; any other is left.
     pub(super) fn name_function_value(
         &mut self,
         owner: &str,
@@ -3814,684 +2683,12 @@ impl<'a> Specializer<'a> {
                 }))
     }
 
-    /// The by-address verdict of each regular operand, positional then
-    /// keyword, of a requirement call `instruction` whose builtin receiver
-    /// answers it itself (no witness declares the requirement): the
-    /// requirement's, as lowering addressed them
-    /// ([`mojito_mir::mir::call_by_address_operands`]), so each addressed
-    /// operand is read back for the builtin. `None` for any other
-    /// instruction.
-    fn builtin_dispatch_by_address(
-        &self,
-        function: &MirFunction,
-        instruction: &MirInstr,
-    ) -> Option<Vec<bool>> {
-        let MirInstr::MethodCall { recv, resolved, .. } = instruction else {
-            return None;
-        };
-        let receiver = function.reg_types.get(&recv.0)?;
-        if !self.answers_requirement_itself(resolved.as_deref(), receiver) {
-            return None;
-        }
-        Some(
-            mojito_mir::mir::call_by_address_operands(
-                function,
-                instruction,
-                &self.source.declarations,
-            )
-            .map_or_default(|call| {
-                call.operands
-                    .iter()
-                    .map(|operand| operand.by_address.is_some())
-                    .collect()
-            }),
-        )
-    }
     /// Whether the instance `name` is of a method taking a receiver.
     fn takes_receiver(&self, name: &str) -> bool {
         self.instance_names
             .get(name)
             .and_then(|&index| self.declarations.get(&self.instances[index].0.template))
             .is_some_and(|declaration| declaration.has_receiver)
-    }
-
-    #[allow(
-        clippy::cognitive_complexity,
-        clippy::too_many_lines,
-        reason = "TODO: split this pass"
-    )]
-    pub(super) fn rewrite_blocks(
-        &mut self,
-        owner: &str,
-        function: &mut MirFunction,
-        block: &mut MirBlock,
-    ) -> Result<(), MonoError> {
-        // Argument loads a devirtualized capturing call needs, spliced in
-        // ahead of the call once the walk over this block is done.
-        let mut preludes: Vec<(usize, Vec<MirInstr>)> = Vec::new();
-        // The read and copy of a method's reference result its result
-        // adapter became, which follow the call, past its error region.
-        let mut postludes: Vec<(usize, Vec<MirInstr>)> = Vec::new();
-        for (index, instruction) in block.instrs.iter_mut().enumerate() {
-            let regions = mojito_mir::mir::instruction_regions_mut(instruction);
-            if !regions.is_empty() {
-                for region in regions {
-                    self.rewrite_blocks(owner, function, region)?;
-                }
-                continue;
-            }
-            // A `def(...)` bound's `__call__` requirement called on an
-            // inflated function type is its callee's direct call.
-            if let Some(bound) =
-                mojito_mir::mir::direct_from_inflated_bound_call(instruction, function)
-                && let MirInstr::Call {
-                    func,
-                    param_arg_regs,
-                    instantiated_args,
-                    ..
-                } = &mut **instruction
-            {
-                if let Some(declaration) = self.declarations.get(func.0.as_str()) {
-                    mojito_mir::mir::witness_arguments(
-                        &bound,
-                        &declaration.param_decls,
-                        param_arg_regs,
-                    );
-                }
-                // A nested callee's leading arguments apply its generator
-                // to the instance it is declared in, over the view of its
-                // declared list its generator scope binds.
-                if self.is_nested(&func.0) {
-                    if let Some(declaration) = self.declarations.get(func.0.as_str()) {
-                        *instantiated_args = ParamDecl::argument_view_arguments(
-                            &declaration.param_decls,
-                            instantiated_args,
-                        );
-                    }
-                    self.apply_nested_generator(owner, &mut func.0, instantiated_args)?;
-                }
-            }
-            if let Some(folded) = folded_literal_operator(instruction, &function.reg_types) {
-                **instruction = folded;
-                continue;
-            }
-            // A prefix `-`/`~` on a struct operand, a `SIMD` among them,
-            // calls its dunder (`__neg__`/`__invert__`); `not` arrives
-            // over the `Bool` its operand's `__bool__` returned. Only a
-            // register-passable operand reaches here: MIR lowers an
-            // operator its check contracted as its method's call, whose
-            // receiver is addressed where the method takes it so.
-            if let MirInstr::UnOp {
-                op,
-                dest,
-                a,
-                raises,
-            } = &mut **instruction
-                && matches!(
-                    op,
-                    mojito_ast::ast::PrefixOp::Neg
-                        | mojito_ast::ast::PrefixOp::Invert
-                        | mojito_ast::ast::PrefixOp::Pos
-                )
-                && function
-                    .reg_types
-                    .get(&a.0)
-                    .is_some_and(|ty| self.prefix_calls_dunder(ty, op.dunder()))
-            {
-                let raises = raises.take();
-                **instruction =
-                    dunder_method_call(*dest, *a, op.dunder(), None, raises, Vec::new());
-            }
-            // A comparison through a bound names its requirement, which a
-            // struct instance (a `SIMD` among them) or a `Pointer` answers
-            // with its witness dunder below; any other builtin answers it
-            // itself.
-            if let MirInstr::BinOp { a, resolved, .. } = &mut **instruction
-                && let Some(dispatch) = resolved
-                    .as_deref()
-                    .filter(|symbol| mojito_symbol::symbol::is_trait_dispatch_symbol(symbol))
-                && !function
-                    .reg_types
-                    .get(&a.0)
-                    .is_some_and(|ty| self.keeps_operator_dispatch(ty, dispatch))
-            {
-                *resolved = None;
-            }
-            // A binary operator on a struct left operand, a `SIMD` among
-            // them, calls its operator method, so the shared resolver
-            // monomorphizes the compiled instance (`String.__add__`,
-            // `SIMD.__lt__`, user `__eq__`, …).
-            // `in`/`not in` dispatch on the right operand and stay
-            // untouched (they keep their contextual rejection). As with
-            // the prefix arm, a contracted operator never reaches here, so
-            // the left operand is register-passable.
-            if let MirInstr::BinOp {
-                op,
-                dest,
-                a,
-                b,
-                resolved,
-                raises,
-                ..
-            } = &mut **instruction
-                && let Some(method) = mojito_mir::mir::operator_method(*op)
-                && function
-                    .reg_types
-                    .get(&a.0)
-                    .is_some_and(|ty| self.operator_calls_method(ty, resolved.as_deref()))
-            {
-                let (resolved, raises) = (resolved.take(), raises.take());
-                **instruction = dunder_method_call(*dest, *a, method, resolved, raises, vec![*b]);
-            }
-            // A comparison requirement called on a builtin instance
-            // (`a.__lt__(b)`, or `a < b` through a bound) is the
-            // builtin's own comparison; a `SIMD` instance's is its
-            // declared dunder, which the witness resolves.
-            if let MirInstr::MethodCall {
-                dest,
-                recv,
-                method,
-                resolved,
-                args,
-                raises,
-                ..
-            } = &mut **instruction
-                && let [other] = args.as_slice()
-                && let Some(op) = comparison_of_dunder(method)
-                && function
-                    .reg_types
-                    .get(&recv.0)
-                    .is_some_and(|ty| self.compares_as_builtin(method, resolved.as_deref(), 1, ty))
-            {
-                **instruction = MirInstr::BinOp {
-                    op,
-                    dest: *dest,
-                    a: *recv,
-                    b: *other,
-                    resolved: None,
-                    raises: raises.take(),
-                    refined_bound: None,
-                    fastmath: None,
-                };
-            }
-            let dispatch_by_address = self.builtin_dispatch_by_address(function, instruction);
-            match &mut **instruction {
-                MirInstr::Call {
-                    dest,
-                    func,
-                    args,
-                    param_arg_regs,
-                    receiver: static_receiver,
-                    instantiated_args,
-                    spread,
-                    result,
-                    ..
-                } => {
-                    // A generic nested body's value is named as its
-                    // generator under the instance or unrolled region
-                    // copy it is declared in, whose bindings its
-                    // instance inherits.
-                    let region = self.nested_generators.get(func.0.as_str()).cloned();
-                    if let Some((template, _)) = &region {
-                        func.0 = SymbolRef::new(template);
-                    }
-                    if !self.functions.contains_key(func.0.as_str()) {
-                        continue;
-                    }
-                    // A direct constructor call's `out self` is its result
-                    // slot, or its destination when it passes none, not
-                    // the declared `None` return — bind it as the
-                    // receiver. A body nested in an initializer shares
-                    // its symbol's prefix but takes no receiver. A call
-                    // of a method passes its receiver as operand 0, which
-                    // binds the owner's parameters as a method call's
-                    // receiver does.
-                    let out = result.unwrap_or(*dest);
-                    let receiver = match self
-                        .direct_receiver(&func.0, function.reg_types.contains_key(&out.0))
-                    {
-                        Some(DirectReceiver::Out) => Some(out),
-                        Some(DirectReceiver::FirstArgument) => args.first().copied(),
-                        None => None,
-                    };
-                    // A nested `def`'s direct call binds its enclosing
-                    // binders from this instance's, or from its region
-                    // copy's.
-                    // The instance identity carries the spelled receiver
-                    // of a static call, so the resolved call keeps none.
-                    let spelled = static_receiver.take();
-                    let receiver = CallReceiver::of(function, receiver, out, owner)?;
-                    let (target, bindings, arguments) = self.answering(owner, |this| {
-                        this.infer_call(
-                            owner,
-                            &func.0,
-                            receiver.as_ref(),
-                            param_arg_regs,
-                            instantiated_args,
-                            Some(
-                                region
-                                    .as_ref()
-                                    .map_or(&this.enclosing, |(_, bindings)| bindings),
-                            ),
-                            spelled.as_ref(),
-                        )
-                    })?;
-                    let reduced = bindings.reduced;
-                    func.0 = SymbolRef::new(self.enqueue(&target, bindings, arguments)?);
-                    if reduced {
-                        self.drop_removed_call_arguments(
-                            &target,
-                            mojito_mir::mir::CallOperands { args, spread },
-                        );
-                    }
-                    param_arg_regs.clear();
-                    instantiated_args.clear();
-                }
-                MirInstr::MethodCall {
-                    dest,
-                    recv,
-                    method,
-                    resolved,
-                    result_adapter,
-                    args,
-                    param_arg_regs,
-                    param_decls,
-                    instantiated_args,
-                    ..
-                } => {
-                    let receiver = function.reg_types.get(&recv.0).ok_or_else(|| {
-                        self.error(Some(owner), "method receiver lacks a MIR type")
-                    })?;
-                    if let Some(by_address) = dispatch_by_address {
-                        // The builtin answers the call itself, taking its
-                        // operands by value and none of the requirement's
-                        // compile-time arguments.
-                        *resolved = None;
-                        param_decls.clear();
-                        instantiated_args.clear();
-                        param_arg_regs.clear();
-                        let operands = args.iter_mut().enumerate().map(|(index, register)| {
-                            (register, by_address.get(index).copied().unwrap_or(false))
-                        });
-                        let loads =
-                            mojito_mir::mir::read_addressed_operands(function, recv, operands);
-                        if !loads.is_empty() {
-                            preludes.push((index, loads));
-                        }
-                        continue;
-                    }
-                    let receiver = CallReceiver {
-                        ty: receiver.clone(),
-                        result_slot: *recv == *dest,
-                    };
-                    let site = MethodCallSite {
-                        method,
-                        resolved: resolved.as_deref(),
-                        arguments: args.len(),
-                        param_decls,
-                    };
-                    let Some(bound) = self.resolve_method_call(
-                        owner,
-                        &receiver,
-                        site,
-                        param_arg_regs,
-                        instantiated_args,
-                    )?
-                    else {
-                        continue;
-                    };
-                    // The adapter copies the element out of a reference
-                    // the method returns: one that returns the element
-                    // itself needs none.
-                    if !bound.returns_reference {
-                        *result_adapter = None;
-                    }
-                    *resolved = Some(SymbolRef::new(bound.instance));
-                    let postlude = self.method_call_as_call(
-                        &bound.target,
-                        bound.reduced,
-                        function,
-                        instruction,
-                    );
-                    if !postlude.is_empty() {
-                        postludes.push((index, postlude));
-                    }
-                }
-                // An indirect call of a function value naming a known body
-                // becomes its direct call; any other keeps the
-                // instruction and lowers through its two-word
-                // `{invoke, env}` value.
-                MirInstr::CallIndirect {
-                    dest,
-                    callee,
-                    raises,
-                    args,
-                    capture_accesses,
-                    param_arg_regs,
-                    param_decls: contract,
-                    resolved,
-                    instantiated_args,
-                    instantiated_contract,
-                    spread,
-                    ..
-                } => {
-                    let dependent_callable = function.reg_types.get(&callee.0).is_some_and(|ty| {
-                        matches!(
-                            peel_refs(ty).kind(),
-                            TyKind::GenericFunc(_)
-                                | TyKind::Param {
-                                    callable_bound: Some(_),
-                                    ..
-                                }
-                        )
-                    });
-                    if let Some((callable, captures_are_empty)) =
-                        self.callable_targets.get(&callee.0).cloned()
-                        && (captures_are_empty || dependent_callable)
-                    {
-                        let target = callable.to_string();
-                        // The lifted body takes its environment as leading
-                        // reference parameters: the direct call passes the
-                        // captured places themselves.
-                        if !captures_are_empty {
-                            let captured = self.capture_arguments(owner, function, &callable)?;
-                            args.splice(0..0, captured.iter().map(|(reg, _)| *reg));
-                            let loads = captured
-                                .into_iter()
-                                .map(|(dest, place)| MirInstr::MakeRef { dest, place })
-                                .collect();
-                            preludes.push((index, loads));
-                        }
-                        let first = args.first().copied();
-                        let out = *dest;
-                        let caller = &*function;
-                        let receiver = |receiver: DirectReceiver| {
-                            let register = match receiver {
-                                DirectReceiver::FirstArgument => first,
-                                DirectReceiver::Out => {
-                                    caller.reg_types.contains_key(&out.0).then_some(out)
-                                }
-                            };
-                            CallReceiver::of(caller, register, out, owner)
-                        };
-                        let concrete = match self.bind_known_callee(
-                            owner,
-                            &target,
-                            contract,
-                            (param_arg_regs, instantiated_args),
-                            &receiver,
-                        )? {
-                            KnownCallee::Bound {
-                                template,
-                                instance,
-                                reduced,
-                            } => {
-                                if reduced {
-                                    self.drop_removed_call_arguments(
-                                        &template,
-                                        mojito_mir::mir::CallOperands { args, spread },
-                                    );
-                                }
-                                instance
-                            }
-                            KnownCallee::Named(concrete) => concrete,
-                        };
-                        if let Some(address) =
-                            self.address_deinit_receiver(&concrete, function, args.first_mut())
-                        {
-                            preludes.push((index, address));
-                        }
-                        **instruction = MirInstr::Call {
-                            dest: *dest,
-                            func: mojito_mir::mir::FuncRef(SymbolRef::new(concrete)),
-                            raises: raises.clone(),
-                            args: std::mem::take(args),
-                            capture_accesses: std::mem::take(capture_accesses),
-                            param_arg_regs: Vec::new(),
-                            receiver: None,
-                            instantiated_args: Vec::new(),
-                            spread: spread.take(),
-                            result: None,
-                        };
-                        continue;
-                    }
-                    let kept = kept_indirect_call(
-                        contract,
-                        resolved.as_deref(),
-                        function.reg_types.get(&callee.0),
-                    );
-                    if kept.clears_contract {
-                        param_arg_regs.clear();
-                        instantiated_args.clear();
-                        contract.clear();
-                        *instantiated_contract = None;
-                    }
-                    if let Some(target) = kept.resolved {
-                        *resolved = Some(SymbolRef::new(target));
-                    }
-                }
-                site @ (MirInstr::MakeClosure { .. }
-                | MirInstr::Const {
-                    k: Const::Function(_) | Const::Value(_),
-                    ..
-                }
-                | MirInstr::GlobalConstant {
-                    value: Const::Value(_),
-                    ..
-                }) => self.name_reached_value(owner, site)?,
-                // A value-parameter read (`Self.length`) resolves to
-                // the bound constant carried by the receiver instance's
-                // type arguments — the VM's `get_field` value-parameter
-                // fallback over reified `value_params`.
-                MirInstr::GetField { dest, base, field } => {
-                    let Some(receiver) = function.reg_types.get(&base.0) else {
-                        continue;
-                    };
-                    let Some(constant) =
-                        self.value_param_constant(receiver, field, function.reg_types.get(&dest.0))
-                    else {
-                        continue;
-                    };
-                    **instruction = MirInstr::Const {
-                        dest: *dest,
-                        k: constant,
-                    };
-                }
-                // A projection below a struct-typed parameter value
-                // (`Self.e.rows`) folds through the bound value's fields.
-                MirInstr::LoadPlace { dest, place }
-                    if !place.is_whole_root()
-                        && place.steps().all(|projection| {
-                            matches!(projection, mojito_mir::mir::Proj::Field(_))
-                        }) =>
-                {
-                    let mut steps = place.steps();
-                    let Some(mojito_mir::mir::Proj::Field(field)) = steps.next() else {
-                        continue;
-                    };
-                    let Some(receiver) = function.var_tys.get(&place.root) else {
-                        continue;
-                    };
-                    let read = function.reg_types.get(&dest.0);
-                    let Some(constant) =
-                        steps
-                            .try_fold(
-                                self.value_param_constant(receiver, field, read),
-                                |constant, projection| {
-                                    let (
-                                        mojito_mir::mir::Proj::Field(field),
-                                        Some(Const::Value(CtValue::Struct { fields, .. })),
-                                    ) = (projection, constant)
-                                    else {
-                                        return None;
-                                    };
-                                    Some(fields.iter().find(|(name, _)| name == field).and_then(
-                                        |(_, value)| Const::of_parameter_value(value, read),
-                                    ))
-                                },
-                            )
-                            .flatten()
-                    else {
-                        continue;
-                    };
-                    let dest = *dest;
-                    **instruction = MirInstr::Const { dest, k: constant };
-                }
-                // Checker-selected subscript invocations retarget to
-                // their concrete instances exactly like method calls;
-                // intrinsic storage subscripts carry no nominal call and
-                // pass through.
-                MirInstr::Index {
-                    dest,
-                    base,
-                    call: Some(contract),
-                    ..
-                } => {
-                    let (dest, base) = (*dest, *base);
-                    let accessor = self.rewrite_subscript_call(
-                        owner,
-                        function,
-                        base,
-                        1,
-                        Some(dest),
-                        contract,
-                    )?;
-                    if let Some(accessor) = accessor {
-                        let postlude =
-                            self.subscript_read_as_call(&accessor, function, instruction);
-                        if !postlude.is_empty() {
-                            postludes.push((index, postlude));
-                        }
-                    }
-                }
-                MirInstr::MultiIndex {
-                    dest,
-                    object,
-                    args,
-                    call: Some(call),
-                } => {
-                    let (dest, object) = (*dest, *object);
-                    let accessor = self.rewrite_subscript_call(
-                        owner,
-                        function,
-                        object,
-                        args.len(),
-                        Some(dest),
-                        call,
-                    )?;
-                    if let Some(accessor) = accessor {
-                        let postlude =
-                            self.subscript_read_as_call(&accessor, function, instruction);
-                        if !postlude.is_empty() {
-                            postludes.push((index, postlude));
-                        }
-                    }
-                }
-                // A store is the call of its setter: one naming the
-                // generator without the setter's unused arguments
-                // becomes that call, which passes none for them.
-                // The value is the setter's last operand.
-                MirInstr::MultiSet {
-                    receiver,
-                    args,
-                    call,
-                    ..
-                } => {
-                    let receiver = *receiver;
-                    let dropped = self.rewrite_subscript_call(
-                        owner,
-                        function,
-                        receiver,
-                        args.len() + 1,
-                        None,
-                        call,
-                    )?;
-                    if let Some(dropped) = dropped
-                        && let Some(declared) = self.declarations.get(dropped.target.as_str())
-                    {
-                        let dest = Reg(function.n_regs);
-                        function.n_regs += 1;
-                        function.reg_types.insert(dest.0, Ty::none());
-                        if !mojito_mir::mir::subscript_store_call(
-                            instruction,
-                            dest,
-                            &declared.call_layout(),
-                        ) {
-                            return Err(self.error(
-                                Some(owner),
-                                format!(
-                                    "the store through `{}` does not fill its setter's slots",
-                                    dropped.target
-                                ),
-                            ));
-                        }
-                        self.method_call_as_call(
-                            &dropped.target,
-                            dropped.reduced,
-                            function,
-                            instruction,
-                        );
-                    }
-                }
-                _ => {}
-            }
-        }
-        block
-            .instrs
-            .iter_mut()
-            .for_each(|op| drop_parameter_slots(op));
-        let mut preludes: Vec<(usize, Vec<MirOp>)> = preludes
-            .into_iter()
-            .map(|(index, prelude)| (index, block.instrs[index].replacing(prelude).collect()))
-            .collect();
-        // A postlude follows its call's error region, which decides the
-        // call's result defined, and precedes any prelude of the
-        // instruction after it. A region that hands the result on, an
-        // inlined raising body's yielding the value its call returned,
-        // reads it in its normal arm, which the postlude opens instead. A
-        // region the block's terminator carries, a discarded result's
-        // inlined raising body breaking with the flag, has no normal arm to
-        // open, so the postlude takes one of its own after the call, as the
-        // body of upstream's witness thunk decides its call's result before
-        // reading it.
-        for (index, postlude) in postludes.into_iter().rev() {
-            let flag = block.instrs[index].raise_edge().map(|raises| raises.flag);
-            let result = postlude_result(&postlude);
-            let mut postlude: Vec<MirOp> = block.instrs[index].replacing(postlude).collect();
-            let region = flag.and_then(|flag| {
-                block.instrs[index + 1..]
-                    .iter()
-                    .position(|instruction| matches!(&**instruction, MirInstr::If { cond, .. } if *cond == flag))
-                    .map(|region| index + 1 + region)
-            });
-            if let Some(region) = region
-                && let Some(result) = result
-                && let MirInstr::If { orelse, .. } = &mut *block.instrs[region]
-                && reads_register(orelse, result)
-            {
-                orelse.instrs.splice(0..0, postlude);
-                continue;
-            }
-            if region.is_none()
-                && let Some(flag) = flag
-                && mojito_mir::mir::terminator_regs(&block.term).contains(&flag)
-                && result.is_none_or(|result| {
-                    !mojito_mir::mir::terminator_regs(&block.term).contains(&result)
-                })
-            {
-                postlude = block.instrs[index]
-                    .replacing([normal_arm(flag, postlude)])
-                    .collect();
-            }
-            let at = region.map_or(index + 1, |region| region + 1);
-            let position = preludes.partition_point(|(prelude, _)| *prelude < at);
-            preludes.insert(position, (at, postlude));
-        }
-        for (index, prelude) in preludes.into_iter().rev() {
-            block.instrs.splice(index..index, prelude);
-        }
-
-        Ok(())
     }
 
     /// Whether the declaration `target` is a body nested in another,
@@ -4524,12 +2721,11 @@ impl<'a> Specializer<'a> {
             .map(Some)
     }
 
-    /// Name the instance the function value `instruction` reaches, as
-    /// [`Self::rewrite_blocks`] names each: a retained callable names its
-    /// lifted body on the instruction, enqueued so the reachable graph
-    /// carries the compiled target the thunk will call. A body nested in
-    /// this one already names its instance
-    /// ([`Self::instantiate_nested_bodies`]). A generic nested `def` is no
+    /// Name the instance the function value `instruction` reaches: a
+    /// retained callable names its lifted body on the instruction, enqueued
+    /// so the reachable graph carries the compiled target the thunk will
+    /// call. A body nested in this one already names its instance
+    /// ([`Self::name_nested_value`]). A generic nested `def` is no
     /// body of its own: each call site binding its parameters enqueues an
     /// instance. A closed constant's function symbols (an `OptionalReg` of
     /// a function, frozen, or a pack of callables' static array) are
@@ -4582,7 +2778,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// The signature of the output instance `name`, read from the
-    /// declaration its materialization made.
+    /// declaration recorded for it ([`Self::declare_instance`]).
     pub(super) fn instance_signature(&self, name: &str) -> Signature<'_> {
         Signature::of(
             self.output_decl_positions
@@ -4591,40 +2787,7 @@ impl<'a> Specializer<'a> {
         )
     }
 
-    /// Discover the structs the instance `function` of `owner`, named
-    /// `name`, names.
-    pub(super) fn discover_structs(
-        &mut self,
-        owner: &str,
-        name: &str,
-        function: &MirFunction,
-    ) -> Result<(), MonoError> {
-        let mut seeds = function_types(function, self.instance_signature(name)).collect::<Vec<_>>();
-        // Storage take/destroy intrinsics name their element type directly on
-        // the instruction; seed it so the element's struct lays out and its
-        // lifecycle members join the walk even when no register or variable
-        // carries the bare element type.
-        push_instruction_types(&function.body, &mut seeds);
-        self.discover_struct_types(owner, seeds)?;
-        self.enqueue_lifecycle_members(owner, name, function)
-    }
-
-    /// Declare each struct instance `seeds`, the types an instance of
-    /// `owner` names, reach, and each one its fields reach in turn: a
-    /// `SIMD` and a `StringLiteral` instance among them.
-    pub(super) fn discover_struct_types(
-        &mut self,
-        owner: &str,
-        seeds: Vec<Ty>,
-    ) -> Result<(), MonoError> {
-        // Each type beside whether a value of it is held: a struct's
-        // argument and a pointee are not laid out by the type naming them.
-        let types = seeds.into_iter().map(|ty| (ty, true)).collect::<Vec<_>>();
-        self.discover_struct_stack(owner, types)
-            .map_err(|(error, _)| error)
-    }
-
-    /// [`Self::discover_struct_types`] over the work `types` holds, each
+    /// Declare each struct instance the work `types` holds reaches, each
     /// type beside whether a value of it is held, the last first. A failure
     /// answers the work left beside it, the failing type on top, for a
     /// retry a blocker forced (the seam's `closing`) to resume from.
@@ -4909,46 +3072,9 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// Enqueue the destructor of every struct `function` tears down
-    /// ([`destroyed_structs`]), and the copy and move constructors of every
-    /// struct it copies and moves ([`relocated_structs`]), without naming
-    /// them, as upstream's destructor and copy/move insertion leaves a call
-    /// to each at its site: the member is a reference of the body, as a
-    /// call is. A body that drops, copies, or moves a value of a symbolic
-    /// type demands that member of every struct it names. A copy or move
-    /// of an erased instance (`Box[_REMOVED_ARG]`), or of one over an
-    /// erased type, runs its member only when that member removed every
-    /// erased parameter, as the generator that copies or moves it read the
-    /// member's kept parameters alone (`mir::StructReads::member_reads`);
-    /// a member keeping one is demanded by no generator that erased it.
-    fn enqueue_lifecycle_members(
-        &mut self,
-        owner: &str,
-        name: &str,
-        function: &MirFunction,
-    ) -> Result<(), MonoError> {
-        let structs = |name: &str| {
-            self.output_struct_positions
-                .get(name)
-                .map(|&position| &self.output_structs[position])
-        };
-        let fields = |name: &str| structs(name).map(|declaration| declaration.fields.as_slice());
-        let destroyed = destroyed_structs(function, &fields);
-        let relocated = relocated_structs(function, &structs);
-        let types = if destroyed.symbolic || relocated.symbolic {
-            let mut types =
-                function_types(function, self.instance_signature(name)).collect::<Vec<_>>();
-            push_instruction_types(&function.body, &mut types);
-            types
-        } else {
-            Vec::new()
-        };
-        self.enqueue_lifecycle_demands(owner, destroyed, relocated, types)
-    }
-
-    /// Enqueue the members [`Self::enqueue_lifecycle_members`] demands of
-    /// what an instance of `owner` tears down (`destroyed`) and copies and
-    /// moves (`relocated`) without naming a member; `types`, the types the
+    /// Enqueue the lifecycle members of what an instance of `owner` tears
+    /// down (`destroyed`) and copies and moves (`relocated`) without naming
+    /// a member ([`Self::demand_lifecycle_members`]); `types`, the types the
     /// instance holds, name the structs a symbolic teardown, copy, or move
     /// demands every member of.
     pub(super) fn enqueue_lifecycle_demands(
@@ -5018,36 +3144,6 @@ impl<'a> Specializer<'a> {
             .unwrap_or(instance)
     }
 
-    /// Name, at each drop of `function`, the `__deinit__` instance of the
-    /// dropped value's type, and at each copy or move the `__copyinit__` or
-    /// `__moveinit__` instance of the copied or moved value's type, as
-    /// upstream's elaborator specializes the call its destructor and
-    /// copy/move insertion left at each site: the instance [`Self::enqueue`]
-    /// makes, which the struct's concrete member table records. A site
-    /// whose type was symbolic in the template gets its instance's member
-    /// here too.
-    fn name_lifecycle_calls(
-        &mut self,
-        owner: &str,
-        function: &mut MirFunction,
-    ) -> Result<(), MonoError> {
-        let mut named: HashMap<(Ty, &'static str), Option<SymbolRef>> = HashMap::new();
-        for_each_lifecycle_site_mut(
-            &mut function.body,
-            &function.var_tys,
-            &function.reg_types,
-            &mut |ty, member, symbol| {
-                let key = (ty.clone(), member);
-                if !named.contains_key(&key) {
-                    let instance = self.lifecycle_instance(owner, ty, member)?;
-                    named.insert(key.clone(), instance.map(SymbolRef::new));
-                }
-                symbol.clone_from(&named[&key]);
-                Ok(())
-            },
-        )
-    }
-
     /// Lower each consuming pointer load of the instance `function`
     /// ([`mojito_mir::mir::lower_pointer_consumes`]), every destructor it
     /// names available in the instance.
@@ -5098,30 +3194,12 @@ impl<'a> Specializer<'a> {
                 })
     }
 
-    /// Write every drop of `function`, an instance of `owner`, that names no
-    /// destructor as the named drops of its parts
-    /// ([`mojito_mir::mir::expand_by_type_drops`]), demanding each part's
-    /// destructor instance.
-    fn expand_by_type_drops(
-        &mut self,
-        owner: &str,
-        function: &mut MirFunction,
-    ) -> Result<(), MonoError> {
-        let mut parts = InstanceDropParts {
-            specializer: self,
-            owner,
-            destructors: HashMap::new(),
-            error: None,
-        };
-        mojito_mir::mir::expand_by_type_drops(function, &mut parts);
-        parts.error.map_or(Ok(()), Err)
-    }
-
     /// The ops destroying each of `sites` by its parts in an instance of
-    /// `owner`, as [`Self::expand_by_type_drops`] then the second
-    /// [`Self::lower_instance_consumes`] write them, one fragment per site:
-    /// every site's expansion first, then every fragment's destroys
-    /// lowered, the registers counting from `first_register` across them.
+    /// `owner`, one fragment per site, each by the per-site step of
+    /// [`mojito_mir::mir::expand_by_type_drops`]: every site's expansion
+    /// first, then every fragment's destroys lowered
+    /// ([`Self::lower_instance_consumes`]), the registers counting from
+    /// `first_register` across them.
     /// `None` for a site one of whose parts names nothing.
     pub(super) fn expand_storage_destroys(
         &mut self,
@@ -5167,28 +3245,9 @@ impl<'a> Specializer<'a> {
         Ok(fragments)
     }
 
-    /// Write every copy of `Variant` storage in `function`, an instance of
-    /// `owner`, that names no constructor and runs code as the switch over
-    /// its alternatives' named payload copies
-    /// ([`mojito_mir::mir::expand_by_type_copies`]), demanding each
-    /// alternative's copy constructor instance.
-    fn expand_by_type_copies(
-        &mut self,
-        owner: &str,
-        function: &mut MirFunction,
-    ) -> Result<(), MonoError> {
-        let mut parts = InstanceCopyParts {
-            specializer: self,
-            owner,
-            error: None,
-        };
-        mojito_mir::mir::expand_by_type_copies(function, &mut parts);
-        parts.error.map_or(Ok(()), Err)
-    }
-
     /// The fragments [`Specializer::copy_storage_by_parts`] gives for
-    /// `sites` of an instance of `owner`, by [`Self::expand_by_type_copies`]'
-    /// per-site step.
+    /// `sites` of an instance of `owner`, by the per-site step of
+    /// [`mojito_mir::mir::expand_by_type_copies`].
     pub(super) fn expand_storage_copies(
         &mut self,
         owner: &str,
@@ -5228,7 +3287,7 @@ impl<'a> Specializer<'a> {
     /// The one `member` instance of the struct instance `ty`, `None` when it
     /// has none, or when it is a copy or move constructor keeping a
     /// parameter `ty` erased, which no generator copying or moving it
-    /// demands ([`Self::enqueue_lifecycle_members`]).
+    /// demands ([`Self::enqueue_lifecycle_demands`]).
     pub(super) fn lifecycle_instance(
         &mut self,
         owner: &str,
@@ -5371,7 +3430,7 @@ impl<'a> Specializer<'a> {
             if !select(&candidate, function_decl) {
                 continue;
             }
-            // An unspecialized variadic overload cannot materialize
+            // An unspecialized variadic overload cannot be instantiated
             // without a call-site arity; those sites enqueue it.
             if arity_keyed_variadic(function_decl) {
                 continue;
@@ -5403,49 +3462,6 @@ impl<'a> Specializer<'a> {
             enqueued.push((candidate, instance));
         }
         Ok(enqueued)
-    }
-
-    /// The captured places a direct call to the lifted body `target` passes
-    /// ahead of its source arguments, each paired with a fresh register
-    /// holding its address, as upstream's `lit.call` takes a `!lit.ref` of
-    /// each captured place the lifted body's leading reference parameter
-    /// binds.
-    fn capture_arguments(
-        &self,
-        owner: &str,
-        function: &mut MirFunction,
-        target: &str,
-    ) -> Result<Vec<(Reg, MirPlace)>, MonoError> {
-        let captures = self
-            .closure_captures
-            .get(target)
-            .map_or(&[][..], Vec::as_slice);
-        if captures.is_empty() {
-            return Err(self.error(
-                Some(owner),
-                format!("retained callable `{target}` has no captured environment"),
-            ));
-        }
-        captures
-            .iter()
-            .map(|capture| {
-                let ty = mojito_mir::mir::mir_place_handle_ty(
-                    &capture.place,
-                    function.binds_reference(capture.place.root),
-                    Some(mojito_types::origin::Mutability::Mutable),
-                )
-                .ok_or_else(|| {
-                    self.error(
-                        Some(owner),
-                        format!("capture of retained callable `{target}` is untyped"),
-                    )
-                })?;
-                let reg = Reg(function.n_regs);
-                function.n_regs += 1;
-                function.reg_types.insert(reg.0, ty);
-                Ok((reg, capture.place.clone()))
-            })
-            .collect()
     }
 
     /// Answer every application nested in the type a `conforms_to` query
@@ -5647,225 +3663,6 @@ fn arity_keyed_variadic(declaration: &MirFunctionDeclaration) -> bool {
         if !matches!(element.kind(), TyKind::RuntimePack(_) | TyKind::Tuple(_)))
 }
 
-/// Drops the compile-time argument slots `instruction` still carries: a
-/// concrete call has no parameter list, its compile-time arguments being
-/// attributes its instantiated arguments carry. A slot that still holds a
-/// run-time register stays, with every other slot of its call, for the
-/// concrete verifier to report.
-fn drop_parameter_slots(instruction: &mut MirInstr) {
-    let slots = match instruction {
-        MirInstr::Call { param_arg_regs, .. }
-        | MirInstr::MethodCall { param_arg_regs, .. }
-        | MirInstr::CallParam { param_arg_regs, .. }
-        | MirInstr::CallIndirect { param_arg_regs, .. } => param_arg_regs,
-        MirInstr::Index {
-            call: Some(call), ..
-        }
-        | MirInstr::MultiIndex {
-            call: Some(call), ..
-        }
-        | MirInstr::MultiSet { call, .. } => &mut call.param_arg_regs,
-        _ => return,
-    };
-    if slots.iter().all(|slot| slot.value.is_none()) {
-        slots.clear();
-    }
-}
-
-/// Erase the definition of each generic callable value no instruction
-/// reads once its calls have folded to their callee's direct call, and
-/// each slot or stack allocation that held one and is no longer read: a
-/// generic function has
-/// no run-time value, and upstream's `kgen.call` names such a callee as an
-/// attribute, its symbol or the `#kgen.param.decl.ref` of the binder
-/// holding it, so the instance holds no register or slot for one. A
-/// generic callable register or slot still read is left for the concrete
-/// check to reject.
-fn erase_folded_generic_callees(function: &mut MirFunction) {
-    loop {
-        let generic: HashSet<u32> = function
-            .reg_types
-            .iter()
-            .filter(|(_, ty)| matches!(ty.kind(), TyKind::GenericFunc(_)))
-            .map(|(reg, _)| *reg)
-            .collect();
-        let mut reads = vec![0; function.n_regs as usize];
-        mojito_mir::mir::count_register_reads(&mut function.body, &mut reads);
-        let dead: HashSet<u32> = generic
-            .into_iter()
-            .filter(|reg| reads.get(*reg as usize) == Some(&0))
-            .collect();
-        let mut erased = HashSet::new();
-        erase_callee_definitions(&mut function.body, &dead, &mut erased);
-        for reg in &erased {
-            function.reg_types.remove(reg);
-            function.spans.0.remove(reg);
-        }
-        let slots = erase_unread_generic_slots(function);
-        let allocations = erase_unread_generic_allocations(function);
-        if erased.is_empty() && !slots && !allocations {
-            return;
-        }
-    }
-}
-
-/// Retire each local generic callable slot of `function` whose every
-/// mention stores, declares, or ends it, those mentions with it; whether
-/// one was.
-fn erase_unread_generic_slots(function: &mut MirFunction) -> bool {
-    let generic: HashSet<VarId> = function
-        .var_tys
-        .iter()
-        .filter(|(var, ty)| {
-            **var as usize >= function.n_params && matches!(ty.kind(), TyKind::GenericFunc(_))
-        })
-        .map(|(var, _)| *var)
-        .collect();
-    if generic.is_empty() {
-        return false;
-    }
-    let mut read = HashSet::new();
-    generic_slot_reads(&function.body, &generic, &mut read);
-    let unread: BTreeSet<VarId> = generic.difference(&read).copied().collect();
-    if unread.is_empty() {
-        return false;
-    }
-    erase_slot_mentions(&mut function.body, &unread);
-    retire_slots(function, &unread);
-    true
-}
-
-/// Retire each stack allocation of `function` holding a generic callable
-/// that nothing reads but the stores into it, those stores with it;
-/// whether one was. An unread address of one that `mem-2-reg` left as an
-/// `uninitmem` constant, a region result's value on a path that never
-/// stored it, goes too.
-fn erase_unread_generic_allocations(function: &mut MirFunction) -> bool {
-    let generic: HashSet<u32> = function
-        .reg_types
-        .iter()
-        .filter(|(_, ty)| {
-            ty.kind()
-                .kgen_pointee()
-                .is_some_and(|element| matches!(element.kind(), TyKind::GenericFunc(_)))
-        })
-        .map(|(reg, _)| *reg)
-        .collect();
-    if generic.is_empty() {
-        return false;
-    }
-    let mut reads = vec![0; function.n_regs as usize];
-    mojito_mir::mir::count_register_reads(&mut function.body, &mut reads);
-    // A store into one or a lifetime marker of it reads nothing of it.
-    let mut stores = HashMap::new();
-    for instruction in mojito_mir::mir::nested_instructions(&function.body) {
-        let written = match instruction {
-            MirInstr::PopStore { pointer, .. } => std::slice::from_ref(pointer),
-            _ => mojito_mir::mir::lifetime_marker_values(instruction).unwrap_or(&[]),
-        };
-        for pointer in written
-            .iter()
-            .filter(|pointer| generic.contains(&pointer.0))
-        {
-            *stores.entry(pointer.0).or_insert(0) += 1;
-        }
-    }
-    let unread: HashSet<u32> = generic
-        .into_iter()
-        .filter(|reg| reads.get(*reg as usize) == Some(stores.get(reg).unwrap_or(&0)))
-        .collect();
-    if unread.is_empty() {
-        return false;
-    }
-    erase_allocation_mentions(&mut function.body, &unread);
-    for reg in &unread {
-        function.reg_types.remove(reg);
-        function.spans.0.remove(reg);
-    }
-    true
-}
-
-/// Remove each definition of one of `allocations` in `block`, each store
-/// into one, and each lifetime marker's mention of one, its regions
-/// included.
-fn erase_allocation_mentions(block: &mut MirBlock, allocations: &HashSet<u32>) {
-    mojito_mir::mir::erase_lifetime_markers(block, &|value| allocations.contains(&value.0));
-    block.instrs.retain(|instruction| match &**instruction {
-        MirInstr::StackAllocation { dest, .. }
-        | MirInstr::Const {
-            dest,
-            k: Const::UninitMem,
-        } => !allocations.contains(&dest.0),
-        MirInstr::PopStore { pointer, .. } => !allocations.contains(&pointer.0),
-        _ => true,
-    });
-    for instruction in &mut block.instrs {
-        for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-            erase_allocation_mentions(region, allocations);
-        }
-    }
-}
-
-/// Record in `read` each of `generic` an instruction of `block`, its
-/// regions included, mentions other than to store, declare, or end it.
-fn generic_slot_reads(block: &MirBlock, generic: &HashSet<VarId>, read: &mut HashSet<VarId>) {
-    for instruction in &block.instrs {
-        for region in mojito_mir::mir::instruction_regions(instruction) {
-            generic_slot_reads(region, generic, read);
-        }
-        if !is_slot_bookkeeping(instruction) {
-            read.extend(
-                mojito_mir::mir::instruction_slots(instruction)
-                    .into_iter()
-                    .filter(|var| generic.contains(var)),
-            );
-        }
-    }
-}
-
-/// Remove each store, declaration, or end of one of `slots` in `block`,
-/// its regions included.
-fn erase_slot_mentions(block: &mut MirBlock, slots: &BTreeSet<VarId>) {
-    block.instrs.retain(|instruction| {
-        !is_slot_bookkeeping(instruction)
-            || !mojito_mir::mir::instruction_slots(instruction)
-                .iter()
-                .any(|var| slots.contains(var))
-    });
-    for instruction in &mut block.instrs {
-        for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-            erase_slot_mentions(region, slots);
-        }
-    }
-}
-
-/// Whether `instruction` stores, declares, or ends a slot without reading it.
-const fn is_slot_bookkeeping(instruction: &MirInstr) -> bool {
-    matches!(
-        instruction,
-        MirInstr::DefVar { .. }
-            | MirInstr::DeclareVar { .. }
-            | MirInstr::DropVar { .. }
-            | MirInstr::ConsumeVar { .. }
-    )
-}
-
-/// Drop the types of `operands`, the registers a call passed for a
-/// removed argument whose definitions the instance erased
-/// ([`mojito_mir::mir::with_removed_argument_forwards_erased`]), once no
-/// instruction reads them: the call dropped them, as upstream's rewritten
-/// call passes none, so the instance holds no register for one.
-fn shed_dropped_operand_types(function: &mut MirFunction, operands: &[Reg]) {
-    let mut reads = vec![0; function.n_regs as usize];
-    mojito_mir::mir::count_register_reads(&mut function.body, &mut reads);
-    for reg in operands {
-        if reads.get(reg.0 as usize) == Some(&0) {
-            function.reg_types.remove(&reg.0);
-            function.spans.0.remove(&reg.0);
-        }
-    }
-}
-
 /// Remove each `Const` in `blocks`, their regions included, that defines
 /// one of `dead`, recording its register in `erased`.
 fn erase_constants(block: &mut MirBlock, dead: &HashSet<u32>, erased: &mut HashSet<u32>) {
@@ -5879,97 +3676,6 @@ fn erase_constants(block: &mut MirBlock, dead: &HashSet<u32>, erased: &mut HashS
     for instruction in &mut block.instrs {
         for region in mojito_mir::mir::instruction_regions_mut(instruction) {
             erase_constants(region, dead, erased);
-        }
-    }
-}
-
-/// Remove each definition in `blocks`, their regions included, of one of
-/// `dead`, a generic callee's constant, its capture-free closure, or a read
-/// of the whole slot or allocation holding it, recording its register in `erased`.
-fn erase_callee_definitions(block: &mut MirBlock, dead: &HashSet<u32>, erased: &mut HashSet<u32>) {
-    block.instrs.retain(|instruction| match &**instruction {
-        MirInstr::Const { dest, .. }
-        | MirInstr::UseVar { dest, .. }
-        | MirInstr::PopLoad { dest, .. }
-            if dead.contains(&dest.0) =>
-        {
-            erased.insert(dest.0);
-            false
-        }
-        MirInstr::LoadPlace { dest, place }
-            if place.proj.is_empty() && place.through.is_none() && dead.contains(&dest.0) =>
-        {
-            erased.insert(dest.0);
-            false
-        }
-        MirInstr::MakeClosure { dest, captures, .. }
-            if captures.is_empty() && dead.contains(&dest.0) =>
-        {
-            erased.insert(dest.0);
-            false
-        }
-        _ => true,
-    });
-    for instruction in &mut block.instrs {
-        for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-            erase_callee_definitions(region, dead, erased);
-        }
-    }
-}
-
-/// The first callee that reads the program's input (the library `input`)
-/// `entry` reaches in `program`, through every edge by which one function
-/// names another; `template_of` names the template an instance closes. A
-/// compile-time `print` runs, its output the elaboration's
-/// ([`SpecializedProgram::compile_time_output`]), as upstream's interpreter
-/// prints while it elaborates; nothing feeds a compile-time read.
-fn effectful_callee(
-    program: &MirProgram,
-    entry: &str,
-    template_of: impl Fn(&str) -> String,
-) -> Option<String> {
-    let mut pending = vec![entry.to_string()];
-    let mut seen = HashSet::new();
-    while let Some(name) = pending.pop() {
-        if !seen.insert(name.clone()) {
-            continue;
-        }
-        let Some((_, function)) = program.functions.iter().find(|(known, _)| *known == name) else {
-            continue;
-        };
-        let mut referenced = Vec::new();
-        collect_referenced_functions(&function.body.instrs, &mut referenced);
-        for callee in referenced {
-            let template = template_of(&callee);
-            if template == mojito_ast::lang_items::LangItem::Input.linked() {
-                return Some(mojito_ast::lang_items::LangItem::Input.name().to_string());
-            }
-            pending.push(callee);
-        }
-    }
-    None
-}
-
-/// The functions `instructions` name: a call's callee, a method call's or a
-/// subscript's resolved target, a callable struct's `__call__`, a closure's
-/// lifted body, and those of the regions they hold.
-fn collect_referenced_functions(instructions: &[MirOp], referenced: &mut Vec<String>) {
-    for instruction in instructions {
-        match &**instruction {
-            MirInstr::Call { func, .. } => referenced.push(func.0.to_string()),
-            MirInstr::MethodCall { resolved, .. } | MirInstr::CallIndirect { resolved, .. } => {
-                referenced.extend(resolved.iter().map(SymbolRef::to_string));
-            }
-            MirInstr::MakeClosure { function, .. } => referenced.push(function.to_string()),
-            MirInstr::Index { call, .. } | MirInstr::MultiIndex { call, .. } => {
-                referenced.extend(call.iter().map(|call| call.target.to_string()));
-            }
-            MirInstr::MultiSet { call, .. } => referenced.push(call.target.to_string()),
-            instruction => {
-                for block in mojito_mir::mir::instruction_regions(instruction) {
-                    collect_referenced_functions(&block.instrs, referenced);
-                }
-            }
         }
     }
 }
@@ -6008,7 +3714,7 @@ fn constraint_expressions(constraint: &GenericConstraint) -> Vec<ParamExpr> {
 
 /// The pass statistics of a finished elaboration: every instance minted under
 /// a name other than its template's is a generator instance.
-fn elaboration_counts(
+pub(super) fn elaboration_counts(
     instances: &[(InstanceKey, String)],
     templates: &bodies::Bodies<'_>,
     program: &MirProgram,
@@ -6044,76 +3750,6 @@ fn elaboration_counts(
     counts
 }
 
-/// What [`for_each_lifecycle_site_mut`] calls on each site: its value's
-/// type, the lifecycle member it runs, and its symbol operand.
-type LifecycleNamer<'n> =
-    dyn FnMut(&Ty, &'static str, &mut Option<SymbolRef>) -> Result<(), MonoError> + 'n;
-
-/// Call `name` on each `drop.var`, `drop.place`, `drop.reg`, cleanup-list drop,
-/// storage destroy, variant payload move, owned closure capture
-/// (its constructor and its destructor), copying or moving `var.use`,
-/// `value.copy`, and `value.move` of `blocks`, regions included, with the value's type, the
-/// member the site runs, and its `destructor` or `constructor`.
-fn for_each_lifecycle_site_mut(
-    block: &mut MirBlock,
-    var_tys: &HashMap<mojito_hir::hir::VarId, Ty>,
-    reg_types: &HashMap<u32, Ty>,
-    name: &mut LifecycleNamer<'_>,
-) -> Result<(), MonoError> {
-    for instruction in &mut block.instrs {
-        let site = match &mut **instruction {
-            MirInstr::DropVar { var, destructor } => {
-                var_tys.get(var).map(|ty| (ty, "__deinit__", destructor))
-            }
-            MirInstr::DropPlace { place, destructor } => {
-                place.ty.as_ref().map(|ty| (ty, "__deinit__", destructor))
-            }
-            MirInstr::Drop { reg, destructor } => reg_types
-                .get(&reg.0)
-                .map(|ty| (ty, "__deinit__", destructor)),
-            MirInstr::UseVar {
-                var,
-                mode,
-                constructor,
-                ..
-            } => var_tys
-                .get(var)
-                .zip(mojito_mir::mir::use_constructor_member(*mode))
-                .map(|(ty, member)| (ty, member, constructor)),
-            MirInstr::CopyValue {
-                dest, constructor, ..
-            } => reg_types
-                .get(&dest.0)
-                .map(|ty| (ty, "__copyinit__", constructor)),
-            MirInstr::MoveValue {
-                dest, constructor, ..
-            } => reg_types
-                .get(&dest.0)
-                .map(|ty| (ty, "__moveinit__", constructor)),
-            MirInstr::PointerStorageDestroy {
-                element,
-                destructor,
-                ..
-            } => Some((&*element, "__deinit__", destructor)),
-            MirInstr::MakeVariant {
-                alternatives,
-                index,
-                constructor,
-                ..
-            } => mojito_mir::mir::variant_payload_ty(alternatives, index)
-                .map(|ty| (ty, "__moveinit__", constructor)),
-            _ => None,
-        };
-        if let Some((ty, member, symbol)) = site {
-            name(ty, member, symbol)?;
-        }
-        for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-            for_each_lifecycle_site_mut(region, var_tys, reg_types, name)?;
-        }
-    }
-    Ok(())
-}
-
 /// Whether `arg` is a type naming an instance of the struct `owner`.
 fn names_instance_of(arg: &ParamExpr, owner: &str) -> bool {
     match arg.kind() {
@@ -6123,47 +3759,6 @@ fn names_instance_of(arg: &ParamExpr, owner: &str) -> bool {
             .is_some_and(|(name, _)| nominal_template(name) == owner),
         _ => false,
     }
-}
-
-/// Whether an operator on a receiver of `ty` calls its declared dunder: a
-/// struct's, a `SIMD`, a `StringLiteral`, and a numeric literal
-/// application's included.
-/// The constant an operator over numeric literals is, when its result's
-/// type carries a closed literal value: upstream's literal dunders are
-/// `@always_inline("builtin")`, which its parser inlines into a body the
-/// result type alone defines, so the elaborator writes the result as the
-/// value its type holds, whichever passes ran before it.
-fn folded_literal_operator(
-    instruction: &MirInstr,
-    reg_types: &HashMap<u32, Ty>,
-) -> Option<MirInstr> {
-    let (dest, operands) = match instruction {
-        MirInstr::BinOp {
-            dest,
-            a,
-            b,
-            raises: None,
-            ..
-        } => (*dest, vec![*a, *b]),
-        MirInstr::UnOp {
-            dest,
-            a,
-            raises: None,
-            ..
-        } => (*dest, vec![*a]),
-        _ => return None,
-    };
-    let literal = |reg: &Reg| reg_types.get(&reg.0).is_some_and(Ty::is_numeric_literal);
-    if !operands.iter().all(literal) {
-        return None;
-    }
-    let ty = reg_types.get(&dest.0)?.kind();
-    let k = ty
-        .int_literal_value()
-        .cloned()
-        .map(Const::IntLiteral)
-        .or_else(|| ty.float_literal_value().cloned().map(Const::FloatLiteral))?;
-    Some(MirInstr::Const { dest, k })
 }
 
 /// Whether a binary operator on a `ty` left operand calls its declared
@@ -6186,11 +3781,6 @@ fn runtime_pack(elements: &[CtValue], bindings: &Bindings) -> Option<Ty> {
         .map(|elements| TyKind::RuntimePack(elements).into())
 }
 
-/// Whether `value` is a `#pop.fmf<flag>` fast-math attribute.
-fn is_fastmath_value(value: &CtValue) -> bool {
-    matches!(value, CtValue::MlirAttr(attribute) if mojito_types::mlir::is_fastmath_attribute(attribute))
-}
-
 /// Bind the enclosing binder `binder`, declared as the type binder `decl`,
 /// to `ty`: a type pack's list binder whole ([`super::unify::bind_pack`]),
 /// as a callee's own pack binds, so a pack read in the nested body
@@ -6204,101 +3794,6 @@ fn bind_enclosing_type(decl: &ParamDecl, binder: &ParamRef, ty: Ty, bindings: &m
             bindings.types.insert(binder.clone(), ty);
         }
     }
-}
-
-/// The register a result adapter's postlude defines: its `value.copy`'s
-/// destination, the method call's old one.
-fn postlude_result(postlude: &[MirInstr]) -> Option<Reg> {
-    postlude.iter().find_map(|instruction| match instruction {
-        MirInstr::CopyValue { dest, .. } => Some(*dest),
-        _ => None,
-    })
-}
-
-/// An `if` on a raising call's `flag` whose normal arm runs `instrs`,
-/// the call's result decided defined there.
-fn normal_arm(flag: Reg, instrs: Vec<MirOp>) -> MirInstr {
-    let arm = |instrs| {
-        Box::new(MirBlock {
-            instrs,
-            term: mojito_mir::mir::MirTerm::Yield(Vec::new()),
-        })
-    };
-    MirInstr::If {
-        results: Vec::new(),
-        cond: flag,
-        then: arm(Vec::new()),
-        elifs: Vec::new(),
-        else_args: Vec::new(),
-        orelse: arm(instrs),
-    }
-}
-
-/// Whether `block`, at any depth, reads `register`.
-fn reads_register(block: &MirBlock, register: Reg) -> bool {
-    let mut reads = Vec::new();
-    block.instrs.iter().any(|instruction| {
-        reads.clear();
-        mojito_mir::mir::verify::instruction_operand_regs(instruction, &mut reads);
-        reads.contains(&register)
-            || mojito_mir::mir::instruction_regions(instruction)
-                .into_iter()
-                .any(|region| reads_register(region, register))
-    }) || mojito_mir::mir::terminator_regs(&block.term).contains(&register)
-}
-
-/// The read of the reference a call's fresh destination receives, and its
-/// copy into `dest`, which held the value: a method's reference result read
-/// in a value context, as lowering reads one (`MirInstr::CopyValue`), its
-/// copy naming `constructor` once lifecycle naming runs. The read is a
-/// `ref.read`, a `pop.load` in a `lowered` body. Returns the fresh
-/// destination and the instructions that follow the call, or `None` where
-/// `dest` has no type.
-fn read_reference_result(
-    function: &mut MirFunction,
-    dest: Reg,
-    constructor: Option<SymbolRef>,
-    lowered: bool,
-) -> Option<(Reg, Vec<MirInstr>)> {
-    let value_ty = function.reg_types.get(&dest.0).cloned()?;
-    let span = function.spans.0.get(&dest.0).cloned();
-    let mut fresh = |ty: Ty| {
-        let register = Reg(function.n_regs);
-        function.n_regs += 1;
-        function.reg_types.insert(register.0, ty);
-        if let Some(span) = span.clone() {
-            function.spans.0.insert(register.0, span);
-        }
-        register
-    };
-    let reference = fresh(Ty::new(TyKind::Ref(mojito_types::origin::RefTy {
-        referent: value_ty.clone(),
-        origin: mojito_types::origin::Origin::Untracked { mutable: false },
-        mutability: mojito_types::origin::Mutability::Immutable,
-        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-    })));
-    let read = fresh(value_ty);
-    Some((
-        reference,
-        vec![
-            if lowered {
-                MirInstr::PopLoad {
-                    dest: read,
-                    pointer: reference,
-                }
-            } else {
-                MirInstr::ReadRef {
-                    dest: read,
-                    reference,
-                }
-            },
-            MirInstr::CopyValue {
-                dest,
-                value: read,
-                constructor,
-            },
-        ],
-    ))
 }
 
 /// The struct facts an instance's drop expansion reads

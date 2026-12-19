@@ -81,24 +81,6 @@ pub fn verify_concrete(program: &MirProgram) -> Vec<String> {
     errors
 }
 
-/// [`verify_concrete`] for the one function `name` of a concrete program
-/// whose declarations are `declarations`: its structural and concreteness
-/// findings, without the declarations' own.
-pub fn verify_concrete_function_in(
-    name: &str,
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-) -> Vec<String> {
-    let mut errors = verify_function_in(name, function, declarations);
-    errors.extend(concrete_function_findings(
-        name,
-        function,
-        declarations.signature(name),
-        Some(declarations),
-    ));
-    errors
-}
-
 /// Whether two types agree for the elaborator's judge of an instance's
 /// `rebind`.
 ///

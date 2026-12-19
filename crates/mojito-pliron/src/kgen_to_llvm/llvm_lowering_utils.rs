@@ -213,11 +213,10 @@ pub fn byte_offset(
 /// Fresh byte storage of `layout` at the start of the entry block
 /// `entry`.
 ///
-/// The MIR lowering's `entry_alloca` hoists it the same way, so a block
-/// that runs repeatedly reuses one slot; zero-sized storage still takes
-/// one byte for a stable address. It has no location, as it runs before
-/// the op it is for: a function's first located op, its subprogram's
-/// line, is its body's.
+/// Hoisting it there means a block that runs repeatedly reuses one slot;
+/// zero-sized storage still takes one byte for a stable address. It has
+/// no location, as it runs before the op it is for: a function's first
+/// located op, its subprogram's line, is its body's.
 pub fn entry_storage(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
@@ -239,8 +238,7 @@ pub fn entry_storage(
 }
 
 /// `size` bytes copied from `src` to `dest` by `llvm.memcpy`, its overload
-/// named by each operand's address space, as the MIR lowering's
-/// `mem_copy` copies them; nothing for none.
+/// named by each operand's address space; nothing for none.
 pub fn mem_copy(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
@@ -275,10 +273,9 @@ pub fn mem_copy(
 
 /// The value at `address` of a value the native ABI holds as `lowered`.
 ///
-/// As the MIR lowering's `load_from` reads it: a scalar loaded, an
-/// aggregate copied into fresh storage at the start of the entry block
-/// `entry` ([`copy_value`]), and a zero-sized value the `llvm.undef` of
-/// its type `empty`.
+/// A scalar is loaded, an aggregate copied into fresh storage at the
+/// start of the entry block `entry` ([`copy_value`]), and a zero-sized
+/// value is the `llvm.undef` of its type `empty`.
 pub fn load_value(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
@@ -309,9 +306,8 @@ pub fn load_value(
 
 /// Store `value`, a value the native ABI holds as `lowered`, at `address`.
 ///
-/// As the MIR lowering's `store_to` writes it: a scalar stored, an
-/// aggregate copied from its storage ([`copy_value`]), and nothing for a
-/// zero-sized value.
+/// A scalar is stored, an aggregate copied from its storage
+/// ([`copy_value`]), and nothing written for a zero-sized value.
 pub fn store_value(
     ctx: &mut Context,
     rewriter: &mut impl Rewriter,
@@ -332,8 +328,7 @@ pub fn store_value(
     }
 }
 
-/// A value of type `ty` and layout `layout` copied from `src` to `dest`,
-/// as the MIR lowering's `copy_value` copies it.
+/// A value of type `ty` and layout `layout` copied from `src` to `dest`.
 ///
 /// A multi-lane `SIMD` value moves as one vector load and store at its
 /// lane's alignment, which touches a `bool` vector's packed bytes alone,
