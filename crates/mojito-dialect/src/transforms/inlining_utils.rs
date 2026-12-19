@@ -52,18 +52,34 @@
 //! placed inside a nested scope first leaves that scope by a flag of its
 //! own, since a break from there would leave the nearer scope.
 //!
-//! A callee with compile-time parameters, a call passing compile-time
-//! registers, and a callee forwarding to removed arguments keep the call:
-//! no concrete program has one at the splice (`verify_concrete` refuses
-//! the first two, and the elaborator drops the third's forwards). So do a
-//! raising callee called with no raise edge, which MIR's automatic splice
+//! The splice takes one of two modes ([`Splicing`]):
+//!
+//! - **Elaborated**, `automatic-inline`'s over `kgen.func` ops. A callee
+//!   with compile-time parameters, a call passing compile-time registers,
+//!   and a callee forwarding to removed arguments keep the call: no
+//!   concrete program has one at the splice (`verify_concrete` refuses the
+//!   first two, and the elaborator drops the third's forwards). The clones
+//!   are numbered past every register the callee names.
+//! - **Generator**, `inline-parametric`'s over `kgen.generator` ops, for a
+//!   call the pass found binds nothing
+//!   (`mojito_mir::mir::instantiation::binding_of`): the callee's declared
+//!   parameters and the call's compile-time registers bind nothing, and
+//!   what computed only those goes with the pass's sweep. An initializer's
+//!   `out self` the call passes no slot for binds a fresh allocation of
+//!   the caller's, as MIR's splice binds it: the scope is bracketed by its
+//!   lifetime, and the call's value is a load of it past the scope, or
+//!   past the call's error region when that stays. The clones are numbered
+//!   past MIR's count of the callee's registers, which counts every one
+//!   its own splices made, even one they dropped.
+//!
+//! In either mode a callee that removed arguments keeps the call, and so do
+//! a raising callee called with no raise edge, which MIR's automatic splice
 //! keeps too, and one whose error type is not the edge's.
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::UnitAttr;
 use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
-use pliron::input_err_noloc;
 use pliron::irbuild::cloning::{IrMapping, clone_operation};
 use pliron::irbuild::listener::DummyListener;
 use pliron::irbuild::rewriter::IRRewriter;
@@ -109,8 +125,8 @@ use crate::mojito::{
     TryErrorSlotsAttr,
 };
 use crate::pop::memory::{
-    PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp,
-    StoreOp,
+    LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
+    StackAllocationOp, StoreOp,
 };
 use crate::pop::scalar::SelectOp;
 use crate::rewriter::{
@@ -152,15 +168,26 @@ pub struct InlinedScope {
 /// A type or declaration the module cannot export.
 pub fn inline_region(
     ctx: &mut Context,
-    call: CallOp,
-    callee: Ptr<Operation>,
+    (call, callee): (CallOp, Ptr<Operation>),
+    splicing: Splicing,
     (next, slots): (&mut Option<u32>, &mut Option<u32>),
     (types, callees): (&TrivialTypes, &Callees),
 ) -> Result<Option<InlinedScope>> {
-    let Some(plan) = Splice::plan(ctx, call, callee, *next, (types, callees))? else {
+    let Some(plan) = Splice::plan(ctx, call, callee, (*next, splicing), (types, callees))? else {
         return Ok(None);
     };
     Ok(Some(plan.apply(ctx, (next, slots), types)?))
+}
+
+/// Which inliner splices, and so what the splice binds
+/// ([the module docs](self)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Splicing {
+    /// `automatic-inline`'s, over a concrete callee.
+    Elaborated,
+    /// `inline-parametric`'s, over a generator the call binds nothing of,
+    /// whose registers MIR counts `callee_registers`.
+    Generator { callee_registers: u32 },
 }
 
 /// Upstream's `foldTrivialLoop`: move the body of `scope`, a loop its one
@@ -188,6 +215,9 @@ enum Returned {
     /// `None`: the callee returns nothing, or initializes the call's result
     /// slot.
     None,
+    /// The load of the allocation an initializer's `out self` binds, past
+    /// the scope.
+    Out,
 }
 
 /// One splice, decided before the IR changes.
@@ -212,6 +242,7 @@ struct Splice {
     /// The call's error region, when each raise of the callee takes it in
     /// place.
     region: Option<ErrorRegion>,
+    splicing: Splicing,
 }
 
 impl Splice {
@@ -220,7 +251,7 @@ impl Splice {
         ctx: &Context,
         call: CallOp,
         callee: Ptr<Operation>,
-        next: Option<u32>,
+        (next, splicing): (Option<u32>, Splicing),
         (types, callees): (&TrivialTypes, &Callees),
     ) -> Result<Option<Self>> {
         let Some(symbol) = call.callee(ctx).map(|callee| callee.symbol) else {
@@ -242,8 +273,8 @@ impl Splice {
             OptionalNumber::Some(slot) => Some(slot),
             OptionalNumber::Absent => None,
         });
-        if !declaration.param_decls.is_empty()
-            || !operands.registers.is_empty()
+        let elaborated = splicing == Splicing::Elaborated;
+        if elaborated && (!declaration.param_decls.is_empty() || !operands.registers.is_empty())
             || body.is_some_and(|body| !body.removed_args.is_empty())
         {
             return Ok(None);
@@ -303,7 +334,7 @@ impl Splice {
             .as_ref()
             .filter(|_| operands.result_slot.is_none())
             .map(|(_, ty)| ty.clone());
-        let returned = if operands.result_slot.is_some()
+        let mut returned = if operands.result_slot.is_some()
             || (!signature.returns_reference() && matches!(signature.ret_ty().kind(), TyKind::None))
         {
             Returned::None
@@ -348,9 +379,14 @@ impl Splice {
             return Ok(None);
         };
         // An initializer's `out self` the call passes no slot for never
-        // reaches a concrete call.
-        if bindings.contains(&EntryBinding::Out)
-            || (returned == Returned::Value && value.is_none())
+        // reaches a concrete call; a generator's call loads its value.
+        if bindings.contains(&EntryBinding::Out) {
+            if elaborated || result_ty.is_none() {
+                return Ok(None);
+            }
+            returned = Returned::Out;
+        }
+        if (returned == Returned::Value && value.is_none())
             || (next.is_some() && entries.iter().any(|entry| entry.given_name(ctx).is_none()))
         {
             return Ok(None);
@@ -374,6 +410,7 @@ impl Splice {
             error,
             flag,
             region,
+            splicing,
         }))
     }
 
@@ -397,7 +434,10 @@ impl Splice {
             Some(names)
         });
         if let Some(next) = next {
-            *next += named_register_bound(ctx, self.callee).unwrap_or(0);
+            *next += match self.splicing {
+                Splicing::Elaborated => named_register_bound(ctx, self.callee).unwrap_or(0),
+                Splicing::Generator { callee_registers } => callee_registers,
+            };
         }
         let at = CallSite::of(
             ctx,
@@ -407,6 +447,7 @@ impl Splice {
         );
         let mut map = IrMapping::new();
         let mut stored = Vec::new();
+        let mut out = None;
         for (entry, binding, entry_ty) in std::mem::take(&mut self.bound) {
             let name = base
                 .zip(given_register(ctx, entry))
@@ -423,13 +464,7 @@ impl Splice {
                     op.deref(ctx).get_result(0)
                 }
                 EntryBinding::Stored(operand) => {
-                    let ty = import_type(ctx, &entry_ty)?;
-                    let allocation = StackAllocationOp::new(ctx, ty).get_operation();
-                    at.place(ctx, allocation, vec![at.span.clone()]);
-                    let address = allocation.deref(ctx).get_result(0);
-                    name_value(ctx, address, name);
-                    let start = StackAllocLifetimeStartOp::new(ctx, vec![address]);
-                    at.place(ctx, start.get_operation(), Vec::new());
+                    let address = at.allocate(ctx, &entry_ty, name)?;
                     let operand_ty = types.export(ctx, operand.get_type(ctx))?;
                     let pointer = viewed_as(ctx, &at, (address, &entry_ty), &operand_ty, next)?;
                     let store = StoreOp::new(ctx, operand, pointer);
@@ -439,12 +474,20 @@ impl Splice {
                     continue;
                 }
                 EntryBinding::Out => {
-                    return input_err_noloc!("the splice binds no initializer's `out self`");
+                    let address = at.allocate(ctx, &entry_ty, name)?;
+                    out = Some((address, entry_ty));
+                    map.map_value(entry, address);
+                    continue;
                 }
             };
             name_value(ctx, made, name);
             map.map_value(entry, made);
         }
+        // The view the call's value is loaded through is named before what
+        // the exits make, as MIR's splice makes it before placing the body.
+        let out = out
+            .map(|(address, entry_ty)| self.out_load(ctx, (address, &entry_ty), next))
+            .transpose()?;
         let carries_flag = self.flag.filter(|_| self.region.is_none());
         let mut result_types = Vec::new();
         let mut scope_spans = Vec::new();
@@ -519,6 +562,19 @@ impl Splice {
         }
         if let Some((value, _)) = self.value {
             match self.returned {
+                Returned::Out => {
+                    if let Some(load) = out {
+                        // The initialized value is the call's on the normal
+                        // path alone: past the call's error region.
+                        let edge = carries_flag.and_then(|flag| {
+                            ops_after(ctx, self.call).into_iter().find(|op| {
+                                Operation::is_op::<IfOp>(*op, ctx)
+                                    && operands(ctx, *op).first() == Some(&flag)
+                            })
+                        });
+                        load.place(ctx, &at, value, edge);
+                    }
+                }
                 Returned::Value => {
                     let result = scope.deref(ctx).get_result(0);
                     result.set_name(ctx, value.given_name(ctx));
@@ -560,6 +616,39 @@ impl Splice {
             scope,
             single_exit: exit.breaks == 1 && exit.ends_scope,
             erased,
+        })
+    }
+
+    /// The load of `address`, typed `address_ty`, the allocation an
+    /// initializer's `out self` binds, as the call's value: through a
+    /// `pop.pointer_bitcast` to the value's type, named after the next
+    /// register, where the allocation's type spells it another way.
+    fn out_load(
+        &self,
+        ctx: &mut Context,
+        (address, address_ty): (Value, &Ty),
+        next: &mut Option<u32>,
+    ) -> Result<OutLoad> {
+        let value_ty = match &self.value {
+            Some((_, ty)) => ty.clone(),
+            None => Ty::none(),
+        };
+        let view = match address_ty.kind() {
+            TyKind::KgenPointer {
+                element,
+                address_space,
+            } if *element != value_ty => {
+                let viewed = Ty::kgen_pointer(value_ty, address_space.clone());
+                let ty = import_type(ctx, &viewed)?;
+                let op = PointerBitcastOp::new(ctx, address, ty).get_operation();
+                name_value(ctx, op.deref(ctx).get_result(0), take_name(next));
+                Some(op)
+            }
+            _ => None,
+        };
+        Ok(OutLoad {
+            allocation: address,
+            view,
         })
     }
 
@@ -715,6 +804,47 @@ struct ErrorBinding {
     storage: Value,
 }
 
+/// The load of the allocation an initializer's `out self` binds, which the
+/// call's value becomes, and the view of the allocation it loads through.
+struct OutLoad {
+    allocation: Value,
+    /// The `pop.pointer_bitcast` to the value's type, not yet placed.
+    view: Option<Ptr<Operation>>,
+}
+
+impl OutLoad {
+    /// Load the call's `value` from the allocation, and end its lifetime,
+    /// at the call: after `edge`, the call's error region, when it stays,
+    /// else right before the call, past the scope. The load takes the
+    /// value's name and uses.
+    fn place(self, ctx: &mut Context, at: &CallSite, value: Value, edge: Option<Ptr<Operation>>) {
+        let pointer = self
+            .view
+            .map_or(self.allocation, |view| view.deref(ctx).get_result(0));
+        let load = LoadOp::new(ctx, pointer, value.get_type(ctx)).get_operation();
+        let loaded = load.deref(ctx).get_result(0);
+        loaded.set_name(ctx, value.given_name(ctx));
+        let end = StackAllocLifetimeEndOp::new(ctx, vec![self.allocation]).get_operation();
+        let mut placed = Vec::new();
+        placed.extend(self.view.map(|view| (view, vec![at.span.clone()])));
+        placed.push((load, vec![at.value_span(ctx, value)]));
+        placed.push((end, Vec::new()));
+        let mut previous = edge;
+        for (op, spans) in placed {
+            match previous {
+                Some(before) => {
+                    let location = at.located(at.own.clone(), spans);
+                    op.deref_mut(ctx).set_loc(location);
+                    op.insert_after(ctx, before);
+                    previous = Some(op);
+                }
+                None => at.place(ctx, op, spans),
+            }
+        }
+        value.replace_all_uses_with(ctx, &loaded);
+    }
+}
+
 /// A call's error region a raise of the clone takes in place, MIR's
 /// `PlacedRegion`: the `hlcf.if` on the call's flag, the then-block it
 /// runs, and the lifetime markers between the call and it, which open the
@@ -784,7 +914,7 @@ impl ScopeExit {
         }
         let mut values = if let Some(returned) = Operation::get_op::<ReturnOp>(term, ctx) {
             match (self.returned, returned.value(ctx)) {
-                (Returned::None, _) => Vec::new(),
+                (Returned::None | Returned::Out, _) => Vec::new(),
                 (Returned::Value, Some(value)) => vec![value],
                 (Returned::Value, None) => {
                     let unreachable = new_op::<UnreachableOp>(ctx, Vec::new(), Vec::new(), 0);
@@ -1254,6 +1384,20 @@ impl CallSite {
         op.insert_before(ctx, self.call);
     }
 
+    /// A fresh allocation of type `ty`, an entry's address type, right before
+    /// the call, named after the register `name`, and the start of its
+    /// lifetime after it.
+    fn allocate(&self, ctx: &mut Context, ty: &Ty, name: Option<u32>) -> Result<Value> {
+        let ty = import_type(ctx, ty)?;
+        let allocation = StackAllocationOp::new(ctx, ty).get_operation();
+        self.place(ctx, allocation, vec![self.span.clone()]);
+        let address = allocation.deref(ctx).get_result(0);
+        name_value(ctx, address, name);
+        let start = StackAllocLifetimeStartOp::new(ctx, vec![address]);
+        self.place(ctx, start.get_operation(), Vec::new());
+        Ok(address)
+    }
+
     /// The constant `k` of type `ty` right before `before`, named after the
     /// next register, as MIR's `ReturnExit` makes one: located at the call's
     /// result's span, which it spans too.
@@ -1508,6 +1652,53 @@ fn merge_callee_removals(ctx: &Context, call: Ptr<Operation>, callee: Ptr<Operat
         return;
     };
     record_callee_params(ctx, function, &from);
+}
+
+/// Record in the `mojito.body` of `function` the removed parameters of
+/// each function it calls that it records none for and whose body
+/// `readable` gives.
+///
+/// MIR's `record_lowered_callees` does so after a splice: the inlined
+/// bodies call their callees as the callees did.
+pub fn record_lowered_callees(
+    ctx: &Context,
+    function: Ptr<Operation>,
+    readable: &dyn Fn(&str) -> Option<Ptr<Operation>>,
+) {
+    let recorded: Vec<String> = function
+        .deref(ctx)
+        .attributes
+        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+        .map_or_else(Vec::new, |body| {
+            body.callee_removed_params
+                .iter()
+                .map(|entry| entry.callee.clone())
+                .collect()
+        });
+    let mut added: Vec<CalleeParams> = Vec::new();
+    for op in nested_ops(ctx, function) {
+        let Some(symbol) = Operation::get_op::<CallOp>(op, ctx).and_then(|call| call.callee(ctx))
+        else {
+            continue;
+        };
+        let symbol = symbol.symbol;
+        if recorded.contains(&symbol) || added.iter().any(|entry| entry.callee == symbol) {
+            continue;
+        }
+        let Some(callee) = readable(&symbol) else {
+            continue;
+        };
+        let params = callee
+            .deref(ctx)
+            .attributes
+            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+            .map_or_else(Vec::new, |body| body.removed_params.clone());
+        added.push(CalleeParams {
+            callee: symbol,
+            params,
+        });
+    }
+    record_callee_params(ctx, function, &added);
 }
 
 /// Add each of `from` to the `callee_removed_params` of `function`'s

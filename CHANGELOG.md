@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `inline-parametric` now runs over a program's `kgen.generator`s for a
+  direct call that binds nothing, as upstream's `InlineParametric` does:
+  callees first, it splices each admitted callee in MIR's order and
+  numbering, then erases what only computed the spliced calls' operands,
+  calls resolved methods directly, and folds each single-exit scope. It
+  leaves every such generator of the corpus as MIR's pass does. Calls that
+  bind parameters or owners stay MIR's (R3348 to R3352). The forward view
+  now keeps the function's own error-slot allocation, as MIR does. No
+  program compiles differently (R3347).
+
 - The inliners' price of a callee now reads a `kgen.generator` as
   upstream's `InlineParametric` reads it, before elaboration: a body
   returning a value costs one less, a `comptime assert` on a condition still

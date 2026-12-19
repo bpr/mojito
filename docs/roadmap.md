@@ -1243,34 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3347 The dialects have no `inline-parametric`, even for a callee
-  that binds nothing**
-
-  Slice W2.3a of `docs/pliron-backend-pivot-plan.md`, slice 2 of the plan
-  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
-  - Add `transforms::inline_parametric` (`InlineParametricPass`, over
-    generators alone, as `remove-unused-params` is), walking the module's
-    generators callees first through `mojito_mir::mir::call_graph`.
-  - Admit as MIR's `Admission::admits` does: never `@no_inline`, a plain
-    `@always_inline` callee below `INLINE_SIZE_BOUND` by the generator
-    price R3260 ported, any other always-inline level at any size.
-  - Splice a direct `kgen.call` of a callee that binds no parameter, its
-    reduced view when it removed arguments, in MIR's `inline_in_block`
-    order, so value names number as MIR's registers do.
-  - After the run, as MIR's `inline_calls` does: erase spliced calls'
-    unused compile-time operands, record the callees, name the spliced
-    lifecycles, call each resolved method, and fold each single-exit scope.
-  - Keep every other call and record why, for the corpus probe.
-  - The harness drops `inline-parametric` from `NOT_PORTED` and adds
-    `PARTIAL`, the importable cases a later slice owns, keyed by slice.
-  - Delete the stale memo lines (29-31) of MIR's pass's module docs.
-  - Done when every importable case whose spliced callees bind nothing and
-    are called directly matches through the dialects, and a corpus probe at
-    `PIPELINE` indices 5 and 14 finds every generator with no kept call
-    spliced as MIR's pass leaves it with no package read.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3348 The dialects' `inline-parametric` takes only direct calls**
 
   Slice W2.3b of `docs/pliron-backend-pivot-plan.md`, slice 3 of the plan
@@ -1283,9 +1255,14 @@ track.
   - A raising callee called with no raise edge binds the caller's own error
     slot, as MIR's splice does before elaboration.
   - A subscript has no op, so MIR's subscript arms have nothing to port.
+  - After a splice, `transforms::inline_parametric` calls a resolved
+    `mojito.call_method` directly only in its plain shape. One that adapts
+    a returned reference or passes compile-time arguments stays, and the
+    caller is recorded as `Unported::LifecycleNaming` whenever MIR's
+    `call_resolved_methods` would change it.
   - Done when every importable case that needs no binding matches, and the
     corpus probe keeps no call but for parameters and fresh splices.
-  - Depends on R3347.
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 - [ ] **R3349 The dialects' `inline-parametric` cannot bind a callee's own
@@ -1293,9 +1270,14 @@ track.
 
   Slice W2.3c of `docs/pliron-backend-pivot-plan.md`, slice 4 of the plan
   `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
-  - Move `Arguments`, `Bound`, `Instantiation`, `instantiated`'s binding
-    half, `SelectedShapes`, and `ClosedProjections` to a new
-    `mojito_mir::mir::instantiation`.
+  - Move `Bound`, `Instantiation`, `instantiated`'s binding half,
+    `SelectedShapes`, and `ClosedProjections` to
+    `mojito_mir::mir::instantiation`, which holds `Arguments` and
+    `binding_of`.
+  - Port `name_spliced_lifecycles` (`mojito_mir::mir`) over ops, and drop
+    the pass's `Unported::LifecycleNaming` check, which runs MIR's copy on
+    an exported body. Corpus probe: it fires once, in `initializer_value`'s
+    `main`.
   - Bind over the cloned generator region as upstream's `AttrTypeReplacer`
     does, applying `Instantiation`'s per-site methods to every value type,
     block argument, `TypeAttr`, `ParamAttr`, and index attribute.
@@ -1327,6 +1309,9 @@ track.
   - Move what of `fresh_splice`, `binder_rebinds`, `symbolic_reads`, and
     `pointer_traffic` reads no `MirBlock` to `mojito_mir::mir::inline_cost`,
     and port the block walks to ops.
+  - MIR's record also keeps a splice's dropped registers in the function's
+    count (`bound_beside`), which the harness never sees, as serde skips
+    the record. R3347's corpus probe cleared it before comparing.
   - Done when `overwritten_in_both_arms_priced` and the other cases given
     to this slice match, and the corpus probe keeps no call for a fresh
     splice.
@@ -1357,9 +1342,9 @@ track.
 
   Slice W2.3f of `docs/pliron-backend-pivot-plan.md`, slice 7 of the plan
   `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
-  - Move `Owner`, `OwnerInstance`, `owner_instance`, `instance`'s owner
-    choice, `owner_binder_arguments`, `without_origins`, and `read_members`
-    to `mojito-mir`.
+  - Move `owner_binder_arguments`, `without_origins`, and `read_members`
+    to `mojito-mir`, beside `mojito_mir::mir::instantiation`'s `Owner`,
+    `owner_instance`, and `call_owner`.
   - Bind the owner's binders from the receiver operand's type, the spelled
     receiver of a `_REMOVED_ARG` clone that removed its receiver, or an
     initializer's result slot.

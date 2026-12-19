@@ -26,10 +26,6 @@
 //! origin is spelled at to the pointer the call passes or constructs there,
 //! through the body's references, pointers, and `!lit.ref`s alike.
 //!
-//! One run instantiates a callee once per owner type and compile-time
-//! arguments: a later call binding it alike, with no callable binder bound,
-//! splices a copy of that instance.
-//!
 //! The splice itself ([`splice`]) binds each entry register of the callee
 //! to the call's operand as the call passes its parameter, and places the
 //! body in a loop labeled [`LoopLabel::INLINED_CF_SCOPE`], whose returns,
@@ -84,24 +80,25 @@ use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
 pub use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
 use mojito_mir::mir::inline_cost::{COMPTIME_FOR_ITERATIONS, returns_value};
+use mojito_mir::mir::instantiation::{Arguments, Binding, OwnerInstance, binding_of};
+use mojito_mir::mir::splice::caller_scope;
 use mojito_mir::mir::visit::{
     MutTypeVisitor, ParamArgSite, ParamDeclSite, TySite, walk_function_mut,
 };
 use mojito_mir::mir::{
-    Const, ConstructionTypes, ConsumeJudge, LoopLabel, MirBlock, MirDeclarations, MirFunction,
+    Const, ConstructionTypes, LoopLabel, MirBlock, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirLoc, MirOp, MirParamArg, MirPlace, MirRefinedBound,
     MirTerm, Proj, Raises, Reg, RegionFrame, RegisterTable, Signature, TypeConstructionError,
     construct_type_parameters, defined_registers, dunder_method_call, for_each_register,
-    forward_trivial_lifecycles, fresh_register, instruction_regions, instruction_regions_mut,
-    instruction_subscript_call, instruction_subscript_call_mut, loop_breaks_mut,
-    loop_continues_mut, lower_copies_and_moves, lower_pointer_consumes, member_receiver_ty,
-    name_constructors, operator_method, pass_result_slots, receiver_value_ty, region_exit,
-    with_removed_argument_forwards_erased, without_removed_arguments,
+    fresh_register, instruction_regions, instruction_regions_mut, instruction_subscript_call,
+    instruction_subscript_call_mut, loop_breaks_mut, loop_continues_mut, member_receiver_ty,
+    operator_method, receiver_value_ty, region_exit, with_removed_argument_forwards_erased,
+    without_removed_arguments,
 };
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Origin;
 use mojito_types::param_expr::{
-    MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamKind, ParamRef,
+    MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamKind, ParamRef,
 };
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
@@ -284,62 +281,12 @@ pub fn inline_calls(
         // Upstream's `AutomaticInline` splices a concrete callee as it is:
         // its lifecycles are named, and its methods called directly.
         if !admission.after_elaboration() {
-            name_spliced_lifecycles(function, declarations);
+            mojito_mir::mir::name_spliced_lifecycles(function, declarations);
             mojito_mir::mir::call_resolved_methods(function, declarations);
         }
         super::simplify_cf::fold_inlined_scopes(function);
     }
     changed
-}
-
-/// Name the constructor of every copy and move, and the destructor of
-/// every drop and storage destroy, of `function` after a splice, and lower
-/// each named one to its call, a storage destroy's as `lower-lit` lowers
-/// it ([`lower_pointer_consumes`]); then make each copy and move that
-/// runs no code in any instance the value itself
-/// ([`forward_trivial_lifecycles`]).
-///
-/// A splice binds a generic callee's parameters, so a lifecycle site of a
-/// symbolic type, which named none in the callee, has a concrete type in
-/// the caller, as upstream's `inlineGeneratorCall` substitutes the
-/// callee's parameter application into the destructor and constructor
-/// calls insertion left; naming is a function of the site's type alone.
-fn name_spliced_lifecycles(function: &mut MirFunction, declarations: &MirDeclarations) {
-    name_constructors(function, declarations);
-    super::name_destructors(function, declarations);
-    lower_pointer_consumes(
-        function,
-        &ConsumeJudge {
-            register_passable: &|ty| declarations.register_passable(ty),
-            runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
-            instance: false,
-            lowered: function.is_lowered(),
-        },
-    );
-    lower_copies_and_moves(function, &|name| declarations.function(name), true);
-    pass_result_slots(function, declarations);
-    _ = forward_trivial_lifecycles(function, declarations);
-}
-
-/// What a call binds its callee's owner's compile-time parameters to.
-enum Owner<'c> {
-    /// Nothing: the owner has none, or the call's type is `Self` in a body
-    /// of its own member, whose binders are the callee's too.
-    Unbound,
-    Applied(OwnerInstance<'c>),
-}
-
-/// The parametric struct a callee is a member of, at the type a call
-/// instantiates it.
-struct OwnerInstance<'c> {
-    /// The call's receiver or result type, an application of `template`.
-    ty: Ty,
-    decls: std::borrow::Cow<'c, [ParamDecl]>,
-    /// The struct's whole declared list, which `ty`'s arguments follow.
-    declared: &'c [ParamDecl],
-    /// The struct's fields, which a member read of the same spelling names
-    /// rather than a binder.
-    fields: &'c [(String, Ty)],
 }
 
 /// What an inlined call returns through.
@@ -938,15 +885,6 @@ fn retype_reference_results(block: &mut MirBlock, returned: &[Reg], ty: &Ty) {
     }
 }
 
-/// The referent behind any number of reference layers.
-fn peel_refs(ty: &Ty) -> &Ty {
-    let mut ty = ty;
-    while let TyKind::Ref(reference) = ty.kind() {
-        ty = &reference.referent;
-    }
-    ty
-}
-
 /// How many `continue`s of `block`, a structured body, a loop's or a
 /// `comptime for`'s, are reached, each the back edge lowering makes of it,
 /// one inside a `comptime for` counted [`COMPTIME_FOR_ITERATIONS`] times
@@ -1071,132 +1009,6 @@ fn result_of(signature: Signature) -> Returned {
     }
 }
 
-/// The declaration of `name`, when every binder of the regions it, and
-/// each declaration it is nested in, is declared in is in scope everywhere
-/// in a call `caller` makes: a binder of the caller's own scope or of a
-/// `comptime for` region whose binder `loop_binders` holds, enclosing the
-/// call. A body declared in a `comptime for` inlines only inside that
-/// loop, whose binder the inlined body names itself.
-fn scoped_declaration<'d>(
-    declarations: &'d MirDeclarations,
-    caller: &str,
-    loop_binders: &[ParamId],
-    name: &str,
-) -> Option<&'d MirFunctionDeclaration> {
-    let declaration = declarations.function(name)?;
-    let caller_scope = caller_scope(declarations, caller);
-    let mut link = Some(declaration);
-    while let Some(current) = link {
-        if !current
-            .region_binders
-            .iter()
-            .map(ParamDecl::id)
-            .all(|id| caller_scope.contains(&id) || loop_binders.contains(id))
-        {
-            return None;
-        }
-        link = current
-            .enclosing
-            .as_deref()
-            .and_then(|name| declarations.function(name));
-    }
-    Some(declaration)
-}
-
-/// The binders in scope everywhere in `caller`'s body: those of the
-/// regions it, and each declaration it is nested in, is declared in, and
-/// of the struct each is a member of.
-fn caller_scope<'d>(declarations: &'d MirDeclarations, caller: &str) -> Vec<&'d ParamId> {
-    let mut scope = Vec::new();
-    let mut link = Some(caller);
-    while let Some(current) = link {
-        if let Some(structure) = mojito_symbol::symbol::split_method_symbol(current)
-            .and_then(|(owner, _)| declarations.structure(owner))
-        {
-            scope.extend(structure.param_decls.iter().map(ParamDecl::id));
-        }
-        let declaration = declarations.function(current);
-        if let Some(declaration) = declaration {
-            scope.extend(
-                declaration
-                    .argument_binders()
-                    .chain(&declaration.region_binders)
-                    .map(ParamDecl::id),
-            );
-        }
-        link = declaration.and_then(|declaration| declaration.enclosing.as_deref());
-    }
-    scope
-}
-
-/// The struct whose method `callee` is, instantiated at `ty`, the type of
-/// a call's receiver or result, the call made in `caller` by a pass
-/// admitting callees by `admission`; `None` when `ty` is no application
-/// of it. The struct is the one `callee`'s receiver parameter names, or
-/// `template` when the callee takes no receiver: the clone of a method
-/// that removed it, whose call spells the receiver's type, or an
-/// initializer, whose `out self` result names it.
-///
-/// After elaboration a callee is an instance, its owner's binders already
-/// bound, as upstream's `AutomaticInline` and mandatory inliner meet only
-/// concrete generators: there is nothing to bind, and the owner's template
-/// need not survive among the declarations (`SIMD`, whose instances keep
-/// its name).
-fn owner_instance<'d>(
-    admission: Admission,
-    caller: &str,
-    (callee, template): (&MirFunction, Option<&str>),
-    ty: &Ty,
-    declarations: &'d MirDeclarations,
-) -> Option<Owner<'d>> {
-    if admission.after_elaboration() {
-        return Some(Owner::Unbound);
-    }
-    let receiver;
-    let template = if let Some(template) = template {
-        template
-    } else {
-        receiver = mojito_mir::mir::body_slot_ty(callee, 0)?;
-        nominal_parts(&receiver)?.0
-    };
-    let structure = declarations.structure(template)?;
-    let decls = structure.argument_view();
-    // An origin's `mut=` binder is no argument binder, but `Self` holds
-    // it, so a body's types may read it.
-    if decls.is_empty()
-        && ParamDecl::mutability_binders(&structure.param_decls)
-            .next()
-            .is_none()
-    {
-        return Some(Owner::Unbound);
-    }
-    // Whether the caller is `template` or one of its members.
-    let member_of = caller == template
-        || mojito_symbol::symbol::split_method_symbol(caller)
-            .is_some_and(|(owner, _)| owner == template);
-    match ty.kind() {
-        // `Self` in a body of the struct's own member, the struct at its
-        // own parameters (`SIMD[dtype, length]` included), binds them to
-        // themselves: they are the callee's too.
-        _ if let Some((name, arguments)) = nominal_parts(ty)
-            && name == template
-            && member_of
-            && *arguments == *ParamDecl::self_arguments(&structure.param_decls) =>
-        {
-            Some(Owner::Unbound)
-        }
-        _ if nominal_parts(ty).is_some_and(|(name, _)| name == template) => {
-            Some(Owner::Applied(OwnerInstance {
-                ty: ty.clone(),
-                decls,
-                declared: &structure.param_decls,
-                fields: &structure.fields,
-            }))
-        }
-        _ => None,
-    }
-}
-
 /// `callee`, so declared, with its own compile-time parameters bound to
 /// the call's `arguments`, and its `owner`'s to the owner's type, beside
 /// the instance's declaration: its regular parameters, result, and error
@@ -1211,17 +1023,10 @@ fn instantiated<'c, 'd>(
     arguments: &Arguments<'_>,
     (declarations, caller): (&MirDeclarations, &str),
 ) -> Option<(Cow<'c, MirFunction>, Cow<'d, MirFunctionDeclaration>)> {
-    if owner.is_none()
-        && declaration.argument_binders().next().is_none()
-        && arguments
-            .mutabilities(&declaration.param_decls)
-            .next()
-            .is_none()
-    {
-        return arguments
-            .binding(&declaration.param_decls)
-            .is_empty()
-            .then_some((Cow::Borrowed(callee), Cow::Borrowed(declaration)));
+    match binding_of(declaration, owner, arguments) {
+        Binding::Nothing => return Some((Cow::Borrowed(callee), Cow::Borrowed(declaration))),
+        Binding::Kept => return None,
+        Binding::Parameters => {}
     }
     let mut instantiation =
         Instantiation::new(declaration, owner, arguments, (declarations, caller))?;
@@ -1705,54 +1510,6 @@ fn without_origins(arguments: &[TyArg]) -> impl Iterator<Item = &TyArg> {
     arguments
         .iter()
         .filter(|argument| !matches!(argument, TyArg::Origin(..)))
-}
-
-/// A call's compile-time arguments, as the call's instantiated arguments
-/// carry them.
-struct Arguments<'a> {
-    compile_time: &'a [TyArg],
-}
-
-impl Arguments<'_> {
-    /// The arguments that bind a binder of `decls`, the callee's whole
-    /// declared list, each with its function: the call holds one for every
-    /// declared parameter, and its origin binders bind nothing an inlined
-    /// body reads, their origins erased; their `mut=` binders bind apart
-    /// ([`Self::mutabilities`]).
-    fn binding(&self, decls: &[ParamDecl]) -> Vec<&TyArg> {
-        let whole = self.compile_time.len() == decls.len();
-        self.compile_time
-            .iter()
-            .enumerate()
-            .filter(
-                |(index, argument)| match decls.get(*index).filter(|_| whole) {
-                    Some(decl) => decl.is_argument_binder(decls),
-                    None => !matches!(argument, TyArg::Origin(..)),
-                },
-            )
-            .map(|(_, argument)| argument)
-            .collect()
-    }
-
-    /// The value each origin `mut=` binder of `decls`, the callee's whole
-    /// declared list, takes, where the call decides it: a body's types
-    /// read it beside the origin.
-    fn mutabilities<'a>(
-        &'a self,
-        decls: &'a [ParamDecl],
-    ) -> impl Iterator<Item = (&'a ParamDecl, &'a TyArg)> + 'a {
-        (self.compile_time.len() == decls.len())
-            .then(|| {
-                decls
-                    .iter()
-                    .zip(self.compile_time.iter())
-                    .filter(move |(decl, argument)| {
-                        decl.is_origin_mutability_binder(decls) && !argument.leaves_open(decl)
-                    })
-            })
-            .into_iter()
-            .flatten()
-    }
 }
 
 /// What a binder was bound to.

@@ -56,6 +56,7 @@ pub mod call_graph;
 pub mod core;
 pub mod fold;
 pub mod inline_cost;
+pub mod instantiation;
 mod ir;
 pub use ir::*;
 pub mod read_only_memory;
@@ -106,6 +107,8 @@ pub use copy_calls::{
 };
 mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;
+mod destructor_calls;
+pub use destructor_calls::{name_destructors, name_spliced_lifecycles};
 mod destroys;
 pub use destroys::{Destroyed, StructFields, close_over_fields, destroyed_structs};
 mod by_type_copies;

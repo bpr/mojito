@@ -24,6 +24,7 @@ pub mod fold_utils;
 pub(crate) mod forward_view;
 pub mod hoist_trivial_invariants;
 pub mod inline_cost;
+pub mod inline_parametric;
 pub mod inlining_utils;
 pub mod lifecycle_calls;
 pub mod lower_arg_conventions;
@@ -64,6 +65,7 @@ use dead_argument_elimination::DeadArgumentEliminationPass;
 use eliminate_dead_symbols::EliminateDeadSymbolsPass;
 use eliminate_duplicate_functions::EliminateDuplicateFunctionsPass;
 use hoist_trivial_invariants::HoistTrivialInvariantsPass;
+use inline_parametric::InlineParametricPass;
 use lower_arg_conventions::LowerArgConventionsPass;
 use mem_2_reg::Mem2RegPass;
 use remove_unused_params::RemoveUnusedParamsPass;
@@ -204,6 +206,12 @@ const REGISTERED: &[RegisteredPass] = &[
         build: |_| Box::new(on_each_function(HoistTrivialInvariantsPass)),
         generators: false,
         concrete: true,
+    },
+    RegisteredPass {
+        name: inline_parametric::PASS_NAME,
+        build: |_| Box::new(InlineParametricPass::default()),
+        generators: true,
+        concrete: false,
     },
     RegisteredPass {
         name: lower_arg_conventions::PASS_NAME,

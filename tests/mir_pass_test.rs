@@ -184,7 +184,49 @@ mod dialect {
 
     /// The pass directories no pass over `kgen.func` answers. A pass that
     /// is ported leaves the list.
-    const NOT_PORTED: &[&str] = &["elaborate-drops", "inline-parametric", "lower-lit"];
+    const NOT_PORTED: &[&str] = &["elaborate-drops", "lower-lit"];
+
+    /// The cases, as `<pass>::<case>`, whose pass is ported but for a shape
+    /// the case spells, beside the roadmap entry that ports it: the dialect
+    /// trial passes while the two passes' programs differ, or the dialects'
+    /// pass refuses the case, and fails once they agree.
+    const PARTIAL: &[(&str, &str)] = &[
+        ("inline-parametric::bound_iteration", "R3352"),
+        ("inline-parametric::bound_witness", "R3351"),
+        ("inline-parametric::callable_symbol_binder", "R3351"),
+        ("inline-parametric::conforms_concrete", "R3349"),
+        ("inline-parametric::conforms_pack_concrete", "R3349"),
+        ("inline-parametric::construct_type_param", "R3351"),
+        (
+            "inline-parametric::copy_bound_parameter_passes_place",
+            "R3352",
+        ),
+        ("inline-parametric::default_wrapper", "R3348"),
+        ("inline-parametric::deinit_through_mut_param", "R3348"),
+        ("inline-parametric::destructor_arm_entry_inlined", "R3352"),
+        ("inline-parametric::destructor_drop", "R3352"),
+        ("inline-parametric::generic_type", "R3349"),
+        ("inline-parametric::inflated_nested_callee", "R3349"),
+        (
+            "inline-parametric::lowered_function_value_arguments",
+            "R3352",
+        ),
+        ("inline-parametric::lowered_generic_constructor", "R3352"),
+        ("inline-parametric::lowered_generic_destroy", "R3351"),
+        ("inline-parametric::lowered_generic_type", "R3349"),
+        ("inline-parametric::owner_origin_argument", "R3352"),
+        ("inline-parametric::pack_contains_concrete", "R3349"),
+        ("inline-parametric::pack_length_concrete", "R3349"),
+        ("inline-parametric::pack_predicate_concrete", "R3349"),
+        ("inline-parametric::param_arg_read", "R3352"),
+        (
+            "inline-parametric::ref_result_pointer_binder_inlined",
+            "R3349",
+        ),
+        ("inline-parametric::simd_witness", "R3351"),
+        ("inline-parametric::simd_witness_unrecorded", "R3351"),
+        ("inline-parametric::where_clause_dropped", "R3349"),
+    ];
 
     /// The directories whose cases' functions [`price_case`] prices on
     /// both sides: the inliners', which price each callee, elaborated for
@@ -402,9 +444,19 @@ mod dialect {
             })?;
         }
         if pass.generators {
-            run_over(pass, &expected, |ctx| {
+            let ran = run_over(pass, &expected, |ctx| {
                 import_program(ctx, &lowered, &|_| None)
-            })?;
+            });
+            let partial = PARTIAL
+                .iter()
+                .find(|(case, _)| *case == format!("{name}::{stem}"));
+            return match (ran, partial) {
+                (Ok(()), Some((_, entry))) => Err(Failed::from(format!(
+                    "the case matches; delete its `PARTIAL` row (`{entry}`)"
+                ))),
+                (Err(_), Some(_)) => Ok(()),
+                (ran, None) => ran,
+            };
         }
         Ok(())
     }

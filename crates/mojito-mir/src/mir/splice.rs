@@ -8,15 +8,17 @@
 //!   instance of the caller's, which the inlined body is retyped to
 //!   ([`CallerInstances`]), as the pin's `LowerLIT` makes both one
 //!   `!kgen.struct`.
+//! - [`scoped_declaration`]: whether a callee declared in a region is in
+//!   scope at the call.
 
-use mojito_types::param_expr::{ParamError, ParamExpr};
+use mojito_types::param_expr::{ParamError, ParamExpr, ParamId};
 use mojito_types::types::{
-    Ty, TyArg, TyKind, TyRewrite, erase_origins, mentions, rewrite_ty, struct_template,
+    ParamDecl, Ty, TyArg, TyKind, TyRewrite, erase_origins, mentions, rewrite_ty, struct_template,
 };
 
-use super::ParameterBinding;
 use super::inline_cost::is_address;
 use super::verify::{accessible_as, erased_instance_of};
+use super::{MirDeclarations, MirFunctionDeclaration, ParameterBinding};
 
 /// How the splice binds one entry of a callee, to an operand `T` of the
 /// call.
@@ -81,6 +83,66 @@ pub fn stored_ty(ty: &Ty) -> Ty {
     ty.kind()
         .address_parts()
         .map_or_else(|| ty.clone(), |(element, _)| element.clone())
+}
+
+/// The declaration of `name`, when every binder of the regions it, and
+/// each declaration it is nested in, is declared in is in scope everywhere
+/// in a call `caller` makes.
+///
+/// Such a binder is one of the caller's own scope or of a
+/// `comptime for` region whose binder `loop_binders` holds, enclosing the
+/// call. A body declared in a `comptime for` inlines only inside that
+/// loop, whose binder the inlined body names itself.
+pub fn scoped_declaration<'d>(
+    declarations: &'d MirDeclarations,
+    caller: &str,
+    loop_binders: &[ParamId],
+    name: &str,
+) -> Option<&'d MirFunctionDeclaration> {
+    let declaration = declarations.function(name)?;
+    let caller_scope = caller_scope(declarations, caller);
+    let mut link = Some(declaration);
+    while let Some(current) = link {
+        if !current
+            .region_binders
+            .iter()
+            .map(ParamDecl::id)
+            .all(|id| caller_scope.contains(&id) || loop_binders.contains(id))
+        {
+            return None;
+        }
+        link = current
+            .enclosing
+            .as_deref()
+            .and_then(|name| declarations.function(name));
+    }
+    Some(declaration)
+}
+
+/// The binders in scope everywhere in `caller`'s body: those of the
+/// regions it, and each declaration it is nested in, is declared in, and
+/// of the struct each is a member of.
+pub fn caller_scope<'d>(declarations: &'d MirDeclarations, caller: &str) -> Vec<&'d ParamId> {
+    let mut scope = Vec::new();
+    let mut link = Some(caller);
+    while let Some(current) = link {
+        if let Some(structure) = mojito_symbol::symbol::split_method_symbol(current)
+            .and_then(|(owner, _)| declarations.structure(owner))
+        {
+            scope.extend(structure.param_decls.iter().map(ParamDecl::id));
+        }
+        let declaration = declarations.function(current);
+        if let Some(declaration) = declaration {
+            scope.extend(
+                declaration
+                    .argument_binders()
+                    .chain(&declaration.region_binders)
+                    .map(ParamDecl::id),
+            );
+        }
+        link = declaration.and_then(|declaration| declaration.enclosing.as_deref());
+    }
+    scope
 }
 
 /// The erased struct instances a call binds to its caller's.

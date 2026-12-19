@@ -7,8 +7,11 @@
 //! what only computed one, as MIR's `erase_forward_chains` erases each
 //! instruction, allocation, and region result nothing reads
 //! ([`Body::erase_forward_chains`]).
+//!
+//! [`erase_unread`] applies the same erasures to a whole function, a view
+//! dropping nothing, as MIR's inliner sweeps a caller after a splice.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use pliron::context::{Context, Ptr};
 use pliron::operation::Operation;
@@ -34,13 +37,118 @@ use crate::pop::memory::{
     LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
     StackAllocationOp, StoreOp,
 };
-use crate::rewriter::error_slots;
+use crate::rewriter::{error_slots, nested_ops, remove_operands, remove_results};
 use crate::transforms::callees::Callees;
 use crate::transforms::trivial_types::TrivialTypes;
 use mojito_mir::mir::{
     MirFunctionDeclaration, has_no_destructor, operator_method, passes_receiver,
     removed_argument_operands, removed_call_operands,
 };
+
+/// Erase from `function`, the function op `symbol` so declared, each op
+/// nothing reads that only computes its results, each allocation only
+/// stored to, and each `hlcf.if` or `hlcf.loop` result nothing reads, until
+/// none is left ([`Body::erase_forward_chains`] over a view dropping
+/// nothing), as MIR's `erase_removed_operands` sweeps a caller after a
+/// splice before elaboration: the compile-time arguments of a spliced call
+/// are attributes at the pin, so what computed only their values goes
+/// with the call. Returns whether it erased one.
+///
+/// # Errors
+///
+/// A type the module cannot export.
+pub fn erase_unread(
+    ctx: &mut Context,
+    (symbol, function): (&str, Ptr<Operation>),
+    declaration: &MirFunctionDeclaration,
+    (callees, types): (&Callees, &TrivialTypes),
+) -> Result<bool> {
+    let ops = nested_ops(ctx, function);
+    let mut view = View::default();
+    Body {
+        ctx,
+        function,
+        ops: ops.clone(),
+        symbol,
+        declaration,
+        callees,
+        types,
+    }
+    .erase_forward_chains(&mut view)?;
+    if view.dead.is_empty() && view.dropped.is_empty() {
+        return Ok(false);
+    }
+    apply_exits(ctx, &view);
+    erase_dead(ctx, &ops, &view.dead);
+    Ok(true)
+}
+
+/// Drop what `view` says each `hlcf.if` or `hlcf.loop` exit no longer
+/// carries, with the result it carried it for, and each allocation `view`
+/// erases from the lifetime markers naming it, a marker left naming none
+/// with it.
+pub fn apply_exits(ctx: &mut Context, view: &View) {
+    let mut exits: HashMap<Ptr<Operation>, Vec<usize>> = HashMap::new();
+    let mut nodes: HashMap<Ptr<Operation>, BTreeSet<usize>> = HashMap::new();
+    let mut markers: HashMap<Ptr<Operation>, Vec<usize>> = HashMap::new();
+    for &(op, index) in &view.dropped {
+        if view.dead.contains(&op) {
+            continue;
+        }
+        if Operation::is_op::<YieldOp>(op, ctx) || Operation::is_op::<BreakOp>(op, ctx) {
+            exits.entry(op).or_default().push(index);
+            if let Some(node) = parent_node(ctx, op) {
+                nodes.entry(node).or_default().insert(index);
+            }
+        } else if Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
+            || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx)
+        {
+            markers.entry(op).or_default().push(index);
+        }
+    }
+    for (exit, mut positions) in exits {
+        positions.sort_unstable();
+        positions.dedup();
+        remove_operands(ctx, exit, &positions);
+    }
+    for (node, positions) in nodes {
+        let positions: Vec<usize> = positions.into_iter().collect();
+        remove_results(ctx, node, &positions);
+    }
+    for (marker, mut positions) in markers {
+        positions.sort_unstable();
+        positions.dedup();
+        remove_operands(ctx, marker, &positions);
+        if marker.deref(ctx).get_num_operands() == 0 {
+            Operation::erase(marker, ctx);
+        }
+    }
+}
+
+/// Erase each op of `ops`, a body's ops each before those it nests, that
+/// `dead` holds, readers before what they read; one nested in an erased op
+/// goes with it.
+pub fn erase_dead(ctx: &mut Context, ops: &[Ptr<Operation>], dead: &HashSet<Ptr<Operation>>) {
+    let nested_in_dead = |op: Ptr<Operation>| {
+        let mut current = op;
+        while let Some(parent) = current.deref(ctx).get_parent_op(ctx) {
+            if dead.contains(&parent) {
+                return true;
+            }
+            current = parent;
+        }
+        false
+    };
+    let mut erased = Vec::new();
+    for &op in ops.iter().rev() {
+        if dead.contains(&op) && !nested_in_dead(op) {
+            erased.push(op);
+        }
+    }
+    for op in erased {
+        Operation::erase(op, ctx);
+    }
+}
 
 /// A function's body, as the census reads it.
 pub struct Body<'b> {
@@ -77,11 +185,11 @@ impl Body<'_> {
     ///
     /// An op goes when it only computes its results ([`Self::erasable`])
     /// and nothing reads them; an allocation goes with its stores when
-    /// nothing but a store into it or a lifetime marker names it, unless an
-    /// error slot names it; and an `hlcf.if` or `hlcf.loop` result nothing
-    /// reads takes its arms' yielded values or its breaks' carried ones
-    /// with it. A `lit.try`'s error slot reads its allocation, as MIR's
-    /// `try` reads its error register; the function's own does not.
+    /// nothing but a store into it or a lifetime marker names it; and an
+    /// `hlcf.if` or `hlcf.loop` result nothing reads takes its arms'
+    /// yielded values or its breaks' carried ones with it. An error slot,
+    /// the function's own or a `lit.try`'s, reads its allocation, as MIR
+    /// counts a function's error register and a `try`'s as read.
     pub fn erase_forward_chains(&self, view: &mut View) -> Result<()> {
         let ctx = self.ctx;
         let slots = error_slots(ctx, self.function);
@@ -126,11 +234,12 @@ impl Body<'_> {
                 if Operation::is_op::<StackAllocationOp>(op, ctx) {
                     let address = op.deref(ctx).get_result(0);
                     let register = value_register(ctx, address).ok();
-                    if register.is_some_and(|register| caught.contains(&register)) {
+                    if register.is_some_and(|register| {
+                        caught.contains(&register) || slots.contains(&register)
+                    }) {
                         continue;
                     }
-                    let named = register.is_some_and(|register| slots.contains(&register));
-                    if !named && let Some(stores) = view.stores_alone(ctx, address) {
+                    if let Some(stores) = view.stores_alone(ctx, address) {
                         view.dead.insert(op);
                         view.dead.extend(stores);
                         for using in address.uses(ctx) {

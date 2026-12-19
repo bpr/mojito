@@ -31,6 +31,10 @@
 //!
 //! The walks are those of MIR's pass of the name, so the two leave the same
 //! program.
+//!
+//! [`fold_inlined_scopes`] is the first step alone, over the scopes an
+//! inliner before elaboration leaves: upstream's inliners fold each
+//! single-exit scope `inlineRegion` reports (`foldTrivialLoop`).
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
@@ -49,7 +53,9 @@ use super::run_folding;
 use super::trivial_types::TrivialTypes;
 use crate::fold::{FoldAdaptor, defined_by};
 use crate::hlcf::interfaces::{parent_node, region_index_holding};
-use crate::hlcf::ops::{BreakOp, ContinueOp, IfOp, LoopOp, ReturnOp, UnreachableOp, label};
+use crate::hlcf::ops::{
+    BreakOp, ContinueOp, INLINED_CF_SCOPE, IfOp, LoopOp, ReturnOp, UnreachableOp, label,
+};
 use crate::kgen::constant::ParamConstantOp;
 use crate::lit::ops::{ELSE_REGION, ErrorReturnOp, TRY_REGION, TryOp, TryRaiseOp, TryYieldOp};
 use crate::rewriter::{
@@ -81,6 +87,16 @@ impl Pass for SimplifyCfPass {
     }
 }
 
+/// Fold into its block each loop of `function` labeled `inlined_cf_scope`
+/// whose one jump is the `break` ending it; returns whether one went.
+///
+/// This is MIR's `fold_inlined_scopes`: `tryRemovingLoop` over the
+/// single-exit scopes a splice leaves alone.
+pub fn fold_inlined_scopes(ctx: &mut Context, function: Ptr<Operation>) -> bool {
+    let census = Census::of(ctx, function);
+    census.remove_loops(ctx, function, true) > 0
+}
+
 /// Remove the trivial loops and `try`s of `function` and propagate the
 /// conditions its `if`s imply; returns whether any of these applied.
 fn simplify_cf(
@@ -95,7 +111,7 @@ fn simplify_cf(
     let mut rewriter =
         PatternRewriter::new(ctx, function, FoldAdaptor::new(types, callees, &constants));
     let census = Census::of(ctx, function);
-    let erased_loops = census.remove_loops(ctx, function);
+    let erased_loops = census.remove_loops(ctx, function, false);
     let erased_tries = census.remove_tries(ctx, function);
     if erased_tries > 0 && !rewriter.names_values() {
         forget_removed_slots(ctx, function);
@@ -175,16 +191,22 @@ impl Census {
     }
 
     /// `tryRemovingLoop` over every loop of `function`, in reverse preorder,
-    /// so that a removal moves only what the walk has already visited;
-    /// returns how many went.
-    fn remove_loops(&self, ctx: &mut Context, function: Ptr<Operation>) -> usize {
+    /// so that a removal moves only what the walk has already visited, of
+    /// the single-exit inlined call scopes alone when `inlined_scopes`
+    /// holds; returns how many went.
+    fn remove_loops(
+        &self,
+        ctx: &mut Context,
+        function: Ptr<Operation>,
+        inlined_scopes: bool,
+    ) -> usize {
         let loops: Vec<_> = nested_ops(ctx, function)
             .into_iter()
             .filter(|op| Operation::is_op::<LoopOp>(*op, ctx))
             .collect();
         let mut erased = 0;
         for op in loops.into_iter().rev() {
-            if self.try_removing_loop(ctx, op) {
+            if self.try_removing_loop(ctx, op, inlined_scopes) {
                 erased += 1;
             }
         }
@@ -192,15 +214,23 @@ impl Census {
     }
 
     /// Replace the loop `op` by its body when its one jump is the `break`
-    /// ending it, or when nothing jumps to it; returns whether it was.
-    fn try_removing_loop(&self, ctx: &mut Context, op: Ptr<Operation>) -> bool {
+    /// ending it, or when nothing jumps to it, and only in the first case
+    /// and when it is labeled `inlined_cf_scope` if `inlined_scopes` holds;
+    /// returns whether it was.
+    fn try_removing_loop(
+        &self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        inlined_scopes: bool,
+    ) -> bool {
         let count = self.jumps.get(&op).copied().unwrap_or(0);
         let body = region_block(ctx, op, 0);
         let term = terminator(ctx, body);
         let single_break = count == 1
             && Operation::is_op::<BreakOp>(term, ctx)
             && label(ctx, term).is_none_or(|named| label(ctx, op) == Some(named));
-        if !single_break && count != 0 {
+        let inlined = label(ctx, op).as_deref() == Some(INLINED_CF_SCOPE);
+        if inlined_scopes && !(inlined && single_break) || !single_break && count != 0 {
             return false;
         }
         for (argument, operand) in arguments(ctx, body).into_iter().zip(operands(ctx, op)) {

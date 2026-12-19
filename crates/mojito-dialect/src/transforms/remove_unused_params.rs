@@ -50,14 +50,12 @@ use pliron::irbuild::rewriter::IRRewriter;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::pass::{Analysis, AnalysisManager, Pass, PassResult};
+use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{Use, Value};
 
-use mojito_mir::mir::call_graph::{
-    bottom_up, call_targets, direct_callers, followed_callees, nested_bodies,
-};
+use mojito_mir::mir::call_graph::{call_targets, direct_callers, nested_bodies};
 use mojito_mir::mir::{
     ForwardedParameters, MODULE_INITIALIZER, MirDeclarations, MirFunction, MirFunctionDeclaration,
     addressed_operand, addressed_receiver, by_address_parameter, by_address_receiver,
@@ -69,13 +67,11 @@ use mojito_mir::mir::{
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::Ty;
 
-use crate::export::{binary_operator, body_removals, export_body, export_program};
-use crate::hlcf::interfaces::parent_node;
-use crate::hlcf::ops::{BreakOp, YieldOp};
+use crate::export::{binary_operator, body_removals, export_body};
 use crate::import::param_id as record_param;
 use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::decl::import_declaration;
-use crate::kgen::ops::{FuncOp, GeneratorOp, Signature, function_type};
+use crate::kgen::ops::{GeneratorOp, Signature, function_type};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::mojito::call::{CallAttr, CallMethodOp, name_of, optional_name};
 use crate::mojito::constant::SourceSitesAttr;
@@ -83,10 +79,9 @@ use crate::mojito::scalar::OperatorCallOp;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, FnDeclAttr,
 };
-use crate::pop::memory::{StackAllocLifetimeEndOp, StackAllocLifetimeStartOp};
-use crate::rewriter::{arguments, nested_ops, remove_arguments, remove_operands, remove_results};
-use crate::transforms::callees::Callees;
-use crate::transforms::forward_view::{Body, View};
+use crate::rewriter::{arguments, nested_ops, remove_arguments, remove_operands};
+use crate::transforms::callees::{Callees, ProgramGraph};
+use crate::transforms::forward_view::{Body, View, apply_exits, erase_dead};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::unused_arguments::identify_unused_arguments;
 use crate::transforms::unused_parameters::{CalleeRemovals, identify_unused_parameters};
@@ -188,49 +183,17 @@ struct Walk {
 impl Walk {
     fn new(ctx: &Context, module: ModuleOp, read: Option<MirDeclarations>) -> Result<Self> {
         let params = ExportContext::default();
-        let imported = read
-            .as_ref()
-            .and_then(|declarations| declarations.imported.clone());
-        let program = export_program(ctx, &params, module, &|_| imported.clone())?;
-        let ops: HashMap<String, Ptr<Operation>> = function_ops(ctx, module)?.into_iter().collect();
-        let mut functions = Vec::with_capacity(program.functions.len());
-        for (name, _) in &program.functions {
-            let Some(&op) = ops.get(name) else {
-                return input_err!(
-                    module.loc(ctx),
-                    "`{PASS_NAME}` finds no function op for `{name}`"
-                );
-            };
-            functions.push((name.clone(), op));
-        }
-        let rows: HashMap<String, usize> = functions
-            .iter()
-            .enumerate()
-            .map(|(row, (name, _))| (name.clone(), row))
-            .collect();
-        let declarations = read.unwrap_or(program.declarations);
-        let followed: HashSet<usize> = declarations
-            .functions
-            .iter()
-            .filter(|declaration| has_parameters(declaration, &declarations))
-            .filter_map(|declaration| rows.get(&declaration.lowered_name).copied())
-            .collect();
-        let edges: Vec<Vec<usize>> = program
-            .functions
-            .iter()
-            .map(|(name, function)| {
-                followed_callees(name, function, &declarations, |callee| {
-                    rows.get(callee).is_some_and(|row| followed.contains(row))
-                })
-                .iter()
-                .map(|callee| rows[callee])
-                .collect()
-            })
-            .collect();
-        let walk = bottom_up(&edges, &followed);
+        let ProgramGraph {
+            program,
+            functions,
+            rows,
+            followed,
+            walk,
+            declarations,
+        } = ProgramGraph::build(ctx, (module, PASS_NAME), &params, read, has_parameters)?;
         let callers = direct_callers(program.functions.iter().map(|(_, function)| function));
         let types = TrivialTypes::new(declarations.clone());
-        let callees = module_callees(ctx, module)?;
+        let callees = Callees::of_module(ctx, module)?;
         Ok(Self {
             module,
             functions,
@@ -477,7 +440,7 @@ impl Walk {
                 self.cyclic.insert(at);
             }
             self.types = TrivialTypes::new(self.declarations.clone());
-            self.callees = module_callees(ctx, self.module)?;
+            self.callees = Callees::of_module(ctx, self.module)?;
             changed = true;
         }
         Ok(changed)
@@ -559,22 +522,6 @@ enum Rewrite {
     /// callee removed its receiver: the `kgen.call` of the clone over its
     /// kept arguments, `operands`, spelling the receiver's type.
     Static { operands: Vec<usize>, receiver: Ty },
-}
-
-/// The function ops of `module` with a body, by symbol.
-fn function_ops(ctx: &Context, module: ModuleOp) -> Result<Vec<(String, Ptr<Operation>)>> {
-    let mut ops = Vec::new();
-    for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
-        if Operation::is_op::<GeneratorOp>(op, ctx) || Operation::is_op::<FuncOp>(op, ctx) {
-            ops.push((Signature::of(ctx, op)?.symbol, op));
-        }
-    }
-    Ok(ops)
-}
-
-/// The module's [`Callees`], each read on first use.
-fn module_callees(ctx: &Context, module: ModuleOp) -> Result<Callees> {
-    Callees::compute(module.get_operation(), ctx, &mut AnalysisManager::default())
 }
 
 /// Rewrite each direct call of `target`'s function in the body of
@@ -913,73 +860,6 @@ fn shifted_spread(spread: &OptionalNumber, dropped: &[usize]) -> OptionalNumber 
             OptionalNumber::Some(position - below as u32)
         }
         _ => OptionalNumber::Absent,
-    }
-}
-
-/// Drop what `view` says each `hlcf.if` or `hlcf.loop` exit no longer
-/// carries, with the result it carried it for, and each allocation `view`
-/// erases from the lifetime markers naming it, a marker left naming none
-/// with it.
-fn apply_exits(ctx: &mut Context, view: &View) {
-    let mut exits: HashMap<Ptr<Operation>, Vec<usize>> = HashMap::new();
-    let mut nodes: HashMap<Ptr<Operation>, BTreeSet<usize>> = HashMap::new();
-    let mut markers: HashMap<Ptr<Operation>, Vec<usize>> = HashMap::new();
-    for &(op, index) in &view.dropped {
-        if view.dead.contains(&op) {
-            continue;
-        }
-        if Operation::is_op::<YieldOp>(op, ctx) || Operation::is_op::<BreakOp>(op, ctx) {
-            exits.entry(op).or_default().push(index);
-            if let Some(node) = parent_node(ctx, op) {
-                nodes.entry(node).or_default().insert(index);
-            }
-        } else if Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
-            || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx)
-        {
-            markers.entry(op).or_default().push(index);
-        }
-    }
-    for (exit, mut positions) in exits {
-        positions.sort_unstable();
-        positions.dedup();
-        remove_operands(ctx, exit, &positions);
-    }
-    for (node, positions) in nodes {
-        let positions: Vec<usize> = positions.into_iter().collect();
-        remove_results(ctx, node, &positions);
-    }
-    for (marker, mut positions) in markers {
-        positions.sort_unstable();
-        positions.dedup();
-        remove_operands(ctx, marker, &positions);
-        if marker.deref(ctx).get_num_operands() == 0 {
-            Operation::erase(marker, ctx);
-        }
-    }
-}
-
-/// Erase each op of `ops`, a body's ops each before those it nests, that
-/// `dead` holds, readers before what they read; one nested in an erased op
-/// goes with it.
-fn erase_dead(ctx: &mut Context, ops: &[Ptr<Operation>], dead: &HashSet<Ptr<Operation>>) {
-    let nested_in_dead = |op: Ptr<Operation>| {
-        let mut current = op;
-        while let Some(parent) = current.deref(ctx).get_parent_op(ctx) {
-            if dead.contains(&parent) {
-                return true;
-            }
-            current = parent;
-        }
-        false
-    };
-    let mut erased = Vec::new();
-    for &op in ops.iter().rev() {
-        if dead.contains(&op) && !nested_in_dead(op) {
-            erased.push(op);
-        }
-    }
-    for op in erased {
-        Operation::erase(op, ctx);
     }
 }
 

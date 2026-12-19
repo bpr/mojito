@@ -66,7 +66,7 @@ use super::cse::CsePass;
 use super::eliminate_dead_symbols::erase_dead_functions;
 use super::hoist_trivial_invariants::HoistTrivialInvariantsPass;
 use super::inline_cost::inline_cost;
-use super::inlining_utils::{fold_trivial_loop, inline_region, record_callee_params};
+use super::inlining_utils::{Splicing, fold_trivial_loop, inline_region, record_lowered_callees};
 use super::mem_2_reg::Mem2RegPass;
 use super::simplify_cf::SimplifyCfPass;
 use super::sroa::SroaPass;
@@ -76,7 +76,6 @@ use crate::kgen::call::{CallOp, CallOpInterface};
 use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::mojito::aggregate::ClosureMakeOp;
-use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, CalleeParams};
 use crate::rewriter::{named_register_bound, region_blocks};
 
 /// The pass's name, upstream's flag spelling.
@@ -316,8 +315,8 @@ impl CallGraph {
             }
             if let Some(scope) = inline_region(
                 ctx,
-                call,
-                self.nodes[callee].1,
+                (call, self.nodes[callee].1),
+                Splicing::Elaborated,
                 (&mut next, &mut slots),
                 analyses,
             )? {
@@ -329,7 +328,10 @@ impl CallGraph {
             }
         }
         if spliced > 0 {
-            self.record_lowered_callees(ctx, row, walk);
+            record_lowered_callees(ctx, function, &|symbol| {
+                self.readable(row, symbol, walk)
+                    .map(|callee| self.nodes[callee].1)
+            });
         }
         Ok(spliced)
     }
@@ -341,43 +343,6 @@ impl CallGraph {
         let &callee = self.rows.get(symbol)?;
         (self.followed.contains(&callee) && walk.components[callee] != walk.components[row])
             .then_some(callee)
-    }
-
-    /// Record in the `mojito.body` of the function at `row` the removed
-    /// parameters of each function it calls that it records none for and
-    /// whose body it could splice, as MIR's `record_lowered_callees` does
-    /// after a splice.
-    fn record_lowered_callees(&self, ctx: &Context, row: usize, walk: &BottomUp) {
-        let function = self.nodes[row].1;
-        let recorded: HashSet<String> =
-            body_attr(ctx, function).map_or_else(HashSet::new, |body| {
-                body.callee_removed_params
-                    .into_iter()
-                    .map(|entry| entry.callee)
-                    .collect()
-            });
-        let mut added: Vec<CalleeParams> = Vec::new();
-        for op in post_order(ctx, function) {
-            let Some(symbol) =
-                Operation::get_op::<CallOp>(op, ctx).and_then(|call| call.callee(ctx))
-            else {
-                continue;
-            };
-            let symbol = symbol.symbol;
-            if recorded.contains(&symbol) || added.iter().any(|entry| entry.callee == symbol) {
-                continue;
-            }
-            let Some(callee) = self.readable(row, &symbol, walk) else {
-                continue;
-            };
-            let params = body_attr(ctx, self.nodes[callee].1)
-                .map_or_else(Vec::new, |body| body.removed_params);
-            added.push(CalleeParams {
-                callee: symbol,
-                params,
-            });
-        }
-        record_callee_params(ctx, function, &added);
     }
 }
 
@@ -446,13 +411,4 @@ fn post_order(ctx: &Context, function: Ptr<Operation>) -> Vec<Ptr<Operation>> {
         walk(ctx, block, &mut ops);
     }
     ops
-}
-
-/// The `mojito.body` of `function`.
-fn body_attr(ctx: &Context, function: Ptr<Operation>) -> Option<BodyAttr> {
-    function
-        .deref(ctx)
-        .attributes
-        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-        .cloned()
 }

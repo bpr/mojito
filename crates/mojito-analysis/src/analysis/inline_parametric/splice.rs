@@ -84,10 +84,10 @@
 //! whose callee raises where the caller has no error storage to bind it to.
 
 use super::{
-    Admission, Arguments, Callees, Owner, PlacedRegion, ReturnExit, Returned, carried_values,
-    extend_source_locations, instantiated, merge_callee_removals, owner_instance, peel_refs,
-    record_lowered_callees, reduced_generator, references_and_returns, result_of,
-    retype_reference_results, scoped_declaration, splice_region, structured_back_edges,
+    Admission, Callees, PlacedRegion, ReturnExit, Returned, carried_values,
+    extend_source_locations, instantiated, merge_callee_removals, record_lowered_callees,
+    reduced_generator, references_and_returns, result_of, retype_reference_results, splice_region,
+    structured_back_edges,
 };
 use mojito_ast::ast::PrefixOp;
 use mojito_checked::checked::ComptimeSequence;
@@ -97,6 +97,8 @@ use mojito_mir::mir::inline_cost::{
     RAISING_CALL_COST, TRY_COST, closed_condition, constant_key, empty_reference_array, exits_cost,
     is_address, open_condition, owned_temporary_cost, struct_create_cost, verifier_assert,
 };
+use mojito_mir::mir::instantiation::{Arguments, Owner, call_owner, owner_instance};
+use mojito_mir::mir::splice::scoped_declaration;
 use mojito_mir::mir::splice::stored_ty;
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor, walk_instruction};
@@ -111,7 +113,7 @@ use mojito_mir::mir::{
 use mojito_types::param_expr::{ParamId, ParamRef};
 use mojito_types::types::{
     FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, VariantIndex, erase_origins, is_symbolic,
-    nominal_parts, referenced_binders,
+    referenced_binders,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -944,36 +946,33 @@ fn instance<'c, 'd>(
     (result_ty, args, compile_time, receiver): (Option<&Ty>, &[Reg], &[TyArg], Option<&Ty>),
     (declarations, admission, caller): (&MirDeclarations, Admission, &str),
 ) -> Option<(Cow<'c, MirFunction>, Cow<'d, MirFunctionDeclaration>)> {
-    let spelled = receiver.map(|ty| (peel_refs(ty), nominal_parts(peel_refs(ty))));
-    let owner_ty = if let Some((ty, _)) = spelled {
-        Some(ty)
-    } else if passes_receiver(full) {
-        let receiver = function.reg_types.get(&args.first()?.0)?;
-        Some(match receiver.kind() {
-            TyKind::KgenPointer { element, .. } => element,
-            _ => peel_refs(receiver),
-        })
-    } else if mojito_symbol::symbol::is_initializer_symbol(name) {
-        Some(
-            mojito_mir::mir::returns_out_self(name, declaration)
-                .then_some(result_ty)
-                .flatten()?,
-        )
+    let receiver_operand = if passes_receiver(full) {
+        function.reg_types.get(&args.first()?.0)
     } else {
         None
     };
-    // An initializer takes no receiver: its owner is the struct its
-    // `out self` result declares.
-    let template = match spelled {
-        Some((_, parts)) => parts.map(|(template, _)| template),
-        None if !passes_receiver(full) && mojito_mir::mir::returns_out_self(name, declaration) => {
-            nominal_parts(&declaration.ret_ty).map(|(template, _)| template)
-        }
-        None => None,
-    };
+    let (owner_ty, template) = call_owner(
+        name,
+        (declaration, full),
+        receiver,
+        (receiver_operand, result_ty),
+    )?;
+    // After elaboration a callee is an instance, its owner's binders
+    // already bound, as upstream's `AutomaticInline` and mandatory inliner
+    // meet only concrete generators: there is nothing to bind, and the
+    // owner's template need not survive among the declarations (`SIMD`,
+    // whose instances keep its name).
     let owner = match owner_ty
-        .map(|ty| owner_instance(admission, caller, (generator, template), ty, declarations))
-    {
+        .filter(|_| !admission.after_elaboration())
+        .map(|ty| {
+            owner_instance(
+                caller,
+                template,
+                || mojito_mir::mir::body_slot_ty(generator, 0),
+                ty,
+                declarations,
+            )
+        }) {
         Some(Some(Owner::Applied(owner))) => Some(owner),
         Some(Some(Owner::Unbound)) | None => None,
         Some(None) => return None,

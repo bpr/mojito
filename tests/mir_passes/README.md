@@ -27,7 +27,11 @@ run over generators do, runs over no concrete module
 (`RegisteredPass::concrete`). A case `UNIMPORTABLE` names (below) passes
 its dialect trial when the import refuses it. A directory no such pass answers is
 named in `NOT_PORTED` (`tests/mir_pass_test.rs`). An unlisted one fails, as
-does a listed one whose pass has been ported.
+does a listed one whose pass has been ported. A case of a ported pass that
+spells a shape a later slice ports is named in `PARTIAL`, beside the roadmap
+entry that owns the shape: its trial over generators passes while the two
+passes' programs differ, or the dialects' pass refuses it, and fails once
+they agree, so its row goes with the slice that makes it match.
 
 A case must be one the dialects can import: a built-in operator takes
 `!kgen.simd` lanes (`kgen_simd { … }`), not the `Int` struct, and every

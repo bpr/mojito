@@ -1,0 +1,612 @@
+//! `inline-parametric`: upstream's `InlineParametric`, which opens the
+//! second round of its pre-elaboration pipeline, over a module's
+//! `kgen.generator` ops, for the calls that bind nothing of their callee.
+//!
+//! - **The walk** is the call graph's strongly connected components
+//!   bottom-up (`mojito_mir::mir::call_graph`), along the calls of
+//!   always-inline callees, as MIR's copy walks it ([`ProgramGraph`]). A
+//!   callee reaching a cycle of such calls has no body a caller reads.
+//! - **Each caller**, the module initializer aside, is walked as MIR's
+//!   `inline_in_block` walks it: the regions of each op before the op, in
+//!   MIR's order, a `comptime for`'s binder in scope over its body. A splice
+//!   resumes the walk at its scope, so the spliced body is walked again in
+//!   the caller.
+//! - **A direct `kgen.call` is spliced** when its callee is in scope
+//!   (`mojito_mir::mir::splice::scoped_declaration`), is admitted as MIR's
+//!   `Admission::Parametric` admits it (never `@no_inline`, a plain
+//!   `@always_inline` callee below `INLINE_SIZE_BOUND` by the generator's
+//!   price, any other always-inline level at any size), and the call binds
+//!   nothing of it (`mojito_mir::mir::instantiation::binding_of`). The
+//!   splice is `inlineRegion`'s ([`inline_region`], generator mode), its
+//!   values numbered as MIR's registers are: past MIR's count of each
+//!   callee's registers, which this walk keeps for each function it
+//!   rewrites.
+//! - **After a caller's walk**, when something was spliced, in MIR's order:
+//!   what only computed a spliced call's compile-time operands goes
+//!   ([`erase_unread`]), the callees the caller now calls are recorded
+//!   ([`record_lowered_callees`]), each resolved `mojito.call_method` of a
+//!   method taking its receiver becomes the method's `kgen.call` (MIR's
+//!   `call_resolved_methods`), and each single-exit scope folds
+//!   ([`fold_inlined_scopes`]). MIR also names the spliced lifecycles,
+//!   which changes nothing after a splice binding nothing; a caller that
+//!   naming, or a method call this port leaves, would change is recorded
+//!   ([`Unported::LifecycleNaming`]).
+//!
+//! Every other call stays, and the pass records why for each call MIR's
+//! copy might splice ([`Unported`]): a binding, a fresh splice's price, a
+//! call shape, or a raise this port does not take yet. A program's own
+//! generators alone are walked: a package callee's body is MIR's package
+//! seam's until the call-graph passes read package bodies.
+
+use std::collections::{HashMap, HashSet};
+
+use pliron::basic_block::BasicBlock;
+use pliron::builtin::ops::ModuleOp;
+use pliron::context::{Context, Ptr};
+use pliron::input_err;
+use pliron::irbuild::IRStatus;
+use pliron::linked_list::{ContainsLinkedList, LinkedList};
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::pass::{AnalysisManager, Pass, PassResult};
+use pliron::result::Result;
+use pliron::r#type::Typed;
+
+use mojito_checked::declaration::InlineLevel;
+use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
+use mojito_mir::mir::instantiation::{
+    Arguments, Binding, Owner, binding_of, call_owner, owner_instance,
+};
+use mojito_mir::mir::splice::scoped_declaration;
+use mojito_mir::mir::{
+    MODULE_INITIALIZER, MirDeclarations, MirInstr, directly_called_method, entry_parameter_ty,
+    is_initializer, name_spliced_lifecycles, passes_receiver,
+};
+use mojito_types::param_expr::ParamId;
+
+use crate::export::{body_removals, export_body, export_instruction};
+use crate::hlcf::ops::ComptimeForOp;
+use crate::kgen::call::{
+    CallIndirectOp, CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface,
+};
+use crate::kgen::pog::OptionalNumber;
+use crate::mojito::call::{CallMethodOp, name_of};
+use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use crate::rewriter::{arguments, named_register_bound, nested_ops, region_block, region_blocks};
+use crate::transforms::callees::{Callees, ProgramGraph};
+use crate::transforms::forward_view::erase_unread;
+use crate::transforms::inline_cost::inline_cost;
+use crate::transforms::inlining_utils::{Splicing, inline_region, record_lowered_callees};
+use crate::transforms::method_calls::concretize_callee;
+use crate::transforms::simplify_cf::fold_inlined_scopes;
+use crate::transforms::trivial_types::TrivialTypes;
+use crate::types::ExportContext;
+
+/// The pass's name, upstream's flag spelling.
+pub const PASS_NAME: &str = "inline-parametric";
+
+/// `inline-parametric` over a `builtin.module` of `kgen.generator`s.
+#[derive(Debug, Default, Clone)]
+pub struct InlineParametricPass {
+    declarations: Option<MirDeclarations>,
+    unported: Vec<(String, Unported)>,
+}
+
+impl InlineParametricPass {
+    /// The pass reading `declarations`, the program's and its imported
+    /// package's, as `remove-unused-params` reads them. The default reads
+    /// the module's alone, and refuses a module that links a package.
+    pub const fn reading(declarations: MirDeclarations) -> Self {
+        Self {
+            declarations: Some(declarations),
+            unported: Vec::new(),
+        }
+    }
+
+    /// Each call the last run kept that MIR's copy might splice, by the
+    /// caller holding it, with why.
+    pub fn unported(&self) -> &[(String, Unported)] {
+        &self.unported
+    }
+}
+
+impl Pass for InlineParametricPass {
+    fn name(&self) -> &str {
+        PASS_NAME
+    }
+
+    fn run(
+        &mut self,
+        op: Ptr<Operation>,
+        ctx: &mut Context,
+        _analyses: &mut AnalysisManager,
+    ) -> Result<PassResult> {
+        let Some(module) = Operation::get_op::<ModuleOp>(op, ctx) else {
+            return input_err!(
+                op.deref(ctx).loc(),
+                "`{PASS_NAME}` runs on a `builtin.module`"
+            );
+        };
+        let (changed, unported) = inline_parametric(ctx, module, self.declarations.clone())?;
+        self.unported = unported;
+        let mut result = PassResult::default();
+        result.ir_changed = IRStatus::from(changed);
+        Ok(result)
+    }
+}
+
+/// Why the pass kept a call MIR's copy might splice, by the slice of
+/// `docs/pliron-backend-pivot-plan.md` (W2.3) that ports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unported {
+    /// A resolved `mojito.call_method` of a callee with a body, or a
+    /// `kgen.call_indirect`, which MIR splices as the direct call it is.
+    CallShape,
+    /// A raising callee called with no raise edge, whose raises MIR binds
+    /// to the caller's own error slot.
+    RaiseWithoutEdge,
+    /// A callee whose own compile-time parameters the call binds.
+    Parameters,
+    /// A plain `@always_inline` callee the run already spliced into, which
+    /// MIR prices with its fresh splices.
+    FreshSplice,
+    /// A member whose parametric owner the call binds.
+    Owner,
+    /// A caller whose lifecycle sites MIR names again after its splices.
+    LifecycleNaming,
+    /// A callee that removed arguments, which no program calls by its own
+    /// name.
+    RemovedArguments,
+}
+
+/// Run the pass over the generators of `module`, callees first.
+///
+/// It reads `declarations` when given and the module's own otherwise, and
+/// returns whether it changed the module, and each call it kept that MIR's
+/// copy might splice ([`Unported`]).
+///
+/// # Errors
+///
+/// A body or declaration that does not export.
+pub fn inline_parametric(
+    ctx: &mut Context,
+    module: ModuleOp,
+    declarations: Option<MirDeclarations>,
+) -> Result<(bool, Vec<(String, Unported)>)> {
+    let mut walk = Walk::new(ctx, module, declarations)?;
+    let mut changed = false;
+    for row in walk.graph.walk.order.clone() {
+        changed |= walk.run(ctx, row)?;
+    }
+    Ok((changed, walk.unported))
+}
+
+/// The walk over a module's generators, callees first.
+struct Walk {
+    graph: ProgramGraph,
+    params: ExportContext,
+    types: TrivialTypes,
+    callees: Callees,
+    /// MIR's count of each rewritten function's registers, by row: every
+    /// register its splices made, even one they dropped.
+    registers: HashMap<usize, u32>,
+    /// The rows the run spliced into.
+    spliced: HashSet<usize>,
+    unported: Vec<(String, Unported)>,
+}
+
+impl Walk {
+    fn new(ctx: &Context, module: ModuleOp, read: Option<MirDeclarations>) -> Result<Self> {
+        let params = ExportContext::default();
+        let graph =
+            ProgramGraph::build(ctx, (module, PASS_NAME), &params, read, |declaration, _| {
+                declaration.inline.is_always_inline()
+            })?;
+        let types = TrivialTypes::new(graph.declarations.clone());
+        let callees = Callees::of_module(ctx, module)?;
+        Ok(Self {
+            graph,
+            params,
+            types,
+            callees,
+            registers: HashMap::new(),
+            spliced: HashSet::new(),
+            unported: Vec::new(),
+        })
+    }
+
+    /// Splice into the function at `row`, the module initializer aside,
+    /// each call that binds nothing of an admitted callee, and finish the
+    /// caller as MIR's `inline_calls` does; returns whether it spliced one.
+    fn run(&mut self, ctx: &mut Context, row: usize) -> Result<bool> {
+        let (name, function) = self.graph.functions[row].clone();
+        if name == MODULE_INITIALIZER {
+            return Ok(false);
+        }
+        let mut next = Some(self.registers(ctx, row));
+        let mut caller = Caller {
+            name: &name,
+            binders: Vec::new(),
+            next: &mut next,
+            spliced: false,
+        };
+        let body = region_block(ctx, function, 0);
+        self.walk_block(ctx, &mut caller, body)?;
+        if !caller.spliced {
+            return Ok(false);
+        }
+        self.spliced.insert(row);
+        let Some(declaration) = self.graph.declarations.function(&name) else {
+            return input_err!(
+                function.deref(ctx).loc(),
+                "`{PASS_NAME}` splices into `{name}`, which no declaration declares"
+            );
+        };
+        erase_unread(
+            ctx,
+            (&name, function),
+            declaration,
+            (&self.callees, &self.types),
+        )?;
+        record_lowered_callees(ctx, function, &|symbol| {
+            self.readable(symbol)
+                .map(|callee| self.graph.functions[callee].1)
+        });
+        self.call_resolved_methods(ctx, (&name, function))?;
+        if self.renames_lifecycles(ctx, function)? {
+            self.unported
+                .push((name.clone(), Unported::LifecycleNaming));
+        }
+        fold_inlined_scopes(ctx, function);
+        if let Some(next) = next {
+            self.registers.insert(row, next);
+        }
+        Ok(true)
+    }
+
+    /// Walk the ops of `block`, each after its regions, splicing each
+    /// call [`Self::splice`] takes and walking its scope in its place.
+    fn walk_block(
+        &mut self,
+        ctx: &mut Context,
+        caller: &mut Caller<'_>,
+        block: Ptr<BasicBlock>,
+    ) -> Result<()> {
+        let mut cursor = block.deref(ctx).get_head();
+        while let Some(op) = cursor {
+            let mut current = op;
+            loop {
+                self.walk_regions(ctx, caller, current)?;
+                match self.splice(ctx, caller, current)? {
+                    Some(scope) => {
+                        caller.spliced = true;
+                        current = scope;
+                    }
+                    None => break,
+                }
+            }
+            cursor = current.deref(ctx).get_next();
+        }
+        Ok(())
+    }
+
+    /// Walk the regions of `op` in MIR's order, a `comptime for`'s binder
+    /// in scope over its body alone.
+    fn walk_regions(
+        &mut self,
+        ctx: &mut Context,
+        caller: &mut Caller<'_>,
+        op: Ptr<Operation>,
+    ) -> Result<()> {
+        if let Some(comptime_for) = Operation::get_op::<ComptimeForOp>(op, ctx) {
+            let binder = comptime_for.sequence(ctx)?.param_decl.reference()?.id;
+            caller.binders.push(binder);
+            self.walk_block(ctx, caller, region_block(ctx, op, 0))?;
+            caller.binders.pop();
+            return self.walk_block(ctx, caller, region_block(ctx, op, 1));
+        }
+        for region in region_blocks(ctx, op) {
+            self.walk_block(ctx, caller, region)?;
+        }
+        Ok(())
+    }
+
+    /// Splice the call `op` when it is a direct call MIR's copy splices and
+    /// binds nothing; returns the scope standing in its place. Any other
+    /// call MIR's copy might splice is recorded ([`Unported`]).
+    fn splice(
+        &mut self,
+        ctx: &mut Context,
+        caller: &mut Caller<'_>,
+        op: Ptr<Operation>,
+    ) -> Result<Option<Ptr<Operation>>> {
+        let Some(call) = Operation::get_op::<CallOp>(op, ctx) else {
+            if self.other_call(ctx, op) {
+                self.unported
+                    .push((caller.name.to_string(), Unported::CallShape));
+            }
+            return Ok(None);
+        };
+        let Some(symbol) = call.callee(ctx).map(|callee| callee.symbol) else {
+            return Ok(None);
+        };
+        let Some(callee_row) = self.readable(&symbol) else {
+            return Ok(None);
+        };
+        let callee = self.graph.functions[callee_row].1;
+        let declarations = &self.graph.declarations;
+        let Some(declaration) =
+            scoped_declaration(declarations, caller.name, &caller.binders, &symbol)
+        else {
+            return Ok(None);
+        };
+        // A direct call names the generator without its removed arguments,
+        // which no program's call of its own name reaches.
+        let refusal =
+            if !is_initializer(&symbol, declarations) && !body_removals(ctx, callee).0.is_empty() {
+                Some(Unported::RemovedArguments)
+            } else {
+                match declaration.inline {
+                    InlineLevel::Never => return Ok(None),
+                    InlineLevel::Always if self.spliced.contains(&callee_row) => {
+                        Some(Unported::FreshSplice)
+                    }
+                    InlineLevel::Always
+                        if inline_cost(ctx, callee, &self.types, &self.callees)?
+                            >= INLINE_SIZE_BOUND =>
+                    {
+                        return Ok(None);
+                    }
+                    InlineLevel::Always
+                    | InlineLevel::NoDebug
+                    | InlineLevel::Builtin
+                    | InlineLevel::Automatic => {
+                        match self.binding(ctx, caller.name, (op, callee), &symbol)? {
+                            CallBinding::Kept => return Ok(None),
+                            CallBinding::Unported(reason) => Some(reason),
+                            CallBinding::Nothing => raises_without_edge(ctx, call, callee)
+                                .then_some(Unported::RaiseWithoutEdge),
+                        }
+                    }
+                }
+            };
+        if let Some(reason) = refusal {
+            self.unported.push((caller.name.to_string(), reason));
+            return Ok(None);
+        }
+        let splicing = Splicing::Generator {
+            callee_registers: self.registers(ctx, callee_row),
+        };
+        let scope = inline_region(
+            ctx,
+            (call, callee),
+            splicing,
+            (caller.next, &mut None),
+            (&self.types, &self.callees),
+        )?;
+        Ok(scope.map(|scope| scope.scope))
+    }
+
+    /// What the call `op` of the generator `callee` named `symbol`, made in
+    /// `caller`, binds, as MIR's `instance` reads it off the call: the type
+    /// its callee's owner takes, and the compile-time arguments it passes.
+    fn binding(
+        &self,
+        ctx: &Context,
+        caller: &str,
+        (op, callee): (Ptr<Operation>, Ptr<Operation>),
+        symbol: &str,
+    ) -> Result<CallBinding> {
+        let declarations = &self.graph.declarations;
+        let Some(declaration) = declarations.function(symbol) else {
+            return Ok(CallBinding::Kept);
+        };
+        let MirInstr::Call {
+            receiver,
+            instantiated_args,
+            ..
+        } = export_instruction(ctx, &self.params, caller, op)?
+        else {
+            return Ok(CallBinding::Kept);
+        };
+        let Some(operands) = Operation::get_op::<CallOp>(op, ctx).and_then(|call| {
+            let operands = call.call_operands(ctx)?;
+            Some((operands, call.value_result(ctx)))
+        }) else {
+            return Ok(CallBinding::Kept);
+        };
+        let (operands, value) = operands;
+        let export = |value: pliron::value::Value| self.types.export(ctx, value.get_type(ctx));
+        let receiver_operand = match operands.arguments.first() {
+            Some(&first) if passes_receiver(declaration) => Some(export(first)?),
+            _ => None,
+        };
+        // The value an initializer's `out self` initializes: the result
+        // slot's referent when the call passes one, else the call's own.
+        let result_ty = match (operands.result_slot, value) {
+            (Some(slot), _) => export(slot)?
+                .kind()
+                .address_parts()
+                .map(|(element, _)| element.clone()),
+            (None, Some(value)) => Some(export(value)?),
+            (None, None) => None,
+        };
+        let Some((owner_ty, template)) = call_owner(
+            symbol,
+            (declaration, declaration),
+            receiver.as_ref(),
+            (receiver_operand.as_ref(), result_ty.as_ref()),
+        ) else {
+            return Ok(CallBinding::Kept);
+        };
+        let receiver_slot = || {
+            let block = region_block(ctx, callee, 0);
+            let entry = arguments(ctx, block).into_iter().next()?;
+            let ty = export(entry).ok()?;
+            Some(entry_parameter_ty(&ty).clone())
+        };
+        let owner =
+            owner_ty.map(|ty| owner_instance(caller, template, receiver_slot, ty, declarations));
+        let applied = match owner {
+            Some(None) => return Ok(CallBinding::Kept),
+            Some(Some(Owner::Applied(_))) => return Ok(CallBinding::Unported(Unported::Owner)),
+            Some(Some(Owner::Unbound)) | None => None,
+        };
+        let arguments = Arguments {
+            compile_time: &instantiated_args,
+        };
+        Ok(match binding_of(declaration, applied, &arguments) {
+            Binding::Nothing => CallBinding::Nothing,
+            Binding::Kept => CallBinding::Kept,
+            Binding::Parameters => CallBinding::Unported(Unported::Parameters),
+        })
+    }
+
+    /// Whether `op` is a call MIR's copy splices as the direct call it
+    /// stands for: a `mojito.call_method` resolved to a callee with a body
+    /// the walk reads, or a `kgen.call_indirect`.
+    fn other_call(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
+        if Operation::is_op::<CallIndirectOp>(op, ctx) {
+            return true;
+        }
+        Operation::get_op::<CallMethodOp>(op, ctx)
+            .and_then(|call| call.gap(ctx))
+            .and_then(|gap| name_of(&gap.resolved))
+            .is_some_and(|resolved| self.readable(&resolved).is_some())
+    }
+
+    /// The row of the callee `symbol` whose body a call reads, as MIR's
+    /// `Callees::body` answers at the program seam: one the pass follows,
+    /// reaching no cycle of followed calls.
+    fn readable(&self, symbol: &str) -> Option<usize> {
+        let &row = self.graph.rows.get(symbol)?;
+        (self.graph.followed.contains(&row) && !self.graph.walk.reaching.contains(&row))
+            .then_some(row)
+    }
+
+    /// MIR's count of the registers of the function at `row`: what the run
+    /// left it, or, for one the run has not rewritten, the bound its values
+    /// name, which the import makes MIR's count.
+    fn registers(&mut self, ctx: &Context, row: usize) -> u32 {
+        let function = self.graph.functions[row].1;
+        *self
+            .registers
+            .entry(row)
+            .or_insert_with(|| named_register_bound(ctx, function).unwrap_or(0))
+    }
+
+    /// Make each resolved `mojito.call_method` of `function`, the function
+    /// op `name`, the `kgen.call` of its method, its receiver operand 0, as
+    /// MIR's `call_resolved_methods` does after a splice: one naming a
+    /// declared method taking its receiver (`directly_called_method`) that
+    /// passes no compile-time argument and adapts no reference its method
+    /// returns. A result adapter of a method returning a value goes, as
+    /// MIR's does.
+    fn call_resolved_methods(
+        &self,
+        ctx: &mut Context,
+        (name, function): (&str, Ptr<Operation>),
+    ) -> Result<()> {
+        let (_, exported, _) = export_body(ctx, &self.params, function)?;
+        let declarations = &self.graph.declarations;
+        let calls: Vec<CallMethodOp> = nested_ops(ctx, function)
+            .into_iter()
+            .filter_map(|op| Operation::get_op::<CallMethodOp>(op, ctx))
+            .collect();
+        for call in calls {
+            let op = call.get_operation();
+            let instruction = export_instruction(ctx, &self.params, name, op)?;
+            let Some(declaration) = directly_called_method(&exported, &instruction, declarations)
+            else {
+                continue;
+            };
+            let MirInstr::MethodCall {
+                resolved: Some(callee),
+                result_adapter,
+                param_arg_regs,
+                instantiated_args,
+                spread,
+                ..
+            } = &instruction
+            else {
+                continue;
+            };
+            if result_adapter.is_some() && declaration.returns_reference
+                || !param_arg_regs.is_empty()
+                || !instantiated_args.is_empty()
+            {
+                continue;
+            }
+            let (Some(operands), Some(signature)) = (
+                call.call_operands(ctx),
+                self.callees
+                    .callee(ctx, callee)?
+                    .map(|callee| callee.signature),
+            ) else {
+                continue;
+            };
+            let arguments = operands
+                .leading
+                .into_iter()
+                .chain(operands.arguments)
+                .chain(operands.error_slot)
+                .collect();
+            let spread = spread.map_or(OptionalNumber::Absent, |position| {
+                OptionalNumber::Some(position as u32 + 1)
+            });
+            let callee = FuncSymbolAttr {
+                symbol: callee.to_string(),
+                arguments: Vec::new(),
+                signature,
+            };
+            concretize_callee(ctx, op, callee, arguments, spread);
+        }
+        Ok(())
+    }
+
+    /// Whether naming `function`'s lifecycle sites and calling its resolved
+    /// methods, as MIR's `inline_calls` does after its splices, would
+    /// change it.
+    fn renames_lifecycles(&self, ctx: &Context, function: Ptr<Operation>) -> Result<bool> {
+        let (_, exported, _) = export_body(ctx, &self.params, function)?;
+        let mut named = exported.clone();
+        name_spliced_lifecycles(&mut named, &self.graph.declarations);
+        mojito_mir::mir::call_resolved_methods(&mut named, &self.graph.declarations);
+        Ok(format!("{:?}", named.body) != format!("{:?}", exported.body))
+    }
+}
+
+/// The caller the walk is in.
+struct Caller<'c> {
+    name: &'c str,
+    /// The binders of the `comptime for` loops enclosing the walk,
+    /// outermost first.
+    binders: Vec<ParamId>,
+    /// The register the next value a splice makes is named after.
+    next: &'c mut Option<u32>,
+    spliced: bool,
+}
+
+/// What a call binds of its callee, as the walk decides it.
+enum CallBinding {
+    /// Nothing: the call is spliced.
+    Nothing,
+    /// The call stays, as it does in MIR's copy.
+    Kept,
+    /// MIR's copy binds what this port does not.
+    Unported(Unported),
+}
+
+/// Whether `callee` raises and `call` has no raise edge, which MIR's copy
+/// binds to the caller's own error slot before elaboration.
+fn raises_without_edge(ctx: &Context, call: CallOp, callee: Ptr<Operation>) -> bool {
+    let raises = callee
+        .deref(ctx)
+        .attributes
+        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+        .is_some_and(|body| matches!(body.error_slot, OptionalNumber::Some(_)));
+    raises
+        && call
+            .call_operands(ctx)
+            .is_some_and(|operands| operands.error_slot.is_none())
+}

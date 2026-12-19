@@ -30,7 +30,6 @@ pub use dead_symbols::{
     ELIMINATE_DEAD_CONCRETE_SYMBOLS, ELIMINATE_DEAD_SYMBOLS, eliminate_dead_concrete_symbols,
     eliminate_dead_symbols, erase_dead_functions,
 };
-pub use destructor_calls::name_destructors;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use drop_values::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -50,6 +49,7 @@ use mojito_ast::call::LayoutSlot;
 use mojito_common::error::OwnershipError;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
+pub use mojito_mir::mir::name_destructors;
 pub use mojito_mir::mir::symbol_liveness::called_functions;
 use mojito_mir::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirInteriorOrigin,
@@ -325,7 +325,6 @@ mod copy_elision;
 mod cse;
 mod dead_arguments;
 mod dead_symbols;
-mod destructor_calls;
 mod drop_values;
 mod drops;
 mod duplicate_functions;
