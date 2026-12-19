@@ -2067,3 +2067,23 @@ fn origin_derived_mutability_follows_the_receiver_without_pre_elaboration() {
     let execution = compiler.execute(&program).expect("runtime error");
     assert_eq!(execution.output, "2\n5\n11\n");
 }
+
+/// A raise an inlined body places from its call's error region inside its
+/// scope leaves that scope by a flag when the caller is inlined in turn
+/// at a call that breaks its own scope with one, at `-O0` as at the
+/// default level: `find` returns from inside a loop, so its scope stays a
+/// loop inside `outer`, and `run`'s call of `outer` carries its flag.
+#[test]
+fn a_placed_raise_leaves_each_nested_inlined_scope() {
+    let source = "@inline(.always)\ndef find(s: StringSpan, k: Int) raises -> String:\n    if k < 0:\n        raise Error(\"neg\")\n    var index = 0\n    var seen = 0\n    while index < 10:\n        var end = index + 2\n        if seen == k:\n            return String(s)\n        seen += 1\n        index = end\n    raise Error(\"out of range\")\n\n@inline(.always)\ndef outer(s: String, k: Int) raises -> String:\n    return find(StringSpan(s), k)\n\ndef run(k: Int) raises:\n    print(outer(\"ab\", k))\n\ndef main():\n    try:\n        run(1)\n        run(7)\n    except e:\n        print(\"caught\", e)\n    try:\n        run(-1)\n    except e:\n        print(\"caught\", e)\n";
+    for compiler in [
+        Compiler::default(),
+        Compiler::default().with_pre_elaboration(false),
+    ] {
+        let program = compiler
+            .compile_source(source, Path::new("evaluator_test.mojo"))
+            .expect("compile error");
+        let execution = compiler.execute(&program).expect("runtime error");
+        assert_eq!(execution.output, "ab\ncaught out of range\ncaught neg\n");
+    }
+}

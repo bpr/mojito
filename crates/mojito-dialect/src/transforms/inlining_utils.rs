@@ -48,7 +48,9 @@
 //! each `lit.error_return` of the clone takes that region in place, a copy
 //! with fresh values after the first; otherwise the scope carries the flag
 //! after the value, each return breaking with `false` and each raise with
-//! an `#interp.uninitmem` value and `true`.
+//! an `#interp.uninitmem` value and `true`, and a raise an earlier splice
+//! placed inside a nested scope first leaves that scope by a flag of its
+//! own, since a break from there would leave the nearer scope.
 //!
 //! A callee with compile-time parameters, a call passing compile-time
 //! registers, and a callee forwarding to removed arguments keep the call:
@@ -497,6 +499,9 @@ impl Splice {
             breaks: 0,
             ends_scope: false,
         };
+        if let Some(flag_ty) = exit.flag_ty {
+            lift_scoped_raises(ctx, &at, scope_block, flag_ty, next)?;
+        }
         exit.rewrite_all(ctx, &at, scope_block, next)?;
         if !stored.is_empty() {
             let end = StackAllocLifetimeEndOp::new(ctx, stored).get_operation();
@@ -848,11 +853,7 @@ impl ScopeExit {
                 }
                 for (original, made) in values {
                     if fresh {
-                        let name = *next;
-                        if let Some(next) = next {
-                            *next += 1;
-                        }
-                        name_value(ctx, made, name);
+                        name_value(ctx, made, take_name(next));
                     } else {
                         made.set_name(ctx, original.given_name(ctx));
                     }
@@ -861,6 +862,112 @@ impl ScopeExit {
         }
         Operation::erase(raise, ctx);
     }
+}
+
+/// Lift each `lit.error_return` an `inlined_cf_scope` loop of `block`
+/// holds, at any depth, out of that loop, for a splice whose raises break
+/// its own scope with the flag of type `flag_ty`, as MIR's
+/// `lift_scoped_raises` does: a break of the scope from inside a nested one
+/// would leave the nearer loop, which carries the same label.
+///
+/// The nested loop takes a flag result: each break of it carries `false`,
+/// and each raise becomes a break carrying an `#interp.uninitmem` value
+/// for each other result and `true`, these constants opening the loop's
+/// body, named from `next` in that order after the flag. An `hlcf.if` on
+/// the flag, at the loop's own location, raises after it, where the
+/// splice's rewrite finds it. Inner loops go first, so a raise leaves each
+/// scope between it and the splice's.
+fn lift_scoped_raises(
+    ctx: &mut Context,
+    at: &CallSite,
+    block: Ptr<BasicBlock>,
+    flag_ty: TypeHandle,
+    next: &mut Option<u32>,
+) -> Result<()> {
+    let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
+    for op in ops {
+        for region in region_blocks(ctx, op) {
+            lift_scoped_raises(ctx, at, region, flag_ty, next)?;
+        }
+        if !Operation::is_op::<LoopOp>(op, ctx)
+            || label(ctx, op).as_deref() != Some(INLINED_CF_SCOPE)
+        {
+            continue;
+        }
+        let body = region_block(ctx, op, 0);
+        let raises: Vec<_> = block_ops(ctx, body)
+            .into_iter()
+            .filter(|inner| Operation::is_op::<ErrorReturnOp>(*inner, ctx))
+            .collect();
+        if raises.is_empty() {
+            continue;
+        }
+        let breaks = loop_exits::<BreakOp>(ctx, op);
+        let result_types: Vec<_> = results(ctx, op)
+            .into_iter()
+            .map(|result| result.get_type(ctx))
+            .collect();
+        let position = Operation::push_result(op, ctx, flag_ty);
+        let flag = op.deref(ctx).get_result(position);
+        name_value(ctx, flag, take_name(next));
+        if at.fused
+            && let Location::Fused {
+                metadata: None,
+                locations,
+            } = ctx_loc(ctx, op)
+        {
+            let mut locations = locations;
+            locations.push(at.span.clone());
+            op.deref_mut(ctx).set_loc(Location::Fused {
+                metadata: None,
+                locations,
+            });
+        }
+        let head = body
+            .deref(ctx)
+            .get_head()
+            .unwrap_or_else(|| terminator(ctx, body));
+        let normal = at.constant(ctx, head, &Const::Bool(false), flag_ty, next)?;
+        let mut raised = Vec::new();
+        for ty in result_types {
+            raised.push(at.constant(ctx, head, &Const::UninitMem, ty, next)?);
+        }
+        raised.push(at.constant(ctx, head, &Const::Bool(true), flag_ty, next)?);
+        for exit in breaks {
+            Operation::push_operand(exit, ctx, normal);
+        }
+        for raise in raises {
+            let exit = new_op::<BreakOp>(ctx, Vec::new(), raised.clone(), 0).get_operation();
+            set_label(ctx, exit, Some(INLINED_CF_SCOPE.to_string()));
+            replace_exit(ctx, at, raise, exit);
+        }
+        let edge = IfOp::new(ctx, flag, Vec::new(), 0).get_operation();
+        let own = own_location(&ctx_loc(ctx, op), at.fused);
+        let location = at.located(own, Vec::new());
+        edge.deref_mut(ctx).set_loc(location);
+        for (index, exit) in [
+            new_op::<ErrorReturnOp>(ctx, Vec::new(), Vec::new(), 0).get_operation(),
+            new_op::<YieldOp>(ctx, Vec::new(), Vec::new(), 0).get_operation(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let arm = BasicBlock::new(ctx, None, Vec::new());
+            arm.insert_at_front(edge.deref(ctx).get_region(index), ctx);
+            exit.insert_at_back(arm, ctx);
+        }
+        edge.insert_after(ctx, op);
+    }
+    Ok(())
+}
+
+/// The name `next` gives the next value, advancing it.
+const fn take_name(next: &mut Option<u32>) -> Option<u32> {
+    let name = *next;
+    if let Some(next) = next {
+        *next += 1;
+    }
+    name
 }
 
 /// Put `exit` in place of `term`, an exit of the clone, at the call's
@@ -1155,11 +1262,7 @@ impl CallSite {
             op.deref_mut(ctx).set_loc(location.clone());
             op.insert_before(ctx, before);
         }
-        let name = *next;
-        if let Some(next) = next {
-            *next += 1;
-        }
-        name_value(ctx, value, name);
+        name_value(ctx, value, take_name(next));
         Ok(value)
     }
 
@@ -1280,11 +1383,7 @@ fn viewed_as(
     let op = PointerBitcastOp::new(ctx, address, ty).get_operation();
     at.place(ctx, op, vec![Location::Unknown]);
     let made = op.deref(ctx).get_result(0);
-    let name = *next;
-    if let Some(next) = next {
-        *next += 1;
-    }
-    name_value(ctx, made, name);
+    name_value(ctx, made, take_name(next));
     Ok(made)
 }
 

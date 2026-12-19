@@ -38,7 +38,9 @@
 //! it and leaves by its own raise alone, each raise of the body takes that
 //! region in place instead, branching to the handler of the caller's `try`
 //! or raising out of the caller from inside the scope, so the scope has
-//! one exit and folds away.
+//! one exit and folds away. Such a raise, inlined again at a call whose
+//! raises break the scope with the flag, first leaves each nested scope by
+//! a flag of its own ([`lift_scoped_raises`]).
 //!
 //! The call's compile-time arguments replace the callee's binders through
 //! every type and parameter site of the body ([`instantiated`]), as
@@ -400,6 +402,10 @@ fn splice_region(
     resumed: Vec<MirOp>,
     mut exit: ReturnExit,
 ) -> usize {
+    if exit.breaks_raises() {
+        let span = exit.span(function);
+        lift_scoped_raises(function, &mut blocks, span.as_ref());
+    }
     exit.break_returns(function, &mut blocks);
     let at = caller.instrs.len();
     caller.instrs.push(MirOp::located(
@@ -487,6 +493,23 @@ impl PlacedRegion {
 }
 
 impl ReturnExit {
+    /// Whether a raise of the body breaks the wrapper loop with the raise
+    /// edge's flag, rather than taking the call's error region in place
+    /// or leaving the body as it left the callee.
+    const fn breaks_raises(&self) -> bool {
+        self.raises.is_some() && self.error_region.is_none()
+    }
+
+    /// The span of the call's register, which each value the rewrite
+    /// defines takes.
+    fn span(&self, function: &MirFunction) -> Option<SourceSpan> {
+        function
+            .spans
+            .0
+            .get(&self.dest.0)
+            .map(|(span, _)| span.clone())
+    }
+
     /// The wrapper loop's results: the call's register when the body
     /// returns a value, then the raise edge's flag unless the body's
     /// raises take the error region in place.
@@ -525,11 +548,7 @@ impl ReturnExit {
             block.term = region.term;
             return;
         }
-        let span = function
-            .spans
-            .0
-            .get(&self.dest.0)
-            .map(|(span, _)| span.clone());
+        let span = self.span(function);
         let constant = |function: &mut MirFunction, block: &mut MirBlock, ty: Ty, k| {
             let dest = fresh_register(function, ty, span.as_ref());
             let loc = span.clone().map(MirLoc::from);
@@ -583,6 +602,119 @@ impl ReturnExit {
             self.break_returns(function, region);
         }
         self.rewrite(function, block);
+    }
+}
+
+/// Lift each raise (`lit.error_return`) a [`LoopLabel::INLINED_CF_SCOPE`]
+/// loop of `block` holds, at any depth, out of that loop, for a splice
+/// whose raises break its own wrapper loop: a break of the wrapper from
+/// inside a nested one would leave the nearer loop, which carries the same
+/// label. Such a raise is one an earlier splice placed from its call's
+/// error region, the only exit an inlined scope keeps.
+///
+/// The nested loop takes a flag result, as a splice that breaks its raises
+/// carries one: each break of it carries `false`, and each raise becomes
+/// a break carrying an uninitialized value for each other result and
+/// `true`, these constants opening the loop's body, each new value
+/// spanning `span` and each constant located there. An `if` on the flag,
+/// at the loop's location, raises after it, where the splice's rewrite
+/// finds it. Inner loops go first, so a raise leaves each
+/// scope between it and the splice's.
+fn lift_scoped_raises(function: &mut MirFunction, block: &mut MirBlock, span: Option<&SourceSpan>) {
+    let mut at = 0;
+    while at < block.instrs.len() {
+        let op = &mut block.instrs[at];
+        for region in instruction_regions_mut(op) {
+            lift_scoped_raises(function, region, span);
+        }
+        at += 1;
+        let loc = op.loc.clone();
+        let MirInstr::Loop {
+            label: Some(LoopLabel::INLINED_CF_SCOPE),
+            results,
+            body,
+            ..
+        } = &mut op.instr
+        else {
+            continue;
+        };
+        if !holds_raise(body) {
+            continue;
+        }
+        let flag = fresh_register(function, Ty::bool(), span);
+        let mut opening = Vec::new();
+        let at_span = span.cloned().map(MirLoc::from);
+        let mut constant = |function: &mut MirFunction, ty: Ty, k: Const| {
+            let dest = fresh_register(function, ty, span);
+            opening.push(MirOp::located(
+                MirInstr::Const { dest, k },
+                at_span.as_ref(),
+            ));
+            dest
+        };
+        let normal = constant(function, Ty::bool(), Const::Bool(false));
+        let mut raised: Vec<Reg> = results
+            .iter()
+            .map(|result| {
+                let ty = function
+                    .reg_types
+                    .get(&result.0)
+                    .cloned()
+                    .unwrap_or_else(Ty::none);
+                constant(function, ty, Const::UninitMem)
+            })
+            .collect();
+        raised.push(constant(function, Ty::bool(), Const::Bool(true)));
+        loop_breaks_mut(body, Some(LoopLabel::INLINED_CF_SCOPE), &mut |values, _| {
+            values.push(normal);
+        });
+        break_raises(body, &raised);
+        body.instrs.splice(0..0, opening);
+        results.push(flag);
+        let raise = MirInstr::If {
+            results: Vec::new(),
+            cond: flag,
+            then: Box::new(MirBlock {
+                instrs: Vec::new(),
+                term: MirTerm::ErrorReturn,
+            }),
+            elifs: Vec::new(),
+            else_args: Vec::new(),
+            orelse: Box::new(MirBlock {
+                instrs: Vec::new(),
+                term: MirTerm::Yield(Vec::new()),
+            }),
+        };
+        block.instrs.insert(at, MirOp::located(raise, loc.as_ref()));
+        at += 1;
+    }
+}
+
+/// Whether `block` or one of its regions ends in a raise.
+fn holds_raise(block: &MirBlock) -> bool {
+    matches!(block.term, MirTerm::ErrorReturn)
+        || block
+            .instrs
+            .iter()
+            .flat_map(|op| instruction_regions(op))
+            .any(holds_raise)
+}
+
+/// End each raise of `block` and its regions in a break of the
+/// [`LoopLabel::INLINED_CF_SCOPE`] loop carrying `values`.
+fn break_raises(block: &mut MirBlock, values: &[Reg]) {
+    for region in block
+        .instrs
+        .iter_mut()
+        .flat_map(|op| instruction_regions_mut(op))
+    {
+        break_raises(region, values);
+    }
+    if matches!(block.term, MirTerm::ErrorReturn) {
+        block.term = MirTerm::Break {
+            label: Some(LoopLabel::INLINED_CF_SCOPE),
+            values: values.to_vec(),
+        };
     }
 }
 

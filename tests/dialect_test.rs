@@ -188,6 +188,28 @@ fn programs_run_through_the_dialects_as_through_mir() {
     assert_eq!(run_on(VmInput::Dialects, &snippet, &compiled), through_mir);
 }
 
+/// A raise the dialects' splice placed inside an inlined scope leaves that
+/// scope by a flag when a splice that breaks its own scope with one
+/// inlines the body around it, as MIR's does: at `-O0` the raising paths
+/// print what `--vm-input mir` prints instead of reading the uninitialized
+/// value a break of the nearer scope carried.
+#[test]
+fn a_placed_raise_leaves_nested_inlined_scopes_through_the_dialects() {
+    use mojito::VmInput;
+
+    let source = "@inline(.always)\ndef find(s: StringSpan, k: Int) raises -> String:\n    if k < 0:\n        raise Error(\"neg\")\n    var index = 0\n    var seen = 0\n    while index < 10:\n        var end = index + 2\n        if seen == k:\n            return String(s)\n        seen += 1\n        index = end\n    raise Error(\"out of range\")\n\n@inline(.always)\ndef outer(s: String, k: Int) raises -> String:\n    return find(StringSpan(s), k)\n\ndef run(k: Int) raises:\n    print(outer(\"ab\", k))\n\ndef main():\n    try:\n        run(1)\n        run(7)\n    except e:\n        print(\"caught\", e)\n    try:\n        run(-1)\n    except e:\n        print(\"caught\", e)\n";
+    let compiler = Compiler::default().with_pre_elaboration(false);
+    let compiled = compiler
+        .compile_source(source, Path::new("dialect_test.mojo"))
+        .expect("compile");
+    let mir = run_on(VmInput::Mir, &compiler, &compiled);
+    assert!(
+        mir.starts_with("ok\nab\ncaught out of range\ncaught neg\n"),
+        "{mir}"
+    );
+    assert_eq!(run_on(VmInput::Dialects, &compiler, &compiled), mir);
+}
+
 /// A compile-time application runs the elaborator's own instances, cloned
 /// and loaded by the VM, as MIR's run runs `mono`'s fragment: the same
 /// output at the default level and at `-O0`, where the clones run the

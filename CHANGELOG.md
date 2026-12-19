@@ -42,6 +42,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An inlined body whose raise an earlier splice placed inside a nested
+  inlined scope, such as `StringSpan.__getitem__(grapheme=)` spliced
+  through an `@inline(.always)` caller, now leaves that scope by a flag
+  before breaking its own. At `-O0` MIR's `always-inline` no longer leaves
+  a `break` the concrete verifier refuses, and the dialects' splice no
+  longer breaks the nearer scope, which read uninitialized memory on the
+  raising path (R3339).
+
 - At `-O0`, `run --vm-input dialects` no longer panics in `canonicalize`
   on a `try` whose stub `else` `mem-2-reg` extended: each block argument
   `mem-2-reg` adds now fuses a location, the stub's unnamed ones included,
