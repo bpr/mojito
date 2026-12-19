@@ -20,6 +20,10 @@
 //!   copies it after the error region that decides it defined
 //!   ([`read_reference_result`], placed by [`postlude_placement`]).
 //!
+//! Before elaboration, a resolved `mojito.call_method` is the `kgen.call`
+//! of its member that upstream emits for it, the receiver operand 0, which
+//! `inline-parametric` splices as any other call ([`method_as_call`]).
+//!
 //! Every op made sits at the call's location, and each value it mints is
 //! named after a fresh register, in the order the ops are made.
 
@@ -29,15 +33,15 @@ use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_types::types::Ty;
 
 use crate::hlcf::ops::IfOp;
 use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
-use crate::kgen::pog::OptionalNumber;
-use crate::mojito::call::CallAttr;
+use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::mojito::call::{CallAttr, CallMethodOp, PayloadResultAdapter, name_of};
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::LoadOp;
@@ -75,28 +79,58 @@ pub fn concretize_callee(
     arguments: Vec<Value>,
     spread: OptionalNumber,
 ) -> CallOp {
-    let (results, location) = {
-        let operation = op.deref(ctx);
-        let results: Vec<Value> = operation.results().collect();
-        (results, operation.loc().clone())
-    };
-    let types = results.iter().map(|result| result.get_type(ctx)).collect();
     let gap = CallAttr {
         spread,
         ..plain_gap()
     };
-    let call = CallOp::new(ctx, callee, gap, arguments, types);
+    let call = call_like(ctx, op, callee, gap, arguments);
     let made = call.get_operation();
-    made.deref_mut(ctx).set_loc(location);
-    SourceSitesAttr::pass_call_site(ctx, op, made);
     let made_results: Vec<Value> = made.deref(ctx).results().collect();
+    let results: Vec<Value> = op.deref(ctx).results().collect();
     for (old, new) in results.into_iter().zip(made_results) {
-        new.set_name(ctx, old.given_name(ctx));
         old.replace_all_uses_with(ctx, &new);
     }
     made.insert_before(ctx, op);
     Operation::erase(op, ctx);
     call
+}
+
+/// The `kgen.call` upstream emits for the resolved method call `call`.
+///
+/// It calls the member `call` names, typed `signature`, over the receiver
+/// and then the call's other operands, in order, unlinked and read by
+/// nothing. It binds the method's compile-time arguments the call binds,
+/// and its spread follows the receiver; its results are the call's types
+/// and names, at its location and call site. `None` for an unresolved call
+/// and one adapting the reference its method returns, which upstream reads
+/// and copies past the call.
+pub fn method_as_call(
+    ctx: &mut Context,
+    call: CallMethodOp,
+    signature: TypeHandle,
+) -> Option<CallOp> {
+    let gap = call.gap(ctx)?;
+    let symbol = name_of(&gap.resolved)?;
+    if gap.result_adapter != PayloadResultAdapter::Absent {
+        return None;
+    }
+    let op = call.get_operation();
+    let operands: Vec<Value> = op.deref(ctx).operands().collect();
+    let spread = match gap.spread {
+        OptionalNumber::Some(position) => OptionalNumber::Some(position + 1),
+        OptionalNumber::Absent => OptionalNumber::Absent,
+    };
+    let callee = FuncSymbolAttr {
+        symbol,
+        arguments: gap.instantiated_args,
+        signature,
+    };
+    let gap = CallAttr {
+        receiver: OptionalType::Absent,
+        spread,
+        param_args: gap.param_args,
+    };
+    Some(call_like(ctx, op, callee, gap, operands))
 }
 
 /// The copy a dispatched `copy()` of `receiver` is, in place of the call `op`.
@@ -232,6 +266,33 @@ pub fn read_reference_result(
     copy.get_operation().insert_after(ctx, load);
     Operation::erase(site, ctx);
     Ok((made, copy))
+}
+
+/// The `kgen.call` of `callee` over `arguments`, carrying `gap`, standing
+/// for `op`, unlinked: its results are `op`'s types and names, at `op`'s
+/// location and call site.
+fn call_like(
+    ctx: &mut Context,
+    op: Ptr<Operation>,
+    callee: FuncSymbolAttr,
+    gap: CallAttr,
+    arguments: Vec<Value>,
+) -> CallOp {
+    let (results, location) = {
+        let operation = op.deref(ctx);
+        let results: Vec<Value> = operation.results().collect();
+        (results, operation.loc().clone())
+    };
+    let types = results.iter().map(|result| result.get_type(ctx)).collect();
+    let call = CallOp::new(ctx, callee, gap, arguments, types);
+    let made = call.get_operation();
+    made.deref_mut(ctx).set_loc(location);
+    SourceSitesAttr::pass_call_site(ctx, op, made);
+    let made_results: Vec<Value> = made.deref(ctx).results().collect();
+    for (old, new) in results.into_iter().zip(made_results) {
+        new.set_name(ctx, old.given_name(ctx));
+    }
+    call
 }
 
 /// Whether an op `region` holds, at any depth, reads `value`.

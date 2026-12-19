@@ -541,9 +541,10 @@ their ports of upstream's `SROA.cpp` and `Mem2Reg.cpp` over the
 allocations. `inline-parametric` and `automatic-inline` splice a callee
 with `inline_parametric/splice.rs`, which binds each
 entry register as `mir::parameter_bindings` passes its parameter and
-splices a resolved method call, a checked subscript read or store, and a
-call through a capture-free closure the caller makes as the direct call
-it is, the receiver operand 0 (`splice::direct_call`), and
+splices a resolved method call and a checked subscript read or store as
+the direct call it is, the receiver operand 0 (`splice::direct_call`),
+never a `call.indirect`, as upstream's call graph holds `kgen.call`
+edges alone, and
 `lower-arg-conventions` loads a body's register-passable operands
 with `pop.load`. The concrete pipelines run these passes, and so
 does the elaborator's input: `lower-lit` lowers memory, as upstream's
@@ -5868,7 +5869,7 @@ the slot's allocation on the raise path (`land_error`,
 `kgen_to_llvm/lower_kgen_to_llvm/calls.rs`), and branches on
 the flag;
 `inline-parametric` binds an inlined callee's error slot to the call's
-edge slot (the caller's own when the call has no edge), so the body's
+edge slot, keeping a call with no edge, so the body's
 raises write it and break the wrapper loop with the flag, whose results
 carry it, a raise naming a `try` of the callee staying.
 
@@ -9412,12 +9413,14 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   operand at a by-address parameter to a fresh caller allocation it is
   stored into, and an initializer's `out self` to the caller's allocation
   for the result, which the call's register loads past the body. A
-  resolved `call.method`, a checked subscript read or store, and a call
-  through a capture-free closure the caller makes are spliced as the
-  direct `call` each is, the receiver operand 0 (`splice::direct_call`).
+  resolved `call.method` and a checked subscript read or store are
+  spliced as the direct `call` each is, the receiver operand 0
+  (`splice::direct_call`); a `call.indirect` stays, `canonicalize`
+  having made a call through a known closure direct first.
   The body sits in a loop labeled `INLINED_CF_SCOPE`, whose returns, and
   raises when the call has an error edge, break it; the callee's error
-  allocation becomes the call's raise-edge storage or the caller's own.
+  allocation becomes the call's raise-edge storage, and a raising callee
+  called with no edge stays.
   When the call's error region (the `if` on its flag) directly follows it,
   no other op reads the flag, and the region leaves by its own raise alone,
   naming no `try` of the body, each raise of the body takes a copy of the

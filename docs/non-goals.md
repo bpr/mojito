@@ -619,3 +619,24 @@ supported; omit it". Upstream's op takes an optional `alignment`
 - Spelling that runs: omit `alignment`; the global takes its type's
   alignment.
 - Revisit when a library body spells one.
+
+### A raising callee called with no raise edge is not spliced before elaboration
+
+`inline-parametric` keeps a call of an always-inline raising generator
+that passes no raise edge, in MIR's copy and the dialects' alike (R3348).
+Upstream's `kgen.call` always passes its error argument, so its
+`InlineParametric` never meets such a call. The lowering omits the edge
+only where the call's contract cannot raise, at `E = Never`.
+
+- No program splices one: a census of every `assets/ok` and
+  `assets/ownership_ok` fixture and every `inline-parametric` golden found
+  MIR's former branch, which bound the caller's own error slot, keeping
+  every such call (2026-12-19).
+- Spelling that runs: none is needed. The call stays and runs, as
+  `assets/ok/trait_default_typed_raises_parameter.mojo` and a
+  `raises Never` caller of an `@always_inline` `raises E` callee at
+  `E = Never` show.
+- Reopen when a fixture's pre-elaboration call of an always-inline raising
+  generator has no edge and an instance error type a caller's error slot
+  could hold, or when calls at `E = Never` keep their edge as upstream's
+  `kgen.call` keeps its error argument.

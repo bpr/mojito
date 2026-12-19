@@ -1243,28 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3348 The dialects' `inline-parametric` takes only direct calls**
-
-  Slice W2.3b of `docs/pliron-backend-pivot-plan.md`, slice 3 of the plan
-  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
-  - A resolved `mojito.call_method` taking its receiver is tried as the
-    `kgen.call` of its member, receiver first (MIR's `direct_call`).
-  - A `kgen.call_indirect` through a capture-free closure the caller makes
-    is tried as the `kgen.call` of the function it names (MIR's
-    `ClosureWalk` read over ops).
-  - A raising callee called with no raise edge binds the caller's own error
-    slot, as MIR's splice does before elaboration.
-  - A subscript has no op, so MIR's subscript arms have nothing to port.
-  - After a splice, `transforms::inline_parametric` calls a resolved
-    `mojito.call_method` directly only in its plain shape. One that adapts
-    a returned reference or passes compile-time arguments stays, and the
-    caller is recorded as `Unported::LifecycleNaming` whenever MIR's
-    `call_resolved_methods` would change it.
-  - Done when every importable case that needs no binding matches, and the
-    corpus probe keeps no call but for parameters and fresh splices.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3349 The dialects' `inline-parametric` cannot bind a callee's own
   parameters**
 

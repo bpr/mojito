@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' `inline-parametric` now tries a resolved method call of a
+  member taking its receiver as that member's `kgen.call`, as upstream
+  emits it, and restores the method call when the splice keeps it. MIR's
+  copy no longer splices a call through a closure or a raising callee
+  called with no raise edge, since upstream's call graph holds `kgen.call`
+  edges alone and neither ever spliced a program. No program compiles
+  differently (R3348).
+
 - `inline-parametric` now runs over a program's `kgen.generator`s for a
   direct call that binds nothing, as upstream's `InlineParametric` does:
   callees first, it splices each admitted callee in MIR's order and

@@ -73,8 +73,8 @@
 //!   its own splices made, even one they dropped.
 //!
 //! In either mode a callee that removed arguments keeps the call, and so do
-//! a raising callee called with no raise edge, which MIR's automatic splice
-//! keeps too, and one whose error type is not the edge's.
+//! a raising callee called with no raise edge, which MIR's splices keep
+//! too, and one whose error type is not the edge's.
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::UnitAttr;

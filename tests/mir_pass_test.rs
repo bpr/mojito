@@ -201,8 +201,6 @@ mod dialect {
             "inline-parametric::copy_bound_parameter_passes_place",
             "R3352",
         ),
-        ("inline-parametric::default_wrapper", "R3348"),
-        ("inline-parametric::deinit_through_mut_param", "R3348"),
         ("inline-parametric::destructor_arm_entry_inlined", "R3352"),
         ("inline-parametric::destructor_drop", "R3352"),
         ("inline-parametric::generic_type", "R3349"),

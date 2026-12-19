@@ -2857,7 +2857,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   scope), admits a callee by the generator's price, decides what a call
   binds by `mojito_mir::mir::instantiation::{call_owner, owner_instance,
   binding_of, Arguments, Owner, OwnerInstance}` and its scope by
-  `mojito_mir::mir::splice::scoped_declaration`, splices with
+  `mojito_mir::mir::splice::scoped_declaration`, tries a resolved
+  `mojito.call_method` of a member taking its receiver as the member's
+  `kgen.call` (`method_calls::method_as_call`, restored when the call
+  stays) and never a `kgen.call_indirect`, splices with
   `inlining_utils::inline_region` in `Splicing::Generator` mode, numbered
   past MIR's count of each callee's registers, and then sweeps the caller
   (`forward_view::erase_unread`), records its callees
@@ -2865,7 +2868,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   call its method's `kgen.call` (`method_calls::concretize_callee`), and
   folds each single-exit scope (`simplify_cf::fold_inlined_scopes`); each
   call it keeps that MIR's copy might splice is recorded as an `Unported`
-  reason, and a caller whose lifecycles MIR names again
+  reason (`Parameters`, `FreshSplice`, `Owner`, `RemovedArguments`), and a
+  caller whose lifecycles MIR names again
   (`mojito_mir::mir::name_spliced_lifecycles`) too,
   `dead_argument_elimination::DeadArgumentEliminationPass` is upstream's
   `DeadArgumentElimination`, reducing an op in place through

@@ -21,6 +21,15 @@
 //!   values numbered as MIR's registers are: past MIR's count of each
 //!   callee's registers, which this walk keeps for each function it
 //!   rewrites.
+//! - **A resolved `mojito.call_method` is tried as the `kgen.call` of its
+//!   member** upstream emits for it, the receiver operand 0
+//!   ([`method_as_call`]), as MIR's `direct_call` tries it: a member taking
+//!   its receiver, the call adapting no reference it returns. The method
+//!   call is back in place when the splice keeps the call.
+//! - **A `kgen.call_indirect` stays**, as upstream's call graph holds a
+//!   `kgen.call` edge and no other; `canonicalize` makes a call through a
+//!   known closure direct first. So does a raising callee called with no
+//!   raise edge, as in MIR's copy.
 //! - **After a caller's walk**, when something was spliced, in MIR's order:
 //!   what only computed a spliced call's compile-time operands goes
 //!   ([`erase_unread`]), the callees the caller now calls are recorded
@@ -33,10 +42,10 @@
 //!   ([`Unported::LifecycleNaming`]).
 //!
 //! Every other call stays, and the pass records why for each call MIR's
-//! copy might splice ([`Unported`]): a binding, a fresh splice's price, a
-//! call shape, or a raise this port does not take yet. A program's own
-//! generators alone are walked: a package callee's body is MIR's package
-//! seam's until the call-graph passes read package bodies.
+//! copy might splice ([`Unported`]): a binding, a fresh splice's price, or
+//! a callee's removed arguments. A program's own generators alone are
+//! walked: a package callee's body is MIR's package seam's until the
+//! call-graph passes read package bodies.
 
 use std::collections::{HashMap, HashSet};
 
@@ -66,18 +75,18 @@ use mojito_types::param_expr::ParamId;
 
 use crate::export::{body_removals, export_body, export_instruction};
 use crate::hlcf::ops::ComptimeForOp;
-use crate::kgen::call::{
-    CallIndirectOp, CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface,
-};
+use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalNumber;
 use crate::mojito::call::{CallMethodOp, name_of};
-use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
-use crate::rewriter::{arguments, named_register_bound, nested_ops, region_block, region_blocks};
+use crate::rewriter::{
+    arguments, named_register_bound, nested_ops, region_block, region_blocks, replace_results,
+    results,
+};
 use crate::transforms::callees::{Callees, ProgramGraph};
 use crate::transforms::forward_view::erase_unread;
 use crate::transforms::inline_cost::inline_cost;
 use crate::transforms::inlining_utils::{Splicing, inline_region, record_lowered_callees};
-use crate::transforms::method_calls::concretize_callee;
+use crate::transforms::method_calls::{concretize_callee, method_as_call};
 use crate::transforms::simplify_cf::fold_inlined_scopes;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::ExportContext;
@@ -139,12 +148,6 @@ impl Pass for InlineParametricPass {
 /// `docs/pliron-backend-pivot-plan.md` (W2.3) that ports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unported {
-    /// A resolved `mojito.call_method` of a callee with a body, or a
-    /// `kgen.call_indirect`, which MIR splices as the direct call it is.
-    CallShape,
-    /// A raising callee called with no raise edge, whose raises MIR binds
-    /// to the caller's own error slot.
-    RaiseWithoutEdge,
     /// A callee whose own compile-time parameters the call binds.
     Parameters,
     /// A plain `@always_inline` callee the run already spliced into, which
@@ -311,22 +314,83 @@ impl Walk {
         Ok(())
     }
 
-    /// Splice the call `op` when it is a direct call MIR's copy splices and
-    /// binds nothing; returns the scope standing in its place. Any other
-    /// call MIR's copy might splice is recorded ([`Unported`]).
+    /// Splice the call `op` when MIR's copy splices it and it binds
+    /// nothing: a `kgen.call` ([`Self::splice_call`]) or a resolved
+    /// `mojito.call_method` ([`Self::splice_method`]); returns the scope
+    /// standing in its place. A `kgen.call_indirect` stays, as upstream's
+    /// call graph holds no such edge.
     fn splice(
         &mut self,
         ctx: &mut Context,
         caller: &mut Caller<'_>,
         op: Ptr<Operation>,
     ) -> Result<Option<Ptr<Operation>>> {
-        let Some(call) = Operation::get_op::<CallOp>(op, ctx) else {
-            if self.other_call(ctx, op) {
-                self.unported
-                    .push((caller.name.to_string(), Unported::CallShape));
-            }
+        if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
+            return self.splice_call(ctx, caller, call);
+        }
+        match Operation::get_op::<CallMethodOp>(op, ctx) {
+            Some(method) => self.splice_method(ctx, caller, method),
+            None => Ok(None),
+        }
+    }
+
+    /// Splice the resolved method call `method` as the `kgen.call` of its
+    /// member upstream emits for it ([`method_as_call`]), as MIR's
+    /// `direct_call` tries it: a member taking its receiver, the call
+    /// adapting no reference it returns. The call stands after `method`,
+    /// reading its operands and read in its place, so the ops past it, its
+    /// error region among them, stay past it; `method` is back in place
+    /// when the splice keeps the call.
+    fn splice_method(
+        &mut self,
+        ctx: &mut Context,
+        caller: &mut Caller<'_>,
+        method: CallMethodOp,
+    ) -> Result<Option<Ptr<Operation>>> {
+        let Some(symbol) = method.gap(ctx).and_then(|gap| name_of(&gap.resolved)) else {
             return Ok(None);
         };
+        let takes_receiver = self
+            .graph
+            .declarations
+            .function(&symbol)
+            .is_some_and(passes_receiver);
+        if !takes_receiver || self.readable(&symbol).is_none() {
+            return Ok(None);
+        }
+        let Some(signature) = self
+            .callees
+            .callee(ctx, &symbol)?
+            .map(|callee| callee.signature)
+        else {
+            return Ok(None);
+        };
+        let Some(call) = method_as_call(ctx, method, signature) else {
+            return Ok(None);
+        };
+        let (op, made) = (method.get_operation(), call.get_operation());
+        made.insert_after(ctx, op);
+        replace_results(ctx, op, &results(ctx, made));
+        let scope = self.splice_call(ctx, caller, call)?;
+        if scope.is_some() {
+            Operation::erase(op, ctx);
+        } else {
+            replace_results(ctx, made, &results(ctx, op));
+            Operation::erase(made, ctx);
+        }
+        Ok(scope)
+    }
+
+    /// Splice the direct call `call` when MIR's copy splices it and it
+    /// binds nothing; returns the scope standing in its place. Any other
+    /// call MIR's copy might splice is recorded ([`Unported`]).
+    fn splice_call(
+        &mut self,
+        ctx: &mut Context,
+        caller: &mut Caller<'_>,
+        call: CallOp,
+    ) -> Result<Option<Ptr<Operation>>> {
+        let op = call.get_operation();
         let Some(symbol) = call.callee(ctx).map(|callee| callee.symbol) else {
             return Ok(None);
         };
@@ -364,8 +428,7 @@ impl Walk {
                         match self.binding(ctx, caller.name, (op, callee), &symbol)? {
                             CallBinding::Kept => return Ok(None),
                             CallBinding::Unported(reason) => Some(reason),
-                            CallBinding::Nothing => raises_without_edge(ctx, call, callee)
-                                .then_some(Unported::RaiseWithoutEdge),
+                            CallBinding::Nothing => None,
                         }
                     }
                 }
@@ -460,19 +523,6 @@ impl Walk {
             Binding::Kept => CallBinding::Kept,
             Binding::Parameters => CallBinding::Unported(Unported::Parameters),
         })
-    }
-
-    /// Whether `op` is a call MIR's copy splices as the direct call it
-    /// stands for: a `mojito.call_method` resolved to a callee with a body
-    /// the walk reads, or a `kgen.call_indirect`.
-    fn other_call(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        if Operation::is_op::<CallIndirectOp>(op, ctx) {
-            return true;
-        }
-        Operation::get_op::<CallMethodOp>(op, ctx)
-            .and_then(|call| call.gap(ctx))
-            .and_then(|gap| name_of(&gap.resolved))
-            .is_some_and(|resolved| self.readable(&resolved).is_some())
     }
 
     /// The row of the callee `symbol` whose body a call reads, as MIR's
@@ -595,18 +645,4 @@ enum CallBinding {
     Kept,
     /// MIR's copy binds what this port does not.
     Unported(Unported),
-}
-
-/// Whether `callee` raises and `call` has no raise edge, which MIR's copy
-/// binds to the caller's own error slot before elaboration.
-fn raises_without_edge(ctx: &Context, call: CallOp, callee: Ptr<Operation>) -> bool {
-    let raises = callee
-        .deref(ctx)
-        .attributes
-        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-        .is_some_and(|body| matches!(body.error_slot, OptionalNumber::Some(_)));
-    raises
-        && call
-            .call_operands(ctx)
-            .is_some_and(|operands| operands.error_slot.is_none())
 }
