@@ -26,7 +26,7 @@ use crate::{vm_run, vm_trap};
 
 /// The fixtures whose run through the dialects matches their parity row.
 /// A fixture that starts to lower bumps it.
-const DIALECT_RUNS: usize = 2_173;
+const DIALECT_RUNS: usize = 2_172;
 
 /// Each cause the pipeline refuses a parity fixture for, as a text its
 /// refusal holds, with the open roadmap entry that owns it. A cause no
@@ -37,6 +37,12 @@ const REFUSALS: &[(&str, &str)] = &[
     ("passes no result slot", "R3180"),
     ("_DictEntryIter", "R3204"),
     ("Span$mono$Vtrue", "R3205"),
+    // A call bound from a call through a `def` value passes the value's
+    // references where the callee's lowered signature takes otherwise.
+    (
+        "whose type converts to other than the one the call passes",
+        "R3330",
+    ),
 ];
 
 /// Each fixture that lowers but runs other than its parity row pins, with

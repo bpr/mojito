@@ -162,21 +162,55 @@ pub fn lower_to_llvm(
 }
 
 /// Run the rest of the pipeline of `staged` over its `kgen.func` ops and
-/// lower them to a verified `llvm` dialect module, as [`compile_staged`]
-/// does before the cleanup passes.
+/// lower them to a verified `llvm` dialect module.
+///
+/// [`compile_staged`] does this before the cleanup passes, in two steps:
+/// [`finish_staged_program`], then [`lower_finished_to_llvm`].
 ///
 /// # Errors
 ///
 /// As [`compile_staged`].
 pub fn lower_staged_to_llvm(
+    mut staged: StagedProgram<'_>,
+    options: &CompileOptions,
+) -> Result<LoweredModule, PlironError> {
+    refuse_from_mir(options)?;
+    let entries = concrete_entries(&staged.entries, options)?;
+    finish_through_dialects(&mut staged, options)?;
+    lower_through_dialects(staged, &entries, options)
+}
+
+/// Run the rest of the pipeline of `staged` over its `kgen.func` ops, its
+/// spans placed against `options.sources`.
+///
+/// It is the first step of [`lower_staged_to_llvm`], which
+/// `scripts/bench-pliron-dialect` leaves out of the lowering it compares
+/// with [`lower_to_llvm`], as the MIR path runs the same passes before
+/// `lower-memory`.
+///
+/// # Errors
+///
+/// As [`compile_staged`], but for an entry the program does not hold.
+pub fn finish_staged_program(
+    staged: &mut StagedProgram<'_>,
+    options: &CompileOptions,
+) -> Result<(), PlironError> {
+    refuse_from_mir(options)?;
+    finish_through_dialects(staged, options)
+}
+
+/// Lower the `kgen.func` ops of `staged`, which [`finish_staged_program`]
+/// has finished, to a verified `llvm` dialect module: the second step of
+/// [`lower_staged_to_llvm`].
+///
+/// # Errors
+///
+/// As [`compile_staged`].
+pub fn lower_finished_to_llvm(
     staged: StagedProgram<'_>,
     options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
-    if options.lowering != NativeLowering::Dialects {
-        return Err(unsupported(
-            "lowering from MIR of the elaborator's `kgen.func` ops",
-        ));
-    }
+    refuse_from_mir(options)?;
     let entries = concrete_entries(&staged.entries, options)?;
     lower_through_dialects(staged, &entries, options)
 }
@@ -1232,6 +1266,28 @@ fn lower_through_dialects(
     kgen_to_llvm::lower_native(staged, concrete_entries, options)
 }
 
+/// Run the rest of the pipeline of `staged` over its ops
+/// ([`kgen_to_llvm::finish_staged`]), its spans placed against
+/// `options.sources`.
+#[cfg(feature = "dialect")]
+fn finish_through_dialects(
+    staged: &mut StagedProgram<'_>,
+    options: &CompileOptions,
+) -> Result<(), PlironError> {
+    let sources = SourceLines::new(&options.sources);
+    kgen_to_llvm::finish_staged(staged, &|span| sources.point(span))
+}
+
+/// A build without the `dialect` feature has no lowering through the
+/// dialects, so it refuses one by name.
+#[cfg(not(feature = "dialect"))]
+fn finish_through_dialects(
+    _staged: &mut StagedProgram<'_>,
+    _options: &CompileOptions,
+) -> Result<(), PlironError> {
+    Err(without_dialects())
+}
+
 /// A build without the `dialect` feature has no lowering through the
 /// dialects, so it refuses one by name.
 #[cfg(not(feature = "dialect"))]
@@ -1361,6 +1417,18 @@ fn concrete_entries(
             })
         })
         .collect()
+}
+
+/// Refuse a lowering of the elaborator's `kgen.func` ops by `options` when
+/// it names the lowering from MIR.
+fn refuse_from_mir(options: &CompileOptions) -> Result<(), PlironError> {
+    if options.lowering == NativeLowering::Dialects {
+        Ok(())
+    } else {
+        Err(unsupported(
+            "lowering from MIR of the elaborator's `kgen.func` ops",
+        ))
+    }
 }
 
 /// The refusal of `construct`, which no function or span places.

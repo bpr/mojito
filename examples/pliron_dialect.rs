@@ -21,21 +21,24 @@
 //! it by the MIR-to-LLVM lowering; `dialects` elaborates its generators to
 //! `kgen.func` ops, runs the pipeline over them, and lowers them through
 //! the dialects (`docs/notes/dialect-lowering.md` §Measurement). Their
-//! metrics row also holds that whole path alone, from the drop-elaborated
-//! program on: its time, and the most its thread's live heap grew over
-//! where it began. `functions` counts the concrete functions the mode's
-//! lowering takes: after the MIR pipeline for `mir`, and as the elaborator
-//! builds them, before the pipeline, for `dialects`.
+//! metrics row holds two windows, each its time and the most the process's
+//! live heap grew over where it began: the lowering alone (`lowering_*`),
+//! from the `LoweredMir` for `mir` and from the elaborator's module, its
+//! passes run, for `dialects`; and the whole path around it (`path_*`),
+//! from the drop-elaborated program on.
+//! `functions` counts the concrete functions the mode's lowering takes:
+//! after the MIR pipeline for `mir`, and as the elaborator builds them,
+//! before the pipeline, for `dialects`.
 //!
 //! A failure writes an error row and exits nonzero: an input a mode cannot
 //! cover never reports a fast one in its place.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Instant;
 
 use mojito::Compiler;
@@ -77,45 +80,64 @@ struct Metrics {
     phases: Vec<(String, u128)>,
     functions: usize,
     hash: Option<u64>,
-    lowering: Option<Lowering>,
+    /// The lowering alone, without the concrete pipeline's passes.
+    lowering: Option<Window>,
+    /// The whole path from the drop-elaborated program, the lowering
+    /// included.
+    path: Option<Window>,
 }
 
-/// What one lowering cost on its own.
-struct Lowering {
+/// What one window of the run cost on its own.
+#[derive(Clone, Copy)]
+struct Window {
     nanoseconds: u128,
-    /// The most the thread's live heap grew over where the lowering began.
+    /// The most the process's live heap grew over where the window began.
     heap_peak_bytes: i64,
 }
 
-/// The system allocator, keeping each thread's live heap and its peak.
+/// The system allocator, keeping the process's live heap and its peak.
+///
+/// Both elaborators run on a thread of their own
+/// (`mojito::native::mono::on_elaborator_stack`), which the caller waits
+/// on, so one thread allocates at a time, and the counters are read and
+/// written without a locked instruction, which would slow every
+/// allocation the windows time.
 struct CountingHeap;
 
-thread_local! {
-    static LIVE: Cell<i64> = const { Cell::new(0) };
-    static PEAK: Cell<i64> = const { Cell::new(0) };
-}
+static LIVE: AtomicI64 = AtomicI64::new(0);
+static PEAK: AtomicI64 = AtomicI64::new(0);
 
 impl CountingHeap {
     fn count(bytes: i64) {
-        let live = LIVE.get() + bytes;
-        LIVE.set(live);
-        PEAK.set(PEAK.get().max(live));
+        let live = LIVE.load(Ordering::Relaxed) + bytes;
+        LIVE.store(live, Ordering::Relaxed);
+        if live > PEAK.load(Ordering::Relaxed) {
+            PEAK.store(live, Ordering::Relaxed);
+        }
     }
 
-    /// Run `work`, and return the most the thread's live heap grew while
-    /// it ran.
+    /// Run `work`, and return what it cost: its time, and the most the
+    /// process's live heap grew while it ran. A window may hold another.
     #[cfg(feature = "backend-pliron")]
-    fn peak_of<T>(work: impl FnOnce() -> T) -> (T, i64) {
-        let before = LIVE.get();
-        PEAK.set(before);
+    fn window<T>(work: impl FnOnce() -> T) -> (T, Window) {
+        let before = LIVE.load(Ordering::Relaxed);
+        let enclosing = PEAK.load(Ordering::Relaxed);
+        PEAK.store(before, Ordering::Relaxed);
+        let started = Instant::now();
         let done = work();
-        (done, PEAK.get() - before)
+        let nanoseconds = started.elapsed().as_nanos();
+        let peak = PEAK.load(Ordering::Relaxed);
+        PEAK.store(enclosing.max(peak), Ordering::Relaxed);
+        let window = Window {
+            nanoseconds,
+            heap_peak_bytes: peak - before,
+        };
+        (done, window)
     }
 }
 
 // SAFETY: every call forwards to `System` with the caller's own arguments;
-// the counters are `const`-initialized thread locals without destructors,
-// so counting allocates nothing.
+// the counters are atomics, so counting allocates nothing.
 unsafe impl GlobalAlloc for CountingHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         Self::count(layout.size() as i64);
@@ -238,7 +260,12 @@ fn measure_shadow(options: &Options) -> Result<Metrics, String> {
 /// pipeline included, whose phases are the lowering's own `--timings`
 /// spans: `mir` elaborates by `mono` and runs the pipeline over MIR, and
 /// `dialects` elaborates the program's generators and runs the pipeline
-/// over their `kgen.func` ops.
+/// over their `kgen.func` ops. Within that path, the lowering alone is
+/// `lower/` from the `LoweredMir` for `mir`, and for `dialects` the
+/// conversions from the elaborator's module once the rest of the pipeline
+/// has run over it, as the MIR path runs it before `lower-memory`. Its
+/// time adds that of `place-for-lowering`, which readies the module for
+/// the lowering before the passes, as `lower/` places its own spans.
 #[cfg(feature = "backend-pliron")]
 fn measure_lowering(options: &Options) -> Result<Metrics, String> {
     use mojito::backend::pliron::{
@@ -273,48 +300,65 @@ fn measure_lowering(options: &Options) -> Result<Metrics, String> {
     };
 
     mojito::timing::enable();
-    let started = Instant::now();
-    let (lowered, heap_peak_bytes) = CountingHeap::peak_of(|| match lowering {
-        NativeLowering::Mir => {
-            let concrete = compiled.concrete_mir().map_err(|error| error.to_string())?;
-            let options = compile_options(&concrete.entries);
-            let lowered = mojito::mir::lower_memory(concrete.program.clone())
-                .map_err(|findings| findings.join("\n"))?;
-            pliron::lower_to_llvm(concrete, &lowered, &options)
-                .map(|module| (module, concrete.program.functions.len()))
-                .map_err(|error| error.display_with_sources(&options.sources))
-        }
-        NativeLowering::Dialects => {
-            let mut context = mojito::dialect::pliron::context::Context::new();
-            mojito::dialect::register(&mut context).map_err(|error| error.to_string())?;
-            let elaborated = compiled
-                .elaborate_generators(&mut context)
-                .map_err(|error| error.to_string())?;
-            let options = compile_options(&elaborated.entries);
-            let functions = elaborated.instances.len();
-            let staged = StagedProgram {
-                context,
-                module: elaborated.module,
-                entries: elaborated.entries,
-                pipeline: compiled.concrete_pipeline(),
-                exports: compiled.exports(),
-                locate: &|span| compiled.source_point(span),
-            };
-            pliron::lower_staged_to_llvm(staged, &options)
-                .map(|module| (module, functions))
-                .map_err(|error| error.display_with_sources(&options.sources))
+    let (lowered, path) = CountingHeap::window(|| -> Result<_, String> {
+        match lowering {
+            NativeLowering::Mir => {
+                let concrete = compiled.concrete_mir().map_err(|error| error.to_string())?;
+                let options = compile_options(&concrete.entries);
+                let lowered = mojito::mir::lower_memory(concrete.program.clone())
+                    .map_err(|findings| findings.join("\n"))?;
+                let (module, window) =
+                    CountingHeap::window(|| pliron::lower_to_llvm(concrete, &lowered, &options));
+                let module =
+                    module.map_err(|error| error.display_with_sources(&options.sources))?;
+                Ok((module, concrete.program.functions.len(), window))
+            }
+            NativeLowering::Dialects => {
+                let mut context = mojito::dialect::pliron::context::Context::new();
+                mojito::dialect::register(&mut context).map_err(|error| error.to_string())?;
+                let elaborated = compiled
+                    .elaborate_generators(&mut context)
+                    .map_err(|error| error.to_string())?;
+                let options = compile_options(&elaborated.entries);
+                let functions = elaborated.instances.len();
+                let mut staged = StagedProgram {
+                    context,
+                    module: elaborated.module,
+                    entries: elaborated.entries,
+                    pipeline: compiled.concrete_pipeline(),
+                    exports: compiled.exports(),
+                    locate: &|span| compiled.source_point(span),
+                };
+                pliron::finish_staged_program(&mut staged, &options)
+                    .map_err(|error| error.display_with_sources(&options.sources))?;
+                let (module, window) =
+                    CountingHeap::window(|| pliron::lower_finished_to_llvm(staged, &options));
+                let module =
+                    module.map_err(|error| error.display_with_sources(&options.sources))?;
+                Ok((module, functions, window))
+            }
         }
     });
-    metrics.lowering = Some(Lowering {
-        nanoseconds: started.elapsed().as_nanos(),
-        heap_peak_bytes,
-    });
-    let (module, functions) = lowered?;
+    metrics.path = Some(path);
+    let (module, functions, mut window) = lowered?;
     black_box(module);
     metrics.functions = functions;
     metrics.phases.extend(spans(&mojito::timing::report()));
+    window.nanoseconds += metrics
+        .phases
+        .iter()
+        .filter(|(phase, _)| phase == PLACE_FOR_LOWERING)
+        .map(|(_, nanoseconds)| nanoseconds)
+        .sum::<u128>();
+    metrics.lowering = Some(window);
     Ok(metrics)
 }
+
+/// The phase that gives the elaborator's ops the lowering's locations and
+/// names before the rest of the pipeline runs over them
+/// (`mojito_dialect::lowering_detail::place_for_lowering`).
+#[cfg(feature = "backend-pliron")]
+const PLACE_FOR_LOWERING: &str = "place-for-lowering";
 
 /// The top-level spans of a `--timings` report, in nanoseconds.
 #[cfg(feature = "backend-pliron")]
@@ -355,12 +399,14 @@ fn metrics_row(options: &Options, measured: &Result<Metrics, String>) -> String 
             if let Some(hash) = metrics.hash {
                 let _ = write!(row, ",\"hash\":\"{hash:016x}\"");
             }
-            if let Some(lowering) = &metrics.lowering {
-                let _ = write!(
-                    row,
-                    ",\"lowering_ns\":{},\"lowering_heap_peak_bytes\":{}",
-                    lowering.nanoseconds, lowering.heap_peak_bytes
-                );
+            for (name, window) in [("lowering", metrics.lowering), ("path", metrics.path)] {
+                if let Some(window) = window {
+                    let _ = write!(
+                        row,
+                        ",\"{name}_ns\":{},\"{name}_heap_peak_bytes\":{}",
+                        window.nanoseconds, window.heap_peak_bytes
+                    );
+                }
             }
         }
         Err(error) => {

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3328**.
+Next free ID: **R3331**.
 
 ## Ordered Work
 
@@ -1284,8 +1284,8 @@ imported from MIR. The design, the decisions, and one table per stage are in
 entry names its slice there.
 
 - Stage W1 has the elaborator hand the lowering `kgen.func` ops. The import
-  of concrete bodies ended at R3250, and R3251 judges step 3's time and
-  heap limits.
+  of concrete bodies ended at R3250. Step 3's time limit is still not met
+  without it (R3251), and R3328 and R3329 own what is left.
 - W2 moves the passes over generators, W3 ownership and drops, and W4 the
   lowering of the checked program. W5 alone needs a Pliron bytecode.
 - A slice ports one pass or construct and moves the import above it, so the
@@ -1305,23 +1305,91 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3251 Whether the lowering through the dialects meets its time and
-  heap limits is not known without the import**
+- [ ] **R3328 The lowering through the dialects places every op of every
+  raw instance again, which alone breaks step 3's time limit**
 
-  Slice W1.27 of `docs/pliron-backend-pivot-plan.md`.
-  - Judge exit criterion 3 of `docs/notes/dialect-lowering.md` at its
-    limits, 1.20 in time and 1.30 in heap, on the focused and corpus lanes.
-  - Compare the module in hand to a verified `llvm` module with
-    `crates/mojito-pliron/src/lower` from its `LoweredMir`.
-  - Record beside it both whole paths from the drop-elaborated program they
-    share, the import of generators included, so no cost is hidden by where
-    the timing starts. `examples/pliron_dialect.rs`'s window already starts
-    there in both modes: `mir` runs `mono`, `dialects` the elaborator over
-    the generators.
-  - Done when both lanes are recorded there and the criterion is met, or
-    each cause left is filed and named in the Depends bullet of R3255
-    (W1.31).
-  - Depends on R3225 (W1.1), R3250 (W1.26).
+  `lowering_detail::place_for_lowering` rewrites the elaborator's whole
+  module from the round trip's form to the one location and no names an
+  MLIR op has, before the final passes run.
+  - On `trait_defaults` ×16 it takes 135 ms, 0.27 of the MIR lowering's
+    502, over 2,379 items and 206,797 ops, of which the passes keep 695
+    and 191,786.
+  - Over the corpus lane it is 0.48 of the MIR lowering. Less it, that
+    lane is at 1.17, under the limit of 1.20
+    (`docs/notes/dialect-lowering.md`, "What R3251 measured").
+  - It has no one hot spot: reading fused spans and uniquing take 80 ms,
+    unnaming values 33, and setting locations 18.
+  - Upstream's ops carry one location from the parser and no names, so
+    its elaborator clones generators already in the form its lowering
+    reads.
+  - Lever: place each generator once as it is imported, so each instance
+    clones placed ops. What still reads the round trip's form after the
+    import must read the placed one first: the export of each instance the
+    elaborator checks (`export_body`, `value_register`) and of each
+    compile-time fragment the VM runs.
+  - Probe: `place-for-lowering` in each `dialects` row's `phases_ns` of
+    `scripts/bench-pliron-dialect run --comparison lowering` over the
+    focused inputs.
+  - Done when `place-for-lowering` sums to under 0.05 of the MIR
+    lowering's time over the focused lane.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3329 The elaborator's ops lie scattered through Pliron's op arena,
+  so the lowering through the dialects converts them a fifth slower than
+  a gathered copy**
+
+  On `trait_defaults` ×16 the conversions and the final verification take
+  667 ms over the module the final passes leave, and 571 over a copy of it
+  in a fresh context (`clone_operation_into_context`).
+  - The 96 ms are 0.19 of the MIR lowering's 502, most of what is left
+    once R3328 lands (`docs/notes/dialect-lowering.md`, "What R3251
+    measured"). The copy takes 380 ms, so copying is no fix.
+  - Pliron keeps a context's ops in one arena and reuses freed slots,
+    where MLIR allocates each op. The elaborator builds 2,379 items of
+    which the passes keep 695, and what the passes write lands in the
+    slots the erased ones freed ("What R3221 saved", "Nesting does not
+    gather a function's ops").
+  - Probe: count each op's slot distance from the op before it, as R3221
+    did, at the elaborator's output and after each pass, to find the
+    writes that scatter.
+  - Lever: build no instance the walk leaves dead, as upstream's
+    elaborator concretizes only what a call reaches. Or propose a way to
+    place a new op upstream on its own Pliron branch, with a Mojito
+    stand-in until a release carries it.
+  - Done when the conversions and verification of ×16 over the module the
+    passes leave are within 5% of those over a fresh copy, or the cause is
+    shown to be other than the ops' slots and refiled.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3330 A call bound from a call through a `def` value passes its
+  arguments as the value's references, which the lowering through the
+  dialects refuses**
+
+  `assets/ok/template_method_callable_parameter.mojo` runs through the MIR
+  lowering as its parity row pins, and the lowering through the dialects
+  refuses it: "the argument 0 of a call in `main`, whose type converts to
+  other than the one the call passes".
+  - `Pair.visit`'s `handler(self.item)` through a `def(element: T) thin`
+    parameter is bound to the handler's `kgen.call` by the elaborator
+    (`process_call_indirect`, `Specializer::bind_known_callee`) and
+    inlined into `main`.
+  - Its operands keep the function value's form, a `mojito.pointer_convert`
+    of a stack slot to a `lit.ref`. `show_int` takes its `Int` by value,
+    and `show_string`, its signature rewritten by `lower-arg-conventions`'
+    callee half, a `kgen.pointer`.
+  - Upstream emits a call through a compile-time callee as that callee's
+    `kgen.call`, with the callee's own conventions (R3327).
+  - Probe: `target/debug/mojito run --backend pliron --native-lowering
+    dialects assets/ok/template_method_callable_parameter.mojo` refuses,
+    and `--native-lowering mir` runs it.
+  - Its rows in `tests/heavy/dialect_path.rs`'s `REFUSALS` and
+    `scripts/bench-pliron-dialect`'s `DIALECTS_REFUSE` go with the fix,
+    and `DIALECT_RUNS` goes back to 2,173.
+  - Found landing R3251 (2026-12-18): the corpus lane's one refusal, which
+    the switch at R3250 made.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3252 The VM loads MIR alone, so no `kgen.func` can run**
@@ -1375,7 +1443,7 @@ track.
     production until it is met.
   - Done when the parity manifest's fixtures run as their rows pin by
     default.
-  - Depends on R3251 (W1.27).
+  - Depends on R3251 (W1.27), R3328, R3329, R3330.
   - Model: Opus, Not Planned.
 
 - [ ] **R3256 The default build runs MIR, so the dialects cannot become the

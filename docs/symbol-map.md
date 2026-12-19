@@ -3108,11 +3108,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`lowering_detail::place_for_lowering`) and runs the final passes over
   its `kgen.func` ops, ending the optimizing
   pipeline with `translation_check::{TranslationCheckPass, PASS_NAME}`, the
-  `llvm_translation_findings` of the module; `lower_native` is what
-  `mojito_pliron::lower_staged_to_llvm`, the half of
-  `mojito_pliron::compile_staged` before the cleanup passes
-  (`LoweredModule`), runs under `NativeLowering::Dialects`
-  (`CompileOptions::lowering`, the CLI's `--native-lowering`), exporting
+  `llvm_translation_findings` of the module; `lower_native` lowers the
+  module `finish_staged` leaves. `mojito_pliron::lower_staged_to_llvm`,
+  the half of `mojito_pliron::compile_staged` before the cleanup passes
+  (`LoweredModule`), runs both under `NativeLowering::Dialects`
+  (`CompileOptions::lowering`, the CLI's `--native-lowering`), as its two
+  steps `finish_staged_program` and `lower_finished_to_llvm`, which
+  `examples/pliron_dialect.rs` times apart, exporting
   every entry but the `main` and `__toplevel__` the executable wrapper
   calls, and `tests/heavy/dialect_path.rs` runs the parity manifest's
   fixtures through it, under the `DIALECT_RUNS` ratchet, the

@@ -12,10 +12,13 @@ Two comparisons, each a pair of modes of `examples/pliron_dialect.rs`:
   with the dialect shadow (docs/notes/hlcf-dialect.md, Measurement). A
   sample is the whole process: its wall time and peak memory.
 - `lowering`: the MIR-to-LLVM lowering against the lowering through the
-  dialects, each from the same lowered concrete program to a verified
-  `llvm` dialect module (docs/notes/dialect-lowering.md, Measurement). A
-  sample is the lowering alone: its time and the most its live heap grew.
-  The same pairs' whole processes go to `process-samples.tsv` and
+  dialects, to a verified `llvm` dialect module: from the `LoweredMir` for
+  one, and for the other from the elaborator's module once the concrete
+  pipeline's passes have run over it (docs/notes/dialect-lowering.md,
+  Measurement). A sample is the lowering alone: its time and the most its
+  live heap grew. The whole paths around them, from the drop-elaborated
+  program both share, go to `path-samples.tsv` and `path-summary.tsv`,
+  and the same pairs' whole processes to `process-samples.tsv` and
   `process-summary.tsv`.
 
 `inputs` freezes each comparison's two input lists (`focused-inputs.tsv`
@@ -29,7 +32,8 @@ focused one and every `assets/ok` fixture the comparison covers: less the
 `NOT_ROUND_TRIPPED` rows of tests/heavy/round_trip.rs for the shadow, and
 less those that do not elaborate (the owners `REFUSALS` in
 tests/heavy/dialect_path.rs names) or that the MIR-to-LLVM lowering
-refuses (`MIR_REFUSES`) for the lowering.
+refuses (`MIR_REFUSES`) or the lowering through the dialects refuses
+(`DIALECTS_REFUSE`) for the lowering.
 
 `run` measures each input: one fresh child process per sample, timed and
 measured through wait4, so a peak is that input's own. Each run pairs a
@@ -66,6 +70,11 @@ MIR_REFUSES = {
     "recursive_argument_instances",
     "reflection_list_materialized_whole",
     "struct_member_unread_struct_parameter_instances",
+}
+# The fixtures the lowering through the dialects refuses once they
+# elaborate, each with the open entry that owns it; a fixed one's row goes.
+DIALECTS_REFUSE = {
+    "template_method_callable_parameter": "R3330",
 }
 
 
@@ -104,7 +113,8 @@ def skipped(comparison):
         return set(listed(ROUND_TRIP, "NOT_ROUND_TRIPPED"))
     owners = set(listed(DIALECT_PATH, "REFUSALS").values())
     rows = listed(ROUND_TRIP, "NOT_CONCRETE_ROUND_TRIPPED")
-    return {stem for stem, owner in rows.items() if owner in owners} | MIR_REFUSES
+    elaborated = {stem for stem, owner in rows.items() if owner in owners}
+    return elaborated | MIR_REFUSES | set(DIALECTS_REFUSE)
 
 
 def row(path, category):
@@ -160,15 +170,15 @@ def measure(binary, source, mode, metrics, stderr):
     }
 
 
-def lowering_sample(sample, metrics):
-    """`sample` with the lowering's own time and heap in place of its
-    process's, as its metrics row holds them."""
+def window_sample(sample, metrics, window):
+    """`sample` with the time and heap of its metrics row's `window`
+    (`lowering` or `path`) in place of its process's."""
     if sample["status"] != "ok":
         return sample
     own = json.loads(Path(metrics).read_text())
     return sample | {
-        "wall_ns": own["lowering_ns"],
-        "peak_kib": own["lowering_heap_peak_bytes"] / 1024,
+        "wall_ns": own[f"{window}_ns"],
+        "peak_kib": own[f"{window}_heap_peak_bytes"] / 1024,
     }
 
 
@@ -179,8 +189,8 @@ def sample_row(source, mode, run, sample):
 
 def measure_input(arguments, out, index, source):
     """Every sample of one input: the compared rows, the process rows, the
-    detail rows, and whether a sample failed."""
-    raw, process, detail, failed = [], [], [], False
+    whole-path rows, the detail rows, and whether a sample failed."""
+    raw, process, path, detail, failed = [], [], [], [], False
     modes = MODES[arguments.comparison]
     for run in range(-arguments.warmup, arguments.runs):
         # Alternate which mode goes first, so neither always runs on the
@@ -197,14 +207,16 @@ def measure_input(arguments, out, index, source):
                 continue
             compared = sample
             if arguments.comparison == "lowering":
-                compared = lowering_sample(sample, metrics)
+                compared = window_sample(sample, metrics, "lowering")
+                path.append(sample_row(
+                    source, mode, run, window_sample(sample, metrics, "path")))
             raw.append(sample_row(source, mode, run, compared))
             process.append(sample_row(source, mode, run, sample))
             detail.append(
                 f"{source}\t{mode}\t{run}\t{sample['wall_ns']}\t"
                 f"{sample['user_ns']}\t{sample['sys_ns']}\t"
                 f"{sample['peak_kib']}\t{sample['status']}\n")
-    return raw, process, detail, failed
+    return raw, process, path, detail, failed
 
 
 def summarize(arguments, out, prefix, rows):
@@ -250,10 +262,12 @@ def bench(arguments):
     failed = [source for source, (*_, bad) in zip(inputs, results) if bad]
     (out / "samples-detail.tsv").write_text(
         "input\tmode\trun\twall_ns\tuser_ns\tsys_ns\tpeak_kib\tstatus\n"
-        + "".join(line for _, _, detail, _ in results for line in detail))
+        + "".join(line for *_, detail, _ in results for line in detail))
     if arguments.comparison == "lowering":
         summarize(arguments, out, "process-",
-                  [line for _, process, _, _ in results for line in process])
+                  [line for _, process, *_ in results for line in process])
+        summarize(arguments, out, "path-",
+                  [line for _, _, path, *_ in results for line in path])
     print(summarize(arguments, out, "", [line for raw, *_ in results for line in raw]), end="")
     if failed:
         sys.exit(f"{len(failed)} inputs failed a sample ({failed[0]} first): "

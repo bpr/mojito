@@ -119,8 +119,8 @@ use mojito_native::native::target::NativeTarget;
 
 use crate::pipeline::timing;
 use crate::{
-    CompileOptions, FnMeta, LoweredModule, PlironError, PlironErrorKind, SourceLines,
-    StagedProgram, unsupported, verify_module,
+    CompileOptions, FnMeta, LoweredModule, PlironError, PlironErrorKind, StagedProgram,
+    unsupported, verify_module,
 };
 use debug_info_to_llvm::DebugInfoToLlvmPass;
 use guard_pointer_offsets::GuardPointerOffsetsPass;
@@ -290,11 +290,8 @@ pub fn finish_staged(
         .map_err(|error| refusal(ctx, error))
 }
 
-/// Lower `staged` through the dialects, as [`crate::compile_staged`] does.
-///
-/// The rest of its pipeline runs over its ops ([`finish_staged`]), its
-/// spans placed against `options.sources`, and it lowers
-/// ([`lower_to_llvm`]). Every entry of `concrete_entries` is exported, as
+/// Lower `staged`, whose ops [`finish_staged`] has finished, through the
+/// dialects ([`lower_to_llvm`]), as [`crate::compile_staged`] does. Every entry of `concrete_entries` is exported, as
 /// upstream's `KGENCompiler` exports the function it compiles, but `main`
 /// and `__toplevel__`, which the executable wrapper calls from the same
 /// module. The facts kept of each entry are those of the native signature
@@ -303,9 +300,9 @@ pub fn finish_staged(
 ///
 /// # Errors
 ///
-/// Every refusal of [`finish_staged`] and [`lower_to_llvm`].
+/// Every refusal of [`lower_to_llvm`].
 pub(crate) fn lower_native(
-    mut staged: StagedProgram<'_>,
+    staged: StagedProgram<'_>,
     concrete_entries: &[String],
     options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
@@ -318,8 +315,6 @@ pub(crate) fn lower_native(
         .map(String::as_str)
         .filter(|entry| !wrapped.contains(entry))
         .collect();
-    let sources = SourceLines::new(&options.sources);
-    finish_staged(&mut staged, &|span| sources.point(span))?;
     let StagedProgram {
         mut context,
         module,

@@ -2198,21 +2198,24 @@ The stress row `trait_defaults` ×64 sets both memory peaks. Its shadow
 phases take 379 ms to import, 161 ms to verify, 119 ms to hash, and 324 ms
 to export, beside a 15.1 s front end.
 
-## The lowering through the dialects (2026-12-17, R3221)
+## The lowering through the dialects (2026-12-18, R3251)
 
 The cost of `--native-lowering dialects` against the MIR-to-LLVM
-lowering, each from the same lowered concrete program to a verified `llvm`
-dialect module. Step 3's budget is 1.20 time and 1.30 heap. The focused
-lane meets the heap half, and neither lane meets the time half. Method,
-phases, and causes are in
-[`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md),
-§Measurement.
+lowering, with no program imported from MIR since R3250: `lower/` from the
+`LoweredMir`, against the conversions from the elaborator's module once
+the final passes have run over it, with `place-for-lowering`. Step 3's
+budget is 1.20 time and 1.30 heap. Both lanes meet the heap half, and
+neither meets the time half. The whole paths, from the drop-elaborated
+program both share, the elaborators and the passes included, meet both.
+Method, phases, and causes are in
+[`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), "What
+R3251 measured".
 
-| Lane | Time ratio | Heap ratio |
-|---|---|---|
-| Focused, all thirteen inputs summed | 1.41 | 1.13 |
-| Corpus, 2,093 inputs (at R3216) | 1.77 | 1.73 |
-| Corpus without the two stress inputs (at R3216) | 1.77 | 1.89 |
+| Lane | Time ratio | Heap ratio | Path time ratio | Path heap ratio |
+|---|---|---|---|---|
+| Focused, all thirteen inputs summed | 1.60 | 0.07 | 0.80 | 0.48 |
+| Corpus, 2,092 inputs | 1.65 | 0.07 | 1.01 | 0.48 |
+| Corpus without the two stress inputs | 1.66 | 0.18 | 1.02 | 0.82 |
 
 R3197 first measured 4.37 and 2.88 on the focused lane. R3214 then imported
 each op at one location without names: the 16-fold `trait_defaults` alone
@@ -2225,5 +2228,9 @@ type, and none for a reader that needs only the value's LLVM type or
 scalar: 1.50 and 1.14. R3221 ran the three passes upstream nests on one
 function at a time: 1.38 and 1.14. R3222 walked the finished module for
 legality once rather than twice: 1.35 and 1.14, with the focused lane not
-run again. Of what is left, the import from MIR is 0.28 in time, more than
-the budget allows in all (R3250 ends it, and R3251 then judges the budget).
+run again. Of what was left, the import from MIR was 0.28 in time, and
+R3250 ended it. R3251 then measured the table above: `place-for-lowering`,
+which readies the elaborator's module for the lowering, is 0.48 of the MIR
+lowering over the corpus (R3328), and the elaborator's ops, scattered
+through Pliron's arena, convert about a fifth slower than a gathered copy
+(R3329).

@@ -323,22 +323,25 @@ production, and R3257 (W1.33) deletes the other.
      neither native path checking a dereference no `pop.offset` computes
      (R2896); the sweep's `DIVERGENCES` names it with its owner, and a
      listed fixture that runs as its row pins fails the sweep until its
-     row goes.
+     row goes. Since R3250 the lowering reads the elaborator's module, and
+     it refuses one more, `template_method_callable_parameter` (R3330,
+     found by R3251's corpus lane), so 2,172 run.
 
 ## Exit criteria
 
-Step 3 is done when 1, 2, 4, and 5 hold. Criterion 3 stays recorded as unmet,
-and R3251 (W1.27) judges it at the same limits once the elaborator hands the
-lowering its module. Step 5 comes next, not step 4, and needs none of these
-to start. The criteria:
+Step 3 is done when 1, 2, 4, and 5 hold. Criterion 3 stays recorded as unmet:
+R3251 (W1.27) judged it at the same limits once the elaborator handed the
+lowering its module, and its time half is still not met (§What R3251
+measured). Step 5 comes next, not step 4, and needs none of these to start.
+The criteria:
 
 1. every `assets/ok` fixture with a parity row lowers through the dialect
    pipeline with no named refusal and passes the legality check;
 2. each one's native run through the dialect path matches its parity row;
 3. lowering through the dialects stays below 1.20 time and 1.30 peak
    memory of the MIR-to-LLVM lowering, on the focused lane and on the
-   corpus aggregate (measured 2026-12-17, met for memory and not for time:
-   §Measurement);
+   corpus aggregate (measured without the import 2026-12-18, met for
+   memory and not for time: §What R3251 measured);
 4. the default build is unchanged;
 5. the definition-generator decision is recorded below (recorded
    2026-12-17: not yet, §Definition generator).
@@ -631,7 +634,9 @@ the mandatory pipeline's on 21,686 of 22,166. Of the rest:
 R3197 measured exit criterion 3 on 2026-12-17, R3216 again the same day
 after R3214, R3215, and its own changes, and R3219, R3220, and R3221 the
 focused lane after theirs, which is the table below; R3222 measured ×16
-alone, and R3225 ×16, the benchmarks, and a sample of the corpus. Each used step 2's harness
+alone, and R3225 ×16, the benchmarks, and a sample of the corpus. R3251
+measured both lanes again on 2026-12-18, once the import had ended, and its
+section holds the current verdict. Each used step 2's harness
 (`hlcf-dialect.md` §Measurement), extended by a second comparison:
 `examples/pliron_dialect.rs`'s `mir` and `dialects` modes and
 `scripts/bench-pliron-dialect run --comparison lowering`.
@@ -646,16 +651,28 @@ alone, and R3225 ×16, the benchmarks, and a sample of the corpus. Each used ste
     (`mojito_pliron::lower_to_llvm`).
   - `dialects` imports the generators, elaborates them
     (`Compiler::elaborate_generators`), runs the final passes and the
-    pipeline, and checks legality (`mojito_pliron::lower_staged_to_llvm`).
-  - Until R3250 both started from the concrete program before its final
-    passes, and before R3226 from the final program after `lower_memory`,
-    so the tables below measure the lowering alone.
-- **Time** is that step's alone.
-- **Memory** is the most the live heap grew during that call, counted by
-  the tool's allocator. Resident memory would hide the lowering behind
-  what the front end freed.
-- The same pairs' whole processes, wall time and peak resident memory as
-  step 2 measured them, go to `process-summary.tsv`.
+    pipeline (`mojito_pliron::finish_staged_program`), and lowers and
+    checks legality (`mojito_pliron::lower_finished_to_llvm`).
+- **Two windows** are timed in each run since R3251:
+  - **the lowering** (`lowering_*`), criterion 3's comparison: `lower/`
+    from the `LoweredMir`, against the conversions from the elaborator's
+    module once the passes have run over it, with the time of
+    `place-for-lowering`, which readies that module before the passes.
+    The passes are outside it on both sides.
+  - **the whole path** (`path_*`), from the drop-elaborated program both
+    share, the import of generators and both elaborators included.
+  - Until R3250 the measured window started from the concrete program
+    before its final passes, and before R3226 from the final program after
+    `lower_memory`, so the tables before R3251's measure the lowering
+    alone.
+- **Time** is the window's alone.
+- **Memory** is the most the process's live heap grew during the window,
+  counted by the tool's allocator. Resident memory would hide the lowering
+  behind what the front end freed. Until R3251 the count was the thread's,
+  which missed what both elaborators allocate on their own thread.
+- The whole paths go to `path-summary.tsv`, and the same pairs' whole
+  processes, wall time and peak resident memory as step 2 measured them,
+  to `process-summary.tsv`.
 - The phases are the `--timings` spans of the lowering, so `mojito
   compile --timings` prints them too.
 
@@ -667,7 +684,9 @@ alone, and R3225 ×16, the benchmarks, and a sample of the corpus. Each used ste
 - **Corpus lane:** the focused set and every `assets/ok` fixture but the
   four that do not elaborate (R3180, R3204, R3205) and five the
   MIR-to-LLVM lowering refuses, which the dialect path lowers and runs
-  (R3217): 2,093 inputs.
+  (R3217): 2,093 inputs. Since R3251 the one the lowering through the
+  dialects refuses (R3330) is left out too, `DIALECTS_REFUSE` in the
+  script; R3251 measured all 2,093 and left it out of its aggregates.
 
 ### Focused lane
 
@@ -1315,9 +1334,9 @@ the previous tree, with separate caches:
   starts at the import, so it now includes the two symbol passes on the
   dialects' side, and MIR's side no longer does.
 
-### Where the rest goes
+### Where the rest went with the import
 
-On ×16 the dialect path takes 158 ms more than the MIR path's 486, 0.32
+At R3313, on ×16 the dialect path takes 158 ms more than the MIR path's 486, 0.32
 of it, where the budget is 0.20:
 
 | Cause | ms | Share of the MIR lowering | Entry |
@@ -1371,16 +1390,101 @@ leaves; it measures no such path:
 - 106 of the 174 would pass on their own, where 15 did. What is left of a
   small program's cost is spread over the passes, with no one cause: each
   op is written, read, and verified as an op of its own.
-- R3251 (W1.27) measures the path once the import has ended.
+- R3251 (W1.27) measured the path once the import had ended: less the
+  import there is less to do, but each op the conversions read lies
+  farther from the last (§What R3251 measured).
+
+### What R3251 measured
+
+Both lanes on 2026-12-18, with the import ended (R3250) and the two
+windows of §What is compared.
+
+The focused lane, release build, three alternating pairs, one input at a
+time, medians:
+
+| Input | MIR ms | Dialects ms | Time ratio | Heap ratio | Path time ratio | Path heap ratio |
+|---|---|---|---|---|---|---|
+| `add` | 2.3 | 4.1 | 1.72 | 0.51 | 1.05 | 1.22 |
+| `collections_many` | 103.6 | 147.5 | 1.42 | 0.18 | 0.83 | 1.00 |
+| `empty` | 0.3 | 0.1 | 0.23 | 0.03 | 1.36 | 0.99 |
+| `generic` | 2.3 | 3.6 | 1.55 | 0.41 | 1.07 | 1.37 |
+| `hello` | 1.4 | 2.5 | 1.79 | 0.71 | 1.13 | 1.54 |
+| `keyed` | 15.3 | 23.3 | 1.53 | 0.16 | 0.99 | 1.04 |
+| `nested_generics` | 15.9 | 26.0 | 1.62 | 0.20 | 0.92 | 1.16 |
+| `stdlib_heavy` | 17.4 | 27.0 | 1.55 | 0.18 | 0.95 | 1.16 |
+| `trait_defaults` | 28.9 | 39.8 | 1.39 | 0.14 | 0.89 | 0.68 |
+| `tstring` | 3.2 | 5.6 | 1.75 | 0.41 | 1.04 | 1.23 |
+| `tuple` | 3.9 | 6.8 | 1.71 | 0.42 | 1.04 | 1.26 |
+| `trait_defaults` ×16 | 502.4 | 795.0 | 1.59 | 0.07 | 0.81 | 0.49 |
+| `trait_defaults` ×32 | 1,054.1 | 1,722.3 | 1.63 | 0.07 | 0.76 | 0.48 |
+| All thirteen | 1,752.9 | 2,808.2 | **1.60** | **0.07** | **0.80** | **0.48** |
+
+The corpus lane, two alternating pairs, six inputs at a time. One input,
+`assets/ok/template_method_callable_parameter.mojo`, is refused by the
+lowering through the dialects (R3330), so the aggregates are over the
+other 2,092:
+
+| Aggregate | MIR s | Dialects s | Time ratio | Heap ratio | Path time ratio | Path heap ratio |
+|---|---|---|---|---|---|---|
+| All 2,092 inputs | 15.3 | 25.4 | **1.65** | **0.07** | **1.01** | **0.48** |
+| Without the two stress inputs | 13.7 | 22.8 | 1.66 | 0.18 | 1.02 | 0.82 |
+
+- Per input, the lowering's time: median 1.66, p90 1.84, largest 4.19
+  (`comptime_pow_applies_dunder`). Three pass and 79 are inconclusive.
+  Every input passes in heap.
+- Per input, the whole path: time median 1.04 and p90 1.08, 2,084 below
+  1.20; heap median 1.22 and p90 1.30, 1,912 below 1.30, the largest
+  1.60 (`comptime_if_symbolic_conditional_conformance`).
+- The whole processes: 0.85 in time and 0.41 in peak resident memory on
+  the focused lane, 1.006 and 0.41 on the corpus lane.
+
+The lowering's heap passes for a reason that says little: the conversions
+rewrite ops in an arena the elaborator has already grown, where `lower/`
+builds its module from nothing. The whole path's heap is the fairer
+comparison, and it passes on both aggregates; a small program pays for its
+imported generators there (`hello` at 1.54).
+
+**Where the time goes.** On ×16, medians of three, with the MIR lowering
+at 502 ms, 114 of them its verification:
+
+| Cause | ms | Share of the MIR lowering | Entry |
+|---|---|---|---|
+| `place-for-lowering`, which rewrites every op of every raw instance before the passes | 135 | 0.27 | R3328 |
+| The conversions, 499 ms, beyond the 388 the MIR lowering takes before its verification | 111 | 0.22 | R3329, about 90 ms of it |
+| The final verification, 166 ms | 52 | 0.10 | R3329, about 10 ms of it |
+| The type converter and the time between phases | 7 | 0.01 | |
+
+- **`place-for-lowering`** is 7,393 ms of the corpus lane's 15,337: 0.48
+  of the MIR lowering. Less it, the lowering is 1.17 on the corpus lane and
+  1.34 on the focused lane, which its two stress inputs carry: per input
+  the focused median is then 1.12.
+- **It has no one hot spot.** Of its 130 ms on ×16, reading each op's
+  fused spans and uniquing them takes 80, unnaming the values 33, and
+  setting the locations 18. It runs over the elaborator's 2,379 items and
+  206,797 ops, where 695 items and 191,786 ops are left after the passes.
+- **Where the ops lie.** Copied into a fresh context after the passes
+  (`clone_operation_into_context`), the module converts in 413 ms rather
+  than 501 and verifies in 158 rather than 168. The copy takes 380 ms, so
+  it costs more than it saves, as at R3221, but it now saves about 100 ms
+  where R3221 measured 30 on the verification of a copy: the elaborator
+  and the passes write ops through the arena's freed slots ("What R3221
+  saved", "Nesting does not gather a function's ops").
+- **What is left once both go**: about 25 ms of the conversions and 45 of
+  the verification on ×16, for about 1.11 on ×16, under the limit. No
+  entry owns it.
+
+The counts by phase, the op counts, the copy, and the split of
+`place-for-lowering` came from temporary probes, not the harness.
 
 ### The step 3 decision
 
-Exit criterion 3 is **not met**: its memory half is, on the focused lane
-and, by its largest input, on the corpus aggregate, and its time half is
-not, on either lane. It stands as written: the passing whole-compile ratio
-is recorded beside it, not in its place. The time half is out of reach
-until R3250 (W1.26) ends the import, and R3251 (W1.27) judges both halves then. Without its two stress inputs the
-corpus was at 1.89 in heap at R3216 and has not been measured since.
+Exit criterion 3 is **not met**. Without the import, the lowering's time
+is 1.60 on the focused lane and 1.65 on the corpus lane, where the limit is
+1.20; its heap is met on both, at 0.07. The whole paths, from the
+drop-elaborated program both share, are within both limits on both lanes'
+aggregates: 0.80 and 1.01 in time, 0.48 and 0.48 in heap. The criterion
+stands as written, so R3255 (W1.31) waits on R3328 and R3329, which own
+the time left, and on R3330, which owns the one refusal.
 
 ### Reproducing
 
@@ -1391,6 +1495,9 @@ cargo build --release --features backend-pliron,pliron-dialect --example pliron_
 scripts/bench-pliron-dialect run --comparison lowering --bin target/release/examples/pliron_dialect --inputs target/pliron-dialect/lowering-focused-inputs.tsv --out target/pliron-dialect/lowering-focused --warmup 0 --runs 3
 scripts/bench-pliron-dialect run --comparison lowering --bin target/release/examples/pliron_dialect --inputs target/pliron-dialect/lowering-corpus-inputs.tsv --out target/pliron-dialect/lowering-corpus --warmup 0 --runs 2 --jobs 6
 ```
+
+Each run writes `summary.tsv` for the lowering, `path-summary.tsv` for
+the whole paths, and `process-summary.tsv` for the processes.
 
 The machine: AMD Ryzen 7 9800X3D, Linux 7.2.15, governor `powersave`,
 Rust 1.100.1, a desktop session idle beside it. The heap and op counts by

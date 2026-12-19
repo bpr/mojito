@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The lowering through the Pliron dialects still misses step 3's time
+  limit now that nothing is imported from MIR: it takes 1.60 times the
+  MIR-to-LLVM lowering's time on the compile benchmarks and 1.65 over the
+  corpus, within the heap limit. The whole path from the drop-elaborated
+  program, elaborator included, is faster than the MIR path's on the
+  benchmarks and level over the corpus. The dialect path stays out of
+  production until R3328 and R3329 remove the two causes found, and
+  `scripts/bench-pliron-dialect` now records both windows. One program
+  the dialect path refuses is filed as R3330 (R3251).
+
 - The Pliron dialects' ops stay defined by hand for now. Of 128 ops, 90 are
   written out, and a generator would remove fewer lines than it takes to
   write until there are about 150. `docs/notes/dialect-lowering.md`
