@@ -22,9 +22,12 @@
 //!   reference as its `!kgen.pointer`, as `LowerLIT` lowers a
 //!   `lit.ref.pack.create`.
 //!
-//! A rebind of a constant other ops read, and a retyped root a `pop.load`
-//! reads through an address of another type, are shapes no program reaches:
-//! they are refused by name ([`Undischarged::Refused`]).
+//!   A retyped root a `pop.load` defines through an address whose pointee
+//!   `LowerLIT` types apart reads through that address bitcast to its new
+//!   type, as `mono` reads it.
+//!
+//! A rebind of a constant other ops read is a shape no program reaches: it
+//! is refused by name ([`Undischarged::Refused`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -65,8 +68,8 @@ pub enum Undischarged {
 ///
 /// `judge` tells whether a rebind's two types agree. New values are named
 /// by `rewriter`, in `mono`'s minting order: each reference bitcast's two
-/// addresses in body order, then each retyped `kgen.struct_create`'s
-/// element addresses.
+/// addresses in body order, then each retyped `pop.load`'s addresses, then
+/// each retyped `kgen.struct_create`'s element addresses.
 ///
 /// # Errors
 ///
@@ -138,9 +141,12 @@ pub fn discharge_rebinds(
     let retyped = retyped_roots(ctx, &ops, &aliases);
     let mut roots = HashMap::with_capacity(retyped.len());
     let mut constants = Vec::new();
+    let mut loaded = HashMap::new();
     for (root, handle) in retyped {
         let ty = exported(ctx, params, handle)?;
-        refuse_loaded_root(ctx, params, root, &ty)?;
+        if let Some(root) = loaded_root(ctx, params, root, &ty)? {
+            loaded.insert(root.load, root);
+        }
         if let Some(constant) = root
             .defining_op()
             .and_then(|op| Operation::get_op::<ParamConstantOp>(op, ctx))
@@ -205,6 +211,24 @@ pub fn discharge_rebinds(
         let back = pointer_conversion(ctx, viewed, rebind.dest.get_type(ctx));
         replace_rebind(ctx, rewriter, rebind, back);
     }
+    for op in &ops {
+        let Some(root) = loaded.remove(op) else {
+            continue;
+        };
+        let site = root.load;
+        let mut address = site.deref(ctx).get_operand(0);
+        if let Some(converted) = root.converted {
+            let conversion = pointer_conversion(ctx, address, converted);
+            rewriter.define_fresh(ctx, site, conversion, root.root);
+            conversion.insert_before(ctx, site);
+            address = conversion.deref(ctx).get_result(0);
+        }
+        let viewed = PointerBitcastOp::new(ctx, address, root.viewed).get_operation();
+        rewriter.define_fresh(ctx, site, viewed, root.root);
+        viewed.insert_before(ctx, site);
+        let viewed = viewed.deref(ctx).get_result(0);
+        Operation::replace_operand(site, ctx, 0, viewed);
+    }
     for (root, (handle, _)) in &roots {
         root.set_type(ctx, *handle);
     }
@@ -261,6 +285,17 @@ enum Kind {
     AddressBitcast,
     /// The bitcast of its operand's address.
     ReferenceBitcast,
+}
+
+/// A retyped chain root a `pop.load` defines, read through a bitcast of
+/// its address ([`loaded_root`]).
+struct LoadedRoot {
+    load: Ptr<Operation>,
+    root: Value,
+    /// The `!kgen.pointer` the address converts to first, unless it is one.
+    converted: Option<TypeHandle>,
+    /// The address bitcast to the root's new type.
+    viewed: TypeHandle,
 }
 
 /// Which pair of types [`retypes`] compares.
@@ -400,28 +435,43 @@ fn retyped_roots(
     retyped
 }
 
-/// Refuse the retyping of `root` to `ty` when a `pop.load` defines it
-/// through an address whose pointee is not `ty` as `LowerLIT` types it,
-/// which `mono` reads through a bitcast of that address and no program
-/// reaches.
-fn refuse_loaded_root(
+/// The address types a `pop.load` defining `root` reads through once
+/// `root` is retyped to `ty`, when its address's pointee is not `ty` as
+/// `LowerLIT` types it: the `!kgen.pointer` the address converts to first,
+/// unless it is one, and the bitcast of that pointer to `ty`, as `mono`
+/// reads such a root through a bitcast of its address.
+fn loaded_root(
     ctx: &Context,
     params: &ExportContext,
     root: Value,
     ty: &Ty,
-) -> Result<(), Undischarged> {
+) -> Result<Option<LoadedRoot>, Undischarged> {
     let Some(load) = root
         .defining_op()
         .filter(|op| Operation::is_op::<LoadOp>(*op, ctx))
     else {
-        return Ok(());
+        return Ok(None);
     };
     let address = load.deref(ctx).get_operand(0);
     let pointer = exported(ctx, params, address.get_type(ctx))?;
-    match pointer.kind().address_parts() {
-        Some((element, _)) if !accessible_as(ty, element) => Err(Undischarged::Refused(format!(
-            "`kgen.rebind` retypes a `pop.load` of `{element}` to `{ty}`"
-        ))),
-        _ => Ok(()),
+    let Some((element, space)) = pointer.kind().address_parts() else {
+        return Ok(None);
+    };
+    if accessible_as(ty, element) {
+        return Ok(None);
     }
+    let converted = match pointer.kind() {
+        TyKind::KgenPointer { .. } => None,
+        _ => Some(imported(
+            ctx,
+            &Ty::kgen_pointer(element.clone(), space.clone()),
+        )?),
+    };
+    let viewed = imported(ctx, &Ty::kgen_pointer(ty.clone(), space))?;
+    Ok(Some(LoadedRoot {
+        load,
+        root,
+        converted,
+        viewed,
+    }))
 }

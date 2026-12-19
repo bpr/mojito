@@ -42,6 +42,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- At `-O0`, `run --vm-input dialects` now runs a program whose
+  instances of the library `rebind` retype a loaded value, such as
+  `rebind[NoneType]` of a `None`: the elaborator over the dialects reads
+  the `pop.load` through its address bitcast to the rebind's type, as
+  `mono` does, instead of refusing the instance (R3335).
+
 - The VM now runs a concrete function as the elaborator leaves it, before
   `lower-arg-conventions`, as upstream's interpreter runs the elaborator's
   own instances. A call binds each parameter as the callee's entry block

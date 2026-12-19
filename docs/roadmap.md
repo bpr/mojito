@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3336**.
+Next free ID: **R3339**.
 
 ## Ordered Work
 
@@ -1306,24 +1306,56 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3335 At `-O0`, the elaborator refuses a `kgen.rebind` of a
-  loaded value, so `run --vm-input dialects` fails where MIR runs**
+- [ ] **R3336 At `-O0`, the dialects' `canonicalize` panics removing a
+  `try`'s unused arguments**
 
-  The elaborator's rebind discharge (`refuse_loaded_root` in
-  `mojito_dialect::transforms::rebinds`) refuses a `kgen.rebind` whose
-  input a `pop.load` defines through an address whose pointee is not the
-  rebind's type, where `mono` reads it through a bitcast of that address.
-  - At the default level the pre-elaboration passes fold the load away,
-    so no program reaches it. At `-O0` (`MOJITO_PRE_ELABORATION=0`) the
-    library `rebind` body still holds it.
-  - Upstream's `processRebindOp` erases every rebind whose types agree once
-    concretized, whatever defines its input.
+  `remove_unused_try_args` (`mojito_dialect::lit::canonicalizers`) asks
+  `location::without_arguments` to drop an argument index past the end of
+  the location's argument list, so `run --vm-input dialects` panics where
+  MIR runs.
+  - The panic: "removal index (is 6) should be < len (is 3)" at
+    `crates/mojito-dialect/src/location.rs:343`, in the finishing
+    `canonicalize`'s region patterns.
+  - At the default level the pre-elaboration passes leave no such `try`.
   - Probe: `MOJITO_PRE_ELABORATION=0 mojito run --vm-input dialects
-    assets/ok/llvm_intrinsic.mojo` refuses "`kgen.rebind` retypes a
-    `pop.load` of `None` to `NoneType` in the instance
-    `…rebind$ov$SrcType$TrivialRegisterPassable$mono$TNone$TNoneType`".
-  - Probe: `assets/ok/library_snake_case_members.mojo`, the same way.
-  - Done when both print as `--vm-input mir` does at `-O0`.
+    assets/ok/collection_fill_with_raising.mojo` prints as `--vm-input
+    mir` does.
+  - Found landing R3335 (2026-12-19).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3337 At `-O0`, a `+` over a `FloatLiteral` reaches the dialects
+  as a run-time `unary pos`, which has no `pop` op**
+
+  MIR lowers `+2.5` to a `unary { op: pos }` of the literal's constant,
+  and only the pre-elaboration fold (`mir::fold`) removes it, so at `-O0`
+  the dialects' import refuses the program ("`unary +` has no `pop` op",
+  `crates/mojito-dialect/src/import.rs`).
+  - Upstream's `FloatLiteral.__pos__` is a compile-time method over a
+    `!pop.float_literal`, so `+2.5` is a constant before elaboration; no
+    run-time op stands for it.
+  - Lever: fold a `+` over a numeric literal where MIR lowers it, so no
+    `unary pos` survives at any level.
+  - Probe: `MOJITO_PRE_ELABORATION=0 mojito run --vm-input dialects
+    assets/ok/unary_plus.mojo` prints as `--vm-input mir` does.
+  - Probe: `assets/ok/literal_unary_dunders.mojo` (`+2.5`), the same way.
+  - Found landing R3335 (2026-12-19).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3338 At `-O0`, the elaborator over the dialects cannot close a
+  `Pointer`'s `address_space` in `unsafe_address_space_cast`**
+
+  The instance of `Pointer.unsafe_address_space_cast` fails with
+  "monomorphizing struct `Pointer`: solution for `address_space` is not
+  constant", where `mono` closes it and `--vm-input mir` runs.
+  - At the default level the pre-elaboration passes leave a shape the
+    elaborator closes, so no program reaches it.
+  - Probe: `MOJITO_PRE_ELABORATION=0 mojito run --vm-input dialects
+    assets/ok/pointer_address_space_shared.mojo` prints as `--vm-input
+    mir` does.
+  - Probe: `assets/ok/pointer_address_space_inferred.mojo`, the same way.
+  - Found landing R3335 (2026-12-19).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
