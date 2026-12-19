@@ -34,7 +34,7 @@ roadmap's `waist` track. The three questions that plan had to answer:
 | Question | Answer |
 |---|---|
 | Which stage ends the import from MIR? | **W1.** At R3250 (W1.26) the elaborator hands the lowering `kgen.func` ops and no concrete body is imported. Generators are still imported, once per template, until W4 builds them from the checked program. |
-| Is exit criterion 3 of `docs/notes/dialect-lowering.md` judged before that? | **No.** R3251 (W1.27) recorded it after: 1.60 to 1.65 in time, under in heap, and the whole paths under in both. The owner made it a measurement, not a gate (2026-12-18); R3328 and R3329 are optimizations. |
+| Is exit criterion 3 of `docs/notes/dialect-lowering.md` judged before that? | **No.** R3251 (W1.27) recorded it after: 1.60 to 1.65 in time, under in heap, and the whole paths under in both. The owner made it a measurement, not a gate (2026-12-18); R3328 (landed: placing for the lowering at 0.048) and R3329 are optimizations. |
 | Which stages need a Pliron bytecode, step 4? | **W5 alone.** Step 4 therefore runs after W4. |
 
 Pliron is capable enough to become Mojito's required IR framework

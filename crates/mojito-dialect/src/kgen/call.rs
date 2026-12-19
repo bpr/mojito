@@ -72,6 +72,7 @@ use crate::mojito::call::{
     ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_INDIRECT, ATTR_KEY_MOJITO_CALL_PARAM, CallAttr,
     CallIndirectAttr, CallParamAttr, PayloadParamArg, PayloadResultAdapter, spread_position,
 };
+use crate::mojito::constant::SourceSitesAttr;
 use crate::types::{ExportContext, export_type};
 use crate::types::{PayloadTyArg, read};
 
@@ -446,6 +447,7 @@ impl CallIndirectOp {
         let call = CallOp::new(ctx, callee, gap, arguments, types);
         let made = call.get_operation();
         made.deref_mut(ctx).set_loc(loc);
+        SourceSitesAttr::pass_call_site(ctx, op, made);
         made.insert_before(ctx, op);
         for (index, result) in results.iter().enumerate() {
             let direct = made.deref(ctx).get_result(index);

@@ -1453,7 +1453,7 @@ at 502 ms, 114 of them its verification:
 
 | Cause | ms | Share of the MIR lowering | Entry |
 |---|---|---|---|
-| `place-for-lowering`, which rewrites every op of every raw instance before the passes | 135 | 0.27 | R3328 |
+| `place-for-lowering`, which rewrites every op of every raw instance before the passes | 135 | 0.27 | R3328, landed: 24 ms after it ("What R3328 saved") |
 | The conversions, 499 ms, beyond the 388 the MIR lowering takes before its verification | 111 | 0.22 | R3329, about 90 ms of it |
 | The final verification, 166 ms | 52 | 0.10 | R3329, about 10 ms of it |
 | The type converter and the time between phases | 7 | 0.01 | |
@@ -1480,6 +1480,56 @@ at 502 ms, 114 of them its verification:
 The counts by phase, the op counts, the copy, and the split of
 `place-for-lowering` came from temporary probes, not the harness.
 
+### What R3328 saved
+
+The elaborator now places each generator for the lowering as it imports
+it (`GeneratorModule::placed`, `lowering_detail::Placement`): each op
+gets one uniqued location and each call its site, as at
+`place-for-lowering`, but the values keep the register names the
+elaborator counts by. Each instance clones ops already placed, and
+`place-for-lowering` is left one walk that unnames the values and places
+only what elaboration made, skipping every placed op without regions.
+
+- **The export reads the placed form.** A placed location stands for its
+  op alone: `op_spans` gives no result spans for it, and
+  `with_unknown_span_at` and `fused_location` keep it. The register a
+  value exports to comes from its name, which the placement keeps.
+- **Calls the passes mint keep their site.** `SourceSitesAttr::pass_call_site`
+  copies the call site of the call a pass replaces, which the placement
+  used to derive from the new call's result span.
+- **Register names are interned.** `register_name` hands out a `'static`
+  spelling per register, so the import and every clone share it rather
+  than allocating each name.
+
+The focused lane, release build, three runs, medians, `place-for-lowering`
+against the MIR lowering:
+
+| | Before ms | After ms | Before ratio | After ratio |
+|---|---|---|---|---|
+| `trait_defaults` ×16 | 75.6 | 24.4 | 0.150 | 0.050 |
+| All thirteen | 268.2 | 83.6 | 0.153 | **0.048** |
+
+- The lowering's time ratio over the lane went from 1.48 to 1.38, and
+  ×16's from 1.45 to 1.37. The elaborate phase summed over the lane went
+  from 8,495 ms to 8,108, and the whole path from 25,655 ms to 25,148
+  (0.79 to 0.77 of the MIR path).
+- **What is left** of `place-for-lowering` on ×16 is mostly inherent while
+  the elaborator names values: about 9 ms first touching each op and 10
+  freeing the name lists. W4.11 (R3286) retires the placement with the
+  import and the export.
+- **The objects.** Over 403 sampled `assets/ok` programs at `O0` through
+  `--native-lowering dialects`, every object is byte-identical to the one
+  before but `read_argument_convention_at_compile_time`'s, whose debug
+  line table gains one row: an instance's `return x` keeps the returned
+  value's span from the import, where the callee half of
+  `lower-arg-conventions` used to lose it. The machine code and the LLVM
+  IR are unchanged.
+- **A call in a construction fragment** (`import_ops`) that a pass
+  rewrites before `place-for-lowering` can come out without a call site:
+  the fragment is imported after the generators' placement, so the call
+  it replaces has no site to pass on. No reflection reads a site there,
+  and the sampled objects match.
+
 ### The step 3 decision
 
 Exit criterion 3 is **not met**. Without the import, the lowering's time
@@ -1487,8 +1537,8 @@ is 1.60 on the focused lane and 1.65 on the corpus lane, where the limit is
 1.20; its heap is met on both, at 0.07. The whole paths, from the
 drop-elaborated program both share, are within both limits on both lanes'
 aggregates: 0.80 and 1.01 in time, 0.48 and 0.48 in heap. The owner then
-made criterion 3 a measurement (§Exit criteria): R3328 and R3329 own the
-time left as optimizations, and R3255 (W1.31) waits only on R3330, which
+made criterion 3 a measurement (§Exit criteria): R3328 (landed, "What
+R3328 saved") and R3329 own the time left as optimizations, and R3255 (W1.31) waits only on R3330, which
 owns the one refusal.
 
 ### Reproducing

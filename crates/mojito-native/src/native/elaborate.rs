@@ -302,6 +302,10 @@ mod method_calls;
 mod spreads;
 mod unroll;
 
+/// Where a span is placed, as [`elaborate`] is given it: a function the
+/// elaboration's own thread may call.
+pub type Placing<'a> = dyn Fn(&SourceSpan) -> Option<SourcePoint> + Sync + 'a;
+
 /// The program `elaborate` made of a module of generators.
 pub struct Elaborated {
     /// The module, its body rebuilt to hold the accepted instances.
@@ -485,6 +489,12 @@ impl fmt::Display for Construct {
 /// `mono::specialize_importing` elaborates `program`, the MIR it was
 /// imported from, against `package`, laying out for `target`.
 ///
+/// `locate` places the spans and call sites of the generators it
+/// imports. With `place`, the lowering's placement of a span, each
+/// generator is placed for the lowering as it is imported
+/// ([`GeneratorModule::placed`]), so each instance clones ops already in
+/// the form the lowering reads, as upstream's elaborator clones them.
+///
 /// # Errors
 ///
 /// Every failure `mono` raises in the code the two share: an entry with
@@ -494,19 +504,23 @@ impl fmt::Display for Construct {
 /// refuses, each in `mono`'s words.
 pub fn elaborate(
     ctx: &mut Context,
-    locate: &(dyn Fn(&SourceSpan) -> Option<SourcePoint> + Sync),
+    locate: &Placing<'_>,
+    place: Option<&Placing<'_>>,
     program: &MirProgram,
     package: Option<&PackageBodies>,
     entries: &[String],
     target: Option<&NativeTarget>,
 ) -> Result<Elaborated, MonoError> {
     on_elaborator_stack(|| {
-        let mut generators =
-            GeneratorModule::new(ctx, program, locate).map_err(|error| MonoError {
-                kind: MonoErrorKind::Unsupported,
-                function: None,
-                construct: format!("the program does not import: {}", error.disp(ctx)),
-            })?;
+        let generators = match place {
+            Some(place) => GeneratorModule::placed(ctx, program, locate, place),
+            None => GeneratorModule::new(ctx, program, locate),
+        };
+        let mut generators = generators.map_err(|error| MonoError {
+            kind: MonoErrorKind::Unsupported,
+            function: None,
+            construct: format!("the program does not import: {}", error.disp(ctx)),
+        })?;
         elaborate_generators(ctx, &mut generators, program, package, entries, target)
     })
 }

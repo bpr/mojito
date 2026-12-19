@@ -7,7 +7,10 @@
 //! after its register and each op's location fuses its own with one per
 //! result; in one placed for the lowering
 //! ([`crate::lowering_detail::place_for_lowering`]), no value is named but
-//! the error slots ([`error_slots`]) and an op has one location.
+//! the error slots ([`error_slots`]) and an op has one location. The
+//! elaborator's generators are placed as they are imported but keep their
+//! names ([`crate::lowering_detail::Placement`]): a value made there is
+//! named, and an op made at a placed op takes its one location.
 
 use pliron::basic_block::BasicBlock;
 use pliron::common_traits::Named;
@@ -33,8 +36,8 @@ use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TryOp};
 use crate::location::{
-    value_location, with_unknown_span, with_unknown_span_at, without_arguments, without_origin,
-    without_results,
+    is_placed, value_location, with_unknown_span, with_unknown_span_at, without_arguments,
+    without_origin, without_results,
 };
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 
@@ -271,13 +274,15 @@ impl<'a> PatternRewriter<'a> {
     }
 
     /// The location `op` has of its own, without its results' spans: where
-    /// an op made at it is located.
+    /// an op made at it is located. An op placed for the lowering has its
+    /// own alone ([`is_placed`]).
     pub fn own_location(&self, ctx: &Context, op: Ptr<Operation>) -> Location {
         let own = match op.deref(ctx).loc().clone() {
             Location::Named { child_loc, .. } => *child_loc,
             own => own,
         };
         match own {
+            own if is_placed(&own) => own,
             Location::Fused {
                 metadata: None,
                 locations,
@@ -414,9 +419,10 @@ impl<'a> PatternRewriter<'a> {
     }
 
     /// The location of an op made at `own`, an op's own location, its
-    /// results' spans `spans`.
+    /// results' spans `spans`: `own` alone when it is placed for the
+    /// lowering ([`is_placed`]).
     fn placed(&self, own: Location, spans: Vec<Location>) -> Location {
-        if self.next_register.is_some() {
+        if self.next_register.is_some() && !is_placed(&own) {
             Location::Fused {
                 metadata: None,
                 locations: std::iter::once(own).chain(spans).collect(),

@@ -40,6 +40,7 @@ use crate::hlcf::ops::IfOp;
 use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalNumber;
 use crate::mojito::call::CallAttr;
+use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, ops_after};
@@ -89,6 +90,7 @@ pub fn concretize_callee(
     let call = CallOp::new(ctx, callee, gap, arguments, types);
     let made = call.get_operation();
     made.deref_mut(ctx).set_loc(location);
+    SourceSitesAttr::pass_call_site(ctx, op, made);
     let made_results: Vec<Value> = made.deref(ctx).results().collect();
     for (old, new) in results.into_iter().zip(made_results) {
         new.set_name(ctx, old.given_name(ctx));
@@ -208,6 +210,7 @@ pub fn read_reference_result(
         .chain(std::iter::once(reference))
         .collect();
     let made = CallOp::new(ctx, callee, gap, operands, types);
+    SourceSitesAttr::pass_call_site(ctx, site, made.get_operation());
     let likes: Vec<(Value, bool)> = flag
         .map(|flag| (flag, true))
         .into_iter()

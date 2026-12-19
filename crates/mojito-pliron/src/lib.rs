@@ -1322,6 +1322,7 @@ fn compile_mir_through_dialects(
     let elaborated = mojito_native::native::elaborate::elaborate(
         &mut context,
         &locate,
+        Some(&locate),
         program,
         None,
         &options.entries,
@@ -1443,12 +1444,18 @@ fn unsupported(construct: &str) -> PlironError {
 }
 
 /// The line index of each source text of a compile, by name.
+///
+/// It is where the lowering through the dialects places a span
+/// ([`kgen_to_llvm::finish_staged`]), and an elaboration given it places
+/// its generators by it as it imports them
+/// (`mojito_native::native::elaborate::elaborate`).
 #[cfg(feature = "dialect")]
-struct SourceLines<'s>(Vec<(&'s str, LineIndex)>);
+pub struct SourceLines<'s>(Vec<(&'s str, LineIndex)>);
 
 #[cfg(feature = "dialect")]
 impl<'s> SourceLines<'s> {
-    fn new(sources: &'s [(String, String)]) -> Self {
+    /// The index of `sources`, a compile's [`CompileOptions::sources`].
+    pub fn new(sources: &'s [(String, String)]) -> Self {
         let indexed = sources
             .iter()
             .map(|(name, text)| (name.as_str(), LineIndex::new(text)));
@@ -1456,7 +1463,7 @@ impl<'s> SourceLines<'s> {
     }
 
     /// Where `span` starts, `None` when no text of the compile holds it.
-    fn point(&self, span: &SourceSpan) -> Option<SourcePoint> {
+    pub fn point(&self, span: &SourceSpan) -> Option<SourcePoint> {
         let label = span.source.as_deref()?;
         let (_, lines) = self.0.iter().find(|(name, _)| *name == label)?;
         let (line, column) = lines.line_column(span.span.0);

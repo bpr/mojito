@@ -48,6 +48,7 @@ use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, Ra
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::types::RefType;
 use crate::mojito::call::CallAttr;
+use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::pop::memory::{
@@ -112,6 +113,7 @@ pub fn lower_drop(
     let none = import_type(ctx, &Ty::none())?;
     let call = CallOp::new(ctx, destructor, plain_gap(), vec![value], vec![none]);
     rewriter.define_fresh(ctx, site, call.get_operation(), value);
+    SourceSitesAttr::pass_call_site(ctx, site, call.get_operation());
     call.get_operation().insert_before(ctx, site);
     Operation::erase(site, ctx);
     Ok(call)
@@ -201,6 +203,7 @@ pub fn lower_destroy(
                 vec![result.get_type(ctx)],
             );
             rewriter.replace_result(ctx, site, result, call.get_operation());
+            SourceSitesAttr::pass_call_site(ctx, site, call.get_operation());
             call.get_operation().insert_before(ctx, site);
             LoweredDestroy::Call(call)
         }
@@ -247,6 +250,7 @@ pub fn lower_move(
         vec![result.get_type(ctx)],
     );
     rewriter.replace_result(ctx, site, result, call.get_operation());
+    SourceSitesAttr::pass_call_site(ctx, site, call.get_operation());
     call.get_operation().insert_before(ctx, site);
     Operation::erase(site, ctx);
     call
@@ -352,6 +356,7 @@ pub fn lower_copy(
         vec![result.get_type(ctx)],
     );
     rewriter.replace_result(ctx, site, result, call.get_operation());
+    SourceSitesAttr::pass_call_site(ctx, site, call.get_operation());
     call.get_operation().insert_before(ctx, site);
     Operation::erase(site, ctx);
     Ok(call)

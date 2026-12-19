@@ -743,8 +743,13 @@ fn compile_through_dialects(
 
     let mut context = mojito::dialect::pliron::context::Context::new();
     mojito::dialect::register(&mut context).map_err(|error| error.to_string())?;
-    let elaborated = cli_timing("elaborate", || compiled.elaborate_generators(&mut context))
-        .map_err(|error| error.to_string())?;
+    let elaborated = {
+        let lines = pliron::SourceLines::new(&sources);
+        cli_timing("elaborate", || {
+            compiled.elaborate_generators_placed(&mut context, Some(&|span| lines.point(span)))
+        })
+        .map_err(|error| error.to_string())?
+    };
     // What the elaboration's compile-time applications printed is the
     // compiler's output, as `mojo build` prints it; the executable never does.
     print!("{}", elaborated.compile_time_output);

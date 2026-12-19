@@ -240,6 +240,24 @@ impl CompiledProgram {
         &self,
         ctx: &mut crate::dialect::pliron::context::Context,
     ) -> Result<crate::native::elaborate::Elaborated, CompilerError> {
+        self.elaborate_generators_placed(ctx, None)
+    }
+
+    /// [`Self::elaborate_generators`], each generator placed for the
+    /// lowering by `place` as it is imported, when given: the lowering's
+    /// own placement of a span, the compile's sources indexed
+    /// (`backend::pliron::SourceLines`), so the lowering places only what
+    /// elaboration made.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::elaborate_generators`].
+    #[cfg(feature = "pliron-dialect")]
+    pub fn elaborate_generators_placed(
+        &self,
+        ctx: &mut crate::dialect::pliron::context::Context,
+        place: Option<&crate::native::elaborate::Placing<'_>>,
+    ) -> Result<crate::native::elaborate::Elaborated, CompilerError> {
         self.refuse_unverified()?;
         let mir = self.elaborated_mir();
         let _elaborate = timing::span("elaborate");
@@ -247,6 +265,7 @@ impl CompiledProgram {
             crate::native::elaborate::elaborate(
                 ctx,
                 &|span| self.source_point(span),
+                place,
                 mir,
                 self.package.as_deref().map(|package| &package.bodies),
                 &crate::mir::entry_roots(mir),

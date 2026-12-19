@@ -10565,7 +10565,10 @@ concrete verifier rejects a reference slot read as its handle.
   `inline_count` names, saturating at the outermost
   (`mir::resolve_source_locations` against `locations::SourceTexts`). The
   lowering through the dialects places the elaborator's op with the point
-  of each site beside it (`lowering_detail::place_for_lowering`). Its `canonicalize` folds the op once its chain reaches the
+  of each site beside it: the elaborator places each generator as it
+  imports it (`lowering_detail::Placement`), and
+  `lowering_detail::place_for_lowering` places what elaboration made and
+  unnames the values. Its `canonicalize` folds the op once its chain reaches the
   frame `inline_count` names, as upstream's does, and `lower-kgen-to-llvm`
   converts one left (`mojito_dialect::kgen::constant::resolve_source_loc`).
   The resolution

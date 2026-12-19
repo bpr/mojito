@@ -66,6 +66,7 @@ use crate::kgen::decl::passes_byref_result;
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::kgen::types::NoneType;
 use crate::mojito::call::{CallAttr, spread_position};
+use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::memory::PointerConvertOp;
 use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
@@ -444,6 +445,7 @@ fn pass_slot(
         .chain([none])
         .collect();
     let made = CallOp::new(ctx, callee, gap, passed, results).get_operation();
+    SourceSitesAttr::pass_call_site(ctx, op, made);
     let likes: Vec<(Value, bool)> = flag
         .map(|flag| (flag, true))
         .into_iter()
@@ -489,6 +491,7 @@ fn return_value(
         .chain([element])
         .collect();
     let made = CallOp::new(ctx, callee, gap, passed, results).get_operation();
+    SourceSitesAttr::pass_call_site(ctx, op, made);
     let likes: Vec<(Value, bool)> = flag
         .map(|flag| (flag, true))
         .into_iter()

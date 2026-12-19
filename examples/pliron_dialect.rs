@@ -316,8 +316,9 @@ fn measure_lowering(options: &Options) -> Result<Metrics, String> {
             NativeLowering::Dialects => {
                 let mut context = mojito::dialect::pliron::context::Context::new();
                 mojito::dialect::register(&mut context).map_err(|error| error.to_string())?;
+                let lines = pliron::SourceLines::new(&sources);
                 let elaborated = compiled
-                    .elaborate_generators(&mut context)
+                    .elaborate_generators_placed(&mut context, Some(&|span| lines.point(span)))
                     .map_err(|error| error.to_string())?;
                 let options = compile_options(&elaborated.entries);
                 let functions = elaborated.instances.len();

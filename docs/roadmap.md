@@ -1286,7 +1286,7 @@ entry names its slice there.
 - Stage W1 has the elaborator hand the lowering `kgen.func` ops. The import
   of concrete bodies ended at R3250. R3251 recorded step 3's measurement
   without it. Its limits are not a gate (the owner, 2026-12-18), and
-  R3328 and R3329 own what is left as optimizations.
+  R3329 owns what is left as an optimization.
 - W2 moves the passes over generators, W3 ownership and drops, and W4 the
   lowering of the checked program. W5 alone needs a Pliron bytecode.
 - A slice ports one pass or construct and moves the import above it, so the
@@ -1306,36 +1306,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3328 The lowering through the dialects places every op of every
-  raw instance again, which alone breaks step 3's time limit**
-
-  `lowering_detail::place_for_lowering` rewrites the elaborator's whole
-  module from the round trip's form to the one location and no names an
-  MLIR op has, before the final passes run.
-  - On `trait_defaults` ×16 it takes 135 ms, 0.27 of the MIR lowering's
-    502, over 2,379 items and 206,797 ops, of which the passes keep 695
-    and 191,786.
-  - Over the corpus lane it is 0.48 of the MIR lowering. Less it, that
-    lane is at 1.17, under the limit of 1.20
-    (`docs/notes/dialect-lowering.md`, "What R3251 measured").
-  - It has no one hot spot: reading fused spans and uniquing take 80 ms,
-    unnaming values 33, and setting locations 18.
-  - Upstream's ops carry one location from the parser and no names, so
-    its elaborator clones generators already in the form its lowering
-    reads.
-  - Lever: place each generator once as it is imported, so each instance
-    clones placed ops. What still reads the round trip's form after the
-    import must read the placed one first: the export of each instance the
-    elaborator checks (`export_body`, `value_register`) and of each
-    compile-time fragment the VM runs.
-  - Probe: `place-for-lowering` in each `dialects` row's `phases_ns` of
-    `scripts/bench-pliron-dialect run --comparison lowering` over the
-    focused inputs.
-  - Done when `place-for-lowering` sums to under 0.05 of the MIR
-    lowering's time over the focused lane.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3329 The elaborator's ops lie scattered through Pliron's op arena,
   so the lowering through the dialects converts them a fifth slower than
   a gathered copy**
@@ -1344,8 +1314,9 @@ track.
   667 ms over the module the final passes leave, and 571 over a copy of it
   in a fresh context (`clone_operation_into_context`).
   - The 96 ms are 0.19 of the MIR lowering's 502, most of what is left
-    once R3328 lands (`docs/notes/dialect-lowering.md`, "What R3251
-    measured"). The copy takes 380 ms, so copying is no fix.
+    now that R3328 has landed (`docs/notes/dialect-lowering.md`, "What
+    R3251 measured", "What R3328 saved"). The copy takes 380 ms, so
+    copying is no fix.
   - Pliron keeps a context's ops in one arena and reuses freed slots,
     where MLIR allocates each op. The elaborator builds 2,379 items of
     which the passes keep 695, and what the passes write lands in the

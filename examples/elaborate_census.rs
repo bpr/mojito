@@ -226,6 +226,7 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
     let elaborated = elaborate(
         &mut ctx,
         &locate,
+        None,
         program,
         bodies,
         &entries,
@@ -348,9 +349,17 @@ fn failed_alike(
     let entries = mojito::mir::entry_roots(program);
     let target = NativeTarget::host();
     let elaborated = context().and_then(|mut ctx| {
-        elaborate(&mut ctx, locate, program, bodies, &entries, target.as_ref())
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        elaborate(
+            &mut ctx,
+            locate,
+            None,
+            program,
+            bodies,
+            &entries,
+            target.as_ref(),
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
     });
     match elaborated {
         Err(found) if found == expected => {

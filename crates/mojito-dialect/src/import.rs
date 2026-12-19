@@ -33,7 +33,8 @@
 //! The lowering to LLVM reads its ops in another form, one location each
 //! and no names but the error slots, which
 //! [`crate::lowering_detail::place_for_lowering`] gives a module of this
-//! form.
+//! form. The elaborator imports its generators placed
+//! ([`GeneratorModule::placed`]), one location each, their values named.
 //!
 //! A constant is a `kgen.param_constant` typed by its register, and the
 //! rest of the constant family the `kgen` op of its name or its `mojito`
@@ -107,6 +108,7 @@
 //! refuses every shape export would not give back.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{PoisonError, RwLock};
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::TypeAttr;
@@ -174,6 +176,7 @@ use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::{StructDeclOp, import_struct};
 use crate::lit::traits::{import_trait, requirement_declaration};
 use crate::location::{Locate, arguments_location, op_location, own_location};
+use crate::lowering_detail::Placement;
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
@@ -267,6 +270,9 @@ pub struct GeneratorModule<'a> {
     /// The function op each symbol names: a body's generator, or a
     /// bodiless declaration's `kgen.extern_generator`.
     symbols: HashMap<String, Ptr<Operation>>,
+    /// Where each generator is placed as it is imported
+    /// ([`Self::placed`]); `None` keeps the round trip's form.
+    placement: Option<Placement<'a>>,
 }
 
 impl<'a> GeneratorModule<'a> {
@@ -282,7 +288,33 @@ impl<'a> GeneratorModule<'a> {
             locate,
             shadow: Shadow::Elaborated,
         };
-        Self::build(ctx, program, crossing)
+        Self::build(ctx, program, crossing, None)
+    }
+
+    /// [`Self::new`], each generator placed for the lowering as it is
+    /// imported, the program's own and each one it takes after
+    /// ([`Placement::place`]): its ops located by `place`, and its call
+    /// sites by `locate`. Its values keep their names.
+    ///
+    /// Upstream's elaborator clones generators in the form its lowering
+    /// reads, so each instance cloned from one of these carries that form,
+    /// and the lowering places only the ops elaboration made in the round
+    /// trip's ([`crate::lowering_detail::place_for_lowering`]).
+    ///
+    /// # Errors
+    ///
+    /// Every refusal of [`import_program`], and of the placement.
+    pub fn placed(
+        ctx: &mut Context,
+        program: &'a MirProgram,
+        locate: Locate<'a>,
+        place: Locate<'a>,
+    ) -> Result<Self> {
+        let crossing = Crossing {
+            locate,
+            shadow: Shadow::Elaborated,
+        };
+        Self::build(ctx, program, crossing, Some(Placement::new(place, locate)))
     }
 
     /// The module itself.
@@ -394,6 +426,7 @@ impl<'a> GeneratorModule<'a> {
             function,
             Some(declaration),
         )?;
+        self.place(ctx, op)?;
         op.insert_at_back(self.module.get_body(ctx, 0), ctx);
         self.symbols.insert(name.to_string(), op);
         Ok(op)
@@ -427,6 +460,7 @@ impl<'a> GeneratorModule<'a> {
             function,
             Some(declaration),
         )?;
+        self.place(ctx, op)?;
         op.insert_at_back(self.module.get_body(ctx, 0), ctx);
         self.symbols.insert(name.to_string(), op);
         Ok(op)
@@ -475,7 +509,12 @@ impl<'a> GeneratorModule<'a> {
     /// declaration without a body. A body of its package the program holds,
     /// as a whole program does, carries the package's declaration, as
     /// [`Self::import_package_body`] gives it.
-    fn build(ctx: &mut Context, program: &'a MirProgram, crossing: Crossing<'a>) -> Result<Self> {
+    fn build(
+        ctx: &mut Context,
+        program: &'a MirProgram,
+        crossing: Crossing<'a>,
+        placement: Option<Placement<'a>>,
+    ) -> Result<Self> {
         if let Some(finding) = program.invariant_errors.first() {
             return input_err_noloc!("a program with an invariant error does not cross: {finding}");
         }
@@ -512,6 +551,7 @@ impl<'a> GeneratorModule<'a> {
                 signatures: HashMap::new(),
             },
             symbols: HashMap::new(),
+            placement,
         };
         for (name, function) in &program.functions {
             let op = import_function(
@@ -526,6 +566,7 @@ impl<'a> GeneratorModule<'a> {
                     .copied()
                     .or_else(|| declarations.function(name)),
             )?;
+            built.place(ctx, op)?;
             op.insert_at_back(block, ctx);
             built.symbols.insert(name.clone(), op);
         }
@@ -544,6 +585,14 @@ impl<'a> GeneratorModule<'a> {
         }
         Ok(built)
     }
+
+    /// Place the function op `op` for the lowering when the module places
+    /// its generators ([`Self::placed`]).
+    fn place(&self, ctx: &Context, op: Ptr<Operation>) -> Result<()> {
+        self.placement
+            .as_ref()
+            .map_or(Ok(()), |placement| placement.place(ctx, op))
+    }
 }
 
 /// The ops a fragment imported as ([`GeneratorModule::import_ops`]).
@@ -556,9 +605,27 @@ pub struct ImportedOps {
 }
 
 /// The given name of register `reg`'s value, `r<N>`, which is already an
-/// identifier, so the legalizer keeps it.
+/// identifier.
+///
+/// Each spelling is held once for the process, as MLIR's context interns
+/// an identifier, so a cloned or dropped name copies or frees no string.
 pub fn register_name(reg: u32) -> Identifier {
-    Legaliser::default().legalise(&format!("r{reg}"))
+    static SPELLINGS: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
+    let index = reg as usize;
+    let held = SPELLINGS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(index)
+        .copied();
+    let spelling = held.unwrap_or_else(|| {
+        let mut spellings = SPELLINGS.write().unwrap_or_else(PoisonError::into_inner);
+        while spellings.len() <= index {
+            let next = spellings.len();
+            spellings.push(Box::leak(format!("r{next}").into_boxed_str()));
+        }
+        spellings[index]
+    });
+    Identifier::new(spelling)
 }
 
 /// The op a `pointer.convert` of `value` to `ty` is: `lit.ref_to_pointer`
@@ -608,7 +675,7 @@ fn import_concrete(
         locate,
         shadow: Shadow::Concrete,
     };
-    GeneratorModule::build(ctx, program, crossing).map(|built| built.module)
+    GeneratorModule::build(ctx, program, crossing, None).map(|built| built.module)
 }
 
 /// The function op standing for the body `function` named `name`,

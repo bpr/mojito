@@ -147,6 +147,13 @@ pub fn uniqued_copy(location: &Location) -> Option<Uniqued<Location>> {
     }
 }
 
+/// Whether `location` is one an op placed for the lowering has: one held
+/// once by the context ([`uniqued`]), its own alone, fusing no span of a
+/// result.
+pub fn is_placed(location: &Location) -> bool {
+    uniqued_copy(location).is_some()
+}
+
 /// The span `location` carries, itself or the copy of it `ctx` holds,
 /// `None` for `?`.
 pub fn location_span(ctx: &Context, location: &Location) -> Result<Option<RegSpan>> {
@@ -242,13 +249,20 @@ pub fn own_location(ctx: &Context, locate: Locate<'_>, loc: &MirLoc) -> Location
 
 /// An op's own location and the spans of its `count` results, from its
 /// location ([`op_location`]).
+///
+/// An op placed for the lowering ([`is_placed`]) has one location, which
+/// is its own, and its results no spans of their own, as an MLIR value's
+/// location is its defining op's; so has an op at `?`.
 pub fn op_spans(
     ctx: &Context,
     location: &Location,
     count: usize,
 ) -> Result<(Option<MirLoc>, Vec<Option<RegSpan>>)> {
+    if is_placed(location) {
+        return Ok((own_loc(ctx, location)?, vec![None; count]));
+    }
     match location {
-        Location::Unknown if count == 0 => Ok((None, Vec::new())),
+        Location::Unknown => Ok((None, vec![None; count])),
         Location::Fused {
             metadata: None,
             locations,
@@ -292,14 +306,15 @@ pub fn fused_spans(
     }
 }
 
-/// The spans of a block's `count` arguments, from its location.
+/// The spans of a block's `count` arguments, from its location: none for
+/// `?`, the location of a block placed for the lowering.
 pub fn argument_spans(
     ctx: &Context,
     location: &Location,
     count: usize,
 ) -> Result<Vec<Option<RegSpan>>> {
     match location {
-        Location::Unknown if count == 0 => Ok(Vec::new()),
+        Location::Unknown => Ok(vec![None; count]),
         Location::Fused {
             metadata: None,
             locations,
@@ -352,8 +367,12 @@ pub fn with_unknown_span(location: Location, fused: usize) -> Location {
 }
 
 /// [`with_unknown_span`] for an argument or result gained at `position`
-/// of the fused locations, before those after it.
+/// of the fused locations, before those after it. A location placed for
+/// the lowering ([`is_placed`]) stays.
 pub fn with_unknown_span_at(location: Location, fused: usize, position: usize) -> Location {
+    if is_placed(&location) {
+        return location;
+    }
     match location {
         Location::Fused {
             metadata: None,
@@ -374,7 +393,13 @@ pub fn with_unknown_span_at(location: Location, fused: usize, position: usize) -
 
 /// The location of an op made at `op`, another op's ([`op_location`]), whose
 /// results have the locations `spans`.
+///
+/// It is `op` itself when that is placed for the lowering
+/// ([`is_placed`]), as an MLIR op made at another takes its one location.
 pub fn fused_location(op: &Location, spans: Vec<Location>) -> Location {
+    if is_placed(op) {
+        return op.clone();
+    }
     let own = match op {
         Location::Fused {
             metadata: None,
@@ -481,8 +506,12 @@ fn inlined_at(frame: &InlinedAt, span: Location, call: Location) -> Location {
     }
 }
 
-/// The op's own location [`own_location`] spells, `None` for `?`.
+/// The op's own location [`own_location`] spells, itself or the copy of it
+/// `ctx` holds, `None` for `?`.
 fn own_loc(ctx: &Context, location: &Location) -> Result<Option<MirLoc>> {
+    if let Some(copy) = uniqued_copy(location) {
+        return own_loc(ctx, copy.get(ctx));
+    }
     let Location::CallSite { callee, caller } = location else {
         return Ok(location_span(ctx, location)?.map(|(span, _)| MirLoc::from(span)));
     };
@@ -615,6 +644,44 @@ mod tests {
             };
             assert_eq!(copy(caller), copy(&uniquer.own(&ctx, &call)));
         }
+    }
+
+    #[test]
+    fn a_placed_location_is_its_op_own_alone() {
+        let mut ctx = Context::new();
+        crate::register(&mut ctx).unwrap();
+        let span = |start, end| SourceSpan::new(Some("a.mojo".into()), (start, end));
+        let loc = MirLoc::from(span(1, 2)).inlined("inner", &MirLoc::from(span(10, 12)));
+        let placed = LocationUniquer::new(&PLACED).own(&ctx, &loc);
+        assert!(is_placed(&placed));
+        let (own, spans) = op_spans(&ctx, &placed, 2).unwrap();
+        assert_eq!(own, Some(loc), "a placed op's location is its own");
+        assert_eq!(
+            spans,
+            vec![None, None],
+            "its results have no span of their own"
+        );
+        assert_eq!(
+            op_spans(&ctx, &Location::Unknown, 1).unwrap(),
+            (None, vec![None])
+        );
+        assert_eq!(
+            argument_spans(&ctx, &Location::Unknown, 2).unwrap(),
+            vec![None, None],
+            "a placed block has no location"
+        );
+        let made = fused_location(&placed, vec![Location::Unknown]);
+        assert_eq!(
+            uniqued_copy(&made),
+            uniqued_copy(&placed),
+            "an op made at it is at it"
+        );
+        let gained = with_unknown_span(placed.clone(), 2);
+        assert_eq!(
+            uniqued_copy(&gained),
+            uniqued_copy(&placed),
+            "a gained result keeps it"
+        );
     }
 
     #[test]

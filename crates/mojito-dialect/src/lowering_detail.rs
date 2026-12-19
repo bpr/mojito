@@ -4,13 +4,19 @@
 //! An upstream op carries one location from the parser, and a value no
 //! name. Mojito's generators cross from MIR in the round trip's form, each
 //! op's location fusing its own location with one span per result, and
-//! each value named after its register; the elaborator's instances keep
-//! that form. [`place_for_lowering`] gives such a module the form the
-//! lowering reads, once, before the final passes run over it. W4.11 of
+//! each value named after its register. The elaborator places each
+//! generator once, as it imports it ([`Placement`]), so the instances it
+//! clones carry one location per op, as upstream's elaborator clones
+//! generators already in the form its lowering reads; their values keep
+//! the names the elaborator counts registers by. [`place_for_lowering`]
+//! gives such a module the rest of the form the lowering reads, before
+//! the final passes run over it: it places what the elaborator made in
+//! the round trip's form, and unnames the values. W4.11 of
 //! `docs/pliron-backend-pivot-plan.md`, which retires the import of
 //! generators, deletes it.
 
 use pliron::basic_block::BasicBlock;
+use pliron::builtin::attributes::ATTR_KEY_GIVEN_NAMES;
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -21,35 +27,31 @@ use pliron::result::Result;
 use pliron::utils::table::HSet;
 use pliron::value::Value;
 
-use mojito_mir::mir::MirLoc;
-
 use crate::export::value_register;
-use crate::hlcf::ops::ReturnOp;
-use crate::kgen::call::CallOp;
+use crate::hlcf::ops::{ComptimeIfOp, ReturnOp};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use crate::kgen::constant::SourceLocOp;
 use crate::kgen::ops::FuncOp;
-use crate::location::{Locate, LocationUniquer, RegSpan, fused_spans, uniqued_copy};
+use crate::kgen::pog::OptionalNumber;
+use crate::lit::ops::TryOp;
+use crate::location::{
+    Locate, LocationUniquer, RegSpan, fused_spans, is_placed, location_span, value_location,
+};
+use crate::mojito::call::CallMethodOp;
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CALL_SITE, ATTR_KEY_MOJITO_SOURCE_SITES, SourceSitesAttr,
 };
-use crate::rewriter::{arguments, error_slots, nested_ops, region_blocks, results};
+use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
+use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use crate::rewriter::{arguments, results};
 
 /// Give each `kgen.func` of `module` the detail the lowering to LLVM
 /// reads, which an MLIR op has, from the round trip's.
 ///
-/// - Each op has one location, held once by the context
-///   ([`LocationUniquer`]): its own, or its nearest located enclosing region
-///   op's, as a region's terminator has none in MIR; with neither, the span
-///   of the first located value it defines, or, for a return, of the value
-///   it returns; `?` otherwise. A location already held once stays.
-/// - A block has no location, and a named allocation's `NameLoc` goes.
-/// - No value keeps a name but the error slots, the function's and each
-///   `lit.try` handler's, which the passes that keep one in memory find by
-///   its name.
-/// - A `kgen.source_loc` whose chain no inliner built reports its result's
-///   span, and a `kgen.call` with a located result keeps that span as its
-///   own site (`mojito_call_site`), which a splice gives a
-///   `kgen.source_loc` of its callee.
+/// Each function is placed ([`Placement::place`]), and no value keeps a
+/// name but the error slots, the function's and each `lit.try` handler's,
+/// which the passes that keep one in memory find by its name
+/// ([`crate::rewriter::error_slots`]).
 ///
 /// `locate` places the ops' locations, and `locate_site` the call sites a
 /// `kgen.source_loc` reports, which a program reads: an op's debug
@@ -66,7 +68,7 @@ pub fn place_for_lowering(
     locate: Locate<'_>,
     locate_site: Locate<'_>,
 ) -> Result<()> {
-    let uniquer = LocationUniquer::new(locate);
+    let placement = Placement::new(locate, locate_site);
     let functions: Vec<_> = module
         .get_body(ctx, 0)
         .deref(ctx)
@@ -74,20 +76,84 @@ pub fn place_for_lowering(
         .filter(|op| Operation::is_op::<FuncOp>(*op, ctx))
         .collect();
     for function in functions {
-        let mut placed = Placed::default();
-        for block in region_blocks(ctx, function) {
-            placed.walk(ctx, &uniquer, locate_site, block, None)?;
-        }
-        placed.apply(ctx, function);
+        let slots = slots_of(ctx, function);
+        placement.run(ctx, function, Some(&slots))?;
     }
     Ok(())
 }
 
-/// What [`place_for_lowering`] gives one function, read from the round
+/// Where a function's ops are placed: the locations of their own spans,
+/// held once by the context, and the call sites a program reads.
+pub struct Placement<'a> {
+    uniquer: LocationUniquer<'a>,
+    locate_site: Locate<'a>,
+}
+
+impl<'a> Placement<'a> {
+    /// The placement of ops by `locate` and of call sites by
+    /// `locate_site` ([`place_for_lowering`]).
+    pub fn new(locate: Locate<'a>, locate_site: Locate<'a>) -> Self {
+        Self {
+            uniquer: LocationUniquer::new(locate),
+            locate_site,
+        }
+    }
+
+    /// Give each op of `function`, a `kgen.func` or a `kgen.generator`, its
+    /// one location, keeping its values' names.
+    ///
+    /// - Each op has one location, held once by the context
+    ///   ([`LocationUniquer`]): its own, or its nearest located enclosing
+    ///   region op's, as a region's terminator has none in MIR; with
+    ///   neither, the span of the first located value it defines, or, for a
+    ///   return, of the value it returns; `?` otherwise. A location already
+    ///   held once stays, and locates the ops its regions hold.
+    /// - A compile-time `if` locates none of the ops its regions hold: the
+    ///   elaborator splices the arm it takes where it stood, so each of
+    ///   those ops is placed as it will stand.
+    /// - A block has no location, and a named allocation's `NameLoc` goes.
+    /// - A `kgen.source_loc` whose chain no inliner built reports its
+    ///   result's span, and a call keeps the span of its last result as its
+    ///   own site (`mojito_call_site`), which a splice gives a
+    ///   `kgen.source_loc` of its callee: a `kgen.call`, and each call the
+    ///   elaborator makes one of, which passes the site on. A
+    ///   `mojito.drop_reg` keeps the span of the value it drops, which the
+    ///   call of its destructor takes.
+    ///
+    /// # Errors
+    ///
+    /// An op whose location is neither `?`, one held once, nor the round
+    /// trip's fusion of its own location and its results' spans.
+    pub fn place(&self, ctx: &Context, function: Ptr<Operation>) -> Result<()> {
+        self.run(ctx, function, None)
+    }
+
+    /// [`Self::place`], unnaming each value of `function` on the way but
+    /// those named after one of `slots`, when given.
+    fn run(
+        &self,
+        ctx: &Context,
+        function: Ptr<Operation>,
+        slots: Option<&HSet<u32>>,
+    ) -> Result<()> {
+        let mut placed = Placed {
+            slots,
+            ..Placed::default()
+        };
+        placed.walk_regions(ctx, self, &function.deref(ctx), None)?;
+        placed.apply(ctx);
+        Ok(())
+    }
+}
+
+/// What [`Placement::place`] gives one function, read from the round
 /// trip's form before any of it is changed: a returned value's span is its
 /// defining op's.
 #[derive(Default)]
-struct Placed {
+struct Placed<'s> {
+    /// The error slots whose values keep their names, when the walk
+    /// unnames the others.
+    slots: Option<&'s HSet<u32>>,
     locations: Vec<(Ptr<Operation>, Location)>,
     sites: Vec<(
         Ptr<Operation>,
@@ -97,60 +163,120 @@ struct Placed {
     blocks: Vec<Ptr<BasicBlock>>,
 }
 
-impl Placed {
+impl Placed<'_> {
     /// Read the ops of `block`, enclosed by region ops located at `at`.
     fn walk(
         &mut self,
         ctx: &Context,
-        uniquer: &LocationUniquer<'_>,
-        locate_site: Locate<'_>,
+        placement: &Placement<'_>,
         block: Ptr<BasicBlock>,
-        at: Option<&MirLoc>,
+        at: Option<&Location>,
     ) -> Result<()> {
-        self.blocks.push(block);
-        let terminator = block.deref(ctx).get_tail();
-        for op in block.deref(ctx).iter(ctx) {
-            if Some(op) == terminator {
-                let location = match at {
-                    Some(at) => uniquer.own(ctx, at),
-                    None => returned_span(ctx, op)?
-                        .map_or(Location::Unknown, |span| uniquer.span(ctx, &span)),
-                };
-                self.locations.push((op, location));
+        if let Some(slots) = self.slots
+            && block.deref(ctx).get_num_arguments() != 0
+        {
+            unname_block(ctx, slots, block);
+        }
+        let held = block.deref(ctx);
+        if !matches!(held.loc(), Location::Unknown) {
+            self.blocks.push(block);
+        }
+        let terminator = held.get_tail();
+        for op in held.iter(ctx) {
+            if Some(op) != terminator && self.unname_placed(ctx, op) {
                 continue;
             }
-            let location = match op.deref(ctx).loc().clone() {
-                Location::Named { child_loc, .. } => *child_loc,
-                location => location,
-            };
-            if uniqued_copy(&location).is_some() {
-                self.locations.push((op, location));
-                for inner in region_blocks(ctx, op) {
-                    self.walk(ctx, uniquer, locate_site, inner, at)?;
+            let operation = op.deref(ctx);
+            if Some(op) == terminator {
+                if !is_placed(operation.loc()) {
+                    let location = match at {
+                        Some(at) => at.clone(),
+                        None => returned_span(ctx, op)?
+                            .map_or(Location::Unknown, |span| placement.uniquer.span(ctx, &span)),
+                    };
+                    self.locations.push((op, location));
                 }
                 continue;
             }
-            let (own, spans) = fused_spans(ctx, &location)?;
-            let op_at = own.as_ref().or(at);
-            let location = match op_at {
-                Some(op_at) => uniquer.own(ctx, op_at),
-                None => spans
-                    .iter()
-                    .flatten()
-                    .next()
-                    .map_or(Location::Unknown, |span| uniquer.span(ctx, span)),
+            let (location, named) = match operation.loc() {
+                Location::Named { child_loc, .. } => (child_loc.as_ref(), true),
+                location => (location, false),
             };
+            let transparent =
+                operation.num_regions() != 0 && Operation::is_op::<ComptimeIfOp>(op, ctx);
+            if is_placed(location) {
+                if named {
+                    self.locations.push((op, location.clone()));
+                }
+                let inner_at = if transparent { at } else { Some(location) };
+                self.walk_regions(ctx, placement, &operation, inner_at)?;
+                continue;
+            }
+            let (own, spans) = fused_spans(ctx, location)?;
+            let location = match &own {
+                Some(own) => placement.uniquer.own(ctx, own),
+                None => match at {
+                    Some(at) => at.clone(),
+                    None => spans
+                        .iter()
+                        .flatten()
+                        .next()
+                        .map_or(Location::Unknown, |span| placement.uniquer.span(ctx, span)),
+                },
+            };
+            self.site(ctx, placement.locate_site, op, &spans);
+            let inner_at = match own {
+                Some(_) if !transparent => Some(&location),
+                _ => at,
+            };
+            self.walk_regions(ctx, placement, &operation, inner_at)?;
             self.locations.push((op, location));
-            self.site(ctx, locate_site, op, &spans);
-            for inner in region_blocks(ctx, op) {
-                self.walk(ctx, uniquer, locate_site, inner, op_at)?;
+        }
+        Ok(())
+    }
+
+    /// Unname the results of `op`, which is no terminator, when the walk
+    /// unnames them; and whether nothing is left to do of it, as it is
+    /// placed and holds no region.
+    fn unname_placed(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
+        match self.slots {
+            Some(slots) if slots.is_empty() => {
+                let mut operation = op.deref_mut(ctx);
+                if operation.get_num_results() != 0 {
+                    operation.attributes.0.remove(&ATTR_KEY_GIVEN_NAMES);
+                }
+                operation.num_regions() == 0 && is_placed(operation.loc())
+            }
+            Some(slots) => {
+                if op.deref(ctx).get_num_results() != 0 {
+                    unname_values(ctx, slots, results(ctx, op));
+                }
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Read the blocks of `operation`'s regions, located at `at`.
+    fn walk_regions(
+        &mut self,
+        ctx: &Context,
+        placement: &Placement<'_>,
+        operation: &Operation,
+        at: Option<&Location>,
+    ) -> Result<()> {
+        for region in operation.regions() {
+            for block in region.deref(ctx).iter(ctx) {
+                self.walk(ctx, placement, block, at)?;
             }
         }
         Ok(())
     }
 
     /// The site `op` keeps when its result's span is the only record of
-    /// it: a `kgen.source_loc` with no chain, and a `kgen.call`.
+    /// it: a `kgen.source_loc` with no chain, and a call, or an op the
+    /// elaborator makes a `kgen.call` of; and a `mojito.drop_reg`, whose
+    /// destructor's call takes the span of the value it drops.
     fn site(
         &mut self,
         ctx: &Context,
@@ -166,18 +292,22 @@ impl Placed {
                 let sites = SourceSitesAttr::import(std::slice::from_ref(span), locate_site);
                 self.sites.push((op, &ATTR_KEY_MOJITO_SOURCE_SITES, sites));
             }
-        } else if Operation::is_op::<CallOp>(op, ctx)
+        } else if is_call(ctx, op)
             && let Some(Some((span, _))) = spans.last()
         {
             let site = SourceSitesAttr::import(std::slice::from_ref(span), locate_site);
             self.sites.push((op, &ATTR_KEY_MOJITO_CALL_SITE, site));
+        } else if Operation::is_op::<DropRegOp>(op, ctx)
+            && let Some(value) = op.deref(ctx).operands().next()
+            && let Ok(Some((span, _))) = location_span(ctx, &value_location(ctx, value))
+        {
+            let site = SourceSitesAttr::import(std::slice::from_ref(&span), locate_site);
+            self.sites.push((op, &ATTR_KEY_MOJITO_CALL_SITE, site));
         }
     }
 
-    /// Write what was read into `function`, and unname each of its values
-    /// but the error slots.
-    fn apply(self, ctx: &Context, function: Ptr<Operation>) {
-        let slots = error_slots(ctx, function);
+    /// Write what was read into the function's ops and blocks.
+    fn apply(self, ctx: &Context) {
         for (op, location) in self.locations {
             op.deref_mut(ctx).set_loc(location);
         }
@@ -186,12 +316,74 @@ impl Placed {
         }
         for block in self.blocks {
             block.deref_mut(ctx).set_loc(Location::Unknown);
-            unname(ctx, &slots, arguments(ctx, block));
-        }
-        for op in nested_ops(ctx, function) {
-            unname(ctx, &slots, results(ctx, op));
         }
     }
+}
+
+/// The error slots of `function` whose values keep their names: its own,
+/// in `mojito.body`, and each of its `lit.try`s' handlers'
+/// ([`crate::rewriter::error_slots`]).
+fn slots_of(ctx: &Context, function: Ptr<Operation>) -> HSet<u32> {
+    let mut slots: HSet<u32> = HSet::default();
+    if let Some(OptionalNumber::Some(slot)) = function
+        .deref(ctx)
+        .attributes
+        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+        .map(|body| body.error_slot.clone())
+    {
+        slots.insert(slot);
+    }
+    handler_slots(ctx, &function.deref(ctx), &mut slots);
+    slots
+}
+
+/// Add the error slot of each `lit.try` handler in `operation`'s regions,
+/// at any depth, to `slots`.
+fn handler_slots(ctx: &Context, operation: &Operation, slots: &mut HSet<u32>) {
+    for region in operation.regions() {
+        for block in region.deref(ctx).iter(ctx) {
+            for op in block.deref(ctx).iter(ctx) {
+                let inner = op.deref(ctx);
+                if inner.num_regions() == 0 {
+                    continue;
+                }
+                if let Some(handlers) =
+                    Operation::get_op::<TryOp>(op, ctx).and_then(|op| op.error_slots(ctx))
+                {
+                    slots.extend(handlers.0.into_iter().filter_map(|slot| match slot {
+                        OptionalNumber::Some(slot) => Some(slot),
+                        OptionalNumber::Absent => None,
+                    }));
+                }
+                handler_slots(ctx, &inner, slots);
+            }
+        }
+    }
+}
+
+/// Unname each argument of `block` but those named after one of `slots`:
+/// its whole list of names goes when there is no slot.
+fn unname_block(ctx: &Context, slots: &HSet<u32>, block: Ptr<BasicBlock>) {
+    if slots.is_empty() {
+        block
+            .deref_mut(ctx)
+            .attributes
+            .0
+            .remove(&ATTR_KEY_GIVEN_NAMES);
+    } else {
+        unname_values(ctx, slots, arguments(ctx, block));
+    }
+}
+
+/// Whether `op` is a call: a `kgen.call`, or an op the elaborator makes
+/// one of, which passes its site on.
+fn is_call(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<CallOp>(op, ctx)
+        || Operation::is_op::<CallParamOp>(op, ctx)
+        || Operation::is_op::<CallMethodOp>(op, ctx)
+        || Operation::is_op::<CallIndirectOp>(op, ctx)
+        || Operation::is_op::<ValueCopyOp>(op, ctx)
+        || Operation::is_op::<ValueMoveOp>(op, ctx)
 }
 
 /// The span of the value `terminator` returns, if it is a return of one.
@@ -202,11 +394,11 @@ fn returned_span(ctx: &Context, terminator: Ptr<Operation>) -> Result<Option<Reg
     let Some(value) = terminator.deref(ctx).operands().next() else {
         return Ok(None);
     };
-    crate::location::location_span(ctx, &crate::location::value_location(ctx, value))
+    location_span(ctx, &value_location(ctx, value))
 }
 
 /// Unname each of `values` but those named after one of `slots`.
-fn unname(ctx: &Context, slots: &HSet<u32>, values: Vec<Value>) {
+fn unname_values(ctx: &Context, slots: &HSet<u32>, values: Vec<Value>) {
     for value in values {
         if !value_register(ctx, value).is_ok_and(|reg| slots.contains(&reg)) {
             value.set_name(ctx, None);

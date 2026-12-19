@@ -2231,6 +2231,9 @@ legality once rather than twice: 1.35 and 1.14, with the focused lane not
 run again. Of what was left, the import from MIR was 0.28 in time, and
 R3250 ended it. R3251 then measured the table above: `place-for-lowering`,
 which readies the elaborator's module for the lowering, is 0.48 of the MIR
-lowering over the corpus (R3328), and the elaborator's ops, scattered
+lowering over the corpus, and the elaborator's ops, scattered
 through Pliron's arena, convert about a fifth slower than a gathered copy
-(R3329).
+(R3329). R3328 then placed each generator as the elaborator imports it,
+so `place-for-lowering` went from 0.153 to 0.048 of the MIR lowering on
+the focused lane, and the lowering's time ratio there from 1.48 to 1.38
+(`docs/notes/dialect-lowering.md`, "What R3328 saved").

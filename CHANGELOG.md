@@ -14,7 +14,7 @@ to evolve under the `0.x` compatibility rules.
   corpus, within the heap limit. The whole path from the drop-elaborated
   program, elaborator included, is faster than the MIR path's on the
   benchmarks and level over the corpus. The two causes found are
-  optimizations (R3328, R3329), not a gate on production, and
+  optimizations (R3328, since landed, and R3329), not a gate on production, and
   `scripts/bench-pliron-dialect` now records both windows. One program
   the dialect path refuses is filed as R3330 (R3251).
 
@@ -3372,6 +3372,14 @@ to evolve under the `0.x` compatibility rules.
   'A'" (R2746).
 
 ### Changed
+
+- The lowering through the Pliron dialects spends a third of the time it
+  did readying the elaborator's module: the elaborator places each
+  generator as it imports it, so every instance clones ops already at one
+  location each. Placing for the lowering falls from 0.15 to 0.048 of the
+  MIR lowering's time on the compile benchmarks, and the whole lowering
+  from 1.48 to 1.38 of it. Objects are unchanged but for one added debug
+  line row (R3328).
 
 - `--native-lowering dialects` now lowers the output of the elaborator over
   the Pliron dialects, in `compile`, `run --backend pliron`, and a named

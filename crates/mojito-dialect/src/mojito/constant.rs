@@ -24,12 +24,13 @@ use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
 };
 use pliron::common_traits::Verify;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
     pliron_attr, pliron_op,
 };
 use pliron::op::Op;
+use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
@@ -138,6 +139,22 @@ impl SourceSitesAttr {
                 })
                 .collect(),
         )
+    }
+
+    /// Give `made`, a call the elaboration makes in place of `op`, the site
+    /// `op` keeps as its own (`mojito_call_site`), if any, as an op made at
+    /// another takes its location.
+    pub fn pass_call_site(ctx: &Context, op: Ptr<Operation>, made: Ptr<Operation>) {
+        let site = op
+            .deref(ctx)
+            .attributes
+            .get::<Self>(&ATTR_KEY_MOJITO_CALL_SITE)
+            .cloned();
+        if let Some(site) = site {
+            made.deref_mut(ctx)
+                .attributes
+                .set(ATTR_KEY_MOJITO_CALL_SITE.clone(), site);
+        }
     }
 
     /// The chain, as MIR spells it, its points dropped; `None` when an

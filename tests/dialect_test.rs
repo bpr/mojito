@@ -59,6 +59,48 @@ fn a_program_holding_source_locations_round_trips_concrete() {
     }
 }
 
+/// Each generator the elaborator places as it imports it
+/// (`GeneratorModule::placed`) clones into instances that lower as those
+/// placed after elaboration do: the same ops, each at the same one
+/// location, with the same call sites and no name but an error slot's,
+/// across a compile-time `if`'s splice and a call-site chain.
+#[test]
+fn generators_placed_at_import_lower_as_placed_after_elaboration() {
+    use mojito::dialect::lowering_detail::place_for_lowering;
+    use mojito::dialect::pliron::context::Context;
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::printable::Printable;
+    use mojito::native::elaborate::Placing;
+    use mojito::token::SourceSpan;
+
+    for path in [
+        "assets/ok/reflection_source_location.mojo",
+        "assets/ok/variadic_pack_upstream_spellings.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let locate = |span: &SourceSpan| compiled.source_point(span);
+        let lowered = |place: Option<&Placing<'_>>| {
+            let mut ctx = Context::new();
+            mojito::dialect::register(&mut ctx).expect("the dialects register");
+            let module = compiled
+                .elaborate_generators_placed(&mut ctx, place)
+                .unwrap_or_else(|error| panic!("{path} elaborates: {error}"))
+                .module;
+            place_for_lowering(&mut ctx, module, &locate, &locate)
+                .unwrap_or_else(|error| panic!("{path} places: {}", error.disp(&ctx)));
+            module.get_operation().disp(&ctx).to_string()
+        };
+        let placed = lowered(Some(&locate));
+        assert!(
+            placed.contains("line: "),
+            "{path}: the module prints its locations"
+        );
+        assert_eq!(placed, lowered(None), "{path}");
+    }
+}
+
 /// A concrete body bitcasts `index` lanes (`SIMD.to_bits` over
 /// `DType.int`), which upstream's `pop.bitcast` admits.
 #[test]
@@ -1335,6 +1377,7 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
     let elaborated = elaborate(
         &mut ctx,
         &locate,
+        None,
         program,
         bodies,
         &entries,
@@ -1804,6 +1847,7 @@ fn elaborating_fails_a_rebind_whose_types_disagree() {
         let Err(error) = elaborate(
             &mut ctx,
             &locate,
+            None,
             program,
             bodies,
             &entries,
@@ -1908,6 +1952,7 @@ fn elaborating_fails_a_lane_gather_like_mono() {
         let Err(error) = elaborate(
             &mut ctx,
             &locate,
+            None,
             program,
             bodies,
             &entries,
@@ -1993,6 +2038,7 @@ fn elaborate_refusals(compiled: &mojito::compiler::CompiledProgram) -> Vec<(&'st
     elaborate(
         &mut ctx,
         &locate,
+        None,
         program,
         bodies,
         &entries,
@@ -2469,6 +2515,7 @@ fn elaborating_fails_as_mono_fails() {
         let found = elaborate(
             &mut ctx,
             &locate,
+            None,
             program,
             bodies,
             &entries,
