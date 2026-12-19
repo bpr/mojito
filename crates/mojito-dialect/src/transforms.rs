@@ -26,6 +26,7 @@ pub mod hoist_trivial_invariants;
 pub mod inline_cost;
 pub mod inline_parametric;
 pub mod inlining_utils;
+pub mod instantiation;
 pub mod lifecycle_calls;
 pub mod lower_arg_conventions;
 pub mod mem_2_reg;

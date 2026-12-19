@@ -316,7 +316,7 @@ impl CallGraph {
             if let Some(scope) = inline_region(
                 ctx,
                 (call, self.nodes[callee].1),
-                Splicing::Elaborated,
+                (Splicing::Elaborated, None),
                 (&mut next, &mut slots),
                 analyses,
             )? {

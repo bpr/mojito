@@ -62,9 +62,11 @@
 //!   are numbered past every register the callee names.
 //! - **Generator**, `inline-parametric`'s over `kgen.generator` ops, for a
 //!   call the pass found binds nothing
-//!   (`mojito_mir::mir::instantiation::binding_of`): the callee's declared
-//!   parameters and the call's compile-time registers bind nothing, and
-//!   what computed only those goes with the pass's sweep. An initializer's
+//!   (`mojito_mir::mir::instantiation::binding_of`), or for a call binding
+//!   the callee's own parameters, from the instance the pass built
+//!   ([`Instance`]): the callee's declared parameters and the call's
+//!   compile-time registers bind nothing in the clone, and what computed
+//!   only those goes with the pass's sweep. An initializer's
 //!   `out self` the call passes no slot for binds a fresh allocation of
 //!   the caller's, as MIR's splice binds it: the scope is bracketed by its
 //!   lifetime, and the call's value is a load of it past the scope, or
@@ -97,8 +99,8 @@ use mojito_mir::mir::splice::{
     CallerInstances, EntryBinding, caller_instances, entry_bindings, stored_ty,
 };
 use mojito_mir::mir::{
-    Const, ParameterBinding, Signature as MirSignature, SourcePoint, entry_parameter_ty,
-    parameter_bindings_of,
+    Const, MirFunctionDeclaration, ParameterBinding, Signature as MirSignature, SourcePoint,
+    entry_parameter_ty, parameter_bindings_of,
 };
 use mojito_types::types::{Ty, TyKind, erase_origins};
 
@@ -163,20 +165,41 @@ pub struct InlinedScope {
 /// slots are numbered from it, and it moves past them, so a caller is read
 /// once for all its splices.
 ///
+/// `instance` is, for a call binding its callee's compile-time
+/// parameters, the generator `callee` is an instance of and the instance's
+/// declaration: the splice clones the instance, typed and bound as the
+/// declaration says, and binds each call operand as the generator takes
+/// it, as MIR's splice does.
+///
 /// # Errors
 ///
 /// A type or declaration the module cannot export.
 pub fn inline_region(
     ctx: &mut Context,
     (call, callee): (CallOp, Ptr<Operation>),
-    splicing: Splicing,
+    (splicing, instance): (Splicing, Option<Instance<'_>>),
     (next, slots): (&mut Option<u32>, &mut Option<u32>),
     (types, callees): (&TrivialTypes, &Callees),
 ) -> Result<Option<InlinedScope>> {
-    let Some(plan) = Splice::plan(ctx, call, callee, (*next, splicing), (types, callees))? else {
+    let Some(plan) = Splice::plan(
+        ctx,
+        call,
+        (callee, instance),
+        (*next, splicing),
+        (types, callees),
+    )?
+    else {
         return Ok(None);
     };
     Ok(Some(plan.apply(ctx, (next, slots), types)?))
+}
+
+/// The generator a spliced instance binds, and the instance's declaration
+/// ([`inline_region`]).
+#[derive(Clone, Copy)]
+pub struct Instance<'d> {
+    pub template: Ptr<Operation>,
+    pub declaration: &'d MirFunctionDeclaration,
 }
 
 /// Which inliner splices, and so what the splice binds
@@ -250,7 +273,7 @@ impl Splice {
     fn plan(
         ctx: &Context,
         call: CallOp,
-        callee: Ptr<Operation>,
+        (callee, instance): (Ptr<Operation>, Option<Instance<'_>>),
         (next, splicing): (Option<u32>, Splicing),
         (types, callees): (&TrivialTypes, &Callees),
     ) -> Result<Option<Self>> {
@@ -260,7 +283,7 @@ impl Splice {
         let Some(declared) = callees.callee(ctx, &symbol)? else {
             return Ok(None);
         };
-        let declaration = &declared.declaration;
+        let declaration = instance.map_or(&declared.declaration, |instance| instance.declaration);
         let Some(operands) = call.call_operands(ctx) else {
             return Ok(None);
         };
@@ -309,14 +332,28 @@ impl Splice {
         };
         let flag = call.raise_flag(ctx);
         let region = flag.and_then(|flag| raised_in_place(ctx, call.get_operation(), flag, block));
+        // The call binds its operands as the generator takes them, which
+        // an instance may take otherwise (an `Int` for a `T` read by
+        // address).
+        let (template_signature, template_tys) = match instance {
+            Some(instance) => (
+                MirSignature::of(Some(&declared.declaration)),
+                arguments(ctx, region_block(ctx, instance.template, 0))
+                    .into_iter()
+                    .map(export)
+                    .collect::<Result<Vec<Ty>>>()?,
+            ),
+            None => (signature, entry_tys.clone()),
+        };
         let slot_tys: Vec<Option<Ty>> = (0..entries.len())
             .map(|slot| {
-                signature.param_ty_with(slot, |slot| {
-                    entry_tys.get(slot).map(entry_parameter_ty).cloned()
+                template_signature.param_ty_with(slot, |slot| {
+                    template_tys.get(slot).map(entry_parameter_ty).cloned()
                 })
             })
             .collect();
-        let mut bindings = parameter_bindings_of(signature, &slot_tys, types.declarations());
+        let mut bindings =
+            parameter_bindings_of(template_signature, &slot_tys, types.declarations());
         let mut args = operands.arguments;
         match (operands.result_slot, bindings.last_mut()) {
             (Some(slot), Some(binding)) if *binding == ParameterBinding::Out => {

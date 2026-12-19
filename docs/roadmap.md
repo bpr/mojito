@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3353**.
+Next free ID: **R3354**.
 
 ## Ordered Work
 
@@ -1243,31 +1243,35 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3349 The dialects' `inline-parametric` cannot bind a callee's own
-  parameters**
+- [ ] **R3353 The dialects' `inline-parametric` names no lifecycle site a
+  splice makes concrete**
 
-  Slice W2.3c of `docs/pliron-backend-pivot-plan.md`, slice 4 of the plan
-  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
-  - Move `Bound`, `Instantiation`, `instantiated`'s binding half,
-    `SelectedShapes`, and `ClosedProjections` to
-    `mojito_mir::mir::instantiation`, which holds `Arguments` and
-    `binding_of`.
-  - Port `name_spliced_lifecycles` (`mojito_mir::mir`) over ops, and drop
-    the pass's `Unported::LifecycleNaming` check, which runs MIR's copy on
-    an exported body. Corpus probe: it fires once, in `initializer_value`'s
-    `main`.
-  - Bind over the cloned generator region as upstream's `AttrTypeReplacer`
-    does, applying `Instantiation`'s per-site methods to every value type,
-    block argument, `TypeAttr`, `ParamAttr`, and index attribute.
-  - Enforce the replacer sites-first over every op kind a generator holds.
-  - Port the binding's reads: `settle_symbolic_cast_pointers`,
-    `record_selecting_bounds`, `forget_spelled_bounds`,
-    `adopt_callee_binders`, `read_binders`, and the returned reference's
-    retyping.
-  - Done when the importable cases whose callees bind their own type or
-    value parameters, with no witness fold or owner, match, such as
-    `generic_type`, `param_arg_read`, and `where_clause_dropped`.
-  - Depends on R3348.
+  Slice W2.3c2 of `docs/pliron-backend-pivot-plan.md`.
+  - MIR's copy runs `name_spliced_lifecycles`
+    (`mojito_mir::mir::destructor_calls`) after its splices. A copy, move,
+    or drop of a bound type, which named no member in the callee, names
+    its constructor or destructor in the caller and lowers to its call, as
+    upstream's substitution reaches the lifecycle calls drop insertion
+    left.
+  - The dialects' pass only checks it against MIR's copy on the exported
+    caller and records the caller (`Unported::LifecycleNaming`,
+    `Walk::renames_lifecycles`).
+  - Port it over ops in MIR's order. Name members with the shared
+    `MirDeclarations` rules on exported types (`struct_member` for
+    `__copyinit__` and `__moveinit__`, `destructor`, `drop_runs_no_code`,
+    `register_passable`), lower with `transforms::lifecycle_calls`, then
+    run `pass_result_slots` and `forward_trivial_lifecycles`.
+  - Move to `mojito-mir` any per-site rule these read that is still in a
+    MIR block walk.
+  - Drop `Unported::LifecycleNaming` and `Walk::renames_lifecycles`.
+  - Probe: `generic_type` (`PARTIAL`), a splice of `ident[T]` whose copy
+    of `T` becomes a copy of `Int` that `forward_trivial_lifecycles`
+    forwards.
+  - Probe: the corpus probe's two callers, `initializer_value`'s and
+    `always_inline_nodebug_generic_calls`'s `main`.
+  - Done when `generic_type` matches and the corpus probe records no
+    `LifecycleNaming`.
+  - Depends on R3349.
   - Model: Fable, Planned.
 
 - [ ] **R3350 The dialects' `inline-parametric` prices no fresh splice**
@@ -1302,17 +1306,24 @@ track.
   Slice W2.3e of `docs/pliron-backend-pivot-plan.md`, slice 6 of the plan
   `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
   - Port, as op rewrites over the instance in `instantiated`'s order:
-    `construct_type_parameters`, `fold_destroy_witnesses`,
-    `fold_witnesses` with `witness_instantiation`,
-    `fold_parameter_constants`, and `purge_closed_comptime_arm`.
+    `construct_type_parameters`, `fold_destroy_witnesses`, and
+    `fold_witnesses` with `witness_instantiation`. The last already sits
+    in `mojito_mir::mir::instantiation`, beside the constant folds R3349
+    ported.
+  - The dialects' instance runs the three on its export and keeps the
+    call when one would change it (`Unported::WitnessFold`, in
+    `transforms::instantiation::bind`). Delete that check.
   - Bind a callable value binder to the capture-free function its register
     names (`callable_targets`).
   - Reuse `transforms::lifecycle_calls` and `transforms::method_calls`, and
     move the witness selection rule to `mojito-mir`.
+  - Probe: the corpus probe's five callers at index 5, such as
+    `always_inline_nodebug_type_construction`'s `main` and
+    `nested_def_inline_shapes`'s `binder`.
   - Done when `bound_witness`, `construct_type_param`,
     `lowered_generic_constructor`, `lowered_generic_destroy`,
-    `simd_witness`, `simd_witness_unrecorded`, and
-    `lowered_function_value_arguments` match.
+    `simd_witness`, and `lowered_function_value_arguments` match, and the
+    corpus probe records no `WitnessFold`.
   - Depends on R3350.
   - Model: Fable, Planned.
 
@@ -1320,9 +1331,10 @@ track.
 
   Slice W2.3f of `docs/pliron-backend-pivot-plan.md`, slice 7 of the plan
   `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
-  - Move `owner_binder_arguments`, `without_origins`, and `read_members`
-    to `mojito-mir`, beside `mojito_mir::mir::instantiation`'s `Owner`,
-    `owner_instance`, and `call_owner`.
+  - Move `read_members` to `mojito_mir::mir::instantiation`, where
+    `Instantiation::new` already binds an owner's binders
+    (`owner_binder_arguments`, `without_origins`), and pass the owner to
+    the dialects' `Instantiation::new` and `instance`.
   - Bind the owner's binders from the receiver operand's type, the spelled
     receiver of a `_REMOVED_ARG` clone that removed its receiver, or an
     initializer's result slot.
@@ -1332,7 +1344,7 @@ track.
     generator of every `assets/ok` and `assets/ownership_ok` fixture that
     imports spliced as MIR's pass leaves it with no package read, with no
     call kept for want of a port.
-  - Depends on R3351.
+  - Depends on R3351 and R3353.
   - Model: Fable, Planned.
 
 - [ ] **R3261 The call-graph passes read a package callee's MIR body**

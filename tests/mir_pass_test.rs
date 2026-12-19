@@ -193,9 +193,6 @@ mod dialect {
     const PARTIAL: &[(&str, &str)] = &[
         ("inline-parametric::bound_iteration", "R3352"),
         ("inline-parametric::bound_witness", "R3351"),
-        ("inline-parametric::callable_symbol_binder", "R3351"),
-        ("inline-parametric::conforms_concrete", "R3349"),
-        ("inline-parametric::conforms_pack_concrete", "R3349"),
         ("inline-parametric::construct_type_param", "R3351"),
         (
             "inline-parametric::copy_bound_parameter_passes_place",
@@ -203,27 +200,16 @@ mod dialect {
         ),
         ("inline-parametric::destructor_arm_entry_inlined", "R3352"),
         ("inline-parametric::destructor_drop", "R3352"),
-        ("inline-parametric::generic_type", "R3349"),
-        ("inline-parametric::inflated_nested_callee", "R3349"),
+        ("inline-parametric::generic_type", "R3353"),
         (
             "inline-parametric::lowered_function_value_arguments",
             "R3352",
         ),
         ("inline-parametric::lowered_generic_constructor", "R3352"),
         ("inline-parametric::lowered_generic_destroy", "R3351"),
-        ("inline-parametric::lowered_generic_type", "R3349"),
         ("inline-parametric::owner_origin_argument", "R3352"),
-        ("inline-parametric::pack_contains_concrete", "R3349"),
-        ("inline-parametric::pack_length_concrete", "R3349"),
-        ("inline-parametric::pack_predicate_concrete", "R3349"),
         ("inline-parametric::param_arg_read", "R3352"),
-        (
-            "inline-parametric::ref_result_pointer_binder_inlined",
-            "R3349",
-        ),
         ("inline-parametric::simd_witness", "R3351"),
-        ("inline-parametric::simd_witness_unrecorded", "R3351"),
-        ("inline-parametric::where_clause_dropped", "R3349"),
     ];
 
     /// The directories whose cases' functions [`price_case`] prices on

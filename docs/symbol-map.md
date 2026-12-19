@@ -2851,7 +2851,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `kgen.func`,
   `inline_parametric::{InlineParametricPass, inline_parametric, Unported}`
   is upstream's `InlineParametric` over a module of `kgen.generator`s for
-  the calls that bind nothing: callees first along always-inline calls, it
+  the calls that bind nothing or their callee's own compile-time
+  parameters: callees first along always-inline calls, it
   walks each caller as MIR's `inline_in_block` does (regions first, a
   `comptime for`'s binder in scope over its body, a splice resuming at its
   scope), admits a callee by the generator's price, decides what a call
@@ -2862,13 +2863,27 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `kgen.call` (`method_calls::method_as_call`, restored when the call
   stays) and never a `kgen.call_indirect`, splices with
   `inlining_utils::inline_region` in `Splicing::Generator` mode, numbered
-  past MIR's count of each callee's registers, and then sweeps the caller
+  past MIR's count of each callee's registers, a call binding its callee's
+  own parameters from the callee's instance
+  (`instantiation::{instance, Instanced}`: the generator cloned and the
+  binding, `mojito_mir::mir::instantiation::Instantiation`, replaced
+  through every value type and attribute of the clone, as upstream's
+  `AttrTypeReplacer`, then the binding's reads,
+  `mojito_mir::mir::instantiation::{record_selecting_bound,
+  fold_parameter_constant, closed_comptime_condition,
+  forget_spelled_bound, adopt_callee_binders_of}`, as op rewrites;
+  `inlining_utils::Instance` hands the splice the template and the
+  instance's declaration), and then sweeps the caller
   (`forward_view::erase_unread`), records its callees
   (`inlining_utils::record_lowered_callees`), makes each resolved method
   call its method's `kgen.call` (`method_calls::concretize_callee`), and
   folds each single-exit scope (`simplify_cf::fold_inlined_scopes`); each
   call it keeps that MIR's copy might splice is recorded as an `Unported`
-  reason (`Parameters`, `FreshSplice`, `Owner`, `RemovedArguments`), and a
+  reason (`WitnessFold`, an instance MIR's binding folds a witness or
+  constructs a bound type in, checked by running
+  `construct_type_parameters`, `fold_destroy_witnesses`, and
+  `mojito_mir::mir::instantiation::fold_witnesses` on the exported
+  instance; `FreshSplice`, `Owner`, `RemovedArguments`), and a
   caller whose lifecycles MIR names again
   (`mojito_mir::mir::name_spliced_lifecycles`) too,
   `dead_argument_elimination::DeadArgumentEliminationPass` is upstream's
@@ -4560,7 +4575,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
 - A field at a symbolic index (`reflect[T].field_ref[i](s)`) is the place
   step `Proj::FieldAt` (schema 1.156, text `field_at(ct_expr(…))`), upstream's
   index-form `lit.ref.struct.ger`: `MutTypeVisitor::visit_field_step` hands
-  it to each visitor with its base type, `inline_parametric.rs` substitutes
+  it to each visitor with its base type, `mir/instantiation.rs` substitutes
   its index, the elaborator names the field per instance (`Specializer::close_property`,
   over `mono/substitute.rs:close_field_index`) (failing an index past the struct's fields), `verify/places.rs`
   wants a struct or a parameter base, `verify/concrete.rs` rejects one left,

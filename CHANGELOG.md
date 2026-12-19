@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' `inline-parametric` now splices a direct call that binds
+  its callee's own compile-time parameters, as upstream's
+  `inlineGeneratorCall` does: it clones the generator, replaces the
+  call's binding through every value type and attribute of the clone, and
+  folds the constants and `comptime if` arms the binding closes, leaving
+  every such generator of the corpus as MIR's pass does. `Instantiation`
+  and the binding's rules moved to `mojito-mir`, which both copies share.
+  No program compiles differently (R3349).
+
 - The dialects' `inline-parametric` now tries a resolved method call of a
   member taking its receiver as that member's `kgen.call`, as upstream
   emits it, and restores the method call when the splice keeps it. MIR's

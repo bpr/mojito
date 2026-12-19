@@ -1,6 +1,8 @@
-//! `inline-parametric`: upstream's `InlineParametric`, which opens the
-//! second round of its pre-elaboration pipeline, over a module's
-//! `kgen.generator` ops, for the calls that bind nothing of their callee.
+//! `inline-parametric`: upstream's `InlineParametric` over `kgen.generator`s.
+//!
+//! It opens the second round of upstream's pre-elaboration pipeline, and
+//! splices the calls that bind nothing of their callee or bind its own
+//! compile-time parameters.
 //!
 //! - **The walk** is the call graph's strongly connected components
 //!   bottom-up (`mojito_mir::mir::call_graph`), along the calls of
@@ -21,6 +23,14 @@
 //!   values numbered as MIR's registers are: past MIR's count of each
 //!   callee's registers, which this walk keeps for each function it
 //!   rewrites.
+//! - **A direct `kgen.call` binding its callee's own compile-time
+//!   parameters is spliced from the callee's instance**, as upstream's
+//!   `inlineGeneratorCall` splices one: the generator cloned, the call's
+//!   binding replaced through the clone and its reads run
+//!   ([`instance`]), the instance spliced in the call's place, typed by
+//!   its declaration and binding each operand as the generator takes it,
+//!   and then erased. A binding the substitution cannot close keeps the
+//!   call, as MIR's does.
 //! - **A resolved `mojito.call_method` is tried as the `kgen.call` of its
 //!   member** upstream emits for it, the receiver operand 0
 //!   ([`method_as_call`]), as MIR's `direct_call` tries it: a member taking
@@ -38,12 +48,14 @@
 //!   `call_resolved_methods`), and each single-exit scope folds
 //!   ([`fold_inlined_scopes`]). MIR also names the spliced lifecycles,
 //!   which changes nothing after a splice binding nothing; a caller that
-//!   naming, or a method call this port leaves, would change is recorded
+//!   naming, or a method call this port leaves, would change, as one whose
+//!   splice made a copy of a bound type concrete, is recorded
 //!   ([`Unported::LifecycleNaming`]).
 //!
 //! Every other call stays, and the pass records why for each call MIR's
-//! copy might splice ([`Unported`]): a binding, a fresh splice's price, or
-//! a callee's removed arguments. A program's own generators alone are
+//! copy might splice ([`Unported`]): a witness fold or construction MIR's
+//! binding makes in the instance, an owner's binding, a fresh splice's
+//! price, or a callee's removed arguments. A program's own generators alone are
 //! walked: a package callee's body is MIR's package seam's until the
 //! call-graph passes read package bodies.
 
@@ -64,14 +76,15 @@ use pliron::r#type::Typed;
 use mojito_checked::declaration::InlineLevel;
 use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
 use mojito_mir::mir::instantiation::{
-    Arguments, Binding, Owner, binding_of, call_owner, owner_instance,
+    Arguments, Binding, Instantiation, Owner, binding_of, call_owner, owner_instance,
 };
 use mojito_mir::mir::splice::scoped_declaration;
 use mojito_mir::mir::{
-    MODULE_INITIALIZER, MirDeclarations, MirInstr, directly_called_method, entry_parameter_ty,
-    is_initializer, name_spliced_lifecycles, passes_receiver,
+    MODULE_INITIALIZER, MirDeclarations, MirFunctionDeclaration, MirInstr, directly_called_method,
+    entry_parameter_ty, is_initializer, name_spliced_lifecycles, passes_receiver,
 };
 use mojito_types::param_expr::ParamId;
+use mojito_types::types::TyArg;
 
 use crate::export::{body_removals, export_body, export_instruction};
 use crate::hlcf::ops::ComptimeForOp;
@@ -85,7 +98,10 @@ use crate::rewriter::{
 use crate::transforms::callees::{Callees, ProgramGraph};
 use crate::transforms::forward_view::erase_unread;
 use crate::transforms::inline_cost::inline_cost;
-use crate::transforms::inlining_utils::{Splicing, inline_region, record_lowered_callees};
+use crate::transforms::inlining_utils::{
+    Instance, Splicing, inline_region, record_lowered_callees,
+};
+use crate::transforms::instantiation::{Instanced, instance};
 use crate::transforms::method_calls::{concretize_callee, method_as_call};
 use crate::transforms::simplify_cf::fold_inlined_scopes;
 use crate::transforms::trivial_types::TrivialTypes;
@@ -148,8 +164,9 @@ impl Pass for InlineParametricPass {
 /// `docs/pliron-backend-pivot-plan.md` (W2.3) that ports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unported {
-    /// A callee whose own compile-time parameters the call binds.
-    Parameters,
+    /// A callee whose instance MIR's binding folds a witness lookup in, or
+    /// constructs a bound type in (W2.3e, R3351).
+    WitnessFold,
     /// A plain `@always_inline` callee the run already spliced into, which
     /// MIR prices with its fresh splices.
     FreshSplice,
@@ -429,6 +446,15 @@ impl Walk {
                             CallBinding::Kept => return Ok(None),
                             CallBinding::Unported(reason) => Some(reason),
                             CallBinding::Nothing => None,
+                            CallBinding::Parameters(arguments) => {
+                                let declaration = declaration.clone();
+                                return self.splice_instance(
+                                    ctx,
+                                    caller,
+                                    (call, callee_row),
+                                    (&declaration, &arguments),
+                                );
+                            }
                         }
                     }
                 }
@@ -443,11 +469,71 @@ impl Walk {
         let scope = inline_region(
             ctx,
             (call, callee),
-            splicing,
+            (splicing, None),
             (caller.next, &mut None),
             (&self.types, &self.callees),
         )?;
         Ok(scope.map(|scope| scope.scope))
+    }
+
+    /// Splice the direct call `call` of the generator at `callee_row`,
+    /// declared `declaration`, which binds its callee's own compile-time
+    /// parameters to `arguments`: the generator's instance at the binding
+    /// ([`instance`]), spliced in its place and then erased, as upstream's
+    /// `inlineGeneratorCall` splices the instance it builds. A binding the
+    /// substitution cannot close keeps the call, as MIR's does; one MIR
+    /// folds a witness in is recorded ([`Unported::WitnessFold`]).
+    fn splice_instance(
+        &mut self,
+        ctx: &mut Context,
+        caller: &mut Caller<'_>,
+        (call, callee_row): (CallOp, usize),
+        (declaration, arguments): (&MirFunctionDeclaration, &[TyArg]),
+    ) -> Result<Option<Ptr<Operation>>> {
+        let callee = self.graph.functions[callee_row].1;
+        let declarations = &self.graph.declarations;
+        let Some(mut instantiation) = Instantiation::new(
+            declaration,
+            None,
+            &Arguments {
+                compile_time: arguments,
+            },
+            (declarations, caller.name),
+        ) else {
+            return Ok(None);
+        };
+        let (op, bound) = match instance(
+            ctx,
+            callee,
+            (&mut instantiation, declaration),
+            (declarations, caller.name),
+        )? {
+            Instanced::Bound { op, declaration } => (op, declaration),
+            Instanced::Kept => return Ok(None),
+            Instanced::Deferred => {
+                self.unported
+                    .push((caller.name.to_string(), Unported::WitnessFold));
+                return Ok(None);
+            }
+        };
+        let splicing = Splicing::Generator {
+            callee_registers: self.registers(ctx, callee_row),
+        };
+        let scope = inline_region(
+            ctx,
+            (call, op),
+            (
+                splicing,
+                Some(Instance {
+                    template: callee,
+                    declaration: &bound,
+                }),
+            ),
+            (caller.next, &mut None),
+            (&self.types, &self.callees),
+        );
+        Operation::erase(op, ctx);
+        Ok(scope?.map(|scope| scope.scope))
     }
 
     /// What the call `op` of the generator `callee` named `symbol`, made in
@@ -521,7 +607,7 @@ impl Walk {
         Ok(match binding_of(declaration, applied, &arguments) {
             Binding::Nothing => CallBinding::Nothing,
             Binding::Kept => CallBinding::Kept,
-            Binding::Parameters => CallBinding::Unported(Unported::Parameters),
+            Binding::Parameters => CallBinding::Parameters(instantiated_args),
         })
     }
 
@@ -645,4 +731,7 @@ enum CallBinding {
     Kept,
     /// MIR's copy binds what this port does not.
     Unported(Unported),
+    /// The callee's own compile-time parameters, to the call's arguments:
+    /// the call is spliced from the generator's instance.
+    Parameters(Vec<TyArg>),
 }
