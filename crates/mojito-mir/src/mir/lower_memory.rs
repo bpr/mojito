@@ -34,9 +34,9 @@
 use crate::mir::{
     ConcreteMir, Const, ErrorSlot, FuncRef, LoweredMir, MirBlock, MirDeclarations, MirFunction,
     MirInstr, MirLoc, MirOp, MirPlace, MirProgram, OperandAddresses, ParameterBinding, Proj, Reg,
-    Signature, UseMode, instruction_regions, instruction_regions_mut, instruction_slots,
-    operand_addresses, parameter_bindings, passes_result_slot, place_holds_reference,
-    trim_registers,
+    Signature, UseMode, entry_parameter_ty, instruction_regions, instruction_regions_mut,
+    instruction_slots, operand_addresses, parameter_bindings, parameter_bindings_of,
+    passes_result_slot, place_holds_reference, trim_registers,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::mlir::PopOp;
@@ -262,6 +262,73 @@ pub enum EntryRebinding {
     /// the new entry register is that address, of type `pointer`, which the
     /// entry loads the old one from.
     Load { pointer: Ty },
+}
+
+/// How a call binds each parameter of `function`, named `name`, as its
+/// entry block takes it ([`entry_parameter_bindings_of`]). A body in slot
+/// form binds as the instance does ([`parameter_bindings`]).
+#[must_use]
+pub fn entry_parameter_bindings(
+    name: &str,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+) -> Vec<ParameterBinding> {
+    if !function.is_lowered() {
+        return parameter_bindings(name, function, declarations);
+    }
+    let entry_tys: Vec<Option<Ty>> = (0..function.n_params)
+        .map(|slot| {
+            function
+                .entry_regs
+                .get(slot)
+                .and_then(|reg| function.reg_types.get(&reg.0))
+                .cloned()
+        })
+        .collect();
+    entry_parameter_bindings_of(declarations.signature(name), &entry_tys, declarations)
+}
+
+/// How a call binds each entry register, typed `entry_tys`, of a body of
+/// `signature`, as the body takes it.
+///
+/// Upstream's interpreter binds each block argument of the callee's own
+/// function type. Before `lower-arg-conventions` that is the generator's
+/// form, which the pass's callee half rebinds to the instance's
+/// ([`entry_rebinding`]): an entry register that addresses a parameter the
+/// instance binds by value binds the caller's address, and one that holds
+/// a parameter the instance binds by address binds the value. Every other
+/// entry register binds as the instance does ([`parameter_bindings_of`]),
+/// so a body runs alike before and after the pass.
+#[must_use]
+pub fn entry_parameter_bindings_of(
+    signature: Signature,
+    entry_tys: &[Option<Ty>],
+    declarations: &MirDeclarations,
+) -> Vec<ParameterBinding> {
+    let params: Vec<Option<Ty>> = (0..entry_tys.len())
+        .map(|slot| {
+            signature.param_ty_with(slot, |slot| {
+                entry_tys[slot]
+                    .as_ref()
+                    .map(|ty| entry_parameter_ty(ty).clone())
+            })
+        })
+        .collect();
+    parameter_bindings_of(signature, &params, declarations)
+        .into_iter()
+        .zip(entry_tys.iter().zip(&params))
+        .map(|(binding, (entry, param))| {
+            match entry
+                .as_ref()
+                .zip(param.as_ref())
+                .and_then(|(entry, param)| entry_rebinding(entry, param, binding))
+            {
+                Some(EntryRebinding::Store { .. }) => ParameterBinding::Address,
+                Some(EntryRebinding::Load { .. }) => ParameterBinding::Value,
+                None => binding,
+            }
+        })
+        .collect()
 }
 
 /// Give each call of `function`, a lowered body, the result slot its
@@ -2135,7 +2202,58 @@ fn allocation_ops(instrs: Vec<MirInstr>, block: &MirBlock) -> Vec<MirOp> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{MirTerm, register_bound};
+    use crate::mir::{MirFunctionDeclaration, MirTerm, register_bound};
+    use mojito_ast::ast::ArgConvention;
+
+    /// The entry-form bindings of `f(x: Int)` whose parameter takes
+    /// `convention` and whose entry register is of type `entry`, beside
+    /// the instance's own.
+    fn bindings_at(
+        param: Ty,
+        convention: Option<ArgConvention>,
+        entry: Ty,
+    ) -> (Vec<ParameterBinding>, Vec<ParameterBinding>) {
+        let mut declaration =
+            MirFunctionDeclaration::positional("f", [("x".to_owned(), param)], Ty::none());
+        declaration.param_conventions[0] = convention;
+        let signature = Signature::of(Some(&declaration));
+        let declarations = MirDeclarations::default();
+        let entry_tys = [Some(entry)];
+        let params = [signature.param_ty_with(0, |_| None)];
+        (
+            entry_parameter_bindings_of(signature, &entry_tys, &declarations),
+            parameter_bindings_of(signature, &params, &declarations),
+        )
+    }
+
+    fn pointer_to(element: Ty) -> Ty {
+        Ty::kgen_pointer(element, AddressSpaceSlot::GENERIC)
+    }
+
+    #[test]
+    fn a_generator_form_entry_binds_the_callers_address() {
+        for convention in [Some(ArgConvention::Var), Some(ArgConvention::Deinit), None] {
+            let (entry, instance) = bindings_at(Ty::int(), convention, pointer_to(Ty::int()));
+            assert_eq!(entry, [ParameterBinding::Address], "{convention:?}");
+            assert_eq!(instance, [ParameterBinding::Value], "{convention:?}");
+        }
+    }
+
+    #[test]
+    fn an_instance_form_entry_binds_as_the_instance_does() {
+        for convention in [Some(ArgConvention::Var), Some(ArgConvention::Deinit), None] {
+            let (entry, instance) = bindings_at(Ty::int(), convention, Ty::int());
+            assert_eq!(entry, instance, "{convention:?}");
+            assert_eq!(entry, [ParameterBinding::Value], "{convention:?}");
+        }
+    }
+
+    #[test]
+    fn a_raw_address_parameter_is_its_own_entry() {
+        let (entry, instance) = bindings_at(pointer_to(Ty::int()), None, pointer_to(Ty::int()));
+        assert_eq!(entry, instance);
+        assert_eq!(entry, [ParameterBinding::Value]);
+    }
 
     #[test]
     fn lowered_bodies_count_the_registers_they_name() {

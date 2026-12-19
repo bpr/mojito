@@ -42,12 +42,22 @@ fn concrete_round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
 /// concrete program: MIR's, and the dialects' of its import, each body a
 /// `kgen.func`.
 fn compare_loads_path(path: &str) -> LoadComparison {
+    compare_loads_at(path, false)
+}
+
+/// [`compare_loads_path`] over the concrete program, or over it before its
+/// final passes (`lower-arg-conventions` among them) when
+/// `before_final_passes`.
+fn compare_loads_at(path: &str, before_final_passes: bool) -> LoadComparison {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-    let concrete = compiled
-        .concrete_mir()
-        .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
+    let concrete = if before_final_passes {
+        compiled.concrete_before_final_passes()
+    } else {
+        compiled.concrete_mir()
+    }
+    .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
     let lowered = mojito::mir::lower_memory(concrete.program.clone())
         .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
     let mut ctx = Context::new();
@@ -79,6 +89,26 @@ fn functions_load_from_the_dialects_as_from_mir() {
         "assets/ok/loop_result_two_breaks.mojo",
     ] {
         let comparison = compare_loads_path(path);
+        assert_eq!(comparison.differing, Vec::new(), "{path}");
+        assert!(!comparison.alike.is_empty(), "{path}: {comparison:?}");
+    }
+}
+
+/// Both loaders bind a call as its callee's entry block takes each
+/// parameter, so they load alike an instance before `lower-arg-conventions`
+/// rebinds its entry: an owned, `deinit`, or unspelled `read` parameter the
+/// generator takes by address, and a `Pointer` value or reference operand.
+#[test]
+fn functions_load_alike_before_lower_arg_conventions() {
+    for path in [
+        "assets/ok/span_iteration.mojo",
+        "assets/ok/variant_owning_api.mojo",
+        "assets/ok/assert_statement.mojo",
+        "assets/ok/template_served_def_loan_carrying_argument.mojo",
+        "assets/ok/pointer_address_decodes_inside_storage.mojo",
+        "assets/ok/comptime_for_nested_sibling_call_instances.mojo",
+    ] {
+        let comparison = compare_loads_at(path, true);
         assert_eq!(comparison.differing, Vec::new(), "{path}");
         assert!(!comparison.alike.is_empty(), "{path}: {comparison:?}");
     }

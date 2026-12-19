@@ -80,9 +80,7 @@ use mojito_dialect::pop::simd::{
 };
 use mojito_dialect::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
 use mojito_dialect::types::{ExportContext, export_type};
-use mojito_mir::mir::{
-    Const, MirDeclarations, MirProgram, Reg, entry_parameter_ty, parameter_bindings_of,
-};
+use mojito_mir::mir::{Const, MirDeclarations, MirProgram, Reg, entry_parameter_bindings_of};
 use mojito_native_core::layout::LayoutCx;
 use mojito_native_core::target::NativeTarget;
 use mojito_types::mlir::{AtomicOp, SimdReduction};
@@ -876,18 +874,15 @@ impl FuncBody {
             .map(Reg);
         let declaration =
             export_function_declaration(ctx, params, op, &signature).map_err(refused)?;
-        let declared = mojito_mir::mir::Signature::of(declaration.as_ref());
-        let slot_tys: Vec<Option<Ty>> = (0..entry_regs.len())
-            .map(|slot| {
-                declared.param_ty_with(slot, |slot| {
-                    entry_regs
-                        .get(slot)
-                        .and_then(|reg| reg_types.get(&reg.0))
-                        .map(|ty| entry_parameter_ty(ty).clone())
-                })
-            })
+        let entry_tys: Vec<Option<Ty>> = entry_regs
+            .iter()
+            .map(|reg| reg_types.get(&reg.0).cloned())
             .collect();
-        let bindings = parameter_bindings_of(declared, &slot_tys, declarations);
+        let bindings = entry_parameter_bindings_of(
+            mojito_mir::mir::Signature::of(declaration.as_ref()),
+            &entry_tys,
+            declarations,
+        );
         Ok(Self {
             name: signature.symbol,
             op,

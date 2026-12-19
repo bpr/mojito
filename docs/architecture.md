@@ -3191,9 +3191,18 @@ upstream's pass passes a `DeinitMem` operand as an owned value; the move
 check and the inliner's
 receiver binding read a method call's and a subscript's operands as a
 call's, and the verifier compares a subscript's by-address operand by its
-referent. The VM binds each operand as the call passes it,
-a by-address one as its reference, as upstream's callee binds its
-`!lit.ref`, and reads one through only for a builtin taking values. A
+referent. The VM binds each parameter as the callee's entry block takes
+it (`mir::entry_parameter_bindings`, `entry_parameter_bindings_of`), as
+upstream's interpreter binds a function's own block arguments: before
+`lower-arg-conventions` that is the generator's form, which the pass's
+callee half rebinds to the instance's, so an instance runs alike before
+and after the pass. It binds each operand by its type against that entry
+(`machine::load::operand_form`), at a `call` and a `call.indirect` alike:
+a by-address slot binds a reference's address, and copies a value (a
+`Pointer` value among them) into the callee's storage, standing for
+upstream's `owned_in_mem` temporary; a by-value slot passed a reference
+reads its referent as the `pop.load` the caller half makes, which traps on
+an uninitialized scalar. A
 place pointer is a pointer value, distinct from a reference to the slot
 holding it, as `!kgen.pointer` is from `!lit.ref`: both are an
 address on the VM, so a reference to a pointer slot is the slot's address

@@ -27,8 +27,8 @@ mod vector;
 
 use crate::runtime::RuntimeError;
 use load::{
-    Binding, Edge, IndirectOperand, LaneSlot, LoadedFunction, LoadedProgram, Op, Operand, Part,
-    Report, Slot, Source,
+    Binding, Edge, IndirectOperand, LaneSlot, LoadedFunction, LoadedProgram, Op, Operand,
+    OperandForm, Part, Report, Slot, Source, operand_form,
 };
 use memory::{AddressSpace, AllocationKind, Held};
 use mojito_ast::ast::InfixOp;
@@ -667,13 +667,26 @@ impl VmBackend {
     fn bound(&self, operand: Operand, frame: &Frame) -> Result<Bound, RuntimeError> {
         Ok(match operand {
             Operand::Value(slot) => Bound::Bytes(frame.registers.held(slot)),
-            Operand::Referent(slot, size) => Bound::Bytes(
-                self.memory
-                    .read_held(access::address_in(&frame.registers, slot)?, size)?,
-            ),
+            Operand::Referent(slot, size, checked) => Bound::Bytes(self.referent(
+                access::address_in(&frame.registers, slot)?,
+                size,
+                checked,
+            )?),
             Operand::Address(slot) => Bound::Address(access::address_in(&frame.registers, slot)?),
             Operand::Out => Bound::Out,
         })
+    }
+
+    /// The `size` bytes at `address` a call binds to a by-value parameter
+    /// ([`Operand::Referent`]): read as a checked load, which traps on an
+    /// uninitialized scalar, when `checked`, unless a compile-time
+    /// evaluation runs, which reads them as they are held.
+    fn referent(&self, address: u64, size: usize, checked: bool) -> Result<Held, RuntimeError> {
+        if checked && self.fuel.is_none() {
+            Ok(Held::init(self.memory.read_init(address, size)?.to_vec()))
+        } else {
+            self.memory.read_held(address, size)
+        }
     }
 
     /// Free the stack allocations of `frame`, which is exiting: its slots'
@@ -818,13 +831,32 @@ impl VmBackend {
                 _ => Bound::Bytes(Held::init(address.to_le_bytes().to_vec())),
             });
         }
-        for (operand, binding) in operands.iter().zip(&bindings[captured..]) {
-            args.push(match binding {
-                Binding::Address if operand.address => {
-                    Bound::Address(access::address_in(&frame.registers, operand.slot)?)
-                }
-                _ => Bound::Bytes(frame.registers.held(operand.slot)),
-            });
+        let entries = &loaded.entries[index];
+        let params = &loaded.functions[index].params;
+        for (at, (operand, &binding)) in operands
+            .iter()
+            .zip(&bindings[captured..])
+            .enumerate()
+            .map(|(at, bound)| (captured + at, bound))
+        {
+            let size = params
+                .get(at)
+                .and_then(|param| param.register)
+                .map(|slot| slot.size);
+            let entry = entries.get(at).and_then(Option::as_ref);
+            args.push(
+                match operand_form(binding, entry, operand.ty.as_ref(), operand.slot.size, size) {
+                    OperandForm::Address => {
+                        Bound::Address(access::address_in(&frame.registers, operand.slot)?)
+                    }
+                    OperandForm::Referent { checked } => Bound::Bytes(self.referent(
+                        access::address_in(&frame.registers, operand.slot)?,
+                        size.unwrap_or(0),
+                        checked,
+                    )?),
+                    OperandForm::Value => Bound::Bytes(frame.registers.held(operand.slot)),
+                },
+            );
         }
         if out == 1 {
             args.push(Bound::Out);

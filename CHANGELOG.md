@@ -42,6 +42,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The VM now runs a concrete function as the elaborator leaves it, before
+  `lower-arg-conventions`, as upstream's interpreter runs the elaborator's
+  own instances. A call binds each parameter as the callee's entry block
+  takes it, and each operand by its type: a `Pointer` value handed to a
+  by-address parameter is copied rather than read as an address, and a
+  reference handed to a by-value one is read as a checked load, at direct
+  and indirect calls alike. No program's output changes (R3333).
+
 - The lowering through the Pliron dialects now compiles a call through a
   function value whose parameter an instance makes register-passable, such
   as a `def(element: T)` handler called at `T = Int`: the dialects'

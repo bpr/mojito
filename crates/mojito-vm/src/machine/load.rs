@@ -61,7 +61,7 @@ impl LoadedProgram {
             .functions
             .iter()
             .map(|(name, function)| {
-                mojito_mir::mir::parameter_bindings(name, function, &mir.declarations)
+                mojito_mir::mir::entry_parameter_bindings(name, function, &mir.declarations)
             })
             .collect();
         let entries = mir
@@ -760,13 +760,12 @@ pub(super) enum Source {
     Bytes(Box<[u8]>),
 }
 
-/// One operand of an indirect call: its register, and whether it holds
-/// an address, which a by-address parameter binds to the storage it
-/// addresses (any other value a by-address parameter binds is copied in).
-#[derive(Debug, Clone, Copy)]
+/// One operand of an indirect call: its register and its type, by which
+/// the call binds it once it knows its callee ([`operand_form`]).
+#[derive(Debug, Clone)]
 pub(super) struct IndirectOperand {
     pub(super) slot: Slot,
-    pub(super) address: bool,
+    pub(super) ty: Option<Ty>,
 }
 
 /// One operand of a call, as its parameter slot binds it.
@@ -775,13 +774,83 @@ pub(super) enum Operand {
     /// The bytes of a register.
     Value(Slot),
     /// The `size` bytes at the address a reference register holds: a
-    /// reference handed to a by-value aggregate parameter, which Pliron
-    /// passes as the referent's address.
-    Referent(Slot, usize),
+    /// reference handed to a by-value parameter, read as the `pop.load`
+    /// `lower-arg-conventions`' caller half makes of it, which checks that
+    /// a scalar is initialized when `checked` ([`OperandForm::Referent`]).
+    Referent(Slot, usize, bool),
     /// The address a reference register holds.
     Address(Slot),
     /// Fresh `out self` storage.
     Out,
+}
+
+/// How a call binds one operand to its callee's parameter slot
+/// ([`operand_form`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OperandForm {
+    /// The operand's own bytes: a value, which a by-address slot copies
+    /// into the callee's storage.
+    Value,
+    /// The address the operand holds, which a by-address slot binds.
+    Address,
+    /// The bytes the operand references, which a by-value slot binds; a
+    /// scalar's are read as a checked load, which traps when they are
+    /// uninitialized, when `checked`.
+    Referent { checked: bool },
+}
+
+/// How a call binds an operand of type `operand`, `operand_size` bytes, to
+/// a parameter slot its callee binds as `binding`, whose entry register is
+/// of type `entry` and `entry_size` bytes.
+///
+/// Upstream's caller passes each operand in its parameter's own form: a
+/// by-address one a reference to its storage (or to an `owned_in_mem`
+/// temporary holding a value), and a by-value one the value, which
+/// `lower-arg-conventions`' caller half loads from a reference. So a
+/// by-address slot binds a reference operand's address unless the
+/// operand is of the parameter's own type (a `Pointer` value handed to a
+/// by-address `Pointer` parameter), which it copies. A by-value slot reads
+/// through a reference operand of another size, or a `!lit.ref` handed to
+/// a parameter that is no reference or raw address (a `Pointer` one among
+/// them), and binds any other operand's bytes.
+pub(super) fn operand_form(
+    binding: Binding,
+    entry: Option<&Ty>,
+    operand: Option<&Ty>,
+    operand_size: usize,
+    entry_size: Option<usize>,
+) -> OperandForm {
+    let reference = operand.is_some_and(address);
+    match binding {
+        Binding::Value => {
+            let (Some(entry), Some(size)) = (entry, entry_size) else {
+                return OperandForm::Value;
+            };
+            let by_type = operand.is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+                && !matches!(entry.kind(), TyKind::Ref(_) | TyKind::KgenPointer { .. });
+            if reference && (size != operand_size || by_type) {
+                OperandForm::Referent {
+                    checked: scalar(entry),
+                }
+            } else {
+                OperandForm::Value
+            }
+        }
+        Binding::Address | Binding::Out => {
+            let lowered = mojito_types::types::lit_lowered_type;
+            let own_value = || {
+                entry
+                    .and_then(|entry| entry.kind().address_parts())
+                    .zip(operand)
+                    .is_some_and(|((param, _), operand)| lowered(operand) == lowered(param))
+            };
+            if reference && !own_value() {
+                OperandForm::Address
+            } else {
+                OperandForm::Value
+            }
+        }
+    }
 }
 
 /// The loading of one function.
@@ -1406,7 +1475,7 @@ impl Loader<'_> {
                 .map(|arg| {
                     Ok(IndirectOperand {
                         slot: self.slot(*arg, loaded)?,
-                        address: self.reg_type(*arg).is_some_and(address),
+                        ty: self.reg_type(*arg).cloned(),
                     })
                 })
                 .collect::<Result<_, String>>()?,
@@ -2284,50 +2353,33 @@ impl Loader<'_> {
                 .ok_or_else(|| format!(" of `{name}`, passing {}", self.described(reg)))
         };
         let entries = &self.program.entries[callee];
-        // A reference handed to a by-value parameter of no reference type
-        // binds its referent's bytes, as `lower-arg-conventions` loads it
-        // before Pliron lowers the call: the parameter's size, when the
-        // operand is such a reference.
-        let referent_size = |at: usize, arg: Reg, operand: Slot| {
-            let ty = entries.get(at)?.as_ref()?;
-            let size = self.layout.layout_of(ty).ok()?.size as usize;
-            let reference = self.reg_type(arg).is_some_and(address);
-            let by_type = self
-                .reg_type(arg)
-                .is_some_and(|reg| matches!(reg.kind(), TyKind::Ref(_)))
-                && !matches!(ty.kind(), TyKind::Ref(_))
-                && !address(ty);
-            (reference && (size != operand.size || by_type)).then_some(size)
-        };
         let mut args = args.iter();
         let operands = bindings
             .iter()
             .enumerate()
-            .map(|(at, binding)| {
-                Ok(match binding {
-                    Binding::Out => match result {
+            .map(|(at, &binding)| {
+                if binding == Binding::Out {
+                    return Ok(match result {
                         Some(slot_reg) => Operand::Address(slot(slot_reg)?),
                         None => Operand::Out,
-                    },
-                    Binding::Value => {
-                        let arg = *args.next().unwrap_or(&dest);
-                        let operand = slot(arg)?;
-                        referent_size(at, arg, operand).map_or(Operand::Value(operand), |size| {
-                            Operand::Referent(operand, size)
-                        })
-                    }
-                    // A value register bound to a by-address slot (an
-                    // owned memory-only operand, a `deinit` one) is copied
-                    // into the callee's storage, which then owns it.
-                    Binding::Address => {
-                        let arg = *args.next().unwrap_or(&dest);
-                        if self.reg_type(arg).is_some_and(address) {
-                            Operand::Address(slot(arg)?)
-                        } else {
-                            Operand::Value(slot(arg)?)
+                    });
+                }
+                let arg = *args.next().unwrap_or(&dest);
+                let operand = slot(arg)?;
+                let entry = entries.get(at).and_then(Option::as_ref);
+                let entry_size = entry
+                    .and_then(|ty| self.layout.layout_of(ty).ok())
+                    .map(|layout| layout.size as usize);
+                Ok(
+                    match operand_form(binding, entry, self.reg_type(arg), operand.size, entry_size)
+                    {
+                        OperandForm::Value => Operand::Value(operand),
+                        OperandForm::Address => Operand::Address(operand),
+                        OperandForm::Referent { checked } => {
+                            Operand::Referent(operand, entry_size.unwrap_or(0), checked)
                         }
-                    }
-                })
+                    },
+                )
             })
             .collect::<Result<Vec<_>, String>>()?;
         // A `Never` result is never written: its call does not return. An
@@ -2770,5 +2822,96 @@ fn fit(lane: Lane, shape: Shape) -> Option<Lane> {
         Lane::Float(value) if dtype.is_float() => Some(Lane::Float(dtype.round_lane(value))),
         Lane::Bool(value) if dtype == mojito_ast::ast::Dtype::Bool => Some(Lane::Bool(value)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mojito_types::origin::{Mutability, Origin, RefTy};
+    use mojito_types::symbol_ref::SymbolRef;
+    use mojito_types::types::AddressSpaceSlot;
+
+    fn pointer(element: Ty) -> Ty {
+        Ty::pointer(
+            element,
+            Origin::Static,
+            &Mutability::Immutable,
+            AddressSpaceSlot::GENERIC,
+        )
+    }
+
+    fn reference(referent: Ty) -> Ty {
+        Ty::lit_ref(RefTy {
+            referent,
+            origin: Origin::Static,
+            mutability: Mutability::Immutable,
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+    }
+
+    fn raw(element: Ty) -> Ty {
+        Ty::kgen_pointer(element, AddressSpaceSlot::GENERIC)
+    }
+
+    fn form(binding: Binding, entry: &Ty, operand: &Ty) -> OperandForm {
+        operand_form(binding, Some(entry), Some(operand), 8, Some(8))
+    }
+
+    #[test]
+    fn a_by_address_slot_copies_a_value_of_its_own_type() {
+        let ptr = pointer(Ty::int());
+        assert_eq!(
+            form(Binding::Address, &raw(ptr.clone()), &ptr),
+            OperandForm::Value
+        );
+        assert_eq!(
+            form(Binding::Address, &raw(ptr.clone()), &reference(ptr)),
+            OperandForm::Address
+        );
+        assert_eq!(
+            form(Binding::Address, &raw(Ty::int()), &Ty::int()),
+            OperandForm::Value
+        );
+    }
+
+    #[test]
+    fn a_by_value_slot_reads_through_a_reference() {
+        let ptr = pointer(Ty::int());
+        assert_eq!(
+            form(Binding::Value, &ptr, &reference(ptr.clone())),
+            OperandForm::Referent { checked: true }
+        );
+        assert_eq!(form(Binding::Value, &ptr, &ptr), OperandForm::Value);
+        assert_eq!(
+            form(Binding::Value, &Ty::int(), &reference(Ty::int())),
+            OperandForm::Referent { checked: true }
+        );
+        let holder: Ty = TyKind::Struct(SymbolRef::new("Holder"), Vec::new()).into();
+        assert_eq!(
+            form(Binding::Value, &holder, &reference(holder.clone())),
+            OperandForm::Referent { checked: false }
+        );
+    }
+
+    #[test]
+    fn a_reference_or_raw_address_slot_binds_the_reference() {
+        let referent = Ty::int();
+        assert_eq!(
+            form(
+                Binding::Value,
+                &raw(referent.clone()),
+                &reference(referent.clone())
+            ),
+            OperandForm::Value
+        );
+        assert_eq!(
+            form(
+                Binding::Value,
+                &reference(referent.clone()),
+                &reference(referent)
+            ),
+            OperandForm::Value
+        );
     }
 }

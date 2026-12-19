@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3334**.
+Next free ID: **R3335**.
 
 ## Ordered Work
 
@@ -1305,37 +1305,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3333 The VM binds a call only after `lower-arg-conventions`,
-  where upstream's interpreter binds the elaborator's own instances**
-
-  Slice W1.30c of `docs/pliron-backend-pivot-plan.md`. The VM's call
-  binding (`mojito_mir::mir::parameter_bindings_of`, read by
-  `Loader::decode_call` and `VmBackend::enter`) assumes the callee's entry
-  registers and operands are as `lower-arg-conventions` leaves them. An
-  instance before that pass passes a `read` operand and a register-passable
-  `byref` result as the elaborator spells them, which the VM misbinds.
-  Upstream's interpreter runs concrete functions straight out of the
-  elaborator (`InterpreterCache`), before `LowerArgConventions`.
-  - Probe: in `Compiler::execute_through_dialects`, run the final passes
-    with an empty `FinishPlan::body` and `optimizing: false`, then
-    `run --vm-input dialects` the chosen fixtures of
-    `target/probes/r3254/fixtures.txt`. 15 of 30 fail (2026-12-18).
-  - Probe: `span_iteration`, `variant_owning_api`, `dict_hasher_forwarding`,
-    `list_out_of_range`, `optional_deinit_assert_empty_nonempty_aborts`
-    trap with `dereference of dangling Pointer`.
-  - Probe: `assert_statement` binds a 16-byte operand to the 8-byte
-    parameter of `Optional[SourceLocation].__deinit__`.
-  - Probe: `atomic_scalar_ops`, `if_case_elif_chains_and_while_case`,
-    `reflection_source_location`, `template_method_simd_leaf`,
-    `library_snake_case_members`, `debug_assert_safe_mode_fails`,
-    `maybe_uninit_read_uninitialized` stop early or trap differently.
-  - Bind each parameter by the callee's convention as the instance
-    declares it, as upstream's interpreter does, so both forms run.
-  - Done when the probe's 30 fixtures print and trap as through MIR, and
-    `run --vm-input dialects` over the finished module still does.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
 
 - [ ] **R3331 Compile-time fragments still run exported MIR**
 
@@ -14127,6 +14096,28 @@ follow-ups the landed producer stages filed come last.
     parameter and at each call.
   - Depends on R3174.
   - Model: Fable, Not Planned.
+- [ ] **R3334 An owned argument passes by value before elaboration, where
+  upstream's caller passes it `owned_in_mem`**
+
+  Upstream's caller materializes every owned (`var`, `deinit`) argument in
+  a temporary and passes its address. `LowerArgConventions` moves it into a
+  register only after elaboration, for a register-passable type within
+  `mem-to-reg-size-limit` (`mir::owned_in_memory`'s doc).
+  - Mojito's caller passes the value until `lower-arg-conventions`' caller
+    half spills it (`mir::spilled_call_operands`). So before the pass a
+    caller and an instance still in its generator's form disagree.
+  - The VM absorbs it by copying the value into the callee's storage
+    (`VmBackend::enter`, R3333), and `inline-parametric` by
+    `EntryBinding::Stored`.
+  - Probe: 834 of 1084 sampled callee-half rebindings of
+    `lower-arg-conventions` are `var` or `deinit` (R3333's census, every 8th
+    `assets/ok` fixture with `runtime_error` and `ownership_ok`).
+  - Lever: pass an owned operand as an `owned_in_mem` temporary at every
+    call, MIR and dialects alike, beside `store_owned_in_memory_operands`.
+    The caller half then loads it back for a register-passable type within
+    the limit, as upstream's `applyValueTransform` does at a call.
+  - Depends on R3174 (the resolved conventions).
+  - Model: Fable, Planned.
 - [ ] **R3176 MIR's argument list keeps whether an argument has a default
   and no collector's name, where upstream's pog holds both**
 
