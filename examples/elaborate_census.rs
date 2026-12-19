@@ -1,5 +1,5 @@
 //! The census of the elaborator over `kgen.generator` ops
-//! (`mojito::native::elaborate`, slices W1.17 to W1.24b of
+//! (`mojito::native::elaborate`, slices W1.17 to W1.25 of
 //! `docs/pliron-backend-pivot-plan.md`).
 //!
 //! ```text
@@ -27,7 +27,13 @@
 //!   (`generator_constructs`): the ops each construct counts, the
 //!   generators holding one, and the fixtures reaching one.
 //!
-//! The Markdown tables go to stdout.
+//! A fixture `mono` fails is elaborated too, and counted by whether the
+//! elaborator fails with the same words.
+//!
+//! The Markdown tables go to stdout. With `MOJITO_CENSUS_DETAIL` set, each
+//! refusal and mismatch is also written to stderr with its detail, and with
+//! `MOJITO_CENSUS_DUMP=DIR` each mismatched instance's two texts are
+//! written to `DIR`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -201,10 +207,16 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
     let bodies = compiled.imported_package().map(|package| &package.bodies);
     let entries = mojito::mir::entry_roots(program);
     let target = NativeTarget::host();
-    let mono =
-        mojito::native::mono::specialize_importing(program, bodies, &entries, target.as_ref())
-            .map_err(|error| format!("mono: {}", first_line(&error.to_string())))?;
     let locate = |span: &_| compiled.source_point(span);
+    let mono = match mojito::native::mono::specialize_importing(
+        program,
+        bodies,
+        &entries,
+        target.as_ref(),
+    ) {
+        Ok(mono) => mono,
+        Err(error) => return Err(failed_alike(&error.to_string(), program, bodies, &locate)),
+    };
     let mut fixture = Fixture {
         instances: mono.program.functions.len(),
         ..Fixture::default()
@@ -220,7 +232,17 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
         target.as_ref(),
     )
     .map_err(|error| format!("elaborate: {}", first_line(&error.to_string())))?;
+    let detailed = std::env::var_os("MOJITO_CENSUS_DETAIL").is_some();
     for refusal in &elaborated.refusals {
+        if detailed {
+            eprintln!(
+                "\nrefused {} `{}` ({}): {}",
+                path.display(),
+                refusal.instance,
+                refusal.construct.name(),
+                refusal.detail
+            );
+        }
         if refusal.construct.owner() == "none" {
             fixture.unowned.push(format!(
                 "`{}` in `{}`: {}",
@@ -282,6 +304,9 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
             Some(_) => None,
         };
         if let Some(detail) = detail {
+            if detailed {
+                eprintln!("\nmismatch {} `{name}`: {detail}", path.display());
+            }
             fixture.mismatches.push((name, detail));
         }
     }
@@ -310,6 +335,34 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
         }
     }
     Ok(fixture)
+}
+
+/// The failure of a fixture `mono` fails with `expected`, its kind saying
+/// whether the elaborator fails with the same words.
+fn failed_alike(
+    expected: &str,
+    program: &MirProgram,
+    bodies: Option<&mojito::mir::text::package::PackageBodies>,
+    locate: &(dyn Fn(&mojito::token::SourceSpan) -> Option<mojito::mir::SourcePoint> + Sync),
+) -> String {
+    let entries = mojito::mir::entry_roots(program);
+    let target = NativeTarget::host();
+    let elaborated = context().and_then(|mut ctx| {
+        elaborate(&mut ctx, locate, program, bodies, &entries, target.as_ref())
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    });
+    match elaborated {
+        Err(found) if found == expected => {
+            format!("mono, the elaborator alike: {}", first_line(expected))
+        }
+        Err(found) => format!(
+            "mono, the elaborator otherwise: {} / elaborator: {}",
+            first_line(expected),
+            first_line(&found)
+        ),
+        Ok(()) => format!("mono, the elaborator not: {}", first_line(expected)),
+    }
 }
 
 /// How each struct instance of `structs` compares with `mono`'s
@@ -416,6 +469,12 @@ fn first_difference(
         .unwrap_or_default()
     };
     let (left, right) = (print(function), print(expected));
+    if let Some(dump) = std::env::var_os("MOJITO_CENSUS_DUMP") {
+        let dump = Path::new(&dump);
+        let _ = std::fs::create_dir_all(dump);
+        let _ = std::fs::write(dump.join(format!("{name}.elaborated.mir")), &left);
+        let _ = std::fs::write(dump.join(format!("{name}.mono.mir")), &right);
+    }
     left.lines()
         .zip(right.lines())
         .find(|(left, right)| left != right)
@@ -452,6 +511,9 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
             Outcome::Counted(fixture) => fixture,
             Outcome::Failed(error) => {
                 let kind = error.split(':').next().unwrap_or_default().to_string();
+                if std::env::var_os("MOJITO_CENSUS_DETAIL").is_some() {
+                    eprintln!("\nfailed {}: {error}", path.display());
+                }
                 *failures.entry(kind).or_default() += 1;
                 failed.push(format!("`{}`: {error}", path.display()));
                 continue;

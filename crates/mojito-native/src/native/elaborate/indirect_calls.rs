@@ -189,17 +189,19 @@ impl Instantiation<'_, '_, '_, '_> {
         let bound = self.answered(|specializer| {
             specializer.bind_indirect_call(&template, callable, contract, &facts, &receiver)
         })?;
-        let instance = match bound {
+        let (instance, reduced) = match bound {
             Err((construct, refused)) => {
                 self.refuse(construct, format!("{detail}: {refused}"));
                 return Ok(());
             }
-            Ok(KnownCallee::Bound { reduced: true, .. }) => {
-                self.refuse(Construct::CallRemovedArgument, detail);
-                return Ok(());
+            Ok(KnownCallee::Bound {
+                template,
+                instance,
+                reduced,
+            }) => (instance, reduced.then_some(template)),
+            Ok(KnownCallee::Named(symbol)) if self.specializer.names_instance(&symbol) => {
+                (symbol, None)
             }
-            Ok(KnownCallee::Bound { instance, .. }) => instance,
-            Ok(KnownCallee::Named(symbol)) if self.specializer.names_instance(&symbol) => symbol,
             Ok(KnownCallee::Named(symbol)) => {
                 self.refuse(
                     Construct::CallIndirect,
@@ -218,6 +220,9 @@ impl Instantiation<'_, '_, '_, '_> {
                 param_args: Vec::new(),
             },
         );
+        if let Some(template) = reduced {
+            self.drop_removed_call_operands(made, &template);
+        }
         if let Some(ty) = first.filter(|ty| self.specializer.spills_deinit_receiver(&instance, ty))
         {
             self.postludes.push(Postlude::DeinitReceiver(made, ty));

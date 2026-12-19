@@ -44,6 +44,26 @@ pub fn expand_by_type_copies(function: &mut MirFunction, parts: &mut dyn CopyPar
     function.body = body;
 }
 
+/// The instructions copying the register `source` of type `ty` into
+/// `dest` by its parts.
+///
+/// `None` for a copy that stays: of no `Variant` storage, of storage whose
+/// copy runs no code, or of storage an alternative of which runs code in
+/// its copy but names no constructor.
+///
+/// It is how [`expand_by_type_copies`] writes one copy naming no
+/// constructor: the `variant.is` switch over the alternatives' payload
+/// copies, every register minted in `function`.
+pub fn copy_storage_by_parts(
+    function: &mut MirFunction,
+    dest: Reg,
+    source: Reg,
+    ty: &Ty,
+    parts: &mut dyn CopyParts,
+) -> Option<Vec<MirInstr>> {
+    expand_copy(dest, Source::Reg(source), ty, function, parts)
+}
+
 /// What a copy reads: an owned register or a whole slot.
 #[derive(Clone, Copy)]
 enum Source {
@@ -80,14 +100,25 @@ fn expand_block(block: &mut MirBlock, function: &mut MirFunction, parts: &mut dy
                 continue;
             }
         };
-        match ty
-            .filter(|ty| matches!(ty.kind(), TyKind::Variant(_)) && !parts.copy_runs_no_code(ty))
-            .and_then(|ty| copy_variant(dest, source, &ty, function, parts))
-        {
+        match ty.and_then(|ty| expand_copy(dest, source, &ty, function, parts)) {
             Some(expansion) => block.instrs.extend(instruction.replacing(expansion)),
             None => block.instrs.push(instruction),
         }
     }
+}
+
+/// [`copy_storage_by_parts`] of a register or a slot.
+fn expand_copy(
+    dest: Reg,
+    source: Source,
+    ty: &Ty,
+    function: &mut MirFunction,
+    parts: &mut dyn CopyParts,
+) -> Option<Vec<MirInstr>> {
+    if !matches!(ty.kind(), TyKind::Variant(_)) || parts.copy_runs_no_code(ty) {
+        return None;
+    }
+    copy_variant(dest, source, ty, function, parts)
 }
 
 /// The instructions copying `source`, `Variant` storage of type `ty`, into

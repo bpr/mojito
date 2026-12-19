@@ -166,10 +166,28 @@
 //! value no op reads once they are minted is erased. Mojito makes the first
 //! call indirect where upstream never does (R3327).
 //!
+//! An instance of a generator without its unused arguments, upstream's
+//! `_REMOVED_ARG` clone, is built from that generator, imported beside the
+//! others when the program and its package hold none
+//! ([`Specializer::reduced_generator`]). Each call bound to one drops the
+//! operands its callee removed, by `mono`'s own positions
+//! (`drop_removed_call_arguments`, `drop_removed_arguments`), whether a
+//! direct, method, witness, indirect, or construction call. A copy of
+//! `Variant` storage naming no constructor is written as `mono`'s
+//! `expand_by_type_copies` writes it ([`by_parts`]).
+//!
+//! A built instance is checked as `mono` checks one it materialized, on its
+//! body exported ([`Specializer::check_instance`]): a reached atomic
+//! ordering its op refuses fails the run, and so does a finding of the
+//! verifier's concrete mode. A failure names the instance's template, as
+//! `mono`'s does.
+//!
 //! Once every instance is built, each call of an instance whose declaration
 //! passes its result in a slot is rewritten to pass one, as upstream's
 //! `LowerArgConventions` rewrites a call by its concrete callee
-//! (`lower_arg_conventions::pass_result_slot`).
+//! (`lower_arg_conventions::pass_result_slot`). A run that refuses no
+//! instance is exported whole and admitted by the verifier as `mono`'s
+//! output is ([`Specializer::verified_output`]).
 //!
 //! The whole build, the generators' module and its `Context` included,
 //! runs on the deep stack `mono` runs on ([`on_elaborator_stack`]), since
@@ -179,7 +197,9 @@ use std::collections::HashMap;
 use std::fmt;
 
 use mojito_common::token::SourceSpan;
-use mojito_dialect::export::{export_body, mir_ordered_ops, value_register};
+use mojito_dialect::export::{
+    ExportedItem, export_body, export_items, mir_ordered_ops, value_register,
+};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::hlcf::ops::{
     ComptimeForOp, ComptimeIfOp, ComptimeYieldOp, INLINED_CF_SCOPE, LoopOp, label,
@@ -338,13 +358,6 @@ pub enum Construct {
     /// indirect binding a parameter that is no origin, which no program
     /// reaches.
     CallIndirect,
-    /// A `kgen.call` of a generator without its unused arguments, whose
-    /// call drops the arguments that bound them, and that generator's
-    /// instance.
-    CallRemovedArgument,
-    /// A template whose body forwards a callee's removed arguments or
-    /// parameters.
-    CalleeRemovedForwards,
     /// A `mojito.drop_reg` of an owned value whose type names no destructor
     /// and whose death runs code, which `mono` would destroy by its parts
     /// and no corpus program reaches.
@@ -370,7 +383,7 @@ pub enum Construct {
 
 impl Construct {
     /// Every construct, in owner order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 15] = [
         Self::ParameterConstant,
         Self::SubstitutedType,
         Self::ParameterAttribute,
@@ -378,8 +391,6 @@ impl Construct {
         Self::Rebind,
         Self::MethodCallShape,
         Self::CallIndirect,
-        Self::CallRemovedArgument,
-        Self::CalleeRemovedForwards,
         Self::DropByParts,
         Self::VariantCopy,
         Self::ValueParameterRead,
@@ -403,8 +414,6 @@ impl Construct {
             Self::Rebind => "rebind",
             Self::MethodCallShape => "method-call-shape",
             Self::CallIndirect => "call-indirect",
-            Self::CallRemovedArgument => "call-removed-argument",
-            Self::CalleeRemovedForwards => "callee-removed-forwards",
             Self::GeneratorImport => "generator-import",
             Self::NotAGeneratorOp => "not-a-generator-op",
             Self::Verifier => "verifier",
@@ -418,7 +427,6 @@ impl Construct {
     /// `none` for one no generator body holds or no instance should meet.
     pub const fn owner(self) -> &'static str {
         match self {
-            Self::CallRemovedArgument | Self::CalleeRemovedForwards => "W1.25",
             Self::CallIndirect
             | Self::ParameterConstant
             | Self::DropByParts
@@ -452,7 +460,8 @@ impl fmt::Display for Construct {
 /// Every failure `mono` raises in the code the two share: an entry with
 /// no body or an unbound parameter, a member its bindings disprove, an
 /// instance past the budget, a colliding symbol, a call that does not
-/// bind.
+/// bind, an instance `mono`'s checks fail, and an output the verifier
+/// refuses, each in `mono`'s words.
 pub fn elaborate(
     ctx: &mut Context,
     locate: &(dyn Fn(&SourceSpan) -> Option<SourcePoint> + Sync),
@@ -566,6 +575,9 @@ fn elaborate_generators(
         })?;
     let module = generators.module();
     let instances = rebuild_module(ctx, module, accepted, &mut refusals);
+    if refusals.is_empty() {
+        Specializer::verified_output(concrete_program(ctx, &params, module)?)?;
+    }
     let (compile_time_output, compile_time_stderr) = specializer.compile_time_output();
     Ok(Elaborated {
         module,
@@ -621,7 +633,12 @@ fn build(
         references,
         ..
     } = instance;
-    let made = made?;
+    // A failure is the instance's, as `mono` names its template on each
+    // failure its body's substitution raises.
+    let made = made.map_err(|mut error| {
+        error.function.get_or_insert_with(|| template.clone());
+        error
+    })?;
     specializer.settle(key, made.is_some());
     match made {
         Some(op) => {
@@ -811,12 +828,24 @@ impl Instantiation<'_, '_, '_, '_> {
     /// detached `kgen.func`; `None` when it is refused, its refusals
     /// recorded.
     fn instantiate(&mut self, bindings: &Bindings) -> Result<Option<Ptr<Operation>>, MonoError> {
-        let generator = match self.shared.package {
-            Some(bodies) => self
+        let reduced = self.specializer.reduced_generator(&self.template, bindings);
+        let generator = match (&reduced, self.shared.package) {
+            (Some((function, declaration)), _) => self
                 .shared
                 .generators
-                .materialize(self.ctx, bodies, &self.template),
-            None => Ok(self.shared.generators.function(&self.template)),
+                .import_generator(
+                    self.ctx,
+                    &mojito_symbol::symbol::removed_argument_symbol(&self.template),
+                    function,
+                    declaration,
+                )
+                .map(Some),
+            (None, Some(bodies)) => {
+                self.shared
+                    .generators
+                    .materialize(self.ctx, bodies, &self.template)
+            }
+            (None, None) => Ok(self.shared.generators.function(&self.template)),
         };
         let generator = match generator {
             Ok(Some(op)) if Operation::get_op::<GeneratorOp>(op, self.ctx).is_some() => op,
@@ -838,24 +867,10 @@ impl Instantiation<'_, '_, '_, '_> {
             .attributes
             .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
             .cloned();
-        if let Some(body) = &body
-            && (!body.callee_removed_args.is_empty() || !body.callee_removed_params.is_empty())
-        {
-            self.refuse(
-                Construct::CalleeRemovedForwards,
-                "`mojito.body` lists a callee's removed arguments".to_string(),
-            );
-        }
-        if self
-            .specializer
-            .instance_removes_arguments(&self.template, bindings)
-        {
-            self.refuse(
-                Construct::CallRemovedArgument,
-                format!("`{}` without its unused arguments", self.template),
-            );
-        }
-        let declaration = match self.specializer.declaration(&self.template).cloned() {
+        let declaration = reduced
+            .map(|(_, declaration)| declaration)
+            .or_else(|| self.specializer.declaration(&self.template).cloned());
+        let declaration = match declaration {
             Some(declaration) => {
                 let (template, name) = (self.template.clone(), self.name.clone());
                 let closed = self.answered(|specializer| {
@@ -908,10 +923,30 @@ impl Instantiation<'_, '_, '_, '_> {
             self.lower_lifecycle(instance)?;
         }
         if self.refusals.is_empty() {
+            self.check(instance)?;
+        }
+        if self.refusals.is_empty() {
             Ok(Some(instance))
         } else {
             Operation::erase(instance, self.ctx);
             Ok(None)
+        }
+    }
+
+    /// Check the built `instance` as `mono` checks one it materialized
+    /// ([`Specializer::check_instance`]), on its body exported; one that
+    /// does not export is refused.
+    fn check(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
+        match export_body(self.ctx, self.params, instance) {
+            Ok((_, function, _)) => {
+                self.specializer
+                    .check_instance(&self.template, &self.name, &function)
+            }
+            Err(error) => {
+                let detail = format!("the instance does not export: {}", error.disp(self.ctx));
+                self.refuse(Construct::NotAGeneratorOp, detail);
+                Ok(())
+            }
         }
     }
 
@@ -1061,6 +1096,32 @@ impl Instantiation<'_, '_, '_, '_> {
             }
         }
         self.destroy_by_parts(&mut rewriter, by_parts)?;
+        // A copy of `Variant` storage naming no constructor whose copy runs
+        // code copies its payload by the constructor each alternative
+        // names, in MIR's order, where `mono`'s `expand_by_type_copies`
+        // does.
+        let (mut copies, named): (Vec<_>, Vec<_>) =
+            named.into_iter().partition(|(site, ty, member)| {
+                member.is_none()
+                    && matches!(ty.kind(), TyKind::Variant(_))
+                    && Operation::is_op::<ValueCopyOp>(*site, self.ctx)
+                    && !self.specializer.copy_runs_no_code(ty)
+            });
+        if !copies.is_empty() {
+            let order: HashMap<Ptr<Operation>, usize> = mir_ordered_ops(self.ctx, instance)
+                .into_iter()
+                .enumerate()
+                .map(|(position, op)| (op, position))
+                .collect();
+            copies.sort_by_key(|(site, ..)| order.get(site).copied());
+        }
+        let copies = copies
+            .into_iter()
+            .filter_map(|(site, ty, _)| {
+                Some((Operation::get_op::<ValueCopyOp>(site, self.ctx)?, ty))
+            })
+            .collect();
+        self.copy_by_parts(&mut rewriter, copies)?;
         let (drops, uses): (Vec<_>, Vec<_>) = named
             .into_iter()
             .partition(|(site, ..)| Operation::is_op::<DropRegOp>(*site, self.ctx));
@@ -1811,10 +1872,7 @@ impl Instantiation<'_, '_, '_, '_> {
                     bindings,
                     (Reg(dest), first_register),
                 )? {
-                    Some(Construction::Unbound {
-                        binding: DirectBinding::Blocked(blocker),
-                        ..
-                    }) => Closed::Blocked(blocker),
+                    Some(Construction::Blocked(blocker)) => Closed::Blocked(blocker),
                     construction => Closed::Value(construction),
                 },
             )
@@ -1833,12 +1891,7 @@ impl Instantiation<'_, '_, '_, '_> {
                     callees,
                 });
             }
-            Ok(Some(Construction::Unbound { callee, .. })) => {
-                self.refuse(
-                    Construct::CallRemovedArgument,
-                    format!("`kgen.call` of `{callee}` constructing `{ty}`"),
-                );
-            }
+            Ok(Some(Construction::Blocked(_))) => {}
         }
         Ok(())
     }
@@ -2219,14 +2272,6 @@ impl Instantiation<'_, '_, '_, '_> {
                 return Ok(());
             }
         };
-        // `mono` drops the operands a callee's removed arguments took from
-        // every direct call of it, and what computed them.
-        if self.specializer.removes_arguments(&callee.symbol) {
-            self.refuse(
-                Construct::CallRemovedArgument,
-                format!("`kgen.call` of `{}`", callee.symbol),
-            );
-        }
         // A body nested in a `comptime for`'s region is named under the
         // clone's iteration, as `mono` names each region copy's calls; any
         // other callee, a body nested in this one among them, binds under
@@ -2248,11 +2293,15 @@ impl Instantiation<'_, '_, '_, '_> {
                 format!("`kgen.call` of `{}`: {detail}", callee.symbol),
             ),
             Ok(DirectBinding::Blocked(_)) => {}
-            Ok(DirectBinding::Bound { reduced: true, .. }) => self.refuse(
-                Construct::CallRemovedArgument,
-                format!("`kgen.call` of `{}`", callee.symbol),
-            ),
-            Ok(DirectBinding::Bound { instance, .. }) => {
+            Ok(DirectBinding::Bound {
+                target,
+                instance,
+                reduced,
+            }) => {
+                if reduced {
+                    self.drop_removed_call_operands(call, &target);
+                }
+                let gap = call.gap(self.ctx).unwrap_or(gap);
                 call.set_callee(
                     self.ctx,
                     FuncSymbolAttr {
@@ -2270,6 +2319,28 @@ impl Instantiation<'_, '_, '_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Make `call`, of the generator without the unused arguments of its
+    /// template `target`, pass no operand for them, as `mono` drops them
+    /// from each call of it ([`Specializer::drop_removed_call_arguments`]),
+    /// as upstream's `RemoveUnusedParams` rewrote it. What computed them
+    /// stays, as it stays in `mono`'s instance.
+    fn drop_removed_call_operands(&self, call: CallOp, target: &str) {
+        let ctx = &*self.ctx;
+        let Some(callee) = call.callee(ctx) else {
+            return;
+        };
+        let mut positions: Vec<usize> = (0..call.arguments(ctx).len()).collect();
+        let mut dropped = self.specializer.drop_removed_call_arguments(
+            target,
+            mojito_mir::mir::CallOperands {
+                args: &mut positions,
+                spread: &mut None,
+            },
+        );
+        dropped.sort_unstable();
+        call.drop_arguments(ctx, &dropped, callee.signature);
     }
 
     /// Export what `mono`'s binding reads of a call.
@@ -2735,6 +2806,47 @@ fn rebuild_module(
         }
     }
     instances
+}
+
+/// The concrete program `module` holds once it is rebuilt, as `mono`
+/// outputs it: each instance's body and declaration, and the struct and
+/// trait declarations, importing no package. A program no instance of
+/// which is refused is the whole elaboration, which the verifier admits
+/// as it admits `mono`'s output ([`Specializer::verified_output`]).
+fn concrete_program(
+    ctx: &Context,
+    params: &ExportContext,
+    module: ModuleOp,
+) -> Result<MirProgram, MonoError> {
+    let mut program = MirProgram {
+        functions: Vec::new(),
+        declarations: MirDeclarations::default(),
+        invariant_errors: Vec::new(),
+    };
+    export_items(ctx, params, module, |item| match item {
+        ExportedItem::Body {
+            name,
+            function,
+            declaration,
+        } => {
+            program.declarations.functions.extend(declaration);
+            program.functions.push((name, *function));
+        }
+        ExportedItem::Declaration(declaration) => {
+            program.declarations.functions.push(declaration);
+        }
+        ExportedItem::Struct(declaration) => program.declarations.structs.push(declaration),
+        ExportedItem::Trait(declaration) => program.declarations.traits.push(declaration),
+    })
+    .map_err(|error| MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: format!(
+            "the elaborated program does not export: {}",
+            error.disp(ctx)
+        ),
+    })?;
+    Ok(program)
 }
 
 /// `accepted` without each instance calling one that is not in it, each

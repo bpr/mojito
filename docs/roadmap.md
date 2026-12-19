@@ -1305,32 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3249 The elaborator over `kgen.func` drops no removed argument and
-  reports a failed instance without its notes**
-
-  Slice W1.25 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of the specializer's `drop_removed_arguments`, its erased
-    slots and allocations, and `failure.rs` in
-    `crates/mojito-native/src/native/mono`.
-  - An elaboration error keeps its words, its location, and the
-    instantiation notes `mono` gives it.
-  - W1.17's census found no plain instance refused for a removed argument
-    or a forwarded one, and 800 parametric instances of a generator
-    without its unused arguments. The slice stays last.
-  - A removed argument's forwarded operand is fresh in each `comptime for`
-    clone (`mono`'s `FrameTables::dangling` in `unroll.rs`), which the
-    elaborator's unroller does not mint yet. Such instances are refused
-    as `callee-removed-forwards` today.
-  - An elaboration failure past a failing block assertion reports the
-    assertion (`failure::failed_block_assert`, called by `mono`'s
-    `elaborate_comptime_ops`).
-  - Done when no chosen fixture is refused and each failing one reports what
-    `mono` reports.
-  - Depends on R3244 (W1.20), R3317 (W1.20b), R3245 (W1.21), R3320
-    (W1.21b), R3321 (W1.21c), R3322 (W1.21d), R3323 (W1.21e), R3247
-    (W1.23), R3248 (W1.24), R3326 (W1.24b).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3250 The lowering through the dialects still imports its concrete
   program from MIR**
 
@@ -12140,13 +12114,16 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     library `len` to the `Array` value; with `field_names()` bundled, both
     arms go (found while landing R1284, 2026-11-09).
   - Probe: the elaborator over `kgen.func` refuses the construction in a
-    lifted body with no parameter and no allocation, 7 instances in
+    lifted body with no parameter and no allocation, 8 instances in
     `array_inline_storage_size.mojo`, `comptime_for_value_pack_iterator.mojo`,
+    `comptime_local_display_applications.mojo`,
     `list_reflected_fields.mojo`, and `reflection_comptime_for_served.mojo`
-    (`$comptime$names$c0`, `$comptime$main$c0`). `is_lowered_only` does
-    not flag such a body, so `mono` builds the list over variable slots,
-    which `GeneratorModule::import_ops` refuses. A `comptime for` header
-    now demands these members (found while landing R3317, 2026-12-18).
+    (`$comptime$names$c0`, `$comptime$main$c0`, `$comptime$main$c10`).
+    `is_lowered_only` does not flag such a body, so `mono` builds the list
+    over variable slots, which `GeneratorModule::import_ops` refuses. A
+    `comptime for` header now demands these members (found while landing
+    R3317, 2026-12-18). These are the only refusals left over `assets/ok`
+    (R3249, 2026-12-18).
   - Found while landing R789 (2026-10-14).
   - Depends on R324.
   - Model: Fable, Not Planned.

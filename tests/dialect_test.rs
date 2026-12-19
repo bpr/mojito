@@ -1473,15 +1473,13 @@ fn elaborates_a_plain_program_like_mono() {
     assert!(elaborated.accepted.iter().any(|name| name == "main"));
 }
 
-/// Every instance the elaborator accepts of a printing program is
-/// `mono`'s, and what it refuses it names.
+/// A printing program elaborates whole, each instance `mono`'s.
 #[test]
-fn elaborates_what_it_accepts_of_a_printing_program_like_mono() {
+fn elaborates_a_printing_program_like_mono() {
     let elaborated = elaborate_path_like_mono("assets/ok/hello_world.mojo");
-    assert!(!elaborated.refused.is_empty());
-    if elaborated.accepted.iter().any(|name| name == "main") {
-        assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
-    }
+    assert_eq!(elaborated.refused, Vec::new());
+    assert!(elaborated.accepted.iter().any(|name| name == "main"));
+    assert_eq!(elaborated.main_callees, elaborated.mono_main_callees);
 }
 
 /// A `comptime for` unrolls where the walk reaches it, its header's stubs
@@ -2069,10 +2067,8 @@ fn elaborates_collections_many_without_w1_19_refusals() {
 
 /// A reflected field-name list read whole at an `Array` is built as `mono`
 /// builds it, by the list-literal initializer over its names: the
-/// instances the construction calls are demanded and elaborate like
-/// `mono`'s, and the instance reading the list is refused for nothing of
-/// its own, only for calling the initializer, whose `comptime for` W1.20
-/// owns.
+/// instances the construction calls are demanded, and the program
+/// elaborates whole like `mono`'s.
 #[test]
 fn elaborates_a_reflected_name_list_read_whole_like_mono() {
     let elaborated = elaborate_source_like_mono(
@@ -2084,6 +2080,7 @@ fn elaborates_a_reflected_name_list_read_whole_like_mono() {
     for instance in [
         "VariadicList.__init__$mono$Vtrue$TString$V2",
         "NoneType.__init__$ov$None",
+        "count$mono$TPoint",
     ] {
         assert!(
             elaborated.accepted.iter().any(|name| name == instance),
@@ -2091,13 +2088,7 @@ fn elaborates_a_reflected_name_list_read_whole_like_mono() {
             elaborated.accepted
         );
     }
-    let reading: Vec<_> = elaborated
-        .refused
-        .iter()
-        .filter(|(_, instance)| instance == "count$mono$TPoint")
-        .map(|(construct, _)| *construct)
-        .collect();
-    assert_eq!(reading, vec!["callee-refused"], "{:?}", elaborated.refused);
+    assert_eq!(elaborated.refused, Vec::new());
 }
 
 /// A generic instance calling through a trait bound binds its witness
@@ -2278,9 +2269,7 @@ fn elaborates_generic_functions_over_scalars_like_mono() {
 
 /// The parametric instances of programs generic over scalars elaborate to
 /// `mono`'s, a value bound by a constructor's call run at compile time
-/// among them, save those calling a refused instance and the library's
-/// forwarding a callee's removed arguments (W1.25), which a spread call to
-/// `print` reaches.
+/// among them, save those calling a refused instance.
 #[test]
 fn elaborates_scalar_generic_fixtures_like_mono() {
     for path in [
@@ -2294,12 +2283,7 @@ fn elaborates_scalar_generic_fixtures_like_mono() {
             .filter(|(construct, instance)| {
                 instance.contains("$mono$")
                     && !instance.contains("__module$std")
-                    && ![
-                        "callee-refused",
-                        "application-refused",
-                        "callee-removed-forwards",
-                    ]
-                    .contains(construct)
+                    && !["callee-refused", "application-refused"].contains(construct)
             })
             .collect();
         assert_eq!(refused, Vec::<&(&str, String)>::new(), "{path}");
@@ -2390,20 +2374,89 @@ fn elaborates_compile_time_applications_like_mono() {
 
 /// A compile-time application whose fragment reaches an instance the
 /// elaborator refused refuses the use, naming the application and the
-/// instance: `g`'s condition runs `f`, whose fragment reaches `print` and,
-/// through it, a library instance W1.25 refuses.
+/// instance: `main`'s `comptime for` over a local's reflected field names
+/// runs an application whose own body keeps variable slots, which R900
+/// leaves refused.
 #[test]
 fn elaborating_refuses_an_application_reaching_a_refused_instance() {
     let compiled = Compiler::default()
-        .compile_path(Path::new("assets/ok/ctfe_method_reaches_print.mojo"))
+        .compile_path(Path::new(
+            "assets/ok/comptime_local_display_applications.mojo",
+        ))
         .expect("the fixture compiles");
     let refusals = elaborate_refusals(&compiled);
     assert!(
         refusals.iter().any(|(construct, detail)| {
             *construct == "application-refused"
-                && detail.contains("the application of `f` reaches `")
+                && detail.contains("the application of `$comptime$main$c")
                 && detail.ends_with("which is refused")
         }),
         "{refusals:?}"
     );
+}
+
+/// A call of a generator without its unused arguments, upstream's
+/// `_REMOVED_ARG` clone, drops the operands its callee removed, whether a
+/// direct, method, witness, or indirect call, and an instance of such a
+/// generator is built from it; each program elaborates whole like `mono`.
+#[test]
+fn elaborates_removed_arguments_like_mono() {
+    for path in [
+        "assets/ok/zero_sized_register_passable_argument.mojo",
+        "assets/ok/dict_keep_if_get_or_insert.mojo",
+        "assets/ok/variant_hash_dict_key.mojo",
+    ] {
+        let elaborated = elaborate_path_like_mono(path);
+        assert_eq!(elaborated.refused, Vec::new(), "{path}");
+        assert_eq!(
+            elaborated.main_callees, elaborated.mono_main_callees,
+            "{path}"
+        );
+    }
+}
+
+/// An instance `mono` fails fails the elaborator with `mono`'s words: a
+/// reached atomic ordering its op refuses, a laneless SIMD lane, a
+/// constraint or a field its bindings disprove, and an output the
+/// verifier's concrete mode refuses.
+#[test]
+fn elaborating_fails_as_mono_fails() {
+    use mojito::dialect::pliron::context::Context;
+    use mojito::native::elaborate::elaborate;
+    use mojito::native::target::NativeTarget;
+
+    for path in [
+        "assets/type_error/atomic_fence_relaxed_ordering.mojo",
+        "assets/type_error/atomic_store_acquire_ordering.mojo",
+        "assets/type_error/reflection_template_unknown_field.mojo",
+        "assets/type_error/simd_generic_width_rejected.mojo",
+        "assets/type_error/simd_lane_dtype_unsupported.mojo",
+        "assets/type_error/variant_init_with_no_match.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let program = compiled.elaborated_mir();
+        let bodies = compiled.imported_package().map(|package| &package.bodies);
+        let entries = mojito::mir::entry_roots(program);
+        let target = NativeTarget::host();
+        let expected =
+            mojito::native::mono::specialize_importing(program, bodies, &entries, target.as_ref())
+                .err()
+                .unwrap_or_else(|| panic!("{path}: mono fails"));
+        let mut ctx = Context::new();
+        mojito::dialect::register(&mut ctx).unwrap();
+        let locate = |span: &_| compiled.source_point(span);
+        let found = elaborate(
+            &mut ctx,
+            &locate,
+            program,
+            bodies,
+            &entries,
+            target.as_ref(),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{path}: the elaborator fails"));
+        assert_eq!(found.to_string(), expected.to_string(), "{path}");
+    }
 }

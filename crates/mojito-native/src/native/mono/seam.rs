@@ -18,7 +18,8 @@
 use super::gather;
 use super::method_call::ResolvedMethod;
 use super::specializer::{
-    declared_operator_receiver, erase_dropped_argument_reads, parameter_argument_regs,
+    atomic_failure, declared_operator_receiver, erase_dropped_argument_reads,
+    parameter_argument_regs, verified_output,
 };
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -69,10 +70,15 @@ pub(in crate::native) struct PendingMember {
 
 /// What binding a direct call came to ([`Specializer::bind_direct_call`]).
 pub(in crate::native) enum DirectBinding {
-    /// The call names the instance `instance`, demanded; `reduced` when it
-    /// is of the generator without the callee's unused arguments, whose
-    /// call drops the arguments that bound them.
-    Bound { instance: String, reduced: bool },
+    /// The call names the instance `instance` of the template `target`,
+    /// demanded; `reduced` when it is of the generator without the
+    /// callee's unused arguments, whose call drops the arguments that bound
+    /// them ([`Specializer::drop_removed_call_arguments`] of `target`).
+    Bound {
+        target: String,
+        instance: String,
+        reduced: bool,
+    },
     /// Binding ran a compile-time application whose fragment blocked.
     Blocked(Blocker),
 }
@@ -87,12 +93,9 @@ pub(in crate::native) enum Construction {
         fragment: Box<MirFunction>,
         callees: Vec<Option<String>>,
     },
-    /// Its call of `callee` binds as no call the elaborator makes
-    /// ([`DirectBinding`]).
-    Unbound {
-        callee: String,
-        binding: DirectBinding,
-    },
+    /// Binding one of its calls ran a compile-time application whose
+    /// fragment blocked.
+    Blocked(Blocker),
 }
 
 /// A function value named at the instances it names
@@ -155,16 +158,29 @@ pub(in crate::native) struct StorageDestroy {
     pub(in crate::native) element: Ty,
 }
 
-/// The ops `mono` writes in place of a [`StorageDestroy`]: the destroy by
-/// its parts, each part's destroy lowered to its destructor's call.
-pub(in crate::native) struct StorageDestruction {
+/// The ops `mono` writes in place of a site it writes by its parts: a
+/// [`StorageDestroy`]'s, each part's destroy lowered to its destructor's
+/// call, or a [`StorageCopy`]'s, each payload's `variant.copy` naming its
+/// copy constructor.
+pub(in crate::native) struct ByParts {
     /// The ops, as a fragment whose register count is the instance's past
     /// them.
     pub(in crate::native) fragment: Box<MirFunction>,
-    /// The destructor instance each call of the fragment makes, in
-    /// [`mojito_mir::mir::nested_instructions`]' order; each call names
-    /// that instance's template, which a body's import signs.
-    pub(in crate::native) callees: Vec<String>,
+    /// The member instance each call or `variant.copy` of the fragment
+    /// names, in [`mojito_mir::mir::nested_instructions`]' order; each
+    /// names that instance's template, which a body's import signs.
+    pub(in crate::native) members: Vec<String>,
+}
+
+/// One copy of `Variant` storage naming no constructor whose copy runs
+/// code, which `mono` writes as the copies of its alternatives' payloads
+/// (`expand_by_type_copies`), as the elaborator holds it for
+/// [`Specializer::copy_storage_by_parts`].
+pub(in crate::native) struct StorageCopy {
+    /// The register copied, and its type.
+    pub(in crate::native) source: (Reg, Ty),
+    /// The register the copy defines.
+    pub(in crate::native) dest: Reg,
 }
 
 /// Whether an operator over a `ty` operand, a reference's referent
@@ -275,23 +291,27 @@ impl Specializer<'_> {
         self.value_param_constant(receiver, field, dest).is_some()
     }
 
-    /// Whether the generator `callee` removed an unused argument, whose
-    /// operand `mono` drops from each direct call of it.
-    pub(in crate::native) fn removes_arguments(&self, callee: &str) -> bool {
-        self.functions
-            .get(callee)
-            .is_some_and(|function| !function.removed_args.is_empty())
-    }
-
-    /// Whether the instance of `template` that `bindings` carry is of the
-    /// generator without its unused arguments, upstream's `_REMOVED_ARG`
-    /// clone, whose parameters `mono` drops from the body it instantiates.
-    pub(in crate::native) fn instance_removes_arguments(
+    /// The generator the instance of `template` that `bindings` carry is
+    /// of when it is the one without its unused arguments, upstream's
+    /// `_REMOVED_ARG` clone, which the program and its package do not hold:
+    /// its body and declaration without those arguments, as `mono`
+    /// instantiates them ([`mojito_mir::mir::without_removed_arguments`]).
+    /// `None` for an instance of the full generator.
+    pub(in crate::native) fn reduced_generator(
         &self,
         template: &str,
         bindings: &Bindings,
-    ) -> bool {
-        self.reduces(template, bindings)
+    ) -> Option<(MirFunction, MirFunctionDeclaration)> {
+        if !self.reduces(template, bindings) {
+            return None;
+        }
+        let function = self.functions.get(template)?;
+        let declaration = self.declarations.get(template)?;
+        Some(mojito_mir::mir::without_removed_arguments(
+            function,
+            declaration,
+            &function.removed_args,
+        ))
     }
 
     /// The source declaration of `name`, the program's or its package's.
@@ -311,6 +331,45 @@ impl Specializer<'_> {
                 .insert(name.to_string(), self.output_function_decls.len());
             self.output_function_decls.push(declaration);
         }
+    }
+
+    /// Check `function`, the instance `name` of `template` exported, as
+    /// `mono` checks an instance it materialized: a reached atomic op whose
+    /// ordering it refuses fails the instance ([`atomic_failure`]), and so
+    /// does a finding of the verifier's concrete mode
+    /// ([`ensure_concrete_function`]).
+    ///
+    /// # Errors
+    ///
+    /// The failure `mono` raises for the instance.
+    pub(in crate::native) fn check_instance(
+        &self,
+        template: &str,
+        name: &str,
+        function: &MirFunction,
+    ) -> Result<(), MonoError> {
+        if let Some(reason) = mojito_mir::mir::nested_instructions(&function.body)
+            .into_iter()
+            .find_map(atomic_failure)
+        {
+            return Err(MonoError {
+                kind: MonoErrorKind::Instantiation,
+                ..self.error(Some(template), reason)
+            });
+        }
+        ensure_concrete_function(template, name, (function, self.instance_signature(name)))
+    }
+
+    /// Admit `program`, the elaborated program exported, as `mono` admits
+    /// its output: the verifier's concrete mode finds nothing in it.
+    ///
+    /// # Errors
+    ///
+    /// The verifier's findings, as `mono` reports them.
+    pub(in crate::native) fn verified_output(
+        program: MirProgram,
+    ) -> Result<ConcreteMir, MonoError> {
+        verified_output(program)
     }
 
     /// Declare each struct instance the signature of the instance `name` of
@@ -526,7 +585,11 @@ impl Specializer<'_> {
             })?;
             let reduced = bindings.reduced;
             let instance = this.enqueue(&target, bindings, arguments)?;
-            Ok(DirectBinding::Bound { instance, reduced })
+            Ok(DirectBinding::Bound {
+                target,
+                instance,
+                reduced,
+            })
         })?;
         Ok(match closed {
             Closed::Value(binding) => binding,
@@ -562,9 +625,11 @@ impl Specializer<'_> {
             {
                 self.bind_direct_call(owner, &generator, facts).map(Some)
             }
-            Closed::Value(Some((instance, reduced))) => {
-                Ok(Some(DirectBinding::Bound { instance, reduced }))
-            }
+            Closed::Value(Some((instance, reduced))) => Ok(Some(DirectBinding::Bound {
+                target: callee.to_string(),
+                instance,
+                reduced,
+            })),
         }
     }
 
@@ -1094,7 +1159,7 @@ impl Specializer<'_> {
         owner: &str,
         sites: &[StorageDestroy],
         first_register: u32,
-    ) -> Result<Closed<Vec<Option<StorageDestruction>>>, MonoError> {
+    ) -> Result<Closed<Vec<Option<ByParts>>>, MonoError> {
         let fragments = match self
             .closing(|this| this.expand_storage_destroys(owner, sites, first_register))?
         {
@@ -1104,7 +1169,37 @@ impl Specializer<'_> {
         Ok(Closed::Value(
             fragments
                 .into_iter()
-                .map(|fragment| fragment.map(|fragment| self.storage_destruction(fragment)))
+                .map(|fragment| fragment.map(|fragment| self.by_parts(fragment)))
+                .collect(),
+        ))
+    }
+
+    /// The ops `mono` writes in place of each copy of `sites`, in the MIR
+    /// order of an instance of `owner`
+    /// ([`mojito_mir::mir::copy_storage_by_parts`]), each alternative's
+    /// copy constructor demanded and named by its `variant.copy`; `None`
+    /// for a site one of whose alternatives names nothing, which `mono`
+    /// leaves in place. Each fragment defines the site's `dest`, and its
+    /// registers count from `first_register` in `mono`'s order.
+    ///
+    /// # Errors
+    ///
+    /// A copy constructor's binding failure, as `mono` raises it.
+    pub(in crate::native) fn copy_storage_by_parts(
+        &mut self,
+        owner: &str,
+        sites: &[StorageCopy],
+        first_register: u32,
+    ) -> Result<Closed<Vec<Option<ByParts>>>, MonoError> {
+        let fragments =
+            match self.closing(|this| this.expand_storage_copies(owner, sites, first_register))? {
+                Closed::Value(fragments) => fragments,
+                Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
+            };
+        Ok(Closed::Value(
+            fragments
+                .into_iter()
+                .map(|fragment| fragment.map(|fragment| self.by_parts(fragment)))
                 .collect(),
         ))
     }
@@ -1550,22 +1645,29 @@ impl Specializer<'_> {
     /// `fragment`, a destroy by its parts, with each call naming its
     /// destructor instance's template, as a body's import signs it, and
     /// the instances in walk order.
-    fn storage_destruction(&self, mut fragment: Box<MirFunction>) -> StorageDestruction {
-        fn retarget(block: &mut MirBlock, this: &Specializer<'_>, callees: &mut Vec<String>) {
+    fn by_parts(&self, mut fragment: Box<MirFunction>) -> ByParts {
+        fn retarget(block: &mut MirBlock, this: &Specializer<'_>, members: &mut Vec<String>) {
             for op in &mut block.instrs {
-                if let MirInstr::Call { func, .. } = &mut op.instr {
-                    let template = this.instance_template(func.0.as_str()).to_string();
-                    callees
-                        .push(std::mem::replace(&mut func.0, SymbolRef::new(template)).to_string());
+                let member = match &mut op.instr {
+                    MirInstr::Call { func, .. } => Some(&mut func.0),
+                    MirInstr::VariantCopy {
+                        constructor: Some(constructor),
+                        ..
+                    } => Some(constructor),
+                    _ => None,
+                };
+                if let Some(member) = member {
+                    let template = this.instance_template(member.as_str()).to_string();
+                    members.push(std::mem::replace(member, SymbolRef::new(template)).to_string());
                 }
                 for region in mojito_mir::mir::instruction_regions_mut(&mut op.instr) {
-                    retarget(region, this, callees);
+                    retarget(region, this, members);
                 }
             }
         }
-        let mut callees = Vec::new();
-        retarget(&mut fragment.body, self, &mut callees);
-        StorageDestruction { fragment, callees }
+        let mut members = Vec::new();
+        retarget(&mut fragment.body, self, &mut members);
+        ByParts { fragment, members }
     }
 
     fn bind_construction_calls(
@@ -1576,7 +1678,7 @@ impl Specializer<'_> {
     ) -> Result<Construction, MonoError> {
         let mut body = std::mem::take(&mut fragment.body);
         let mut callees = Vec::new();
-        let mut unbound = None;
+        let mut blocked = None;
         for op in &mut body.instrs {
             let MirInstr::Call {
                 dest,
@@ -1586,6 +1688,7 @@ impl Specializer<'_> {
                 receiver: spelled,
                 instantiated_args,
                 result,
+                spread,
                 ..
             } = &mut op.instr
             else {
@@ -1610,18 +1713,27 @@ impl Specializer<'_> {
             };
             match self.bind_direct_call(template, &func.0, &facts)? {
                 DirectBinding::Bound {
+                    target,
                     instance,
-                    reduced: false,
-                } => callees.push(Some(instance)),
-                binding => {
-                    unbound = Some((func.0.to_string(), binding));
+                    reduced,
+                } => {
+                    if reduced {
+                        self.drop_removed_call_arguments(
+                            &target,
+                            mojito_mir::mir::CallOperands { args, spread },
+                        );
+                    }
+                    callees.push(Some(instance));
+                }
+                DirectBinding::Blocked(blocker) => {
+                    blocked = Some(blocker);
                     break;
                 }
             }
         }
         fragment.body = body;
-        if let Some((callee, binding)) = unbound {
-            return Ok(Construction::Unbound { callee, binding });
+        if let Some(blocker) = blocked {
+            return Ok(Construction::Blocked(blocker));
         }
         erase_dropped_argument_reads(&mut fragment, arguments);
         Ok(Construction::Built {

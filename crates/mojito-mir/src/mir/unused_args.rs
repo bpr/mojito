@@ -444,17 +444,18 @@ pub fn erase_removed_operands(
 }
 
 /// The runtime operands of one call, with the position of
-/// the positional collector it passes.
-pub struct CallOperands<'c> {
-    pub args: &'c mut Vec<Reg>,
+/// the positional collector it passes: MIR's registers, or any other
+/// form's values of them.
+pub struct CallOperands<'c, T = Reg> {
+    pub args: &'c mut Vec<T>,
     pub spread: &'c mut Option<usize>,
 }
 
-impl CallOperands<'_> {
+impl<T> CallOperands<'_, T> {
     /// Remove the operands at the `positional` indexes, the collector's
     /// position following its operand, or leaving with it; gives the
-    /// registers removed.
-    pub fn remove(&mut self, positional: &BTreeSet<usize>) -> Vec<Reg> {
+    /// operands removed.
+    pub fn remove(&mut self, positional: &BTreeSet<usize>) -> Vec<T> {
         *self.spread = self.spread.and_then(|spread| {
             (!positional.contains(&spread)).then(|| spread - positional.range(..spread).count())
         });
@@ -464,7 +465,9 @@ impl CallOperands<'_> {
             .map(|&index| self.args.remove(index))
             .collect()
     }
+}
 
+impl CallOperands<'_> {
     /// Drop the operands at the `positional` indexes, those that bind a
     /// callee's removed slots, or, by `operands`, keep them, adding their
     /// registers to `dropped`; returns those indexes when there is one.

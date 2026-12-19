@@ -24,6 +24,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator over the Pliron dialects now builds the instances of a
+  generator without its unused arguments and drops the removed operands
+  from each call bound to one, writes a `Variant` storage copy by its
+  parts, and checks each instance and the whole output as `mono` does.
+  Over `assets/ok` 2,081 of 2,086 fixtures elaborate whole, each instance
+  exporting to `mono`'s text, and every fixture `mono` fails fails the
+  elaborator with the same words; no program runs differently (R3249).
+
 - The elaborator over the Pliron dialects now binds a call through a
   function value as `mono` does, by the code the two now share: through a
   constant or closure naming a known body it is that instance's direct

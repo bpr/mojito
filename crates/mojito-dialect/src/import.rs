@@ -433,6 +433,39 @@ impl<'a> GeneratorModule<'a> {
         Ok(op)
     }
 
+    /// The generator standing for `name`, a body the program and its
+    /// package do not hold: the module's own once imported, else
+    /// `function` declared by `declaration`, imported at the module's end,
+    /// as upstream's `RemoveUnusedParams` adds the `_REMOVED_ARG` clone of
+    /// a generator beside it.
+    ///
+    /// # Errors
+    ///
+    /// Every refusal of a body's import.
+    pub fn import_generator(
+        &mut self,
+        ctx: &mut Context,
+        name: &str,
+        function: &MirFunction,
+        declaration: &FunctionDeclaration,
+    ) -> Result<Ptr<Operation>> {
+        if let Some(op) = self.function(name) {
+            return Ok(op);
+        }
+        let op = import_function(
+            ctx,
+            self.crossing,
+            &mut self.legalizer,
+            &mut self.callees,
+            name,
+            function,
+            Some(declaration),
+        )?;
+        op.insert_at_back(self.module.get_body(ctx, 0), ctx);
+        self.symbols.insert(name.to_string(), op);
+        Ok(op)
+    }
+
     /// Import the ops of `fragment`'s body before `before`, an op of a
     /// function of the generator `name`, as a body's ops import: each
     /// value is named after the register it defines, and the body's

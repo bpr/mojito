@@ -167,14 +167,7 @@ impl<'a> Specializer<'a> {
         // Each instance keeps its runtime structured control flow, as
         // upstream's elaborator emits `hlcf`; the VM runs it, and Pliron
         // lowers it to LLVM blocks.
-        let program = ConcreteMir::verified(program).map_err(|findings| MonoError {
-            kind: MonoErrorKind::Unsupported,
-            function: None,
-            construct: format!(
-                "specialized MIR that does not verify: {}",
-                findings.join("; ")
-            ),
-        })?;
+        let program = verified_output(program)?;
         let counts = elaboration_counts(&self.instances, &self.functions, &program);
         Ok(SpecializedProgram {
             program,
@@ -285,7 +278,7 @@ impl<'a> Specializer<'a> {
 
     /// Whether `target`'s reduced generator removed its method receiver
     /// ([`MirFunction::removed_args`]), so a call of it passes none.
-    pub(super) fn removes_receiver(&self, target: &str) -> bool {
+    pub(in crate::native) fn removes_receiver(&self, target: &str) -> bool {
         self.declarations
             .get(target)
             .is_some_and(|declaration| declaration.has_receiver)
@@ -304,12 +297,12 @@ impl<'a> Specializer<'a> {
     /// its receiver, so a removed slot past the receiver binds the
     /// declaration's position one lower, and the call's collector
     /// position follows the collector's operand ([`mojito_mir::mir::CallOperands::remove`]).
-    /// It gives the operand registers the call no longer passes.
-    pub(super) fn drop_removed_arguments(
+    /// It gives the operands the call no longer passes.
+    pub(in crate::native) fn drop_removed_arguments<T>(
         &self,
         target: &str,
-        mut operands: mojito_mir::mir::CallOperands<'_>,
-    ) -> Vec<Reg> {
+        mut operands: mojito_mir::mir::CallOperands<'_, T>,
+    ) -> Vec<T> {
         let (Some(declaration), Some(function)) =
             (self.declarations.get(target), self.functions.get(target))
         else {
@@ -327,11 +320,11 @@ impl<'a> Specializer<'a> {
     /// operands that bind the parameters it removed, as
     /// [`Self::drop_removed_arguments`] does, a receiver the call passes as
     /// its operand 0 ([`mojito_mir::mir::passes_receiver`]) included.
-    pub(super) fn drop_removed_call_arguments(
+    pub(in crate::native) fn drop_removed_call_arguments<T>(
         &self,
         target: &str,
-        mut operands: mojito_mir::mir::CallOperands<'_>,
-    ) -> Vec<Reg> {
+        mut operands: mojito_mir::mir::CallOperands<'_, T>,
+    ) -> Vec<T> {
         let (Some(declaration), Some(function)) =
             (self.declarations.get(target), self.functions.get(target))
         else {
@@ -2951,9 +2944,7 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
         reached: bool,
     ) -> Result<(), MonoError> {
-        use mojito_types::mlir::AtomicOrdering;
         let MirInstr::Atomic {
-            op,
             ordering,
             failure_ordering,
             syncscope,
@@ -2971,20 +2962,7 @@ impl<'a> Specializer<'a> {
         if !reached {
             return Ok(());
         }
-        let closed = |constant: &Const| match constant {
-            Const::Value(CtValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
-            _ => None,
-        };
-        let failure = failure_ordering.as_ref().map(closed);
-        let reason = match (closed(ordering), failure) {
-            (None, _) | (_, Some(None)) => Some(format!(
-                "Invalid attribute `ordering` in property conversion: {ordering:?}"
-            )),
-            (Some(success), failure) => {
-                op.ordering_error(success, failure.flatten(), syncscope.is_some())
-            }
-        };
-        reason.map_or(Ok(()), |reason| {
+        atomic_failure(instruction).map_or(Ok(()), |reason| {
             Err(MonoError {
                 kind: MonoErrorKind::Instantiation,
                 ..self.error(Some(template), reason)
@@ -5163,6 +5141,46 @@ impl<'a> Specializer<'a> {
         parts.error.map_or(Ok(()), Err)
     }
 
+    /// The fragments [`Specializer::copy_storage_by_parts`] gives for
+    /// `sites` of an instance of `owner`, by [`Self::expand_by_type_copies`]'
+    /// per-site step.
+    #[cfg(feature = "dialect")]
+    pub(super) fn expand_storage_copies(
+        &mut self,
+        owner: &str,
+        sites: &[super::seam::StorageCopy],
+        first_register: u32,
+    ) -> Result<Vec<Option<Box<MirFunction>>>, MonoError> {
+        let mut parts = InstanceCopyParts {
+            specializer: self,
+            owner,
+            error: None,
+        };
+        let mut next = first_register;
+        let mut fragments = Vec::with_capacity(sites.len());
+        for site in sites {
+            let (source, ty) = &site.source;
+            let mut fragment = MirFunction {
+                n_regs: next,
+                reg_types: HashMap::from([(source.0, ty.clone()), (site.dest.0, ty.clone())]),
+                ..MirFunction::default()
+            };
+            let expansion = mojito_mir::mir::copy_storage_by_parts(
+                &mut fragment,
+                site.dest,
+                *source,
+                ty,
+                &mut parts,
+            );
+            next = fragment.n_regs;
+            fragments.push(expansion.map(|instrs| {
+                fragment.body.instrs = mojito_mir::mir::unlocated(instrs);
+                Box::new(fragment)
+            }));
+        }
+        parts.error.map_or(Ok(fragments), Err)
+    }
+
     /// The one `member` instance of the struct instance `ty`, `None` when it
     /// has none, or when it is a copy or move constructor keeping a
     /// parameter `ty` erased, which no generator copying or moving it
@@ -5446,6 +5464,50 @@ impl<'a> Specializer<'a> {
             kind: MonoErrorKind::Unsupported,
             function: function.map(str::to_string),
             construct: construct.into(),
+        }
+    }
+}
+
+/// `program`, the elaborated output, admitted as concrete MIR, or the
+/// verifier's findings as the elaboration's failure.
+pub(super) fn verified_output(program: MirProgram) -> Result<ConcreteMir, MonoError> {
+    ConcreteMir::verified(program).map_err(|findings| MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: format!(
+            "specialized MIR that does not verify: {}",
+            findings.join("; ")
+        ),
+    })
+}
+
+/// Why the closed atomic `instruction` fails its instance: an ordering
+/// that is no closed ordering, or one its op refuses
+/// ([`mojito_types::mlir::AtomicOp::ordering_error`]), as the pin's
+/// verifier rejects the reached op; `None` for any other instruction.
+pub(super) fn atomic_failure(instruction: &MirInstr) -> Option<String> {
+    use mojito_types::mlir::AtomicOrdering;
+    let MirInstr::Atomic {
+        op,
+        ordering,
+        failure_ordering,
+        syncscope,
+        ..
+    } = instruction
+    else {
+        return None;
+    };
+    let closed = |constant: &Const| match constant {
+        Const::Value(CtValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
+        _ => None,
+    };
+    let failure = failure_ordering.as_ref().map(closed);
+    match (closed(ordering), failure) {
+        (None, _) | (_, Some(None)) => Some(format!(
+            "Invalid attribute `ordering` in property conversion: {ordering:?}"
+        )),
+        (Some(success), failure) => {
+            op.ordering_error(success, failure.flatten(), syncscope.is_some())
         }
     }
 }

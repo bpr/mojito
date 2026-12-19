@@ -448,10 +448,6 @@ impl Instantiation<'_, '_, '_, '_> {
             }
             Ok(Some(bound)) => bound,
         };
-        if bound.reduced {
-            self.refuse(Construct::CallRemovedArgument, detail);
-            return Ok(());
-        }
         let referent = (call.adapter && bound.returns_reference)
             .then(|| {
                 let ctx = &*self.ctx;
@@ -469,16 +465,35 @@ impl Instantiation<'_, '_, '_, '_> {
                 return Ok(());
             }
         };
-        let arguments = std::iter::once(call.receiver)
-            .chain(call.arguments)
+        // The call of the generator without the method's unused arguments
+        // passes none for them, its receiver included where it removed
+        // that, as `mono`'s `method_call_as_call` drops them.
+        let mut spread = match call.spread {
+            OptionalNumber::Some(position) => Some(position as usize),
+            OptionalNumber::Absent => None,
+        };
+        let mut kept = call.arguments;
+        if bound.reduced {
+            self.specializer.drop_removed_arguments(
+                &bound.target,
+                mojito_mir::mir::CallOperands {
+                    args: &mut kept,
+                    spread: &mut spread,
+                },
+            );
+        }
+        let receiver = !(bound.reduced && self.specializer.removes_receiver(&bound.target));
+        let arguments = receiver
+            .then_some(call.receiver)
+            .into_iter()
+            .chain(kept)
             .chain(call.error_slot)
             .collect();
         // The receiver leads the member's arguments, as `mono`'s
         // `method_call_as_call` passes it, so a spread names one past it.
-        let spread = match call.spread {
-            OptionalNumber::Some(position) => OptionalNumber::Some(position + 1),
-            OptionalNumber::Absent => OptionalNumber::Absent,
-        };
+        let spread = spread.map_or(OptionalNumber::Absent, |position| {
+            OptionalNumber::Some((position + usize::from(receiver)) as u32)
+        });
         let callee = member_symbol(self.ctx, &bound.instance);
         let made = concretize_callee(self.ctx, op, callee, arguments, spread);
         self.calls.push((made, bound.instance));
@@ -599,9 +614,6 @@ impl Instantiation<'_, '_, '_, '_> {
                 .collect(),
             spelled: None,
         };
-        if self.specializer.removes_arguments(&symbol) {
-            self.refuse(Construct::CallRemovedArgument, detail.clone());
-        }
         // A nested callee's leading arguments apply its generator to the
         // instance it is declared in, which the call then binds.
         let nested = self.specializer.is_nested(&symbol);
@@ -619,13 +631,34 @@ impl Instantiation<'_, '_, '_, '_> {
         match binding {
             Err((construct, refused)) => self.refuse(construct, format!("{detail}: {refused}")),
             Ok(DirectBinding::Blocked(_)) => {}
-            Ok(DirectBinding::Bound { reduced: true, .. }) => {
-                self.refuse(Construct::CallRemovedArgument, detail);
-            }
-            Ok(DirectBinding::Bound { instance, .. }) => {
-                let arguments = call.arguments.into_iter().chain(call.error_slot).collect();
+            Ok(DirectBinding::Bound {
+                target,
+                instance,
+                reduced,
+            }) => {
+                // The direct call of the generator without the callee's
+                // unused arguments passes none for them, as `mono` drops
+                // them from the call the bound's `__call__` becomes.
+                let mut spread = match call.spread {
+                    OptionalNumber::Some(position) => Some(position as usize),
+                    OptionalNumber::Absent => None,
+                };
+                let mut arguments = call.arguments;
+                if reduced {
+                    self.specializer.drop_removed_call_arguments(
+                        &target,
+                        mojito_mir::mir::CallOperands {
+                            args: &mut arguments,
+                            spread: &mut spread,
+                        },
+                    );
+                }
+                let arguments = arguments.into_iter().chain(call.error_slot).collect();
+                let spread = spread.map_or(OptionalNumber::Absent, |position| {
+                    OptionalNumber::Some(position as u32)
+                });
                 let callee = member_symbol(self.ctx, &instance);
-                let made = concretize_callee(self.ctx, op, callee, arguments, call.spread);
+                let made = concretize_callee(self.ctx, op, callee, arguments, spread);
                 self.calls.push((made, instance));
             }
         }

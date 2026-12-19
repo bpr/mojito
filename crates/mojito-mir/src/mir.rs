@@ -108,7 +108,7 @@ pub use teardown_calls::name_teardown_destructors;
 mod destroys;
 pub use destroys::{Destroyed, StructFields, close_over_fields, destroyed_structs};
 mod by_type_copies;
-pub use by_type_copies::{CopyParts, expand_by_type_copies};
+pub use by_type_copies::{CopyParts, copy_storage_by_parts, expand_by_type_copies};
 mod by_type_drops;
 pub use by_type_drops::{DropParts, destroy_storage_by_parts, expand_by_type_drops};
 mod drop_calls;
