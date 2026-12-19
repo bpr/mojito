@@ -57,7 +57,9 @@ what `remove-unused-params` reads, the pipeline's first pass, is imported as
 generators, and each generator's unused arguments are found on its
 `kgen.generator` as MIR finds them in its body
 (`dialect_census::<pass>::<case>`,
-`mojito::dialect::transforms::unused_arguments`). An input the import
+`mojito::dialect::transforms::unused_arguments` against
+`mojito::analysis::unused_arguments_through_calls`), with each callee's
+removals at hand: the arguments the MIR pass records it removed. An input the import
 refuses, a snippet the pipeline never makes, is named in `UNIMPORTABLE`
 (`tests/mir_pass_test.rs`) until it is rewritten from a real compile
 (R3263); a listed case that imports fails.

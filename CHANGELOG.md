@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Which arguments a generator's body never uses is now answered on its
+  `kgen.generator` op with each callee's removals at hand, as upstream's
+  `RemoveUnusedParams` reads a caller after rewriting its callees' calls:
+  an argument the body only passes on to a callee's removed argument, or
+  back to itself through a self-recursive call, is no use. The answer
+  agrees with MIR's on every program generator of the corpus. No program
+  compiles differently (R3344).
+
 - Which arguments a generator's body never uses, the first question
   `remove-unused-params` asks before elaboration, is now answered on its
   `kgen.generator` op as upstream's `identifyUnusedArguments` answers it,

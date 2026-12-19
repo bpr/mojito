@@ -14,7 +14,8 @@
 //! `.expected`, and each case of the inliner's directory is priced on both
 //! copies as `dialect_price::<pass>::<case>`. Each case of the passes whose
 //! input is a generator `remove-unused-params` reads has every generator's
-//! unused arguments found on both copies as `dialect_census::<pass>::<case>`.
+//! unused arguments found on both copies, with each callee's removals at
+//! hand, as `dialect_census::<pass>::<case>`.
 //! See `tests/mir_passes/README.md`.
 
 use libtest_mimic::{Arguments, Failed, Trial};
@@ -146,7 +147,7 @@ fn functions_section(input: &[u8]) -> Option<&str> {
 /// The cases of the passes over `kgen.func`.
 mod dialect {
     use libtest_mimic::{Failed, Trial};
-    use mojito::analysis::{inline_cost, opt, pass_named};
+    use mojito::analysis::{inline_cost, opt, pass_named, unused_arguments_through_calls};
     use mojito::dialect;
     use mojito::dialect::export::export_program;
     use mojito::dialect::import::{import_concrete_program, import_program};
@@ -169,8 +170,8 @@ mod dialect {
     use mojito::mir::text::disassemble;
     use mojito::mir::{
         LoweredMir, MODULE_INITIALIZER, MirProgram, Signature as MirSignature, trim_registers,
-        unused_arguments,
     };
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
     /// The pass directories no pass over `kgen.func` answers. A pass that
@@ -463,14 +464,29 @@ mod dialect {
 
     /// Import the case at `path`, a generator program as the pass `name`
     /// reads it, and find each generator's unused arguments on its
-    /// `kgen.generator` as MIR finds them in its body (`unused_arguments`),
-    /// with no callee's removals at hand.
+    /// `kgen.generator` as MIR finds them in its body
+    /// (`unused_arguments_through_calls`), with each callee's removals at
+    /// hand: the arguments `remove-unused-params` records it removed.
     fn census_case(name: &str, path: &Path) -> Result<(), Failed> {
         let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
         let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
         let passes = super::case_passes(name, &input, mir_pass)?;
-        let program =
-            opt(&input, name, &passes[..passes.len() - 1]).map_err(|error| error.to_string())?;
+        let before = &passes[..passes.len() - 1];
+        let program = opt(&input, name, before).map_err(|error| error.to_string())?;
+        let census = pass_named("remove-unused-params").ok_or("the census pass is registered")?;
+        let recorded =
+            opt(&input, name, &[before, &[census]].concat()).map_err(|error| error.to_string())?;
+        let records: HashMap<String, Vec<u32>> = recorded
+            .functions
+            .iter()
+            .map(|(symbol, body)| (symbol.clone(), body.removed_args.clone()))
+            .collect();
+        let removals = |callee: &str| {
+            records
+                .get(callee)
+                .map(Vec::as_slice)
+                .filter(|slots| !slots.is_empty())
+        };
         let stem = path.file_stem().unwrap().to_string_lossy();
         let listed = UNIMPORTABLE.contains(&format!("{name}::{stem}").as_str());
         let ctx = &mut Context::new();
@@ -492,7 +508,10 @@ mod dialect {
             (Err(_), true) => return Ok(()),
             (imported, false) => imported?,
         };
-        let params = ExportContext::default();
+        let mut analyses = AnalysisManager::default();
+        let callees = Callees::compute(module.get_operation(), ctx, &mut analyses)
+            .map_err(|error| report(&error))?;
+        let types = TrivialTypes::new(lowered.declarations.clone());
         let mut mismatches = Vec::new();
         let ops: Vec<_> = module.get_body(ctx, 0).deref(ctx).iter(ctx).collect();
         let mut read = 0;
@@ -508,9 +527,11 @@ mod dialect {
                 continue;
             };
             read += 1;
-            let on_mir = unused_arguments(symbol, body, &lowered.declarations);
-            let on_dialects =
-                identify_unused_arguments(ctx, &params, op).map_err(|error| error.to_string());
+            let on_mir =
+                unused_arguments_through_calls(symbol, body, &lowered.declarations, &removals)
+                    .unused;
+            let on_dialects = identify_unused_arguments(ctx, op, &callees, &types, &removals)
+                .map_err(|error| error.to_string());
             if on_dialects.as_ref() != Ok(&on_mir) {
                 mismatches.push(format!(
                     "`{symbol}` leaves {on_mir:?} unused on MIR and {on_dialects:?} on the dialects"

@@ -147,26 +147,13 @@ pub fn remove_unused_params(
                 .map(|(args, _)| (target, args))
         })
         .collect();
-    // Assume each self-recursive call removed the arguments it passes as
-    // themselves, narrowing to those found unused until none drops out.
-    let mut recursive_args = self_forwarded_arguments(name, function, declarations);
-    let (mut arguments_view, mut removed_args) = loop {
-        let removals = |callee: &str| {
-            if callee == name {
-                (!recursive_args.is_empty()).then_some(recursive_args.as_slice())
-            } else {
-                argument_removals.get(callee).copied()
-            }
-        };
-        let view = without_removed_argument_forwards(function, declarations, &removals);
-        let source = view.as_ref().map_or(&*function, |(view, _)| view);
-        let removed_args = unused_arguments(name, source, declarations);
-        let kept = recursive_args.len();
-        recursive_args.retain(|slot| removed_args.contains(slot));
-        if recursive_args.len() == kept {
-            break (view, removed_args);
-        }
-    };
+    let ForwardedArguments {
+        unused: mut removed_args,
+        recursive: recursive_args,
+        view: mut arguments_view,
+    } = unused_arguments_through_calls(name, function, declarations, &|callee| {
+        argument_removals.get(callee).copied()
+    });
     // Every direct call names the clone without the arguments the
     // generator's record holds, which a call a pass made since is
     // rewritten to name too ([`clone_generator`]): the record keeps them.
@@ -314,6 +301,60 @@ pub fn remove_unused_params(
     function.removed_args = removed_args;
     function.callee_removed_args = argument_discounted;
     true
+}
+
+/// What [`unused_arguments_through_calls`] finds of a body's arguments.
+pub struct ForwardedArguments {
+    /// The arguments nothing in the body uses, ascending.
+    pub unused: Vec<VarId>,
+    /// The arguments every self-recursive call passes back at their own
+    /// position, which the body uses nowhere else.
+    pub recursive: Vec<VarId>,
+    /// The body read with each call's operands for its callee's removed
+    /// arguments gone, and the callees that discounted one; `None` when no
+    /// call drops one ([`without_removed_argument_forwards`]).
+    pub view: Option<(MirFunction, Vec<String>)>,
+}
+
+/// The arguments of `name`, the body `function`, nothing uses once its
+/// calls pass none for their callees' removed arguments.
+///
+/// It is upstream's `identifyUnusedArguments` over the body its walk
+/// callees first left: each direct call of another callee passes no
+/// operand for the arguments `removals(callee)` names.
+///
+/// A self-recursive call is assumed to remove the arguments it passes back
+/// at their own position ([`self_forwarded_arguments`]), and the
+/// assumption narrows to those found unused until none drops out, as
+/// upstream's walk reads a recursive generator (`isRecursive`).
+pub fn unused_arguments_through_calls<'a>(
+    name: &str,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+    removals: &dyn Fn(&str) -> Option<&'a [VarId]>,
+) -> ForwardedArguments {
+    let mut recursive = self_forwarded_arguments(name, function, declarations);
+    loop {
+        let callee_removals = |callee: &str| {
+            if callee == name {
+                (!recursive.is_empty()).then_some(recursive.as_slice())
+            } else {
+                removals(callee)
+            }
+        };
+        let view = without_removed_argument_forwards(function, declarations, &callee_removals);
+        let source = view.as_ref().map_or(function, |(view, _)| view);
+        let unused = unused_arguments(name, source, declarations);
+        let kept = recursive.len();
+        recursive.retain(|slot| unused.contains(slot));
+        if recursive.len() == kept {
+            return ForwardedArguments {
+                unused,
+                recursive,
+                view,
+            };
+        }
+    }
 }
 
 /// The clone of a function without its unused arguments, and the calls

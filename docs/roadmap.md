@@ -1243,32 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3344 An argument a body only passes on to a callee's removed
-  argument is still a use on the dialects**
-
-  Part of slice W2.1 of `docs/pliron-backend-pivot-plan.md`, left by R3258.
-  - `transforms::unused_arguments::identify_unused_arguments` reads a
-    `kgen.generator` with no callee's removals at hand. MIR's
-    `remove-unused-params` reads the body with each such forward gone
-    (`without_removed_argument_forwards` in
-    `crates/mojito-mir/src/mir/unused_args.rs`), as upstream rewrote the
-    callee's calls before it reached the caller.
-  - Port that discount over ops: the operands `removed_call_operands`
-    binds, through a call, a resolved method call, an operator, and a
-    subscript read or store, the forward chains erased with them, and the
-    evaluation of a default the call leaves out.
-  - Port the assumption about a self-recursive call, narrowed until it holds
-    (`self_forwarded_arguments` in
-    `crates/mojito-analysis/src/analysis/unused_params.rs`).
-  - Probe: the `forwarded_argument`, `recursive_argument`,
-    `operator_forward`, and `subscript_forward` cases of
-    `tests/mir_passes/remove-unused-params`, whose inputs the import
-    refuses today (R3263's probe), and the corpus sweep of W2.1's row in
-    the plan, with each callee's removals at hand.
-  - Done when the answer matches MIR's with each callee's removals at hand.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3345 Which compile-time parameters a generator's body reads is
   known of MIR alone**
 
