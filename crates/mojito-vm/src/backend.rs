@@ -60,7 +60,6 @@ impl Backend {
     /// of the pipeline has run over the elaborator's output: module
     /// initialization, then `main()`, each the instance `entries` maps its
     /// name to.
-    #[cfg(feature = "dialect")]
     pub fn run_module(
         &mut self,
         ctx: &mojito_dialect::pliron::context::Context,
@@ -79,7 +78,6 @@ impl Backend {
     /// # Errors
     ///
     /// A module the engine cannot load.
-    #[cfg(feature = "dialect")]
     pub fn load_fragment(
         &self,
         ctx: &mojito_dialect::pliron::context::Context,
@@ -205,7 +203,6 @@ impl ConcreteProgram {
 
     /// The fragment whose functions are `loaded`, declared by
     /// `declarations`.
-    #[cfg(feature = "dialect")]
     pub(crate) fn loaded_from(
         declarations: &MirDeclarations,
         loaded: crate::machine::LoadedFragment,
@@ -230,7 +227,6 @@ impl ConcreteProgram {
     ) -> &crate::machine::LoadedFragment {
         match &self.form {
             Form::Mir(mir) => mir.1.get_or_init(|| load(&mir.0)),
-            #[cfg(feature = "dialect")]
             Form::Loaded(loaded) => loaded,
         }
     }
@@ -246,7 +242,6 @@ enum Form {
         )>,
     ),
     /// The elaborator's `kgen.func` ops, already loaded.
-    #[cfg(feature = "dialect")]
     Loaded(Box<crate::machine::LoadedFragment>),
 }
 

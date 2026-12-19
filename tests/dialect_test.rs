@@ -240,7 +240,7 @@ fn compile_time_fragments_run_through_the_dialects_as_through_mir() {
                 "{path}"
             );
         }
-        let snippet = compiler.clone().with_snippet_module_scope();
+        let snippet = compiler.with_snippet_module_scope();
         for (source, expected) in [
             (
                 "def ask() raises -> String:\n    return input(\"q\")\n\n\
@@ -260,6 +260,28 @@ fn compile_time_fragments_run_through_the_dialects_as_through_mir() {
             let ran = run_on(VmInput::Dialects, &snippet, &compiled);
             assert!(ran.starts_with("error") && ran.contains(expected), "{ran}");
         }
+    }
+}
+
+/// At `-O0` a bracketed generic `lambda`'s callee is stored in a stack
+/// allocation and loaded back before its call; the elaborator over the
+/// dialects calls the body every store names, as `mono` does, and erases
+/// the allocation with the value.
+#[test]
+fn a_call_through_a_generic_allocation_runs_through_the_dialects() {
+    use mojito::VmInput;
+
+    let path = "assets/ok/lambda_generic_comptime.mojo";
+    for compiler in [
+        Compiler::default(),
+        Compiler::default().with_pre_elaboration(false),
+    ] {
+        let compiled = compiler
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let ran = run_on(VmInput::Dialects, &compiler, &compiled);
+        assert_eq!(ran, run_on(VmInput::Mir, &compiler, &compiled));
+        assert!(ran.starts_with("ok\n8\n15\n33\n"), "{ran}");
     }
 }
 
@@ -1295,8 +1317,10 @@ fn every_function_prices_as_on_mir() {
                 .functions
                 .iter()
                 .find(|(name, _)| *name == symbol)
-                .map(|(_, body)| body)
-                .unwrap_or_else(|| panic!("{path}: `{symbol}` has a MIR body"));
+                .map_or_else(
+                    || panic!("{path}: `{symbol}` has a MIR body"),
+                    |(_, body)| body,
+                );
             let declaration = lowered.declarations.function(&symbol);
             let on_mir = mojito::analysis::inline_cost(
                 body,
@@ -1640,8 +1664,10 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
                 .functions
                 .iter()
                 .find(|(known, _)| *known == name)
-                .map(|(_, function)| function)
-                .unwrap_or_else(|| panic!("`{name}` is one of `mono`'s instances"));
+                .map_or_else(
+                    || panic!("`{name}` is one of `mono`'s instances"),
+                    |(_, function)| function,
+                );
             assert!(
                 same_body(&function, expected),
                 "`{name}` exports to `mono`'s body"
@@ -1664,8 +1690,7 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
         .functions
         .iter()
         .find(|(name, _)| name == "main")
-        .map(|(_, function)| direct_callees(function))
-        .unwrap_or_default();
+        .map_or_default(|(_, function)| direct_callees(function));
     ElaboratedLikeMono {
         accepted,
         refused: elaborated

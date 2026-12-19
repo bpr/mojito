@@ -5,7 +5,6 @@ pub use mojito_checked::{checked, declaration};
 pub use mojito_checker::{checker, explicit_destroy};
 pub use mojito_common::{error, literal, timing, token};
 pub use mojito_comptime::comptime;
-#[cfg(feature = "pliron-dialect")]
 pub use mojito_dialect as dialect;
 pub use mojito_hir::hir;
 pub use mojito_lexer::lexer;
@@ -31,7 +30,6 @@ pub use mojito_native::native;
 pub use mojito_parser::parser;
 pub use mojito_symbol::symbol;
 pub use mojito_types::{conformance, ct, origin, param_expr, symbol_ref, types};
-#[cfg(feature = "pliron-dialect")]
 pub use mojito_vm::dialect as vm_dialect;
 pub use mojito_vm::runtime;
 

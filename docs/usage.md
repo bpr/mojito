@@ -128,14 +128,15 @@ Commands:
 | `own` | `check`, naming an ownership error's source byte range |
 | `run` | compile and execute on the register VM |
 | `emit-mir` | compile and print canonical executable MIR |
-| `emit-dialect` | compile as `emit-mir` does and print the program's Pliron dialect module, verified, its given names erased (requires the `pliron-dialect` feature; no LLVM) |
+| `emit-dialect` | compile as `emit-mir` does and print the program's Pliron dialect module, verified, its given names erased (no LLVM needed) |
 | `compile` | native-compile via the supported Pliron backend (requires the `backend-pliron` feature and LLVM 23.1) |
 | `exec` | execute a verified textual MIR artifact |
 | `opt` | load a textual MIR artifact, run each `--pass NAME` in order (verifying after each), and print the canonical artifact |
 
 `run` and `exec` instantiate every reachable generic body before execution,
-as the native backend does: the VM runs the concrete MIR the elaborator
-produces, and nothing else.
+as the native backend does: for `run` the VM runs the elaborator's
+`kgen.func` ops, and for `exec` the concrete MIR `native::mono` elaborates
+from the artifact.
 
 `FILE` is optional. Use a path, `-`, or omit it to read from standard input:
 
@@ -145,7 +146,7 @@ cargo run -- check -
 echo 'def main(): print(1)' | cargo run -- lex
 cargo run -- run assets/ok/list_and_struct.mojo
 cargo run -- emit-mir assets/ok/defines_main.mojo | cargo run -- exec -
-cargo run --features pliron-dialect -- emit-dialect assets/ok/defines_main.mojo
+cargo run -- emit-dialect assets/ok/defines_main.mojo
 ```
 
 `-D NAME[=VALUE]` (also `-DNAME=VALUE` and `--define NAME[=VALUE]`;
@@ -172,14 +173,13 @@ dialects: the elaborator's `kgen.func` ops, the rest of the concrete
 pipeline run over them; a program it cannot lower whole is refused, naming
 the first op no pass converts
 ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)).
-`backend-pliron` carries the `pliron-dialect` feature for it.
 `--native-lowering mir` (default `dialects`) takes the MIR-to-LLVM lowering
 of the concrete MIR instead.
-`run --vm-input dialects` (default `mir`), in a build with
-`pliron-dialect`, runs the elaborator's `kgen.func` ops on the VM, once
-the rest of the concrete pipeline has run over them, instead of the
-concrete MIR, and its compile-time applications run the elaborator's own
-instances, loaded by the VM, instead of `mono`'s concrete MIR fragments. `--timings` works with every command (the
+`run` executes the elaborator's `kgen.func` ops on the VM, once the rest
+of the concrete pipeline has run over them, and its compile-time
+applications run the elaborator's own instances, loaded by the VM.
+`--vm-input mir` (default `dialects`) runs `native::mono`'s concrete MIR
+and its fragments instead, until R3257. `--timings` works with every command (the
 `elaborate` counters appear only for commands that elaborate, `run` and
 `compile`): it prints one
 `timing\t<phase path>\t<inclusive µs>\t<self µs>\t<count>` record per

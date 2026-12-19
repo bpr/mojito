@@ -11,7 +11,7 @@ minor version.
 
 ## The dialect trials
 
-Built with `pliron-dialect`, the same target runs each case again through
+The same target runs each case again through
 the pass over `kgen.func` ops that stands for the directory's
 (`mojito::dialect::transforms::pass_named`), as
 `dialect_pass::<pass>::<case>`: the case is imported, verified, run, verified,
@@ -49,7 +49,7 @@ trial: its input never reaches the pass, as `mlir-opt
 the refusal.
 
 ```sh
-cargo nextest run --features backend-pliron,pliron-dialect --test mir_pass_test dialect_pass
+cargo nextest run --test mir_pass_test dialect_pass
 ```
 
 Upstream runs `eliminate-dead-symbols` over generators and again over the

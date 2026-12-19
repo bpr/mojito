@@ -25,9 +25,6 @@ cargo clippy --features backend-pliron --all-targets -- -D warnings
 echo "==> cargo clippy -p mojito-pliron --all-targets -- -D warnings"
 cargo clippy -p mojito-pliron --all-targets -- -D warnings
 
-echo "==> cargo clippy -p mojito-pliron --features dialect --all-targets -- -D warnings"
-cargo clippy -p mojito-pliron --features dialect --all-targets -- -D warnings
-
 # The pliron integration tests spawn the CLI through CARGO_BIN_EXE_mojito.
 # Link the featured binary first: cargo does not re-uplift a fresh featured
 # bin over a newer default-lane build of the same path, so a session that
@@ -48,16 +45,6 @@ cargo nextest run --no-fail-fast --features backend-pliron \
 
 echo "==> cargo nextest run -p mojito-pliron (crate unit + upstream-contract tests)"
 cargo nextest run -p mojito-pliron --no-fail-fast
-
-echo "==> cargo nextest run -p mojito-pliron --features dialect (lowering through the dialects)"
-# The `kgen_to_llvm` unit tests exist only behind the crate's `dialect`
-# feature, which no other step enables.
-cargo nextest run -p mojito-pliron --no-fail-fast --features dialect -E 'test(kgen_to_llvm)'
-
-echo "==> cargo nextest run --features pliron-dialect (dialect round-trip tests)"
-# tests/dialect_test.rs needs the root `pliron-dialect` feature; no other
-# gate step runs it.
-cargo nextest run --no-fail-fast --features pliron-dialect -E 'binary(dialect_test)'
 
 echo "==> cargo nextest run --features backend-pliron (dialect lowering tests)"
 # tests/dialect_lowering_test.rs is no `pliron_*` binary, so the pliron

@@ -8,8 +8,8 @@ criteria, and the slices. The `dialect` track of
 [`docs/roadmap.md`](../roadmap.md) schedules the slices; the census tables
 R3045 produced are in §Census.
 
-Code anchor: `crates/mojito-dialect` (`register`, `DIALECTS`), reached from
-the root only through the `pliron-dialect` feature and re-exported as
+Code anchor: `crates/mojito-dialect` (`register`, `DIALECTS`), a required,
+LLVM-free dependency of the root since R3256 (2026-12-19), re-exported as
 `mojito::dialect`.
 
 ## Why now
@@ -44,11 +44,12 @@ migration stage lands (step 5 of `docs/pliron-future.md`, the roadmap's
      literals); R3048 added `mojito-mir` and `mojito-checked`.
      `postcard` is a test-only dependency, for the encoding comparison.
    - Re-exports `pliron` (`mojito::dialect::pliron`), since its functions
-     take a Pliron `Context` and the root's `pliron-dialect` feature does
-     not enable the root's own optional `pliron` dependency.
-   - Optional: the root reaches it only through the `pliron-dialect`
-     feature, so `tests/backend_isolation_test.rs` keeps `pliron` out of the
-     default graph.
+     take a Pliron `Context` and the root's own `pliron` dependency is
+     optional, behind `backend-pliron`.
+   - Optional at first: the root reached it only through the
+     `pliron-dialect` feature, which kept `pliron` out of the default graph.
+     R3256 (2026-12-19) made it required and removed the feature;
+     `tests/backend_isolation_test.rs` now keeps LLVM alone out.
    - `mojito-pliron` comes to depend on it in step 3
      ([`dialect-lowering.md`](dialect-lowering.md), decision 1).
 2. **The shadow point is `CompiledProgram::elaborated_mir()`.**
@@ -312,7 +313,7 @@ Exit criterion 3 is **met**.
 
 ```sh
 scripts/bench-pliron-dialect inputs
-cargo build --release --features pliron-dialect --example pliron_dialect
+cargo build --release --example pliron_dialect
 scripts/bench-pliron-dialect run --bin target/release/examples/pliron_dialect --inputs target/pliron-dialect/focused-inputs.tsv --out target/pliron-dialect/focused --warmup 1 --runs 10
 scripts/bench-pliron-dialect run --bin target/release/examples/pliron_dialect --inputs target/pliron-dialect/corpus-inputs.tsv --out target/pliron-dialect/corpus --warmup 1 --runs 3 --jobs 4
 ```
@@ -328,9 +329,9 @@ R3045 counted what `elaborated_mir` holds, with `examples/dialect_census.rs`:
 
 ```text
 cargo run --release --example dialect_census -- [--jobs N] [--tsv PATH] [PATH...]
-cargo run --release --features pliron-dialect --example dialect_census -- --params --types [...]
-cargo run --release --features pliron-dialect --example dialect_census -- --regions [...]
-cargo run --release --features pliron-dialect --example dialect_census -- --calls [...]
+cargo run --release --example dialect_census -- --params --types [...]
+cargo run --release --example dialect_census -- --regions [...]
+cargo run --release --example dialect_census -- --calls [...]
 ```
 
 It compiles every `.mojo` file under the paths (by default `assets/ok` and

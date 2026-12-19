@@ -105,32 +105,18 @@ serde = { version = "1.0.228", features = ["derive"] }
 [features]
 # Pliron native backend, Mojito's supported path to LLVM and optimized native
 # binaries. Requires LLVM 23.1 (llvm-sys 231; discovery via
-# LLVM_SYS_231_PREFIX).
-# The default build must stay free of LLVM: tests/backend_isolation_test.rs
-# guards the default dependency graph. See docs/notes/pliron-stage0.md.
-# It carries `pliron-dialect`: native production lowers the elaborator's
-# `kgen.func` ops through the dialects (docs/notes/dialect-lowering.md).
+# LLVM_SYS_231_PREFIX). The default build holds `pliron` and the dialects
+# (`mojito-dialect`, LLVM-free and required: `run` executes the
+# elaborator's `kgen.func` ops) but never LLVM; this feature alone adds
+# `mojito-pliron`, `pliron-llvm`, and `llvm-sys`.
+# tests/backend_isolation_test.rs guards the default dependency graph. See
+# docs/notes/pliron-stage0.md and docs/notes/dialect-lowering.md.
 backend-pliron = [
     "dep:mojito-pliron",
     "dep:llvm-sys",
     "dep:pliron",
     "dep:object",
     "dep:sha2",
-    "pliron-dialect",
-]
-# Pliron dialects shaped like upstream's `hlcf`, `kgen`, `lit`, and `pop`
-# (crates/mojito-dialect), the step 2 shadow beside MIR. LLVM-free: it pulls
-# in `pliron` but never `pliron-llvm`, and stays out of the default graph.
-# `backend-pliron` turns it on, and with it the backend's lowering through
-# the dialects (`mojito-pliron`'s `dialect` feature), the native default. It also builds
-# the elaborator over `kgen.generator` ops (`mojito-native`'s `dialect`) and
-# the VM's loader of `kgen.func` ops (`mojito-vm`'s `dialect`).
-# See docs/notes/hlcf-dialect.md and docs/notes/dialect-lowering.md.
-pliron-dialect = [
-    "dep:mojito-dialect",
-    "mojito-pliron?/dialect",
-    "mojito-native/dialect",
-    "mojito-vm/dialect",
 ]
 
 [dependencies]
@@ -143,7 +129,7 @@ mojito-checked = { path = "crates/mojito-checked" }
 mojito-checker = { path = "crates/mojito-checker" }
 mojito-common = { path = "crates/mojito-common" }
 mojito-comptime = { path = "crates/mojito-comptime" }
-mojito-dialect = { path = "crates/mojito-dialect", optional = true }
+mojito-dialect = { path = "crates/mojito-dialect" }
 mojito-hir = { path = "crates/mojito-hir" }
 mojito-lexer = { path = "crates/mojito-lexer" }
 mojito-mir = { path = "crates/mojito-mir" }
@@ -191,19 +177,16 @@ harness = false
 
 [[test]]
 name = "dialect_test"
-required-features = ["pliron-dialect"]
 
 # The census of the elaborator over `kgen.generator` ops (R3241, W1.17 of
 # docs/pliron-backend-pivot-plan.md).
 [[example]]
 name = "elaborate_census"
-required-features = ["pliron-dialect"]
 
 # The dialect shadow's compile-time measurement (scripts/bench-pliron-dialect,
 # docs/notes/hlcf-dialect.md §Measurement).
 [[example]]
 name = "pliron_dialect"
-required-features = ["pliron-dialect"]
 
 [[test]]
 name = "pliron_backend_test"

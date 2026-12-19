@@ -191,7 +191,6 @@ impl LoadedFunction {
     }
 
     /// The index in `ops` of each block's first op, in order.
-    #[cfg(feature = "dialect")]
     pub(super) fn block_bases(&self) -> Vec<usize> {
         self.blocks.iter().map(|block| block.first).collect()
     }

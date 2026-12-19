@@ -235,7 +235,6 @@ impl CompiledProgram {
     /// When the program does not elaborate, as [`Self::concrete_mir`], and
     /// when the elaborator refuses an instance
     /// ([`crate::native::elaborate::Elaborated::whole`]).
-    #[cfg(feature = "pliron-dialect")]
     pub fn elaborate_generators(
         &self,
         ctx: &mut crate::dialect::pliron::context::Context,
@@ -252,7 +251,6 @@ impl CompiledProgram {
     /// # Errors
     ///
     /// As [`Self::elaborate_generators`].
-    #[cfg(feature = "pliron-dialect")]
     pub fn elaborate_generators_placed(
         &self,
         ctx: &mut crate::dialect::pliron::context::Context,
@@ -271,7 +269,6 @@ impl CompiledProgram {
 
     /// [`Self::elaborate_generators`], each generator placed for the reader
     /// `place` names as it is imported, when given.
-    #[cfg(feature = "pliron-dialect")]
     fn elaborate_generators_for(
         &self,
         ctx: &mut crate::dialect::pliron::context::Context,
@@ -534,13 +531,15 @@ pub struct ExecutionFailure {
 
 /// Which form of the concrete program the VM runs (`--vm-input`).
 ///
-/// The concrete MIR the driver finishes, or the elaborator's `kgen.func`
-/// ops once the rest of the pipeline has run over them, which a build with
-/// the `pliron-dialect` feature alone can run.
+/// The default is the elaborator's `kgen.func` ops once the rest of the
+/// pipeline has run over them, as upstream's interpreter runs what its
+/// elaborator built; [`Self::Mir`], the concrete MIR `native::mono`
+/// elaborates and the driver finishes, remains until the VM's MIR loader
+/// goes (R3257).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VmInput {
-    #[default]
     Mir,
+    #[default]
     Dialects,
 }
 
@@ -686,7 +685,7 @@ impl Compiler {
             std_package: None,
             pre_elaboration: None,
             exports: Vec::new(),
-            vm_input: VmInput::Mir,
+            vm_input: VmInput::default(),
             target: crate::native::target::NativeTarget::host(),
             defines: CompileTimeDefines::default(),
         }
@@ -1098,14 +1097,14 @@ impl Compiler {
         Ok(compile_time)
     }
 
-    /// Run `program` on `backend` as the elaborator's `kgen.func` ops: its
-    /// generators elaborated, each placed for the VM as it is imported,
-    /// what elaboration made placed after it
+    /// Run `program` on `backend` as the elaborator's `kgen.func` ops, the
+    /// production path ([`VmInput::Dialects`]): its generators elaborated,
+    /// each placed for the VM as it is imported, what elaboration made
+    /// placed after it
     /// ([`crate::dialect::lowering_detail::place_for_interpreter`]), the
     /// rest of the pipeline run over them
     /// ([`crate::dialect::transforms::finish::finish_concrete`]), and the
     /// module loaded and run: what its compile-time applications wrote.
-    #[cfg(feature = "pliron-dialect")]
     fn execute_through_dialects(
         program: &CompiledProgram,
         backend: &mut crate::backend::Backend,
@@ -1182,20 +1181,6 @@ impl Compiler {
         }
         .map_err(|error| compile_time.ran(backend, error))?;
         Ok(compile_time)
-    }
-
-    /// A build without the dialects has no VM input over them, so it
-    /// refuses one by name.
-    #[cfg(not(feature = "pliron-dialect"))]
-    fn execute_through_dialects(
-        _program: &CompiledProgram,
-        _backend: &mut crate::backend::Backend,
-    ) -> Result<Ran, Box<ExecutionFailure>> {
-        Err(
-            Ran::default().failed(CompilerError::Runtime(RuntimeError::Unsupported(
-                "running the dialects in a build without the `pliron-dialect` feature".to_string(),
-            ))),
-        )
     }
 
     /// Compile and execute an entry path.

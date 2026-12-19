@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3341**.
+Next free ID: **R3342**.
 
 ## Ordered Work
 
@@ -1142,7 +1142,7 @@ Step 2 of `docs/pliron-future.md`: Pliron dialects shaped like upstream's
 as a shadow beside MIR and checked by round trip. The plan is
 `/home/bpr/claude/plans/mojito/hlcf-dialect-plan.md`. The decisions and exit
 criteria are in `docs/notes/hlcf-dialect.md`, and the dialects live in the
-LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
+LLVM-free `crates/mojito-dialect`, a required dependency since R3256.
 
 The round trip needs only that MIR crosses and comes back unchanged. Where
 MIR's shape differs from upstream's, a dialect session carries the
@@ -1297,40 +1297,14 @@ entry names its slice there.
   gate.
 - Two copies of a pass exist from its port to R3263. A fix in between goes
   in both, and the cases they share catch a miss.
-- MIR stays the waist, and `docs/architecture.md`'s contract the rule, until
-  R3256.
-- R3256 waits on the owner's word for a dependency (`AGENTS.md`,
-  "Workspace Layout"). The owner deletes the bullet to approve it.
+- Since R3256 (2026-12-19) the default build holds `pliron`, never LLVM,
+  and `run` executes the elaborator's `kgen.func` ops; MIR is the
+  pre-elaboration waist (`docs/architecture.md`, "Native Backend
+  Contract").
 
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3256 The default build runs MIR, so the dialects cannot become the
-  waist**
-
-  Slice W1.32 of `docs/pliron-backend-pivot-plan.md`.
-  - This is the plan's commitment point. It makes `pliron` a required
-    dependency, and never `pliron-llvm` or `llvm-sys`.
-  - `run` takes the dialect path by default, and the `dialect` features go.
-  - `tests/backend_isolation_test.rs` then forbids LLVM alone in the default
-    graph.
-  - Rewrite invariant 5 and "Backend direction" in `AGENTS.md`, and the
-    waist contract in `docs/architecture.md`.
-  - Before switching the default, sweep the whole corpus: every fixture
-    under `assets/` and `assets/extensions/` must exit with the same status
-    and print the same output on dialect bodies as a release build of the
-    commit before this entry prints on MIR. Use release binaries, one
-    digest of status and output per fixture, as in
-    `target/probes/R2743/sweep.sh`. R3254 checked chosen fixtures alone.
-    The owner asks for this sweep. A difference is fixed in this task, or
-    the default does not switch.
-  - Done when the default build holds `pliron` and no LLVM, `run`
-    executes dialect bodies by default, and the sweep shows no difference.
-  - The owner approved `pliron` as a required dependency of the default
-    build (2026-12-18).
-  - Depends on R3254 (W1.30), R3331 (W1.30b), R3255 (W1.31).
-  - Model: Fable, Planned.
 
 - [ ] **R3257 The MIR half of the elaborator, the native lowering, and the
   VM's loader have no user left**
@@ -1343,6 +1317,13 @@ track.
     VM's MIR loader.
   - The function passes stay, since the pre-elaboration pipeline still runs
     them on MIR until W2.
+  - `exec` (`artifact::run_artifact`) still runs `mono` and
+    `Backend::run_lowered`. Before the loader goes, `exec` elaborates the
+    loaded program with `native::elaborate`, as
+    `pliron::compile_mir_through_dialects` elaborates a `&MirProgram` with
+    no package, and runs the result through `finish_concrete` and
+    `run_module`.
+  - `--vm-input mir` and `--native-lowering mir` go with them.
   - Done when nothing of them has a caller and the goldens of the kept
     passes still run.
   - Depends on R3256 (W1.32).
@@ -5504,6 +5485,31 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Off the dialect path: landing it closes no `mojito.*` gap
     (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
     out.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3341 At `-O0` a compile-time `String` built from `String(Int)`
+  binds a `StringSpan` to a `Bool` parameter**
+
+  With the pre-elaboration pipeline off, a compile-time application that
+  concatenates `String`s, one of them a `String(Int)`, stops both
+  elaborators with "in `StringSpan.__init__$ov$String`: unsupported
+  parameter expression 'parameter value' expects Bool, found
+  StringSpan[false]". At the default pipeline it runs, as at the pin.
+  - The refusal is `ParamExpr::constant_as`
+    (`crates/mojito-types/src/param_expr.rs`) given a `StringSpan` value
+    for a parameter declared `Bool`, likely `StringSpan`'s `mut`: the
+    unoptimized fragment binds a compile-time argument one place off.
+  - Probe: `MOJITO_PRE_ELABORATION=0 cargo run -- run
+    target/probes/R3256/ca/b.mojo` (`comptime s = String("size ") +
+    String(3)`, then `print(s)`; prints `size 3` without the variable).
+  - Probe: `MOJITO_PRE_ELABORATION=0 cargo run -- run
+    assets/type_error/comptime_assert_string_message.mojo` reports the
+    refusal, where the fixture's `# expect:` line wants "size 2 is too
+    small". `--vm-input mir` reports the assertion with an empty
+    message, because MIR's elaborator drops the failed message.
+  - No test runs `type_error` fixtures at `-O0`, so no gate sees it.
+  - Found while landing R3256 (2026-12-19).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -14385,10 +14391,18 @@ follow-ups the landed producer stages filed come last.
   - Probe: `mojito emit-mir assets/ok/instance_method_value.mojo` shows
     `call.indirect` through `const` registers naming `S.get` and
     `S.take`.
+  - Probe: at `-O0` a bracketed generic `lambda`'s callee is stored in a
+    `pop.stack_allocation` of a `!kgen.generator` and loaded back before
+    its `kgen.call_indirect`
+    (`MOJITO_PRE_ELABORATION=0 cargo run -- emit-dialect
+    assets/ok/lambda_generic_comptime.mojo`); upstream never spills a
+    compile-time callee.
   - Lever: lower a call through a compile-time callee as `call` with the
     callee as its attribute, then delete `bind_known_callee`,
     `callable_targets`, and `erase_folded_generic_callees` from both
-    copies.
+    copies, and the elaborator's generic-allocation lookup and erasure
+    (`callable_of`, `generic_allocation`, and `erase_allocation` in
+    `crates/mojito-native/src/native/elaborate/indirect_calls.rs`).
   - Related: R3088 (generic binding on the call), R1947 (closure
     captures), R1431 (promoted nested functions).
   - Depends on nothing.

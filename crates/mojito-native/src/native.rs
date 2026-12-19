@@ -11,7 +11,6 @@
 //! this module or in the `mojito-runtime` crate may depend on that
 //! representation — the native ABI is defined only by the types here.
 
-#[cfg(feature = "dialect")]
 pub mod elaborate;
 pub mod mangle;
 pub mod mono;

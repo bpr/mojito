@@ -50,7 +50,6 @@ impl<'a> Specializer<'a> {
             demand_stack: Vec::new(),
             evaluations: HashMap::new(),
             fragments: HashMap::new(),
-            #[cfg(feature = "dialect")]
             recorded_fragment: None,
             instance_types: HashMap::new(),
             applications: Rc::new(Applications {
@@ -83,13 +82,9 @@ impl<'a> Specializer<'a> {
             unreached_failures: HashMap::new(),
             lowered_body: false,
             nested_generators: HashMap::new(),
-            #[cfg(feature = "dialect")]
             builder: seam::Builder::Mono,
-            #[cfg(feature = "dialect")]
             blocked: None,
-            #[cfg(feature = "dialect")]
             discoveries: HashMap::new(),
-            #[cfg(feature = "dialect")]
             unroll_spent: 0,
         }
     }
@@ -1091,7 +1086,6 @@ impl<'a> Specializer<'a> {
         let mut closure = Vec::new();
         // A member the elaborator refused refuses the application once the
         // closure past it is built, as `mono` materializes all of it.
-        #[cfg(feature = "dialect")]
         let mut refused = None;
         while let Some((index, called)) = pending.pop() {
             // A lifecycle member being materialized is the struct whose
@@ -1099,7 +1093,6 @@ impl<'a> Specializer<'a> {
             if self.states[index] == InstanceState::Active && !called || !seen.insert(index) {
                 continue;
             }
-            #[cfg(feature = "dialect")]
             if let Some(application) = self.demand_stack.last().cloned()
                 && let Some(blocker) = self.closure_blocker(&application, index)
             {
@@ -1163,7 +1156,6 @@ impl<'a> Specializer<'a> {
                     .filter_map(|name| self.instance_names.get(name).map(|&member| (member, true))),
             );
         }
-        #[cfg(feature = "dialect")]
         if let Some((application, blocker)) = refused {
             return Err(self.block_on(&application, blocker));
         }
@@ -1228,7 +1220,6 @@ impl<'a> Specializer<'a> {
         key: &InstanceKey,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
-        #[cfg(feature = "dialect")]
         if self.builder == seam::Builder::Elaborator {
             return Err(self.error(
                 Some(&key.template),
@@ -2238,10 +2229,7 @@ impl<'a> Specializer<'a> {
             .join(" ");
         // The fragment the elaborator just loaded for this demand is run
         // whatever structs it declares: they are the elaboration's now.
-        #[cfg(feature = "dialect")]
         let recorded = self.recorded_fragment.as_ref() == Some(&fragment_key);
-        #[cfg(not(feature = "dialect"))]
-        let recorded = false;
         let fragment = if let Some(fragment) =
             self.fragments.get(&fragment_key).filter(|fragment| {
                 recorded
@@ -2254,7 +2242,6 @@ impl<'a> Specializer<'a> {
             // The elaborator loads the fragment from its own instances, as
             // upstream's interpreter compiles the concrete functions the
             // elaborator built.
-            #[cfg(feature = "dialect")]
             if self.builder == seam::Builder::Elaborator {
                 let closure = self.fragment_closure(template, &name, &function_values)?;
                 let request = seam::FragmentRequest {
@@ -2277,7 +2264,6 @@ impl<'a> Specializer<'a> {
             self.fragments.insert(fragment_key, Rc::clone(&fragment));
             fragment
         };
-        #[cfg(feature = "dialect")]
         if recorded {
             self.recorded_fragment = None;
         }
@@ -2470,7 +2456,6 @@ impl<'a> Specializer<'a> {
         function_values: &[String],
     ) -> Result<Vec<usize>, MonoError> {
         let index = self.instance_names[name];
-        #[cfg(feature = "dialect")]
         if self.states[index] == InstanceState::Failed
             && let Some(blocker) = self.closure_blocker(name, index)
         {
@@ -5138,7 +5123,6 @@ impl<'a> Specializer<'a> {
     /// every site's expansion first, then every fragment's destroys
     /// lowered, the registers counting from `first_register` across them.
     /// `None` for a site one of whose parts names nothing.
-    #[cfg(feature = "dialect")]
     pub(super) fn expand_storage_destroys(
         &mut self,
         owner: &str,
@@ -5205,7 +5189,6 @@ impl<'a> Specializer<'a> {
     /// The fragments [`Specializer::copy_storage_by_parts`] gives for
     /// `sites` of an instance of `owner`, by [`Self::expand_by_type_copies`]'
     /// per-site step.
-    #[cfg(feature = "dialect")]
     pub(super) fn expand_storage_copies(
         &mut self,
         owner: &str,

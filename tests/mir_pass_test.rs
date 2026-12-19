@@ -7,7 +7,7 @@
 //! with a `<case>.error` file instead expects `opt` to fail with that
 //! report, after `mlir-opt -verify-diagnostics`.
 //!
-//! With the `pliron-dialect` feature each case of a pass the dialects hold
+//! Each case of a pass the dialects hold
 //! (`mojito::dialect::transforms`) runs again over the program's `kgen.func`
 //! ops, and over its `kgen.generator` ops when upstream nests the pass on
 //! those too, as `dialect_pass::<pass>::<case>`, against the same
@@ -30,7 +30,6 @@ fn main() {
         }
         Ok(())
     })];
-    #[cfg(feature = "pliron-dialect")]
     trials.extend(dialect::trials(&cases));
     for (pass, path) in cases {
         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
@@ -143,7 +142,6 @@ fn functions_section(input: &[u8]) -> Option<&str> {
 }
 
 /// The cases of the passes over `kgen.func`.
-#[cfg(feature = "pliron-dialect")]
 mod dialect {
     use libtest_mimic::{Failed, Trial};
     use mojito::analysis::{inline_cost, opt, pass_named};
@@ -289,11 +287,12 @@ mod dialect {
             return Ok(());
         }
         let ctx = &mut Context::new();
-        dialect::register(ctx).map_err(report)?;
-        let module = import_concrete_program(ctx, &lowered, &|_| None).map_err(report)?;
+        dialect::register(ctx).map_err(|error| report(&error))?;
+        let module =
+            import_concrete_program(ctx, &lowered, &|_| None).map_err(|error| report(&error))?;
         verify(ctx, module)?;
-        let exported =
-            export_program(ctx, &ExportContext::default(), module, &|_| None).map_err(report)?;
+        let exported = export_program(ctx, &ExportContext::default(), module, &|_| None)
+            .map_err(|error| report(&error))?;
         let mut trimmed = (*lowered).clone();
         for (_, function) in &mut trimmed.functions {
             trim_registers(function);
@@ -304,8 +303,10 @@ mod dialect {
         }
         let mut analyses = AnalysisManager::default();
         let operation = module.get_operation();
-        let types = TrivialTypes::compute(operation, ctx, &mut analyses).map_err(report)?;
-        let callees = Callees::compute(operation, ctx, &mut analyses).map_err(report)?;
+        let types =
+            TrivialTypes::compute(operation, ctx, &mut analyses).map_err(|error| report(&error))?;
+        let callees =
+            Callees::compute(operation, ctx, &mut analyses).map_err(|error| report(&error))?;
         let mut mismatches = Vec::new();
         for (symbol, body) in &lowered.functions {
             if symbol == MODULE_INITIALIZER {
@@ -361,15 +362,15 @@ mod dialect {
         import: impl FnOnce(&mut Context) -> pliron::result::Result<ModuleOp>,
     ) -> Result<(), Failed> {
         let ctx = &mut Context::new();
-        dialect::register(ctx).map_err(report)?;
-        let module = import(ctx).map_err(report)?;
+        dialect::register(ctx).map_err(|error| report(&error))?;
+        let module = import(ctx).map_err(|error| report(&error))?;
         verify(ctx, module)?;
         (pass.build)(&[])
             .run(module.get_operation(), ctx, &mut AnalysisManager::default())
-            .map_err(report)?;
+            .map_err(|error| report(&error))?;
         verify(ctx, module)?;
-        let exported =
-            export_program(ctx, &ExportContext::default(), module, &|_| None).map_err(report)?;
+        let exported = export_program(ctx, &ExportContext::default(), module, &|_| None)
+            .map_err(|error| report(&error))?;
         let text = |program| disassemble(program).map_err(|error| error.to_string());
         let (exported, expected) = (text(&exported)?, text(expected)?);
         let mut lines = expected.lines().zip(exported.lines());
@@ -388,10 +389,10 @@ mod dialect {
     fn verify(ctx: &Context, module: ModuleOp) -> Result<(), Failed> {
         verify_operation(module.get_operation(), ctx)
             .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
-            .map_err(report)
+            .map_err(|error| report(&error))
     }
 
-    fn report(error: Error) -> Failed {
+    fn report(error: &Error) -> Failed {
         Failed::from(error.to_string())
     }
 }

@@ -58,7 +58,7 @@ cite them.
    criteria, and slices are in
    [`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md), its slices in the
    roadmap's `dialect` track, and its code in the LLVM-free
-   `crates/mojito-dialect` (feature `pliron-dialect`), which registers the
+   `crates/mojito-dialect` (a required dependency since R3256), which registers the
    `hlcf`, `kgen`, `lit`, `pop`, `interp`, and `mojito` dialects. A program's
    module, its `kgen.generator` bodies, their declarations, and
    `hlcf.return` round-trip; every other form is refused naming its slice

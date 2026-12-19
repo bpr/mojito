@@ -211,13 +211,10 @@ mod try_flow;
 mod types;
 mod variants;
 
-#[cfg(feature = "dialect")]
 pub use atomics::{
     atomic_element, closed_ordering, llvm_ordering, rmw_kind, scalar_bytes, sync_scope,
 };
-#[cfg(feature = "dialect")]
 pub use calls::contract_target_disagreement;
-#[cfg(feature = "dialect")]
 pub use externs::{c_function_type, c_result_signed};
 pub use module_env::*;
 pub use support::*;

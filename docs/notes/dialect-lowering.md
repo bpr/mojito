@@ -61,9 +61,9 @@ lowering.
      `mojito-pliron` in the crate order, so the edge keeps the DAG.
    - The owner approved the edge on 2026-12-16, as `AGENTS.md` requires
      of a new one.
-   - It is optional, behind a `mojito-pliron` feature the root's
-     `pliron-dialect` and `backend-pliron` features enable together, so
-     neither the default build nor a backend-only build changes.
+   - It was optional, behind a `mojito-pliron` feature the root's
+     `pliron-dialect` and `backend-pliron` features enabled together, until
+     R3256 (2026-12-19) made every edge to the dialects required.
    - `mojito-dialect` stays LLVM-free: the cast and its reconciliation live
      there, every conversion to `llvm` lives in `mojito-pliron`.
 2. **The concrete program crosses as `kgen.func` ops.**
@@ -1639,7 +1639,7 @@ waited only on R3330, since landed, which owned the one refusal.
 ```sh
 export LLVM_SYS_231_PREFIX="$(scripts/llvm-prefix)"
 scripts/bench-pliron-dialect inputs
-cargo build --release --features backend-pliron,pliron-dialect --example pliron_dialect
+cargo build --release --features backend-pliron --example pliron_dialect
 scripts/bench-pliron-dialect run --comparison lowering --bin target/release/examples/pliron_dialect --inputs target/pliron-dialect/lowering-focused-inputs.tsv --out target/pliron-dialect/lowering-focused --warmup 0 --runs 3
 scripts/bench-pliron-dialect run --comparison lowering --bin target/release/examples/pliron_dialect --inputs target/pliron-dialect/lowering-corpus-inputs.tsv --out target/pliron-dialect/lowering-corpus --warmup 0 --runs 2 --jobs 6
 ```

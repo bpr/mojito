@@ -17,20 +17,25 @@ closing is staged over a long horizon rather than promised for any one release.
 Read a rule below as the arrangement the code follows *today*, not as a claim
 that the arrangement is right.
 
-**Backend direction.** The end goal is native code below the verified-MIR waist.
-The prioritized native backends are
+**Backend direction.** The end goal is native code below a verified,
+Mojo-shaped waist. The prioritized native backends are
 [Pliron](https://github.com/pliron-org/pliron) — a Rust-native, MLIR-inspired IR
 framework whose LLVM dialect emits LLVM IR; `docs/roadmap.md` contains the
 staged adoption and fallback plan — and Cranelift, with a C or C++ source backend as a possible
-additional target. Today no backend IR is a *required internal* compiler layer:
-backends sit below the MIR waist, MIR remains the serialized
-backend-independent handoff, and the VM remains the executable semantic
-oracle. That is where the code stands, not where it is meant to end up:
+additional target. Pliron is a required, Rust-only dependency of the default
+build, and LLVM stays behind the `backend-pliron` feature. The elaborator's
+`kgen.func` ops in `mojito-dialect`, which the dialects' verifier checks, are
+the concrete program both the VM and the native lowering consume, and the VM
+remains the executable semantic oracle. MIR remains the pre-elaboration form
+the elaborator's `kgen.generator` ops are imported from, the serialized
+backend-independent artifact (`.mir`, `exec`, `opt`), and the input of
+`--vm-input mir` and `--native-lowering mir` until R3257 retires them.
 `docs/pliron-future.md` assesses what a Pliron-centered architecture would
 cost above the waist, and `docs/pliron-backend-pivot-plan.md` stages the move
-below `CheckedProgram`, from the native lowering upward. It stays the rule the
-code follows until a migration stage actually lands. See the `waist` and
-`native` tracks of `docs/roadmap.md` for the ordering.
+below `CheckedProgram`, from the native lowering upward. The arrangement here
+stays the rule the code follows until a further migration stage actually
+lands. See the `waist` and `native` tracks of `docs/roadmap.md` for the
+ordering.
 
 Read these documents before changing behavior:
 
@@ -72,8 +77,8 @@ mojito-hir         checked-AST region-tree lowering
 mojito-native-core native target/layout/rt_abi (below the MIR waist)
 mojito-checker     semantic checking (+ explicit_destroy)
 mojito-mir         MIR lowering, verifier, textual round-trip
-mojito-dialect     Pliron dialects shaped like upstream's (feature
-                   `pliron-dialect`; LLVM-free shadow beside MIR)
+mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
+                   required; holds the concrete program the VM runs)
 mojito-analysis    ownership/liveness + drop elaboration
 mojito-vm          register VM + Backend enum (seam contract)
 mojito-native      the elaborator (mono, for both backends) + mangling;
@@ -117,17 +122,19 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    source -> lex -> parse -> link -> prepare -> comptime elaboration
           -> one check (CheckedProgram) -> HIR region tree -> MIR -> ownership/liveness
           -> drop elaboration -> lower-memory -> pre-elaboration passes
-          -> concrete MIR (native::mono) -> lower-memory
-          -> post-elaboration passes -> VM
+          -> kgen.generator ops -> elaborator (native::elaborate): kgen.func ops
+          -> placement for the VM -> post-elaboration passes (finish_concrete) -> VM
    ```
 
 4. `CheckedProgram` is the semantic handoff. Later phases consume checked facts;
    they do not silently re-check or recover unchecked execution.
-5. MIR is the stable waist. Backends consume register-typed MIR that has passed
-   `mir::verify` plus ownership analysis, with checked declaration metadata,
-   rather than rediscovering language rules from AST syntax. The VM and the
-   native backend both run the concrete MIR `native::mono` elaborates from
-   it, and the VM runs nothing else. Moving that waist
+5. MIR is the stable *pre-elaboration* waist. The elaborator consumes
+   register-typed MIR that has passed `mir::verify` plus ownership analysis,
+   with checked declaration metadata, rather than rediscovering language
+   rules from AST syntax. The VM and the native backend both run the
+   elaborator's verified `kgen.func` ops, which `mojito-dialect` holds;
+   `native::mono`'s concrete MIR remains only behind `--vm-input mir`,
+   `--native-lowering mir`, and `exec` until R3257. Moving the waist further
    is a staged decision recorded in `docs/pliron-future.md` and
    `docs/pliron-backend-pivot-plan.md`, never an incidental consequence of
    another change.
@@ -305,8 +312,7 @@ memory-heavy Pliron corpus sweeps: the two generated manifests
 (`conformance/pliron-scalar.tsv`, `conformance/pliron-parity.tsv`) with
 their coverage ratchets, the negative-ownership corpus check, the
 corpus-wide debug-correlation premise, and the corpus round trip through
-the dialects (built with the `pliron-dialect` feature beside
-`backend-pliron`). Each compiles several hundred
+the dialects. Each compiles several hundred
 fixtures through the front end and the native backend and peaks at several
 gigabytes, so it is excluded from `scripts/check-pliron`;
 `scripts/check-pliron-heavy` runs it alone, one sweep at a time, and the

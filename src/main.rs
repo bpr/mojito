@@ -66,7 +66,7 @@ fn main() -> ExitCode {
         eprintln!("--runtime-lib is only valid with the compile, run, and link commands");
         return ExitCode::FAILURE;
     }
-    if command != Some("run") && cli.vm_input != VmInput::Mir {
+    if command != Some("run") && cli.vm_input.is_some() {
         eprintln!("--vm-input is only valid with the run command");
         return ExitCode::FAILURE;
     }
@@ -160,8 +160,9 @@ struct CliArgs {
     /// the backend; raw here for the same reason).
     native_lowering: Option<String>,
     /// `--vm-input NAME` for `run` on the VM: the form of the concrete
-    /// program it runs, `mir` or `dialects`.
-    vm_input: VmInput,
+    /// program it runs, the elaborator's `kgen.func` ops (`dialects`, the
+    /// default) or concrete MIR (`mir`).
+    vm_input: Option<VmInput>,
     /// `--runtime-lib PATH` for `compile`/`run`/`link`: explicit runtime
     /// archive, first in the backend's ordered discovery contract.
     runtime_lib: Option<String>,
@@ -184,7 +185,7 @@ impl CliArgs {
     fn compiler(&self, backend: BackendKind) -> Compiler {
         Compiler::new(self.link_options.clone(), backend)
             .with_defines(self.defines.clone())
-            .with_vm_input(self.vm_input)
+            .with_vm_input(self.vm_input.unwrap_or_default())
     }
 }
 
@@ -204,7 +205,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
     let mut timings = false;
     let mut native_debug = None;
     let mut native_lowering = None;
-    let mut vm_input = VmInput::Mir;
+    let mut vm_input = None;
     let mut runtime_lib = None;
     let mut passes = Vec::new();
     let mut defines = Vec::new();
@@ -276,9 +277,11 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
         } else if arg == "--native-lowering" {
             native_lowering = Some(iter.next().ok_or("--native-lowering requires a name")?);
         } else if let Some(name) = arg.strip_prefix("--vm-input=") {
-            vm_input = VmInput::parse(name)?;
+            vm_input = Some(VmInput::parse(name)?);
         } else if arg == "--vm-input" {
-            vm_input = VmInput::parse(&iter.next().ok_or("--vm-input requires a name")?)?;
+            vm_input = Some(VmInput::parse(
+                &iter.next().ok_or("--vm-input requires a name")?,
+            )?);
         } else if let Some(path) = arg.strip_prefix("--runtime-lib=") {
             runtime_lib = Some(path.to_string());
         } else if arg == "--runtime-lib" {
@@ -550,7 +553,6 @@ fn stage_emit_mir(file: Option<&str>, cli: &CliArgs) -> ExitCode {
 
 /// `emit-dialect`: compile source like `emit-mir`, import its elaborated
 /// MIR into the Pliron dialects, verify, and print the module.
-#[cfg(feature = "pliron-dialect")]
 fn stage_emit_dialect(file: Option<&str>, cli: &CliArgs) -> ExitCode {
     let compiler = cli.compiler(cli.backend);
     let result = compile_input(&compiler, file).and_then(|compiled| {
@@ -569,16 +571,6 @@ fn stage_emit_dialect(file: Option<&str>, cli: &CliArgs) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// `emit-dialect` in a build without the dialects: explain how to get one.
-#[cfg(not(feature = "pliron-dialect"))]
-fn stage_emit_dialect(_file: Option<&str>, _cli: &CliArgs) -> ExitCode {
-    eprintln!(
-        "emit-dialect error: this mojito build lacks the `pliron-dialect` feature; \
-         rebuild with `cargo build --features pliron-dialect` (no LLVM needed)"
-    );
-    ExitCode::FAILURE
 }
 
 /// `compile`: native compilation of the scalar subset through the Pliron
@@ -1096,7 +1088,7 @@ fn print_usage() {
          \x20 --target-features LIST native target feature edits, e.g. +avx2,-fma (default: the CPU's)\n\
          \x20 --native-debug LEVEL   native debug info: none|lines (default lines)\n\
          \x20 --native-lowering NAME native lowering to LLVM: mir|dialects (default dialects)\n\
-         \x20 --vm-input NAME        what run executes on the VM: mir|dialects (default mir)\n\
+         \x20 --vm-input NAME        what run executes on the VM: mir|dialects (default dialects)\n\
          \x20 --runtime-lib PATH     explicit runtime archive (first in discovery order)\n\
          \x20 --print-toolchain      report the resolved native toolchain (compile only)\n\
          \x20 --timings              print per-phase timings and counters to stderr\n\
@@ -1109,7 +1101,7 @@ fn print_usage() {
          \x20 check [FILE]   compile and report ok or the first error\n\
          \x20 run   [FILE]   evaluate and print output + final bindings\n\
          \x20 emit-mir [FILE] compile and print executable textual MIR\n\
-         \x20 emit-dialect [FILE] print the Pliron dialect module (--features pliron-dialect)\n\
+         \x20 emit-dialect [FILE] print the Pliron dialect module\n\
          \x20 compile [FILE] native-compile via --backend pliron\n\
          \x20 link  OBJ      link a saved object via its .link.tsv manifest (--backend pliron)\n\
          \x20 exec  [FILE]   execute a verified textual MIR artifact\n\

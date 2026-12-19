@@ -9,17 +9,13 @@ publish = false
 mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
-# The loader over the dialects (`machine::dialect`), behind `dialect`, which
-# the root's `pliron-dialect` enables. LLVM-free.
-mojito-dialect = { path = "../mojito-dialect", optional = true }
+# The loader over the dialects (`machine::dialect`). LLVM-free.
+mojito-dialect = { path = "../mojito-dialect" }
 mojito-hir = { path = "../mojito-hir" }
 mojito-mir = { path = "../mojito-mir" }
 mojito-native-core = { path = "../mojito-native-core" }
 mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }
-
-[features]
-dialect = ["dep:mojito-dialect"]
 
 [lints]
 workspace = true

@@ -3,7 +3,7 @@
 //! `docs/pliron-backend-pivot-plan.md`).
 //!
 //! ```text
-//! cargo run --release --features pliron-dialect --example elaborate_census -- [--jobs N] [PATH...]
+//! cargo run --release --example elaborate_census -- [--jobs N] [PATH...]
 //! ```
 //!
 //! Each `.mojo` file under the given paths (by default `assets/ok`) is
@@ -662,7 +662,7 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
     if !mismatches.is_empty() {
         println!("\n## Mismatches\n");
         let mut rows: Vec<_> = mismatches.into_iter().collect();
-        rows.sort_by(|left, right| right.1.cmp(&left.1));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
         for (detail, count) in rows.into_iter().take(40) {
             println!("- {count}: {detail}");
         }
@@ -670,7 +670,7 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
     println!("\n## Refused instances by the constructs refusing them\n");
     println!("| Constructs | Instances (summed) |\n|---|---|");
     let mut rows: Vec<_> = combinations.into_iter().collect();
-    rows.sort_by(|left, right| right.1.cmp(&left.1));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.1));
     for (constructs, count) in rows.into_iter().take(30) {
         println!("| {} | {count} |", constructs.join(", "));
     }
@@ -689,7 +689,7 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) {
     if !unowned.is_empty() {
         println!("\n## Refusals no slice owns\n");
         let mut rows: Vec<_> = unowned.into_iter().collect();
-        rows.sort_by(|left, right| right.1.cmp(&left.1));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
         for (detail, count) in rows.into_iter().take(40) {
             println!("- {count}: {detail}");
         }

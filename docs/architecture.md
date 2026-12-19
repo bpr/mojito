@@ -41,24 +41,20 @@ elaboration's output, `SpecializedProgram::compile_time_output`, which the
 CLI prints before a run's output or at compile time and an executable never
 prints), and `mojito-comptime` sits above the
 checker because it elaborates the program the check consumes. `mojito-dialect`
-(feature `pliron-dialect`) sits directly above `mojito-mir` and may depend
+sits directly above `mojito-mir` and may depend
 on `mojito-common`, `mojito-ast`, `mojito-types`, `mojito-checked`, and
 `mojito-mir` alone: it holds the Pliron
-dialects shaped like upstream's `hlcf`, `kgen`, `lit`, and `pop`, the step 2
-shadow of [`docs/pliron-future.md`](pliron-future.md), and needs `pliron`
-but never LLVM, so nothing in the pipeline reaches it
-([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). `mojito-pliron`
-depends on it optionally, behind its `dialect` feature, which the root's
-`pliron-dialect` enables, and `backend-pliron` carries `pliron-dialect`:
-`kgen_to_llvm` there lowers the concrete program's `kgen.func` ops to the
-`llvm` dialect, a second lowering below the MIR waist beside `lower/`,
+dialects shaped like upstream's `hlcf`, `kgen`, `lit`, and `pop`, and
+needs `pliron` but never LLVM, so the default build holds it
+([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). The root,
+`mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
+required. In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
+`llvm` dialect, the lowering beside MIR's `lower/`,
 which a native compile takes by default (`CompileOptions::lowering`,
 `NativeLowering::Dialects`; `--native-lowering mir` takes `lower/`) and
 which never mixes with `lower/` in one program
 ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)).
-`mojito-native` also depends on it optionally, behind its own `dialect`
-feature, which the root's `pliron-dialect` enables: `native::elaborate`
-there builds a program's instances as `kgen.func` ops cloned from their
+In `mojito-native`, `native::elaborate` builds a program's instances as `kgen.func` ops cloned from their
 `kgen.generator` ops, sharing `native::mono`'s worklist, instance keys and
 names, and call binding, closing each parameter use of a parametric
 instance with `mono`'s own rules, running each compile-time application on
@@ -68,16 +64,14 @@ and refusing by name every construct it has not taken yet. It runs on `mono`'s
 elaborator stack. The lowering through the dialects elaborates with it
 (`Compiler::elaborate_generators`, `pliron::compile_mir`), refusing a
 program with any instance it refuses (`Elaborated::whole`).
-`mojito-vm` also depends on it optionally, behind its own `dialect`
-feature, which the root's `pliron-dialect` enables: `machine/dialect.rs`
-there loads a concrete module's `kgen.func` ops into the engine's `Op`s by
+In `mojito-vm`, `machine/dialect.rs` loads a concrete module's `kgen.func` ops into the engine's `Op`s by
 the decoders MIR's loader uses, as upstream's interpreter compiles a
 concrete function (`FunctionIRBytecode::compile`), regions, terminators,
 and vector ops included. Either loader lays out the blocks and region ops
 the engine's cursor runs, so the engine reads no MIR once a program is
 loaded. It is checked against MIR's loader
-(`mojito_vm::dialect::compare_loads`), and `run --vm-input dialects`
-(`Compiler::with_vm_input(VmInput::Dialects)`) runs it: the generators
+(`mojito_vm::dialect::compare_loads`), and `run` runs it by default
+(`VmInput::Dialects`; `--vm-input mir` runs MIR's loader until R3257): the generators
 elaborated and placed for the VM (`lowering_detail::PlacementFor::Interpreter`,
 which keeps each named allocation's name), the rest of the concrete
 pipeline run over the instances by `mojito-dialect`'s
@@ -616,22 +610,27 @@ semantic checker
 HIR region tree
    |
    v
-MIR  <---- stable waist
+MIR  <---- stable pre-elaboration waist
    |
    v
 analysis + drop elaboration
    |
    v
-elaborator (native::mono): concrete MIR
+kgen.generator ops (mojito-dialect)
+   |
+   v
+elaborator (native::elaborate): kgen.func ops  <---- concrete handoff
    |
    v
 register VM / native backend
 ```
 
-The MIR is the important waist. Earlier phases preserve source structure,
-perform declaration-time rewrites, and protect later phases from unsupported
-syntax. Later phases should consume verified MIR rather than rediscover language
-semantics from the AST.
+The MIR is the pre-elaboration waist. Earlier phases preserve source
+structure, perform declaration-time rewrites, and protect later phases from
+unsupported syntax. Later phases consume verified MIR, imported as
+`kgen.generator` ops, rather than rediscover language semantics from the
+AST; the elaborator's verified `kgen.func` ops are what the VM and the
+native lowering run.
 
 ## Design Goals
 
@@ -674,12 +673,12 @@ LLVM dialect emits LLVM IR; `docs/roadmap.md` contains the staged adoption and
 fallback plan) and Cranelift, with a C or C++ source backend as a possible addition.
 
 Native-backend work is isolated from the default build as an invariant: the
-default `mojito` build and `scripts/check` resolve no LLVM or Pliron
-dependency (`tests/backend_isolation_test.rs` guards the default feature
-graph). The supported backend lives in the workspace crate `crates/mojito-pliron/` behind the
+default `mojito` build and `scripts/check` resolve `pliron`, Rust-only and
+required for the dialects the VM runs, but no LLVM dependency
+(`tests/backend_isolation_test.rs` guards the default feature graph). The supported backend lives in the workspace crate `crates/mojito-pliron/` behind the
 optional `backend-pliron` feature — a compile path
 (`mojito compile --backend pliron`, plus `run --backend pliron` for the
-advertised subset) consuming the cached `concrete_mir` graph,
+advertised subset) consuming the elaborator's `kgen.func` ops,
 with its own gate (`scripts/check-pliron`, which also chains the Stage 0
 spike gate) and a separate memory-heavy corpus lane
 (`scripts/check-pliron-heavy`, `tests/heavy/`). Production execution stays on the register VM. The current pin
@@ -708,22 +707,22 @@ promotion condition.
 
 ### Native Backend Contract
 
-The preferred native architecture sits entirely below the verified-MIR waist:
+The native architecture sits below the elaborator's `kgen.func` ops:
 
 ```text
 source -> Compiler -> ownership-verified, post-drop verified MIR
                             |                 |
                             |                 +-> canonical .mir artifact
                             v
-                 elaboration (native::mono)
+              kgen.generator ops (mojito-dialect)
                             |
-               mir::verify_concrete: concrete MIR
+            elaboration (native::elaborate): kgen.func ops
+                            |
+         post-elaboration passes (finish_concrete), verified
                             |                 |
-                            |                 +-> lower-memory -> VM
+                            |                 +-> VM (Backend::run_module)
                             v
-                    Pliron lowering
-                            |
-             Mojito ops only where justified
+              kgen_to_llvm (LowerToLLVMPipeline)
                             |
                     Pliron LLVM dialect
                             |
@@ -732,14 +731,18 @@ source -> Compiler -> ownership-verified, post-drop verified MIR
                     versioned runtime ABI
 ```
 
-Pliron does not replace Mojito MIR in the current architecture: it is an
-optional lowering, verification, transformation, and optimization framework
-below the serialized MIR handoff. Making it a required IR framework is an
-staged decision (`docs/pliron-future.md`,
-`docs/pliron-backend-pivot-plan.md`, the roadmap's `waist` track), and until
-its commitment point lands (R3256) the contract here is the rule. A backend consumes `MirProgram`; it does not import AST,
+Pliron is a required IR framework: `pliron` and the dialects are in the
+default build, and the elaborator's `kgen.func` ops are the concrete
+handoff the VM and the native lowering consume. MIR remains the
+pre-elaboration waist and the serialized artifact; `native::mono`'s concrete
+MIR, verified by `mir::verify_concrete`, remains only behind
+`--vm-input mir`, `--native-lowering mir` (`lower/`), and `exec` until
+R3257. Moving the waist further is staged (`docs/pliron-future.md`,
+`docs/pliron-backend-pivot-plan.md`, the roadmap's `waist` track). A
+backend consumes the elaborated program; it does not import AST,
 HIR, checker, ownership, or call-binding policy. The native interface accepts a
-`&MirProgram`, a target description, and an output kind, and returns textual
+`&MirProgram`, which it elaborates through the dialects, a target
+description, and an output kind, and returns textual
 IR, bitcode, an object, or an executable plus structured diagnostics;
 `run --backend pliron` executes only the advertised subset natively and
 rejects everything else with a contextual diagnostic — never a silent VM
@@ -5635,8 +5638,8 @@ Normal compilation uses `lower_checked_program`. The compatibility
 fragments also pass through `check_program`; the former source-type approximation
 path has been removed.
 
-MIR is the stable waist of the compiler. HIR still has nested expressions; MIR
-flattens them into A-normal form / three-address code.
+MIR is the stable pre-elaboration waist of the compiler. HIR still has nested
+expressions; MIR flattens them into A-normal form / three-address code.
 
 For example:
 
@@ -10622,7 +10625,7 @@ concrete verifier rejects a reference slot read as its handle.
   part, in the driver (`SpecializedProgram::pruned`) and in the dialects
   alike (`mojito_dialect::transforms::finish::finish_concrete`, which
   `kgen_to_llvm::finish_staged` runs for the lowering and
-  `Compiler::execute_keeping_output` for `run --vm-input dialects`).
+  `Compiler::execute_keeping_output` for `run`).
   `final_body_passes` names the body passes in the second part: every
   pass after `lower-memory`, `lower-arg-conventions` first.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed

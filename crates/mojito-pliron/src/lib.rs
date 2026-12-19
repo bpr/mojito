@@ -30,7 +30,6 @@ use pliron::printable::Printable;
 use std::path::Path;
 
 use mojito_analysis::analysis::ConcretePipeline;
-#[cfg(feature = "dialect")]
 use mojito_common::token::LineIndex;
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::{
@@ -45,7 +44,6 @@ pub use toolchain::{check_toolchain, set_runtime_override, toolchain_report};
 
 pub mod capability;
 pub mod inspect;
-#[cfg(feature = "dialect")]
 pub mod kgen_to_llvm;
 
 mod artifact;
@@ -751,20 +749,19 @@ pub struct CompileOptions {
 /// The two lowerings of a concrete program to the `llvm` dialect
 /// (`docs/notes/dialect-lowering.md`).
 ///
-/// The default is the production path: [`Self::Dialects`] in a build with
-/// the `dialect` feature, which `backend-pliron` turns on, and [`Self::Mir`]
-/// in one without it.
+/// The default, [`Self::Dialects`], is the production path; [`Self::Mir`]
+/// remains behind `--native-lowering mir` until the VM's MIR loader goes
+/// (R3257).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeLowering {
     /// The MIR-to-LLVM lowering (`lower/`) of the concrete MIR `mono`
     /// elaborates.
-    #[cfg_attr(not(feature = "dialect"), default)]
     Mir,
     /// The lowering through the dialects: the elaborator's `kgen.func` ops,
     /// the rest of the pipeline run over them, lowered by upstream's
     /// `LowerToLLVMPipeline` (`kgen_to_llvm`), whole or refused naming the
-    /// first op no pass converts. It needs the `dialect` feature.
-    #[cfg_attr(feature = "dialect", default)]
+    /// first op no pass converts.
+    #[default]
     Dialects,
 }
 
@@ -1263,7 +1260,6 @@ fn lower_through_mir(
 
 /// Lower the whole of `staged` through the dialects
 /// ([`NativeLowering::Dialects`]).
-#[cfg(feature = "dialect")]
 fn lower_through_dialects(
     staged: StagedProgram<'_>,
     concrete_entries: &[String],
@@ -1275,7 +1271,6 @@ fn lower_through_dialects(
 /// Run the rest of the pipeline of `staged` over its ops
 /// ([`kgen_to_llvm::finish_staged`]), its spans placed against
 /// `options.sources`.
-#[cfg(feature = "dialect")]
 fn finish_through_dialects(
     staged: &mut StagedProgram<'_>,
     options: &CompileOptions,
@@ -1284,32 +1279,10 @@ fn finish_through_dialects(
     kgen_to_llvm::finish_staged(staged, &|span| sources.point(span))
 }
 
-/// A build without the `dialect` feature has no lowering through the
-/// dialects, so it refuses one by name.
-#[cfg(not(feature = "dialect"))]
-fn finish_through_dialects(
-    _staged: &mut StagedProgram<'_>,
-    _options: &CompileOptions,
-) -> Result<(), PlironError> {
-    Err(without_dialects())
-}
-
-/// A build without the `dialect` feature has no lowering through the
-/// dialects, so it refuses one by name.
-#[cfg(not(feature = "dialect"))]
-fn lower_through_dialects(
-    _staged: StagedProgram<'_>,
-    _concrete_entries: &[String],
-    _options: &CompileOptions,
-) -> Result<LoweredModule, PlironError> {
-    Err(without_dialects())
-}
-
 /// [`compile_mir`] through the dialects: `program`'s generators elaborated
 /// from `options.entries` ([`mojito_native::native::elaborate::elaborate`])
 /// and compiled ([`compile_staged`]), its spans and call sites placed
 /// against `options.sources`.
-#[cfg(feature = "dialect")]
 fn compile_mir_through_dialects(
     program: &MirProgram,
     pipeline: ConcretePipeline,
@@ -1350,23 +1323,6 @@ fn compile_mir_through_dialects(
         locate: &locate,
     };
     compile_staged(staged, options)
-}
-
-/// A build without the `dialect` feature has no lowering through the
-/// dialects, so it refuses one by name.
-#[cfg(not(feature = "dialect"))]
-fn compile_mir_through_dialects(
-    _program: &MirProgram,
-    _pipeline: ConcretePipeline,
-    _options: &CompileOptions,
-) -> Result<NativeModule, PlironError> {
-    Err(without_dialects())
-}
-
-/// The refusal of a lowering through the dialects in a build without them.
-#[cfg(not(feature = "dialect"))]
-fn without_dialects() -> PlironError {
-    unsupported("lowering through the dialects in a build without the `pliron-dialect` feature")
 }
 
 /// Run the cleanup passes over the module `lowered`, whose requested
@@ -1461,10 +1417,8 @@ fn unsupported(construct: &str) -> PlironError {
 /// ([`kgen_to_llvm::finish_staged`]), and an elaboration given it places
 /// its generators by it as it imports them
 /// (`mojito_native::native::elaborate::elaborate`).
-#[cfg(feature = "dialect")]
 pub struct SourceLines<'s>(Vec<(&'s str, LineIndex)>);
 
-#[cfg(feature = "dialect")]
 impl<'s> SourceLines<'s> {
     /// The index of `sources`, a compile's [`CompileOptions::sources`].
     pub fn new(sources: &'s [(String, String)]) -> Self {

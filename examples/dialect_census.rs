@@ -17,9 +17,8 @@
 //! `--tsv` writes the per-fixture counts, one `fixture category kind count`
 //! row each.
 //!
-//! `--params`, in a build with the `pliron-dialect` feature, also imports
-//! every parameter expression the census visits into a fresh Pliron context
-//! as a `kgen.param_expr` attribute, exports it back, and counts each root
+//! `--params` also imports every parameter expression the census visits
+//! into a fresh Pliron context as a `kgen.param_expr` attribute, exports it back, and counts each root
 //! kind as `ok`, `refused` (import or export failed), or `mismatch` (the
 //! export differs from the original by equality, display, or its
 //! re-imported key).
@@ -385,36 +384,27 @@ fn run() -> Result<(), String> {
                     .ok_or("--jobs takes a number")?;
             }
             "--tsv" => tsv = Some(PathBuf::from(rest.next().ok_or("--tsv takes a path")?)),
-            "--params" if cfg!(feature = "pliron-dialect") => {
+            "--params" => {
                 PROBE_PARAMS.store(true, Ordering::Relaxed);
             }
-            "--params" => return Err("--params needs the `pliron-dialect` feature".into()),
-            "--types" if cfg!(feature = "pliron-dialect") => {
+            "--types" => {
                 PROBE_TYPES.store(true, Ordering::Relaxed);
             }
-            "--types" => return Err("--types needs the `pliron-dialect` feature".into()),
-            "--decls" if cfg!(feature = "pliron-dialect") => {
+            "--decls" => {
                 PROBE_DECLS.store(true, Ordering::Relaxed);
             }
-            "--decls" => return Err("--decls needs the `pliron-dialect` feature".into()),
-            "--round-trip" if cfg!(feature = "pliron-dialect") => {
+            "--round-trip" => {
                 PROBE_PROGRAMS.store(true, Ordering::Relaxed);
             }
-            "--round-trip" => {
-                return Err("--round-trip needs the `pliron-dialect` feature".into());
-            }
-            "--concrete" if cfg!(feature = "pliron-dialect") => {
+            "--concrete" => {
                 PROBE_CONCRETE.store(true, Ordering::Relaxed);
             }
-            "--concrete" => return Err("--concrete needs the `pliron-dialect` feature".into()),
-            "--regions" if cfg!(feature = "pliron-dialect") => {
+            "--regions" => {
                 PROBE_REGIONS.store(true, Ordering::Relaxed);
             }
-            "--regions" => return Err("--regions needs the `pliron-dialect` feature".into()),
-            "--calls" if cfg!(feature = "pliron-dialect") => {
+            "--calls" => {
                 PROBE_CALLS.store(true, Ordering::Relaxed);
             }
-            "--calls" => return Err("--calls needs the `pliron-dialect` feature".into()),
             path => roots.push(PathBuf::from(path)),
         }
     }
@@ -1390,7 +1380,6 @@ fn violation_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
 
 /// Import each root parameter expression as a `kgen.param_expr` attribute
 /// and export it back, counting the outcome by the root's kind.
-#[cfg(feature = "pliron-dialect")]
 fn round_trip_params(census: &mut Census) {
     use mojito::dialect::kgen::param::{export_param, import_param};
     use mojito::dialect::types::ExportContext;
@@ -1436,12 +1425,8 @@ fn round_trip_params(census: &mut Census) {
     }
 }
 
-#[cfg(not(feature = "pliron-dialect"))]
-fn round_trip_params(_: &mut Census) {}
-
 /// Import each root type as its Pliron type and export it back, counting
 /// the outcome by the root's kind.
-#[cfg(feature = "pliron-dialect")]
 fn round_trip_types(census: &mut Census) {
     use mojito::dialect::types::{ExportContext, export_type, import_type};
     use mojito::origin::encoding_packaged_owners;
@@ -1495,13 +1480,9 @@ fn round_trip_types(census: &mut Census) {
     }
 }
 
-#[cfg(not(feature = "pliron-dialect"))]
-fn round_trip_types(_: &mut Census) {}
-
 /// Import each function declaration the program itself declares as its
 /// generator's signature and export it back, counting the outcome by the
 /// declaration's kind.
-#[cfg(feature = "pliron-dialect")]
 fn round_trip_decls(census: &mut Census, program: &MirProgram) {
     use mojito::dialect::kgen::decl::{export_declaration, import_declaration};
     use mojito::dialect::types::ExportContext;
@@ -1564,13 +1545,9 @@ fn round_trip_decls(census: &mut Census, program: &MirProgram) {
     round_trip_structs(census, program);
 }
 
-#[cfg(not(feature = "pliron-dialect"))]
-fn round_trip_decls(_: &mut Census, _: &MirProgram) {}
-
 /// Import each struct and trait declaration the program itself declares
 /// as a one-declaration module and export it back, compared by its
 /// disassembled text, which sorts its maps.
-#[cfg(feature = "pliron-dialect")]
 fn round_trip_structs(census: &mut Census, program: &MirProgram) {
     use mojito::mir::MirDeclarations;
 
@@ -1597,7 +1574,6 @@ fn round_trip_structs(census: &mut Census, program: &MirProgram) {
 
 /// Round-trip the module holding `declarations` alone, counting the
 /// outcome by `kind`.
-#[cfg(feature = "pliron-dialect")]
 fn round_trip_alone(
     census: &mut Census,
     kind: &str,
@@ -1661,7 +1637,6 @@ fn round_trip_alone(
 /// `return`, losing each register type and span its block defined, as
 /// the pipeline drops them with their definitions) with its declaration as a one-generator module and export it
 /// back, compared field by field, maps sorted.
-#[cfg(feature = "pliron-dialect")]
 fn round_trip_headers(census: &mut Census, compiled: &mojito::CompiledProgram) {
     use mojito::dialect::export::export_program;
     use mojito::dialect::import::import_program;
@@ -1726,11 +1701,7 @@ fn round_trip_headers(census: &mut Census, compiled: &mojito::CompiledProgram) {
     }
 }
 
-#[cfg(not(feature = "pliron-dialect"))]
-fn round_trip_headers(_: &mut Census, _: &mojito::CompiledProgram) {}
-
 /// A body's header fields, its maps sorted.
-#[cfg(feature = "pliron-dialect")]
 fn header_text(function: &MirFunction) -> String {
     let reg_types: BTreeMap<_, _> = function
         .reg_types
@@ -1755,7 +1726,6 @@ fn header_text(function: &MirFunction) -> String {
 
 /// Run the whole-program round trip and count its outcome, symbols elided
 /// from a refusal.
-#[cfg(feature = "pliron-dialect")]
 fn round_trip_program(census: &mut Census, compiled: &mojito::CompiledProgram) {
     use mojito::dialect::import::STD_PACKAGE;
     use mojito::dialect::round_trip::{RoundTripError, round_trip};
@@ -1788,14 +1758,10 @@ fn round_trip_program(census: &mut Census, compiled: &mojito::CompiledProgram) {
     }
 }
 
-#[cfg(not(feature = "pliron-dialect"))]
-fn round_trip_program(_: &mut Census, _: &mojito::CompiledProgram) {}
-
 /// Run the concrete round trip over the program `mojito_pliron::compile`
 /// lowers and count its outcome: a refusal of a form no op holds by its
 /// form, any other refusal and a verifier finding by its reason, symbols
 /// elided.
-#[cfg(feature = "pliron-dialect")]
 fn round_trip_concrete_program(census: &mut Census, compiled: &mojito::CompiledProgram) {
     use mojito::dialect::round_trip::{RoundTripError, round_trip_concrete};
 
@@ -1833,11 +1799,7 @@ fn round_trip_concrete_program(census: &mut Census, compiled: &mojito::CompiledP
     }
 }
 
-#[cfg(not(feature = "pliron-dialect"))]
-fn round_trip_concrete_program(_: &mut Census, _: &mojito::CompiledProgram) {}
-
 /// Walk every region edge of `program`'s bodies for `--regions`.
-#[cfg(feature = "pliron-dialect")]
 fn census_regions(census: &mut Census, path: &Path, program: &MirProgram) {
     if !PROBE_REGIONS.load(Ordering::Relaxed) {
         return;
@@ -1870,11 +1832,7 @@ fn census_regions(census: &mut Census, path: &Path, program: &MirProgram) {
     }
 }
 
-#[cfg(not(feature = "pliron-dialect"))]
-fn census_regions(_: &mut Census, _: &Path, _: &MirProgram) {}
-
 /// The region a `--regions` walk is in, with what its edges define.
-#[cfg(feature = "pliron-dialect")]
 #[derive(Clone)]
 enum RegionScope {
     IfArm(Vec<Reg>),
@@ -1907,7 +1865,6 @@ enum RegionScope {
 }
 
 /// One body's `--regions` walk.
-#[cfg(feature = "pliron-dialect")]
 struct RegionWalk<'a> {
     /// Whether the body's declaration raises; `None` without one.
     declared_raises: Option<bool>,
@@ -1919,7 +1876,6 @@ struct RegionWalk<'a> {
     stack: Vec<RegionScope>,
 }
 
-#[cfg(feature = "pliron-dialect")]
 impl RegionWalk<'_> {
     fn add(&mut self, kind: impl Into<String>) {
         self.census.add("region_edges", kind);
@@ -2328,7 +2284,6 @@ impl RegionWalk<'_> {
 /// Round-trip each body's registered part for `--calls`, the whole
 /// program's parts at once and, when that fails, each alone, and count
 /// the call fields.
-#[cfg(feature = "pliron-dialect")]
 fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     use mojito::dialect::import::STD_PACKAGE;
     use mojito::dialect::inventory::registered_part;
@@ -2414,15 +2369,11 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     }
 }
 
-#[cfg(not(feature = "pliron-dialect"))]
-fn round_trip_calls(_: &mut Census, _: &mojito::CompiledProgram) {}
-
 /// Count the shapes of `program`'s memory ops the dialect carries as
 /// gaps: an access through a `!lit.ref` or a `Pointer`, an element type
 /// that differs from the accessed one by its origins alone, a
 /// `pointer.convert` the gap op holds, a bitcast of `Pointer`s, a field
 /// address into a nominal struct, and an allocation's lifetime counts.
-#[cfg(feature = "pliron-dialect")]
 fn count_memory_facts(census: &mut Census, program: &MirProgram) {
     use mojito::dialect::types::import_type;
 
@@ -2520,7 +2471,6 @@ fn count_memory_facts(census: &mut Census, program: &MirProgram) {
 /// of a `struct.extract`'s index and the struct it reads, the operands of
 /// a `kgen.struct.concat`, whether a `kgen.struct.load_indirect`'s list is
 /// open, and what a `closure.make` captures and binds.
-#[cfg(feature = "pliron-dialect")]
 fn count_aggregate_facts(census: &mut Census, program: &MirProgram) {
     use mojito::ct::CtValue;
     use mojito::mir::Const;
@@ -2616,7 +2566,6 @@ fn count_aggregate_facts(census: &mut Census, program: &MirProgram) {
 /// and result kinds, whether a checker-selected method resolves it, and
 /// its fast-math flags; a `builtin.cast`'s direction, and a `select`'s
 /// operands.
-#[cfg(feature = "pliron-dialect")]
 fn count_scalar_facts(census: &mut Census, program: &MirProgram) {
     use mojito::types::{SimdDtype, SimdWidth};
 
@@ -2714,7 +2663,6 @@ fn count_scalar_facts(census: &mut Census, program: &MirProgram) {
 /// and drop names the member it runs, and whether a copy's or a move's
 /// result is its operand's type, a reference pack's pointer struct, or
 /// another.
-#[cfg(feature = "pliron-dialect")]
 fn count_lifecycle_facts(census: &mut Census, program: &MirProgram) {
     for (_, function) in &program.functions {
         let ty = |reg: &Reg| function.reg_types.get(&reg.0);
@@ -2754,7 +2702,6 @@ fn count_lifecycle_facts(census: &mut Census, program: &MirProgram) {
 /// Count the shapes of `program`'s array ops: whether each result's size
 /// is known, a create's element count against it, a read's or a replace's
 /// index form, and whether each value is the element's type.
-#[cfg(feature = "pliron-dialect")]
 fn count_array_facts(census: &mut Census, program: &MirProgram) {
     use mojito::types::{Ty, TyKind};
 
@@ -2846,7 +2793,6 @@ fn count_array_facts(census: &mut Census, program: &MirProgram) {
 /// Count the shapes of `program`'s compile-time ops: how each rebind's
 /// operand type stands to its result's, and how each assertion's value
 /// and message spell.
-#[cfg(feature = "pliron-dialect")]
 fn count_param_facts(census: &mut Census, program: &MirProgram) {
     use mojito::mir::Const;
 
@@ -2894,7 +2840,6 @@ fn count_param_facts(census: &mut Census, program: &MirProgram) {
 /// construction takes and what each is, whether each slot-carrying op's
 /// slots are its result type's, how each operand's and result's lanes
 /// stand to its op's rule, and how each shuffle's mask spells.
-#[cfg(feature = "pliron-dialect")]
 fn count_simd_facts(census: &mut Census, program: &MirProgram) {
     use mojito::types::{LaneMask, SimdDtype, SimdWidth, kgen_simd_slots};
 
@@ -3068,7 +3013,6 @@ fn count_simd_facts(census: &mut Census, program: &MirProgram) {
 /// intrinsic calls: how each attribute spells, how each address, operand,
 /// and result stand to the op's rule, and whether a result upstream's op
 /// does not yield is read.
-#[cfg(feature = "pliron-dialect")]
 fn count_foreign_facts(census: &mut Census, program: &MirProgram) {
     use mojito::ct::CtValue;
 
@@ -3194,7 +3138,6 @@ fn count_foreign_facts(census: &mut Census, program: &MirProgram) {
 
 /// The registers `block`'s instructions and terminators read, at every
 /// depth, into `read`.
-#[cfg(feature = "pliron-dialect")]
 fn read_registers(block: &MirBlock, read: &mut HashSet<u32>) {
     let mut operands = Vec::new();
     for instruction in &block.instrs {
@@ -3211,7 +3154,6 @@ fn read_registers(block: &MirBlock, read: &mut HashSet<u32>) {
 /// Count the fields of `program`'s calls the call ops carry, and each
 /// `call`'s operands and result against its callee's declared signature
 /// by imported Pliron handle.
-#[cfg(feature = "pliron-dialect")]
 fn count_call_facts(census: &mut Census, program: &MirProgram) {
     use mojito::dialect::kgen::decl::import_declaration;
     use mojito::dialect::kgen::ops::signature_func;
@@ -3401,7 +3343,6 @@ fn count_call_facts(census: &mut Census, program: &MirProgram) {
 /// expression whose value is otherwise not its register's type (upstream's
 /// `kgen.param.constant` requires the two equal), and a literal
 /// materialized into a register its target does not type.
-#[cfg(feature = "pliron-dialect")]
 fn count_constant_facts(census: &mut Census, program: &MirProgram) {
     use mojito::CtValue;
     use mojito::dialect::kgen::constant::import_constant;
@@ -3496,7 +3437,6 @@ fn count_constant_facts(census: &mut Census, program: &MirProgram) {
 
 /// Whether `message` is the registry's refusal of a MIR form, in either
 /// shadow's wording, which names the form's mnemonic and no symbol.
-#[cfg(feature = "pliron-dialect")]
 fn is_registry_refusal(message: &str) -> bool {
     message.starts_with('`')
         && (message.contains("` is never in `elaborated_mir`'s own bodies")
@@ -3505,13 +3445,11 @@ fn is_registry_refusal(message: &str) -> bool {
 
 /// The reason a verifier finding gives: the line after its location and
 /// kind.
-#[cfg(feature = "pliron-dialect")]
 fn verifier_reason(message: &str) -> &str {
     message.lines().last().unwrap_or(message)
 }
 
 /// `message` with each backquoted symbol and register number elided.
-#[cfg(feature = "pliron-dialect")]
 fn elide_symbols(message: &str) -> String {
     let mut out = String::new();
     for (index, part) in message.split('`').enumerate() {

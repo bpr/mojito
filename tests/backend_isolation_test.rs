@@ -1,34 +1,27 @@
-//! The default build must not link any native backend toolchain. `pliron`,
-//! `pliron-llvm`, and (transitively) `llvm-sys` exist in the lockfile as
-//! optional dependencies behind the `backend-pliron` feature, so this guard
-//! asserts the *resolved default dependency graph* — not the lockfile —
-//! stays free of them (roadmap: native backend; docs/notes/pliron-stage1.md).
-//! The dialects' build (`pliron-dialect`) may pull in `pliron`, never LLVM:
-//! `mojito-pliron`'s `dialect` feature is enabled only beside
-//! `backend-pliron` (docs/notes/dialect-lowering.md, decision 1).
+//! The default build must not link any native backend toolchain. It holds
+//! `pliron` and the dialects (`mojito-dialect`), Rust-only and required: the
+//! VM runs the elaborator's `kgen.func` ops. `pliron-llvm` and
+//! (transitively) `llvm-sys` exist in the lockfile as optional dependencies
+//! behind the `backend-pliron` feature, so this guard asserts the *resolved
+//! default dependency graph* — not the lockfile — stays free of them
+//! (docs/notes/pliron-stage1.md, docs/notes/dialect-lowering.md, decision 1).
 
 use std::process::Command;
 
 #[test]
-fn default_feature_graph_contains_no_llvm_or_pliron() {
+fn default_feature_graph_contains_pliron_and_no_llvm() {
     let tree = feature_graph(&[]);
-    for package in ["llvm-sys", "pliron", "pliron-llvm"] {
+    for package in ["pliron", "mojito-dialect"] {
+        assert!(
+            holds(&tree, package),
+            "default dependency graph lacks {package}; the VM runs the dialects:\n{tree}"
+        );
+    }
+    for package in ["llvm-sys", "pliron-llvm", "mojito-pliron"] {
         assert!(
             !holds(&tree, package),
             "default dependency graph unexpectedly contains {package}; \
              the default VM build must need no native toolchain:\n{tree}"
-        );
-    }
-}
-
-#[test]
-fn dialect_feature_graph_contains_no_llvm() {
-    let tree = feature_graph(&["--features", "pliron-dialect"]);
-    for package in ["llvm-sys", "pliron-llvm", "mojito-pliron"] {
-        assert!(
-            !holds(&tree, package),
-            "the `pliron-dialect` dependency graph unexpectedly contains {package}; \
-             the dialects must stay LLVM-free:\n{tree}"
         );
     }
 }

@@ -28,7 +28,6 @@ use catalog::{Catalog, StructCatalog};
 pub(in crate::native) use indirect::{KnownCallee, kept_indirect_call};
 pub(in crate::native) use infer::CallReceiver;
 use infer::{DroppedOperands, ReceiverCall};
-#[cfg(feature = "dialect")]
 pub(in crate::native) use method_call::{MethodCallSite, copies_builtin_receiver};
 use mojito_checked::checked::CheckedConst;
 use mojito_mir::mir::text::package::PackageBodies;
@@ -49,7 +48,6 @@ use mojito_types::types::{
     ConstraintOperand, GenericConstraint, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, erase_origins,
 };
 use mojito_vm::backend::{Backend, ConcreteProgram};
-#[cfg(feature = "dialect")]
 pub(in crate::native) use seam::{
     Blocker, ByParts, CallFacts, Closed, Construction, DirectBinding, FragmentRequest,
     InitializerSite, NamedValue, StorageCopy, StorageDestroy, calls_operator_method,
@@ -575,7 +573,6 @@ pub(in crate::native) struct Specializer<'a> {
     fragments: HashMap<String, Rc<ConcreteProgram>>,
     /// The key of the fragment the elaborator loaded last, which the
     /// demand that asked for it runs whatever structs it declares.
-    #[cfg(feature = "dialect")]
     recorded_fragment: Option<String>,
     /// The types each instance the elaborator built holds, its signature's
     /// first, by its name: where a fragment finds the lifecycle members
@@ -646,23 +643,19 @@ pub(in crate::native) struct Specializer<'a> {
     nested_generators: HashMap<String, (String, Bindings)>,
     /// Who builds the instances a compile-time application's fragment
     /// runs ([`seam::Builder`]).
-    #[cfg(feature = "dialect")]
     builder: seam::Builder,
     /// The first blocker met while the elaborator over the dialects builds
     /// a fragment's instances (the seam's `closing`): kept here, so a
     /// caller that swallows the error it raised cannot turn it into a
     /// value.
-    #[cfg(feature = "dialect")]
     blocked: Option<seam::Blocker>,
     /// The struct discovery a blocker stopped, by the name of the instance
     /// the elaborator was declaring: the work its retry resumes
     /// ([`Specializer::discover_struct_stack`]).
-    #[cfg(feature = "dialect")]
     discoveries: HashMap<String, DiscoveryWork>,
     /// The units of fuel the unrolls have spent, which a `comptime for`'s
     /// trip a blocker stopped gives back before it is stepped again
     /// ([`Specializer::comptime_for_iterators`]).
-    #[cfg(feature = "dialect")]
     unroll_spent: usize,
 }
 
@@ -972,7 +965,6 @@ mod infer;
 mod instances;
 mod method_call;
 mod rebind;
-#[cfg(feature = "dialect")]
 mod seam;
 mod select;
 mod specializer;

@@ -42,8 +42,8 @@
 //! [`dialect_legality`] the legality check it runs after them, Pliron's
 //! own until a release carries it.
 //!
-//! The crate never depends on LLVM; the root reaches it only through the
-//! `pliron-dialect` feature.
+//! The crate never depends on LLVM, so the default build holds it: the VM
+//! runs the elaborator's `kgen.func` ops.
 
 pub mod dialect_legality;
 pub mod effects;

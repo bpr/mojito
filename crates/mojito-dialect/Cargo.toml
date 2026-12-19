@@ -5,9 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-# LLVM-free: `pliron` alone, never `pliron-llvm`. Reached from the root only
-# through the optional `pliron-dialect` feature, so the default graph keeps
-# no Pliron (tests/backend_isolation_test.rs). Each Mojito edge is added by
+# LLVM-free: `pliron` alone, never `pliron-llvm`. A required dependency of
+# `mojito-native`, `mojito-vm`, and the root, so the default graph holds
+# Pliron but no LLVM (tests/backend_isolation_test.rs). Each Mojito edge is added by
 # the slice that first uses it (docs/notes/hlcf-dialect.md, decision 1): the
 # parameter attribute (R3046) adds `mojito-types`, `mojito-ast` (`Dtype`),
 # and `mojito-common` (the literals); the module round trip (R3048) adds

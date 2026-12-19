@@ -680,7 +680,6 @@ impl Specializer<'_> {
                 "comptime for unrolling exceeded the compile-time fuel quota".to_string(),
             )
         })?;
-        #[cfg(feature = "dialect")]
         {
             self.unroll_spent += 1;
         }

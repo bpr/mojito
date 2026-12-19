@@ -19,8 +19,7 @@
 //! (`conformance/pliron-scalar.tsv`, `conformance/pliron-parity.tsv`) with
 //! their coverage ratchets, the negative-ownership corpus check, the
 //! corpus-wide debug-correlation premise, and the corpus round trip through
-//! the dialects (`round_trip.rs`, under the `pliron-dialect` feature
-//! `backend-pliron` carries). Everything else about the backend stays in
+//! the dialects (`round_trip.rs`). Everything else about the backend stays in
 //! `tests/pliron_backend_test.rs` and `tests/pliron_debug_test.rs`.
 
 #![cfg(feature = "backend-pliron")]

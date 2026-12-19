@@ -3431,6 +3431,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `run` now executes the elaborator's `kgen.func` ops by default, as
+  upstream's interpreter runs what its elaborator built, and the default
+  build holds `pliron` and the dialects but never LLVM: the
+  `pliron-dialect` feature and the crates' `dialect` features are gone,
+  and `emit-dialect` needs no feature. `--vm-input mir` keeps the concrete
+  MIR path until R3257. A release sweep of every fixture under `assets/`
+  printed alike on both paths but for two, which now print what the
+  pinned Mojo prints: `initializer_value` runs, and
+  `read_argument_convention_at_compile_time` prints `3 5`. With
+  `MOJITO_PRE_ELABORATION=0`, a call through a bracketed generic `lambda`
+  now runs through the dialects, as through MIR (R3256).
+
 - The elaborator over the Pliron dialects now grows linearly with a
   `union`'s cases: placing each op's location lexes its span's text once
   rather than once per op, and every op of a `union`'s synthesized

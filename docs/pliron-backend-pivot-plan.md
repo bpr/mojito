@@ -336,11 +336,11 @@ the back of the pipeline to the front.
 6. **Two new crate edges, approved by the owner on 2026-12-17**, as `AGENTS.md`
    asks of a new one: `mojito-native` to `mojito-dialect` (R3241, W1.17) and
    `mojito-vm` to `mojito-dialect` (R3252, W1.28). Both point up the crate list,
-   so the DAG allows them. Both are optional, behind a `dialect` feature, until
-   R3256 (W1.32).
+   so the DAG allows them. Both were optional, behind a `dialect` feature,
+   until R3256 (W1.32) made them required (2026-12-19).
 7. **R3256 (W1.32) is the commitment point**, where A4 was, approved by the
-   owner on 2026-12-18. It makes `pliron` a required dependency, and never
-   LLVM. Until then MIR is the waist.
+   owner on 2026-12-18. It made `pliron` a required dependency, and never
+   LLVM, when it landed on 2026-12-19. Until then MIR was the waist.
 8. **Nothing found in the code stands in the way of starting.** All 2,086
    `assets/ok` fixtures that elaborate already import from the elaborator's
    raw output, and 2,084 of them round-trip (2026-12-17).
@@ -397,7 +397,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.30b | R3331 (landed 2026-12-19) | Compile-time fragments run the elaborator's `kgen.func` ops, not their export, as upstream's `InterpreterCache` compiles a concrete function: at `-O0` alone (`optimizeInterpreter`), `canonicalize`, `sroa`, `mem-2-reg`, `canonicalize`, and `cse` over a clone first (`compileIfNecessary`), at higher levels none. The clone is the elaborator's instance before `lower-arg-conventions`, as upstream's. Landed as `mono::Blocker::Fragment`: once a fragment's members are all built, the elaborator clones them into a module of the fragment's declarations (`import::fragment_module`), types each call by its instance (`type_by_instances`, shared with `rebuild_module`), verifies them, runs the five passes at `-O0` (`ElaboratorOptions::optimize_interpreter`, `finish::run_named`), and the VM loads them (`Backend::load_fragment`), each `kgen.source_loc` the pin's placeholder. `Blocker::Body` and `Specializer::record_body` are gone. All 31 compile-time evaluation fixtures print through `--vm-input dialects` as through MIR at both levels. In a debug build, `run --vm-input dialects` takes 1.00 of its earlier time on `comptime_collections` and `ctfe_serves_keyed_instances` at the default level, and 1.21 and 1.03 at `-O0`, where the passes run per fragment key (R3332). The span `compile_bytecode` is recorded on the elaborator's thread, which `--timings` does not collect. | The compile-time evaluation fixtures print alike through `--vm-input dialects`. | W1.30, W1.30c |
 | W1.30c | R3333 (landed 2026-12-19) | The VM binds a call of an instance before `lower-arg-conventions`, as upstream's interpreter runs the elaborator's own instances. Landed as: both loaders bind each parameter as the callee's entry block takes it (`mir::entry_parameter_bindings_of`, `entry_rebinding` mapped back), and each operand by its type against that entry (`operand_form`), a `Pointer` value copied into a by-address slot and a reference to a by-value slot read as a checked `pop.load`, at `kgen.call` and `kgen.call_indirect` alike. The caller still passes an owned operand by value before the pass, where upstream passes it `owned_in_mem`: R3334. | The chosen fixtures run alike with no final body pass. | W1.30 |
 | W1.31 | R3255 (landed 2026-12-19) | The dialect path becomes native production. Landed as: `NativeLowering::Dialects` is the default of `compile`, `run --backend pliron`, and `NativeLowering::default()` wherever the backend has its `dialect` feature, which `backend-pliron` now carries through `pliron-dialect` (LLVM-free). `--native-lowering mir` keeps the MIR-to-LLVM lowering until W1.33. The dialects' `automatic-inline` read the whole caller once per splice in a module whose values have no names, which made `union_many_cases` take 12 min 21 s in a debug build; a caller is now read once for all its splices (3 min 8 s, against 1 min 52 s from MIR, the rest the elaborator's, R3340). 169 of 170 sampled parity fixtures run as their rows pin through the default, the other being R2896's divergence, which the heavy sweep's `DIVERGENCES` already names on both native paths. | Parity through it. | W1.27, and R3330 (landed 2026-12-18) |
-| W1.32 | R3256 | `pliron` becomes required and `run` uses the dialect path. The commitment point. | The default build has `pliron` and no LLVM. Every corpus fixture exits and prints alike on dialect bodies and on MIR, by a release sweep. | W1.30, W1.30b, W1.31; approved by the owner 2026-12-18 |
+| W1.32 | R3256 (landed 2026-12-19) | `pliron` becomes required and `run` uses the dialect path. The commitment point. Landed as: `mojito-dialect` is a required dependency of the root, `mojito-native`, `mojito-vm`, and `mojito-pliron`, and the `pliron-dialect` and three `dialect` features are gone; `VmInput::Dialects` is the default of `run` and `Compiler`, with `--vm-input mir` kept until W1.33. A release sweep of all 3,722 fixtures under `assets/` against the commit before printed alike on all but two at the default pipeline (`initializer_value`, `read_argument_convention_at_compile_time`, where the dialects print what the pin prints and concrete MIR does not), and at `-O0` on all but those two, `parametric_static_method_value` (the dialects run it, MIR fails to verify), and `comptime_assert_string_message` (wrong on both paths, R3341). The elaborator now resolves a call through a generic allocation, which `-O0` spills a bracketed `lambda`'s callee into, as `mono` does (R3327 owns the gap). | The default build has `pliron` and no LLVM. Every corpus fixture exits and prints alike on dialect bodies and on MIR, by a release sweep. | W1.30, W1.30b, W1.31; approved by the owner 2026-12-18 |
 | W1.33 | R3257 | Delete the MIR-to-LLVM lowering, the MIR post-elaboration driver, `mono`'s work on bodies, and the VM's MIR loader. | None has a caller. Function passes stay for W2. | W1.32 |
 
 R3225 (W1.1) was on the `lowering` track; the rest are on `waist`.
@@ -1120,8 +1120,8 @@ A7's conditions stand, read against the dialects:
 
 ## Build and distribution
 
-- Make core `pliron` required only at R3256 (W1.32). It is Rust-only and ships in every
-  build.
+- Core `pliron` became required at R3256 (W1.32, 2026-12-19). It is Rust-only
+  and ships in every build.
 - Keep `pliron-llvm` and `llvm-sys` under `backend-pliron`; the default VM CLI
   must neither discover nor link LLVM.
 - Linux remains the promotion platform first. Package an exact LLVM 23.1 toolchain

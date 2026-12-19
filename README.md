@@ -50,7 +50,8 @@ source
   -> MIR
   -> ownership / borrow / liveness analysis
   -> drop elaboration
-  -> elaboration to concrete MIR (native::mono)
+  -> kgen.generator ops (Pliron dialects)
+  -> elaboration to kgen.func ops (native::elaborate)
   -> register VM / native backend
 ```
 
@@ -99,8 +100,8 @@ cargo run -- emit-mir assets/ok/defines_main.mojo | cargo run -- exec -
 
 ## Native Binaries with Pliron and LLVM
 
-The supported Pliron backend lowers Mojito's verified MIR through Pliron's
-LLVM dialect. It currently requires Linux and LLVM 23.1. The recommended way to
+The supported Pliron backend lowers the elaborator's `kgen.func` ops through
+Pliron's LLVM dialect. It currently requires Linux and LLVM 23.1. The recommended way to
 get a native executable is a single `--emit exe` call, which drives the pinned
 LLVM optimization and linking tools and links the Mojito runtime behind the
 scenes:
