@@ -1243,34 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3346 The dialects' parameter census reads no callee's removals**
-
-  Part of slice W2.1 of `docs/pliron-backend-pivot-plan.md`, left by R3258.
-  - MIR's census reads through the callees a body names: a member call,
-    and the lifecycle member a copy, move, or drop runs, read the
-    receiver's arguments at the struct parameters the member kept.
-  - A nested body (`f$…`) and a lifted one (`$comptime$f$…`) read the
-    binders they kept, and a forward to a callee's removed parameter reads
-    nothing (`without_removed_forwards`).
-  - A self-recursive call is assumed to remove the parameters it passes as
-    themselves, narrowed until that holds (`self_forwarded_parameters`).
-  - Port each over R3345's walk, the removals read from each callee's
-    `mojito.body` record: `identify_unused_parameters`
-    (`crates/mojito-dialect/src/transforms/unused_parameters.rs`) hands
-    `mir::ParameterReads` no removals today, and its member, constructor,
-    and destructor call arms already narrow by them once given.
-  - Read the census over the body without the generator's own removed
-    arguments, under its reduced declaration, as `remove_unused_params`
-    reads MIR's through `without_removed_arguments`: a parameter only an
-    unused argument's type names is unread.
-  - Probe: the `member_call`, `lifecycle_member`, `nested_owner`,
-    `lifted`, `struct_member`, and `receiver_owner_call` cases of
-    `tests/mir_passes/remove-unused-params`, and R3345's corpus sweep with
-    each callee's removals at hand.
-  - Done when every generator of that sweep gives MIR's answer.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3259 `remove-unused-params` and `eliminate-dead-symbols` run over
   generators in MIR alone**
 
@@ -1280,6 +1252,12 @@ track.
     `eliminate-dead-symbols` over `kgen.generator`s.
   - The pass records what `identify_unused_arguments` and R3345's
     census answer on each generator's `mojito.body`, callees first.
+  - The driver builds the census's closures as `remove_unused_params`
+    builds MIR's: the `targets` filter (`call_targets`,
+    `lifecycle_callees`), the `nested` map of nested and lifted bodies with
+    the `full` rule for a valued nested body, and the nested bodies'
+    `discounted` entries after the census. The records come through
+    `export::body_removals`.
   - The census reads the function, struct, and trait declarations of
     the program and its imported package, which no module analysis holds:
     a module's `TrivialTypes` has no function declaration and no

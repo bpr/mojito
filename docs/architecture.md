@@ -9654,8 +9654,14 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   The dialects take the same census of a `kgen.generator`'s ops
   (`mojito_dialect::transforms::unused_parameters`, R3345): each op read as
   the MIR instruction it stands for and each value's type as its MIR type,
-  through this walk (`mir::ParameterReads`), with no callee's removals at
-  hand yet.
+  through this walk (`mir::ParameterReads`). It reads the body as the pass
+  does (R3346): without the generator's own removed arguments, under its
+  reduced declaration, without each call's forwards to a callee's removed
+  argument or parameter and what only computed one, each rewritten op read
+  as MIR's view rewrites its instruction, through member calls, lifecycle
+  members, and nested and lifted bodies by their removals, and with the
+  self-recursion assumption narrowed until it holds, giving the answer
+  MIR's `analysis::unread_parameters_through_calls` gives.
   A value argument, a dependent type, and a
   projection read their binders whole as well; the slot of a callable
   value parameter or a pack, the only binders whose read takes one

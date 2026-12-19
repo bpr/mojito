@@ -61,7 +61,7 @@ use crate::mir::{
 };
 use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
-use mojito_types::param_expr::ParamId;
+use mojito_types::param_expr::{ParamId, ParamKind};
 use mojito_types::types::{ParamDecl, Ty, TyKind};
 use serde::Serialize;
 use serde::ser;
@@ -378,6 +378,177 @@ pub struct UnreadParameters {
 /// The removals of a body the function being analyzed names, by its name:
 /// `None` when its analysis is not at hand.
 pub type Removals<'a> = dyn Fn(&str) -> Option<&'a [ParamId]> + 'a;
+
+/// A body's unread compile-time parameters once its calls pass none for
+/// their callees' removed parameters, beside the callees that relied on.
+///
+/// The callees are sorted, each with the removals relied on: upstream's
+/// `RemoveUnusedParams` reads a generator so once its walk callees first
+/// has rewritten each call.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ForwardedParameters {
+    pub unread: Vec<ParamId>,
+    pub discounted: Vec<(String, Vec<ParamId>)>,
+}
+
+/// Drop from the one call `instruction` the arguments it passes for its
+/// callee's removed parameters, `removed(callee)`, its regions aside.
+///
+/// It is the rewrite [`without_removed_forwards`] makes of each call of a
+/// body, which a reader of another form of the body hands each instruction
+/// it stands for over to. Returns the callee when it dropped one.
+pub fn drop_removed_parameter_arguments<'a>(
+    instruction: &mut MirInstr,
+    declarations: &MirDeclarations,
+    removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
+) -> Option<String> {
+    drop_instruction_arguments(instruction, declarations, removed, Spellings::Drop)
+}
+
+/// A call of a function by itself: a direct call, a resolved method call,
+/// a resolved operator, or a subscript read of its accessor
+/// ([`recursive_call`]).
+pub struct RecursiveCall<'i> {
+    decls: &'i [ParamDecl],
+    arguments: &'i [MirParamArg],
+    instantiated: &'i [TyArg],
+    /// Where the call's receiver comes from, whose type spells the
+    /// struct parameters it passes.
+    pub receiver: RecursiveReceiver<'i>,
+}
+
+impl RecursiveCall<'_> {
+    /// The compile-time parameters of `name` the call supplies as
+    /// themselves, its receiver of type `receiver` included, each once.
+    ///
+    /// A parameter is supplied by an explicit argument or, inferred, by
+    /// the call's solved argument when those align with the callee's
+    /// binders; a method's struct's, by the receiver's argument at it, or
+    /// every one when the receiver is `Self`.
+    #[must_use]
+    pub fn forwarded_parameters(
+        &self,
+        name: &str,
+        receiver: Option<&Ty>,
+        declarations: &MirDeclarations,
+    ) -> Vec<ParamId> {
+        let mut itself: Vec<ParamId> = supplied_parameter_arguments(self.decls, self.arguments)
+            .into_iter()
+            .filter(|(decl, argument)| {
+                argument.expr.as_ref().is_some_and(|expr| {
+                    matches!(expr.kind(), ParamKind::DeclRef(reference) if reference.id == *decl.id())
+                })
+            })
+            .map(|(decl, _)| decl.id().clone())
+            .collect();
+        if self.instantiated.len() == self.decls.len() {
+            itself.extend(
+                self.decls
+                    .iter()
+                    .zip(self.instantiated)
+                    .filter(|(decl, argument)| names_parameter(argument, decl))
+                    .map(|(decl, _)| decl.id().clone()),
+            );
+        }
+        itself.extend(receiver.map_or_else(Vec::new, |receiver| {
+            receiver_forwarded_owner_params(name, receiver, declarations)
+        }));
+        // A parameter both spelled and inferred is supplied once.
+        let mut seen = BTreeSet::new();
+        itself.retain(|id| seen.insert(id.clone()));
+        itself
+    }
+}
+
+/// Where a [`RecursiveCall`]'s receiver comes from.
+#[derive(Clone, Copy)]
+pub enum RecursiveReceiver<'i> {
+    /// A static call's spelled receiver.
+    Spelled(&'i Ty),
+    /// A call's operand 0, which a method's call passes its receiver as
+    /// ([`crate::mir::passes_receiver`]).
+    Leading(Reg),
+    /// A method call's or a subscript read's receiver operand.
+    Receiver(Reg),
+    /// A resolved operator's left operand.
+    Operand(Reg),
+    None,
+}
+
+/// The call of `name` that `instruction` is, if it is one
+/// ([`RecursiveCall`]); a direct call of a function `declarations` does
+/// not declare is none.
+#[must_use]
+pub fn recursive_call<'i>(
+    name: &str,
+    instruction: &'i MirInstr,
+    declarations: &'i MirDeclarations,
+) -> Option<RecursiveCall<'i>> {
+    match instruction {
+        MirInstr::Call {
+            func,
+            args,
+            param_arg_regs,
+            instantiated_args,
+            receiver,
+            ..
+        } if func.0 == name => declarations.function(name).map(|callee| {
+            let receiver = match (receiver, args.first()) {
+                (Some(spelled), _) => RecursiveReceiver::Spelled(spelled),
+                (None, Some(&leading)) if crate::mir::passes_receiver(callee) => {
+                    RecursiveReceiver::Leading(leading)
+                }
+                (None, _) => RecursiveReceiver::None,
+            };
+            RecursiveCall {
+                decls: &callee.param_decls,
+                arguments: param_arg_regs,
+                instantiated: instantiated_args,
+                receiver,
+            }
+        }),
+        MirInstr::MethodCall {
+            recv,
+            resolved: Some(target),
+            param_arg_regs,
+            param_decls,
+            instantiated_args,
+            ..
+        } if target == name => Some(RecursiveCall {
+            decls: param_decls,
+            arguments: param_arg_regs,
+            instantiated: instantiated_args,
+            receiver: RecursiveReceiver::Receiver(*recv),
+        }),
+        MirInstr::BinOp {
+            op,
+            a,
+            resolved: Some(target),
+            ..
+        } if target == name && crate::mir::operator_method(*op).is_some() => Some(RecursiveCall {
+            decls: &[],
+            arguments: &[],
+            instantiated: &[],
+            receiver: RecursiveReceiver::Operand(*a),
+        }),
+        MirInstr::Index {
+            base: object,
+            call: Some(call),
+            ..
+        }
+        | MirInstr::MultiIndex {
+            object,
+            call: Some(call),
+            ..
+        } if call.target == name => Some(RecursiveCall {
+            decls: &call.param_decls,
+            arguments: &call.param_arg_regs,
+            instantiated: &call.instantiated_args,
+            receiver: RecursiveReceiver::Receiver(*object),
+        }),
+        _ => None,
+    }
+}
 
 /// The declared lifecycle members `function`'s drops, copies, and moves
 /// run.
@@ -877,6 +1048,57 @@ pub fn is_lifecycle_constructor_call(
         .any(|member| declarations.lifecycle_member(name, member) == Some(callee))
 }
 
+/// The parameters of the struct whose method `name` is that a call of
+/// `name` on a `receiver` of that type passes as themselves: each the
+/// receiver's argument at it names, every one when the receiver is `Self`.
+fn receiver_forwarded_owner_params(
+    name: &str,
+    receiver: &Ty,
+    declarations: &MirDeclarations,
+) -> Vec<ParamId> {
+    let receiver = match receiver.kind() {
+        TyKind::Ref(reference) => &reference.referent,
+        _ => receiver,
+    };
+    let Some((struct_name, arguments)) = receiver.kind().as_non_simd_struct() else {
+        return Vec::new();
+    };
+    if mojito_symbol::symbol::split_method_symbol(name)
+        .is_none_or(|(owner, _)| owner != *struct_name)
+    {
+        return Vec::new();
+    }
+    let decls = method_owner_params(name, declarations);
+    if arguments.len() != decls.len() {
+        return Vec::new();
+    }
+    decls
+        .iter()
+        .zip(arguments)
+        .filter(|(decl, argument)| names_parameter(argument, decl))
+        .map(|(decl, _)| decl.id().clone())
+        .collect()
+}
+
+/// Whether the argument `argument` is the parameter `decl`
+/// itself.
+fn names_parameter(argument: &TyArg, decl: &ParamDecl) -> bool {
+    let id = decl.id();
+    match argument {
+        TyArg::Ty(ty) => matches!(ty.kind(), TyKind::Param { binder, .. } if binder.id == *id),
+        TyArg::Origin(mojito_types::origin::Origin::Param(origin), ..) => {
+            matches!(decl, ParamDecl::Origin { origin: declared, .. } if declared == origin)
+        }
+        TyArg::Origin(..) => false,
+        value @ TyArg::Val(_) => match value.as_decl_ref() {
+            Some(binder) => binder.id == *id,
+            None => decl
+                .pack_value()
+                .is_some_and(|pack| value.as_value() == Some(&pack)),
+        },
+    }
+}
+
 /// The parameters `unread_parameters` may remove from `name`: its own
 /// compile-time parameters and, for a method, its struct's, or for a nested
 /// function, whose own parameters' owner is its source name, those and its
@@ -1072,71 +1294,72 @@ fn drop_removed_arguments<'a>(
         for region in instruction_regions_mut(instruction) {
             drop_removed_arguments(region, declarations, removed, spellings, discounted);
         }
-        if let Some(target) = drop_subscript_arguments(instruction, removed, spellings) {
-            discounted.insert(target);
-            continue;
-        }
-        let (target, decls, param_arg_regs, instantiated_args) = match &mut **instruction {
-            MirInstr::Call {
-                func,
-                param_arg_regs,
-                instantiated_args,
-                receiver,
-                ..
-            } => {
-                let Some(callee) = declarations.function(&func.0) else {
-                    continue;
-                };
-                if let Some(ids) = removed(&func.0)
-                    && spellings == Spellings::Drop
-                    && drop_receiver_arguments(receiver, declarations, ids)
-                {
-                    discounted.insert(func.0.to_string());
-                }
-                (
-                    &func.0,
-                    callee.param_decls.as_slice(),
-                    param_arg_regs,
-                    (spellings == Spellings::Drop).then_some(instantiated_args),
-                )
-            }
-            MirInstr::MethodCall {
-                resolved: Some(target),
-                param_arg_regs,
-                param_decls,
-                instantiated_args,
-                ..
-            } => {
-                let Some(ids) = removed(target) else {
-                    continue;
-                };
-                let dropped = drop_arguments(
-                    target,
-                    param_decls,
-                    ids,
-                    param_arg_regs,
-                    (spellings == Spellings::Drop).then_some(instantiated_args),
-                );
-                if let Some(dropped) = dropped {
-                    // The rewritten call declares no removed parameter
-                    // either: a self-recursive call's own declarations
-                    // name the caller's binders.
-                    if spellings == Spellings::Drop {
-                        for index in dropped.into_iter().rev() {
-                            param_decls.remove(index);
-                        }
-                    }
-                    discounted.insert(target.to_string());
-                }
-                continue;
-            }
-            _ => continue,
-        };
-        if let Some(ids) = removed(target)
-            && drop_arguments(target, decls, ids, param_arg_regs, instantiated_args).is_some()
+        if let Some(target) =
+            drop_instruction_arguments(&mut instruction.instr, declarations, removed, spellings)
         {
-            discounted.insert(target.to_string());
+            discounted.insert(target);
         }
+    }
+}
+
+/// [`drop_removed_arguments`] of the one `instruction`, its regions aside:
+/// the callee when it lost an argument.
+fn drop_instruction_arguments<'a>(
+    instruction: &mut MirInstr,
+    declarations: &MirDeclarations,
+    removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
+    spellings: Spellings,
+) -> Option<String> {
+    if let Some(target) = drop_subscript_arguments(instruction, removed, spellings) {
+        return Some(target);
+    }
+    let drop = spellings == Spellings::Drop;
+    match instruction {
+        MirInstr::Call {
+            func,
+            param_arg_regs,
+            instantiated_args,
+            receiver,
+            ..
+        } => {
+            let callee = declarations.function(&func.0)?;
+            let ids = removed(&func.0)?;
+            let receiver = drop && drop_receiver_arguments(receiver, declarations, ids);
+            let arguments = drop_arguments(
+                &func.0,
+                &callee.param_decls,
+                ids,
+                param_arg_regs,
+                drop.then_some(instantiated_args),
+            );
+            (receiver || arguments.is_some()).then(|| func.0.to_string())
+        }
+        MirInstr::MethodCall {
+            resolved: Some(target),
+            param_arg_regs,
+            param_decls,
+            instantiated_args,
+            ..
+        } => {
+            let ids = removed(target)?;
+            let dropped = drop_arguments(
+                target,
+                param_decls,
+                ids,
+                param_arg_regs,
+                drop.then_some(instantiated_args),
+            )?;
+            // The rewritten call declares no removed parameter either: a
+            // self-recursive call's own declarations name the caller's
+            // binders.
+            if drop {
+                for index in dropped.into_iter().rev() {
+                    param_decls.remove(index);
+                }
+            }
+            Some(target.to_string())
+        }
+        _ => None,
     }
 }
 

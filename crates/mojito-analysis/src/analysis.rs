@@ -80,7 +80,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use store_drops::*;
 pub use unused_params::{
-    ForwardedArguments, REMOVE_UNUSED_PARAMS, remove_unused_params, unused_arguments_through_calls,
+    ForwardedArguments, REMOVE_UNUSED_PARAMS, remove_unused_params,
+    unread_parameters_through_calls, unused_arguments_through_calls,
 };
 
 pub fn check_ownership_checked(

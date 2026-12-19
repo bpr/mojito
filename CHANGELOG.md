@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' census of a generator's unread compile-time parameters now
+  reads the body as upstream's `RemoveUnusedParams` does once its walk has
+  rewritten the generator's callees: without the generator's own removed
+  arguments and each call's forwards to a callee's removed argument or
+  parameter, through member calls, lifecycle members, and nested and lifted
+  bodies by their removals, a self-recursive call assumed to remove what it
+  passes as itself until that holds. The answer, and the callees it relied
+  on, agree with MIR's on every program generator of the corpus. No
+  program compiles differently (R3346).
+
 - Which compile-time parameters a generator's body and signature never
   read, the census upstream's `RemoveUnusedParams` takes over every
   attribute and type a generator's ops hold, is now answered on its

@@ -90,16 +90,16 @@ use super::pre_elaboration::{CallGraphPass, Callees, Cycles};
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
-    Const, MODULE_INITIALIZER, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration,
-    MirInstr, OperandAddresses, OperandSlot, Reg, call_operands, instruction_regions,
-    instruction_subscript_call, lifecycle_callees, method_owner_params, named_lifted_bodies,
-    operand_addresses, operator_method, removed_argument_clone, removed_argument_operands,
-    rewrite_removed_argument_calls, supplied_parameter_arguments, terminator_regs,
-    unread_parameters_of, unused_arguments, without_removed_argument_forwards,
+    Const, ForwardedParameters, MODULE_INITIALIZER, MirBlock, MirDeclarations, MirFunction,
+    MirFunctionDeclaration, MirInstr, OperandAddresses, OperandSlot, RecursiveReceiver, Reg,
+    Removals, call_operands, instruction_regions, instruction_subscript_call, lifecycle_callees,
+    method_owner_params, named_lifted_bodies, operand_addresses, operator_method, recursive_call,
+    removed_argument_clone, removed_argument_operands, rewrite_removed_argument_calls,
+    terminator_regs, unread_parameters_of, unused_arguments, without_removed_argument_forwards,
     without_removed_arguments, without_removed_forwards,
 };
-use mojito_types::param_expr::{ParamId, ParamKind};
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
+use mojito_types::param_expr::ParamId;
+use mojito_types::types::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const REMOVE_UNUSED_PARAMS: CallGraphPass = CallGraphPass {
@@ -207,61 +207,25 @@ pub fn remove_unused_params(
             })
         })
         .collect();
-    // Assume each self-recursive call removed the parameters it forwards
-    // to themselves, narrowing to those found unread until none drops out.
-    let mut recursive = self_forwarded_parameters(name, body, declarations);
-    let (removed, mut discounted) = loop {
-        let (unread, discounted) = {
-            let mut removals: BTreeMap<&str, &[ParamId]> = targets
-                .iter()
-                .filter_map(|&target| {
-                    callees
-                        .unit_removals(target)
-                        .map(|(_, params)| (target, params))
-                })
-                .collect();
-            if !recursive.is_empty() {
-                removals.insert(name, recursive.as_slice());
-            }
-            let callee_removals = |callee: &str| removals.get(callee).copied();
-            let nested_removals = |body: &str| nested.get(body).copied();
-            let unread = |body: &MirFunction| {
-                declaration.map_or_default(|declaration| {
-                    unread_parameters_of(
-                        name,
-                        body,
-                        declaration,
-                        declarations,
-                        &nested_removals,
-                        &callee_removals,
-                    )
-                })
-            };
-            let view = without_removed_forwards(name, body, declarations, &callee_removals);
-            let (unread, mut discounted): (_, Vec<(String, Vec<ParamId>)>) = match &view {
-                Some((view, discounted)) => (
-                    unread(view),
-                    discounted
-                        .iter()
-                        .map(|callee| (callee.clone(), removals[callee.as_str()].to_vec()))
-                        .collect(),
-                ),
-                None => (unread(body), Vec::new()),
-            };
-            for callee in &unread.member_callees {
-                if !discounted.iter().any(|(seen, _)| seen == callee) {
-                    let ids = removals[callee.as_str()].to_vec();
-                    discounted.push((callee.clone(), ids));
-                }
-            }
-            (unread.params, discounted)
-        };
-        let kept = recursive.len();
-        recursive.retain(|id| unread.contains(id));
-        if recursive.len() == kept {
-            break (unread, discounted);
-        }
+    let removals = |callee: &str| {
+        targets
+            .contains(callee)
+            .then(|| callees.unit_removals(callee))
+            .flatten()
+            .map(|(_, params)| params)
     };
+    let nested_removals = |body: &str| nested.get(body).copied();
+    let ForwardedParameters {
+        unread: removed,
+        mut discounted,
+    } = unread_parameters_through_calls(
+        name,
+        body,
+        declaration,
+        declarations,
+        &removals,
+        &nested_removals,
+    );
     let discounted = if removed.is_empty() {
         Vec::new()
     } else {
@@ -353,6 +317,80 @@ pub fn unused_arguments_through_calls<'a>(
                 recursive,
                 view,
             };
+        }
+    }
+}
+
+/// The compile-time parameters of `name`, the body `body` so
+/// `declaration`, nothing reads once its calls pass none for their
+/// callees' removed parameters, and the callees that relied on.
+///
+/// It is upstream's parameter walk over the generator its walk callees
+/// first left, with its unused arguments already removed: each call of a
+/// callee passes no argument for the parameters `removals(callee)` names
+/// ([`without_removed_forwards`]), and the census reads through a member
+/// call, a lifecycle member, and a nested or lifted body, `nested`, only
+/// what it kept ([`unread_parameters_of`]).
+///
+/// A self-recursive call is assumed to remove the parameters it passes as
+/// themselves ([`self_forwarded_parameters`]), and the assumption narrows
+/// to those found unread until none drops out (`isRecursive`).
+pub fn unread_parameters_through_calls<'a>(
+    name: &str,
+    body: &MirFunction,
+    declaration: Option<&MirFunctionDeclaration>,
+    declarations: &MirDeclarations,
+    removals: &Removals<'a>,
+    nested: &Removals<'a>,
+) -> ForwardedParameters {
+    let mut recursive = self_forwarded_parameters(name, body, declarations);
+    loop {
+        let (unread, discounted) = {
+            let callee_removals = |callee: &str| {
+                if callee == name && !recursive.is_empty() {
+                    Some(recursive.as_slice())
+                } else {
+                    removals(callee)
+                }
+            };
+            let nested_removals = |body: &str| nested(body);
+            let unread = |body: &MirFunction| {
+                declaration.map_or_default(|declaration| {
+                    unread_parameters_of(
+                        name,
+                        body,
+                        declaration,
+                        declarations,
+                        &nested_removals,
+                        &callee_removals,
+                    )
+                })
+            };
+            let removed = |callee: &str| callee_removals(callee).unwrap_or_default().to_vec();
+            let view = without_removed_forwards(name, body, declarations, &callee_removals);
+            let (unread, mut discounted): (_, Vec<(String, Vec<ParamId>)>) = match &view {
+                Some((view, discounted)) => (
+                    unread(view),
+                    discounted
+                        .iter()
+                        .map(|callee| (callee.clone(), removed(callee)))
+                        .collect(),
+                ),
+                None => (unread(body), Vec::new()),
+            };
+            for callee in &unread.member_callees {
+                if !discounted.iter().any(|(seen, _)| seen == callee) {
+                    discounted.push((callee.clone(), removed(callee)));
+                }
+            }
+            (unread.params, discounted)
+        };
+        let kept = recursive.len();
+        recursive.retain(|id| unread.contains(id));
+        if recursive.len() == kept {
+            let mut discounted = discounted;
+            discounted.sort();
+            return ForwardedParameters { unread, discounted };
         }
     }
 }
@@ -657,9 +695,8 @@ fn nested_bodies<'a>(
 
 /// Narrow `forwarded` to the parameters each call of `name`, the body
 /// `function`, in `block` and their regions supplies as themselves
-/// ([`self_forwarded_parameters`]); the first call sets it. A call
-/// supplies a parameter by an explicit argument or, inferred, by its
-/// `instantiated_args` entry when those align with the callee's binders.
+/// ([`self_forwarded_parameters`], [`RecursiveCall::forwarded_parameters`]);
+/// the first call sets it.
 fn self_forwards(
     name: &str,
     (function, addresses): (&MirFunction, &OperandAddresses),
@@ -668,109 +705,24 @@ fn self_forwards(
     forwarded: &mut Option<Vec<ParamId>>,
 ) {
     for instruction in &block.instrs {
-        let call = match &**instruction {
-            MirInstr::Call {
-                func,
-                args,
-                param_arg_regs,
-                instantiated_args,
-                receiver,
-                ..
-            } if func.0 == name => declarations.function(name).map(|callee| {
-                // A call of a method passes its receiver as operand 0.
-                let receiver = receiver.as_ref().or_else(|| {
-                    args.first()
-                        .filter(|_| mojito_mir::mir::passes_receiver(callee))
-                        .and_then(|recv| {
-                            addresses
-                                .operands(instruction)
-                                .positional
-                                .first()
-                                .copied()
-                                .flatten()
-                                .and_then(|place| place.storage_ty(&function.var_tys))
-                                .or_else(|| function.reg_types.get(&recv.0))
-                        })
-                });
-                (
-                    std::borrow::Cow::Borrowed(callee.param_decls.as_slice()),
-                    param_arg_regs.as_slice(),
-                    instantiated_args.as_slice(),
-                    receiver,
-                )
-            }),
-            MirInstr::MethodCall {
-                recv,
-                resolved: Some(target),
-                param_arg_regs,
-                param_decls,
-                instantiated_args,
-                ..
-            } if target == name => {
-                let receiver = receiver_type(function, addresses, instruction, *recv);
-                Some((
-                    std::borrow::Cow::Borrowed(param_decls.as_slice()),
-                    param_arg_regs.as_slice(),
-                    instantiated_args.as_slice(),
-                    receiver,
-                ))
-            }
-            MirInstr::BinOp {
-                op,
-                a,
-                resolved: Some(target),
-                ..
-            } if target == name && operator_method(*op).is_some() => Some((
-                std::borrow::Cow::Borrowed(&[][..]),
-                &[][..],
-                &[][..],
-                function.reg_types.get(&a.0),
-            )),
-            MirInstr::Index {
-                base: object,
-                call: Some(call),
-                ..
-            }
-            | MirInstr::MultiIndex {
-                object,
-                call: Some(call),
-                ..
-            } if call.target == name => {
-                let receiver = receiver_type(function, addresses, instruction, *object);
-                Some((
-                    std::borrow::Cow::Borrowed(call.param_decls.as_slice()),
-                    call.param_arg_regs.as_slice(),
-                    call.instantiated_args.as_slice(),
-                    receiver,
-                ))
-            }
-            _ => None,
-        };
-        if let Some((decls, arguments, instantiated, receiver)) = call {
-            let mut itself: Vec<ParamId> = supplied_parameter_arguments(&decls, arguments)
-                .into_iter()
-                .filter(|(decl, argument)| {
-                    argument.expr.as_ref().is_some_and(|expr| {
-                        matches!(expr.kind(), ParamKind::DeclRef(reference) if reference.id == *decl.id())
-                    })
-                })
-                .map(|(decl, _)| decl.id().clone())
-                .collect();
-            if instantiated.len() == decls.len() {
-                itself.extend(
-                    decls
-                        .iter()
-                        .zip(instantiated)
-                        .filter(|(decl, argument)| names_parameter(argument, decl))
-                        .map(|(decl, _)| decl.id().clone()),
-                );
-            }
-            itself.extend(receiver.map_or_else(Vec::new, |receiver| {
-                receiver_forwarded_owner_params(name, receiver, declarations)
-            }));
-            // A parameter both spelled and inferred is supplied once.
-            let mut seen = BTreeSet::new();
-            itself.retain(|id| seen.insert(id.clone()));
+        if let Some(call) = recursive_call(name, instruction, declarations) {
+            let receiver = match call.receiver {
+                RecursiveReceiver::Spelled(ty) => Some(ty),
+                RecursiveReceiver::Leading(recv) => addresses
+                    .operands(instruction)
+                    .positional
+                    .first()
+                    .copied()
+                    .flatten()
+                    .and_then(|place| place.storage_ty(&function.var_tys))
+                    .or_else(|| function.reg_types.get(&recv.0)),
+                RecursiveReceiver::Receiver(recv) => {
+                    receiver_type(function, addresses, instruction, recv)
+                }
+                RecursiveReceiver::Operand(a) => function.reg_types.get(&a.0),
+                RecursiveReceiver::None => None,
+            };
+            let itself = call.forwarded_parameters(name, receiver, declarations);
             match forwarded {
                 Some(ids) => ids.retain(|id| itself.contains(id)),
                 None => *forwarded = Some(itself),
@@ -796,57 +748,6 @@ fn receiver_type<'a>(
         .receiver
         .and_then(|place| place.storage_ty(&function.var_tys))
         .or_else(|| function.reg_types.get(&recv.0))
-}
-
-/// The parameters of the struct whose method `name` is that a call of
-/// `name` on a `receiver` of that type passes as themselves: each the
-/// receiver's argument at it names, every one when the receiver is `Self`.
-fn receiver_forwarded_owner_params(
-    name: &str,
-    receiver: &Ty,
-    declarations: &MirDeclarations,
-) -> Vec<ParamId> {
-    let receiver = match receiver.kind() {
-        TyKind::Ref(reference) => &reference.referent,
-        _ => receiver,
-    };
-    let Some((struct_name, arguments)) = receiver.kind().as_non_simd_struct() else {
-        return Vec::new();
-    };
-    if mojito_symbol::symbol::split_method_symbol(name)
-        .is_none_or(|(owner, _)| owner != *struct_name)
-    {
-        return Vec::new();
-    }
-    let decls = method_owner_params(name, declarations);
-    if arguments.len() != decls.len() {
-        return Vec::new();
-    }
-    decls
-        .iter()
-        .zip(arguments)
-        .filter(|(decl, argument)| names_parameter(argument, decl))
-        .map(|(decl, _)| decl.id().clone())
-        .collect()
-}
-
-/// Whether the argument `argument` is the parameter `decl`
-/// itself.
-fn names_parameter(argument: &TyArg, decl: &ParamDecl) -> bool {
-    let id = decl.id();
-    match argument {
-        TyArg::Ty(ty) => matches!(ty.kind(), TyKind::Param { binder, .. } if binder.id == *id),
-        TyArg::Origin(mojito_types::origin::Origin::Param(origin), ..) => {
-            matches!(decl, ParamDecl::Origin { origin: declared, .. } if declared == origin)
-        }
-        TyArg::Origin(..) => false,
-        value @ TyArg::Val(_) => match value.as_decl_ref() {
-            Some(binder) => binder.id == *id,
-            None => decl
-                .pack_value()
-                .is_some_and(|pack| value.as_value() == Some(&pack)),
-        },
-    }
 }
 
 /// Narrow `forwarded` to the parameters of `name`, declared with

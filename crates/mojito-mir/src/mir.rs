@@ -144,10 +144,11 @@ mod pack_drops;
 pub use pack_drops::refine_pack_drops;
 mod param_uses;
 pub use param_uses::{
-    ParameterReads, Removals, UnreadParameters, has_no_destructor, is_lifecycle_constructor_call,
-    is_view_cast, lifecycle_callees, member_receiver_ty, method_owner_params, named_lifted_bodies,
-    unread_parameters, unread_parameters_of, with_removed_forwards_erased,
-    without_removed_forwards,
+    ForwardedParameters, ParameterReads, RecursiveCall, RecursiveReceiver, Removals,
+    UnreadParameters, drop_removed_parameter_arguments, has_no_destructor,
+    is_lifecycle_constructor_call, is_view_cast, lifecycle_callees, member_receiver_ty,
+    method_owner_params, named_lifted_bodies, recursive_call, unread_parameters,
+    unread_parameters_of, with_removed_forwards_erased, without_removed_forwards,
 };
 mod out_results;
 pub use out_results::{out_self_slot, returns_out_self, upgrade_initializer_results};
@@ -183,11 +184,11 @@ mod unused_args;
 mod write_back;
 pub use unused_args::{
     CallOperands, argument_candidates, declaration_without_arguments, direct_call_target,
-    erase_removed_operands, erase_retired_spills, read_entry_registers, removed_argument_clone,
-    removed_argument_operands, removed_call_operands, rewrite_removed_argument_calls,
-    shed_subscript_contract, shed_subscript_operands, unused_arguments, used_parameters,
-    with_removed_argument_forwards_erased, without_removed_argument_forwards,
-    without_removed_arguments,
+    drop_removed_argument_operands, erase_removed_operands, erase_retired_spills,
+    read_entry_registers, removed_argument_clone, removed_argument_operands, removed_call_operands,
+    rewrite_removed_argument_calls, shed_subscript_contract, shed_subscript_operands,
+    unused_arguments, used_parameters, with_removed_argument_forwards_erased,
+    without_removed_argument_forwards, without_removed_arguments,
 };
 pub mod variadics;
 

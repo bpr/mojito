@@ -147,7 +147,10 @@ fn functions_section(input: &[u8]) -> Option<&str> {
 /// The cases of the passes over `kgen.func`.
 mod dialect {
     use libtest_mimic::{Failed, Trial};
-    use mojito::analysis::{inline_cost, opt, pass_named, unused_arguments_through_calls};
+    use mojito::analysis::{
+        inline_cost, opt, pass_named, unread_parameters_through_calls,
+        unused_arguments_through_calls,
+    };
     use mojito::dialect;
     use mojito::dialect::export::export_program;
     use mojito::dialect::import::{import_concrete_program, import_program};
@@ -165,14 +168,17 @@ mod dialect {
     use mojito::dialect::transforms::callees::Callees;
     use mojito::dialect::transforms::trivial_types::TrivialTypes;
     use mojito::dialect::transforms::unused_arguments::identify_unused_arguments;
-    use mojito::dialect::transforms::unused_parameters::identify_unused_parameters;
+    use mojito::dialect::transforms::unused_parameters::{
+        CalleeRemovals, identify_unused_parameters,
+    };
     use mojito::dialect::transforms::{self, RegisteredPass};
     use mojito::dialect::types::ExportContext;
     use mojito::mir::text::disassemble;
     use mojito::mir::{
         LoweredMir, MODULE_INITIALIZER, MirProgram, Signature as MirSignature, trim_registers,
-        unread_parameters_of,
+        without_removed_argument_forwards, without_removed_arguments,
     };
+    use mojito::param_expr::ParamId;
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
@@ -469,8 +475,11 @@ mod dialect {
     /// `kgen.generator` as MIR finds them in its body
     /// (`unused_arguments_through_calls`), with each callee's removals at
     /// hand: the arguments `remove-unused-params` records it removed. Its
-    /// unread compile-time parameters are found so too, as MIR's
-    /// `unread_parameters_of` finds them with no removals at hand.
+    /// unread compile-time parameters, and the callees that relied on, are
+    /// found so too, as MIR's `unread_parameters_through_calls` finds them
+    /// over the body without the arguments the generator's record removed,
+    /// each other callee's, nested body's, and lifted body's recorded
+    /// removals at hand.
     fn census_case(name: &str, path: &Path) -> Result<(), Failed> {
         let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
         let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
@@ -484,6 +493,11 @@ mod dialect {
             .functions
             .iter()
             .map(|(symbol, body)| (symbol.clone(), body.removed_args.clone()))
+            .collect();
+        let parameter_records: &HashMap<String, Vec<ParamId>> = &recorded
+            .functions
+            .iter()
+            .map(|(symbol, body)| (symbol.clone(), body.removed_params.clone()))
             .collect();
         let removals = |callee: &str| {
             records
@@ -541,25 +555,36 @@ mod dialect {
                     "`{symbol}` leaves {on_mir:?} unused on MIR and {on_dialects:?} on the dialects"
                 ));
             }
-            let declaration = lowered.declarations.function(symbol);
-            let unread_on_mir = declaration.map_or_else(Vec::new, |declaration| {
-                unread_parameters_of(
-                    symbol,
-                    body,
-                    declaration,
-                    &lowered.declarations,
-                    &|_| None,
-                    &|_| None,
-                )
-                .params
-            });
-            let unread_on_dialects = identify_unused_parameters(ctx, op, &types)
-                .map(|unread| unread.params)
-                .map_err(|error| error.to_string());
-            if unread_on_dialects.as_ref() != Ok(&unread_on_mir) {
+            let removed_args = records.get(symbol).cloned().unwrap_or_default();
+            let parameters = move |callee: &str| {
+                (callee != symbol.as_str())
+                    .then(|| parameter_records.get(callee).map(Vec::as_slice))
+                    .flatten()
+            };
+            let on_mir = census_on_mir(
+                symbol,
+                body,
+                &lowered.declarations,
+                &removed_args,
+                (&removals, &parameters),
+            );
+            let on_dialects = identify_unused_parameters(
+                ctx,
+                op,
+                &callees,
+                &types,
+                &removed_args,
+                &CalleeRemovals {
+                    arguments: &removals,
+                    parameters: &parameters,
+                    nested: &parameters,
+                },
+            )
+            .map_err(|error| error.to_string());
+            if on_dialects.as_ref() != Ok(&on_mir) {
                 mismatches.push(format!(
-                    "`{symbol}` leaves parameters {unread_on_mir:?} unread on MIR and \
-                     {unread_on_dialects:?} on the dialects"
+                    "`{symbol}` leaves parameters {on_mir:?} unread on MIR and \
+                     {on_dialects:?} on the dialects"
                 ));
             }
         }
@@ -574,6 +599,49 @@ mod dialect {
         } else {
             Err(Failed::from(mismatches.join("\n")))
         }
+    }
+
+    /// MIR's census of the unread parameters of `symbol`, the body `body`,
+    /// over the body without its `removed_args` and its calls' operands
+    /// for their callees' removed `arguments`, as `remove-unused-params`
+    /// reads it, each callee's, nested body's, and lifted body's removed
+    /// `parameters` at hand.
+    fn census_on_mir<'a>(
+        symbol: &str,
+        body: &mojito::mir::MirFunction,
+        declarations: &mojito::mir::MirDeclarations,
+        removed_args: &[u32],
+        (arguments, parameters): (
+            &dyn Fn(&str) -> Option<&'a [u32]>,
+            &mojito::mir::Removals<'a>,
+        ),
+    ) -> mojito::mir::ForwardedParameters {
+        let own = |callee: &str| {
+            if callee == symbol {
+                Some(removed_args)
+            } else {
+                arguments(callee)
+            }
+        };
+        let view = without_removed_argument_forwards(body, declarations, &own);
+        let source = view.as_ref().map_or(body, |(view, _)| view);
+        let reduced = declarations
+            .function(symbol)
+            .filter(|_| !removed_args.is_empty())
+            .map(|declaration| without_removed_arguments(source, declaration, removed_args));
+        let declaration = reduced
+            .as_ref()
+            .map(|(_, declaration)| declaration)
+            .or_else(|| declarations.function(symbol));
+        let reduced_body = reduced.as_ref().map_or(source, |(body, _)| body);
+        unread_parameters_through_calls(
+            symbol,
+            reduced_body,
+            declaration,
+            declarations,
+            parameters,
+            parameters,
+        )
     }
 
     /// Whether the elaborator could have left `program`: no function has a

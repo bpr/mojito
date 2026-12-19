@@ -387,6 +387,46 @@ pub fn with_removed_argument_forwards_erased<'a>(
     .map(|view| (view.function, view.undefined))
 }
 
+/// Drop from the one `instruction` the operands it passes for its direct
+/// callee's removed arguments, `removed(callee)`, its regions aside.
+///
+/// It is the rewrite [`without_removed_argument_forwards`] makes of each
+/// call of a body, which a reader of another form of the body hands each
+/// instruction it stands for over to. `operand_types` gives the type of
+/// each register the instruction reads, and a receiver the rewritten call
+/// passes none of is replaced by a register numbered from `n_regs`, which
+/// no instruction defines, of the receiver's type. Returns the callee, when
+/// it dropped an operand, beside each such register and its type.
+pub fn drop_removed_argument_operands<'a>(
+    instruction: &mut MirInstr,
+    operand_types: impl IntoIterator<Item = (u32, Ty)>,
+    n_regs: &mut u32,
+    declarations: &MirDeclarations,
+    removed: &dyn Fn(&str) -> Option<&'a [VarId]>,
+) -> Option<(String, Vec<(u32, Ty)>)> {
+    let mut reg_types: HashMap<u32, Ty> = operand_types.into_iter().collect();
+    let operands: HashSet<u32> = reg_types.keys().copied().collect();
+    let mut discounted = BTreeSet::new();
+    drop_instruction_operands(
+        instruction,
+        &mut Receivers {
+            n_regs,
+            reg_types: &mut reg_types,
+        },
+        declarations,
+        removed,
+        Operands::Drop,
+        &mut discounted,
+        &mut BTreeSet::new(),
+    );
+    let callee = discounted.pop_first()?;
+    let fresh = reg_types
+        .into_iter()
+        .filter(|(register, _)| !operands.contains(register))
+        .collect();
+    Some((callee, fresh))
+}
+
 /// Rewrite each direct call in `function` of a callee `removed` names
 /// arguments of to call the callee's clone without them, passing no
 /// operand for them; returns the callees rewritten, sorted.
@@ -852,11 +892,6 @@ fn drop_removed_operands<'a>(
     discounted: &mut BTreeSet<String>,
     dropped: &mut BTreeSet<u32>,
 ) {
-    let callee = |target: &str| {
-        removed(target)
-            .filter(|slots| !slots.is_empty())
-            .zip(declarations.function(target))
-    };
     for instruction in &mut block.instrs {
         for region in instruction_regions_mut(instruction) {
             drop_removed_operands(
@@ -869,179 +904,205 @@ fn drop_removed_operands<'a>(
                 dropped,
             );
         }
-        if operands == Operands::Retarget {
-            retarget_call(
-                instruction,
-                receivers,
-                declarations,
-                removed,
-                discounted,
-                dropped,
+        drop_instruction_operands(
+            &mut instruction.instr,
+            receivers,
+            declarations,
+            removed,
+            operands,
+            discounted,
+            dropped,
+        );
+    }
+}
+
+/// [`drop_removed_operands`] of the one `instruction`, its regions aside.
+fn drop_instruction_operands<'a>(
+    instruction: &mut MirInstr,
+    receivers: &mut Receivers<'_>,
+    declarations: &MirDeclarations,
+    removed: &dyn Fn(&str) -> Option<&'a [VarId]>,
+    operands: Operands,
+    discounted: &mut BTreeSet<String>,
+    dropped: &mut BTreeSet<u32>,
+) {
+    let callee = |target: &str| {
+        removed(target)
+            .filter(|slots| !slots.is_empty())
+            .zip(declarations.function(target))
+    };
+    if operands == Operands::Retarget {
+        retarget_call(
+            instruction,
+            receivers,
+            declarations,
+            removed,
+            discounted,
+            dropped,
+        );
+        return;
+    }
+    if let MirInstr::BinOp {
+        op,
+        dest,
+        a,
+        b,
+        resolved: Some(target),
+        raises,
+        ..
+    } = &mut *instruction
+        && let Some(method) = operator_method(*op)
+        && let Some((slots, declaration)) = callee(target)
+    {
+        if operands == Operands::Drop {
+            *instruction = dunder_method_call(
+                *dest,
+                *a,
+                method,
+                Some(target.clone()),
+                raises.take(),
+                vec![*b],
             );
-            continue;
-        }
-        if let MirInstr::BinOp {
-            op,
-            dest,
-            a,
-            b,
-            resolved: Some(target),
-            raises,
-            ..
-        } = &mut **instruction
-            && let Some(method) = operator_method(*op)
-            && let Some((slots, declaration)) = callee(target)
-        {
-            if operands == Operands::Drop {
-                **instruction = dunder_method_call(
-                    *dest,
-                    *a,
-                    method,
-                    Some(target.clone()),
-                    raises.take(),
-                    vec![*b],
-                );
-            } else {
-                let mut changed = removed_argument_operands(declaration, slots, 1).contains(&0);
-                if changed {
-                    dropped.insert(b.0);
-                }
-                if declaration.has_receiver && slots.contains(&0) {
-                    changed = true;
-                    let fresh = receivers.fresh(*a);
-                    *a = fresh;
-                    dropped.insert(fresh.0);
-                }
-                if changed {
-                    discounted.insert(target.to_string());
-                }
-                continue;
+        } else {
+            let mut changed = removed_argument_operands(declaration, slots, 1).contains(&0);
+            if changed {
+                dropped.insert(b.0);
             }
-        }
-        if let MirInstr::MultiSet { call, .. } = &mut **instruction
-            && let Some((slots, declaration)) = callee(&call.target)
-        {
-            let target = call.target.to_string();
-            // A store whose operands do not fill the setter's slots is no
-            // call, and keeps them as the elaborator's store does.
-            let rewritten = operands == Operands::Drop
-                && subscript_store_call(instruction, receivers.unit(), &declaration.call_layout());
-            if !rewritten {
-                if keep_store_operands(instruction, receivers, declaration, slots, dropped) {
-                    discounted.insert(target);
-                }
-                continue;
-            }
-        }
-        if let Some(call) = instruction_subscript_call(instruction)
-            && let Some((slots, declaration)) = callee(&call.target)
-        {
-            let target = call.target.to_string();
-            let count = match &**instruction {
-                MirInstr::MultiIndex { args, .. } => args.len(),
-                _ => 1,
-            };
-            let positional = if call.arguments.is_empty() {
-                BTreeSet::new()
-            } else {
-                removed_argument_operands(declaration, slots, count)
-            };
-            let receiver = declaration.has_receiver && slots.contains(&0);
-            if positional.is_empty() && !receiver {
-                continue;
-            }
-            // The rewritten call passes no receiver, but still names its
-            // struct's parameters, which its type spells, as a method
-            // call's does.
-            if receiver
-                && let MirInstr::Index { base: object, .. } | MirInstr::MultiIndex { object, .. } =
-                    &mut **instruction
-            {
-                let fresh = receivers.fresh(*object);
-                *object = fresh;
+            if declaration.has_receiver && slots.contains(&0) {
+                changed = true;
+                let fresh = receivers.fresh(*a);
+                *a = fresh;
                 dropped.insert(fresh.0);
             }
-            match operands {
-                Operands::Drop => {
-                    if let Some(call) = instruction_subscript_call_mut(instruction) {
-                        shed_subscript_contract(call, declaration, slots, &positional);
-                    }
-                    let shed = shed_subscript_operands(instruction, &positional);
-                    dropped.extend(shed.into_iter().map(|reg| reg.0));
-                }
-                // The elaborator sheds the operands and the contract's
-                // arguments as it names the accessor's generator.
-                Operands::Keep => {
-                    let kept = subscript_operand_regs(instruction, &positional);
-                    dropped.extend(kept.into_iter().map(|reg| reg.0));
-                }
-                Operands::Retarget => {}
+            if changed {
+                discounted.insert(target.to_string());
             }
-            discounted.insert(target);
-            continue;
+            return;
         }
-        match &mut **instruction {
-            MirInstr::Call {
-                func,
-                args,
-                spread,
-                receiver,
-                ..
-            } => {
-                let Some((slots, declaration)) = callee(&func.0) else {
-                    continue;
-                };
-                let positional = removed_call_operands(declaration, slots, args.len());
-                // A call of a method without its receiver passes none, but
-                // still names its struct's parameters, which the
-                // receiver's type spells, as a static call's spelled
-                // receiver does.
-                if operands == Operands::Drop
-                    && crate::mir::passes_receiver(declaration)
-                    && positional.contains(&0)
-                    && receiver.is_none()
-                {
-                    *receiver = receivers
-                        .reg_types
-                        .get(&args[0].0)
-                        .map(|ty| crate::mir::receiver_value_ty(ty).clone());
-                }
-                let call = CallOperands { args, spread };
-                if call.drop(positional, operands, dropped).is_some() {
-                    discounted.insert(func.0.to_string());
-                }
+    }
+    if let MirInstr::MultiSet { call, .. } = &mut *instruction
+        && let Some((slots, declaration)) = callee(&call.target)
+    {
+        let target = call.target.to_string();
+        // A store whose operands do not fill the setter's slots is no
+        // call, and keeps them as the elaborator's store does.
+        let rewritten = operands == Operands::Drop
+            && subscript_store_call(instruction, receivers.unit(), &declaration.call_layout());
+        if !rewritten {
+            if keep_store_operands(instruction, receivers, declaration, slots, dropped) {
+                discounted.insert(target);
             }
-            MirInstr::MethodCall {
-                recv,
-                resolved: Some(target),
-                args,
-                spread,
-                ..
-            } => {
-                let Some((slots, declaration)) = callee(target) else {
-                    continue;
-                };
-                let name = target.to_string();
-                // A collector spread whole binds its slot alone, as the
-                // collector a call builds does.
-                let call = CallOperands { args, spread };
-                let positional = removed_argument_operands(declaration, slots, call.args.len());
-                let mut changed = call.drop(positional, operands, dropped).is_some();
-                if declaration.has_receiver && slots.contains(&0) {
-                    changed = true;
-                    // The rewritten call passes no receiver, but still
-                    // names its struct's parameters, which its type spells:
-                    // a register no instruction defines carries that type.
-                    let fresh = receivers.fresh(*recv);
-                    *recv = fresh;
-                    dropped.insert(fresh.0);
-                }
-                if changed {
-                    discounted.insert(name);
-                }
-            }
-            _ => {}
+            return;
         }
+    }
+    if let Some(call) = instruction_subscript_call(instruction)
+        && let Some((slots, declaration)) = callee(&call.target)
+    {
+        let target = call.target.to_string();
+        let count = match &*instruction {
+            MirInstr::MultiIndex { args, .. } => args.len(),
+            _ => 1,
+        };
+        let positional = if call.arguments.is_empty() {
+            BTreeSet::new()
+        } else {
+            removed_argument_operands(declaration, slots, count)
+        };
+        let receiver = declaration.has_receiver && slots.contains(&0);
+        if positional.is_empty() && !receiver {
+            return;
+        }
+        // The rewritten call passes no receiver, but still names its
+        // struct's parameters, which its type spells, as a method
+        // call's does.
+        if receiver
+            && let MirInstr::Index { base: object, .. } | MirInstr::MultiIndex { object, .. } =
+                &mut *instruction
+        {
+            let fresh = receivers.fresh(*object);
+            *object = fresh;
+            dropped.insert(fresh.0);
+        }
+        match operands {
+            Operands::Drop => {
+                if let Some(call) = instruction_subscript_call_mut(instruction) {
+                    shed_subscript_contract(call, declaration, slots, &positional);
+                }
+                let shed = shed_subscript_operands(instruction, &positional);
+                dropped.extend(shed.into_iter().map(|reg| reg.0));
+            }
+            // The elaborator sheds the operands and the contract's
+            // arguments as it names the accessor's generator.
+            Operands::Keep => {
+                let kept = subscript_operand_regs(instruction, &positional);
+                dropped.extend(kept.into_iter().map(|reg| reg.0));
+            }
+            Operands::Retarget => {}
+        }
+        discounted.insert(target);
+        return;
+    }
+    match &mut *instruction {
+        MirInstr::Call {
+            func,
+            args,
+            spread,
+            receiver,
+            ..
+        } => {
+            let Some((slots, declaration)) = callee(&func.0) else {
+                return;
+            };
+            let positional = removed_call_operands(declaration, slots, args.len());
+            // A call of a method without its receiver passes none, but
+            // still names its struct's parameters, which the
+            // receiver's type spells, as a static call's spelled
+            // receiver does.
+            if operands == Operands::Drop
+                && crate::mir::passes_receiver(declaration)
+                && positional.contains(&0)
+                && receiver.is_none()
+            {
+                *receiver = receivers
+                    .reg_types
+                    .get(&args[0].0)
+                    .map(|ty| crate::mir::receiver_value_ty(ty).clone());
+            }
+            let call = CallOperands { args, spread };
+            if call.drop(positional, operands, dropped).is_some() {
+                discounted.insert(func.0.to_string());
+            }
+        }
+        MirInstr::MethodCall {
+            recv,
+            resolved: Some(target),
+            args,
+            spread,
+            ..
+        } => {
+            let Some((slots, declaration)) = callee(target) else {
+                return;
+            };
+            let name = target.to_string();
+            // A collector spread whole binds its slot alone, as the
+            // collector a call builds does.
+            let call = CallOperands { args, spread };
+            let positional = removed_argument_operands(declaration, slots, call.args.len());
+            let mut changed = call.drop(positional, operands, dropped).is_some();
+            if declaration.has_receiver && slots.contains(&0) {
+                changed = true;
+                // The rewritten call passes no receiver, but still
+                // names its struct's parameters, which its type spells:
+                // a register no instruction defines carries that type.
+                let fresh = receivers.fresh(*recv);
+                *recv = fresh;
+                dropped.insert(fresh.0);
+            }
+            if changed {
+                discounted.insert(name);
+            }
+        }
+        _ => {}
     }
 }
 

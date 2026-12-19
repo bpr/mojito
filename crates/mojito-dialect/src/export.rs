@@ -322,6 +322,23 @@ pub fn value_register(ctx: &Context, value: Value) -> Result<u32> {
     )
 }
 
+/// The arguments, by slot, and the compile-time parameters
+/// `remove-unused-params` recorded it removed from the function op
+/// `function`, which its `mojito.body` names; none when it carries no
+/// record.
+pub fn body_removals(ctx: &Context, function: Ptr<Operation>) -> (Vec<u32>, Vec<ParamId>) {
+    function
+        .deref(ctx)
+        .attributes
+        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+        .map_or_else(Default::default, |body| {
+            (
+                body.removed_args.clone(),
+                body.removed_params.iter().map(param_id).collect(),
+            )
+        })
+}
+
 /// The named values the ops of `block` define, at any depth, in the order
 /// MIR's `defined_registers` lists the registers they stand for.
 ///

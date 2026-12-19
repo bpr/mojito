@@ -50,19 +50,18 @@ use mojito_common::timing;
 use mojito_mir::mir::Const;
 use mojito_mir::mir::aggregate_parts::{Extract, LOOP_LIMIT, Part, Shape, shape};
 use mojito_types::ct::CtValue;
-use mojito_types::param_expr::ParamId;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type, names_any_binder};
 
 use super::callees::Callees;
 use super::pointer_uses::{PointerUse, pointee, pointer_use};
 use super::run_folding;
 use super::trivial_types::TrivialTypes;
-use crate::export::{param_id, value_register};
+use crate::export::{body_removals, value_register};
 use crate::fold::{FoldAdaptor, defining_constant};
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use crate::kgen::constant::{Constant, export_constant, import_constant};
+use crate::mojito::IndexType;
 use crate::mojito::aggregate::FieldGetOp;
-use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, IndexType};
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp};
 use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
@@ -119,7 +118,7 @@ fn replace_aggregates(
     let constants = |_: &Context, _: Value| None;
     let adaptor = FoldAdaptor::new(types, callees, &constants);
     let mut rewriter = PatternRewriter::new(ctx, function, adaptor);
-    let removed = removed_params(ctx, function);
+    let (_, removed) = body_removals(ctx, function);
     let mut changed = false;
     for _ in 0..LOOP_LIMIT {
         let census = Census::of(ctx, function, types);
@@ -152,17 +151,6 @@ fn replace_aggregates(
         changed = true;
     }
     Ok(changed)
-}
-
-/// The compile-time parameters `remove-unused-params` removed from
-/// `function`, which its `mojito.body` names.
-fn removed_params(ctx: &Context, function: Ptr<Operation>) -> Vec<ParamId> {
-    let op = function.deref(ctx);
-    op.attributes
-        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-        .map_or_else(Vec::new, |body| {
-            body.removed_params.iter().map(param_id).collect()
-        })
 }
 
 /// One round's view of a function: its ops in MIR's preorder, its
