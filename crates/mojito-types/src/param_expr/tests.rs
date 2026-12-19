@@ -1084,6 +1084,45 @@ fn struct_value_of_own_fields_is_the_value() {
     assert!(constructed(&misnamed));
 }
 
+/// A construction whose field is a closed construction freezes to the
+/// nested struct constant (`AddressSpace(SIMDLength(3))`), as upstream's
+/// nested `#lit.struct` attribute; one whose nested field reads a
+/// parameter does not.
+#[test]
+fn nested_closed_construction_freezes() {
+    let context = ParamContext::new();
+    let inner_ty = MetaTy::value(TyKind::Struct(SymbolRef::new("L"), Vec::new()).into());
+    let outer_ty = MetaTy::value(TyKind::Struct(SymbolRef::new("K"), Vec::new()).into());
+    let construct = |meta: &MetaTy, init: &str, field: &str, value: &ParamExpr| {
+        let spelling = context.apply(init, std::slice::from_ref(value), meta.clone());
+        context.struct_value(&[(field.to_string(), value.clone())], &spelling)
+    };
+    let three = context.constant(CtValue::Index(3)).expect("constant");
+    let inner = construct(&inner_ty, "L.__init__", "v", &three);
+    let outer = construct(&outer_ty, "K.__init__", "w", &inner);
+    assert_eq!(
+        outer.frozen_struct(),
+        Some(CtValue::Struct {
+            name: SymbolRef::new("K"),
+            fields: vec![(
+                "w".to_string(),
+                CtValue::Struct {
+                    name: SymbolRef::new("L"),
+                    fields: vec![("v".to_string(), CtValue::Index(3))],
+                },
+            )],
+        })
+    );
+    let n = int_param(&context, "f", 0, "n");
+    let open = construct(
+        &outer_ty,
+        "K.__init__",
+        "w",
+        &construct(&inner_ty, "L.__init__", "v", &n),
+    );
+    assert_eq!(open.frozen_struct(), None);
+}
+
 /// An operator method's application displays as its operator, as the pin
 /// shows a folded struct operator: forward, reflected, and unary.
 #[test]

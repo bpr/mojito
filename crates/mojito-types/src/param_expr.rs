@@ -4645,6 +4645,9 @@ impl ParamExpr {
     /// The frozen struct a folded construction of a non-generic struct
     /// builds once every field is constant (`SIMDLength(1)`), as a value a
     /// compile-time application passes; `None` for any other expression.
+    /// A field that is itself such a construction freezes too
+    /// (`AddressSpace(SIMDLength(3))`), as upstream's nested `#lit.struct`
+    /// attribute holds its field's.
     pub fn frozen_struct(&self) -> Option<CtValue> {
         let ParamKind::StructValue { fields, .. } = self.kind() else {
             return None;
@@ -4659,7 +4662,13 @@ impl ParamExpr {
             name: name.clone(),
             fields: fields
                 .iter()
-                .map(|(field, value)| Some((field.clone(), value.require_constant().ok()?)))
+                .map(|(field, value)| {
+                    let frozen = value
+                        .require_constant()
+                        .ok()
+                        .or_else(|| value.frozen_struct())?;
+                    Some((field.clone(), frozen))
+                })
                 .collect::<Option<_>>()?,
         })
     }

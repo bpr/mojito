@@ -1306,22 +1306,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3338 At `-O0`, the elaborator over the dialects cannot close a
-  `Pointer`'s `address_space` in `unsafe_address_space_cast`**
-
-  The instance of `Pointer.unsafe_address_space_cast` fails with
-  "monomorphizing struct `Pointer`: solution for `address_space` is not
-  constant", where `mono` closes it and `--vm-input mir` runs.
-  - At the default level the pre-elaboration passes leave a shape the
-    elaborator closes, so no program reaches it.
-  - Probe: `MOJITO_PRE_ELABORATION=0 mojito run --vm-input dialects
-    assets/ok/pointer_address_space_shared.mojo` prints as `--vm-input
-    mir` does.
-  - Probe: `assets/ok/pointer_address_space_inferred.mojo`, the same way.
-  - Found landing R3335 (2026-12-19).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3255 Native production lowers from MIR, though the dialect path
   does the same work**
 

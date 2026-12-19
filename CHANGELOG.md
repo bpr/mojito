@@ -42,6 +42,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- At `-O0`, `run --vm-input dialects` now runs `Pointer`'s
+  `unsafe_address_space_cast` to a named space such as
+  `AddressSpace.shared`: a folded construction whose field is itself a
+  closed construction, such as `AddressSpace(SIMDLength(3))`, now freezes
+  to its constant, as upstream's nested `#lit.struct` attribute does, so
+  the elaborator closes the instance's result space instead of refusing it
+  (R3338).
+
 - At `-O0`, `run --vm-input dialects` now imports a `+` over a
   `FloatLiteral`, such as `+2.5`: MIR lowers it to the literal itself, as
   the pin types it, instead of a run-time `unary pos` that only the
