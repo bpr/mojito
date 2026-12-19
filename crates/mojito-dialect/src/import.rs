@@ -176,7 +176,7 @@ use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::{StructDeclOp, import_struct};
 use crate::lit::traits::{import_trait, requirement_declaration};
 use crate::location::{Locate, arguments_location, op_location, own_location};
-use crate::lowering_detail::Placement;
+use crate::lowering_detail::{Placement, PlacementFor};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
@@ -291,10 +291,11 @@ impl<'a> GeneratorModule<'a> {
         Self::build(ctx, program, crossing, None)
     }
 
-    /// [`Self::new`], each generator placed for the lowering as it is
+    /// [`Self::new`], each generator placed for `reader` as it is
     /// imported, the program's own and each one it takes after
     /// ([`Placement::place`]): its ops located by `place`, and its call
-    /// sites by `locate`. Its values keep their names.
+    /// sites by `locate`. Its values keep their names, and for the VM its
+    /// named allocations theirs ([`PlacementFor::Interpreter`]).
     ///
     /// Upstream's elaborator clones generators in the form its lowering
     /// reads, so each instance cloned from one of these carries that form,
@@ -309,12 +310,18 @@ impl<'a> GeneratorModule<'a> {
         program: &'a MirProgram,
         locate: Locate<'a>,
         place: Locate<'a>,
+        reader: PlacementFor,
     ) -> Result<Self> {
         let crossing = Crossing {
             locate,
             shadow: Shadow::Elaborated,
         };
-        Self::build(ctx, program, crossing, Some(Placement::new(place, locate)))
+        Self::build(
+            ctx,
+            program,
+            crossing,
+            Some(Placement::of(reader, place, locate)),
+        )
     }
 
     /// The module itself.

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3331**.
+Next free ID: **R3334**.
 
 ## Ordered Work
 
@@ -1306,19 +1306,68 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3254 `run` and every compile-time fragment still execute MIR**
+- [ ] **R3333 The VM binds a call only after `lower-arg-conventions`,
+  where upstream's interpreter binds the elaborator's own instances**
 
-  Slice W1.30 of `docs/pliron-backend-pivot-plan.md`.
-  - Under the `dialect` feature, load the dialect elaborator's output for
-    `run`, and each compile-time application's fragment without exporting
-    it.
-  - Compile-time evaluation runs `Canonicalizer`, `SROA`, `Mem2Reg`, and
-    `CSE` over a fragment upstream at `-O0` (`Elaborator.cpp`,
-    `compileIfNecessary`). Say whether Mojito should.
-  - Done when the chosen fixtures print and trap alike. Record `run`'s time
-    against today's; it is not a gate.
-  - Depends on R3250 (W1.26), R3253 (W1.29).
-  - Model: Fable, Planned.
+  Slice W1.30c of `docs/pliron-backend-pivot-plan.md`. The VM's call
+  binding (`mojito_mir::mir::parameter_bindings_of`, read by
+  `Loader::decode_call` and `VmBackend::enter`) assumes the callee's entry
+  registers and operands are as `lower-arg-conventions` leaves them. An
+  instance before that pass passes a `read` operand and a register-passable
+  `byref` result as the elaborator spells them, which the VM misbinds.
+  Upstream's interpreter runs concrete functions straight out of the
+  elaborator (`InterpreterCache`), before `LowerArgConventions`.
+  - Probe: in `Compiler::execute_through_dialects`, run the final passes
+    with an empty `FinishPlan::body` and `optimizing: false`, then
+    `run --vm-input dialects` the chosen fixtures of
+    `target/probes/r3254/fixtures.txt`. 15 of 30 fail (2026-12-18).
+  - Probe: `span_iteration`, `variant_owning_api`, `dict_hasher_forwarding`,
+    `list_out_of_range`, `optional_deinit_assert_empty_nonempty_aborts`
+    trap with `dereference of dangling Pointer`.
+  - Probe: `assert_statement` binds a 16-byte operand to the 8-byte
+    parameter of `Optional[SourceLocation].__deinit__`.
+  - Probe: `atomic_scalar_ops`, `if_case_elif_chains_and_while_case`,
+    `reflection_source_location`, `template_method_simd_leaf`,
+    `library_snake_case_members`, `debug_assert_safe_mode_fails`,
+    `maybe_uninit_read_uninitialized` stop early or trap differently.
+  - Bind each parameter by the callee's convention as the instance
+    declares it, as upstream's interpreter does, so both forms run.
+  - Done when the probe's 30 fixtures print and trap as through MIR, and
+    `run --vm-input dialects` over the finished module still does.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3331 Compile-time fragments still run exported MIR**
+
+  Slice W1.30b of `docs/pliron-backend-pivot-plan.md`. Under the
+  elaborator, each compile-time application's fragment is its members'
+  bodies exported to MIR (`export::export_body`,
+  `Specializer::record_body`), lowered by `mono`'s fragment steps, and run
+  by MIR's loader. Upstream's interpreter compiles the elaborator's own
+  concrete functions (`InterpreterCache`, `FunctionIRBytecode::compile`).
+  - Load each member's `kgen.func` from the elaborator's module through
+    the dialect loader (`LoadedProgram::load_module` over a fragment
+    module of clones), as `run --vm-input dialects` loads a program, and
+    delete `Blocker::Body` and `Specializer::record_body`.
+  - At `-O0` alone (`ConcretePipeline::Mandatory`; upstream's
+    `optimizeInterpreter = optimizationLevel == 0`, `Pipeline.cpp:139`),
+    run `canonicalize`, `sroa`, `mem-2-reg`, `canonicalize`, then `cse`
+    over each clone before it loads, as `compileIfNecessary` does
+    (`Elaborator.cpp:72`). The optimizing pipeline runs none. This
+    answers R3254's question: Mojito should, as upstream does.
+  - Load each clone as the elaborator leaves it, before
+    `lower-arg-conventions`, as upstream's interpreter compiles a
+    concrete function before `LowerArgConventions` runs. R3333 makes the
+    VM bind such a call.
+  - Done when the compile-time evaluation fixtures (`assets/ok/*ctfe*`,
+    `comptime_collections`, `vm_backed_ctfe_recursive_call`) print alike
+    through `--vm-input dialects` and through MIR, with
+    `tests/comptime_test.rs::ctfe_is_fuel_bounded` updated if fuel moved.
+  - Slice 5 of `R3254-run-and-every-compile-time-fragment-plan.md`
+    outlines the protocol (`Blocker::Fragment`); its pass list and its
+    `lower-arg-conventions` step are superseded by the bullets above.
+  - Depends on R3333.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3255 Native production lowers from MIR, though the dialect path
   does the same work**
@@ -1342,11 +1391,19 @@ track.
     graph.
   - Rewrite invariant 5 and "Backend direction" in `AGENTS.md`, and the
     waist contract in `docs/architecture.md`.
-  - Done when the default build holds `pliron` and no LLVM and `run`
-    executes dialect bodies by default.
-  - Waits on the owner's approval of `pliron` as a required dependency of
-    the default build.
-  - Depends on R3254 (W1.30), R3255 (W1.31).
+  - Before switching the default, sweep the whole corpus: every fixture
+    under `assets/` and `assets/extensions/` must exit with the same status
+    and print the same output on dialect bodies as a release build of the
+    commit before this entry prints on MIR. Use release binaries, one
+    digest of status and output per fixture, as in
+    `target/probes/R2743/sweep.sh`. R3254 checked chosen fixtures alone.
+    The owner asks for this sweep. A difference is fixed in this task, or
+    the default does not switch.
+  - Done when the default build holds `pliron` and no LLVM, `run`
+    executes dialect bodies by default, and the sweep shows no difference.
+  - The owner approved `pliron` as a required dependency of the default
+    build (2026-12-18).
+  - Depends on R3254 (W1.30), R3331 (W1.30b), R3255 (W1.31).
   - Model: Fable, Planned.
 
 - [ ] **R3257 The MIR half of the elaborator, the native lowering, and the
@@ -10687,6 +10744,22 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
+
+- [ ] **R3332 The VM loads a compile-time fragment once per application,
+  where upstream compiles each concrete function once**
+
+  Upstream's `InterpreterCache` keeps one `ConcreteFunction` per concrete
+  function, compiled to `FunctionIRBytecode` the first time any
+  application runs it, and the interpreter calls across functions by
+  symbol. Mojito loads each application's fragment as a program of its
+  own (`ConcreteProgram`, `LoadedFragment`), so a function every fragment
+  reaches is loaded again per fragment key.
+  - Load each instance once per elaboration, cached by its symbol, with a
+    fragment's calls resolving through that cache.
+  - Measure with `--timings` over `assets/ok/*ctfe*` and
+    `comptime_collections`: each function should load once.
+  - Depends on R3331.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3304 `automatic-inline` refuses an always-inline callee in the
   caller's own cycle, which upstream inlines**

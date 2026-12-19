@@ -84,6 +84,80 @@ fn functions_load_from_the_dialects_as_from_mir() {
     }
 }
 
+/// What a run prints, writes to standard error, and binds, or the error it
+/// stops with, under `input`.
+fn run_on(
+    input: mojito::VmInput,
+    compiler: &Compiler,
+    compiled: &mojito::CompiledProgram,
+) -> String {
+    match compiler
+        .clone()
+        .with_vm_input(input)
+        .execute_keeping_output(compiled)
+    {
+        Ok(execution) => format!(
+            "ok\n{}{}\n--stderr--\n{}{}\n--bindings--\n{:?}",
+            execution.compile_time_output,
+            execution.output,
+            execution.compile_time_stderr,
+            execution.stderr,
+            execution.bindings
+        ),
+        Err(failure) => format!(
+            "error {}\n{}{}\n--stderr--\n{}{}",
+            failure.error,
+            failure.compile_time_output,
+            failure.output,
+            failure.compile_time_stderr,
+            failure.stderr
+        ),
+    }
+}
+
+/// A program runs through the elaborator's finished `kgen.func` ops
+/// (`VmInput::Dialects`) as through concrete MIR: the same output, compile-
+/// time output, standard error, trap, and top-level bindings, across
+/// regions, raises, compile-time applications, source locations, and SIMD.
+#[test]
+fn programs_run_through_the_dialects_as_through_mir() {
+    use mojito::VmInput;
+
+    let compiler = Compiler::default();
+    for path in [
+        "assets/ok/hello_world.mojo",
+        "assets/ok/error_library_struct.mojo",
+        "assets/ok/if_case_elif_chains_and_while_case.mojo",
+        "assets/ok/match_raises_and_finally.mojo",
+        "assets/ok/loop_result_two_breaks.mojo",
+        "assets/ok/comptime_collections.mojo",
+        "assets/ok/ctfe_module_comptime_prints.mojo",
+        "assets/ok/reflection_source_location.mojo",
+        "assets/ok/template_method_simd_leaf.mojo",
+        "assets/runtime_error/list_out_of_range.mojo",
+        "assets/runtime_error/file_open_invalid_mode.mojo",
+    ] {
+        let compiled = compiler
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        assert_eq!(
+            run_on(VmInput::Dialects, &compiler, &compiled),
+            run_on(VmInput::Mir, &compiler, &compiled),
+            "{path}"
+        );
+    }
+    let snippet = Compiler::default().with_snippet_module_scope();
+    let compiled = snippet
+        .compile_source(
+            "var x = 1\nx += 2\nvar name = String(\"mojito\")\n",
+            Path::new("bindings.mojo"),
+        )
+        .expect("the snippet compiles");
+    let through_mir = run_on(VmInput::Mir, &snippet, &compiled);
+    assert!(through_mir.contains("\"x\""), "{through_mir}");
+    assert_eq!(run_on(VmInput::Dialects, &snippet, &compiled), through_mir);
+}
+
 #[test]
 fn the_empty_program_round_trips_concrete() {
     let trip = concrete_round_trip_path("benchmarks/compile/empty.mojo").unwrap();

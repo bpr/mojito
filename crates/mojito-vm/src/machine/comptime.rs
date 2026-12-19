@@ -20,7 +20,6 @@ use super::{Bound, VmBackend, lane_at};
 use crate::backend::ConcreteProgram;
 use crate::runtime::RuntimeError;
 use mojito_ast::ast::Dtype;
-use mojito_mir::mir::MirProgram;
 use mojito_native_core::layout::{LayoutCx, StructFieldIndex};
 use mojito_native_core::materialize::{lane_shape, materialize};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef};
@@ -52,8 +51,8 @@ impl VmBackend {
         fuel: usize,
     ) -> Result<(CtValue, usize), RuntimeError> {
         let target = self.native_target()?;
-        let mir = program.mir();
         let fragment = program.loaded(|| {
+            let mir = program.mir();
             let structs = mojito_mir::mir::struct_field_index(&mir.declarations);
             let program = LoadedProgram::load(
                 mir,
@@ -81,8 +80,8 @@ impl VmBackend {
         let index = loaded
             .index_of(name)
             .ok_or_else(|| RuntimeError::UndefinedVariable(name.to_string()))?;
-        let function = &mir.functions[index].1;
-        let signature = mir.declarations.signature(name);
+        let entries = &loaded.entries[index];
+        let signature = loaded.declarations.signature(name);
         let bindings = loaded.bindings(index);
         let out = usize::from(bindings.last() == Some(&Binding::Out));
         if args.len() + out != bindings.len() {
@@ -94,7 +93,14 @@ impl VmBackend {
         }
         let mut bound = Vec::with_capacity(bindings.len());
         for (slot, arg) in args.iter().enumerate() {
-            let ty = signature.param_ty(slot, function).ok_or_else(|| {
+            let entry = |slot: usize| {
+                entries
+                    .get(slot)
+                    .cloned()
+                    .flatten()
+                    .map(|ty| mojito_mir::mir::entry_parameter_ty(&ty).clone())
+            };
+            let ty = signature.param_ty_with(slot, entry).ok_or_else(|| {
                 RuntimeError::Unsupported(format!("vm: the untyped parameter {slot} of `{name}`"))
             })?;
             // A `ref` parameter takes the reference the application spells
@@ -112,7 +118,7 @@ impl VmBackend {
         }
         self.fuel = Some(fuel);
         self.attribute = None;
-        let result = self.call(mir, loaded, index, &bound);
+        let result = self.call(loaded, index, &bound);
         let remaining = self.fuel.take().unwrap_or(0);
         let result = result?;
         if let Some(value) = self.attribute.take() {
@@ -130,7 +136,6 @@ impl VmBackend {
         let mut freezer = Freezer {
             engine: self,
             cx,
-            mir,
             loaded,
             active: HashSet::new(),
         };
@@ -151,14 +156,12 @@ impl VmBackend {
     pub(super) fn freeze_bindings(
         &mut self,
         cx: LayoutCx<'_>,
-        mir: &MirProgram,
         loaded: &LoadedProgram,
     ) -> Vec<(String, CtValue)> {
         let captured = std::mem::take(&mut self.captured);
         let mut freezer = Freezer {
             engine: self,
             cx,
-            mir,
             loaded,
             active: HashSet::new(),
         };
@@ -315,7 +318,6 @@ impl VmBackend {
 struct Freezer<'f> {
     engine: &'f VmBackend,
     cx: LayoutCx<'f>,
-    mir: &'f MirProgram,
     loaded: &'f LoadedProgram,
     /// The allocations a pointer being frozen walks, which a cycle meets
     /// again.
@@ -403,8 +405,7 @@ impl Freezer<'_> {
                 let index = self.engine.function_at(invoke).ok_or_else(|| {
                     RuntimeError::NotCallable("a function value addressing no function".to_string())
                 })?;
-                let name = &self.mir.functions[index].0;
-                debug_assert_eq!(self.loaded.index_of(name), Some(index));
+                let name = &self.loaded.functions[index].name;
                 Ok(CtValue::FuncSymbol(FuncSymbolRef::bare(name.clone())))
             }
             TyKind::Variant(alternatives) => {
@@ -452,8 +453,7 @@ impl Freezer<'_> {
                     })
             }
             TyKind::Struct(name, _) => {
-                let mir = self.mir;
-                let declaration = mir.declarations.structure(name).ok_or_else(|| {
+                let declaration = self.loaded.declarations.structure(name).ok_or_else(|| {
                     RuntimeError::Unsupported(format!(
                         "vm: the struct `{name}` the fragment does not declare"
                     ))

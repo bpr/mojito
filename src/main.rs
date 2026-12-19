@@ -1,5 +1,5 @@
 use mojito::{
-    BackendKind, Compiler, CompilerError, LinkOptions, ModuleError, ParseError, lex,
+    BackendKind, Compiler, CompilerError, LinkOptions, ModuleError, ParseError, VmInput, lex,
     parse_diagnostics,
 };
 use std::io::Read;
@@ -64,6 +64,10 @@ fn main() -> ExitCode {
     warn_unknown_target_features(&cli);
     if !matches!(command, Some("compile" | "run" | "link")) && cli.runtime_lib.is_some() {
         eprintln!("--runtime-lib is only valid with the compile, run, and link commands");
+        return ExitCode::FAILURE;
+    }
+    if command != Some("run") && cli.vm_input != VmInput::Mir {
+        eprintln!("--vm-input is only valid with the run command");
         return ExitCode::FAILURE;
     }
     if command != Some("opt") && !cli.passes.is_empty() {
@@ -154,6 +158,9 @@ struct CliArgs {
     /// lowering from concrete MIR to the `llvm` dialect, `mir` or
     /// `dialects` (parsed by the backend; raw here for the same reason).
     native_lowering: Option<String>,
+    /// `--vm-input NAME` for `run` on the VM: the form of the concrete
+    /// program it runs, `mir` or `dialects`.
+    vm_input: VmInput,
     /// `--runtime-lib PATH` for `compile`/`run`/`link`: explicit runtime
     /// archive, first in the backend's ordered discovery contract.
     runtime_lib: Option<String>,
@@ -174,7 +181,9 @@ impl CliArgs {
     /// A compiler over the command line's module roots and compile-time
     /// defines that runs on `backend`.
     fn compiler(&self, backend: BackendKind) -> Compiler {
-        Compiler::new(self.link_options.clone(), backend).with_defines(self.defines.clone())
+        Compiler::new(self.link_options.clone(), backend)
+            .with_defines(self.defines.clone())
+            .with_vm_input(self.vm_input)
     }
 }
 
@@ -194,6 +203,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
     let mut timings = false;
     let mut native_debug = None;
     let mut native_lowering = None;
+    let mut vm_input = VmInput::Mir;
     let mut runtime_lib = None;
     let mut passes = Vec::new();
     let mut defines = Vec::new();
@@ -264,6 +274,10 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
             native_lowering = Some(name.to_string());
         } else if arg == "--native-lowering" {
             native_lowering = Some(iter.next().ok_or("--native-lowering requires a name")?);
+        } else if let Some(name) = arg.strip_prefix("--vm-input=") {
+            vm_input = VmInput::parse(name)?;
+        } else if arg == "--vm-input" {
+            vm_input = VmInput::parse(&iter.next().ok_or("--vm-input requires a name")?)?;
         } else if let Some(path) = arg.strip_prefix("--runtime-lib=") {
             runtime_lib = Some(path.to_string());
         } else if arg == "--runtime-lib" {
@@ -305,6 +319,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
         timings,
         native_debug,
         native_lowering,
+        vm_input,
         runtime_lib,
         passes,
         defines,
@@ -488,20 +503,18 @@ fn run_program(file: Option<&str>, backend: BackendKind, cli: &CliArgs) -> Resul
     };
     // `mojo run` prints what the elaboration's compile-time applications
     // printed before the program's own output.
-    if let Ok(concrete) = compiled.concrete_mir() {
-        print!("{}", concrete.compile_time_output);
-        eprint!("{}", concrete.compile_time_stderr);
-    }
     let execution = {
         let _backend_span = mojito::timing::span("backend");
         compiler
             .execute_keeping_output(&compiled)
             .map_err(|failure| {
-                print!("{}", failure.output);
-                eprint!("{}", failure.stderr);
+                print!("{}{}", failure.compile_time_output, failure.output);
+                eprint!("{}{}", failure.compile_time_stderr, failure.stderr);
                 failure.error.to_string()
             })?
     };
+    print!("{}", execution.compile_time_output);
+    eprint!("{}", execution.compile_time_stderr);
     print!("{}", execution.output);
     eprint!("{}", execution.stderr);
     // Echo final bindings only for stdin snippets: file-based programs run
@@ -1099,6 +1112,7 @@ fn print_usage() {
          \x20 --target-features LIST native target feature edits, e.g. +avx2,-fma (default: the CPU's)\n\
          \x20 --native-debug LEVEL   native debug info: none|lines (default lines)\n\
          \x20 --native-lowering NAME native lowering to LLVM: mir|dialects (default mir)\n\
+         \x20 --vm-input NAME        what run executes on the VM: mir|dialects (default mir)\n\
          \x20 --runtime-lib PATH     explicit runtime archive (first in discovery order)\n\
          \x20 --print-toolchain      report the resolved native toolchain (compile only)\n\
          \x20 --timings              print per-phase timings and counters to stderr\n\

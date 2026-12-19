@@ -1322,7 +1322,10 @@ fn compile_mir_through_dialects(
     let elaborated = mojito_native::native::elaborate::elaborate(
         &mut context,
         &locate,
-        Some(&locate),
+        Some((
+            &locate,
+            mojito_dialect::lowering_detail::PlacementFor::Lowering,
+        )),
         program,
         None,
         &options.entries,

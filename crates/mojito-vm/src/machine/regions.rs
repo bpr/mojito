@@ -2,14 +2,14 @@
 //! next inside the `hlcf` and `lit.try` region ops it is in, and each region
 //! op's `interpret` and each region terminator's transfer, as upstream's
 //! interpreter moves a frame's `pc` with
-//! `InterpreterState::transferControlFlowTo` rather than recursing. It reads
-//! and binds registers through [`RegisterFile`], so it touches no value.
-//! See `docs/symbol-map.md`.
+//! `InterpreterState::transferControlFlowTo` rather than recursing. It walks
+//! the blocks and region ops the loader laid out ([`LoadedFunction`]), and
+//! reads and binds registers through [`RegisterFile`], so it touches no
+//! value. See `docs/symbol-map.md`.
 
+use super::load::{BlockId, LoadedFunction, Op, RegionOp, Term};
 use crate::runtime::RuntimeError;
-use mojito_mir::mir::{
-    LoopLabel, MirBlock, MirInstr, MirTerm, Reg, RegionFrame, TryLabel, region_exit,
-};
+use mojito_mir::mir::{LoopLabel, Reg, RegionFrame, TryLabel};
 
 /// A frame's registers as the cursor reads and binds them: the values a
 /// region transfer carries, and the condition an `if` or elif tests.
@@ -39,16 +39,16 @@ pub struct RegionCursor {
 impl Default for RegionCursor {
     fn default() -> Self {
         Self {
-            levels: vec![RegionLevel::entry(RegionRef::Root)],
+            levels: vec![RegionLevel::entry(RegionRef::Root, 0)],
         }
     }
 }
 
 impl RegionCursor {
-    /// The block, `root` or one of its regions at any depth, the cursor is
-    /// in.
-    pub fn block<'p>(&self, root: &'p MirBlock) -> Result<&'p MirBlock, RuntimeError> {
-        self.region_block(root, self.levels.len() - 1)
+    /// The block, the function's own or one of its regions at any depth,
+    /// the cursor is in.
+    pub fn block(&self) -> BlockId {
+        self.levels.last().map_or(0, |level| level.block)
     }
 
     /// The index of the instruction the cursor is at in its
@@ -65,15 +65,14 @@ impl RegionCursor {
     }
 
     /// The `interpret` of the region op `op`: enter the region it runs
-    /// first, binding that region's arguments. `false` when `op` is no
-    /// `if`, `loop`, `match`, or `try`.
+    /// first, binding that region's arguments.
     pub fn enter<R: RegisterFile + ?Sized>(
         &mut self,
-        op: &MirInstr,
+        op: &RegionOp,
         regs: &mut R,
-    ) -> Result<bool, RuntimeError> {
+    ) -> Result<(), RuntimeError> {
         let region = match op {
-            MirInstr::If { cond, elifs, .. } => {
+            RegionOp::If { cond, elifs, .. } => {
                 if regs.holds_true(*cond)? {
                     RegionRef::Then
                 } else if elifs.is_empty() {
@@ -82,7 +81,7 @@ impl RegionCursor {
                     RegionRef::ElifCond(0)
                 }
             }
-            MirInstr::Loop {
+            RegionOp::Loop {
                 label,
                 operands,
                 args,
@@ -92,48 +91,57 @@ impl RegionCursor {
                 store(regs, args, values);
                 RegionRef::Body(*label)
             }
-            MirInstr::Match { cases, .. } if cases.is_empty() => RegionRef::Else,
-            MirInstr::Match { .. } => RegionRef::Case(0),
-            MirInstr::Try { label, .. } => RegionRef::TryBody(*label),
-            _ => return Ok(false),
+            RegionOp::Match { cases, .. } if cases.is_empty() => RegionRef::Else,
+            RegionOp::Match { .. } => RegionRef::Case(0),
+            RegionOp::Try { label, .. } => RegionRef::TryBody(*label),
         };
-        self.levels.push(RegionLevel::entry(region));
-        Ok(true)
+        let block = region_of(op, region).ok_or_else(lost_position)?;
+        self.levels.push(RegionLevel::entry(region, block));
+        Ok(())
     }
 
-    /// The transfer of the terminator `term` the cursor is at in `root`:
-    /// into a sibling region, or out to the op it names, binding the values
-    /// it carries. A `return` or `raise` comes back for the driver to run.
+    /// The transfer of the terminator `term` the cursor is at in a frame of
+    /// `function`: into a sibling region, or out to the op it names,
+    /// binding the values it carries. A `return` or `raise` comes back for
+    /// the driver to run.
     pub fn transfer<R: RegisterFile + ?Sized>(
         &mut self,
-        root: &MirBlock,
-        term: &MirTerm,
+        function: &LoadedFunction,
+        term: &Term,
         regs: &mut R,
     ) -> Result<Transfer<R::Value>, RuntimeError> {
         match term {
-            MirTerm::Yield(values) => {
+            Term::Yield(values) => {
                 let values = read(regs, values);
-                self.complete(root, values, regs)?;
+                self.complete(function, values, regs)?;
             }
-            MirTerm::ElifCond { cond, values } => {
+            Term::ElifCond { cond, values } => {
                 let holds = regs.holds_true(*cond)?;
                 let values = read(regs, values);
-                self.elif(root, holds, values, regs)?;
+                self.elif(function, holds, values, regs)?;
             }
-            MirTerm::Break { values, .. }
-            | MirTerm::Continue { values, .. }
-            | MirTerm::MatchNext(values)
-            | MirTerm::MatchComplete(values) => {
-                let (frame, resume) = region_exit(term).ok_or_else(lost_position)?;
+            Term::Break { label, values } => {
                 let values = read(regs, values);
-                self.resolve_leave(root, frame, resume, values, regs)?;
+                self.resolve_leave(function, RegionFrame::Loop(*label), false, values, regs)?;
             }
-            MirTerm::TryYield(values) => {
+            Term::Continue { label, values } => {
                 let values = read(regs, values);
-                self.try_yield(root, values, regs)?;
+                self.resolve_leave(function, RegionFrame::Loop(*label), true, values, regs)?;
             }
-            MirTerm::Return(value) => return Ok(Transfer::Return(*value)),
-            MirTerm::TryRaise {
+            Term::MatchNext(values) => {
+                let values = read(regs, values);
+                self.resolve_leave(function, RegionFrame::MatchCase, true, values, regs)?;
+            }
+            Term::MatchComplete(values) => {
+                let values = read(regs, values);
+                self.resolve_leave(function, RegionFrame::MatchCase, false, values, regs)?;
+            }
+            Term::TryYield(values) => {
+                let values = read(regs, values);
+                self.try_yield(function, values, regs)?;
+            }
+            Term::Return(value) => return Ok(Transfer::Return(*value)),
+            Term::TryRaise {
                 label,
                 handler,
                 values,
@@ -144,20 +152,13 @@ impl RegionCursor {
                     values: read(regs, values),
                 });
             }
-            MirTerm::ErrorReturn => return Ok(Transfer::ErrorReturn),
-            MirTerm::Unreachable => {
+            Term::ErrorReturn => return Ok(Transfer::ErrorReturn),
+            Term::Unreachable => {
                 return Err(RuntimeError::Unsupported(
                     "vm: control reached `hlcf.unreachable`".to_string(),
                 ));
             }
-            MirTerm::ComptimeYield(_)
-            | MirTerm::ComptimeBreak(_)
-            | MirTerm::ComptimeContinue(_) => {
-                return Err(RuntimeError::Unsupported(format!(
-                    "concrete MIR carries no the region terminator `{}`",
-                    mojito_mir::mir::text::terminator_mnemonic(term)
-                )));
-            }
+            Term::Unsupported(what) => return Err(RuntimeError::Unsupported(what.clone())),
         }
         Ok(Transfer::Moved)
     }
@@ -168,7 +169,7 @@ impl RegionCursor {
     /// handler's slot.
     pub fn catch<R: RegisterFile + ?Sized>(
         &mut self,
-        root: &MirBlock,
+        function: &LoadedFunction,
         label: TryLabel,
         handler: u32,
         values: Vec<R::Value>,
@@ -183,10 +184,10 @@ impl RegionCursor {
                     label.0
                 ))
             })?;
-        let MirInstr::Try { handlers, .. } = self.op(root, depth)? else {
+        let RegionOp::Try { handlers, .. } = self.op(function, depth)? else {
             return Err(lost_position());
         };
-        let entered = handlers.get(handler as usize).ok_or_else(|| {
+        let (args, block) = handlers.get(handler as usize).ok_or_else(|| {
             RuntimeError::Unsupported(format!(
                 "vm: a raise named handler {handler} of try{}, which has {} handlers",
                 label.0,
@@ -194,8 +195,8 @@ impl RegionCursor {
             ))
         })?;
         self.levels.truncate(depth + 1);
-        self.levels[depth] = RegionLevel::entry(RegionRef::TryHandler(handler));
-        store(regs, &entered.args, values);
+        self.levels[depth] = RegionLevel::entry(RegionRef::TryHandler(handler), *block);
+        store(regs, args, values);
         Ok(())
     }
 
@@ -205,7 +206,7 @@ impl RegionCursor {
     /// values it carries.
     fn resolve_leave<R: RegisterFile + ?Sized>(
         &mut self,
-        root: &MirBlock,
+        function: &LoadedFunction,
         frame: RegionFrame,
         resume: bool,
         values: Vec<R::Value>,
@@ -222,29 +223,30 @@ impl RegionCursor {
             .ok_or_else(|| {
                 RuntimeError::Unsupported("vm: a region exit left its function".to_string())
             })?;
-        let op = self.op(root, depth)?;
+        let op = self.op(function, depth)?;
         self.levels.truncate(depth + 1);
         if !resume {
             self.levels.pop();
-            store(regs, results(op)?, values);
+            store(regs, op.results(), values);
             self.advance();
             return Ok(());
         }
         let (region, args) = match (op, self.levels[depth].region) {
-            (MirInstr::Loop { args, .. }, region @ RegionRef::Body(_)) => (region, args),
+            (RegionOp::Loop { args, .. }, region @ RegionRef::Body(_)) => (region, args),
             (
-                MirInstr::Match {
+                RegionOp::Match {
                     cases, else_args, ..
                 },
                 RegionRef::Case(index),
             ) => cases
                 .get(index + 1)
-                .map_or((RegionRef::Else, else_args), |next| {
-                    (RegionRef::Case(index + 1), &next.args)
+                .map_or((RegionRef::Else, else_args), |(args, _)| {
+                    (RegionRef::Case(index + 1), args)
                 }),
             _ => return Err(lost_position()),
         };
-        self.levels[depth] = RegionLevel::entry(region);
+        let block = region_of(op, region).ok_or_else(lost_position)?;
+        self.levels[depth] = RegionLevel::entry(region, block);
         store(regs, args, values);
         Ok(())
     }
@@ -254,23 +256,23 @@ impl RegionCursor {
     /// `values` defining the `else`'s arguments or the `try`'s results.
     fn try_yield<R: RegisterFile + ?Sized>(
         &mut self,
-        root: &MirBlock,
+        function: &LoadedFunction,
         values: Vec<R::Value>,
         regs: &mut R,
     ) -> Result<(), RuntimeError> {
         let depth = self.levels.len() - 1;
-        let MirInstr::Try {
+        let RegionOp::Try {
             results,
             else_args,
             orelse,
             ..
-        } = self.op(root, depth)?
+        } = self.op(function, depth)?
         else {
             return Err(lost_position());
         };
         match self.levels[depth].region {
-            RegionRef::TryBody(_) if orelse.is_some() => {
-                self.levels[depth] = RegionLevel::entry(RegionRef::TryElse);
+            RegionRef::TryBody(_) if let Some(orelse) = orelse => {
+                self.levels[depth] = RegionLevel::entry(RegionRef::TryElse, *orelse);
                 store(regs, else_args, values);
             }
             RegionRef::TryBody(_) | RegionRef::TryHandler(_) | RegionRef::TryElse => {
@@ -287,7 +289,7 @@ impl RegionCursor {
     /// results: `hlcf.yield`.
     fn complete<R: RegisterFile + ?Sized>(
         &mut self,
-        root: &MirBlock,
+        function: &LoadedFunction,
         values: Vec<R::Value>,
         regs: &mut R,
     ) -> Result<(), RuntimeError> {
@@ -295,9 +297,9 @@ impl RegionCursor {
         if depth == 0 {
             return Err(lost_position());
         }
-        let op = self.op(root, depth)?;
+        let op = self.op(function, depth)?;
         self.levels.pop();
-        store(regs, results(op)?, values);
+        store(regs, op.results(), values);
         self.advance();
         Ok(())
     }
@@ -307,7 +309,7 @@ impl RegionCursor {
     /// last, `values` defining that region's arguments.
     fn elif<R: RegisterFile + ?Sized>(
         &mut self,
-        root: &MirBlock,
+        function: &LoadedFunction,
         holds: bool,
         values: Vec<R::Value>,
         regs: &mut R,
@@ -316,9 +318,10 @@ impl RegionCursor {
         let RegionRef::ElifCond(index) = self.levels[depth].region else {
             return Err(lost_position());
         };
-        let MirInstr::If {
+        let op = self.op(function, depth)?;
+        let RegionOp::If {
             elifs, else_args, ..
-        } = self.op(root, depth)?
+        } = op
         else {
             return Err(lost_position());
         };
@@ -332,27 +335,25 @@ impl RegionCursor {
                     (RegionRef::ElifCond(index + 1), &next.cond_args)
                 })
         };
-        self.levels[depth] = RegionLevel::entry(region);
+        let block = region_of(op, region).ok_or_else(lost_position)?;
+        self.levels[depth] = RegionLevel::entry(region, block);
         store(regs, args, values);
         Ok(())
     }
 
-    /// The region op level `depth` (at least 1) is a region of.
-    fn op<'p>(&self, root: &'p MirBlock, depth: usize) -> Result<&'p MirInstr, RuntimeError> {
-        op_at(self.region_block(root, depth - 1)?, &self.levels[depth - 1])
-    }
-
-    /// The block level `depth` is in.
-    fn region_block<'p>(
+    /// The region op level `depth` (at least 1) is a region of: the op
+    /// the level above it is at.
+    fn op<'f>(
         &self,
-        root: &'p MirBlock,
+        function: &'f LoadedFunction,
         depth: usize,
-    ) -> Result<&'p MirBlock, RuntimeError> {
-        let mut block = root;
-        for pair in self.levels[..=depth].windows(2) {
-            block = region(op_at(block, &pair[0])?, pair[1].region).ok_or_else(lost_position)?;
+    ) -> Result<&'f RegionOp, RuntimeError> {
+        let level = &self.levels[depth - 1];
+        let block = function.blocks.get(level.block).ok_or_else(lost_position)?;
+        match function.ops.get(block.first + level.instruction) {
+            Some(Op::Region(op)) if level.instruction < block.len => Ok(op),
+            _ => Err(lost_position()),
         }
-        Ok(block)
     }
 }
 
@@ -374,18 +375,20 @@ pub enum Transfer<V> {
     ErrorReturn,
 }
 
-/// One region's position: an instruction in its block, and which region
-/// of the enclosing level's op it is.
+/// One region's position: which region of the enclosing level's op it
+/// is, its block, and an instruction in that block.
 #[derive(Clone, Copy)]
 struct RegionLevel {
     region: RegionRef,
+    block: BlockId,
     instruction: usize,
 }
 
 impl RegionLevel {
-    const fn entry(region: RegionRef) -> Self {
+    const fn entry(region: RegionRef, block: BlockId) -> Self {
         Self {
             region,
+            block,
             instruction: 0,
         }
     }
@@ -445,48 +448,28 @@ fn store<R: RegisterFile + ?Sized>(regs: &mut R, targets: &[Reg], values: Vec<R:
     }
 }
 
-/// The instruction `level` is at in `block`.
-fn op_at<'p>(block: &'p MirBlock, level: &RegionLevel) -> Result<&'p MirInstr, RuntimeError> {
-    block
-        .instrs
-        .get(level.instruction)
-        .map(|op| &op.instr)
-        .ok_or_else(lost_position)
-}
-
-/// The region `region` of the op `op`.
-fn region(op: &MirInstr, region: RegionRef) -> Option<&MirBlock> {
+/// The block of the region `region` of the op `op`.
+fn region_of(op: &RegionOp, region: RegionRef) -> Option<BlockId> {
     match (op, region) {
-        (MirInstr::If { then, .. }, RegionRef::Then) => Some(then),
-        (MirInstr::If { elifs, .. }, RegionRef::ElifCond(index)) => {
-            elifs.get(index).map(|elif| &elif.cond)
+        (RegionOp::If { then, .. }, RegionRef::Then) => Some(*then),
+        (RegionOp::If { elifs, .. }, RegionRef::ElifCond(index)) => {
+            elifs.get(index).map(|elif| elif.cond)
         }
-        (MirInstr::If { elifs, .. }, RegionRef::ElifThen(index)) => {
-            elifs.get(index).map(|elif| &elif.then)
+        (RegionOp::If { elifs, .. }, RegionRef::ElifThen(index)) => {
+            elifs.get(index).map(|elif| elif.then)
         }
-        (MirInstr::If { orelse, .. } | MirInstr::Match { orelse, .. }, RegionRef::Else) => {
-            Some(orelse)
+        (RegionOp::If { orelse, .. } | RegionOp::Match { orelse, .. }, RegionRef::Else) => {
+            Some(*orelse)
         }
-        (MirInstr::Loop { body, .. }, RegionRef::Body(_)) => Some(body),
-        (MirInstr::Match { cases, .. }, RegionRef::Case(index)) => {
-            cases.get(index).map(|case| &case.body)
+        (RegionOp::Loop { body, .. }, RegionRef::Body(_)) => Some(*body),
+        (RegionOp::Match { cases, .. }, RegionRef::Case(index)) => {
+            cases.get(index).map(|(_, block)| *block)
         }
-        (MirInstr::Try { body, .. }, RegionRef::TryBody(_)) => Some(body),
-        (MirInstr::Try { handlers, .. }, RegionRef::TryHandler(index)) => {
-            handlers.get(index as usize).map(|handler| &handler.block)
+        (RegionOp::Try { body, .. }, RegionRef::TryBody(_)) => Some(*body),
+        (RegionOp::Try { handlers, .. }, RegionRef::TryHandler(index)) => {
+            handlers.get(index as usize).map(|(_, block)| *block)
         }
-        (MirInstr::Try { orelse, .. }, RegionRef::TryElse) => orelse.as_deref(),
+        (RegionOp::Try { orelse, .. }, RegionRef::TryElse) => *orelse,
         _ => None,
-    }
-}
-
-/// The results of the region op `op`.
-fn results(op: &MirInstr) -> Result<&[Reg], RuntimeError> {
-    match op {
-        MirInstr::If { results, .. }
-        | MirInstr::Loop { results, .. }
-        | MirInstr::Match { results, .. }
-        | MirInstr::Try { results, .. } => Ok(results),
-        _ => Err(lost_position()),
     }
 }

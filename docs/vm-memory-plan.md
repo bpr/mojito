@@ -224,7 +224,8 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
   `Code` allocation.
 - A register whose type `LayoutCx` refuses has no slot, and an op naming
   one loads as a refusal.
-- `RegionCursor` is `crates/mojito-vm/src/regions.rs`, reading registers
+- `RegionCursor` is `crates/mojito-vm/src/machine/regions.rs`, walking the
+  blocks and region ops the loader lays out and reading registers
   through `RegisterFile`: the VM's `[Value]`, the engine's register
   block.
 - A constant into a zero-sized register (a literal, a `StringLiteral`) is

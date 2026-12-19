@@ -18,6 +18,7 @@ use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::context::{Context, Ptr};
 use pliron::input_err;
+use pliron::input_error;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
@@ -26,18 +27,28 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::table::HMap;
 use pliron::value::Value;
 
-use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface};
-use mojito_dialect::kgen::constant::{ParamConstantOp, export_constant};
-use mojito_dialect::kgen::ops::{FuncOp, Signature, body_function_type};
-use mojito_dialect::pop::call::CallLlvmIntrinsicOp;
-use mojito_dialect::types::{ExportContext, export_type};
 use mojito_mir::mir::verify::{integer_constant, is_untranslatable, llvm_index_finding};
 
-use super::carried;
-use crate::{PlironError, PlironErrorKind};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface};
+use crate::kgen::constant::{ParamConstantOp, export_constant};
+use crate::kgen::ops::{FuncOp, Signature, body_function_type};
+use crate::pop::call::CallLlvmIntrinsicOp;
+use crate::types::{ExportContext, export_type};
 
 /// The pass's name.
 pub const PASS_NAME: &str = "check-llvm-translation";
+
+/// The refusal of a function LLVM translation rejects.
+///
+/// The pass carries it at the function's location: a failed function
+/// instantiation of `function` for `construct`, in the words `mono`'s
+/// translation check gives it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the instance `{function}` does not translate to LLVM: {construct}")]
+pub struct Untranslatable {
+    pub function: String,
+    pub construct: String,
+}
 
 /// `check-llvm-translation` over a `builtin.module` of `kgen.func` ops,
 /// changing nothing.
@@ -76,12 +87,11 @@ impl Pass for TranslationCheckPass {
                 continue;
             }
             if let Some(construct) = check.function(op)? {
-                let error = PlironError {
-                    function: Some(Signature::of(ctx, op)?.symbol),
-                    kind: PlironErrorKind::Instantiation { construct },
-                    location: None,
+                let error = Untranslatable {
+                    function: Signature::of(ctx, op)?.symbol,
+                    construct,
                 };
-                return Err(carried(op.deref(ctx).loc().clone(), error));
+                return Err(input_error!(op.deref(ctx).loc().clone(), error));
             }
         }
         Ok(PassResult::default())

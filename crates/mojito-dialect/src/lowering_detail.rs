@@ -82,11 +82,51 @@ pub fn place_for_lowering(
     Ok(())
 }
 
+/// Give each `kgen.func` of `module` the detail the VM reads.
+///
+/// As [`place_for_lowering`] gives the lowering its own, each function is
+/// placed by [`Placement::for_interpreter`], so what elaboration made has
+/// its call sites and its `kgen.source_loc` sites before the passes read
+/// them, and every value and named allocation keeps its name.
+///
+/// # Errors
+///
+/// As [`place_for_lowering`].
+pub fn place_for_interpreter(
+    ctx: &Context,
+    module: ModuleOp,
+    locate: Locate<'_>,
+    locate_site: Locate<'_>,
+) -> Result<()> {
+    let placement = Placement::for_interpreter(locate, locate_site);
+    let functions: Vec<_> = module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter(|op| Operation::is_op::<FuncOp>(*op, ctx))
+        .collect();
+    for function in functions {
+        placement.place(ctx, function)?;
+    }
+    Ok(())
+}
+
+/// Which reader a placement gives its detail to: the lowering to LLVM, or
+/// the VM, which also reads each named allocation's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacementFor {
+    Lowering,
+    Interpreter,
+}
+
 /// Where a function's ops are placed: the locations of their own spans,
 /// held once by the context, and the call sites a program reads.
 pub struct Placement<'a> {
     uniquer: LocationUniquer<'a>,
     locate_site: Locate<'a>,
+    /// Whether a named allocation keeps its `NameLoc`, which the VM reads
+    /// a top-level binding's name from; the lowering reads none.
+    keep_names: bool,
 }
 
 impl<'a> Placement<'a> {
@@ -96,6 +136,26 @@ impl<'a> Placement<'a> {
         Self {
             uniquer: LocationUniquer::new(locate),
             locate_site,
+            keep_names: false,
+        }
+    }
+
+    /// [`Self::new`], each named allocation keeping its `NameLoc` around
+    /// the location it is given: the placement the VM reads
+    /// ([`place_for_interpreter`]).
+    pub fn for_interpreter(locate: Locate<'a>, locate_site: Locate<'a>) -> Self {
+        Self {
+            keep_names: true,
+            ..Self::new(locate, locate_site)
+        }
+    }
+
+    /// The placement `reader` reads: [`Self::new`] or
+    /// [`Self::for_interpreter`].
+    pub fn of(reader: PlacementFor, locate: Locate<'a>, locate_site: Locate<'a>) -> Self {
+        match reader {
+            PlacementFor::Lowering => Self::new(locate, locate_site),
+            PlacementFor::Interpreter => Self::for_interpreter(locate, locate_site),
         }
     }
 
@@ -198,14 +258,14 @@ impl Placed<'_> {
                 }
                 continue;
             }
-            let (location, named) = match operation.loc() {
-                Location::Named { child_loc, .. } => (child_loc.as_ref(), true),
-                location => (location, false),
+            let (location, name) = match operation.loc() {
+                Location::Named { child_loc, name } => (child_loc.as_ref(), Some(name)),
+                location => (location, None),
             };
             let transparent =
                 operation.num_regions() != 0 && Operation::is_op::<ComptimeIfOp>(op, ctx);
             if is_placed(location) {
-                if named {
+                if name.is_some() && !placement.keep_names {
                     self.locations.push((op, location.clone()));
                 }
                 let inner_at = if transparent { at } else { Some(location) };
@@ -230,6 +290,13 @@ impl Placed<'_> {
                 _ => at,
             };
             self.walk_regions(ctx, placement, &operation, inner_at)?;
+            let location = match name {
+                Some(name) if placement.keep_names => Location::Named {
+                    name: name.clone(),
+                    child_loc: Box::new(location),
+                },
+                _ => location,
+            };
             self.locations.push((op, location));
         }
         Ok(())

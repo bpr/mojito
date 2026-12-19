@@ -16,9 +16,11 @@
 //! `hlcf.match`, `lit.try`) loads as [`Op::Region`], its regions laid out
 //! right after the block holding it in the order MIR lists its
 //! instruction's blocks, so the ops of a function load in the order MIR's
-//! loader gives them. Any op the engine does not run loads as
-//! [`Op::Unsupported`], which traps when control reaches it.
-//! [`compare_loads`] checks the loader against MIR's over one program.
+//! loader gives them, and each block's terminator is read as `export`
+//! reads it. Any op the engine does not run loads as [`Op::Unsupported`],
+//! which traps when control reaches it. [`compare_loads`] checks the loader
+//! against MIR's over one program, and [`super::VmBackend::run_module`]
+//! runs a finished module.
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,7 +28,11 @@ use mojito_dialect::export::{
     ScalarForm, binary_operator, export_function_declaration, export_type_declarations,
     mir_ordered_ops, scalar_form, value_register,
 };
-use mojito_dialect::hlcf::ops::{IfOp, LoopOp, MatchOp};
+use mojito_dialect::hlcf::ops::{
+    BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeYieldOp, ContinueOp,
+    IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp, MatchNextOp, MatchOp, ReturnOp,
+    UnreachableOp, YieldOp, label, loop_label,
+};
 use mojito_dialect::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
 use mojito_dialect::kgen::constant::{
@@ -36,7 +42,10 @@ use mojito_dialect::kgen::memory::{StructGepOp, gep_index};
 use mojito_dialect::kgen::ops::{FuncOp, Signature};
 use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
-use mojito_dialect::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp};
+use mojito_dialect::lit::ops::{
+    ELSE_REGION, ErrorReturnOp, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryRaiseOp, TryYieldOp,
+    try_label,
+};
 use mojito_dialect::lit::pointer::RefToPointerOp;
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use mojito_dialect::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
@@ -80,7 +89,11 @@ use mojito_types::mlir::{AtomicOp, SimdReduction};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
-use super::load::{Binding, BlockKey, Body, LoadedFunction, LoadedProgram, Loader, Op, Raise};
+use crate::runtime::RuntimeError;
+
+use super::load::{
+    Binding, BlockId, Body, Elif, LoadedFunction, LoadedProgram, Loader, Op, Raise, RegionOp, Term,
+};
 
 /// How the loader over the dialects loads a program against MIR's
 /// loader, function by function.
@@ -162,6 +175,46 @@ pub fn compare_loads(
     Ok(comparison)
 }
 
+impl super::VmBackend {
+    /// Run the concrete `module` in `ctx`, the elaborator's `kgen.func` ops
+    /// once the rest of the pipeline has run over them: module
+    /// initialization, then `main()`, each the instance `entries` maps its
+    /// name to, when present.
+    ///
+    /// The module's struct and trait declarations lay its values out and
+    /// freeze its top-level bindings, each the named allocation of the
+    /// module initializer it names.
+    ///
+    /// # Errors
+    ///
+    /// A module the loader cannot read, and every failure of the run.
+    pub fn run_module(
+        &mut self,
+        ctx: &Context,
+        module: ModuleOp,
+        entries: &HashMap<String, String>,
+    ) -> Result<(), RuntimeError> {
+        let target = self.native_target()?;
+        let unreadable = |what: String| RuntimeError::Unsupported(format!("vm: {what}"));
+        let declarations = export_type_declarations(ctx, &ExportContext::default(), module)
+            .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
+        let structs = mojito_mir::mir::struct_field_index(&declarations);
+        let loaded = LoadedProgram::load_module(
+            ctx,
+            module,
+            &declarations,
+            LayoutCx {
+                target: &target,
+                structs: &structs,
+            },
+        )
+        .map_err(unreadable)?;
+        let entry = |name: &str| entries.get(name).and_then(|symbol| loaded.index_of(symbol));
+        let (toplevel, main) = (entry("__toplevel__"), entry("main"));
+        self.run_loaded(&loaded, &structs, toplevel, main)
+    }
+}
+
 impl LoadedProgram {
     /// Load every `kgen.func` of the concrete `module`, whose struct and
     /// trait declarations are `declarations`, laying registers out by
@@ -179,6 +232,7 @@ impl LoadedProgram {
             .collect::<Result<Vec<_>, String>>()?;
         let mut loaded = Self {
             functions: Vec::with_capacity(bodies.len()),
+            declarations: declarations.clone(),
             bindings: bodies.iter().map(|body| body.bindings.clone()).collect(),
             entries: bodies
                 .iter()
@@ -203,6 +257,7 @@ impl LoadedProgram {
                     declarations,
                     body: Body {
                         name: &body.name,
+                        n_params: body.entry_regs.len(),
                         reg_types: &body.reg_types,
                         registers: body.bound,
                         entry_regs: &body.entry_regs,
@@ -249,9 +304,9 @@ impl Loader<'_> {
         loaded
     }
 
-    /// Load `block`'s ops in program order, its terminator aside, each
-    /// region op's regions right after the op, as MIR's loader loads a
-    /// MIR block: a block's ops stay contiguous.
+    /// Load `block`'s ops in program order, each region op's regions right
+    /// after the op, as MIR's loader loads a MIR block: a block's ops stay
+    /// contiguous. Its terminator is decoded last. The block's id.
     fn load_dialect_block(
         &self,
         ctx: &Context,
@@ -259,18 +314,46 @@ impl Loader<'_> {
         func: &FuncBody,
         block: Ptr<BasicBlock>,
         loaded: &mut LoadedFunction,
-    ) {
+    ) -> BlockId {
         let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
-        let body = ops.split_last().map_or(&[][..], |(_, body)| body);
-        let base = loaded.place_block(BlockKey::Dialect(block), body.len());
+        let (terminator, body) = ops
+            .split_last()
+            .map_or((None, &[][..]), |(last, body)| (Some(*last), body));
+        let id = loaded.place_block(body.len());
+        let base = loaded.blocks[id].first;
         for (at, op) in body.iter().enumerate() {
-            loaded.ops[base + at] = self.decode_op(ctx, params, func, *op, loaded);
-            for region in cursor_regions(ctx, *op).unwrap_or_default() {
-                if let Some(inner) = region.deref(ctx).get_head() {
-                    self.load_dialect_block(ctx, params, func, inner, loaded);
+            loaded.ops[base + at] = match cursor_regions(ctx, *op) {
+                Some(regions) => {
+                    let blocks = regions
+                        .iter()
+                        .map(|region| {
+                            region.deref(ctx).get_head().map(|inner| {
+                                self.load_dialect_block(ctx, params, func, inner, loaded)
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>();
+                    blocks
+                        .ok_or_else(|| SHAPE.to_string())
+                        .and_then(|blocks| region_op(ctx, func, *op, &regions, &blocks))
+                        .map_or_else(
+                            |what| {
+                                Op::Unsupported(format!(
+                                    "vm: `{}`{what}",
+                                    Operation::get_opid(*op, ctx)
+                                ))
+                            },
+                            |region| Op::Region(Box::new(region)),
+                        )
                 }
-            }
+                None => self.decode_op(ctx, params, func, *op, loaded),
+            };
         }
+        loaded.blocks[id].term = terminator.map_or(Term::Unreachable, |op| {
+            decode_terminator(ctx, func, op).unwrap_or_else(|what| {
+                Term::Unsupported(format!("vm: `{}`{what}", Operation::get_opid(op, ctx)))
+            })
+        });
+        id
     }
 
     /// The op `op` is, or what keeps the engine from running it.
@@ -295,9 +378,6 @@ impl Loader<'_> {
         func: &FuncBody,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
-        if cursor_regions(site.ctx, site.op).is_some() {
-            return Ok(Op::Region);
-        }
         if site.op.deref(site.ctx).num_regions() > 0 {
             return Err(", a region op the region cursor does not run".to_string());
         }
@@ -461,8 +541,12 @@ impl Loader<'_> {
                 self.decode_store_to_mem(site.dest()?, site.one()?, loaded)?
             } else if site.is::<IsRunInComptimeInterpreterOp>() {
                 self.decode_in_comptime_interpreter(site.dest()?, loaded)?
-            } else if site.is::<SourceLocOp>() {
-                self.decode_source_location(site.dest()?, loaded)?
+            } else if let Some(source_loc) = Operation::get_op::<SourceLocOp>(site.op, site.ctx) {
+                // A `kgen.source_loc` no inliner folded reports where
+                // nothing inlines its function further, as the lowering's
+                // `resolve_source_loc` materializes it.
+                let point = source_loc.reported(site.ctx).value();
+                self.decode_source_location(site.dest()?, &point, loaded)?
             } else {
                 return Ok(None);
             },
@@ -985,6 +1069,178 @@ fn cursor_regions(ctx: &Context, op: Ptr<Operation>) -> Option<Vec<Ptr<Region>>>
     }
 }
 
+/// The region op `op` is, `regions` its regions in [`cursor_regions`]'s
+/// order, loaded as `blocks`: its operands, results, labels, and each
+/// region's arguments, as `export`'s instruction reads them.
+fn region_op(
+    ctx: &Context,
+    func: &FuncBody,
+    op: Ptr<Operation>,
+    regions: &[Ptr<Region>],
+    blocks: &[BlockId],
+) -> Result<RegionOp, String> {
+    let regs = |values: Vec<Value>| {
+        values
+            .into_iter()
+            .map(|value| func.reg(ctx, value))
+            .collect::<Result<Vec<_>, String>>()
+    };
+    let args = |at: usize| {
+        let region = regions.get(at).ok_or_else(|| SHAPE.to_string())?;
+        let entry = region
+            .deref(ctx)
+            .get_head()
+            .ok_or_else(|| SHAPE.to_string())?;
+        regs(entry.deref(ctx).arguments().collect())
+    };
+    let block = |at: usize| blocks.get(at).copied().ok_or_else(|| SHAPE.to_string());
+    let operands = regs(op.deref(ctx).operands().collect())?;
+    let results = regs(op.deref(ctx).results().collect())?;
+    let last = blocks
+        .len()
+        .checked_sub(1)
+        .ok_or_else(|| SHAPE.to_string())?;
+    if Operation::is_op::<IfOp>(op, ctx) {
+        let [cond] = operands[..] else {
+            return Err(SHAPE.to_string());
+        };
+        let elifs = (0..(last - 1) / 2)
+            .map(|index| {
+                let (cond, then) = (1 + 2 * index, 2 + 2 * index);
+                Ok(Elif {
+                    cond_args: args(cond)?,
+                    cond: block(cond)?,
+                    then_args: args(then)?,
+                    then: block(then)?,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        return Ok(RegionOp::If {
+            cond,
+            then: block(0)?,
+            elifs,
+            else_args: args(last)?,
+            orelse: block(last)?,
+            results,
+        });
+    }
+    if Operation::is_op::<LoopOp>(op, ctx) {
+        let label = label(ctx, op)
+            .as_deref()
+            .map(loop_label)
+            .transpose()
+            .map_err(|error| format!(" ({})", error.disp(ctx)))?;
+        return Ok(RegionOp::Loop {
+            label,
+            operands,
+            args: args(0)?,
+            body: block(0)?,
+            results,
+        });
+    }
+    if Operation::is_op::<MatchOp>(op, ctx) {
+        let cases = (0..last)
+            .map(|at| Ok((args(at)?, block(at)?)))
+            .collect::<Result<_, String>>()?;
+        return Ok(RegionOp::Match {
+            cases,
+            else_args: args(last)?,
+            orelse: block(last)?,
+            results,
+        });
+    }
+    let try_op = Operation::get_op::<TryOp>(op, ctx).ok_or_else(|| SHAPE.to_string())?;
+    let label = label(ctx, op)
+        .ok_or_else(|| " carrying no label".to_string())
+        .and_then(|label| try_label(&label).map_err(|error| format!(" ({})", error.disp(ctx))))?;
+    let handlers = try_op.handlers(ctx);
+    let (else_args, orelse) = if try_op.has_stub_else(ctx) {
+        (Vec::new(), None)
+    } else {
+        (args(last)?, Some(block(last)?))
+    };
+    Ok(RegionOp::Try {
+        label,
+        body: block(0)?,
+        handlers: (1..=handlers)
+            .map(|at| Ok((args(at)?, block(at)?)))
+            .collect::<Result<_, String>>()?,
+        else_args,
+        orelse,
+        results,
+    })
+}
+
+/// The terminator `op` is, as `export`'s terminator reads it; a
+/// compile-time region's terminator is refused by name, as concrete MIR
+/// carries none.
+fn decode_terminator(ctx: &Context, func: &FuncBody, op: Ptr<Operation>) -> Result<Term, String> {
+    let values = || {
+        op.deref(ctx)
+            .operands()
+            .map(|value| func.reg(ctx, value))
+            .collect::<Result<Vec<_>, String>>()
+    };
+    let loop_label = || {
+        label(ctx, op)
+            .as_deref()
+            .map(loop_label)
+            .transpose()
+            .map_err(|error| format!(" ({})", error.disp(ctx)))
+    };
+    Ok(if let Some(ret) = Operation::get_op::<ReturnOp>(op, ctx) {
+        Term::Return(
+            ret.value(ctx)
+                .map(|value| func.reg(ctx, value))
+                .transpose()?,
+        )
+    } else if Operation::is_op::<YieldOp>(op, ctx) {
+        Term::Yield(values()?)
+    } else if Operation::is_op::<IfElifCondYieldOp>(op, ctx) {
+        let Some((cond, values)) = values()?.split_first().map(|(c, v)| (*c, v.to_vec())) else {
+            return Err(SHAPE.to_string());
+        };
+        Term::ElifCond { cond, values }
+    } else if Operation::is_op::<BreakOp>(op, ctx) {
+        Term::Break {
+            label: loop_label()?,
+            values: values()?,
+        }
+    } else if Operation::is_op::<ContinueOp>(op, ctx) {
+        Term::Continue {
+            label: loop_label()?,
+            values: values()?,
+        }
+    } else if Operation::is_op::<MatchNextOp>(op, ctx) {
+        Term::MatchNext(values()?)
+    } else if Operation::is_op::<MatchCompleteOp>(op, ctx) {
+        Term::MatchComplete(values()?)
+    } else if Operation::is_op::<TryYieldOp>(op, ctx) {
+        Term::TryYield(values()?)
+    } else if let Some(raise) = Operation::get_op::<TryRaiseOp>(op, ctx) {
+        let (Some(label), Some(handler)) = (label(ctx, op), raise.handler(ctx)) else {
+            return Err(" carrying no label and handler".to_string());
+        };
+        Term::TryRaise {
+            label: try_label(&label).map_err(|error| format!(" ({})", error.disp(ctx)))?,
+            handler: u32::try_from(handler).map_err(|_| SHAPE.to_string())?,
+            values: values()?,
+        }
+    } else if Operation::is_op::<ErrorReturnOp>(op, ctx) {
+        Term::ErrorReturn
+    } else if Operation::is_op::<UnreachableOp>(op, ctx) {
+        Term::Unreachable
+    } else if Operation::is_op::<ComptimeYieldOp>(op, ctx) {
+        Term::unsupported("comptime.yield")
+    } else if Operation::is_op::<ComptimeForBreakOp>(op, ctx) {
+        Term::unsupported("comptime.for.break")
+    } else if Operation::is_op::<ComptimeForContinueOp>(op, ctx) {
+        Term::unsupported("comptime.for.continue")
+    } else {
+        return Err(", a terminator the engine does not run".to_string());
+    })
+}
+
 /// Whether `op` is a vector op: a SIMD op or an LLVM intrinsic call.
 fn is_vector(ctx: &Context, op: Ptr<Operation>) -> bool {
     Operation::is_op::<SplatOp>(op, ctx)
@@ -1020,6 +1276,13 @@ fn facts(program: &LoadedProgram, at: usize) -> Vec<String> {
         format!("traces {traces:?}"),
         format!("blocks {:?}", function.block_bases()),
     ];
+    facts.extend(
+        function
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(at, block)| format!("block {at} {} {:?}", block.len, block.term)),
+    );
     facts.extend(function.ops.iter().enumerate().map(|(at, op)| match op {
         Op::Unsupported(_) => format!("op {at} unsupported"),
         op => format!("op {at} {op:?}"),

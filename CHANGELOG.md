@@ -5244,6 +5244,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- `mojito run --vm-input dialects`, in a build with `--features
+  pliron-dialect`, runs a program on the VM as the elaborator's Pliron
+  `kgen.func` ops, after the rest of the concrete pipeline has run over
+  them, instead of as concrete MIR. Its output, compile-time output,
+  errors, and traps match the MIR run over every fixture checked. The VM
+  now follows the blocks and region ops its loader lays out, reading no
+  MIR once a program is loaded, and the finishing passes the lowering
+  through the dialects runs are shared with it. Compile-time applications
+  still run exported MIR (R3331). The default stays `mir` (R3254).
+
 - The VM's loader over the Pliron dialects now loads every function, not
   only those holding no region and no vector op: an `if`, loop, `match`,
   or `try` lays its regions out as MIR's loader does, and each SIMD op

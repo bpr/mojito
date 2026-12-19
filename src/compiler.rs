@@ -258,6 +258,28 @@ impl CompiledProgram {
         ctx: &mut crate::dialect::pliron::context::Context,
         place: Option<&crate::native::elaborate::Placing<'_>>,
     ) -> Result<crate::native::elaborate::Elaborated, CompilerError> {
+        self.elaborate_generators_for(
+            ctx,
+            place.map(|place| {
+                (
+                    place,
+                    crate::dialect::lowering_detail::PlacementFor::Lowering,
+                )
+            }),
+        )
+    }
+
+    /// [`Self::elaborate_generators`], each generator placed for the reader
+    /// `place` names as it is imported, when given.
+    #[cfg(feature = "pliron-dialect")]
+    fn elaborate_generators_for(
+        &self,
+        ctx: &mut crate::dialect::pliron::context::Context,
+        place: Option<(
+            &crate::native::elaborate::Placing<'_>,
+            crate::dialect::lowering_detail::PlacementFor,
+        )>,
+    ) -> Result<crate::native::elaborate::Elaborated, CompilerError> {
         self.refuse_unverified()?;
         let mir = self.elaborated_mir();
         let _elaborate = timing::span("elaborate");
@@ -489,14 +511,51 @@ pub struct Execution {
     pub stderr: String,
     /// Final named module-scope values exposed by the backend for inspection.
     pub bindings: Vec<(String, CtValue)>,
+    /// What the elaboration's compile-time applications wrote to standard
+    /// output, which `mojo run` prints before the program's own.
+    pub compile_time_output: String,
+    /// What they wrote to standard error.
+    pub compile_time_stderr: String,
 }
-/// A failed execution: the error and the standard output and standard error
-/// the program wrote before it stopped.
+/// A failed execution: the error, the standard output and standard error
+/// the program wrote before it stopped, and what the elaboration's
+/// compile-time applications wrote, when it got that far.
 #[derive(Debug)]
 pub struct ExecutionFailure {
     pub error: CompilerError,
     pub output: String,
     pub stderr: String,
+    pub compile_time_output: String,
+    pub compile_time_stderr: String,
+}
+
+/// Which form of the concrete program the VM runs (`--vm-input`).
+///
+/// The concrete MIR the driver finishes, or the elaborator's `kgen.func`
+/// ops once the rest of the pipeline has run over them, which a build with
+/// the `pliron-dialect` feature alone can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VmInput {
+    #[default]
+    Mir,
+    Dialects,
+}
+
+impl VmInput {
+    /// The input `--vm-input NAME` names.
+    ///
+    /// # Errors
+    ///
+    /// A name that is neither `mir` nor `dialects`.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "mir" => Ok(Self::Mir),
+            "dialects" => Ok(Self::Dialects),
+            other => Err(format!(
+                "unknown VM input '{other}' (expected: mir, dialects)"
+            )),
+        }
+    }
 }
 /// The stage at which the authoritative pipeline stopped.
 #[derive(Debug)]
@@ -565,6 +624,8 @@ pub struct Compiler {
     /// `export` symbols: a native entry a caller compiles from
     /// [`CompiledProgram::drop_elaborated_mir`].
     exports: Vec<String>,
+    /// The form of the concrete program the VM runs.
+    vm_input: VmInput,
 }
 /// Reject runtime statements at module scope, matching Mojo's source rules.
 /// Declarations, imports, compile-time constants, and `pass` are permitted.
@@ -622,6 +683,7 @@ impl Compiler {
             std_package: None,
             pre_elaboration: None,
             exports: Vec::new(),
+            vm_input: VmInput::Mir,
             target: crate::native::target::NativeTarget::host(),
             defines: CompileTimeDefines::default(),
         }
@@ -679,6 +741,12 @@ impl Compiler {
     #[must_use]
     pub fn with_exports<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
         self.exports = names.into_iter().map(Into::into).collect();
+        self
+    }
+    /// Run `input`, a form of the concrete program, on the VM.
+    #[must_use]
+    pub const fn with_vm_input(mut self, input: VmInput) -> Self {
+        self.vm_input = input;
         self
     }
     /// Permit executable module-scope statements for isolated compiler tests.
@@ -971,66 +1039,199 @@ impl Compiler {
         &self,
         program: &CompiledProgram,
     ) -> Result<Execution, Box<ExecutionFailure>> {
-        let failed = |error, output, stderr| {
-            Box::new(ExecutionFailure {
-                error,
-                output,
-                stderr,
-            })
-        };
         let mut backend =
             self.backend
                 .instantiate(self.target.clone())
                 .map_err(|unimplemented| {
-                    failed(
-                        CompilerError::Runtime(RuntimeError::Unsupported(unimplemented)),
-                        String::new(),
-                        String::new(),
-                    )
+                    Ran::default().failed(CompilerError::Runtime(RuntimeError::Unsupported(
+                        unimplemented,
+                    )))
                 })?;
         {
             let _prepare = timing::span("prepare");
             program.elaborated_mir();
         }
-        let concrete = {
+        let compile_time = match self.vm_input {
+            VmInput::Mir => Self::execute_mir(program, &mut backend)?,
+            VmInput::Dialects => Self::execute_through_dialects(program, &mut backend)?,
+        };
+        Ok(Execution {
+            output: backend.output(),
+            stderr: backend.stderr(),
+            bindings: backend.bindings(),
+            compile_time_output: compile_time.output,
+            compile_time_stderr: compile_time.stderr,
+        })
+    }
+
+    /// Run `program`'s concrete MIR on `backend`, after `lower-memory`:
+    /// what its compile-time applications wrote.
+    fn execute_mir(
+        program: &CompiledProgram,
+        backend: &mut crate::backend::Backend,
+    ) -> Result<Ran, Box<ExecutionFailure>> {
+        let (concrete, compile_time) = {
             let _prepare = timing::span("prepare");
             let concrete = program
                 .concrete_mir()
-                .map_err(|error| failed(error, String::new(), String::new()))?;
+                .map_err(|error| Ran::default().failed(error))?;
+            let compile_time = Ran {
+                output: concrete.compile_time_output.clone(),
+                stderr: concrete.compile_time_stderr.clone(),
+            };
             let _clone = timing::span("mir_clone");
-            concrete.program.clone()
+            (concrete.program.clone(), compile_time)
         };
         let lowered = {
             let _lower = timing::span("lower_memory");
-            crate::mir::lower_memory(concrete).map_err(|findings| {
-                failed(
-                    CompilerError::Verify(findings),
-                    String::new(),
-                    String::new(),
-                )
-            })?
+            crate::mir::lower_memory(concrete)
+                .map_err(|findings| compile_time.failed(CompilerError::Verify(findings)))?
         };
         {
             let _run = timing::span("vm");
             backend.run_lowered(lowered)
         }
-        .map_err(|error| {
-            failed(
-                CompilerError::Runtime(error),
-                backend.output(),
-                backend.stderr(),
-            )
-        })?;
-        Ok(Execution {
-            output: backend.output(),
-            stderr: backend.stderr(),
-            bindings: backend.bindings(),
-        })
+        .map_err(|error| compile_time.ran(backend, error))?;
+        Ok(compile_time)
     }
+
+    /// Run `program` on `backend` as the elaborator's `kgen.func` ops: its
+    /// generators elaborated, each placed for the VM as it is imported,
+    /// what elaboration made placed after it
+    /// ([`crate::dialect::lowering_detail::place_for_interpreter`]), the
+    /// rest of the pipeline run over them
+    /// ([`crate::dialect::transforms::finish::finish_concrete`]), and the
+    /// module loaded and run: what its compile-time applications wrote.
+    #[cfg(feature = "pliron-dialect")]
+    fn execute_through_dialects(
+        program: &CompiledProgram,
+        backend: &mut crate::backend::Backend,
+    ) -> Result<Ran, Box<ExecutionFailure>> {
+        use crate::dialect::lowering_detail::{PlacementFor, place_for_interpreter};
+        use crate::dialect::pliron::printable::Printable;
+        use crate::dialect::transforms::finish::{FinishError, FinishPlan, finish_concrete};
+        use crate::dialect::transforms::translation_check::Untranslatable;
+        use crate::native::mono::MonoErrorKind;
+
+        let refused = |construct: String| {
+            CompilerError::Elaborate(MonoError {
+                kind: MonoErrorKind::Unsupported,
+                function: None,
+                construct,
+            })
+        };
+        let mut ctx = crate::dialect::pliron::context::Context::new();
+        crate::dialect::register(&mut ctx)
+            .map_err(|error| Ran::default().failed(refused(error.disp(&ctx).to_string())))?;
+        let locate = |span: &crate::token::SourceSpan| program.source_point(span);
+        let elaborated = {
+            let _prepare = timing::span("prepare");
+            program
+                .elaborate_generators_for(&mut ctx, Some((&locate, PlacementFor::Interpreter)))
+                .map_err(|error| Ran::default().failed(error))?
+        };
+        let compile_time = Ran {
+            output: elaborated.compile_time_output,
+            stderr: elaborated.compile_time_stderr,
+        };
+        let module = elaborated.module;
+        let roots: Vec<String> = program
+            .exports()
+            .iter()
+            .chain(elaborated.entries.values())
+            .cloned()
+            .collect();
+        let pipeline = program.concrete_pipeline();
+        let plan = FinishPlan {
+            body: pipeline
+                .final_body_passes()
+                .iter()
+                .map(crate::analysis::Pass::name)
+                .collect(),
+            optimizing: pipeline == ConcretePipeline::Optimizing,
+        };
+        {
+            let _passes = timing::span("post_elaboration");
+            place_for_interpreter(&ctx, module, &locate, &locate)
+                .map_err(|error| refused(error.disp(&ctx).to_string()))
+                .and_then(|()| {
+                    finish_concrete(&mut ctx, module, &plan, &roots).map_err(|error| match error {
+                        FinishError::Unheld(name) => {
+                            refused(format!("`{name}`, a final pass the dialects do not hold"))
+                        }
+                        FinishError::Failed(error) => {
+                            match error.err.downcast::<Untranslatable>() {
+                                Ok(untranslatable) => CompilerError::Elaborate(MonoError {
+                                    kind: MonoErrorKind::Instantiation,
+                                    function: Some(untranslatable.function),
+                                    construct: untranslatable.construct,
+                                }),
+                                Err(other) => refused(other.to_string()),
+                            }
+                        }
+                    })
+                })
+                .map_err(|error| compile_time.failed(error))?;
+        }
+        {
+            let _run = timing::span("vm");
+            backend.run_module(&ctx, module, &elaborated.entries)
+        }
+        .map_err(|error| compile_time.ran(backend, error))?;
+        Ok(compile_time)
+    }
+
+    /// A build without the dialects has no VM input over them, so it
+    /// refuses one by name.
+    #[cfg(not(feature = "pliron-dialect"))]
+    fn execute_through_dialects(
+        _program: &CompiledProgram,
+        _backend: &mut crate::backend::Backend,
+    ) -> Result<Ran, Box<ExecutionFailure>> {
+        Err(
+            Ran::default().failed(CompilerError::Runtime(RuntimeError::Unsupported(
+                "running the dialects in a build without the `pliron-dialect` feature".to_string(),
+            ))),
+        )
+    }
+
     /// Compile and execute an entry path.
     pub fn run_path(&self, entry: &Path) -> Result<Execution, CompilerError> {
         let program = self.compile_path(entry)?;
         self.execute(&program)
+    }
+}
+
+/// What an execution's compile-time applications wrote, to standard
+/// output and standard error.
+#[derive(Default)]
+struct Ran {
+    output: String,
+    stderr: String,
+}
+
+impl Ran {
+    /// A failure by `error` before the program wrote anything.
+    fn failed(&self, error: CompilerError) -> Box<ExecutionFailure> {
+        Box::new(ExecutionFailure {
+            error,
+            output: String::new(),
+            stderr: String::new(),
+            compile_time_output: self.output.clone(),
+            compile_time_stderr: self.stderr.clone(),
+        })
+    }
+
+    /// The failure of a run on `backend` by `error`, with what the program
+    /// wrote before it stopped.
+    fn ran(&self, backend: &crate::backend::Backend, error: RuntimeError) -> Box<ExecutionFailure> {
+        Box::new(ExecutionFailure {
+            error: CompilerError::Runtime(error),
+            output: backend.output(),
+            stderr: backend.stderr(),
+            compile_time_output: self.output.clone(),
+            compile_time_stderr: self.stderr.clone(),
+        })
     }
 }
 

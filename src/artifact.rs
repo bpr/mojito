@@ -67,6 +67,8 @@ pub fn run_artifact(
         output: backend.output(),
         stderr: backend.stderr(),
         bindings: backend.bindings(),
+        compile_time_output: concrete.compile_time_output,
+        compile_time_stderr: concrete.compile_time_stderr,
     })
 }
 

@@ -71,9 +71,18 @@ program with any instance it refuses (`Elaborated::whole`).
 feature, which the root's `pliron-dialect` enables: `machine/dialect.rs`
 there loads a concrete module's `kgen.func` ops into the engine's `Op`s by
 the decoders MIR's loader uses, as upstream's interpreter compiles a
-concrete function (`FunctionIRBytecode::compile`), regions and vector
-ops included. It is checked against
-MIR's loader (`mojito_vm::dialect::compare_loads`) and runs nothing yet.
+concrete function (`FunctionIRBytecode::compile`), regions, terminators,
+and vector ops included. Either loader lays out the blocks and region ops
+the engine's cursor runs, so the engine reads no MIR once a program is
+loaded. It is checked against MIR's loader
+(`mojito_vm::dialect::compare_loads`), and `run --vm-input dialects`
+(`Compiler::with_vm_input(VmInput::Dialects)`) runs it: the generators
+elaborated and placed for the VM (`lowering_detail::PlacementFor::Interpreter`,
+which keeps each named allocation's name), the rest of the concrete
+pipeline run over the instances by `mojito-dialect`'s
+`transforms::finish::finish_concrete`, the driver the lowering through
+the dialects shares, and the module run by `Backend::run_module`.
+Compile-time fragments still run exported MIR.
 `crates/mojito-runtime` remains the
 independently versioned native C-ABI runtime, depending on nothing above.
 `mojito-checked` also owns the checked declaration metadata MIR carries
@@ -10168,7 +10177,7 @@ After the pipeline and the last `eliminate-dead-symbols`, the driver
 refuses what upstream's LLVM translation refuses in the folded program
 (`SpecializedProgram::translated`, `mir::verify::llvm_translation_findings`,
 R1519; the lowering through the dialects asks the same of its `kgen.func`
-ops, `kgen_to_llvm::translation_check`): an `llvm_intrinsic` call whose `immarg` index no `const` defines,
+ops, `mojito_dialect::transforms::translation_check`): an `llvm_intrinsic` call whose `immarg` index no `const` defines,
 or whose index LLVM's verifier rejects. It also refuses a surviving
 function whose signature, call whose result, or other value has no LLVM
 type, with `LowerKGENToLLVM`'s "failed to convert func signature" and
@@ -10593,7 +10602,9 @@ concrete verifier rejects a reference slot read as its handle.
   there, and it runs the second part itself over the `kgen.func` ops. The
   elaborated symbol passes (`ELABORATED_SYMBOL_PASSES`) open the second
   part, in the driver (`SpecializedProgram::pruned`) and in the dialects
-  alike (`kgen_to_llvm::finish_staged`).
+  alike (`mojito_dialect::transforms::finish::finish_concrete`, which
+  `kgen_to_llvm::finish_staged` runs for the lowering and
+  `Compiler::execute_keeping_output` for `run --vm-input dialects`).
   `final_body_passes` names the body passes in the second part: every
   pass after `lower-memory`, `lower-arg-conventions` first.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed
@@ -10901,13 +10912,14 @@ typed error's fields survive. An error no function catches ends the run
 as `RuntimeError::Raised`, its message read from the error's bytes, as
 `mjrt_unhandled_error` prints it.
 
-Each frame steps its body with a region cursor (`regions.rs`), the VM's `transferControlFlowTo`: the frame's position is a path from its block
-list through each `if`, `loop`, `match`, and `try` it is inside. Entering an op
+Each frame steps its body with a region cursor (`machine/regions.rs`), the VM's `transferControlFlowTo`: the frame's position is a path from its block
+list through each `if`, `loop`, `match`, and `try` it is inside, over the
+blocks and region ops the loader laid out (`LoadedBlock`, `RegionOp`). Entering an op
 pushes a level for the region it runs first and binds that region's
 arguments, and each region terminator (`yield`, `if.elifcond.yield`,
 `break`, `continue`, `match.next`, `match.complete`) moves the position,
 binding the values it carries all at once. A `break` or `continue` resolves
-by `mir::region_exit` and `RegionFrame::names`, the rule Pliron shares.
+by `RegionFrame::names`, the rule Pliron shares.
 A call in any region is a pushed frame, so neither nesting nor recursion grows
 the host stack. Reaching `hlcf.unreachable` is a runtime error.
 

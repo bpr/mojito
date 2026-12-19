@@ -1,6 +1,9 @@
-//! The register VM: concrete MIR interpreted over an emulated byte address
-//! space at the native data layout, as upstream's elaborator runs a
-//! concrete function on its interpreter (`docs/vm-memory-plan.md`).
+//! The register VM: a concrete program interpreted over an emulated byte
+//! address space at the native data layout, as upstream's elaborator runs a
+//! concrete function on its interpreter (`docs/vm-memory-plan.md`). It runs
+//! what its loaders lay out (`load.rs` over concrete MIR, `dialect.rs` over
+//! the elaborator's `kgen.func` ops), each function's ops, blocks, and
+//! region ops, and reads no MIR once a program is loaded.
 //!
 //! A register holds the bytes of its MIR type's layout in its frame's
 //! register block, and an op reads it through its static type, never a
@@ -18,10 +21,10 @@ mod host;
 mod lanes;
 mod load;
 mod memory;
+mod regions;
 mod registers;
 mod vector;
 
-use crate::regions::{RegionCursor, RegisterFile, Transfer};
 use crate::runtime::RuntimeError;
 use load::{
     Binding, Edge, IndirectOperand, LaneSlot, LoadedFunction, LoadedProgram, Op, Operand, Part,
@@ -36,6 +39,7 @@ use mojito_native_core::rt_abi;
 use mojito_native_core::target::NativeTarget;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::{Lane, LaneFault};
+use regions::{RegionCursor, RegisterFile, Transfer};
 use registers::Block;
 use std::collections::HashMap;
 use vector::{lane_at, write_lanes};
@@ -134,23 +138,9 @@ impl VmBackend {
                 structs: &structs,
             },
         );
-        // Each function's code is an allocation, whose address a function
-        // value holds.
-        self.functions = loaded.functions.len();
-        self.code = self.load_code(self.functions)?;
-        if let Some(index) = loaded.index_of("__toplevel__") {
-            self.toplevel = Some(index);
-            self.call(&mir, &loaded, index, &[])?;
-            let cx = LayoutCx {
-                target: &target,
-                structs: &structs,
-            };
-            self.bindings = self.freeze_bindings(cx, &mir, &loaded);
-        }
-        if let Some(index) = loaded.index_of("main") {
-            self.call(&mir, &loaded, index, &[])?;
-        }
-        Ok(())
+        drop(mir);
+        let (toplevel, main) = (loaded.index_of("__toplevel__"), loaded.index_of("main"));
+        self.run_loaded(&loaded, &structs, toplevel, main)
     }
 
     /// The final top-level bindings: each named variable of
@@ -172,19 +162,48 @@ impl VmBackend {
 }
 
 impl VmBackend {
+    /// Run the loaded program `loaded`, whose structs' fields `structs`
+    /// index: module initialization, the function `toplevel`, then `main`,
+    /// each when present.
+    fn run_loaded(
+        &mut self,
+        loaded: &LoadedProgram,
+        structs: &mojito_native_core::layout::StructFieldIndex,
+        toplevel: Option<usize>,
+        main: Option<usize>,
+    ) -> Result<(), RuntimeError> {
+        let target = self.native_target()?;
+        // Each function's code is an allocation, whose address a function
+        // value holds.
+        self.functions = loaded.functions.len();
+        self.code = self.load_code(self.functions)?;
+        if let Some(index) = toplevel {
+            self.toplevel = Some(index);
+            self.call(loaded, index, &[])?;
+            let cx = LayoutCx {
+                target: &target,
+                structs,
+            };
+            self.bindings = self.freeze_bindings(cx, loaded);
+        }
+        if let Some(index) = main {
+            self.call(loaded, index, &[])?;
+        }
+        Ok(())
+    }
+
     /// Run the function `index` with the operands `args` to its return,
     /// for the bytes of its result.
     fn call(
         &mut self,
-        mir: &MirProgram,
         loaded: &LoadedProgram,
         index: usize,
         args: &[Bound],
     ) -> Result<Held, RuntimeError> {
         let base = self.frames.len();
-        let frame = self.enter(mir, loaded, index, args, None)?;
+        let frame = self.enter(loaded, index, args, None)?;
         self.frames.push(frame);
-        let result = self.drive(mir, loaded, base);
+        let result = self.drive(loaded, base);
         if result.is_err() {
             while self.frames.len() > base {
                 if let Some(frame) = self.frames.pop() {
@@ -203,25 +222,23 @@ impl VmBackend {
     /// bytes, and `out self` to its own storage.
     fn enter(
         &mut self,
-        mir: &MirProgram,
         loaded: &LoadedProgram,
         index: usize,
         args: &[Bound],
         continuation: Option<Continuation>,
     ) -> Result<Frame, RuntimeError> {
         self.burn()?;
+        let loaded_function = &loaded.functions[index];
+        let name = &loaded_function.name;
         if self.frames.len() >= MAX_CALL_DEPTH {
             return Err(RuntimeError::Abort(format!(
-                "stack overflow: calling `{}` past {MAX_CALL_DEPTH} frames",
-                mir.functions[index].0
+                "stack overflow: calling `{name}` past {MAX_CALL_DEPTH} frames"
             )));
         }
-        let (name, function) = &mir.functions[index];
-        let loaded_function = &loaded.functions[index];
-        if args.len() != function.n_params {
+        if args.len() != loaded_function.n_params {
             return Err(RuntimeError::ArityMismatch {
                 name: name.clone(),
-                expected: function.n_params,
+                expected: loaded_function.n_params,
                 got: args.len(),
             });
         }
@@ -298,32 +315,24 @@ impl VmBackend {
     /// Step the frame stack until the frame at depth `base` returns, for
     /// its result's bytes. A region op moves its frame's cursor, and a call
     /// pushes a child frame, so neither grows the host stack.
-    fn drive(
-        &mut self,
-        mir: &MirProgram,
-        loaded: &LoadedProgram,
-        base: usize,
-    ) -> Result<Held, RuntimeError> {
+    fn drive(&mut self, loaded: &LoadedProgram, base: usize) -> Result<Held, RuntimeError> {
         'frames: loop {
             let mut frame = self.frames.pop().ok_or_else(|| {
                 RuntimeError::Unsupported("vm: frame stack underflow".to_string())
             })?;
             let function = &loaded.functions[frame.function];
-            let body = &mir.functions[frame.function].1.body;
-            let block = frame.cursor.block(body)?;
-            let first = function.block_base(block).ok_or_else(|| {
+            let block = function.blocks.get(frame.cursor.block()).ok_or_else(|| {
                 RuntimeError::Unsupported("vm: a block its function did not load".to_string())
             })?;
-            while let Some(instruction) = block.instrs.get(frame.cursor.instruction()) {
+            while frame.cursor.instruction() < block.len {
                 self.burn()?;
-                let op = &function.ops[first + frame.cursor.instruction()];
-                if matches!(op, Op::Region) {
+                let op = &function.ops[block.first + frame.cursor.instruction()];
+                if let Op::Region(region) = op {
                     let mut registers =
                         Registers::of(&mut frame.registers, &mut frame.attributes, function);
-                    if frame.cursor.enter(instruction, &mut registers)? {
-                        self.frames.push(frame);
-                        continue 'frames;
-                    }
+                    frame.cursor.enter(region, &mut registers)?;
+                    self.frames.push(frame);
+                    continue 'frames;
                 }
                 frame.cursor.advance();
                 if let Op::Call {
@@ -344,7 +353,6 @@ impl VmBackend {
                         frame.registers.write_at(whole.offset, &tag.to_le_bytes());
                     }
                     let child = self.enter(
-                        mir,
                         loaded,
                         *callee,
                         &args,
@@ -367,7 +375,6 @@ impl VmBackend {
                 {
                     let (index, args) = self.indirect(loaded, &frame, *callee, operands)?;
                     let child = self.enter(
-                        mir,
                         loaded,
                         index,
                         &args,
@@ -413,7 +420,10 @@ impl VmBackend {
             self.burn()?;
             let mut registers =
                 Registers::of(&mut frame.registers, &mut frame.attributes, function);
-            let outcome = match frame.cursor.transfer(body, &block.term, &mut registers)? {
+            let outcome = match frame
+                .cursor
+                .transfer(function, &block.term, &mut registers)?
+            {
                 Transfer::Moved => {
                     self.frames.push(frame);
                     continue;
@@ -448,7 +458,7 @@ impl VmBackend {
                         Registers::of(&mut frame.registers, &mut frame.attributes, function);
                     frame
                         .cursor
-                        .catch(body, label, handler, values, &mut registers)?;
+                        .catch(function, label, handler, values, &mut registers)?;
                     self.frames.push(frame);
                     continue;
                 }
@@ -1034,7 +1044,7 @@ impl RegisterFile for Registers<'_> {
 fn execute(op: &Op, registers: &mut Block) -> Result<(), RuntimeError> {
     match op {
         Op::Nothing => {}
-        Op::Region | Op::Call { .. } => {
+        Op::Region(_) | Op::Call { .. } => {
             return Err(RuntimeError::Unsupported(
                 "vm: a region op or call reached the straight-line path".to_string(),
             ));

@@ -172,7 +172,12 @@ through the dialects instead of the MIR-to-LLVM lowering, for `compile`
 and `run --backend pliron`, in a build with both `backend-pliron` and
 `pliron-dialect`; a program it cannot lower whole is refused, naming the
 first op no pass converts
-([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)). `--timings` works with every command (the
+([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)).
+`run --vm-input dialects` (default `mir`), in a build with
+`pliron-dialect`, runs the elaborator's `kgen.func` ops on the VM, once
+the rest of the concrete pipeline has run over them, instead of the
+concrete MIR; compile-time applications still run exported MIR either
+way. `--timings` works with every command (the
 `elaborate` counters appear only for commands that elaborate, `run` and
 `compile`): it prints one
 `timing\t<phase path>\t<inclusive µs>\t<self µs>\t<count>` record per

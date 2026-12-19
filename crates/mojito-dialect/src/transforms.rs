@@ -19,6 +19,7 @@ pub mod cse;
 pub mod dead_argument_elimination;
 pub mod eliminate_dead_symbols;
 pub mod eliminate_duplicate_functions;
+pub mod finish;
 pub mod fold_utils;
 pub mod hoist_trivial_invariants;
 pub mod inline_cost;
@@ -34,6 +35,7 @@ pub mod sccp;
 pub mod simplify_cf;
 pub mod sroa;
 pub mod stack_reuse;
+pub mod translation_check;
 pub mod trivial_types;
 
 mod symbol_uses;

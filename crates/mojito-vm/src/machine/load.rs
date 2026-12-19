@@ -4,8 +4,11 @@
 //! frame's register block (at the native layout), each
 //! `pop.stack_allocation`'s storage in the frame, each call's callee index
 //! and how it binds each operand, each GEP's byte offset, and each op
-//! decoded into the [`Op`] the engine runs. An op the engine does not run
-//! loads as [`Op::Unsupported`], which traps only when control reaches it.
+//! decoded into the [`Op`] the engine runs, each block's place and
+//! terminator ([`LoadedBlock`]), and each region op's regions
+//! ([`RegionOp`]), so the engine runs the function without its MIR. An op
+//! the engine does not run loads as [`Op::Unsupported`], which traps only
+//! when control reaches it.
 
 use super::host::Callee;
 use super::lanes::Shape;
@@ -13,7 +16,8 @@ use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::{
-    Const, ErrorSlot, MirBlock, MirDeclarations, MirInstr, MirProgram, Raises, Reg,
+    Const, ErrorSlot, LoopLabel, MirBlock, MirDeclarations, MirInstr, MirProgram, MirTerm, Raises,
+    Reg, TryLabel,
 };
 use mojito_native_core::layout::{Layout, LayoutCx, LayoutError};
 use mojito_native_core::materialize::Image;
@@ -29,9 +33,13 @@ use std::collections::HashMap;
 pub(super) use mojito_mir::mir::ParameterBinding as Binding;
 
 /// A concrete program as the engine runs it: each function loaded, by the
-/// index its calls name it by.
+/// index its calls name it by, with the declarations its values are laid
+/// out and frozen by.
 pub(super) struct LoadedProgram {
     pub(super) functions: Vec<LoadedFunction>,
+    /// The program's function, struct, and trait declarations: what a
+    /// compile-time application's signature and a frozen struct read.
+    pub(super) declarations: MirDeclarations,
     /// How each function binds each of its parameters, by index.
     pub(super) bindings: Vec<Vec<Binding>>,
     /// The type of each function's entry registers, by index.
@@ -69,6 +77,7 @@ impl LoadedProgram {
             .collect();
         let mut loaded = Self {
             functions: Vec::with_capacity(mir.functions.len()),
+            declarations: mir.declarations.clone(),
             bindings,
             entries,
             index,
@@ -82,6 +91,7 @@ impl LoadedProgram {
                     declarations: &mir.declarations,
                     body: Body {
                         name,
+                        n_params: function.n_params,
                         reg_types: &function.reg_types,
                         registers: function.n_regs,
                         entry_regs: &function.entry_regs,
@@ -109,6 +119,10 @@ impl LoadedProgram {
 
 /// One loaded function.
 pub(super) struct LoadedFunction {
+    /// The function's name, which a trap names it by.
+    pub(super) name: String,
+    /// How many parameters a call binds.
+    pub(super) n_params: usize,
     /// Each register's place in the register block, or `None` for a
     /// register whose type has no native layout, which no op the engine
     /// runs reads or writes.
@@ -137,6 +151,10 @@ pub(super) struct LoadedFunction {
     pub(super) named: Vec<(usize, String, Ty)>,
     /// Every op of the body, region by region in preorder.
     pub(super) ops: Vec<Op>,
+    /// Every block of the body, the function's own first, then each
+    /// region's in the order its ops are laid out: where its ops start in
+    /// `ops`, and its terminator.
+    pub(super) blocks: Vec<LoadedBlock>,
     /// A raising function's error slot: what a `lit.error_return` hands
     /// its caller.
     pub(super) error: Option<ErrorStorage>,
@@ -144,8 +162,6 @@ pub(super) struct LoadedFunction {
     /// raise converts to one) into, which the lifecycle log traces: the
     /// function's own, and each `try`'s, by their allocations' registers.
     pub(super) traces: HashMap<u32, Trace>,
-    /// The index in `ops` of each block's first op.
-    blocks: HashMap<BlockKey, usize>,
 }
 
 impl LoadedFunction {
@@ -159,39 +175,192 @@ impl LoadedFunction {
             .map(|(_, size)| *size)
     }
 
-    /// The index in `ops` of `block`'s first op.
-    pub(super) fn block_base(&self, block: &MirBlock) -> Option<usize> {
-        self.blocks
-            .get(&BlockKey::Mir(std::ptr::from_ref(block)))
-            .copied()
-    }
-
-    /// Lay `block`'s `len` ops out contiguously at the end of `ops`, each
-    /// [`Op::Nothing`] until it is decoded: the index of its first op.
-    pub(super) fn place_block(&mut self, block: BlockKey, len: usize) -> usize {
-        let base = self.ops.len();
-        self.blocks.insert(block, base);
+    /// Lay a block of `len` ops out contiguously at the end of `ops`, each
+    /// [`Op::Nothing`] until it is decoded, its terminator `unreachable`
+    /// until it is decoded: the block's id.
+    pub(super) fn place_block(&mut self, len: usize) -> BlockId {
+        let id = self.blocks.len();
+        self.blocks.push(LoadedBlock {
+            first: self.ops.len(),
+            len,
+            term: Term::Unreachable,
+        });
         self.ops
             .extend(std::iter::repeat_with(|| Op::Nothing).take(len));
-        base
+        id
     }
 
     /// The index in `ops` of each block's first op, in order.
     #[cfg(feature = "dialect")]
     pub(super) fn block_bases(&self) -> Vec<usize> {
-        let mut bases: Vec<usize> = self.blocks.values().copied().collect();
-        bases.sort_unstable();
-        bases
+        self.blocks.iter().map(|block| block.first).collect()
     }
 }
 
-/// A block a function's loading lays out: a MIR block, by its address in
-/// the program the function is loaded from, or a `kgen.func`'s block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum BlockKey {
-    Mir(*const MirBlock),
-    #[cfg(feature = "dialect")]
-    Dialect(mojito_dialect::pliron::context::Ptr<mojito_dialect::pliron::basic_block::BasicBlock>),
+/// A block of a loaded function, by its index among the function's blocks.
+pub(super) type BlockId = usize;
+
+/// One block of a loaded function: upstream's `FunctionIRBytecode` keeps
+/// each region's ops and its terminator, which the region cursor moves a
+/// frame through.
+#[derive(Debug, Clone)]
+pub(super) struct LoadedBlock {
+    /// The index in the function's `ops` of its first op.
+    pub(super) first: usize,
+    /// How many ops it holds, its terminator aside.
+    pub(super) len: usize,
+    pub(super) term: Term,
+}
+
+/// A block's terminator as the region cursor runs it: where control goes,
+/// and the registers whose values it carries there.
+#[derive(Debug, Clone)]
+pub(super) enum Term {
+    /// `hlcf.yield`: leave an `if` arm, defining its results.
+    Yield(Vec<Reg>),
+    /// `hlcf.if_elifcond_yield`: end an elif's condition region.
+    ElifCond { cond: Reg, values: Vec<Reg> },
+    /// `hlcf.break`: leave the nearest loop carrying `label`.
+    Break {
+        label: Option<LoopLabel>,
+        values: Vec<Reg>,
+    },
+    /// `hlcf.continue`: start the next iteration of that loop.
+    Continue {
+        label: Option<LoopLabel>,
+        values: Vec<Reg>,
+    },
+    /// `hlcf.match_next`: try the next case of the nearest `match`.
+    MatchNext(Vec<Reg>),
+    /// `hlcf.match_complete`: leave the nearest `match`.
+    MatchComplete(Vec<Reg>),
+    /// `lit.try_yield`: end a `try` part.
+    TryYield(Vec<Reg>),
+    /// `hlcf.return` of the register it names.
+    Return(Option<Reg>),
+    /// `lit.try_raise` into handler `handler` of the `try` labeled `label`.
+    TryRaise {
+        label: TryLabel,
+        handler: u32,
+        values: Vec<Reg>,
+    },
+    /// `lit.error_return`: raise out of the function.
+    ErrorReturn,
+    /// `hlcf.unreachable`.
+    Unreachable,
+    /// A terminator the engine does not run, which traps when control
+    /// reaches it: the trap's message.
+    Unsupported(String),
+}
+
+impl Term {
+    /// The terminator `term`, a block's of concrete MIR.
+    fn of(term: &MirTerm) -> Self {
+        match term {
+            MirTerm::Return(value) => Self::Return(*value),
+            MirTerm::TryYield(values) => Self::TryYield(values.clone()),
+            MirTerm::Yield(values) => Self::Yield(values.clone()),
+            MirTerm::ElifCond { cond, values } => Self::ElifCond {
+                cond: *cond,
+                values: values.clone(),
+            },
+            MirTerm::Break { label, values } => Self::Break {
+                label: *label,
+                values: values.clone(),
+            },
+            MirTerm::Continue { label, values } => Self::Continue {
+                label: *label,
+                values: values.clone(),
+            },
+            MirTerm::MatchNext(values) => Self::MatchNext(values.clone()),
+            MirTerm::MatchComplete(values) => Self::MatchComplete(values.clone()),
+            MirTerm::TryRaise {
+                label,
+                handler,
+                values,
+            } => Self::TryRaise {
+                label: *label,
+                handler: *handler,
+                values: values.clone(),
+            },
+            MirTerm::ErrorReturn => Self::ErrorReturn,
+            MirTerm::Unreachable => Self::Unreachable,
+            MirTerm::ComptimeYield(_)
+            | MirTerm::ComptimeBreak(_)
+            | MirTerm::ComptimeContinue(_) => {
+                Self::unsupported(mojito_mir::mir::text::terminator_mnemonic(term))
+            }
+        }
+    }
+
+    /// The terminator spelled `mnemonic`, which the engine does not run.
+    pub(super) fn unsupported(mnemonic: &str) -> Self {
+        Self::Unsupported(format!(
+            "concrete MIR carries no the region terminator `{mnemonic}`"
+        ))
+    }
+}
+
+/// A region op as the region cursor runs it: its operands, results, and
+/// each region's block and arguments.
+#[derive(Debug, Clone)]
+pub(super) enum RegionOp {
+    /// `hlcf.if`.
+    If {
+        cond: Reg,
+        then: BlockId,
+        elifs: Vec<Elif>,
+        else_args: Vec<Reg>,
+        orelse: BlockId,
+        results: Vec<Reg>,
+    },
+    /// `hlcf.loop`.
+    Loop {
+        label: Option<LoopLabel>,
+        operands: Vec<Reg>,
+        args: Vec<Reg>,
+        body: BlockId,
+        results: Vec<Reg>,
+    },
+    /// `hlcf.match`: each case's arguments and block, then the `else`.
+    Match {
+        cases: Vec<(Vec<Reg>, BlockId)>,
+        else_args: Vec<Reg>,
+        orelse: BlockId,
+        results: Vec<Reg>,
+    },
+    /// `lit.try`: its body, each handler's arguments and block, and its
+    /// `else`, when it has one.
+    Try {
+        label: TryLabel,
+        body: BlockId,
+        handlers: Vec<(Vec<Reg>, BlockId)>,
+        else_args: Vec<Reg>,
+        orelse: Option<BlockId>,
+        results: Vec<Reg>,
+    },
+}
+
+impl RegionOp {
+    /// The op's results.
+    pub(super) fn results(&self) -> &[Reg] {
+        match self {
+            Self::If { results, .. }
+            | Self::Loop { results, .. }
+            | Self::Match { results, .. }
+            | Self::Try { results, .. } => results,
+        }
+    }
+}
+
+/// One elif arm of a [`RegionOp::If`]: its condition region and the arm it
+/// selects, each with its arguments.
+#[derive(Debug, Clone)]
+pub(super) struct Elif {
+    pub(super) cond_args: Vec<Reg>,
+    pub(super) cond: BlockId,
+    pub(super) then_args: Vec<Reg>,
+    pub(super) then: BlockId,
 }
 
 /// A parameter as its function binds it: its entry register, and its
@@ -311,7 +480,7 @@ impl LaneSlot {
 #[derive(Debug)]
 pub(super) enum Op {
     /// An `if`, `loop`, `match`, or `try`, which the region cursor runs.
-    Region,
+    Region(Box<RegionOp>),
     /// An op that computes nothing the engine holds: a constant of a
     /// zero-sized register, whose meaning is its type.
     Nothing,
@@ -628,6 +797,8 @@ pub(super) struct Loader<'l> {
 /// register's type, its entry registers, and its error slot.
 pub(super) struct Body<'l> {
     pub(super) name: &'l str,
+    /// How many parameters a call binds.
+    pub(super) n_params: usize,
     pub(super) reg_types: &'l HashMap<u32, Ty>,
     /// One past its highest register.
     pub(super) registers: u32,
@@ -728,6 +899,8 @@ impl Loader<'_> {
             .error_slot
             .and_then(|reg| self.error_storage(reg, &registers));
         LoadedFunction {
+            name: self.body.name.to_string(),
+            n_params: self.body.n_params,
             registers,
             attributes,
             block_size,
@@ -736,7 +909,7 @@ impl Loader<'_> {
             params,
             named,
             ops: Vec::new(),
-            blocks: HashMap::new(),
+            blocks: Vec::new(),
             error,
             traces: self.traces(catches),
         }
@@ -900,15 +1073,22 @@ impl Loader<'_> {
 
     /// Load `block`'s ops in program order, each region op's regions
     /// right after the op, so a reference is decoded after the binding it
-    /// reads; a block's ops stay contiguous.
-    fn load_block(&self, block: &MirBlock, loaded: &mut LoadedFunction) {
-        let base = loaded.place_block(BlockKey::Mir(std::ptr::from_ref(block)), block.instrs.len());
+    /// reads; a block's ops stay contiguous. The block's id.
+    fn load_block(&self, block: &MirBlock, loaded: &mut LoadedFunction) -> BlockId {
+        let id = loaded.place_block(block.instrs.len());
+        let base = loaded.blocks[id].first;
         for (at, instruction) in block.instrs.iter().enumerate() {
-            loaded.ops[base + at] = self.decode(instruction, loaded);
-            for region in regions(instruction) {
-                self.load_block(region, loaded);
-            }
+            let regions: Vec<BlockId> = regions(instruction)
+                .into_iter()
+                .map(|region| self.load_block(region, loaded))
+                .collect();
+            loaded.ops[base + at] = match region_op(instruction, &regions) {
+                Some(region) => Op::Region(Box::new(region)),
+                None => self.decode(instruction, loaded),
+            };
         }
+        loaded.blocks[id].term = Term::of(&block.term);
+        id
     }
 
     fn decode(&self, instruction: &MirInstr, loaded: &LoadedFunction) -> Op {
@@ -930,12 +1110,14 @@ impl Loader<'_> {
         }
         let flag = |raises: &Option<Raises>| raises.as_ref().map(|raises| raises.flag);
         match instruction {
-            MirInstr::If { .. }
-            | MirInstr::Loop { .. }
-            | MirInstr::Match { .. }
-            | MirInstr::Try { .. } => Ok(Op::Region),
             MirInstr::Const { dest, k } => self.decode_const(*dest, k, loaded),
-            MirInstr::SourceLoc { dest, .. } => self.decode_source_location(*dest, loaded),
+            // The driver resolves every `kgen.source_loc` before the VM
+            // runs, so one left is outside every source.
+            MirInstr::SourceLoc { dest, .. } => self.decode_source_location(
+                *dest,
+                &mojito_mir::mir::unknown_source_location(),
+                loaded,
+            ),
             MirInstr::MaterializeLiteral { dest, value, .. } => {
                 self.decode_literal(*dest, *value, loaded)
             }
@@ -1164,23 +1346,21 @@ impl Loader<'_> {
         })
     }
 
-    /// `kgen.source_loc` into `dest`. Only a compile-time application
-    /// still holds one: the driver resolved every run-time op to
-    /// constants. It answers the pin's parameter-context placeholder.
+    /// `kgen.source_loc` into `dest`, materializing `point`: where the op
+    /// reports. In concrete MIR only a compile-time application still
+    /// holds one, as the driver resolved every run-time op to constants,
+    /// and it answers the pin's parameter-context placeholder.
     pub(super) fn decode_source_location(
         &self,
         dest: Reg,
+        point: &CtValue,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let ty = self
             .reg_type(dest)
             .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let image = mojito_native_core::materialize::materialize(
-            self.layout,
-            &mojito_mir::mir::unknown_source_location(),
-            ty,
-        )
-        .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
+        let image = mojito_native_core::materialize::materialize(self.layout, point, ty)
+            .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
         Ok(Op::Materialize {
             dest: self.slot(dest, loaded)?,
             image: Box::new(image),
@@ -2433,6 +2613,88 @@ fn scalar(ty: &Ty) -> bool {
 /// Whether a value of `ty` is an address: a reference or a pointer.
 fn address(ty: &Ty) -> bool {
     ty.kind().address_parts().is_some()
+}
+
+/// The region op `instruction` is, its regions loaded as `blocks`, in the
+/// order [`regions`] lists them; `None` when it is no region op.
+fn region_op(instruction: &MirInstr, blocks: &[BlockId]) -> Option<RegionOp> {
+    let mut blocks = blocks.iter().copied();
+    let mut next = || blocks.next();
+    Some(match instruction {
+        MirInstr::If {
+            results,
+            cond,
+            elifs,
+            else_args,
+            ..
+        } => RegionOp::If {
+            cond: *cond,
+            then: next()?,
+            elifs: elifs
+                .iter()
+                .map(|elif| {
+                    Some(Elif {
+                        cond_args: elif.cond_args.clone(),
+                        cond: next()?,
+                        then_args: elif.then_args.clone(),
+                        then: next()?,
+                    })
+                })
+                .collect::<Option<_>>()?,
+            else_args: else_args.clone(),
+            orelse: next()?,
+            results: results.clone(),
+        },
+        MirInstr::Loop {
+            label,
+            operands,
+            args,
+            results,
+            ..
+        } => RegionOp::Loop {
+            label: *label,
+            operands: operands.clone(),
+            args: args.clone(),
+            body: next()?,
+            results: results.clone(),
+        },
+        MirInstr::Match {
+            results,
+            cases,
+            else_args,
+            ..
+        } => RegionOp::Match {
+            cases: cases
+                .iter()
+                .map(|case| Some((case.args.clone(), next()?)))
+                .collect::<Option<_>>()?,
+            else_args: else_args.clone(),
+            orelse: next()?,
+            results: results.clone(),
+        },
+        MirInstr::Try {
+            label,
+            results,
+            handlers,
+            else_args,
+            orelse,
+            ..
+        } => RegionOp::Try {
+            label: *label,
+            body: next()?,
+            handlers: handlers
+                .iter()
+                .map(|handler| Some((handler.args.clone(), next()?)))
+                .collect::<Option<_>>()?,
+            else_args: else_args.clone(),
+            orelse: match orelse {
+                Some(_) => Some(next()?),
+                None => None,
+            },
+            results: results.clone(),
+        },
+        _ => return None,
+    })
 }
 
 /// The regions of the region op `instruction`, in the order the cursor

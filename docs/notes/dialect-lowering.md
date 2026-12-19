@@ -566,7 +566,7 @@ The symbol passes and the translation check follow. Each pass in turn:
      `SymbolTable`.
    - It runs over the program after elaboration only. R3259 runs it over
      generators.
-8. `check-llvm-translation` (`kgen_to_llvm::translation_check`), on the
+8. `check-llvm-translation` (`mojito_dialect::transforms::translation_check`), on the
    optimizing pipeline alone, as the driver runs
    `SpecializedProgram::translated`.
    - Upstream has no such pass: its conversion to LLVM and LLVM's verifier
@@ -1596,6 +1596,31 @@ nothing before its lowering to LLVM. A gather costs at least the 153 ms of
 a same-context clone to save at most 100. `docs/non-goals.md`, "Gathering
 the dialect lowering's ops into module order", records what would reopen
 it. The probes that made these tables were temporary.
+
+### What R3254 measured
+
+`run --vm-input dialects` runs the elaborator's finished module on the VM
+in about the time `run` takes on concrete MIR, and with less heap on most
+programs. It is not a gate.
+
+Release build with `--features pliron-dialect`, `/usr/bin/time`, five runs,
+medians:
+
+| Fixture | MIR, s | Dialects, s | Ratio | MIR peak RSS, MB | Dialects, MB |
+|---|---|---|---|---|---|
+| `hello_world` | 0.15 | 0.16 | 1.07 | 52 | 59 |
+| `library_snake_case_members` | 1.09 | 1.01 | 0.93 | 171 | 147 |
+| `runtime_error/file_open_invalid_mode` | 1.51 | 1.40 | 0.93 | 217 | 187 |
+| `comptime_collections` | 1.20 | 1.27 | 1.06 | 302 | 256 |
+| `template_method_simd_leaf` | 1.08 | 1.03 | 0.95 | 190 | 181 |
+
+Both runs compile the program and elaborate it, and the compile-time
+applications run exported MIR in both; the dialect run skips `mono`'s
+bodies, the MIR clone, and `lower-memory`, and pays for the import of the
+generators and the passes over the module. Over 279 sampled fixtures, 220
+from `assets/ok`, every `ctfe` fixture, and 50 from `assets/runtime_error`,
+the two runs printed, wrote, and exited alike in a debug build, but for one
+that took longer than 300 s on both.
 
 ### The step 3 decision
 

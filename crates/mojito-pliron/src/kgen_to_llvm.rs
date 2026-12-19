@@ -86,7 +86,6 @@ pub mod lower_global_pop_to_llvm;
 pub mod lower_kgen_to_llvm;
 pub mod lower_pop_to_llvm;
 pub mod thunks;
-pub mod translation_check;
 pub mod type_converter;
 
 mod operand_reads;
@@ -95,13 +94,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use pliron::builtin::ops::ModuleOp;
-use pliron::context::{Context, Ptr};
+use pliron::context::Context;
 use pliron::location::Location;
 use pliron::op::Op;
-use pliron::operation::Operation;
-use pliron::pass::{
-    AnalysisManager, NestedOpsPass, OpGuard, OpPass, Pass, PassManager, PassResult, Passes,
-};
+use pliron::pass::{AnalysisManager, NestedOpsPass, OpGuard, OpPass, Pass, Passes};
 use pliron_llvm::ops::FuncOp;
 
 use mojito_analysis::analysis::ConcretePipeline;
@@ -109,12 +105,8 @@ use mojito_dialect::dialect_legality::{DialectLegalityErr, LegalityCheckPass};
 use mojito_dialect::location::{Locate, location_span};
 use mojito_dialect::lowering_detail::place_for_lowering;
 use mojito_dialect::reconcile_unrealized_casts::{self, ReconcileUnrealizedCastsPass};
-use mojito_dialect::transforms::dead_argument_elimination::{self, DeadArgumentEliminationPass};
-use mojito_dialect::transforms::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
-use mojito_dialect::transforms::eliminate_duplicate_functions::{
-    self, EliminateDuplicateFunctionsPass,
-};
-use mojito_dialect::transforms::pass_named;
+use mojito_dialect::transforms::finish::{FinishError, FinishPlan, finish_concrete, timed};
+use mojito_dialect::transforms::translation_check::Untranslatable;
 use mojito_native::native::target::NativeTarget;
 
 use crate::pipeline::timing;
@@ -131,7 +123,6 @@ use lower_global_pop_to_llvm::LowerGlobalPopToLlvmPass;
 use lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use lower_pop_to_llvm::LowerPopToLlvmPass;
 use thunks::Thunks;
-use translation_check::TranslationCheckPass;
 use type_converter::TypeConverter;
 
 /// Lower `module`, a concrete program's `builtin.module` of `kgen.func`
@@ -221,15 +212,11 @@ pub fn on_each_function(pass: impl Pass + 'static) -> NestedOpsPass {
 ///
 /// First each op is given the one location the lowering reads
 /// ([`place_for_lowering`]), placed by `locate`, a `kgen.source_loc`'s
-/// sites by `staged.locate`. The passes are the elaborator's symbol
-/// passes, upstream's `EliminateDuplicateFunctions` and
-/// `EliminateDeadSymbols`
-/// ([`mojito_analysis::analysis::ELABORATED_SYMBOL_PASSES`]), the
+/// sites by `staged.locate`. Then the passes run as the dialects' driver
+/// runs them ([`finish_concrete`]): the elaborator's symbol passes, the
 /// pipeline's body passes after `lower-memory`, which has nothing to do on
-/// the elaborator's ops ([`ConcretePipeline::final_body_passes`]), each as
-/// the dialects hold it ([`pass_named`]), the symbol passes of
-/// [`ConcretePipeline::symbol_passes`], and, as the driver ends the
-/// optimizing pipeline, `check-llvm-translation` ([`translation_check`]).
+/// the elaborator's ops ([`ConcretePipeline::final_body_passes`]), its
+/// symbol passes, and the optimizing pipeline's `check-llvm-translation`.
 ///
 /// # Errors
 ///
@@ -252,42 +239,21 @@ pub fn finish_staged(
         place_for_lowering(ctx, module, locate, staged.locate)
     })
     .map_err(|error| refusal(ctx, error))?;
-    let mut passes = Passes::default();
-    passes.add_pass(timed(
-        eliminate_duplicate_functions::PASS_NAME,
-        EliminateDuplicateFunctionsPass::new(&roots),
-    ));
-    passes.add_pass(timed(
-        eliminate_dead_symbols::PASS_NAME,
-        EliminateDeadSymbolsPass::new(&roots),
-    ));
-    for pass in staged.pipeline.final_body_passes() {
-        let Some(registered) = pass_named(pass.name()) else {
-            return Err(unsupported(&format!(
-                "`{}`, a final pass the dialects do not hold",
-                pass.name()
-            )));
-        };
-        passes.add_pass(Timed(registered.name, (registered.build)(&roots)));
-    }
-    let optimizing = staged.pipeline == ConcretePipeline::Optimizing;
-    if optimizing {
-        passes.add_pass(timed(
-            dead_argument_elimination::PASS_NAME,
-            DeadArgumentEliminationPass::new(&roots),
-        ));
-    }
-    passes.add_pass(timed(
-        eliminate_dead_symbols::PASS_NAME,
-        EliminateDeadSymbolsPass::new(&roots),
-    ));
-    if optimizing {
-        passes.add_pass(timed(translation_check::PASS_NAME, TranslationCheckPass));
-    }
-    passes
-        .run(module.get_operation(), ctx, &mut AnalysisManager::default())
-        .map(|_| ())
-        .map_err(|error| refusal(ctx, error))
+    let plan = FinishPlan {
+        body: staged
+            .pipeline
+            .final_body_passes()
+            .iter()
+            .map(mojito_analysis::analysis::Pass::name)
+            .collect(),
+        optimizing: staged.pipeline == ConcretePipeline::Optimizing,
+    };
+    finish_concrete(ctx, module, &plan, &roots).map_err(|error| match error {
+        FinishError::Unheld(name) => {
+            unsupported(&format!("`{name}`, a final pass the dialects do not hold"))
+        }
+        FinishError::Failed(error) => refusal(ctx, error),
+    })
 }
 
 /// Lower `staged`, whose ops [`finish_staged`] has finished, through the
@@ -343,38 +309,6 @@ pub(crate) fn lower_native(
 /// compile need not export them.
 const WRAPPED_ENTRIES: [&str; 2] = ["main", "__toplevel__"];
 
-/// A pass run as one phase of the `--timings` report, named as the pass: a
-/// nested pass's runs sum to one line.
-struct Timed(&'static str, Box<dyn Pass>);
-
-/// `pass` as the phase `name` of the `--timings` report.
-fn timed(name: &'static str, pass: impl Pass + 'static) -> Timed {
-    Timed(name, Box::new(pass))
-}
-
-impl Pass for Timed {
-    fn name(&self) -> &str {
-        self.0
-    }
-
-    fn run(
-        &mut self,
-        op: Ptr<Operation>,
-        ctx: &mut Context,
-        analyses: &mut AnalysisManager,
-    ) -> pliron::result::Result<PassResult> {
-        timing(self.0, || {
-            <Self as PassManager>::run_pass(&mut *self.1, op, ctx, analyses)
-        })
-    }
-
-    fn as_pass_manager(&mut self) -> Option<&mut dyn PassManager> {
-        Some(self)
-    }
-}
-
-impl PassManager for Timed {}
-
 /// A [`PlironError`] carried through a Pliron pass at `loc`, which
 /// [`refusal`] takes back out.
 fn carried(loc: Location, error: PlironError) -> pliron::result::Error {
@@ -397,17 +331,32 @@ fn refusal(ctx: &Context, error: pliron::result::Error) -> PlironError {
                 ..*carried
             };
         }
-        Err(other) => match other.downcast_ref::<DialectLegalityErr>() {
-            Some(DialectLegalityErr::IllegalOp(op)) => {
-                format!("`{op}`, which no pass of the lowering to LLVM converts")
+        Err(other) => match other.downcast::<Untranslatable>() {
+            Ok(untranslatable) => {
+                let Untranslatable {
+                    function,
+                    construct,
+                } = *untranslatable;
+                return PlironError {
+                    function: Some(function),
+                    kind: PlironErrorKind::Instantiation { construct },
+                    location,
+                };
             }
-            Some(DialectLegalityErr::IllegalType { ty, .. }) => {
-                format!("a value of type `{ty}`, which no pass of the lowering to LLVM converts")
-            }
-            Some(DialectLegalityErr::IllegalAttr { name, attr }) => format!(
-                "attribute `{name}` = `{attr}`, which no pass of the lowering to LLVM converts"
-            ),
-            None => other.to_string(),
+            Err(other) => match other.downcast_ref::<DialectLegalityErr>() {
+                Some(DialectLegalityErr::IllegalOp(op)) => {
+                    format!("`{op}`, which no pass of the lowering to LLVM converts")
+                }
+                Some(DialectLegalityErr::IllegalType { ty, .. }) => {
+                    format!(
+                        "a value of type `{ty}`, which no pass of the lowering to LLVM converts"
+                    )
+                }
+                Some(DialectLegalityErr::IllegalAttr { name, attr }) => format!(
+                    "attribute `{name}` = `{attr}`, which no pass of the lowering to LLVM converts"
+                ),
+                None => other.to_string(),
+            },
         },
     };
     PlironError {

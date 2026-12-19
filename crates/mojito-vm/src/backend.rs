@@ -56,6 +56,22 @@ impl Backend {
         }
     }
 
+    /// Run the concrete `kgen.func` ops of `module` in `ctx`, once the rest
+    /// of the pipeline has run over the elaborator's output: module
+    /// initialization, then `main()`, each the instance `entries` maps its
+    /// name to.
+    #[cfg(feature = "dialect")]
+    pub fn run_module(
+        &mut self,
+        ctx: &mojito_dialect::pliron::context::Context,
+        module: mojito_dialect::pliron::builtin::ops::ModuleOp,
+        entries: &std::collections::HashMap<String, String>,
+    ) -> Result<(), RuntimeError> {
+        match self {
+            Self::Vm(vm) => vm.run_module(ctx, module, entries),
+        }
+    }
+
     /// Captured standard output.
     pub fn output(&self) -> String {
         match self {
@@ -156,7 +172,7 @@ pub struct ConcreteProgram {
 }
 
 impl ConcreteProgram {
-    /// Prepare `mir`, whose structured control flow the VM runs as it
+    /// Prepare `mir`, whose structured control flow the VM loads as it
     /// stands.
     pub fn new(mir: &LoweredMir) -> Self {
         let mir: MirProgram = (**mir).clone();

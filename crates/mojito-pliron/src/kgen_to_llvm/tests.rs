@@ -2244,7 +2244,7 @@ fn translation_error(program: &MirProgram) -> Option<String> {
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
     let module = import_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
-    super::translation_check::TranslationCheckPass
+    mojito_dialect::transforms::translation_check::TranslationCheckPass
         .run(
             module.get_operation(),
             &mut ctx,
