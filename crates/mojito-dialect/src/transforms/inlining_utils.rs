@@ -141,6 +141,12 @@ pub struct InlinedScope {
 /// `None` in a module whose values have no names: the clones of the
 /// callee's values are numbered from it, and it moves past them.
 ///
+/// `slots` is, in a module whose values have no names, the register past
+/// every one the caller's error slots name, `None` until the first splice
+/// into the caller reads it from the caller: a cloned `lit.try`'s error
+/// slots are numbered from it, and it moves past them, so a caller is read
+/// once for all its splices.
+///
 /// # Errors
 ///
 /// A type or declaration the module cannot export.
@@ -148,13 +154,13 @@ pub fn inline_region(
     ctx: &mut Context,
     call: CallOp,
     callee: Ptr<Operation>,
-    next: &mut Option<u32>,
+    (next, slots): (&mut Option<u32>, &mut Option<u32>),
     (types, callees): (&TrivialTypes, &Callees),
 ) -> Result<Option<InlinedScope>> {
     let Some(plan) = Splice::plan(ctx, call, callee, *next, (types, callees))? else {
         return Ok(None);
     };
-    Ok(Some(plan.apply(ctx, next, types)?))
+    Ok(Some(plan.apply(ctx, (next, slots), types)?))
 }
 
 /// Upstream's `foldTrivialLoop`: move the body of `scope`, a loop its one
@@ -376,15 +382,19 @@ impl Splice {
     fn apply(
         mut self,
         ctx: &mut Context,
-        next: &mut Option<u32>,
+        (next, slots): (&mut Option<u32>, &mut Option<u32>),
         types: &TrivialTypes,
     ) -> Result<InlinedScope> {
         let base = *next;
         // A module for the lowering names the error slots alone: a cloned
         // `lit.try`'s are numbered past every register the caller names.
         let names = base.or_else(|| {
-            enclosing_function(ctx, self.call)
-                .map(|function| any_register_bound(ctx, function).unwrap_or(0))
+            let names = slots.or_else(|| {
+                enclosing_function(ctx, self.call)
+                    .map(|function| any_register_bound(ctx, function).unwrap_or(0))
+            })?;
+            *slots = Some(names + any_register_bound(ctx, self.callee).unwrap_or(0));
+            Some(names)
         });
         if let Some(next) = next {
             *next += named_register_bound(ctx, self.callee).unwrap_or(0);

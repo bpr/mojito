@@ -2908,7 +2908,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `mojito_mir::mir::splice::{entry_bindings, caller_instances,
   CallerInstances, stored_ty}`, the rules MIR's splice reads, name each
   clone from `rewriter::named_register_bound` (a cloned `lit.try`'s slots in
-  a module for the lowering from `rewriter::any_register_bound`), relocate
+  a module for the lowering from `rewriter::any_register_bound`, read
+  once per caller and moved past each splice's clones), relocate
   it by `location::inlined_location`, and convert a pointer by
   `import::pointer_conversion`, the import's choice. The canonicalizer's
   patterns over region ops are lists a private `canonicalize::regions` walks:
@@ -3116,8 +3117,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `ParamContext` its expressions rebuild in, and each type and expression
   already exported from the one Pliron context it serves.
   `mojito-pliron`'s `kgen_to_llvm` (feature `dialect`, the root's
-  `pliron-dialect` beside `backend-pliron`) is the lowering through the
-  dialects (`docs/notes/dialect-lowering.md`): `lower_to_llvm` runs the
+  `pliron-dialect`, which `backend-pliron` carries) is the lowering through
+  the dialects, native production by default (`docs/notes/dialect-lowering.md`): `lower_to_llvm` runs the
   pipeline over a concrete module; `finish_staged` places the
   elaborator's module for the lowering
   (`lowering_detail::place_for_lowering`) and runs the final passes over
@@ -3132,7 +3133,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `lower_native` lowers the module `finish_staged` leaves. `mojito_pliron::lower_staged_to_llvm`,
   the half of `mojito_pliron::compile_staged` before the cleanup passes
   (`LoweredModule`), runs both under `NativeLowering::Dialects`
-  (`CompileOptions::lowering`, the CLI's `--native-lowering`), as its two
+  (`CompileOptions::lowering`, the CLI's `--native-lowering`; the
+  default of both in a build with `backend-pliron`), as its two
   steps `finish_staged_program` and `lower_finished_to_llvm`, which
   `examples/pliron_dialect.rs` times apart, exporting
   every entry but the `main` and `__toplevel__` the executable wrapper

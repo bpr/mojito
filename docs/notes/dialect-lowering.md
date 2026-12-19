@@ -45,12 +45,12 @@ and the slices. The roadmap's `lowering` track schedules the slices.
 
 ## Where this stands against the architecture
 
-The lowering through the dialects is a second path beside
-`crates/mojito-pliron/src/lower`, chosen by an option and checked against
-it. It is still step 2's migration bridge, not a new waist: MIR stays the
-handoff, the VM stays the oracle, and the MIR-to-LLVM lowering stays the
-production path. Step 5 retires it: R3255 (W1.31) makes the dialect path
-production, and R3257 (W1.33) deletes the other.
+The lowering through the dialects is native production, the default of
+`compile` and `run --backend pliron` since R3255 (W1.31), with
+`crates/mojito-pliron/src/lower` beside it behind `--native-lowering mir`.
+It is not yet a new waist: MIR stays the handoff and the VM stays the
+oracle until R3256 (W1.32), and R3257 (W1.33) deletes the MIR-to-LLVM
+lowering.
 
 ## Decisions
 

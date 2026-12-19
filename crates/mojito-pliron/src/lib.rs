@@ -748,17 +748,23 @@ pub struct CompileOptions {
     pub lowering: NativeLowering,
 }
 
-/// The two lowerings from concrete MIR to the `llvm` dialect
+/// The two lowerings of a concrete program to the `llvm` dialect
 /// (`docs/notes/dialect-lowering.md`).
+///
+/// The default is the production path: [`Self::Dialects`] in a build with
+/// the `dialect` feature, which `backend-pliron` turns on, and [`Self::Mir`]
+/// in one without it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeLowering {
-    /// The MIR-to-LLVM lowering (`lower/`), the production path.
-    #[default]
+    /// The MIR-to-LLVM lowering (`lower/`) of the concrete MIR `mono`
+    /// elaborates.
+    #[cfg_attr(not(feature = "dialect"), default)]
     Mir,
-    /// The lowering through the dialects: the program imported as
-    /// `kgen.func` ops and lowered by upstream's `LowerToLLVMPipeline`
-    /// (`kgen_to_llvm`), whole or refused naming the first op no pass
-    /// converts. It needs the `dialect` feature.
+    /// The lowering through the dialects: the elaborator's `kgen.func` ops,
+    /// the rest of the pipeline run over them, lowered by upstream's
+    /// `LowerToLLVMPipeline` (`kgen_to_llvm`), whole or refused naming the
+    /// first op no pass converts. It needs the `dialect` feature.
+    #[cfg_attr(feature = "dialect", default)]
     Dialects,
 }
 

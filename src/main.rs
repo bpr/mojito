@@ -155,8 +155,9 @@ struct CliArgs {
     /// types).
     native_debug: Option<String>,
     /// `--native-lowering NAME` for `compile`/`run --backend pliron`: the
-    /// lowering from concrete MIR to the `llvm` dialect, `mir` or
-    /// `dialects` (parsed by the backend; raw here for the same reason).
+    /// lowering to the `llvm` dialect, from the elaborator's `kgen.func` ops
+    /// (`dialects`, the default) or from concrete MIR (`mir`) (parsed by
+    /// the backend; raw here for the same reason).
     native_lowering: Option<String>,
     /// `--vm-input NAME` for `run` on the VM: the form of the concrete
     /// program it runs, `mir` or `dialects`.
@@ -745,7 +746,7 @@ fn native_options(
 /// Compile `compiled` through the dialects: its generators elaborated as
 /// `kgen.func` ops (`CompiledProgram::elaborate_generators`), and the rest
 /// of its pipeline run over them before they lower.
-#[cfg(all(feature = "backend-pliron", feature = "pliron-dialect"))]
+#[cfg(feature = "backend-pliron")]
 fn compile_through_dialects(
     compiled: &mojito::CompiledProgram,
     sources: Vec<(String, String)>,
@@ -783,22 +784,6 @@ fn compile_through_dialects(
     .map_err(|error| error.display_with_sources(&options.sources))
 }
 
-/// A build without the `pliron-dialect` feature has no lowering through
-/// the dialects, so it refuses one by name.
-#[cfg(all(feature = "backend-pliron", not(feature = "pliron-dialect")))]
-fn compile_through_dialects(
-    _compiled: &mojito::CompiledProgram,
-    _sources: Vec<(String, String)>,
-    _target: mojito::backend::pliron::NativeTarget,
-    _lowering: mojito::backend::pliron::NativeLowering,
-) -> Result<mojito::backend::pliron::NativeModule, String> {
-    Err(
-        "unsupported lowering through the dialects in a build without the \
-         `pliron-dialect` feature"
-            .to_string(),
-    )
-}
-
 /// Run `work` as one `--timings` phase — the CLI half of the native lane's
 /// phase-timing channel (the backend records its own internal phases under
 /// the same collector).
@@ -817,14 +802,13 @@ fn native_debug_level(cli: &CliArgs) -> Result<mojito::backend::pliron::DebugInf
     }
 }
 
-/// The `--native-lowering` lowering (default `mir`).
+/// The `--native-lowering` lowering (default `dialects`).
 #[cfg(feature = "backend-pliron")]
 fn native_lowering(cli: &CliArgs) -> Result<mojito::backend::pliron::NativeLowering, String> {
-    cli.native_lowering
-        .as_deref()
-        .map_or(Ok(mojito::backend::pliron::NativeLowering::Mir), |name| {
-            mojito::backend::pliron::NativeLowering::parse(name)
-        })
+    cli.native_lowering.as_deref().map_or_else(
+        || Ok(mojito::backend::pliron::NativeLowering::default()),
+        mojito::backend::pliron::NativeLowering::parse,
+    )
 }
 
 /// The `--native-opt` level (default `O0`).
@@ -1111,7 +1095,7 @@ fn print_usage() {
          \x20 --target-cpu CPU       native target CPU (default: the host CPU)\n\
          \x20 --target-features LIST native target feature edits, e.g. +avx2,-fma (default: the CPU's)\n\
          \x20 --native-debug LEVEL   native debug info: none|lines (default lines)\n\
-         \x20 --native-lowering NAME native lowering to LLVM: mir|dialects (default mir)\n\
+         \x20 --native-lowering NAME native lowering to LLVM: mir|dialects (default dialects)\n\
          \x20 --vm-input NAME        what run executes on the VM: mir|dialects (default mir)\n\
          \x20 --runtime-lib PATH     explicit runtime archive (first in discovery order)\n\
          \x20 --print-toolchain      report the resolved native toolchain (compile only)\n\

@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The elaborator over the Pliron dialects grows with the square of a
+  `union`'s cases where the MIR elaborator grows almost linearly: 77
+  seconds against 18 on a debug build's 258 cases, which leaves the
+  default native compile of such a program 1.7 times the MIR path's
+  (R3340).
+
 - The lowering through the Pliron dialects still misses step 3's time
   limit now that nothing is imported from MIR: it takes 1.60 times the
   MIR-to-LLVM lowering's time on the compile benchmarks and 1.65 over the
@@ -3430,6 +3436,16 @@ to evolve under the `0.x` compatibility rules.
   'A'" (R2746).
 
 ### Changed
+
+- `compile` and `run --backend pliron` now lower through the Pliron
+  dialects by default: the elaborator's `kgen.func` ops, the rest of the
+  concrete pipeline run over them, then upstream's `LowerToLLVMPipeline`.
+  `--native-lowering mir` keeps the MIR-to-LLVM lowering until it is
+  deleted. The `backend-pliron` feature now carries the LLVM-free
+  `pliron-dialect` feature. The dialects' `automatic-inline` no longer
+  reads the whole caller once per splice, which took a `union` of 258
+  cases from over 12 minutes to about 3 minutes in a debug build, with
+  unchanged output (R3255).
 
 - The lowering through the Pliron dialects spends a third of the time it
   did readying the elaborator's module: the elaborator places each

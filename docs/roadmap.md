@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3340**.
+Next free ID: **R3341**.
 
 ## Ordered Work
 
@@ -1209,8 +1209,8 @@ Pliron dialect conversions, from the concrete program as `kgen.func` ops to
 Pliron's `llvm` dialect, beside the MIR-to-LLVM lowering in
 `crates/mojito-pliron/src/lower` and checked against it. The decisions,
 exit criteria, and slices are in `docs/notes/dialect-lowering.md`. The
-MIR-to-LLVM lowering stays the production path; the `waist` track retires
-it (R3255, R3257).
+lowering through the dialects is the production path since R3255, and the
+`waist` track deletes the MIR-to-LLVM lowering (R3257).
 
 Where concrete MIR's shape differs from upstream's, a `lowering` session
 carries the difference as a `mojito` op, type, or attribute and lists it in
@@ -1306,15 +1306,29 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3255 Native production lowers from MIR, though the dialect path
-  does the same work**
+- [ ] **R3340 The elaborator over the dialects grows with the square of a
+  union's cases, where `mono` grows almost linearly**
 
-  Slice W1.31 of `docs/pliron-backend-pivot-plan.md`.
-  - Make `NativeLowering::Dialects` the default of `compile` and `run
-    --backend pliron`.
-  - Done when the parity manifest's fixtures run as their rows pin by
-    default.
-  - Depends on R3251 (W1.27), R3330.
+  `assets/extensions/ok/union_many_cases.mojo`, a `union` of 258 cases,
+  compiles natively in 3 min 8 s by default in a debug build, against
+  1 min 52 s under `--native-lowering mir`.
+  - `elaborate` takes 77.5 s of it, where `mono`'s `mir-concrete` takes
+    18.4 s.
+  - Probe: the fixture's `union Many` cut to 64 and 128 nullary cases
+    beside `last(String)`, with its `describe`, `copy`, and `print`.
+    `elaborate` takes 8.7 and 22.9 s, `mir-concrete` 6.5 and 10.1 s.
+  - The elaborator runs on its own thread, so `--timings` shows its total
+    alone. Sample it with `scripts/sample-stacks` over a `profiling`
+    build, or add sub-spans the main thread collects.
+  - First suspect: a walk of the whole instance once per unrolled
+    iteration of the synthesized members' `comptime for`, such as
+    `named_register_bound` or `mir_ordered_ops` over the instance
+    (`initializers.rs`, `method_calls.rs`'s `mint_postludes`).
+  - The lowering's passes take 18.4 s against the MIR lowering's 2.6 s.
+    `automatic-inline` is 9.7 s of it, linear in the cases since R3255.
+  - A cost, not a gate (`AGENTS.md`): no slice waits on it.
+  - Found while landing R3255 (2026-12-19).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3256 The default build runs MIR, so the dialects cannot become the

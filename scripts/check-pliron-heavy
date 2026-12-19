@@ -2,8 +2,8 @@
 # The memory-heavy Pliron corpus sweeps (tests/heavy/main.rs), run on their
 # own: the two generated manifests with their coverage ratchets, the
 # negative-ownership corpus check, the corpus-wide debug-correlation
-# premise, and the corpus round trip through the dialects (which needs the
-# `pliron-dialect` feature beside `backend-pliron`).
+# premise, and the corpus round trip through the dialects (`backend-pliron`
+# carries the `pliron-dialect` feature it needs).
 #
 # Deliberately NOT part of scripts/check-pliron: scripts/run-overnight-gates
 # runs it as its own step, after check-pliron. Each sweep compiles several
@@ -36,10 +36,10 @@ export MOJITO_RUNTIME_LIB="${MOJITO_RUNTIME_LIB:-$PWD/target/debug/libmojito_run
 
 # The sweeps spawn the CLI through CARGO_BIN_EXE_mojito; cargo does not
 # re-uplift a featured bin over a newer default-lane build of the same path.
-echo "==> cargo build --features backend-pliron,pliron-dialect (CLI for the spawning tests)"
+echo "==> cargo build --features backend-pliron (CLI for the spawning tests)"
 touch src/main.rs
-cargo build --quiet --features backend-pliron,pliron-dialect
+cargo build --quiet --features backend-pliron
 
-echo "==> cargo nextest run --features backend-pliron,pliron-dialect -E 'binary(heavy)'"
-cargo nextest run --no-fail-fast --features backend-pliron,pliron-dialect \
+echo "==> cargo nextest run --features backend-pliron -E 'binary(heavy)'"
+cargo nextest run --no-fail-fast --features backend-pliron \
     --test-threads 1 -E 'binary(heavy)'

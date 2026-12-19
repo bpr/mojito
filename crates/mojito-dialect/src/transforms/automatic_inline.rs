@@ -294,6 +294,7 @@ impl CallGraph {
     ) -> Result<usize> {
         let function = self.nodes[row].1;
         let mut next = named_register_bound(ctx, function);
+        let mut slots = None;
         let calls: Vec<CallOp> = post_order(ctx, function)
             .into_iter()
             .filter_map(|op| Operation::get_op::<CallOp>(op, ctx))
@@ -313,9 +314,13 @@ impl CallGraph {
             if !should_inline_callee(ctx, self.nodes[callee].1, threshold, analyses)? {
                 continue;
             }
-            if let Some(scope) =
-                inline_region(ctx, call, self.nodes[callee].1, &mut next, analyses)?
-            {
+            if let Some(scope) = inline_region(
+                ctx,
+                call,
+                self.nodes[callee].1,
+                (&mut next, &mut slots),
+                analyses,
+            )? {
                 erased.extend(scope.erased);
                 if scope.single_exit {
                     fold_trivial_loop(ctx, scope.scope);

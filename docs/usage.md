@@ -167,12 +167,14 @@ default: the host CPU, as at the pin), `--target-features LIST` edits over that 
 and `--native-opt 0|release` (with `1` as a permanent alias of `release`)
 the optimization profile; all of them also apply to
 `run --backend pliron`, and the three target flags to `run` on the VM.
-`--native-lowering dialects` (default `mir`) lowers the program to LLVM
-through the dialects instead of the MIR-to-LLVM lowering, for `compile`
-and `run --backend pliron`, in a build with both `backend-pliron` and
-`pliron-dialect`; a program it cannot lower whole is refused, naming the
-first op no pass converts
+`compile` and `run --backend pliron` lower the program to LLVM through the
+dialects: the elaborator's `kgen.func` ops, the rest of the concrete
+pipeline run over them; a program it cannot lower whole is refused, naming
+the first op no pass converts
 ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)).
+`backend-pliron` carries the `pliron-dialect` feature for it.
+`--native-lowering mir` (default `dialects`) takes the MIR-to-LLVM lowering
+of the concrete MIR instead.
 `run --vm-input dialects` (default `mir`), in a build with
 `pliron-dialect`, runs the elaborator's `kgen.func` ops on the VM, once
 the rest of the concrete pipeline has run over them, instead of the

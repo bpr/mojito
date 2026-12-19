@@ -31,11 +31,7 @@ def main():
 ";
 
 /// The lowerings this build has, which locate their ops alike.
-const LOWERINGS: &[NativeLowering] = &[
-    NativeLowering::Mir,
-    #[cfg(feature = "pliron-dialect")]
-    NativeLowering::Dialects,
-];
+const LOWERINGS: &[NativeLowering] = &[NativeLowering::Mir, NativeLowering::Dialects];
 
 /// The host triple with the `x86-64` baseline CPU, as in
 /// `pliron_support::host_target`.

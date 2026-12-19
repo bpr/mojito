@@ -108,18 +108,21 @@ serde = { version = "1.0.228", features = ["derive"] }
 # LLVM_SYS_231_PREFIX).
 # The default build must stay free of LLVM: tests/backend_isolation_test.rs
 # guards the default dependency graph. See docs/notes/pliron-stage0.md.
+# It carries `pliron-dialect`: native production lowers the elaborator's
+# `kgen.func` ops through the dialects (docs/notes/dialect-lowering.md).
 backend-pliron = [
     "dep:mojito-pliron",
     "dep:llvm-sys",
     "dep:pliron",
     "dep:object",
     "dep:sha2",
+    "pliron-dialect",
 ]
 # Pliron dialects shaped like upstream's `hlcf`, `kgen`, `lit`, and `pop`
 # (crates/mojito-dialect), the step 2 shadow beside MIR. LLVM-free: it pulls
 # in `pliron` but never `pliron-llvm`, and stays out of the default graph.
-# With `backend-pliron` on too, it also enables the backend's lowering
-# through the dialects (`mojito-pliron`'s `dialect` feature). It also builds
+# `backend-pliron` turns it on, and with it the backend's lowering through
+# the dialects (`mojito-pliron`'s `dialect` feature), the native default. It also builds
 # the elaborator over `kgen.generator` ops (`mojito-native`'s `dialect`) and
 # the VM's loader of `kgen.func` ops (`mojito-vm`'s `dialect`).
 # See docs/notes/hlcf-dialect.md and docs/notes/dialect-lowering.md.
@@ -209,7 +212,7 @@ required-features = ["backend-pliron"]
 # The lowering through the dialects (docs/notes/dialect-lowering.md).
 [[test]]
 name = "dialect_lowering_test"
-required-features = ["backend-pliron", "pliron-dialect"]
+required-features = ["backend-pliron"]
 
 # The memory-heavy corpus sweeps (tests/heavy/main.rs). Deliberately outside
 # scripts/check-pliron and the overnight gate: scripts/check-pliron-heavy runs

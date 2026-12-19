@@ -49,10 +49,11 @@ shadow of [`docs/pliron-future.md`](pliron-future.md), and needs `pliron`
 but never LLVM, so nothing in the pipeline reaches it
 ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). `mojito-pliron`
 depends on it optionally, behind its `dialect` feature, which the root's
-`pliron-dialect` enables beside `backend-pliron`: `kgen_to_llvm` there
-lowers the concrete program's `kgen.func` ops to the `llvm` dialect, a
-second lowering below the MIR waist beside `lower/`, which a native compile
-takes under `CompileOptions::lowering` (`--native-lowering dialects`) and
+`pliron-dialect` enables, and `backend-pliron` carries `pliron-dialect`:
+`kgen_to_llvm` there lowers the concrete program's `kgen.func` ops to the
+`llvm` dialect, a second lowering below the MIR waist beside `lower/`,
+which a native compile takes by default (`CompileOptions::lowering`,
+`NativeLowering::Dialects`; `--native-lowering mir` takes `lower/`) and
 which never mixes with `lower/` in one program
 ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)).
 `mojito-native` also depends on it optionally, behind its own `dialect`
