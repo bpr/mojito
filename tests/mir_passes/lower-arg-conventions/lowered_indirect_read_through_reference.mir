@@ -1,0 +1,37 @@
+mojito-mir 1.263
+artifact {
+  features: [],
+  files: [
+    file { id: file0, path: present("cases.mojo"), module: absent }
+  ],
+  traits: [],
+  structs: [
+  ],
+  decls: [
+    decl { lowered_name: "visit$mono$TInt", param_names: [x, handler], param_types: [kgen_simd { dtype: int, width: 1 }, func { environment: thin, param_decls: [], params: [kgen_simd { dtype: int, width: 1 }], names: [element], return_type: None, required: [true], variadic: absent, kw_variadic: absent, positional_only: absent, keyword_only: absent, raises: false, error_type: absent, conventions: [absent], ref_params: [absent], ref_return: absent, transfers: [] }], defaults: [absent, absent], required: [true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent, absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false, false], param_writes: [false, false], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: "visit$mono$TInt",
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r2, %r3],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: ref { referent: kgen_simd { dtype: int, width: 1 }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: None }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: func { environment: thin, param_decls: [], params: [kgen_simd { dtype: int, width: 1 }], names: [element], return_type: None, required: [true], variadic: absent, kw_variadic: absent, positional_only: absent, keyword_only: absent, raises: false, error_type: absent, conventions: [absent], ref_params: [absent], ref_return: absent, transfers: [] } }, reg_type { reg: %r4, type: kgen_pointer { element: kgen_simd { dtype: int, width: 1 } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 120, end: 121, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 112, end: 122, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r4, name: x },
+              pop.store { value: %r2, pointer: %r4 },
+              pointer.convert { dest: %r0, value: %r4 },
+              call.indirect { dest: %r1, callee: %r3, resolved: absent, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_contract: absent, instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]
+}

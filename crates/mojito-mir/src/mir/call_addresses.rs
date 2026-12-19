@@ -432,29 +432,34 @@ pub fn loaded_call_operands(
     declarations: &MirDeclarations,
 ) -> Vec<usize> {
     let registers = operand_positions(operand_tys.len());
-    let Some(bound) = declared_call(declaration, &registers, spread) else {
-        return Vec::new();
-    };
-    let ty = |register: Reg| &operand_tys[register.0 as usize];
-    let mut loaded = Vec::new();
-    if let Some(receiver) = bound.receiver {
-        let taken = declaration.receiver_convention == Some(ArgConvention::Deinit)
-            && addressed_receiver(ty(receiver))
-                .is_some_and(|reference| declarations.register_passable(&reference.referent));
-        if taken || by_value_receiver(declaration, ty(receiver), declarations) {
-            loaded.push(receiver);
-        }
-    }
-    for &(register, parameter) in &bound.operands {
-        let by_value = parameter
-            .and_then(|parameter| bound.contract.by_value_parameter(parameter, declarations));
-        if by_value
-            .is_some_and(|parameter_ty| addressed_operand(ty(register), parameter_ty).is_some())
-        {
-            loaded.push(register);
-        }
-    }
-    registers_to_positions(&loaded)
+    declared_call(declaration, &registers, spread).map_or_else(Vec::new, |bound| {
+        loaded_operands(&bound, operand_tys, declarations)
+    })
+}
+
+/// The positions of the operands [`load_register_passable_operands`]
+/// loads at a `call.indirect` through a value of type `callee`, which
+/// spreads no pack, in its order.
+///
+/// Its operands, the callee's value aside, are of types `operand_tys`.
+/// They are each operand passing a reference where the callee's function
+/// type takes the parameter by value (a `read x: T` at `T = Int`).
+///
+/// It is that pass's rule at a `call.indirect`, for a reader of the call's
+/// operand types alone, as `LowerArgConventions` reads a
+/// `kgen.call_indirect`'s.
+#[must_use]
+pub fn loaded_indirect_call_operands(
+    callee: &Ty,
+    operand_tys: &[Ty],
+    declarations: &MirDeclarations,
+) -> Vec<usize> {
+    let registers = operand_positions(operand_tys.len());
+    function_signature(callee)
+        .and_then(|signature| signature_call(signature, &registers))
+        .map_or_else(Vec::new, |bound| {
+            loaded_operands(&bound, operand_tys, declarations)
+        })
 }
 
 /// The positions of the operands [`store_owned_in_memory_operands`]
@@ -472,18 +477,30 @@ pub fn spilled_call_operands(
     declarations: &MirDeclarations,
 ) -> Vec<usize> {
     let registers = operand_positions(operand_tys.len());
-    let Some(bound) = declared_call(declaration, &registers, spread) else {
-        return Vec::new();
-    };
-    let spilled: Vec<Reg> = bound
-        .owned_registers()
-        .into_iter()
-        .filter(|register| {
-            let ty = &operand_tys[register.0 as usize];
-            ty.kind().address_parts().is_none() && owned_in_memory(ty, declarations)
+    declared_call(declaration, &registers, spread).map_or_else(Vec::new, |bound| {
+        spilled_operands(&bound, operand_tys, declarations)
+    })
+}
+
+/// The positions of the operands [`store_owned_in_memory_operands`]
+/// stores into a temporary of their own at a `call.indirect` through a
+/// value of type `callee`, which spreads no pack, in its order.
+///
+/// Its operands, the callee's value aside, are of types `operand_tys` once
+/// [`loaded_indirect_call_operands`] are loaded. They are each owned
+/// operand [`owned_in_memory`] keeps in memory.
+#[must_use]
+pub fn spilled_indirect_call_operands(
+    callee: &Ty,
+    operand_tys: &[Ty],
+    declarations: &MirDeclarations,
+) -> Vec<usize> {
+    let registers = operand_positions(operand_tys.len());
+    function_signature(callee)
+        .and_then(|signature| signature_call(signature, &registers))
+        .map_or_else(Vec::new, |bound| {
+            spilled_operands(&bound, operand_tys, declarations)
         })
-        .collect();
-    registers_to_positions(&spilled)
 }
 
 /// How a method receives its receiver, of type `receiver_ty` at the call,
@@ -1477,6 +1494,55 @@ fn declared_call<'i>(
         receiver,
         operands: operand_list(operands, &parameters),
     })
+}
+
+/// The positions [`loaded_call_operands`] and
+/// [`loaded_indirect_call_operands`] give for the call `bound`, its
+/// operands standing for their positions, of types `operand_tys`.
+fn loaded_operands(
+    bound: &BoundCall<'_>,
+    operand_tys: &[Ty],
+    declarations: &MirDeclarations,
+) -> Vec<usize> {
+    let ty = |register: Reg| &operand_tys[register.0 as usize];
+    let mut loaded = Vec::new();
+    if let (Some(receiver), Contract::Declared(declaration)) = (bound.receiver, bound.contract) {
+        let taken = declaration.receiver_convention == Some(ArgConvention::Deinit)
+            && addressed_receiver(ty(receiver))
+                .is_some_and(|reference| declarations.register_passable(&reference.referent));
+        if taken || by_value_receiver(declaration, ty(receiver), declarations) {
+            loaded.push(receiver);
+        }
+    }
+    for &(register, parameter) in &bound.operands {
+        let by_value = parameter
+            .and_then(|parameter| bound.contract.by_value_parameter(parameter, declarations));
+        if by_value
+            .is_some_and(|parameter_ty| addressed_operand(ty(register), parameter_ty).is_some())
+        {
+            loaded.push(register);
+        }
+    }
+    registers_to_positions(&loaded)
+}
+
+/// The positions [`spilled_call_operands`] and
+/// [`spilled_indirect_call_operands`] give for the call `bound`, its
+/// operands standing for their positions, of types `operand_tys`.
+fn spilled_operands(
+    bound: &BoundCall<'_>,
+    operand_tys: &[Ty],
+    declarations: &MirDeclarations,
+) -> Vec<usize> {
+    let spilled: Vec<Reg> = bound
+        .owned_registers()
+        .into_iter()
+        .filter(|register| {
+            let ty = &operand_tys[register.0 as usize];
+            ty.kind().address_parts().is_none() && owned_in_memory(ty, declarations)
+        })
+        .collect();
+    registers_to_positions(&spilled)
 }
 
 /// A call through a value of the function type `signature`, passing

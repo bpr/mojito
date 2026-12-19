@@ -75,13 +75,13 @@ pub use call_addresses::{
     address_parameters, address_parameters_of, addressed_operand, addressed_receiver,
     addressed_registers, by_address_parameter, by_address_receiver, call_by_address_operands,
     call_operand_parameters, is_initializer, load_register_passable_operands, loaded_call_operands,
-    method_operand_parameters, names_initializer, owned_in_memory, owned_operand_positions,
-    owned_operands, owned_signature_operand_positions, parameter_bindings, parameter_bindings_of,
-    passes_receiver, passes_result_slot, read_addressed_operands, receiver_value_ty,
-    requirement_by_address_parameter, requirement_by_address_receiver,
+    loaded_indirect_call_operands, method_operand_parameters, names_initializer, owned_in_memory,
+    owned_operand_positions, owned_operands, owned_signature_operand_positions, parameter_bindings,
+    parameter_bindings_of, passes_receiver, passes_result_slot, read_addressed_operands,
+    receiver_value_ty, requirement_by_address_parameter, requirement_by_address_receiver,
     requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
-    spilled_call_operands, store_owned_in_memory_operands, subscript_operand_parameters,
-    subscript_requirement_operand_parameters,
+    spilled_call_operands, spilled_indirect_call_operands, store_owned_in_memory_operands,
+    subscript_operand_parameters, subscript_requirement_operand_parameters,
 };
 mod call_operands;
 pub use call_operands::{

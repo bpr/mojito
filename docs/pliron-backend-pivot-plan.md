@@ -393,7 +393,7 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.28 | R3252 | The VM loads a `kgen.func` with no region, as upstream's `FunctionIRBytecode::compile` does. Adds the edge `mojito-vm -> mojito-dialect`. | `Op` streams equal the MIR loader's. | none |
 | W1.29 | R3253 | Its regions and vectors. | `Op` streams equal over the chosen fixtures. | W1.28 |
 | W1.30 | R3254 | `run` and compile-time fragments load dialect bodies, behind the feature. | Same output and traps. `run`'s time against today's is recorded. | W1.26, W1.29 |
-| W1.31 | R3255 | The dialect path becomes native production. | Parity through it. | W1.27, and R3330 |
+| W1.31 | R3255 | The dialect path becomes native production. | Parity through it. | W1.27, and R3330 (landed 2026-12-18) |
 | W1.32 | R3256 | `pliron` becomes required and `run` uses the dialect path. The commitment point. | The default build has `pliron` and no LLVM. | W1.30, W1.31; waits on the owner's approval of `pliron` as a required dependency of the default build |
 | W1.33 | R3257 | Delete the MIR-to-LLVM lowering, the MIR post-elaboration driver, `mono`'s work on bodies, and the VM's MIR loader. | None has a caller. Function passes stay for W2. | W1.32 |
 

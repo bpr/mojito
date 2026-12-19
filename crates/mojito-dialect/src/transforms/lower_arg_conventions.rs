@@ -17,23 +17,30 @@
 //! argument's first user that has one, as MIR places it
 //! ([`mojito_mir::mir::rebind_entry_registers`]).
 //!
-//! At each `kgen.call`, an argument passing a `!lit.ref` where the
-//! instance's callee takes the parameter by value (upstream's `imm_mem`
-//! lowered to `imm`, a `read x: T` at `T = Int`) is loaded through with a
-//! `pop.load`, as is a `deinit` receiver the instance makes
-//! register-passable. Then each owned argument of a type kept in memory
-//! is stored into a temporary of its own, whose address it passes, and
-//! whose lifetime ends after the call (upstream's `owned_in_mem`).
+//! At each `kgen.call` and `kgen.call_indirect`, an argument passing a
+//! `!lit.ref` where the instance's callee takes the parameter by value
+//! (upstream's `imm_mem` lowered to `imm`, a `read x: T` at `T = Int`) is
+//! loaded through with a `pop.load`, as is a `deinit` receiver the instance
+//! makes register-passable. Then each owned argument of a type kept in
+//! memory is stored into a temporary of its own, whose address it passes,
+//! and whose lifetime ends after the call (upstream's `owned_in_mem`).
 //!
-//! Which arguments are MIR's rule ([`loaded_call_operands`] and
-//! [`spilled_call_operands`]), read from the callee's declaration and the
-//! arguments' types. Every rebound argument comes before every load, and
-//! every load before every temporary, function wide, as MIR's walks mint
-//! their registers. Every op made at a call is at the call's location, and
-//! each value it makes has the span of the argument it stands in for.
+//! Which arguments are MIR's rule, read from the arguments' types and, at
+//! a `kgen.call`, the callee's declaration ([`loaded_call_operands`] and
+//! [`spilled_call_operands`]), at a `kgen.call_indirect` that spreads no
+//! pack, the callee value's function type
+//! ([`loaded_indirect_call_operands`] and
+//! [`spilled_indirect_call_operands`]). A call through a function value
+//! keeps the template's form of each argument after elaboration, a `read`
+//! of a type parameter passed by reference, which a later fold carries to
+//! the direct call of a known callee. Every rebound argument comes before
+//! every load, and every load before every temporary, function wide, in
+//! the order of the calls, as MIR's walks mint their registers. Every op
+//! made at a call is at the call's location, and each value it makes has
+//! the span of the argument it stands in for.
 //!
-//! A call through a bound, a function value, or a method op is never
-//! rewritten after elaboration, so only `kgen.call` is read.
+//! A method op or a witness call is never left after elaboration, so only
+//! the two call ops are read.
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::IsTerminatorInterface;
@@ -48,8 +55,9 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_mir::mir::{
-    EntryRebinding, MirDeclarations, MirFunctionDeclaration, entry_parameter_ty, entry_rebinding,
-    loaded_call_operands, parameter_bindings_of, spilled_call_operands,
+    EntryRebinding, entry_parameter_ty, entry_rebinding, loaded_call_operands,
+    loaded_indirect_call_operands, parameter_bindings_of, spilled_call_operands,
+    spilled_indirect_call_operands,
 };
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
@@ -60,10 +68,11 @@ use super::trivial_types::TrivialTypes;
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::IfOp;
 use crate::kgen::call::{
-    CallOp, CallOpInterface, CallOperands, FuncSymbolAttr, RaiseEdgeInterface,
+    CallIndirectOp, CallOp, CallOpInterface, CallOperands, FuncSymbolAttr, RaiseEdgeInterface,
 };
 use crate::kgen::decl::passes_byref_result;
 use crate::kgen::ops::{FuncOp, Signature};
+use crate::kgen::pog::OptionalType;
 use crate::kgen::types::NoneType;
 use crate::mojito::call::{CallAttr, spread_position};
 use crate::mojito::constant::SourceSitesAttr;
@@ -74,10 +83,6 @@ use crate::pop::memory::{
 };
 use crate::rewriter::{PatternRewriter, arguments, nested_ops, operands, remove_arguments};
 use crate::types::{import_type, read};
-
-/// MIR's rule picking a direct call's arguments by its callee's
-/// declaration and their types ([`loaded_call_operands`]).
-type CallRule = fn(&MirFunctionDeclaration, &[Ty], Option<usize>, &MirDeclarations) -> Vec<usize>;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "lower-arg-conventions";
@@ -156,8 +161,8 @@ pub fn pass_result_slot(
 }
 
 /// Rebind `function`'s entry arguments as its instance binds them, then
-/// lower the arguments of each `kgen.call` of it; returns whether any
-/// changed.
+/// lower the arguments of each `kgen.call` and `kgen.call_indirect` of it;
+/// returns whether any changed.
 fn lower(
     ctx: &mut Context,
     function: Ptr<Operation>,
@@ -168,26 +173,25 @@ fn lower(
     let adaptor = FoldAdaptor::new(types, callees, &constants);
     let mut rewriter = PatternRewriter::new(ctx, function, adaptor);
     let mut changed = rebind_arguments(ctx, &mut rewriter, function, types)?;
-    let calls: Vec<CallOp> = nested_ops(ctx, function)
+    let calls: Vec<LoweredCall> = nested_ops(ctx, function)
         .into_iter()
-        .filter_map(|op| Operation::get_op::<CallOp>(op, ctx))
+        .filter_map(|op| LoweredCall::of(ctx, op))
         .collect();
-    let declarations = types.declarations();
     for &call in &calls {
-        for position in arguments_by(ctx, &rewriter, call, declarations, loaded_call_operands)? {
-            changed |= load_argument(ctx, &mut rewriter, call, position);
+        for operand in call.operands_by(ctx, &rewriter, types, Half::Load)? {
+            changed |= load_argument(ctx, &mut rewriter, call.op(), operand);
         }
     }
     for &call in &calls {
-        let spilled = arguments_by(ctx, &rewriter, call, declarations, spilled_call_operands)?;
+        let spilled = call.operands_by(ctx, &rewriter, types, Half::Spill)?;
         if spilled.is_empty() {
             continue;
         }
+        let op = call.op();
         let mut temporaries = Vec::with_capacity(spilled.len());
-        for position in spilled {
-            temporaries.push(spill_argument(ctx, &mut rewriter, call, position, types)?);
+        for operand in spilled {
+            temporaries.push(spill_argument(ctx, &mut rewriter, op, operand, types)?);
         }
-        let op = call.get_operation();
         let end = StackAllocLifetimeEndOp::new(ctx, temporaries).get_operation();
         rewriter.locate_at(ctx, op, end);
         end.insert_after(ctx, op);
@@ -317,50 +321,119 @@ fn first_use_location(
         .unwrap_or(Location::Unknown)
 }
 
-/// The rule `rule` of the MIR pass over `call`'s arguments: the positions
-/// it picks, in its order; none for a callee the module does not declare.
-fn arguments_by(
-    ctx: &Context,
-    rewriter: &PatternRewriter<'_>,
-    call: CallOp,
-    declarations: &MirDeclarations,
-    rule: CallRule,
-) -> Result<Vec<usize>> {
-    let Some(symbol) = call.callee(ctx) else {
-        return Ok(Vec::new());
-    };
-    let Some(callee) = rewriter.adaptor.callee(ctx, &symbol.symbol)? else {
-        return Ok(Vec::new());
-    };
-    let Some(gap) = call.gap(ctx) else {
-        return Ok(Vec::new());
-    };
-    let Some(operand_tys) = call
-        .arguments(ctx)
-        .into_iter()
-        .map(|argument| rewriter.adaptor.ty(ctx, argument))
-        .collect::<Option<Vec<Ty>>>()
-    else {
-        return Ok(Vec::new());
-    };
-    let spread = spread_position(&gap.spread);
-    Ok(rule(
-        &callee.declaration,
-        &operand_tys,
-        spread,
-        declarations,
-    ))
+/// Which half of the caller's rewrite a rule picks arguments for.
+#[derive(Clone, Copy)]
+enum Half {
+    /// The arguments loaded through the reference they pass.
+    Load,
+    /// The owned arguments stored into a temporary of their own.
+    Spill,
 }
 
-/// Load `call`'s argument `position` through the reference it passes, and
-/// pass the value loaded instead; returns whether it was a reference.
+/// A call whose arguments the caller half rewrites: a `kgen.call`, by its
+/// callee's declaration, or a `kgen.call_indirect`, by its callee value's
+/// function type, as MIR's pass reads a `call` and a `call.indirect`.
+#[derive(Clone, Copy)]
+enum LoweredCall {
+    Direct(CallOp),
+    Indirect(CallIndirectOp),
+}
+
+impl LoweredCall {
+    /// `op` as a call the caller half rewrites.
+    fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
+        Operation::get_op::<CallOp>(op, ctx)
+            .map(Self::Direct)
+            .or_else(|| Operation::get_op::<CallIndirectOp>(op, ctx).map(Self::Indirect))
+    }
+
+    fn op(self) -> Ptr<Operation> {
+        match self {
+            Self::Direct(call) => call.get_operation(),
+            Self::Indirect(call) => call.get_operation(),
+        }
+    }
+
+    /// The operands MIR's rule for `half` picks among the call's
+    /// arguments, in its order, as indices among the op's operands; none
+    /// for a callee the module does not declare, or an indirect call that
+    /// spreads a pack.
+    fn operands_by(
+        self,
+        ctx: &Context,
+        rewriter: &PatternRewriter<'_>,
+        types: &TrivialTypes,
+        half: Half,
+    ) -> Result<Vec<usize>> {
+        let declarations = types.declarations();
+        let argument_tys = |arguments: Vec<Value>| {
+            arguments
+                .into_iter()
+                .map(|argument| rewriter.adaptor.ty(ctx, argument))
+                .collect::<Option<Vec<Ty>>>()
+        };
+        match self {
+            Self::Direct(call) => {
+                let (Some(symbol), Some(gap)) = (call.callee(ctx), call.gap(ctx)) else {
+                    return Ok(Vec::new());
+                };
+                let Some(callee) = rewriter.adaptor.callee(ctx, &symbol.symbol)? else {
+                    return Ok(Vec::new());
+                };
+                let Some(operand_tys) = argument_tys(call.arguments(ctx)) else {
+                    return Ok(Vec::new());
+                };
+                let rule = match half {
+                    Half::Load => loaded_call_operands,
+                    Half::Spill => spilled_call_operands,
+                };
+                let spread = spread_position(&gap.spread);
+                Ok(rule(
+                    &callee.declaration,
+                    &operand_tys,
+                    spread,
+                    declarations,
+                ))
+            }
+            Self::Indirect(call) => {
+                let (Some(gap), Some(operands)) = (call.gap(ctx), call.call_operands(ctx)) else {
+                    return Ok(Vec::new());
+                };
+                let contract = match gap.instantiated_contract {
+                    OptionalType::Some(contract) => types.export(ctx, contract).ok(),
+                    OptionalType::Absent => operands
+                        .leading
+                        .and_then(|callee| rewriter.adaptor.ty(ctx, callee)),
+                };
+                let (Some(contract), None) = (contract, spread_position(&gap.spread)) else {
+                    return Ok(Vec::new());
+                };
+                let Some(operand_tys) = argument_tys(operands.arguments) else {
+                    return Ok(Vec::new());
+                };
+                let rule = match half {
+                    Half::Load => loaded_indirect_call_operands,
+                    Half::Spill => spilled_indirect_call_operands,
+                };
+                let leading = call.leading_operands(ctx);
+                Ok(rule(&contract, &operand_tys, declarations)
+                    .into_iter()
+                    .map(|position| leading + position)
+                    .collect())
+            }
+        }
+    }
+}
+
+/// Load the call `op`'s operand `position` through the reference it
+/// passes, and pass the value loaded instead; returns whether it was a
+/// reference.
 fn load_argument(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
-    call: CallOp,
+    op: Ptr<Operation>,
     position: usize,
 ) -> bool {
-    let op = call.get_operation();
     let reference = op.deref(ctx).get_operand(position);
     let Some(referent) = address_element(ctx, reference.get_type(ctx)) else {
         return false;
@@ -372,20 +445,19 @@ fn load_argument(
     true
 }
 
-/// Store `call`'s argument `position` into a temporary of its own, and pass
-/// a mutable reference to it instead; returns the temporary, whose lifetime
-/// the call ends.
+/// Store the call `op`'s operand `position` into a temporary of its own,
+/// and pass a mutable reference to it instead; returns the temporary, whose
+/// lifetime the call ends.
 ///
 /// The reference is named before the temporary, as MIR mints its register
 /// first.
 fn spill_argument(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
-    call: CallOp,
+    op: Ptr<Operation>,
     position: usize,
     types: &TrivialTypes,
 ) -> Result<Value> {
-    let op = call.get_operation();
     let value = op.deref(ctx).get_operand(position);
     let ty = types.export(ctx, value.get_type(ctx))?;
     let reference = Ty::from(TyKind::Ref(RefTy {

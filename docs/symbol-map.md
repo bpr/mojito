@@ -2838,9 +2838,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `rewriter::PatternRewriter::define_unspanned`, which names a value in
   MIR's register order before the pass places its op.
   `lower_arg_conventions::LowerArgConventionsPass` is the caller half of
-  upstream's `LowerArgConventions` at each `kgen.call`, picking the
-  arguments it loads and spills by MIR's rule
-  (`mojito_mir::mir::{loaded_call_operands, spilled_call_operands}`) and
+  upstream's `LowerArgConventions` at each `kgen.call` and
+  `kgen.call_indirect`, picking the arguments it loads and spills by MIR's
+  rule (`mojito_mir::mir::{loaded_call_operands, spilled_call_operands}`
+  by a direct callee's declaration,
+  `mojito_mir::mir::{loaded_indirect_call_operands,
+  spilled_indirect_call_operands}` by a callee value's function type) and
   making each op through `rewriter::PatternRewriter::{define_like,
   locate_at}`, which give a value the whole span of the argument it stands
   in for and an op the call's location.

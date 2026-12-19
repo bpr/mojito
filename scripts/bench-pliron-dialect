@@ -73,9 +73,7 @@ MIR_REFUSES = {
 }
 # The fixtures the lowering through the dialects refuses once they
 # elaborate, each with the open entry that owns it; a fixed one's row goes.
-DIALECTS_REFUSE = {
-    "template_method_callable_parameter": "R3330",
-}
+DIALECTS_REFUSE = {}
 
 
 def stress(copies):

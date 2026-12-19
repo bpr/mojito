@@ -1307,35 +1307,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3330 A call bound from a call through a `def` value passes its
-  arguments as the value's references, which the lowering through the
-  dialects refuses**
-
-  `assets/ok/template_method_callable_parameter.mojo` runs through the MIR
-  lowering as its parity row pins, and the lowering through the dialects
-  refuses it: "the argument 0 of a call in `main`, whose type converts to
-  other than the one the call passes".
-  - `Pair.visit`'s `handler(self.item)` through a `def(element: T) thin`
-    parameter is bound to the handler's `kgen.call` by the elaborator
-    (`process_call_indirect`, `Specializer::bind_known_callee`) and
-    inlined into `main`.
-  - Its operands keep the function value's form, a `mojito.pointer_convert`
-    of a stack slot to a `lit.ref`. `show_int` takes its `Int` by value,
-    and `show_string`, its signature rewritten by `lower-arg-conventions`'
-    callee half, a `kgen.pointer`.
-  - Upstream emits a call through a compile-time callee as that callee's
-    `kgen.call`, with the callee's own conventions (R3327).
-  - Probe: `target/debug/mojito run --backend pliron --native-lowering
-    dialects assets/ok/template_method_callable_parameter.mojo` refuses,
-    and `--native-lowering mir` runs it.
-  - Its rows in `tests/heavy/dialect_path.rs`'s `REFUSALS` and
-    `scripts/bench-pliron-dialect`'s `DIALECTS_REFUSE` go with the fix,
-    and `DIALECT_RUNS` goes back to 2,173.
-  - Found landing R3251 (2026-12-18): the corpus lane's one refusal, which
-    the switch at R3250 made.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3252 The VM loads MIR alone, so no `kgen.func` can run**
 
   Slice W1.28 of `docs/pliron-backend-pivot-plan.md`.

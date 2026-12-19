@@ -17,7 +17,7 @@ to evolve under the `0.x` compatibility rules.
   optimizations (R3328, since landed, and R3329, since found not worth
   fixing), not a gate on production, and
   `scripts/bench-pliron-dialect` now records both windows. One program
-  the dialect path refuses is filed as R3330 (R3251).
+  the dialect path refused was filed as R3330, since fixed (R3251).
 
 - The conversions through the dialects stay about a fifth slower over the
   module the passes leave than over a gathered copy. The op arena's slots
@@ -41,6 +41,15 @@ to evolve under the `0.x` compatibility rules.
   bytecode, and they come last. No program compiles differently (R3218).
 
 ### Fixed
+
+- The lowering through the Pliron dialects now compiles a call through a
+  function value whose parameter an instance makes register-passable, such
+  as a `def(element: T)` handler called at `T = Int`: the dialects'
+  `lower-arg-conventions` loads its argument at a `kgen.call_indirect` as
+  MIR's pass does at a `call.indirect`, so the direct call a later fold
+  makes of it passes the value. `template_method_callable_parameter`, the
+  one parity fixture the dialect path refused, now runs through it
+  (R3330).
 
 - The elaborator over the Pliron dialects now builds the instances of a
   generator without its unused arguments and drops the removed operands

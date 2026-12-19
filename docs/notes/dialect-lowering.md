@@ -324,8 +324,9 @@ production, and R3257 (W1.33) deletes the other.
      (R2896); the sweep's `DIVERGENCES` names it with its owner, and a
      listed fixture that runs as its row pins fails the sweep until its
      row goes. Since R3250 the lowering reads the elaborator's module, and
-     it refuses one more, `template_method_callable_parameter` (R3330,
-     found by R3251's corpus lane), so 2,172 run.
+     it refused one more, `template_method_callable_parameter` (found by
+     R3251's corpus lane), until R3330 ported `lower-arg-conventions`'
+     loads at a `kgen.call_indirect`, so 2,173 run.
 
 ## Exit criteria
 
@@ -442,8 +443,13 @@ the value, a `deinit` receiver the instance makes register-passable
 included, then stores each owned argument of a type kept in memory into a
 temporary of its own. MIR's copy decides which
 (`mir::{loaded_call_operands, spilled_call_operands}`), from the callee's
-declaration and the arguments' types. After elaboration no other call op
-is rewritten, so it reads `kgen.call` alone.
+declaration and the arguments' types. At each `kgen.call_indirect` that
+spreads no pack it does the same by the callee value's function type
+(`mir::{loaded_indirect_call_operands, spilled_indirect_call_operands}`),
+as MIR's pass reads a `call.indirect` (R3330): a call through a
+`def(element: T)` value keeps the template's reference to a `read` operand,
+which the instance at `T = Int` passes by value. After elaboration no
+method or witness call is left, so it reads those two ops alone.
 
 Above the import, only `lower-memory` runs on MIR, and it changes none of
 the elaborator's bodies but those whose slots the elaborator wrote.
@@ -688,9 +694,10 @@ section holds the current verdict. Each used step 2's harness
 - **Corpus lane:** the focused set and every `assets/ok` fixture but the
   four that do not elaborate (R3180, R3204, R3205) and five the
   MIR-to-LLVM lowering refuses, which the dialect path lowers and runs
-  (R3217): 2,093 inputs. Since R3251 the one the lowering through the
-  dialects refuses (R3330) is left out too, `DIALECTS_REFUSE` in the
-  script; R3251 measured all 2,093 and left it out of its aggregates.
+  (R3217): 2,093 inputs. From R3251 to R3330 the one the lowering
+  through the dialects refused was left out too, `DIALECTS_REFUSE` in the
+  script, now empty; R3251 measured all 2,093 and left it out of its
+  aggregates.
 
 ### Focused lane
 
@@ -1599,8 +1606,8 @@ drop-elaborated program both share, are within both limits on both lanes'
 aggregates: 0.80 and 1.01 in time, 0.48 and 0.48 in heap. The owner then
 made criterion 3 a measurement (§Exit criteria): R3328 (landed, "What
 R3328 saved") owned the time left as an optimization, R3329 found the rest
-inherent to rewriting in place ("What R3329 measured"), and R3255 (W1.31) waits only on R3330, which
-owns the one refusal.
+inherent to rewriting in place ("What R3329 measured"), and R3255 (W1.31)
+waited only on R3330, since landed, which owned the one refusal.
 
 ### Reproducing
 
