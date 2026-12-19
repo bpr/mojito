@@ -5244,6 +5244,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- The VM's loader over the Pliron dialects now loads every function, not
+  only those holding no region and no vector op: an `if`, loop, `match`,
+  or `try` lays its regions out as MIR's loader does, and each SIMD op
+  and LLVM intrinsic call goes through the decoder its MIR instruction
+  uses. Every function of the sampled programs loads exactly as from MIR;
+  running the result comes next (R3253).
+
 - The VM can load a concrete function of the Pliron dialects, a
   `kgen.func`, as upstream's interpreter compiles one before it runs it,
   in a build with `--features pliron-dialect`. Each op kind is decoded by

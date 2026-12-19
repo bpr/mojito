@@ -71,7 +71,8 @@ program with any instance it refuses (`Elaborated::whole`).
 feature, which the root's `pliron-dialect` enables: `machine/dialect.rs`
 there loads a concrete module's `kgen.func` ops into the engine's `Op`s by
 the decoders MIR's loader uses, as upstream's interpreter compiles a
-concrete function (`FunctionIRBytecode::compile`). It is checked against
+concrete function (`FunctionIRBytecode::compile`), regions and vector
+ops included. It is checked against
 MIR's loader (`mojito_vm::dialect::compare_loads`) and runs nothing yet.
 `crates/mojito-runtime` remains the
 independently versioned native C-ABI runtime, depending on nothing above.

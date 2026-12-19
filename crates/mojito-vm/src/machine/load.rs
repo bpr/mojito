@@ -144,9 +144,8 @@ pub(super) struct LoadedFunction {
     /// raise converts to one) into, which the lifecycle log traces: the
     /// function's own, and each `try`'s, by their allocations' registers.
     pub(super) traces: HashMap<u32, Trace>,
-    /// The index in `ops` of each block's first op, by the block's address
-    /// in the program the function was loaded from.
-    blocks: HashMap<*const MirBlock, usize>,
+    /// The index in `ops` of each block's first op.
+    blocks: HashMap<BlockKey, usize>,
 }
 
 impl LoadedFunction {
@@ -162,8 +161,37 @@ impl LoadedFunction {
 
     /// The index in `ops` of `block`'s first op.
     pub(super) fn block_base(&self, block: &MirBlock) -> Option<usize> {
-        self.blocks.get(&std::ptr::from_ref(block)).copied()
+        self.blocks
+            .get(&BlockKey::Mir(std::ptr::from_ref(block)))
+            .copied()
     }
+
+    /// Lay `block`'s `len` ops out contiguously at the end of `ops`, each
+    /// [`Op::Nothing`] until it is decoded: the index of its first op.
+    pub(super) fn place_block(&mut self, block: BlockKey, len: usize) -> usize {
+        let base = self.ops.len();
+        self.blocks.insert(block, base);
+        self.ops
+            .extend(std::iter::repeat_with(|| Op::Nothing).take(len));
+        base
+    }
+
+    /// The index in `ops` of each block's first op, in order.
+    #[cfg(feature = "dialect")]
+    pub(super) fn block_bases(&self) -> Vec<usize> {
+        let mut bases: Vec<usize> = self.blocks.values().copied().collect();
+        bases.sort_unstable();
+        bases
+    }
+}
+
+/// A block a function's loading lays out: a MIR block, by its address in
+/// the program the function is loaded from, or a `kgen.func`'s block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum BlockKey {
+    Mir(*const MirBlock),
+    #[cfg(feature = "dialect")]
+    Dialect(mojito_dialect::pliron::context::Ptr<mojito_dialect::pliron::basic_block::BasicBlock>),
 }
 
 /// A parameter as its function binds it: its entry register, and its
@@ -874,11 +902,7 @@ impl Loader<'_> {
     /// right after the op, so a reference is decoded after the binding it
     /// reads; a block's ops stay contiguous.
     fn load_block(&self, block: &MirBlock, loaded: &mut LoadedFunction) {
-        let base = loaded.ops.len();
-        loaded.blocks.insert(std::ptr::from_ref(block), base);
-        loaded
-            .ops
-            .extend(std::iter::repeat_with(|| Op::Nothing).take(block.instrs.len()));
+        let base = loaded.place_block(BlockKey::Mir(std::ptr::from_ref(block)), block.instrs.len());
         for (at, instruction) in block.instrs.iter().enumerate() {
             loaded.ops[base + at] = self.decode(instruction, loaded);
             for region in regions(instruction) {

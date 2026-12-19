@@ -12,10 +12,13 @@
 //! the same code, the function's declaration read at its op as the lowering
 //! to LLVM reads it.
 //!
-//! A region op and a vector op are not decoded yet: each loads as
-//! [`Op::Unsupported`], which traps when control reaches it, as any op the
-//! engine does not run. [`compare_loads`] checks the loader against MIR's
-//! over one program.
+//! A region op the region cursor runs (`hlcf.if`, `hlcf.loop`,
+//! `hlcf.match`, `lit.try`) loads as [`Op::Region`], its regions laid out
+//! right after the block holding it in the order MIR lists its
+//! instruction's blocks, so the ops of a function load in the order MIR's
+//! loader gives them. Any op the engine does not run loads as
+//! [`Op::Unsupported`], which traps when control reaches it.
+//! [`compare_loads`] checks the loader against MIR's over one program.
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,6 +26,7 @@ use mojito_dialect::export::{
     ScalarForm, binary_operator, export_function_declaration, export_type_declarations,
     mir_ordered_ops, scalar_form, value_register,
 };
+use mojito_dialect::hlcf::ops::{IfOp, LoopOp, MatchOp};
 use mojito_dialect::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
 use mojito_dialect::kgen::constant::{
@@ -32,7 +36,7 @@ use mojito_dialect::kgen::memory::{StructGepOp, gep_index};
 use mojito_dialect::kgen::ops::{FuncOp, Signature};
 use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
-use mojito_dialect::lit::ops::TryOp;
+use mojito_dialect::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp};
 use mojito_dialect::lit::pointer::RefToPointerOp;
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use mojito_dialect::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
@@ -51,6 +55,7 @@ use mojito_dialect::pliron::location::Location;
 use mojito_dialect::pliron::op::Op as DialectOp;
 use mojito_dialect::pliron::operation::Operation;
 use mojito_dialect::pliron::printable::Printable;
+use mojito_dialect::pliron::region::Region;
 use mojito_dialect::pliron::r#type::Typed;
 use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
@@ -62,7 +67,7 @@ use mojito_dialect::pop::memory::{
 };
 use mojito_dialect::pop::simd::{
     BitcastOp, CastOp as SimdCastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp,
-    ShuffleOp, SimdSelectOp, SplatOp,
+    ShuffleOp, SimdSelectOp, SplatOp, export_mask,
 };
 use mojito_dialect::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
 use mojito_dialect::types::{ExportContext, export_type};
@@ -71,22 +76,18 @@ use mojito_mir::mir::{
 };
 use mojito_native_core::layout::LayoutCx;
 use mojito_native_core::target::NativeTarget;
-use mojito_types::mlir::AtomicOp;
+use mojito_types::mlir::{AtomicOp, SimdReduction};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
-use super::load::{Binding, Body, LoadedFunction, LoadedProgram, Loader, Op, Raise};
+use super::load::{Binding, BlockKey, Body, LoadedFunction, LoadedProgram, Loader, Op, Raise};
 
 /// How the loader over the dialects loads a program against MIR's
 /// loader, function by function.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LoadComparison {
-    /// Each function holding no region and no vector op, which loads to
-    /// what MIR's loader gives.
+    /// Each function that loads to what MIR's loader gives.
     pub alike: Vec<String>,
-    /// Each function holding a region or a vector op, which the loader
-    /// over the dialects does not decode yet.
-    pub deferred: Vec<String>,
     /// Each other function, with the first fact of its loading that
     /// differs: MIR's, then the dialects'.
     pub differing: Vec<(String, String, String)>,
@@ -96,8 +97,9 @@ pub struct LoadComparison {
 /// dialects' loading of `module`, its form in `ctx`, function by function.
 ///
 /// Both lay memory out for `target`, the host's when `None`. Each
-/// register's place, the frame, the parameter bindings, and each op are
-/// compared; an op neither loader decodes is alike whatever its message.
+/// register's place, the frame, the parameter bindings, where each block
+/// starts, and each op are compared; an op neither loader decodes is alike
+/// whatever its message.
 ///
 /// # Errors
 ///
@@ -132,22 +134,17 @@ pub fn compare_loads(
             structs: &dialect_structs,
         },
     )?;
-    let funcs = functions(ctx, module);
-    if funcs.len() != program.functions.len() {
+    let funcs = functions(ctx, module).len();
+    if funcs != program.functions.len() {
         return Err(format!(
-            "the module holds {} functions, the program {}",
-            funcs.len(),
+            "the module holds {funcs} functions, the program {}",
             program.functions.len()
         ));
     }
     let mut comparison = LoadComparison::default();
-    for (at, ((name, _), func)) in program.functions.iter().zip(funcs).enumerate() {
+    for (at, (name, _)) in program.functions.iter().enumerate() {
         if dialect.index_of(name) != Some(at) {
             return Err(format!("the module's function {at} is not `{name}`"));
-        }
-        if holds_undecoded(ctx, func) {
-            comparison.deferred.push(name.clone());
-            continue;
         }
         let expected = facts(&mir, at);
         let found = facts(&dialect, at);
@@ -248,13 +245,32 @@ impl Loader<'_> {
             .collect();
         let mut loaded = self.frame(&sites, &catches);
         let block = FuncOp::from_operation(func.op).body(ctx);
+        self.load_dialect_block(ctx, params, func, block, &mut loaded);
+        loaded
+    }
+
+    /// Load `block`'s ops in program order, its terminator aside, each
+    /// region op's regions right after the op, as MIR's loader loads a
+    /// MIR block: a block's ops stay contiguous.
+    fn load_dialect_block(
+        &self,
+        ctx: &Context,
+        params: &ExportContext,
+        func: &FuncBody,
+        block: Ptr<BasicBlock>,
+        loaded: &mut LoadedFunction,
+    ) {
         let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
         let body = ops.split_last().map_or(&[][..], |(_, body)| body);
-        loaded.ops = body
-            .iter()
-            .map(|op| self.decode_op(ctx, params, func, *op, &loaded))
-            .collect();
-        loaded
+        let base = loaded.place_block(BlockKey::Dialect(block), body.len());
+        for (at, op) in body.iter().enumerate() {
+            loaded.ops[base + at] = self.decode_op(ctx, params, func, *op, loaded);
+            for region in cursor_regions(ctx, *op).unwrap_or_default() {
+                if let Some(inner) = region.deref(ctx).get_head() {
+                    self.load_dialect_block(ctx, params, func, inner, loaded);
+                }
+            }
+        }
     }
 
     /// The op `op` is, or what keeps the engine from running it.
@@ -279,15 +295,13 @@ impl Loader<'_> {
         func: &FuncBody,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
+        if cursor_regions(site.ctx, site.op).is_some() {
+            return Ok(Op::Region);
+        }
         if site.op.deref(site.ctx).num_regions() > 0 {
-            return Err(
-                ", whose regions the loader over the dialects does not lay out".to_string(),
-            );
+            return Err(", a region op the region cursor does not run".to_string());
         }
-        if is_vector(site.ctx, site.op) {
-            return Err(", a vector op the loader over the dialects does not decode".to_string());
-        }
-        let families: [Family<'_>; 8] = [
+        let families: [Family<'_>; 9] = [
             Self::decode_foreign_op,
             Self::decode_call_op,
             Self::decode_constant_op,
@@ -295,6 +309,7 @@ impl Loader<'_> {
             Self::decode_variant_op,
             Self::decode_aggregate_op,
             Self::decode_array_op,
+            Self::decode_vector_op,
             Self::decode_scalar_op,
         ];
         for family in families {
@@ -320,6 +335,14 @@ impl Loader<'_> {
     ) -> Result<Option<Op>, String> {
         let (ctx, op) = (site.ctx, site.op);
         let access = (site.is::<LoadOp>() || site.is::<StoreOp>()) && is_atomic_access(ctx, op);
+        let foreign = access
+            || site.is::<AtomicRmwOp>()
+            || site.is::<AtomicCmpxchgOp>()
+            || site.is::<FenceOp>()
+            || site.is::<ExternalCallOp>();
+        if !foreign {
+            return Ok(None);
+        }
         let dest = match site.results.as_slice() {
             [dest] => Some(*dest),
             [] => None,
@@ -358,7 +381,7 @@ impl Loader<'_> {
             };
         }
         let Some(call) = Operation::get_op::<ExternalCallOp>(op, ctx) else {
-            return Ok(None);
+            return Err(SHAPE.to_string());
         };
         let symbol = call.callee(ctx).map_err(|error| site.refused(&error))?;
         self.decode_external_call(&symbol, operands, dest, loaded)
@@ -598,6 +621,62 @@ impl Loader<'_> {
             _ if site.is::<ArrayGetOp>() || site.is::<ArrayReplaceOp>() => {
                 return Err(SHAPE.to_string());
             }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// A SIMD op or an LLVM intrinsic call; `None` for any other op.
+    fn decode_vector_op(
+        &self,
+        site: &Site<'_>,
+        _: &FuncBody,
+        loaded: &LoadedFunction,
+    ) -> Result<Option<Op>, String> {
+        let (ctx, op) = (site.ctx, site.op);
+        let operands = site.operands.as_slice();
+        if let Some(call) = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx) {
+            let intrinsic = site.constant(call.intrinsic(ctx))?;
+            let dest = match site.results.as_slice() {
+                [dest] => Some(*dest),
+                [] => None,
+                _ => return Err(SHAPE.to_string()),
+            };
+            return self
+                .decode_intrinsic(dest, &intrinsic, operands, loaded)
+                .map(Some);
+        }
+        Ok(Some(match operands {
+            [_] if site.is::<SplatOp>() => self.decode_splat(site.dest()?, operands, loaded)?,
+            [value] if site.is::<SimdCastOp>() => {
+                self.decode_simd_cast(site.dest()?, *value, loaded)?
+            }
+            [value] if site.is::<BitcastOp>() => {
+                self.decode_simd_bitcast(site.dest()?, *value, loaded)?
+            }
+            [_, _] if let Some(shuffle) = Operation::get_op::<ShuffleOp>(op, ctx) => {
+                let mask = shuffle
+                    .mask(ctx)
+                    .ok_or_else(|| " carrying no mask".to_string())?;
+                let mask =
+                    export_mask(ctx, site.params, &mask).map_err(|error| site.refused(&error))?;
+                self.decode_shuffle(site.dest()?, operands, &mask, loaded)?
+            }
+            [mask, on_true, on_false] if site.is::<SimdSelectOp>() => {
+                self.decode_lane_select(site.dest()?, [*mask, *on_true, *on_false], loaded)?
+            }
+            [value, index] if site.is::<ExtractElementOp>() => {
+                self.decode_lane_extract(site.dest()?, *value, *index, loaded)?
+            }
+            [value, element, index] if site.is::<InsertElementOp>() => {
+                self.decode_lane_insert(site.dest()?, *value, *element, *index, loaded)?
+            }
+            [value] if site.is::<ReduceAndOp>() => {
+                self.decode_reduce(SimdReduction::And, site.dest()?, *value, loaded)?
+            }
+            [value] if site.is::<ReduceOrOp>() => {
+                self.decode_reduce(SimdReduction::Or, site.dest()?, *value, loaded)?
+            }
+            _ if is_vector(ctx, op) => return Err(SHAPE.to_string()),
             _ => return Ok(None),
         }))
     }
@@ -862,13 +941,48 @@ fn functions(ctx: &Context, module: ModuleOp) -> Vec<Ptr<Operation>> {
         .collect()
 }
 
-/// Whether the body of the `kgen.func` `func` holds an op the loader over
-/// the dialects does not decode yet: a region op or a vector op.
-fn holds_undecoded(ctx: &Context, func: Ptr<Operation>) -> bool {
-    let block = FuncOp::from_operation(func).body(ctx);
-    let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
-    ops.into_iter()
-        .any(|op| op.deref(ctx).num_regions() > 0 || is_vector(ctx, op))
+/// The regions of `op` the region cursor runs, in the order MIR lists its
+/// instruction's blocks (`regions` in `machine/load.rs`): an `hlcf.if`'s
+/// `then`, its elifs' condition and `then` regions, then its `else`; an
+/// `hlcf.loop`'s body; an `hlcf.match`'s cases, then its `else`; a
+/// `lit.try`'s body, its handlers, then its `else` unless it is the stub
+/// standing for none. `None` when `op` is no region op the cursor runs.
+fn cursor_regions(ctx: &Context, op: Ptr<Operation>) -> Option<Vec<Ptr<Region>>> {
+    let regions: Vec<Ptr<Region>> = op.deref(ctx).regions().collect();
+    if Operation::is_op::<IfOp>(op, ctx) {
+        let (then, orelse) = (*regions.first()?, *regions.get(1)?);
+        Some(
+            std::iter::once(then)
+                .chain(regions[2..].iter().copied())
+                .chain(std::iter::once(orelse))
+                .collect(),
+        )
+    } else if Operation::is_op::<LoopOp>(op, ctx) {
+        Some(regions)
+    } else if Operation::is_op::<MatchOp>(op, ctx) {
+        let (orelse, cases) = regions.split_first()?;
+        Some(
+            cases
+                .iter()
+                .chain(std::iter::once(orelse))
+                .copied()
+                .collect(),
+        )
+    } else if let Some(try_op) = Operation::get_op::<TryOp>(op, ctx) {
+        let body = *regions.get(TRY_REGION)?;
+        let orelse = regions
+            .get(ELSE_REGION)
+            .filter(|_| !try_op.has_stub_else(ctx));
+        Some(
+            std::iter::once(&body)
+                .chain(regions.get(FIRST_HANDLER_REGION..)?)
+                .chain(orelse)
+                .copied()
+                .collect(),
+        )
+    } else {
+        None
+    }
 }
 
 /// Whether `op` is a vector op: a SIMD op or an LLVM intrinsic call.
@@ -904,6 +1018,7 @@ fn facts(program: &LoadedProgram, at: usize) -> Vec<String> {
         format!("named {:?}", function.named),
         format!("error {:?}", function.error),
         format!("traces {traces:?}"),
+        format!("blocks {:?}", function.block_bases()),
     ];
     facts.extend(function.ops.iter().enumerate().map(|(at, op)| match op {
         Op::Unsupported(_) => format!("op {at} unsupported"),
@@ -914,12 +1029,14 @@ fn facts(program: &LoadedProgram, at: usize) -> Vec<String> {
 
 /// Push every value `block` defines, at any depth, onto `out`: its
 /// arguments, then each op's results before the values its regions define.
+/// A region op's regions are those the region cursor runs, so the stub
+/// `else` of a `lit.try`, which stands for none, takes no register.
 fn push_values(ctx: &Context, block: Ptr<BasicBlock>, out: &mut Vec<Value>) {
     out.extend(block.deref(ctx).arguments());
     let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
     for op in ops {
         out.extend(op.deref(ctx).results());
-        let regions: Vec<_> = op.deref(ctx).regions().collect();
+        let regions = cursor_regions(ctx, op).unwrap_or_else(|| op.deref(ctx).regions().collect());
         for region in regions {
             let blocks: Vec<Ptr<BasicBlock>> = region.deref(ctx).iter(ctx).collect();
             for inner in blocks {

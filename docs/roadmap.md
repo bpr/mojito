@@ -1306,20 +1306,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3253 The VM's dialect loader refuses a body with regions or
-  vectors**
-
-  Slice W1.29 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `crates/mojito-vm/src/regions.rs`, whose cursor walks
-    `MirBlock`s, and of `crates/mojito-vm/src/machine/vector.rs`.
-  - The loader over the dialects (`machine/dialect.rs`) refuses both in
-    `try_decode_op`, and `compare_loads` counts the bodies it defers: 869
-    of 1,295 over a 60-fixture sample (2026-12-18).
-  - Done when every body of the chosen fixtures loads to the `Op`s the MIR
-    loader gives.
-  - Depends on R3252 (W1.28).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3254 `run` and every compile-time fragment still execute MIR**
 
   Slice W1.30 of `docs/pliron-backend-pivot-plan.md`.

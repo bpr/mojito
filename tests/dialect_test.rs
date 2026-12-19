@@ -58,12 +58,14 @@ fn compare_loads_path(path: &str) -> LoadComparison {
         .unwrap_or_else(|error| panic!("{path} loads: {error}"))
 }
 
-/// The VM loads each `kgen.func` holding no region and no vector op to the
-/// ops MIR's loader gives, as upstream's interpreter compiles a concrete
-/// function's region: calls, constants, memory, atomics, aggregates,
-/// variants, closures, global constants, scalars, and raising calls.
+/// The VM loads each `kgen.func` to the ops MIR's loader gives, as
+/// upstream's interpreter compiles a concrete function's region: calls,
+/// constants, memory, atomics, aggregates, variants, closures, global
+/// constants, scalars, raising calls, SIMD ops, LLVM intrinsics, and the
+/// regions of `if`s with elifs, loops, matches, and `try`s, each block
+/// starting where MIR's does.
 #[test]
-fn region_free_functions_load_from_the_dialects_as_from_mir() {
+fn functions_load_from_the_dialects_as_from_mir() {
     for path in [
         "assets/ok/hello_world.mojo",
         "assets/ok/atomic_scalar_ops.mojo",
@@ -72,6 +74,9 @@ fn region_free_functions_load_from_the_dialects_as_from_mir() {
         "assets/ok/variant_owning_api.mojo",
         "assets/ok/global_constant_variadic_to_array.mojo",
         "assets/ok/llvm_intrinsic.mojo",
+        "assets/ok/if_case_elif_chains_and_while_case.mojo",
+        "assets/ok/match_raises_and_finally.mojo",
+        "assets/ok/loop_result_two_breaks.mojo",
     ] {
         let comparison = compare_loads_path(path);
         assert_eq!(comparison.differing, Vec::new(), "{path}");

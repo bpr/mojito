@@ -12,10 +12,10 @@ use super::load::{LaneSlot, LoadedFunction, Loader, Op, Slot, register};
 use super::registers::Block;
 use crate::runtime::RuntimeError;
 use mojito_ast::ast::Dtype;
-use mojito_mir::mir::{MirInstr, Reg};
+use mojito_mir::mir::{Const, MirInstr, Reg};
 use mojito_types::llvm_intrinsic::{IntrinsicFault, LlvmIntrinsic};
-use mojito_types::mlir::Lane;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::mlir::{Lane, SimdReduction};
+use mojito_types::types::{LaneMask, Ty, TyKind};
 
 impl Loader<'_> {
     /// The lane op `instruction` is, `None` when it is no lane op.
@@ -24,149 +24,241 @@ impl Loader<'_> {
         instruction: &MirInstr,
         loaded: &LoadedFunction,
     ) -> Option<Result<Op, String>> {
-        let lanes = |reg: Reg| self.lanes(reg, loaded);
-        let decoded = || -> Result<Option<Op>, String> {
-            Ok(Some(match instruction {
-                MirInstr::BuiltinCast { dest, value } => self.copy(*value, *dest, loaded)?,
-                MirInstr::IsRunInComptimeInterpreter { dest } => {
-                    self.decode_in_comptime_interpreter(*dest, loaded)?
-                }
-                MirInstr::MakeSimd { dest, elems, .. } => {
-                    let dest = lanes(*dest)?;
-                    let elements = elems
-                        .iter()
-                        .map(|element| lanes(*element))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    if elements.len() != 1 && elements.len() != dest.shape.width {
-                        return Err(format!(
-                            " of {} elements into {} lanes",
-                            elements.len(),
-                            dest.shape.width
-                        ));
-                    }
-                    if let Some(element) = elements.iter().find(|element| element.shape.width != 1)
-                    {
-                        return Err(format!(" of a {}-lane element", element.shape.width));
-                    }
-                    Op::Splat { elements, dest }
-                }
-                MirInstr::SimdCast { dest, value, .. } => {
-                    let (a, dest) = (lanes(*value)?, lanes(*dest)?);
-                    same_width(a, dest)?;
-                    Op::Cast { a, dest }
-                }
-                MirInstr::SimdBitcast { dest, value, .. } => {
-                    let (src, dest) = (lanes(*value)?, lanes(*dest)?);
-                    let (held, wanted) = (bits(src.shape), bits(dest.shape));
-                    if held != wanted || held.div_ceil(8) > dest.slot.size.min(src.slot.size) {
-                        return Err(format!(" of {held} bits into {wanted} bits"));
-                    }
-                    Op::Bitcast {
-                        src: src.slot,
-                        bits: held,
-                        dest: dest.slot,
-                    }
-                }
-                MirInstr::SimdShuffle {
-                    dest,
-                    value,
-                    other,
-                    mask,
-                } => {
-                    let mask = mask
-                        .known()
-                        .ok_or_else(|| format!(" of the symbolic lane mask `{mask}`"))?;
-                    let sources = std::iter::once(*value)
-                        .chain(*other)
-                        .map(lanes)
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let dest = lanes(*dest)?;
-                    if mask.len() != dest.shape.width {
-                        return Err(format!(
-                            " of {} lanes into {}",
-                            mask.len(),
-                            dest.shape.width
-                        ));
-                    }
-                    Op::Shuffle {
-                        sources,
-                        mask: mask.into(),
-                        dest,
-                    }
-                }
-                MirInstr::SimdSelect {
-                    dest,
-                    mask,
-                    on_true,
-                    on_false,
-                } => {
-                    let mask_lanes = lanes(*mask)?;
-                    if mask_lanes.shape.dtype != Dtype::Bool {
-                        return Err(format!(" by {}", self.described(*mask)));
-                    }
-                    Op::LaneSelect {
-                        mask: mask_lanes,
-                        on_true: lanes(*on_true)?,
-                        on_false: lanes(*on_false)?,
-                        dest: lanes(*dest)?,
-                    }
-                }
-                MirInstr::SimdExtract { dest, value, index } => Op::LaneExtract {
-                    value: lanes(*value)?,
-                    index: self.lane_index(*index, loaded)?,
-                    dest: lanes(*dest)?,
-                },
-                MirInstr::SimdInsert {
-                    dest,
-                    value,
-                    element,
-                    index,
-                } => {
-                    let (value, inserted, dest) = (lanes(*value)?, lanes(*element)?, lanes(*dest)?);
-                    if value.slot.size != dest.slot.size || inserted.shape.dtype != dest.shape.dtype
-                    {
-                        return Err(format!(" of {}", self.described(*element)));
-                    }
-                    Op::LaneInsert {
-                        value,
-                        element: inserted,
-                        index: self.lane_index(*index, loaded)?,
-                        dest,
-                    }
-                }
-                MirInstr::SimdReduce { dest, value, op } => {
-                    let value = lanes(*value)?;
-                    if value.shape.dtype.is_float() {
-                        return Err(format!(" of {}", self.described(*dest)));
-                    }
-                    Op::Reduce {
-                        op: *op,
-                        value,
-                        dest: lanes(*dest)?,
-                    }
-                }
-                MirInstr::CallLlvmIntrinsic {
-                    dest,
-                    intrinsic,
-                    args,
-                    ..
-                } => {
-                    let called = intrinsic
-                        .llvm_intrinsic()
-                        .ok_or_else(|| format!(" of `{intrinsic:?}`, outside the subset"))?;
-                    Op::Intrinsic {
-                        intrinsic: called,
-                        operands: args
-                            .iter()
-                            .map(|arg| lanes(*arg))
-                            .collect::<Result<_, _>>()?,
-                        results: self.intrinsic_results(*dest, loaded)?,
-                    }
-                }
-                _ => return Ok(None),
-            }))
-        };
-        decoded().transpose()
+        Some(match instruction {
+            MirInstr::BuiltinCast { dest, value } => self.copy(*value, *dest, loaded),
+            MirInstr::IsRunInComptimeInterpreter { dest } => {
+                self.decode_in_comptime_interpreter(*dest, loaded)
+            }
+            MirInstr::MakeSimd { dest, elems, .. } => self.decode_splat(*dest, elems, loaded),
+            MirInstr::SimdCast { dest, value, .. } => self.decode_simd_cast(*dest, *value, loaded),
+            MirInstr::SimdBitcast { dest, value, .. } => {
+                self.decode_simd_bitcast(*dest, *value, loaded)
+            }
+            MirInstr::SimdShuffle {
+                dest,
+                value,
+                other,
+                mask,
+            } => {
+                let sources: Vec<Reg> = std::iter::once(*value).chain(*other).collect();
+                self.decode_shuffle(*dest, &sources, mask, loaded)
+            }
+            MirInstr::SimdSelect {
+                dest,
+                mask,
+                on_true,
+                on_false,
+            } => self.decode_lane_select(*dest, [*mask, *on_true, *on_false], loaded),
+            MirInstr::SimdExtract { dest, value, index } => {
+                self.decode_lane_extract(*dest, *value, *index, loaded)
+            }
+            MirInstr::SimdInsert {
+                dest,
+                value,
+                element,
+                index,
+            } => self.decode_lane_insert(*dest, *value, *element, *index, loaded),
+            MirInstr::SimdReduce { dest, value, op } => {
+                self.decode_reduce(*op, *dest, *value, loaded)
+            }
+            MirInstr::CallLlvmIntrinsic {
+                dest,
+                intrinsic,
+                args,
+                ..
+            } => self.decode_intrinsic(*dest, intrinsic, args, loaded),
+            _ => return None,
+        })
+    }
+
+    /// `simd.make` of `elements` into `dest`: one element per lane, or
+    /// one element in every lane.
+    pub(super) fn decode_splat(
+        &self,
+        dest: Reg,
+        elements: &[Reg],
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let dest = self.lanes(dest, loaded)?;
+        let elements = elements
+            .iter()
+            .map(|element| self.lanes(*element, loaded))
+            .collect::<Result<Vec<_>, _>>()?;
+        if elements.len() != 1 && elements.len() != dest.shape.width {
+            return Err(format!(
+                " of {} elements into {} lanes",
+                elements.len(),
+                dest.shape.width
+            ));
+        }
+        if let Some(element) = elements.iter().find(|element| element.shape.width != 1) {
+            return Err(format!(" of a {}-lane element", element.shape.width));
+        }
+        Ok(Op::Splat { elements, dest })
+    }
+
+    /// `simd.cast` of `value` into `dest`, lane by lane.
+    pub(super) fn decode_simd_cast(
+        &self,
+        dest: Reg,
+        value: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (a, dest) = (self.lanes(value, loaded)?, self.lanes(dest, loaded)?);
+        same_width(a, dest)?;
+        Ok(Op::Cast { a, dest })
+    }
+
+    /// `simd.bitcast` of `value` into `dest`, which hold as many bits.
+    pub(super) fn decode_simd_bitcast(
+        &self,
+        dest: Reg,
+        value: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (src, dest) = (self.lanes(value, loaded)?, self.lanes(dest, loaded)?);
+        let (held, wanted) = (bits(src.shape), bits(dest.shape));
+        if held != wanted || held.div_ceil(8) > dest.slot.size.min(src.slot.size) {
+            return Err(format!(" of {held} bits into {wanted} bits"));
+        }
+        Ok(Op::Bitcast {
+            src: src.slot,
+            bits: held,
+            dest: dest.slot,
+        })
+    }
+
+    /// `simd.shuffle` into `dest` of the lanes of `sources`, laid end to
+    /// end, by the closed `mask`.
+    pub(super) fn decode_shuffle(
+        &self,
+        dest: Reg,
+        sources: &[Reg],
+        mask: &LaneMask,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let mask = mask
+            .known()
+            .ok_or_else(|| format!(" of the symbolic lane mask `{mask}`"))?;
+        let sources = sources
+            .iter()
+            .map(|source| self.lanes(*source, loaded))
+            .collect::<Result<Vec<_>, _>>()?;
+        let dest = self.lanes(dest, loaded)?;
+        if mask.len() != dest.shape.width {
+            return Err(format!(
+                " of {} lanes into {}",
+                mask.len(),
+                dest.shape.width
+            ));
+        }
+        Ok(Op::Shuffle {
+            sources,
+            mask: mask.into(),
+            dest,
+        })
+    }
+
+    /// `simd.select` into `dest` of `[mask, on_true, on_false]`, by the
+    /// `bool` vector `mask`.
+    pub(super) fn decode_lane_select(
+        &self,
+        dest: Reg,
+        [mask, on_true, on_false]: [Reg; 3],
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let mask_lanes = self.lanes(mask, loaded)?;
+        if mask_lanes.shape.dtype != Dtype::Bool {
+            return Err(format!(" by {}", self.described(mask)));
+        }
+        Ok(Op::LaneSelect {
+            mask: mask_lanes,
+            on_true: self.lanes(on_true, loaded)?,
+            on_false: self.lanes(on_false, loaded)?,
+            dest: self.lanes(dest, loaded)?,
+        })
+    }
+
+    /// `simd.extract` of lane `index` of `value` into `dest`.
+    pub(super) fn decode_lane_extract(
+        &self,
+        dest: Reg,
+        value: Reg,
+        index: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        Ok(Op::LaneExtract {
+            value: self.lanes(value, loaded)?,
+            index: self.lane_index(index, loaded)?,
+            dest: self.lanes(dest, loaded)?,
+        })
+    }
+
+    /// `simd.insert` of `element` at lane `index` of `value` into `dest`.
+    pub(super) fn decode_lane_insert(
+        &self,
+        dest: Reg,
+        value: Reg,
+        element: Reg,
+        index: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let (value, inserted, into) = (
+            self.lanes(value, loaded)?,
+            self.lanes(element, loaded)?,
+            self.lanes(dest, loaded)?,
+        );
+        if value.slot.size != into.slot.size || inserted.shape.dtype != into.shape.dtype {
+            return Err(format!(" of {}", self.described(element)));
+        }
+        Ok(Op::LaneInsert {
+            value,
+            element: inserted,
+            index: self.lane_index(index, loaded)?,
+            dest: into,
+        })
+    }
+
+    /// `simd.reduce` by `op` of the integer or `bool` vector `value` into
+    /// `dest`.
+    pub(super) fn decode_reduce(
+        &self,
+        op: SimdReduction,
+        dest: Reg,
+        value: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let value = self.lanes(value, loaded)?;
+        if value.shape.dtype.is_float() {
+            return Err(format!(" of {}", self.described(dest)));
+        }
+        Ok(Op::Reduce {
+            op,
+            value,
+            dest: self.lanes(dest, loaded)?,
+        })
+    }
+
+    /// `llvm.intrinsic` over `args` of the intrinsic the name constant
+    /// `intrinsic` names, its result into `dest`.
+    pub(super) fn decode_intrinsic(
+        &self,
+        dest: Option<Reg>,
+        intrinsic: &Const,
+        args: &[Reg],
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let called = intrinsic
+            .llvm_intrinsic()
+            .ok_or_else(|| format!(" of `{intrinsic:?}`, outside the subset"))?;
+        Ok(Op::Intrinsic {
+            intrinsic: called,
+            operands: args
+                .iter()
+                .map(|arg| self.lanes(*arg, loaded))
+                .collect::<Result<_, _>>()?,
+            results: self.intrinsic_results(dest, loaded)?,
+        })
     }
 
     /// `is_run_in_comptime_interpreter` into `dest`.

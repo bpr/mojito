@@ -3300,8 +3300,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   a value is the register its name `r<N>` gives it, its type the MIR type
   its dialect type exports to, and the frame and bindings come from
   `Loader::frame` and `parameter_bindings_of` over the declaration read at
-  its op. A region op or a vector op loads as `Op::Unsupported` there
-  (R3253). `mojito_vm::dialect::compare_loads` (re-exported as
+  its op. A region op the cursor runs (`hlcf.if`, `hlcf.loop`,
+  `hlcf.match`, `lit.try`) loads as `Op::Region`, its regions laid out
+  after its block in MIR's order (`cursor_regions`, a `lit.try`'s stub
+  `else` left out), each block's base kept by `BlockKey` beside MIR's
+  (`LoadedFunction::place_block`); a SIMD op or an LLVM intrinsic call
+  goes through `vector.rs`'s shared decoders (`decode_splat`,
+  `decode_shuffle`, `decode_intrinsic`, …). `mojito_vm::dialect::compare_loads` (re-exported as
   `mojito::vm_dialect`) compares the two loadings of one lowered program
   (`tests/dialect_test.rs`); nothing runs the dialect loading yet
   (R3254). `machine/access.rs` runs the memory ops
