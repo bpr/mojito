@@ -9651,6 +9651,11 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   reading every type the instruction names. The callee joins the caller's
   `callee_removed_params` snapshot, empty removals included, which the
   verifier reads the call through (`mir::UnreadParameters::member_callees`).
+  The dialects take the same census of a `kgen.generator`'s ops
+  (`mojito_dialect::transforms::unused_parameters`, R3345): each op read as
+  the MIR instruction it stands for and each value's type as its MIR type,
+  through this walk (`mir::ParameterReads`), with no callee's removals at
+  hand yet.
   A value argument, a dependent type, and a
   projection read their binders whole as well; the slot of a callable
   value parameter or a pack, the only binders whose read takes one

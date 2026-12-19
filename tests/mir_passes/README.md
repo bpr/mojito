@@ -59,7 +59,10 @@ generators, and each generator's unused arguments are found on its
 (`dialect_census::<pass>::<case>`,
 `mojito::dialect::transforms::unused_arguments` against
 `mojito::analysis::unused_arguments_through_calls`), with each callee's
-removals at hand: the arguments the MIR pass records it removed. An input the import
+removals at hand: the arguments the MIR pass records it removed. Each
+generator's unread compile-time parameters are found so too
+(`mojito::dialect::transforms::unused_parameters` against
+`mojito::mir::unread_parameters_of`), with no removals at hand. An input the import
 refuses, a snippet the pipeline never makes, is named in `UNIMPORTABLE`
 (`tests/mir_pass_test.rs`) until it is rewritten from a real compile
 (R3263); a listed case that imports fails.

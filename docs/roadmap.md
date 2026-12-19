@@ -1243,31 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3345 Which compile-time parameters a generator's body reads is
-  known of MIR alone**
-
-  Part of slice W2.1 of `docs/pliron-backend-pivot-plan.md`, left by R3258.
-  - Upstream's `RemoveUnusedParams` walks every attribute and type an op
-    of the generator holds for its parameters. MIR's walk is
-    `unread_parameters` (`crates/mojito-mir/src/mir/param_uses.rs`), over
-    MIR's serialized instructions, and nothing reads ops.
-  - Port the walk with no callee's removals at hand: the candidates and
-    the signature, read off the generator's declaration; every value's
-    type and every op's attributes, a struct type read by its lowered
-    layout (`crates/mojito-mir/src/mir/struct_reads.rs`); and the ops read
-    whole, a constant, a call's parameter arguments, a compile-time
-    condition, and an op that may run a member of a type it names.
-  - Pliron has no walker over a type's or attribute's parts, so each is
-    read as the MIR value it stands for, as `transforms/symbol_uses.rs`
-    reads symbols.
-  - Probe: compare with `unread_parameters` given no removals on every
-    program generator of `assets/ok` and `assets/ownership_ok`, through a
-    temporary probe in `elaborate_generators`, as W2.1's row in the plan
-    records for the arguments.
-  - Done when every generator of that sweep gives MIR's answer.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3346 The dialects' parameter census reads no callee's removals**
 
   Part of slice W2.1 of `docs/pliron-backend-pivot-plan.md`, left by R3258.
@@ -1280,13 +1255,20 @@ track.
   - A self-recursive call is assumed to remove the parameters it passes as
     themselves, narrowed until that holds (`self_forwarded_parameters`).
   - Port each over R3345's walk, the removals read from each callee's
-    `mojito.body` record.
+    `mojito.body` record: `identify_unused_parameters`
+    (`crates/mojito-dialect/src/transforms/unused_parameters.rs`) hands
+    `mir::ParameterReads` no removals today, and its member, constructor,
+    and destructor call arms already narrow by them once given.
+  - Read the census over the body without the generator's own removed
+    arguments, under its reduced declaration, as `remove_unused_params`
+    reads MIR's through `without_removed_arguments`: a parameter only an
+    unused argument's type names is unread.
   - Probe: the `member_call`, `lifecycle_member`, `nested_owner`,
     `lifted`, `struct_member`, and `receiver_owner_call` cases of
     `tests/mir_passes/remove-unused-params`, and R3345's corpus sweep with
     each callee's removals at hand.
   - Done when every generator of that sweep gives MIR's answer.
-  - Depends on R3345 (its walk).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3259 `remove-unused-params` and `eliminate-dead-symbols` run over
@@ -1298,6 +1280,10 @@ track.
     `eliminate-dead-symbols` over `kgen.generator`s.
   - The pass records what `identify_unused_arguments` and R3345's
     census answer on each generator's `mojito.body`, callees first.
+  - The census reads the function, struct, and trait declarations of
+    the program and its imported package, which no module analysis holds:
+    a module's `TrivialTypes` has no function declaration and no
+    package's, so R3345's probe built it from `program.declarations`.
   - Only 9 of the 28 `tests/mir_passes/remove-unused-params` inputs import
     (R3263's probe), so the corpus is the oracle: the records each
     generator of a corpus sample carries match MIR's.

@@ -165,11 +165,13 @@ mod dialect {
     use mojito::dialect::transforms::callees::Callees;
     use mojito::dialect::transforms::trivial_types::TrivialTypes;
     use mojito::dialect::transforms::unused_arguments::identify_unused_arguments;
+    use mojito::dialect::transforms::unused_parameters::identify_unused_parameters;
     use mojito::dialect::transforms::{self, RegisteredPass};
     use mojito::dialect::types::ExportContext;
     use mojito::mir::text::disassemble;
     use mojito::mir::{
         LoweredMir, MODULE_INITIALIZER, MirProgram, Signature as MirSignature, trim_registers,
+        unread_parameters_of,
     };
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -466,7 +468,9 @@ mod dialect {
     /// reads it, and find each generator's unused arguments on its
     /// `kgen.generator` as MIR finds them in its body
     /// (`unused_arguments_through_calls`), with each callee's removals at
-    /// hand: the arguments `remove-unused-params` records it removed.
+    /// hand: the arguments `remove-unused-params` records it removed. Its
+    /// unread compile-time parameters are found so too, as MIR's
+    /// `unread_parameters_of` finds them with no removals at hand.
     fn census_case(name: &str, path: &Path) -> Result<(), Failed> {
         let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
         let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
@@ -535,6 +539,27 @@ mod dialect {
             if on_dialects.as_ref() != Ok(&on_mir) {
                 mismatches.push(format!(
                     "`{symbol}` leaves {on_mir:?} unused on MIR and {on_dialects:?} on the dialects"
+                ));
+            }
+            let declaration = lowered.declarations.function(symbol);
+            let unread_on_mir = declaration.map_or_else(Vec::new, |declaration| {
+                unread_parameters_of(
+                    symbol,
+                    body,
+                    declaration,
+                    &lowered.declarations,
+                    &|_| None,
+                    &|_| None,
+                )
+                .params
+            });
+            let unread_on_dialects = identify_unused_parameters(ctx, op, &types)
+                .map(|unread| unread.params)
+                .map_err(|error| error.to_string());
+            if unread_on_dialects.as_ref() != Ok(&unread_on_mir) {
+                mismatches.push(format!(
+                    "`{symbol}` leaves parameters {unread_on_mir:?} unread on MIR and \
+                     {unread_on_dialects:?} on the dialects"
                 ));
             }
         }

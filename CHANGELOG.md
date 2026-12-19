@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Which compile-time parameters a generator's body and signature never
+  read, the census upstream's `RemoveUnusedParams` takes over every
+  attribute and type a generator's ops hold, is now answered on its
+  `kgen.generator` op with no callee's removals at hand, each op read as
+  the MIR instruction it stands for through MIR's own walk. The answer
+  agrees with MIR's on every program generator of the corpus. No program
+  compiles differently (R3345).
+
 - Which arguments a generator's body never uses is now answered on its
   `kgen.generator` op with each callee's removals at hand, as upstream's
   `RemoveUnusedParams` reads a caller after rewriting its callees' calls:

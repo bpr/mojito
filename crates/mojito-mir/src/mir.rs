@@ -144,9 +144,10 @@ mod pack_drops;
 pub use pack_drops::refine_pack_drops;
 mod param_uses;
 pub use param_uses::{
-    Removals, UnreadParameters, has_no_destructor, lifecycle_callees, member_receiver_ty,
-    method_owner_params, named_lifted_bodies, unread_parameters, unread_parameters_of,
-    with_removed_forwards_erased, without_removed_forwards,
+    ParameterReads, Removals, UnreadParameters, has_no_destructor, is_lifecycle_constructor_call,
+    is_view_cast, lifecycle_callees, member_receiver_ty, method_owner_params, named_lifted_bodies,
+    unread_parameters, unread_parameters_of, with_removed_forwards_erased,
+    without_removed_forwards,
 };
 mod out_results;
 pub use out_results::{out_self_slot, returns_out_self, upgrade_initializer_results};

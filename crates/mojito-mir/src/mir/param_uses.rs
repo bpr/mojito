@@ -54,10 +54,10 @@ use crate::mir::verify::{
 };
 use crate::mir::{
     ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
-    MirParamArg, MirPlace, MirSubscriptArg, MirTerm, Reg, TyArg, UseMode, destroyed_structs,
-    function_register_reads, instruction_regions, instruction_regions_mut, instruction_slots,
-    instruction_subscript_call, loop_breaks_mut, receiver_value_ty, retire_unnamed_registers,
-    supplied_parameter_arguments,
+    MirParamArg, MirPlace, MirSubscriptArg, MirTerm, Reg, TyArg, UseMode, close_over_fields,
+    destroyed_structs, function_register_reads, instruction_regions, instruction_regions_mut,
+    instruction_slots, instruction_subscript_call, loop_breaks_mut, receiver_value_ty,
+    retire_unnamed_registers, supplied_parameter_arguments,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
@@ -118,91 +118,251 @@ pub fn unread_parameters_of<'a>(
     nested: &Removals<'a>,
     callees: &Removals<'a>,
 ) -> UnreadParameters {
-    if name == "__toplevel__" {
-        return UnreadParameters::default();
-    }
-    let candidates = candidate_parameters(name, declaration, declarations);
-    if candidates.is_empty() {
-        return UnreadParameters::default();
-    }
-    let structure = method_struct(name, declarations);
-    let mut owners: Vec<&str> = Vec::new();
-    for decl in &candidates {
-        if !owners.contains(&&*decl.id().owner) {
-            owners.push(&decl.id().owner);
-        }
-    }
-    let mut bodies: Vec<&str> = owners
-        .iter()
-        .copied()
-        .filter(|owner| {
-            structure
-                .as_ref()
-                .is_none_or(|(spelled, _)| spelled != owner)
-        })
-        .collect();
-    // A function the check lifts from a body calls that body's nested
-    // functions (`W.go$mk` from `$comptime$W.go$c0`), which read the
-    // binders they keep.
-    let lifted_from = match mojito_symbol::symbol::lifted_owner(name) {
-        Some(mojito_symbol::symbol::LiftedOwner::Numbered(owner)) => Some(owner),
-        _ => None,
-    };
-    for body in std::iter::once(name).chain(lifted_from) {
-        if !bodies.contains(&body) {
-            bodies.push(body);
-        }
-    }
     let structs = StructReads::with_members(declarations, callees);
-    let mut walker = Walker::new(owners, nested);
-    walker.bodies = bodies;
-    walker.declarations = Some(declarations);
-    walker.structs = Some(&structs);
-    walker.layout = true;
-    walker.callees = Some(callees);
-    walker.signature(declaration);
-    walker.body(function);
-    walker.nominal_reads(function, declarations);
-    if walker.reads_all {
+    let Some(mut reads) =
+        ParameterReads::new(name, declaration, declarations, &structs, nested, callees)
+    else {
         return UnreadParameters::default();
-    }
-    let read_by_slot = slot_reads(function, &candidates);
-    let read = |decl: &ParamDecl| {
-        let id = decl.id();
-        walker
-            .owners
+    };
+    reads.walker.body(function);
+    reads.walker.nominal_reads(function, declarations);
+    let read_by_slot = slot_reads(function, &reads.candidates);
+    reads.finish(&read_by_slot)
+}
+
+/// One census of [`unread_parameters_of`] in progress.
+///
+/// A reader of another form of the body, such as its `kgen.generator` op,
+/// drives it value by value: the walk over the signature is done, and the
+/// body's values are read as they are handed over.
+///
+/// A value is read by its lowered layout ([`Self::layout`]), as every
+/// instruction and register type of a body is, or whole ([`Self::whole`]),
+/// where upstream's IR keeps a type nominal.
+pub struct ParameterReads<'d, 'a> {
+    walker: Walker<'d, 'a, 'd>,
+    candidates: Vec<&'d ParamDecl>,
+    declarations: &'d MirDeclarations,
+}
+
+impl<'d, 'a> ParameterReads<'d, 'a> {
+    /// The census of `name`, so declared, its signature read; `None` when
+    /// it has no candidate parameters ([`unread_parameters_of`]). A nested
+    /// or lifted body a value names reads what `nested` answers it kept,
+    /// and a member call what `callees` answers its member kept, as
+    /// `structs`, built with the same `callees`, answers a lifecycle
+    /// member's reads.
+    pub fn new(
+        name: &'d str,
+        declaration: &'d MirFunctionDeclaration,
+        declarations: &'d MirDeclarations,
+        structs: &'d StructReads<'d, 'a>,
+        nested: &'d Removals<'a>,
+        callees: &'d Removals<'a>,
+    ) -> Option<Self> {
+        if name == "__toplevel__" {
+            return None;
+        }
+        let candidates = candidate_parameters(name, declaration, declarations);
+        if candidates.is_empty() {
+            return None;
+        }
+        let structure = method_struct(name, declarations);
+        let mut owners: Vec<&str> = Vec::new();
+        for decl in &candidates {
+            if !owners.contains(&&*decl.id().owner) {
+                owners.push(&decl.id().owner);
+            }
+        }
+        let mut bodies: Vec<&str> = owners
             .iter()
-            .position(|owner| **owner == *id.owner)
-            .is_some_and(|owner| walker.slots.contains(&(owner, id.slot)))
-            || read_by_slot.contains(decl.name().trim_start_matches('*'))
-            || walker
-                .nested_removals
-                .iter()
-                .any(|removed| !removed.contains(id))
-    };
-    // A value pack's arguments bind its list binder, so the pack's
-    // visible binder and its list binder are kept or removed together.
-    let partner = |decl: &ParamDecl| {
-        candidates.iter().copied().find(|other| {
-            decl.pack_list_ref()
-                .is_some_and(|list| list.id == *other.id())
-                || other
-                    .pack_list_ref()
-                    .is_some_and(|list| list.id == *decl.id())
+            .copied()
+            .filter(|owner| {
+                structure
+                    .as_ref()
+                    .is_none_or(|(spelled, _)| spelled != owner)
+            })
+            .collect();
+        // A function the check lifts from a body calls that body's nested
+        // functions (`W.go$mk` from `$comptime$W.go$c0`), which read the
+        // binders they keep.
+        let lifted_from = match mojito_symbol::symbol::lifted_owner(name) {
+            Some(mojito_symbol::symbol::LiftedOwner::Numbered(owner)) => Some(owner),
+            _ => None,
+        };
+        for body in std::iter::once(name).chain(lifted_from) {
+            if !bodies.contains(&body) {
+                bodies.push(body);
+            }
+        }
+        let mut walker = Walker::new(owners, nested);
+        walker.bodies = bodies;
+        walker.declarations = Some(declarations);
+        walker.structs = Some(structs);
+        walker.layout = true;
+        walker.callees = Some(callees);
+        walker.signature(declaration);
+        Some(Self {
+            walker,
+            candidates,
+            declarations,
         })
-    };
-    let mut unread: Vec<ParamId> = candidates
-        .iter()
-        .copied()
-        .filter(|decl| !read(decl) && partner(decl).is_none_or(|partner| !read(partner)))
-        .map(|decl| decl.id().clone())
-        .collect();
-    unread.sort();
-    let mut member_callees = walker.member_callees;
-    member_callees.extend(structs.consulted());
-    UnreadParameters {
-        params: unread,
-        member_callees,
+    }
+
+    /// Read `value` as the body's instructions are read: a struct type in
+    /// it reads only the arguments its lowered layout reads.
+    pub fn layout<T: Serialize + ?Sized>(&mut self, value: &T) {
+        self.walker.layout = true;
+        self.walker.visit(value);
+    }
+
+    /// Read `ty` as the body's register types are read, by its layout.
+    pub fn layout_ty(&mut self, ty: &Ty) {
+        self.walker.layout = true;
+        self.walker.ty(ty);
+    }
+
+    /// Read `value` whole, every binder it names.
+    pub fn whole<T: Serialize + ?Sized>(&mut self, value: &T) {
+        self.walker.layout = false;
+        self.walker.visit(value);
+    }
+
+    /// Read `ty` whole, every binder it names.
+    pub fn whole_ty(&mut self, ty: &Ty) {
+        self.walker.layout = false;
+        self.walker.ty(ty);
+    }
+
+    /// Read what the lifecycle `member` running on a value of `ty` reads
+    /// of its arguments ([`StructReads::member_reads`]).
+    pub fn member(&mut self, ty: &Ty, member: &'static str) {
+        self.walker.layout = false;
+        if let Some(reads) = self.walker.member_reads(ty, member) {
+            self.walker.visit(&reads);
+        }
+    }
+
+    /// Read a call of the member `callee` on a value of type `receiver`,
+    /// with its own `parts`, as MIR's walk reads a member call: whether
+    /// it read it, which it does only with the member's removals at hand.
+    /// `own_recorded` judges whether the call records the member's kept
+    /// own parameters.
+    pub fn member_call<T: Serialize + ?Sized>(
+        &mut self,
+        callee: &str,
+        receiver: Option<&Ty>,
+        parts: &T,
+        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
+    ) -> bool {
+        self.walker.layout = false;
+        let declarations = self.declarations;
+        self.walker
+            .member_call(declarations, callee, receiver, parts, own_recorded)
+    }
+
+    /// Read a call of `callee`, its result of type `constructed`, as the
+    /// copy or move it lowers when it is a copy or move constructor the
+    /// struct's member table records, with its own `parts`: whether it is
+    /// one. `own_recorded` is as [`Self::member_call`]'s.
+    pub fn constructor_call<T: Serialize + ?Sized>(
+        &mut self,
+        callee: &str,
+        constructed: Option<&Ty>,
+        parts: &T,
+        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
+    ) -> bool {
+        self.walker.layout = false;
+        let declarations = self.declarations;
+        self.walker
+            .constructor_call(declarations, callee, constructed, parts, own_recorded)
+    }
+
+    /// Read a call of `callee` on a receiver whose value type is `dying`
+    /// as the drop it lowers when it is the destructor the struct's member
+    /// table records, with its own `parts`: whether it is one.
+    /// `own_recorded` is as [`Self::member_call`]'s.
+    pub fn destructor_call<T: Serialize + ?Sized>(
+        &mut self,
+        callee: &str,
+        dying: Option<&Ty>,
+        parts: &T,
+        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
+    ) -> bool {
+        self.walker.layout = false;
+        let declarations = self.declarations;
+        self.walker
+            .destructor_call(declarations, callee, dying, parts, own_recorded)
+    }
+
+    /// Read the `__deinit__` of each struct the values `pending` tear
+    /// down reach, each beside whether it dies whole or only its fields
+    /// ([`close_over_fields`]).
+    pub fn destroyed(&mut self, pending: Vec<(Ty, bool)>) {
+        let declarations = self.declarations;
+        let destroyed = close_over_fields(pending, &|name| {
+            declarations
+                .structure(name)
+                .map(|structure| structure.fields.as_slice())
+        });
+        for ty in &destroyed.structs {
+            self.member(ty, "__deinit__");
+        }
+    }
+
+    /// The candidates whose read takes a slot
+    /// ([`mojito_types::types::binder_read_takes_slot`]), by the name a
+    /// lowered body's allocation for it carries.
+    pub fn slot_binders(&self) -> HashSet<&'d str> {
+        slot_binder_names(&self.candidates)
+    }
+
+    /// The census's answer, the candidates named in `slot_reads` read too
+    /// ([`Self::slot_binders`]).
+    pub fn finish(self, slot_reads: &HashSet<String>) -> UnreadParameters {
+        let Self {
+            walker, candidates, ..
+        } = self;
+        if walker.reads_all {
+            return UnreadParameters::default();
+        }
+        let read = |decl: &ParamDecl| {
+            let id = decl.id();
+            walker
+                .owners
+                .iter()
+                .position(|owner| **owner == *id.owner)
+                .is_some_and(|owner| walker.slots.contains(&(owner, id.slot)))
+                || slot_reads.contains(decl.name().trim_start_matches('*'))
+                || walker
+                    .nested_removals
+                    .iter()
+                    .any(|removed| !removed.contains(id))
+        };
+        // A value pack's arguments bind its list binder, so the pack's
+        // visible binder and its list binder are kept or removed together.
+        let partner = |decl: &ParamDecl| {
+            candidates.iter().copied().find(|other| {
+                decl.pack_list_ref()
+                    .is_some_and(|list| list.id == *other.id())
+                    || other
+                        .pack_list_ref()
+                        .is_some_and(|list| list.id == *decl.id())
+            })
+        };
+        let mut unread: Vec<ParamId> = candidates
+            .iter()
+            .copied()
+            .filter(|decl| !read(decl) && partner(decl).is_none_or(|partner| !read(partner)))
+            .map(|decl| decl.id().clone())
+            .collect();
+        unread.sort();
+        let mut member_callees = walker.member_callees;
+        member_callees.extend(walker.structs.into_iter().flat_map(StructReads::consulted));
+        UnreadParameters {
+            params: unread,
+            member_callees,
+        }
     }
 }
 
@@ -681,6 +841,40 @@ pub fn member_receiver_ty<'f>(
         _ => return None,
     };
     function.reg_types.get(&register.0).map(receiver_value_ty)
+}
+
+/// Whether a `pointer.bitcast` from `from` to `to` is a view.
+///
+/// That is a cast between types `LowerLIT` makes one, or between addresses
+/// of one struct at other arguments, as `lower-memory` casts the address a
+/// load or store reads through. Its operand is the view after `LowerLIT`,
+/// so it reads its types' layout alone.
+pub fn is_view_cast(to: &Ty, from: &Ty) -> bool {
+    let struct_name = |ty: &Ty| match ty.kind() {
+        TyKind::KgenPointer { element, .. } => element
+            .kind()
+            .as_non_simd_struct()
+            .map(|(name, _)| name.to_string()),
+        _ => None,
+    };
+    mojito_types::types::lit_lowered_type(to) == mojito_types::types::lit_lowered_type(from)
+        || struct_name(to).is_some_and(|name| struct_name(from).as_ref() == Some(&name))
+}
+
+/// Whether `callee` is the `__copyinit__` or `__moveinit__` the member
+/// table of the struct `constructed` records: the call a copy or move of
+/// that struct lowers to.
+pub fn is_lifecycle_constructor_call(
+    declarations: &MirDeclarations,
+    callee: &str,
+    constructed: Option<&Ty>,
+) -> bool {
+    let Some((name, _)) = constructed.and_then(|ty| ty.kind().as_non_simd_struct()) else {
+        return false;
+    };
+    ["__copyinit__", "__moveinit__"]
+        .iter()
+        .any(|member| declarations.lifecycle_member(name, member) == Some(callee))
 }
 
 /// The parameters `unread_parameters` may remove from `name`: its own
@@ -1265,14 +1459,7 @@ fn prune_unread_results(
 /// which the structural walk sees, so a slot that only shares its name is
 /// no read.
 fn slot_reads(function: &MirFunction, candidates: &[&ParamDecl]) -> HashSet<String> {
-    let names: HashSet<&str> = candidates
-        .iter()
-        .filter(|decl| {
-            matches!(decl, ParamDecl::Value { ty, .. }
-                if mojito_types::types::binder_read_takes_slot(ty.kind()))
-        })
-        .map(|decl| decl.name().trim_start_matches('*'))
-        .collect();
+    let names = slot_binder_names(candidates);
     let slots: HashMap<VarId, &str> = function
         .var_names
         .iter()
@@ -1293,6 +1480,19 @@ fn slot_reads(function: &MirFunction, candidates: &[&ParamDecl]) -> HashSet<Stri
         cx.block(&function.body);
     }
     reads
+}
+
+/// The names of the value binders among `candidates` whose read takes a
+/// slot ([`mojito_types::types::binder_read_takes_slot`]).
+fn slot_binder_names<'d>(candidates: &[&'d ParamDecl]) -> HashSet<&'d str> {
+    candidates
+        .iter()
+        .filter(|decl| {
+            matches!(decl, ParamDecl::Value { ty, .. }
+                if mojito_types::types::binder_read_takes_slot(ty.kind()))
+        })
+        .map(|decl| decl.name().trim_start_matches('*'))
+        .collect()
 }
 
 /// Add to `reads` the name of each allocation in `block` and its regions
@@ -1329,23 +1529,6 @@ fn allocation_reads(
             allocation_reads(region, names, allocations, reads);
         }
     }
-}
-
-/// Whether a `pointer.bitcast` from `from` to `to` is a view: a cast
-/// between types `LowerLIT` makes one, or between addresses of one struct
-/// at other arguments, as `lower-memory` casts the address a load or store
-/// reads through. Its operand is the view after `LowerLIT`, so it reads
-/// its types' layout alone.
-fn is_view_cast(to: &Ty, from: &Ty) -> bool {
-    let struct_name = |ty: &Ty| match ty.kind() {
-        TyKind::KgenPointer { element, .. } => element
-            .kind()
-            .as_non_simd_struct()
-            .map(|(name, _)| name.to_string()),
-        _ => None,
-    };
-    mojito_types::types::lit_lowered_type(to) == mojito_types::types::lit_lowered_type(from)
-        || struct_name(to).is_some_and(|name| struct_name(from).as_ref() == Some(&name))
 }
 
 /// A copy or move site: its value's type, the constructor it runs, and the
@@ -1387,22 +1570,6 @@ fn lifecycle_site<'f>(
         }
         _ => None,
     }
-}
-
-/// Whether `callee` is the `__copyinit__` or `__moveinit__` the member
-/// table of the struct `constructed` records: the call a copy or move of
-/// that struct lowers to.
-fn is_lifecycle_constructor_call(
-    declarations: &MirDeclarations,
-    callee: &str,
-    constructed: Option<&Ty>,
-) -> bool {
-    let Some((name, _)) = constructed.and_then(|ty| ty.kind().as_non_simd_struct()) else {
-        return false;
-    };
-    ["__copyinit__", "__moveinit__"]
-        .iter()
-        .any(|member| declarations.lifecycle_member(name, member) == Some(callee))
 }
 
 /// The type of the storage `place` designates.
@@ -1827,67 +1994,29 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
     ) -> bool {
         let register = |reg: &Reg| function.reg_types.get(&reg.0);
         match instruction {
-            // A call of the copy or move constructor the constructed type's
-            // member table records, which a copy or move lowers to, reads as
-            // the copy or move did: the constructed value's arguments at the
-            // struct parameters the constructor kept.
             MirInstr::Call {
                 func,
                 dest,
-                raises,
-                param_arg_regs,
-                instantiated_args,
-                ..
-            } if is_lifecycle_constructor_call(declarations, &func.0, register(dest)) => {
-                let parts = (raises, param_arg_regs, instantiated_args);
-                if !self.member_call(declarations, &func.0, register(dest), &parts, |own| {
-                    own.is_empty() || instantiated_args.len() >= own.len()
-                }) {
-                    let member = if mojito_symbol::symbol::lifecycle_constructor(&func.0)
-                        .is_some_and(|(_, member)| member == "__moveinit__")
-                    {
-                        "__moveinit__"
-                    } else {
-                        "__copyinit__"
-                    };
-                    if let Some(reads) = register(dest)
-                        .and_then(|constructed| self.member_reads(constructed, member))
-                    {
-                        self.visit(&reads);
-                    }
-                    self.visit(&parts);
-                }
-                true
-            }
-            // A call of the destructor the dying value's member table
-            // records, which a drop lowers to, reads as the drop did: the
-            // value's arguments at the struct parameters the destructor
-            // kept.
-            MirInstr::Call {
-                func,
                 args,
                 raises,
                 param_arg_regs,
                 instantiated_args,
                 ..
-            } if let Some(dying) = args
-                .first()
-                .and_then(register)
-                .map(crate::mir::receiver_value_ty)
-                .filter(|dying| {
-                    declarations.struct_member(dying, "__deinit__") == Some(&*func.0)
-                }) =>
-            {
+            } => {
                 let parts = (raises, param_arg_regs, instantiated_args);
-                if !self.member_call(declarations, &func.0, Some(dying), &parts, |own| {
-                    own.is_empty() || instantiated_args.len() >= own.len()
-                }) {
-                    if let Some(reads) = self.member_reads(dying, "__deinit__") {
-                        self.visit(&reads);
-                    }
-                    self.visit(&parts);
-                }
-                true
+                let own_recorded =
+                    |own: &[&ParamDecl]| own.is_empty() || instantiated_args.len() >= own.len();
+                // A call of a method passes its receiver as operand 0.
+                let receiver = args
+                    .first()
+                    .and_then(register)
+                    .map(crate::mir::receiver_value_ty);
+                self.constructor_call(declarations, &func.0, register(dest), &parts, own_recorded)
+                    || self.destructor_call(declarations, &func.0, receiver, &parts, own_recorded)
+                    || (declarations
+                        .function(&func.0)
+                        .is_some_and(crate::mir::passes_receiver)
+                        && self.member_call(declarations, &func.0, receiver, &parts, own_recorded))
             }
             MirInstr::MethodCall {
                 resolved: Some(callee),
@@ -1902,28 +2031,6 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
                 &(raises, param_arg_regs, instantiated_args),
                 |own| own.is_empty() || instantiated_args.len() >= own.len(),
             ),
-            // A call of a method passes its receiver as operand 0.
-            MirInstr::Call {
-                func,
-                args,
-                raises,
-                param_arg_regs,
-                instantiated_args,
-                ..
-            } if declarations
-                .function(&func.0)
-                .is_some_and(crate::mir::passes_receiver) =>
-            {
-                self.member_call(
-                    declarations,
-                    &func.0,
-                    args.first()
-                        .and_then(register)
-                        .map(crate::mir::receiver_value_ty),
-                    &(raises, param_arg_regs, instantiated_args),
-                    |own| own.is_empty() || instantiated_args.len() >= own.len(),
-                )
-            }
             MirInstr::BinOp {
                 resolved: Some(callee),
                 raises,
@@ -1954,6 +2061,67 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
                 )
             }
         }
+    }
+
+    /// Read a call of `callee` as the copy or move it lowers when it is the
+    /// copy or move constructor the member table of `constructed`, its
+    /// result's type, records: the constructed value's arguments at the
+    /// struct parameters the constructor kept ([`Self::member_call`]), or,
+    /// with its removals not at hand, what the member reads and the call's
+    /// own `parts` whole. Returns whether it is one.
+    fn constructor_call<T: Serialize + ?Sized>(
+        &mut self,
+        declarations: &MirDeclarations,
+        callee: &str,
+        constructed: Option<&Ty>,
+        parts: &T,
+        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
+    ) -> bool {
+        if !is_lifecycle_constructor_call(declarations, callee, constructed) {
+            return false;
+        }
+        if !self.member_call(declarations, callee, constructed, parts, own_recorded) {
+            let member = if mojito_symbol::symbol::lifecycle_constructor(callee)
+                .is_some_and(|(_, member)| member == "__moveinit__")
+            {
+                "__moveinit__"
+            } else {
+                "__copyinit__"
+            };
+            if let Some(reads) = constructed.and_then(|ty| self.member_reads(ty, member)) {
+                self.visit(&reads);
+            }
+            self.visit(parts);
+        }
+        true
+    }
+
+    /// Read a call of `callee` as the drop it lowers when it is the
+    /// destructor the member table of `dying`, its receiver's value type,
+    /// records: the value's arguments at the struct parameters the
+    /// destructor kept ([`Self::member_call`]), or, with its removals not
+    /// at hand, what it reads and the call's own `parts` whole. Returns
+    /// whether it is one.
+    fn destructor_call<T: Serialize + ?Sized>(
+        &mut self,
+        declarations: &MirDeclarations,
+        callee: &str,
+        dying: Option<&Ty>,
+        parts: &T,
+        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
+    ) -> bool {
+        let Some(dying) =
+            dying.filter(|dying| declarations.struct_member(dying, "__deinit__") == Some(callee))
+        else {
+            return false;
+        };
+        if !self.member_call(declarations, callee, Some(dying), parts, own_recorded) {
+            if let Some(reads) = self.member_reads(dying, "__deinit__") {
+                self.visit(&reads);
+            }
+            self.visit(parts);
+        }
+        true
     }
 
     /// Read a call of the member `callee` on a value of type `receiver` as

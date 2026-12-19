@@ -38,6 +38,7 @@ pub mod stack_reuse;
 pub mod translation_check;
 pub mod trivial_types;
 pub mod unused_arguments;
+pub mod unused_parameters;
 
 mod symbol_uses;
 

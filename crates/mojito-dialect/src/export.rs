@@ -261,6 +261,39 @@ pub fn export_body(
     export_function(ctx, params, op, block)
 }
 
+/// The instruction the op `op` of the body of `name` stands for, its
+/// expressions into `params`: an op that holds no region and ends no
+/// block, read alone, as [`export_body`] reads it among the body's.
+///
+/// # Errors
+///
+/// An op holding a region or one no instruction stands for, or one whose
+/// values are not named after their registers.
+pub fn export_instruction(
+    ctx: &Context,
+    params: &ExportContext,
+    name: &str,
+    op: Ptr<Operation>,
+) -> Result<MirInstr> {
+    if op.deref(ctx).num_regions() != 0 {
+        return input_err_noloc!(
+            "a `{}` of `{name}` holds regions, which no lone instruction does",
+            Operation::get_opid(op, ctx)
+        );
+    }
+    let mut export = BodyExport {
+        ctx,
+        params,
+        name,
+        reg_types: HashMap::new(),
+        spans: SpanTable::default(),
+    };
+    let results: Vec<Value> = op.deref(ctx).results().collect();
+    let spans = vec![None; results.len()];
+    let results = export.define_spans(&results, spans)?;
+    export.family_instruction(op, &results)
+}
+
 /// Export each item of `module`, in its order, its expressions into
 /// `params`, handing each to `each` as it is made, so no whole program
 /// need be held.
@@ -843,6 +876,13 @@ impl BodyExport<'_> {
         if let Some(try_op) = Operation::get_op::<TryOp>(op, ctx) {
             return self.try_instruction(try_op, results);
         }
+        self.family_instruction(op, &results)
+    }
+
+    /// The instruction `op`, which holds no region, stands for, with
+    /// `results`: the one its family reads it as.
+    fn family_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<MirInstr> {
+        let ctx = self.ctx;
         let families: [FamilyExport<'_>; 11] = [
             Self::foreign_instruction,
             Self::call_instruction,
@@ -857,7 +897,7 @@ impl BodyExport<'_> {
             Self::simd_instruction,
         ];
         for family in families {
-            if let Some(instruction) = family(self, op, &results)? {
+            if let Some(instruction) = family(self, op, results)? {
                 return Ok(instruction);
             }
         }
