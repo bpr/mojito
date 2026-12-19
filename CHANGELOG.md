@@ -42,6 +42,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- At `-O0`, `run --vm-input dialects` now imports a `+` over a
+  `FloatLiteral`, such as `+2.5`: MIR lowers it to the literal itself, as
+  the pin types it, instead of a run-time `unary pos` that only the
+  pre-elaboration fold removed and that no `pop` op stands for (R3337).
+
 - An inlined body whose raise an earlier splice placed inside a nested
   inlined scope, such as `StringSpan.__getitem__(grapheme=)` spliced
   through an `@inline(.always)` caller, now leaves that scope by a flag

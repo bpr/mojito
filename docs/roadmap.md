@@ -1306,25 +1306,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3337 At `-O0`, a `+` over a `FloatLiteral` reaches the dialects
-  as a run-time `unary pos`, which has no `pop` op**
-
-  MIR lowers `+2.5` to a `unary { op: pos }` of the literal's constant,
-  and only the pre-elaboration fold (`mir::fold`) removes it, so at `-O0`
-  the dialects' import refuses the program ("`unary +` has no `pop` op",
-  `crates/mojito-dialect/src/import.rs`).
-  - Upstream's `FloatLiteral.__pos__` is a compile-time method over a
-    `!pop.float_literal`, so `+2.5` is a constant before elaboration; no
-    run-time op stands for it.
-  - Lever: fold a `+` over a numeric literal where MIR lowers it, so no
-    `unary pos` survives at any level.
-  - Probe: `MOJITO_PRE_ELABORATION=0 mojito run --vm-input dialects
-    assets/ok/unary_plus.mojo` prints as `--vm-input mir` does.
-  - Probe: `assets/ok/literal_unary_dunders.mojo` (`+2.5`), the same way.
-  - Found landing R3335 (2026-12-19).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3338 At `-O0`, the elaborator over the dialects cannot close a
   `Pointer`'s `address_space` in `unsafe_address_space_cast`**
 

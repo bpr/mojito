@@ -775,6 +775,12 @@ impl<'a> Flatten<'a> {
         }
         self.bind_call_operands(node, 0, &[value], &[]);
         let ra = self.lower_operator_operand(node, value);
+        // A `+x` no dunder contracted is over a numeric literal, which the
+        // check typed as the literal itself, as the pin's `+2.5` is: no
+        // operation stands for it.
+        if op == PrefixOp::Pos {
+            return ra;
+        }
         let d = self.fresh(node.location(), None);
         let raises = self.call_raises(node, node.raises());
         self.emit(MirInstr::UnOp {
