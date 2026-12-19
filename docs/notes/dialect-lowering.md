@@ -329,19 +329,23 @@ production, and R3257 (W1.33) deletes the other.
 
 ## Exit criteria
 
-Step 3 is done when 1, 2, 4, and 5 hold. Criterion 3 stays recorded as unmet:
-R3251 (W1.27) judged it at the same limits once the elaborator handed the
-lowering its module, and its time half is still not met (§What R3251
-measured). Step 5 comes next, not step 4, and needs none of these to start.
-The criteria:
+Step 3 is done when 1, 2, 4, and 5 hold. Criterion 3 is a measurement, not a
+gate (the owner's decision, 2026-12-18): its limits were chosen, not derived,
+and a structure that follows upstream lands whatever it costs in time. A
+cost is filed as an optimization entry, never as a Depends of a structural
+slice. Only a slowdown of several times is a problem to stop for. R3251
+(W1.27) recorded it once the elaborator handed the lowering its module
+(§What R3251 measured). Step 5 comes next, not step 4, and needs none of
+these to start. The criteria:
 
 1. every `assets/ok` fixture with a parity row lowers through the dialect
    pipeline with no named refusal and passes the legality check;
 2. each one's native run through the dialect path matches its parity row;
-3. lowering through the dialects stays below 1.20 time and 1.30 peak
-   memory of the MIR-to-LLVM lowering, on the focused lane and on the
-   corpus aggregate (measured without the import 2026-12-18, met for
-   memory and not for time: §What R3251 measured);
+3. the time and peak memory of lowering through the dialects, against the
+   MIR-to-LLVM lowering, are recorded on the focused lane and on the corpus
+   aggregate, beside the whole paths (recorded 2026-12-18 without the
+   import: §What R3251 measured). The 1.20 and 1.30 it was first judged at
+   are targets for the optimization entries, not a gate;
 4. the default build is unchanged;
 5. the definition-generator decision is recorded below (recorded
    2026-12-17: not yet, §Definition generator).
@@ -1482,9 +1486,10 @@ Exit criterion 3 is **not met**. Without the import, the lowering's time
 is 1.60 on the focused lane and 1.65 on the corpus lane, where the limit is
 1.20; its heap is met on both, at 0.07. The whole paths, from the
 drop-elaborated program both share, are within both limits on both lanes'
-aggregates: 0.80 and 1.01 in time, 0.48 and 0.48 in heap. The criterion
-stands as written, so R3255 (W1.31) waits on R3328 and R3329, which own
-the time left, and on R3330, which owns the one refusal.
+aggregates: 0.80 and 1.01 in time, 0.48 and 0.48 in heap. The owner then
+made criterion 3 a measurement (§Exit criteria): R3328 and R3329 own the
+time left as optimizations, and R3255 (W1.31) waits only on R3330, which
+owns the one refusal.
 
 ### Reproducing
 

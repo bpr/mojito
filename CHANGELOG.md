@@ -13,8 +13,8 @@ to evolve under the `0.x` compatibility rules.
   MIR-to-LLVM lowering's time on the compile benchmarks and 1.65 over the
   corpus, within the heap limit. The whole path from the drop-elaborated
   program, elaborator included, is faster than the MIR path's on the
-  benchmarks and level over the corpus. The dialect path stays out of
-  production until R3328 and R3329 remove the two causes found, and
+  benchmarks and level over the corpus. The two causes found are
+  optimizations (R3328, R3329), not a gate on production, and
   `scripts/bench-pliron-dialect` now records both windows. One program
   the dialect path refuses is filed as R3330 (R3251).
 

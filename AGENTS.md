@@ -148,6 +148,10 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
   Mojo cannot be done now, stage it: a plan's slices must each move Mojito
   closer to Mojo, and any gap left behind is filed as a divergence on
   `docs/roadmap.md`.
+- A performance limit never gates a slice that moves Mojito toward Mojo's
+  structure. Measure and record the cost, and file what is worth winning
+  back as an optimization entry, never as a Depends of a structural slice.
+  Only a slowdown of several times is a reason to stop and ask the owner.
 - Order items public-first, strictly. Rust ignores item order, but readers should
   not: put every public item at the top so a top-down read shows what the file
   exports. Layout within a file: module docs and `use`/`mod` imports; then public

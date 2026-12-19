@@ -1284,8 +1284,9 @@ imported from MIR. The design, the decisions, and one table per stage are in
 entry names its slice there.
 
 - Stage W1 has the elaborator hand the lowering `kgen.func` ops. The import
-  of concrete bodies ended at R3250. Step 3's time limit is still not met
-  without it (R3251), and R3328 and R3329 own what is left.
+  of concrete bodies ended at R3250. R3251 recorded step 3's measurement
+  without it. Its limits are not a gate (the owner, 2026-12-18), and
+  R3328 and R3329 own what is left as optimizations.
 - W2 moves the passes over generators, W3 ownership and drops, and W4 the
   lowering of the checked program. W5 alone needs a Pliron bytecode.
 - A slice ports one pass or construct and moves the import above it, so the
@@ -1428,8 +1429,8 @@ track.
   - Compile-time evaluation runs `Canonicalizer`, `SROA`, `Mem2Reg`, and
     `CSE` over a fragment upstream at `-O0` (`Elaborator.cpp`,
     `compileIfNecessary`). Say whether Mojito should.
-  - Done when the chosen fixtures print and trap alike and `run` takes at
-    most 1.10 times as long as today.
+  - Done when the chosen fixtures print and trap alike. Record `run`'s time
+    against today's; it is not a gate.
   - Depends on R3250 (W1.26), R3253 (W1.29).
   - Model: Fable, Planned.
 
@@ -1439,11 +1440,9 @@ track.
   Slice W1.31 of `docs/pliron-backend-pivot-plan.md`.
   - Make `NativeLowering::Dialects` the default of `compile` and `run
     --backend pliron`.
-  - An unmet criterion 3 blocks this on purpose. The MIR lowering stays in
-    production until it is met.
   - Done when the parity manifest's fixtures run as their rows pin by
     default.
-  - Depends on R3251 (W1.27), R3328, R3329, R3330.
+  - Depends on R3251 (W1.27), R3330.
   - Model: Opus, Not Planned.
 
 - [ ] **R3256 The default build runs MIR, so the dialects cannot become the

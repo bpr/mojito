@@ -34,7 +34,7 @@ roadmap's `waist` track. The three questions that plan had to answer:
 | Question | Answer |
 |---|---|
 | Which stage ends the import from MIR? | **W1.** At R3250 (W1.26) the elaborator hands the lowering `kgen.func` ops and no concrete body is imported. Generators are still imported, once per template, until W4 builds them from the checked program. |
-| Is exit criterion 3 of `docs/notes/dialect-lowering.md` judged before that? | **No.** It stays recorded as unmet, and R3251 (W1.27) judged it at the same limits: still not met in time (R3328, R3329). |
+| Is exit criterion 3 of `docs/notes/dialect-lowering.md` judged before that? | **No.** R3251 (W1.27) recorded it after: 1.60 to 1.65 in time, under in heap, and the whole paths under in both. The owner made it a measurement, not a gate (2026-12-18); R3328 and R3329 are optimizations. |
 | Which stages need a Pliron bytecode, step 4? | **W5 alone.** Step 4 therefore runs after W4. |
 
 Pliron is capable enough to become Mojito's required IR framework
@@ -328,8 +328,11 @@ the back of the pipeline to the front.
      generators (54,200 instructions, 171 ms to import), 1,905 raw instances
      (178,802, 191 ms), and 430 final functions (162,565).
    - What `mono` decides without reading a body is shared by both.
-5. **Exit criterion 3 is carried to R3251 (W1.27)** at its limits, 1.20 in time
-   and 1.30 in heap. Step 3 closes on its other criteria.
+5. **Exit criterion 3 is a measurement, not a gate** (the owner's decision,
+   2026-12-18). Its limits, 1.20 in time and 1.30 in heap, were chosen, not
+   derived. R3251 (W1.27) records it, and a cost it finds is an optimization
+   entry, never a Depends of a structural slice. Only a slowdown of several
+   times stops a stage. Step 3 closes on its other criteria.
 6. **Two new crate edges, approved by the owner on 2026-12-17**, as `AGENTS.md`
    asks of a new one: `mojito-native` to `mojito-dialect` (R3241, W1.17) and
    `mojito-vm` to `mojito-dialect` (R3252, W1.28). Both point up the crate list,
@@ -389,8 +392,8 @@ at `O0` from both native paths over the chosen fixtures.
 | W1.27 | R3251 (landed 2026-12-18) | Judge criterion 3 at 1.20 and 1.30, and record the whole paths beside it. Landed as: not met in time. The lowering is 1.60 of the MIR lowering's time on the focused lane and 1.65 on the corpus lane, and 0.07 of its heap on both; the whole paths from the drop-elaborated program are 0.80 and 1.01 in time and 0.48 in heap. `examples/pliron_dialect.rs` times both windows, the passes outside the lowering's (`finish_staged_program`, `lower_finished_to_llvm`), and counts the process's heap, both elaborators' thread included. The causes are R3328 (`place_for_lowering` over every raw instance, 0.27 on ×16 and 0.48 on the corpus), R3329 (the elaborator's ops scattered through the arena, about 0.20 on ×16), and the one fixture the lowering refuses, R3330 ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), "What R3251 measured"). | Both lanes recorded. Met, or each cause left is a Depends of W1.31. | W1.1, W1.26 |
 | W1.28 | R3252 | The VM loads a `kgen.func` with no region, as upstream's `FunctionIRBytecode::compile` does. Adds the edge `mojito-vm -> mojito-dialect`. | `Op` streams equal the MIR loader's. | none |
 | W1.29 | R3253 | Its regions and vectors. | `Op` streams equal over the chosen fixtures. | W1.28 |
-| W1.30 | R3254 | `run` and compile-time fragments load dialect bodies, behind the feature. | Same output and traps. `run` within 1.10 of today's time. | W1.26, W1.29 |
-| W1.31 | R3255 | The dialect path becomes native production. | Parity through it, with criterion 3 met. | W1.27, and R3328, R3329, and R3330 |
+| W1.30 | R3254 | `run` and compile-time fragments load dialect bodies, behind the feature. | Same output and traps. `run`'s time against today's is recorded. | W1.26, W1.29 |
+| W1.31 | R3255 | The dialect path becomes native production. | Parity through it. | W1.27, and R3330 |
 | W1.32 | R3256 | `pliron` becomes required and `run` uses the dialect path. The commitment point. | The default build has `pliron` and no LLVM. | W1.30, W1.31; waits on the owner's approval of `pliron` as a required dependency of the default build |
 | W1.33 | R3257 | Delete the MIR-to-LLVM lowering, the MIR post-elaboration driver, `mono`'s work on bodies, and the VM's MIR loader. | None has a caller. Function passes stay for W2. | W1.32 |
 
@@ -1146,7 +1149,7 @@ A7's conditions stand, read against the dialects:
 | Framework introspection gaps | a closed inventory cannot be read back from the framework | A1 found no public enumeration of a dialect's operations at the pin, and a string printer its parser cannot read back. Both are worked around; the enumeration is merged upstream (pliron#331). |
 | Op arena doubling | a module passes 262,144 ops | Pliron's op arena doubles there and never shrinks. `trait_defaults` ×16 peaks at 255,909 live ops after `lower-global-pop-to-llvm`, with the import above the inliner as before it; the inliner's own peak is 223,703 (R3237, W1.13). Raw instances hold more once the elaborator moves. Both inliner copies now erase each function their walk left dead, as upstream's `AutomaticInline` does (R3310); dropping dead instances before inlining is the elaborator's work (W1.17 on). |
 | Two copies of a pass | a fix lands in one | From R3227 (W1.3) to R3263 (W2.6) a fix goes in both, and the cases both run catch a miss. |
-| Criterion 3 still unmet without the import | R3251 (W1.27) measures over 1.20 or 1.30 | Fired: R3251 measured 1.60 in time on the focused lane and 1.65 on the corpus lane, met in heap. R3255 (W1.31) waits on R3328 and R3329, and the MIR path stays in production. Less `place_for_lowering` the corpus lane is at 1.17 ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), "What R3251 measured"). |
+| Criterion 3 still unmet without the import | R3251 (W1.27) measures over 1.20 or 1.30 | Fired: R3251 measured 1.60 in time on the focused lane and 1.65 on the corpus lane, met in heap. The owner made the criterion a measurement (decision 5), so R3255 (W1.31) waits only on R3330's refusal, and R3328 and R3329 are optimizations. Less `place_for_lowering` the corpus lane is at 1.17 ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), "What R3251 measured"). |
 | False Mojo analogy | architecture expands toward GPU goals ahead of their schedule | scope goals explicitly; add hardware dialects only behind demonstrated programs and funding. |
 
 ## Rejected alternatives
