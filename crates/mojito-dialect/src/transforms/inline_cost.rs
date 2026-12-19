@@ -1,6 +1,7 @@
-//! The inliner's price of a callee over a `kgen.func`: upstream's
-//! `KGEN::getNumOperations` (`InliningUtils.cpp`), calibrated against the
-//! pin as MIR's `inline_cost` is.
+//! The inliners' price of a callee over a `kgen.func` or a
+//! `kgen.generator`: upstream's `KGEN::getNumOperations`
+//! (`InliningUtils.cpp`), calibrated against the pin as MIR's
+//! `inline_cost` is.
 //!
 //! It walks the ops MIR's price walks the instructions of, and asks
 //! `mojito_mir::mir::inline_cost` what MIR's asks, so a function costs here
@@ -22,9 +23,15 @@
 //! - an owned temporary is the source of a pointer conversion an owned
 //!   operand of a call is.
 //!
-//! The price is the elaborated one, which `automatic-inline` reads. A
-//! `kgen.generator` is refused: the price `inline-parametric` reads of a
-//! body before elaboration is not ported.
+//! A `kgen.func` is priced elaborated, as `automatic-inline` reads it, and
+//! a `kgen.generator` before elaboration, as `inline-parametric` reads it,
+//! upstream's `AutomaticInline` meeting only the one and
+//! `InlineParametric` only the other. Before elaboration a body returning a
+//! value costs one less, a `kgen.param_assert` on a condition still naming
+//! a parameter one, and a register-passable owned operand its temporary.
+//! A generator's call through a witness or a method is read as the MIR
+//! instruction it stands for. The bodies spliced into a generator in the
+//! same run are not yet priced, as no pass over generators splices.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -42,16 +49,17 @@ use pliron::value::Value;
 use mojito_mir::mir::inline_cost::{
     COMPTIME_FOR_ITERATIONS, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST, NULL_REFERENCE,
     RAISING_CALL_COST, TRY_COST, constant_key, empty_reference_array, exits_cost, is_address,
-    owned_temporary_cost, struct_create_cost,
+    open_condition, owned_temporary_cost, returns_value, struct_create_cost, verifier_assert,
 };
 use mojito_mir::mir::{
-    Signature as MirSignature, owned_operand_positions, owned_signature_operand_positions,
+    MirInstr, Signature as MirSignature, owned_operand_positions,
+    owned_signature_operand_positions, typed_owned_operands,
 };
 use mojito_types::types::Ty;
 
 use super::callees::Callees;
 use super::trivial_types::TrivialTypes;
-use crate::export::value_register;
+use crate::export::{export_instruction, value_register};
 use crate::hlcf::interfaces::parent_node;
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
@@ -62,7 +70,7 @@ use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_constant};
-use crate::kgen::ops::{FuncOp, Signature};
+use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::ops::{ErrorReturnOp, TryOp};
 use crate::lit::pointer::RefToPointerOp;
@@ -77,25 +85,28 @@ use crate::pop::memory::{
 };
 use crate::rewriter::{error_slots, operands, region_block, results};
 
-/// The cost of the `kgen.func` `function`, as MIR's `inline_cost` prices
-/// its body once elaborated: what its ops cost, each reached `continue`,
-/// and its exits ([`exits_cost`]).
+/// The cost of the `kgen.func` or `kgen.generator` `function`, as MIR's
+/// `inline_cost` prices its body.
+///
+/// A `kgen.func` is priced once elaborated and a `kgen.generator` before
+/// elaboration: what its ops cost, each reached `continue`, and its exits
+/// ([`exits_cost`]), less one for a generator returning a value
+/// ([`returns_value`]).
 ///
 /// # Errors
 ///
-/// A `kgen.generator`, a function the module's callees do not declare, a
-/// call through a witness or a method, and a type or constant export
-/// refuses.
+/// An op that is no function op, a function the module's callees do not
+/// declare, a call op no MIR instruction stands for, and a type or
+/// constant export refuses.
 pub fn inline_cost(
     ctx: &Context,
     function: Ptr<Operation>,
     types: &TrivialTypes,
     callees: &Callees,
 ) -> Result<usize> {
-    if Operation::get_op::<FuncOp>(function, ctx).is_none() {
-        return input_err_noloc!(
-            "the price of a body before elaboration, a `kgen.generator`'s, is not ported"
-        );
+    let elaborated = Operation::is_op::<FuncOp>(function, ctx);
+    if !elaborated && !Operation::is_op::<GeneratorOp>(function, ctx) {
+        return input_err_noloc!("a price is a `kgen.func`'s or a `kgen.generator`'s");
     }
     let symbol = Signature::of(ctx, function)?.symbol;
     let Some(callee) = callees.callee(ctx, &symbol)? else {
@@ -107,6 +118,8 @@ pub fn inline_cost(
         ctx,
         types,
         callees,
+        symbol: &symbol,
+        elaborated,
         exported: RefCell::default(),
     };
     let facts = pricing.body_facts(function, body)?;
@@ -118,7 +131,8 @@ pub fn inline_cost(
         back_edges: 0,
     };
     walk.region(body);
-    Ok(pricing.block_cost(body, &facts, &mut BTreeSet::new())?
+    let value_offset = usize::from(!elaborated && returns_value(signature));
+    Ok((pricing.block_cost(body, &facts, &mut BTreeSet::new())?
         + walk.back_edges
         + exits_cost(
             signature.raises(),
@@ -126,6 +140,7 @@ pub fn inline_cost(
             error_returns,
             single_raise_exits(ctx, body),
         ))
+    .saturating_sub(value_offset))
 }
 
 /// What the price reads of the module beside the body.
@@ -133,6 +148,10 @@ struct Pricing<'a> {
     ctx: &'a Context,
     types: &'a TrivialTypes,
     callees: &'a Callees,
+    /// The priced function's symbol.
+    symbol: &'a str,
+    /// Whether the body is a `kgen.func`'s, priced once elaborated.
+    elaborated: bool,
     /// Each type exported so far.
     exported: RefCell<HashMap<TypeHandle, Ty>>,
 }
@@ -222,10 +241,11 @@ impl Pricing<'_> {
             || Operation::is_op::<PointerConvertOp>(op, ctx)
             || Operation::is_op::<RefToPointerOp>(op, ctx)
             || Operation::is_op::<PointerBitcastOp>(op, ctx)
-            || Operation::is_op::<ParamAssertOp>(op, ctx)
             || Operation::is_op::<MatchOp>(op, ctx)
         {
             0
+        } else if Operation::is_op::<ParamAssertOp>(op, ctx) {
+            usize::from(!self.elaborated && self.open_assert(op)?)
         } else if Operation::is_op::<ComptimeIfOp>(op, ctx) {
             1 + (0..op.deref(ctx).num_regions())
                 .map(|index| arm_exit_cost(ctx, region_block(ctx, op, index)))
@@ -302,15 +322,27 @@ impl Pricing<'_> {
         RAISING_CALL_COST + usize::from(read)
     }
 
+    /// Whether the `kgen.param_assert` `op` costs one before elaboration:
+    /// its condition still names a parameter ([`open_condition`]), and it
+    /// stands for no `pop` operation's verifier ([`verifier_assert`]).
+    fn open_assert(&self, op: Ptr<Operation>) -> Result<bool> {
+        let instruction = export_instruction(self.ctx, self.types.params(), self.symbol, op)?;
+        let MirInstr::ComptimeAssert { value, message, .. } = instruction else {
+            return input_err_noloc!("a `kgen.param_assert` stands for a `comptime assert`");
+        };
+        Ok(open_condition(&value) && !verifier_assert(message.as_ref()))
+    }
+
     /// What the temporaries upstream's caller materializes for the owned
-    /// operands of `op` cost.
+    /// operands of `op` cost: nothing for a register-passable one once
+    /// elaborated, which `LowerArgConventions` passes as the value.
     fn owned_temporaries_cost(&self, op: Ptr<Operation>, facts: &BodyFacts) -> Result<usize> {
         let mut cost = 0;
         for operand in self.owned_operands(op)? {
             let ty = self.export(operand.get_type(self.ctx))?;
             cost += owned_temporary_cost(
                 Some(&ty),
-                self.types.declarations().register_passable(&ty),
+                self.elaborated && self.types.declarations().register_passable(&ty),
                 facts.in_place.contains(&operand),
             );
         }
@@ -319,7 +351,9 @@ impl Pricing<'_> {
 
     /// Each operand the call `op` passes to an owned (`var`) parameter,
     /// receiver, or keyword collector, as `mir::owned_operands` reads its
-    /// MIR call; none for any other op.
+    /// MIR call; none for any other op. A call through a witness or a
+    /// method, which only a generator holds, is read as the MIR instruction
+    /// it stands for ([`Self::exported_owned_operands`]).
     fn owned_operands(&self, op: Ptr<Operation>) -> Result<Vec<Value>> {
         let ctx = self.ctx;
         let dynamic = Operation::get_op_dyn(op, ctx);
@@ -334,11 +368,20 @@ impl Pricing<'_> {
             let Some(callee) = call.callee(ctx) else {
                 return Ok(Vec::new());
             };
-            let Some(callee) = self.callees.callee(ctx, &callee.symbol)? else {
-                return Ok(Vec::new());
-            };
             let spread = call.gap(ctx).and_then(|gap| spread_position(&gap.spread));
-            owned_operand_positions(&callee.declaration, arguments.len(), spread)
+            match self.callees.callee(ctx, &callee.symbol)? {
+                Some(callee) => {
+                    owned_operand_positions(&callee.declaration, arguments.len(), spread)
+                }
+                // A package callee, which a generator's module holds no op
+                // for, is declared beside the program's own.
+                None => match self.types.declarations().function(&callee.symbol) {
+                    Some(declaration) => {
+                        owned_operand_positions(declaration, arguments.len(), spread)
+                    }
+                    None => return Ok(Vec::new()),
+                },
+            }
         } else if let Some(call) = Operation::get_op::<CallIndirectOp>(op, ctx) {
             let contract = match call.gap(ctx).map(|gap| gap.instantiated_contract) {
                 Some(OptionalType::Some(ty)) => ty,
@@ -349,15 +392,33 @@ impl Pricing<'_> {
             };
             owned_signature_operand_positions(&self.export(contract)?, arguments.len())
         } else {
-            return input_err_noloc!(
-                "the price of a call through a witness or a method is not ported: a concrete \
-                 program calls a function or a value"
-            );
+            return self.exported_owned_operands(op);
         };
         Ok(positions
             .into_iter()
             .filter_map(|position| arguments.get(position).copied())
             .collect())
+    }
+
+    /// [`Self::owned_operands`] of the call `op` read as the MIR
+    /// instruction it stands for, its operands typed by their exported
+    /// types ([`typed_owned_operands`]).
+    fn exported_owned_operands(&self, op: Ptr<Operation>) -> Result<Vec<Value>> {
+        let ctx = self.ctx;
+        let instruction = export_instruction(ctx, self.types.params(), self.symbol, op)?;
+        let mut values = HashMap::new();
+        let mut reg_types = HashMap::new();
+        for operand in operands(ctx, op) {
+            let reg = value_register(ctx, operand)?;
+            reg_types.insert(reg, self.export(operand.get_type(ctx))?);
+            values.insert(reg, operand);
+        }
+        Ok(
+            typed_owned_operands(&instruction, &reg_types, self.types.declarations())
+                .into_iter()
+                .filter_map(|reg| values.get(&reg.0).copied())
+                .collect(),
+        )
     }
 
     /// What the price reads of `function`'s body `body` beside its ops.

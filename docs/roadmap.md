@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3347**.
+Next free ID: **R3353**.
 
 ## Ordered Work
 
@@ -1243,26 +1243,133 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3260 `inline-parametric` runs on MIR alone**
+- [ ] **R3347 The dialects have no `inline-parametric`, even for a callee
+  that binds nothing**
 
-  Slice W2.3 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `inline_parametric.rs` (`crates/mojito-analysis/src/analysis`):
-    which calls it admits, and the substitution of the callee's parameters,
-    on the splice R3236 (W1.12) ported.
-  - Port the price of a body before elaboration, which
-    `transforms::inline_cost` refuses: the fresh-splice surcharge,
-    `open_condition` and `closed_condition`, `untouched_slots`,
-    `register_results`, `binder_rebinds`, and the value offset
+  Slice W2.3a of `docs/pliron-backend-pivot-plan.md`, slice 2 of the plan
+  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
+  - Add `transforms::inline_parametric` (`InlineParametricPass`, over
+    generators alone, as `remove-unused-params` is), walking the module's
+    generators callees first through `mojito_mir::mir::call_graph`.
+  - Admit as MIR's `Admission::admits` does: never `@no_inline`, a plain
+    `@always_inline` callee below `INLINE_SIZE_BOUND` by the generator
+    price R3260 ported, any other always-inline level at any size.
+  - Splice a direct `kgen.call` of a callee that binds no parameter, its
+    reduced view when it removed arguments, in MIR's `inline_in_block`
+    order, so value names number as MIR's registers do.
+  - After the run, as MIR's `inline_calls` does: erase spliced calls'
+    unused compile-time operands, record the callees, name the spliced
+    lifecycles, call each resolved method, and fold each single-exit scope.
+  - Keep every other call and record why, for the corpus probe.
+  - The harness drops `inline-parametric` from `NOT_PORTED` and adds
+    `PARTIAL`, the importable cases a later slice owns, keyed by slice.
+  - Delete the stale memo lines (29-31) of MIR's pass's module docs.
+  - Done when every importable case whose spliced callees bind nothing and
+    are called directly matches through the dialects, and a corpus probe at
+    `PIPELINE` indices 5 and 14 finds every generator with no kept call
+    spliced as MIR's pass leaves it with no package read.
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3348 The dialects' `inline-parametric` takes only direct calls**
+
+  Slice W2.3b of `docs/pliron-backend-pivot-plan.md`, slice 3 of the plan
+  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
+  - A resolved `mojito.call_method` taking its receiver is tried as the
+    `kgen.call` of its member, receiver first (MIR's `direct_call`).
+  - A `kgen.call_indirect` through a capture-free closure the caller makes
+    is tried as the `kgen.call` of the function it names (MIR's
+    `ClosureWalk` read over ops).
+  - A raising callee called with no raise edge binds the caller's own error
+    slot, as MIR's splice does before elaboration.
+  - A subscript has no op, so MIR's subscript arms have nothing to port.
+  - Done when every importable case that needs no binding matches, and the
+    corpus probe keeps no call but for parameters and fresh splices.
+  - Depends on R3347.
+  - Model: Fable, Planned.
+
+- [ ] **R3349 The dialects' `inline-parametric` cannot bind a callee's own
+  parameters**
+
+  Slice W2.3c of `docs/pliron-backend-pivot-plan.md`, slice 4 of the plan
+  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
+  - Move `Arguments`, `Bound`, `Instantiation`, `instantiated`'s binding
+    half, `SelectedShapes`, and `ClosedProjections` to a new
+    `mojito_mir::mir::instantiation`.
+  - Bind over the cloned generator region as upstream's `AttrTypeReplacer`
+    does, applying `Instantiation`'s per-site methods to every value type,
+    block argument, `TypeAttr`, `ParamAttr`, and index attribute.
+  - Enforce the replacer sites-first over every op kind a generator holds.
+  - Port the binding's reads: `settle_symbolic_cast_pointers`,
+    `record_selecting_bounds`, `forget_spelled_bounds`,
+    `adopt_callee_binders`, `read_binders`, and the returned reference's
+    retyping.
+  - Done when the importable cases whose callees bind their own type or
+    value parameters, with no witness fold or owner, match, such as
+    `generic_type`, `param_arg_read`, and `where_clause_dropped`.
+  - Depends on R3348.
+  - Model: Fable, Planned.
+
+- [ ] **R3350 The dialects' `inline-parametric` prices no fresh splice**
+
+  Slice W2.3d of `docs/pliron-backend-pivot-plan.md`, slice 5 of the plan
+  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
+  - MIR prices a callee its run already spliced into as the pin's uncleaned
+    count: `fresh_surcharge`, `closed_condition` on a spliced
+    `comptime assert`, `untouched_slots`, and `register_results`
     (`inline_parametric/splice.rs`).
-  - The harness lists by name each case with a package callee. R3261 (W2.4)
-    empties the list.
-  - Only 32 of the 108 `tests/mir_passes/inline-parametric` inputs import
-    (R3263's probe). A corpus sweep, as W2.1's row in the plan records,
-    covers the rest.
-  - Done when every importable case with only program callees matches
-    through the dialects, and the sample's generators are spliced as MIR
-    splices them.
-  - Depends on R3259 (W2.2).
+  - The dialects' price has no such record, as no imported module carries
+    one (`MirFunction::fresh_splices` is skipped by serde and refused by the
+    import).
+  - Make `FreshSplice` generic over its register, keep a pass-local table of
+    `FreshSplice<Value>` per generator, and let `transforms::inline_cost`
+    read it.
+  - Move what of `fresh_splice`, `binder_rebinds`, `symbolic_reads`, and
+    `pointer_traffic` reads no `MirBlock` to `mojito_mir::mir::inline_cost`,
+    and port the block walks to ops.
+  - Done when `overwritten_in_both_arms_priced` and the other cases given
+    to this slice match, and the corpus probe keeps no call for a fresh
+    splice.
+  - Depends on R3349.
+  - Model: Fable, Planned.
+
+- [ ] **R3351 The dialects' `inline-parametric` folds no witness or callable
+  binder the binding closes**
+
+  Slice W2.3e of `docs/pliron-backend-pivot-plan.md`, slice 6 of the plan
+  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
+  - Port, as op rewrites over the instance in `instantiated`'s order:
+    `construct_type_parameters`, `fold_destroy_witnesses`,
+    `fold_witnesses` with `witness_instantiation`,
+    `fold_parameter_constants`, and `purge_closed_comptime_arm`.
+  - Bind a callable value binder to the capture-free function its register
+    names (`callable_targets`).
+  - Reuse `transforms::lifecycle_calls` and `transforms::method_calls`, and
+    move the witness selection rule to `mojito-mir`.
+  - Done when `bound_witness`, `construct_type_param`,
+    `lowered_generic_constructor`, `lowered_generic_destroy`,
+    `simd_witness`, `simd_witness_unrecorded`, and
+    `lowered_function_value_arguments` match.
+  - Depends on R3350.
+  - Model: Fable, Planned.
+
+- [ ] **R3352 The dialects' `inline-parametric` cannot bind a callee's owner**
+
+  Slice W2.3f of `docs/pliron-backend-pivot-plan.md`, slice 7 of the plan
+  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
+  - Move `Owner`, `OwnerInstance`, `owner_instance`, `instance`'s owner
+    choice, `owner_binder_arguments`, `without_origins`, and `read_members`
+    to `mojito-mir`.
+  - Bind the owner's binders from the receiver operand's type, the spelled
+    receiver of a `_REMOVED_ARG` clone that removed its receiver, or an
+    initializer's result slot.
+  - Delete the harness's `PARTIAL` list.
+  - Done when all 32 importable `tests/mir_passes/inline-parametric` cases
+    match, and the corpus probe at both indices finds every program
+    generator of every `assets/ok` and `assets/ownership_ok` fixture that
+    imports spliced as MIR's pass leaves it with no package read, with no
+    call kept for want of a port.
+  - Depends on R3351.
   - Model: Fable, Planned.
 
 - [ ] **R3261 The call-graph passes read a package callee's MIR body**
@@ -1271,8 +1378,12 @@ track.
   - Port `Callees` and `Cycles`
     (`crates/mojito-analysis/src/analysis/pre_elaboration.rs`): the body a
     package callee has at each pass index, its cycles, and its memo.
-  - Done when every importable `tests/mir_passes/inline-parametric` case
-    matches with no list left. The inputs the import refuses are R3263's.
+  - No `tests/mir_passes` case reads a package, so the goldens cannot pin
+    this. The corpus does.
+  - Done when, through a probe at the program seam with the package read,
+    the dialects' `remove-unused-params` and `inline-parametric` leave every
+    program generator of every `assets/ok` and `assets/ownership_ok`
+    fixture that imports as MIR's passes leave it.
   - Probe: the dialects' `remove-unused-params`
     (`transforms::remove_unused_params`, R3259) walks a program's own
     generators alone, so a package callee has no removals there.
@@ -1286,7 +1397,7 @@ track.
       `print$REMOVED$ARG`, in 2,117 of 2,120 fixtures. The dialects' pass
       leaves the call as it is.
     - Without the package, both passes agree on every generator.
-  - Depends on R3260 (W2.3).
+  - Depends on R3352 (W2.3f).
   - Model: Fable, Planned.
 
 - [ ] **R3262 The pre-elaboration pipeline runs before the import, so

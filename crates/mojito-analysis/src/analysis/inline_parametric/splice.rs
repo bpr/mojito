@@ -94,8 +94,8 @@ use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::InlineLevel;
 use mojito_mir::mir::inline_cost::{
     COMPTIME_FOR_ITERATIONS, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST, NULL_REFERENCE,
-    RAISING_CALL_COST, TRY_COST, constant_key, empty_reference_array, exits_cost, is_address,
-    owned_temporary_cost, struct_create_cost,
+    RAISING_CALL_COST, TRY_COST, closed_condition, constant_key, empty_reference_array, exits_cost,
+    is_address, open_condition, owned_temporary_cost, struct_create_cost, verifier_assert,
 };
 use mojito_mir::mir::splice::stored_ty;
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
@@ -110,8 +110,8 @@ use mojito_mir::mir::{
 };
 use mojito_types::param_expr::{ParamId, ParamRef};
 use mojito_types::types::{
-    FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, VariantIndex, erase_origins,
-    is_operand_verification_message, is_symbolic, nominal_parts, referenced_binders,
+    FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, VariantIndex, erase_origins, is_symbolic,
+    nominal_parts, referenced_binders,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -2141,37 +2141,6 @@ fn register_results(callee: &MirFunction, out_self: Option<Reg>, facts: &mut Bod
         .filter(|(_, root)| !escaped.contains(root))
         .map(|(reg, _)| reg)
         .collect();
-}
-
-/// Whether the `kgen.param.assert` condition `value` is closed and not
-/// `False`: one upstream's simplifier folds to `True` once the splice
-/// binds its parameters, which stands in the uncleaned splice until the
-/// canonicalizer erases it ([`super::super::canonicalize`]), whether or
-/// not the fold here reached it: a builtin method's application folds to
-/// its body, but one of an ordinary callable
-/// (`_integral_type_of(DType.int) == DType.int`) stays an application
-/// only CTFE evaluates.
-fn closed_condition(value: &Const) -> bool {
-    match value {
-        Const::Bool(holds) => *holds,
-        Const::Param(condition) => condition.is_closed() && condition.as_bool() != Some(false),
-        _ => false,
-    }
-}
-
-/// Whether the `kgen.param.assert` condition `value` still names a
-/// parameter, so no fold reaches it before elaboration and the pin's body
-/// holds it as an operation, cleaned or not (`comptime assert k < 3` and
-/// `comptime assert k < 4` in a generic `M[k]` cost one more than the
-/// first alone).
-fn open_condition(value: &Const) -> bool {
-    matches!(value, Const::Param(condition) if !condition.is_closed())
-}
-
-/// Whether an assertion carrying `message` stands for a `pop` operation's
-/// verifier, no operation at the pin ([`is_operand_verification_message`]).
-fn verifier_assert(message: Option<&Const>) -> bool {
-    matches!(message, Some(Const::Str(message)) if is_operand_verification_message(message))
 }
 
 /// What [`symbolic_reads`] found a body to read.

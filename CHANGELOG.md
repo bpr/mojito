@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The inliners' price of a callee now reads a `kgen.generator` as
+  upstream's `InlineParametric` reads it, before elaboration: a body
+  returning a value costs one less, a `comptime assert` on a condition still
+  naming a parameter one, and an owned register-passable operand its
+  temporary. It agrees with MIR's on every program generator of the corpus
+  at both of the pipeline's `inline-parametric` runs. The pass itself is
+  filed as six slices. No program compiles differently (R3260).
+
 - `remove-unused-params` now runs over a program's `kgen.generator`s as
   upstream's `RemoveUnusedParams` does: callees first, it records each
   generator's unused arguments and parameters, adds its `_REMOVED_ARG`

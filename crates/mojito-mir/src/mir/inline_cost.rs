@@ -2,19 +2,30 @@
 //! or a count: upstream's `getNumOperations`, calibrated against the pin.
 //!
 //! Both copies of the price, MIR's (`mojito_analysis`'s `inline_cost`) and
-//! the dialects' (`transforms::inline_cost` over a `kgen.func`), walk their
-//! own body form and ask these the same questions, so a callee costs the
-//! same on either.
+//! the dialects' (`transforms::inline_cost` over a `kgen.func` or a
+//! `kgen.generator`), walk their own body form and ask these the same
+//! questions, so a callee costs the same on either.
 
-use super::Const;
-use mojito_types::types::{ArraySize, Ty, TyKind, variadic_list_element};
+use super::{Const, Signature};
+use mojito_types::types::{
+    ArraySize, Ty, TyKind, is_operand_verification_message, variadic_list_element,
+};
+
+/// The cost from which a plain `@always_inline` callee keeps its calls
+/// before elaboration: the pin inlines a body of 31 `s += x` statements
+/// over `var s = x` and keeps one of 32, once its pipeline cleaned it.
+///
+/// Upstream's `shouldInline` compares `getNumOperations`, every op of the
+/// generator, against `getInlineThreshold`'s 35 at `-O3`, and this count
+/// leaves out three operations every body holds there.
+pub const INLINE_SIZE_BOUND: usize = 32;
 
 /// The cost from which an undecorated callee keeps its calls.
 ///
 /// Upstream's `shouldInlineCallee` compares `getNumOperations`, every op
 /// of the callee after its nested pipeline, against `getInlineThreshold`'s
 /// 50 at `-O3`, its default level; the price leaves out the three
-/// operations every body holds there, as `INLINE_SIZE_BOUND` does for
+/// operations every body holds there, as [`INLINE_SIZE_BOUND`] does for
 /// `InlineParametric`'s 35.
 pub const AUTOMATIC_INLINE_SIZE_BOUND: usize = 47;
 
@@ -186,6 +197,49 @@ pub fn owned_temporary_cost(ty: Option<&Ty>, register_passable: bool, in_place: 
     } else {
         OWNED_TEMPORARY_COST - usize::from(in_place)
     }
+}
+
+/// Whether a callee of `signature` returns a value, a reference to a
+/// `None` among them, rather than `None` by value.
+///
+/// Before elaboration such a body costs one less: the pin counts `return
+/// x` one below `pass`.
+pub fn returns_value(signature: Signature) -> bool {
+    signature.returns_reference() || !matches!(signature.ret_ty().kind(), TyKind::None)
+}
+
+/// Whether the `kgen.param.assert` condition `value` is closed and not
+/// `False`.
+///
+/// Upstream's simplifier folds such a condition to `True` once the splice
+/// binds its parameters, and the assertion stands in the uncleaned splice
+/// until the canonicalizer erases it, whether or not the fold here reached
+/// it: a builtin method's application folds to its body, but one of an
+/// ordinary callable (`_integral_type_of(DType.int) == DType.int`) stays
+/// an application only CTFE evaluates.
+pub fn closed_condition(value: &Const) -> bool {
+    match value {
+        Const::Bool(holds) => *holds,
+        Const::Param(condition) => condition.is_closed() && condition.as_bool() != Some(false),
+        _ => false,
+    }
+}
+
+/// Whether the `kgen.param.assert` condition `value` still names a
+/// parameter.
+///
+/// No fold reaches such a condition before elaboration, and the pin's body
+/// holds it as an operation, cleaned or not (`comptime assert k < 3` and
+/// `comptime assert k < 4` in a generic `M[k]` cost one more than the
+/// first alone).
+pub fn open_condition(value: &Const) -> bool {
+    matches!(value, Const::Param(condition) if !condition.is_closed())
+}
+
+/// Whether an assertion carrying `message` stands for a `pop` operation's
+/// verifier, no operation at the pin ([`is_operand_verification_message`]).
+pub fn verifier_assert(message: Option<&Const>) -> bool {
+    matches!(message, Some(Const::Str(message)) if is_operand_verification_message(message))
 }
 
 /// What a body's exits cost.

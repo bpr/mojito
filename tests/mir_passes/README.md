@@ -36,11 +36,15 @@ callee (a `print` a case keeps as a call is declared `inline: never`). A
 method is called by a direct `call` of it, receiver first, as the
 elaborator leaves a resolved method call.
 
-Each case of the inliner's directory, `automatic-inline`, is also imported,
-checked to export as it came, and priced function by function on its
-`kgen.func` as MIR prices its body (`dialect_price::<pass>::<case>`,
-`mojito::dialect::transforms::inline_cost`). A case holding a generic body,
-which no concrete program does, is not priced. A case
+Each case of the inliners' directories is also imported, checked to export
+as it came, and priced function by function as MIR prices its body
+(`dialect_price::<pass>::<case>`,
+`mojito::dialect::transforms::inline_cost`): an `automatic-inline` case on
+its `kgen.func`s, elaborated, and an `inline-parametric` case on its
+`kgen.generator`s, before elaboration. An `automatic-inline` case holding a
+generic body, which no concrete program does, is not priced, and an
+`inline-parametric` case `UNIMPORTABLE` lists passes while the import
+refuses it. A case
 pinning the splice of a generic callee, as `ref_result_pointer_binder_inlined`
 does, belongs under `inline-parametric`, whose callee is declared
 `inline: always`, since `automatic-inline` splices concrete bodies alone.

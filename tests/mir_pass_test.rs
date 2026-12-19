@@ -187,8 +187,9 @@ mod dialect {
     const NOT_PORTED: &[&str] = &["elaborate-drops", "inline-parametric", "lower-lit"];
 
     /// The directories whose cases' functions [`price_case`] prices on
-    /// both sides: the inliner's, which prices each callee.
-    const PRICED: &[&str] = &["automatic-inline"];
+    /// both sides: the inliners', which price each callee, elaborated for
+    /// `automatic-inline` and before elaboration for `inline-parametric`.
+    const PRICED: &[&str] = &["automatic-inline", "inline-parametric"];
 
     /// The directories whose cases' generators [`census_case`] reads on
     /// both sides: those of the passes whose input `remove-unused-params`
@@ -327,12 +328,12 @@ mod dialect {
             }
         })];
         for (pass, path) in cases {
-            if PRICED.contains(&pass.as_str()) {
-                let path = path.clone();
+            if PRICED.contains(&pass.as_str()) && !path.with_extension("error").exists() {
+                let (pass, path) = (pass.clone(), path.clone());
                 let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
                 trials.push(Trial::test(
                     format!("dialect_price::{pass}::{stem}"),
-                    move || price_case(&path),
+                    move || price_case(&pass, &path),
                 ));
             }
             if CENSUSED.contains(&pass.as_str()) && !path.with_extension("error").exists() {
@@ -408,28 +409,46 @@ mod dialect {
         Ok(())
     }
 
-    /// Import the case at `path`, a concrete program, check that it exports
-    /// as it came, and price each of its functions on its `kgen.func` as MIR
-    /// prices its body (`transforms::inline_cost`).
-    fn price_case(path: &Path) -> Result<(), Failed> {
-        let name = "automatic-inline";
+    /// Import the case at `path`, the input of the pass `name`, check that it
+    /// exports as it came, and price each of its functions on its op as MIR
+    /// prices its body (`transforms::inline_cost`): on its `kgen.func`,
+    /// elaborated, for `automatic-inline`, and on its `kgen.generator`,
+    /// before elaboration, for `inline-parametric`. A case [`UNIMPORTABLE`]
+    /// lists passes when the import refuses it.
+    fn price_case(name: &str, path: &Path) -> Result<(), Failed> {
         let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
         let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
         let passes = super::case_passes(name, &input, mir_pass)?;
         let program =
             opt(&input, name, &passes[..passes.len() - 1]).map_err(|error| error.to_string())?;
         let lowered = LoweredMir::verified(program).map_err(|findings| findings.join("\n"))?;
+        let elaborated = name == "automatic-inline";
         // A case holding a generic body pins the splice MIR's inliners
         // share on a shape no concrete program holds, which the price of a
         // `kgen.func` never meets.
-        if !is_concrete(&lowered) {
+        if elaborated && !is_concrete(&lowered) {
             return Ok(());
         }
+        let stem = path.file_stem().unwrap().to_string_lossy();
+        let listed = UNIMPORTABLE.contains(&format!("{name}::{stem}").as_str());
         let ctx = &mut Context::new();
         dialect::register(ctx).map_err(|error| report(&error))?;
-        let module =
-            import_concrete_program(ctx, &lowered, &|_| None).map_err(|error| report(&error))?;
-        verify(ctx, module)?;
+        let imported = if elaborated {
+            import_concrete_program(ctx, &lowered, &|_| None)
+        } else {
+            import_program(ctx, &lowered, &|_| None)
+        }
+        .map_err(|error| report(&error))
+        .and_then(|module| verify(ctx, module).map(|()| module));
+        let module = match (imported, listed) {
+            (Ok(_), true) => {
+                return Err(Failed::from(
+                    "the case imports; delete its `UNIMPORTABLE` row",
+                ));
+            }
+            (Err(_), true) => return Ok(()),
+            (imported, false) => imported?,
+        };
         let exported = export_program(ctx, &ExportContext::default(), module, &|_| None)
             .map_err(|error| report(&error))?;
         let mut trimmed = (*lowered).clone();
@@ -442,8 +461,11 @@ mod dialect {
         }
         let mut analyses = AnalysisManager::default();
         let operation = module.get_operation();
-        let types =
-            TrivialTypes::compute(operation, ctx, &mut analyses).map_err(|error| report(&error))?;
+        let types = if elaborated {
+            TrivialTypes::compute(operation, ctx, &mut analyses).map_err(|error| report(&error))?
+        } else {
+            TrivialTypes::new(lowered.declarations.clone())
+        };
         let callees =
             Callees::compute(operation, ctx, &mut analyses).map_err(|error| report(&error))?;
         let mut mismatches = Vec::new();
@@ -458,12 +480,12 @@ mod dialect {
                 .find(|op| {
                     Signature::of(ctx, *op).is_ok_and(|signature| *symbol == signature.symbol)
                 })
-                .ok_or_else(|| format!("`{symbol}` has no `kgen.func`"))?;
+                .ok_or_else(|| format!("`{symbol}` has no function op"))?;
             let on_mir = inline_cost(
                 body,
                 MirSignature::of(lowered.declarations.function(symbol)),
                 &lowered.declarations,
-                true,
+                elaborated,
             );
             let on_dialects = transforms::inline_cost::inline_cost(ctx, function, &types, &callees)
                 .map_err(|error| error.to_string());

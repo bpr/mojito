@@ -82,7 +82,8 @@ use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::InlineLevel;
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
-use mojito_mir::mir::inline_cost::COMPTIME_FOR_ITERATIONS;
+pub use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
+use mojito_mir::mir::inline_cost::{COMPTIME_FOR_ITERATIONS, returns_value};
 use mojito_mir::mir::visit::{
     MutTypeVisitor, ParamArgSite, ParamDeclSite, TySite, walk_function_mut,
 };
@@ -134,14 +135,6 @@ pub const INLINE_PARAMETRIC: CallGraphPass = CallGraphPass {
 pub const fn is_inlined_before_elaboration(declaration: &MirFunctionDeclaration) -> bool {
     declaration.inline.is_always_inline()
 }
-
-/// The [`inline_cost`] from which a plain `@always_inline` callee keeps its
-/// calls: the pin inlines a body of 31 `s += x` statements over `var s =
-/// x` and keeps one of 32, once its pipeline cleaned it. Upstream's
-/// `shouldInline` compares `getNumOperations`, every op of the generator,
-/// against `getInlineThreshold`'s 35 at `-O3`, and this count leaves out
-/// three operations every body holds there.
-pub const INLINE_SIZE_BOUND: usize = 32;
 
 /// The size of `callee`'s finished body as the pin's bound measures it:
 /// upstream's `getNumOperations` over the body its nested pipeline
@@ -1071,10 +1064,10 @@ impl ContinueWalk {
 /// `None` by value, else the wrapper loop's result, a reference to a `None`
 /// among them.
 fn result_of(signature: Signature) -> Returned {
-    if !signature.returns_reference() && matches!(signature.ret_ty().kind(), TyKind::None) {
-        Returned::None
-    } else {
+    if returns_value(signature) {
         Returned::Value
+    } else {
+        Returned::None
     }
 }
 

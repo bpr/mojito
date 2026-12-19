@@ -2911,14 +2911,20 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   it reuses with Pliron's `irbuild::cloning::clone_operation` and asks
   `mojito_mir::mir::read_only_memory::promotable`, as MIR's copy does,
   which constant to make a global. `inline_cost::inline_cost` is the
-  inliner's price of a `kgen.func`, upstream's `getNumOperations` as MIR's
-  `analysis::inline_cost` calibrates it once elaborated; both ask
-  `mojito_mir::mir::inline_cost` (the price constants,
-  `AUTOMATIC_INLINE_SIZE_BOUND`, `constant_key`, `struct_create_cost`,
-  `owned_temporary_cost`, `exits_cost`, and the type predicates) and read a
-  call's owned operands by position through
+  inliners' price of a `kgen.func`, once elaborated, and of a
+  `kgen.generator`, before elaboration, upstream's `getNumOperations` as
+  MIR's `analysis::inline_cost` calibrates it with its `elaborated` flag;
+  both ask `mojito_mir::mir::inline_cost` (the price constants,
+  `AUTOMATIC_INLINE_SIZE_BOUND`, `INLINE_SIZE_BOUND`, `constant_key`,
+  `struct_create_cost`, `owned_temporary_cost`, `exits_cost`,
+  `returns_value`, the `comptime assert` predicates `open_condition`,
+  `closed_condition`, and `verifier_assert`, and the type predicates) and
+  read a call's owned operands by position through
   `mojito_mir::mir::{owned_operand_positions,
-  owned_signature_operand_positions}`, `owned_operands`' rule.
+  owned_signature_operand_positions}`, `owned_operands`' rule, a package
+  callee's by the declarations beside the program's own, and a
+  generator's call through a witness or a method as the MIR instruction it
+  stands for through `mojito_mir::mir::typed_owned_operands`.
   `automatic_inline::{AutomaticInlinePass, AUTOMATIC_INLINE_PIPELINE}` is
   upstream's `AutomaticInline` over the module's `kgen.func` ops, at an
   optimization level (`AutomaticInlinePass::at_level`), keeping the

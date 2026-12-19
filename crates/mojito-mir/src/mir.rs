@@ -82,7 +82,7 @@ pub use call_addresses::{
     receiver_value_ty, requirement_by_address_parameter, requirement_by_address_receiver,
     requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
     spilled_call_operands, spilled_indirect_call_operands, store_owned_in_memory_operands,
-    subscript_operand_parameters, subscript_requirement_operand_parameters,
+    subscript_operand_parameters, subscript_requirement_operand_parameters, typed_owned_operands,
 };
 mod call_operands;
 pub use call_operands::{

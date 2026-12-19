@@ -43,6 +43,7 @@ use mojito_hir::hir::VarId;
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::types::{FuncTy, Ty, TyKind};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::BuildHasher;
 
 /// Whether a `call` of `declaration` passes its receiver as operand 0.
 ///
@@ -1001,11 +1002,26 @@ pub fn owned_operands(
     function: &MirFunction,
     declarations: &MirDeclarations,
 ) -> Vec<Reg> {
+    typed_owned_operands(instruction, &function.reg_types, declarations)
+}
+
+/// [`owned_operands`] of `instruction`, its registers typed by
+/// `reg_types`.
+///
+/// It serves a reader holding the instruction alone: the dialects' price
+/// reads a call op as the MIR instruction it stands for, with its
+/// operands' types.
+#[must_use]
+pub fn typed_owned_operands<S: BuildHasher>(
+    instruction: &MirInstr,
+    reg_types: &HashMap<u32, Ty, S>,
+    declarations: &MirDeclarations,
+) -> Vec<Reg> {
     if crate::mir::call_operands(instruction).is_empty() {
         return Vec::new();
     }
     let callees = Callees::unindexed(declarations);
-    bound_call(instruction, &callees, &function.reg_types)
+    bound_call(instruction, &callees, reg_types)
         .map_or_else(Vec::new, |bound| bound.owned_registers())
 }
 
@@ -1389,10 +1405,10 @@ impl BoundCall<'_> {
 /// bound's ([`callable_bound_requirement`]). Neither reports its callee:
 /// a function value's is passed by value, and a bound's is already its
 /// place's address, formed by lowering.
-fn bound_call<'i>(
+fn bound_call<'i, S: BuildHasher>(
     instruction: &'i MirInstr,
     callees: &Callees<'i>,
-    reg_types: &'i HashMap<u32, Ty>,
+    reg_types: &'i HashMap<u32, Ty, S>,
 ) -> Option<BoundCall<'i>> {
     match instruction {
         MirInstr::Call {
