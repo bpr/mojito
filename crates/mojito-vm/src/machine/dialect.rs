@@ -87,8 +87,10 @@ use mojito_types::mlir::{AtomicOp, SimdReduction};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
+use crate::backend::ConcreteProgram;
 use crate::runtime::RuntimeError;
 
+use super::LoadedFragment;
 use super::load::{
     Binding, BlockId, Body, Elif, LoadedFunction, LoadedProgram, Loader, Op, Raise, RegionOp, Term,
 };
@@ -144,6 +146,7 @@ pub fn compare_loads(
             target: &target,
             structs: &dialect_structs,
         },
+        SourceLocations::Reported,
     )?;
     let funcs = functions(ctx, module).len();
     if funcs != program.functions.len() {
@@ -205,28 +208,66 @@ impl super::VmBackend {
                 target: &target,
                 structs: &structs,
             },
+            SourceLocations::Reported,
         )
         .map_err(unreadable)?;
         let entry = |name: &str| entries.get(name).and_then(|symbol| loaded.index_of(symbol));
         let (toplevel, main) = (entry("__toplevel__"), entry("main"));
         self.run_loaded(&loaded, &structs, toplevel, main)
     }
+
+    /// Load the `kgen.func` ops of `module` in `ctx`, the members of a
+    /// compile-time application's fragment as the elaborator built them,
+    /// whose struct, trait, and function declarations are `declarations`,
+    /// as upstream's interpreter compiles a concrete function before it runs
+    /// it (`FunctionIRBytecode::compile`). A `kgen.source_loc` answers the
+    /// pin's parameter-context placeholder, as MIR's loader answers it in a
+    /// fragment.
+    ///
+    /// # Errors
+    ///
+    /// No target, and a module the loader cannot read.
+    pub fn load_fragment(
+        &self,
+        ctx: &Context,
+        module: ModuleOp,
+        declarations: &MirDeclarations,
+    ) -> Result<ConcreteProgram, RuntimeError> {
+        let target = self.native_target()?;
+        let structs = mojito_mir::mir::struct_field_index(declarations);
+        let program = LoadedProgram::load_module(
+            ctx,
+            module,
+            declarations,
+            LayoutCx {
+                target: &target,
+                structs: &structs,
+            },
+            SourceLocations::Placeholder,
+        )
+        .map_err(|what| RuntimeError::Unsupported(format!("vm: {what}")))?;
+        Ok(ConcreteProgram::loaded_from(
+            declarations,
+            LoadedFragment::new(program, structs),
+        ))
+    }
 }
 
 impl LoadedProgram {
-    /// Load every `kgen.func` of the concrete `module`, whose struct and
-    /// trait declarations are `declarations`, laying registers out by
-    /// `layout`.
-    pub(super) fn load_module(
+    /// Load every `kgen.func` of the concrete `module`, whose declarations
+    /// are `declarations`, laying registers out by `layout`, each
+    /// `kgen.source_loc` answering as `locations` says.
+    fn load_module(
         ctx: &Context,
         module: ModuleOp,
         declarations: &MirDeclarations,
         layout: LayoutCx<'_>,
+        locations: SourceLocations,
     ) -> Result<Self, String> {
         let params = ExportContext::default();
         let bodies = functions(ctx, module)
             .into_iter()
-            .map(|func| FuncBody::of(ctx, &params, func, declarations))
+            .map(|func| FuncBody::of(ctx, &params, func, declarations, locations))
             .collect::<Result<Vec<_>, String>>()?;
         let mut loaded = Self {
             functions: Vec::with_capacity(bodies.len()),
@@ -525,7 +566,7 @@ impl Loader<'_> {
     fn decode_constant_op(
         &self,
         site: &Site<'_>,
-        _: &FuncBody,
+        func: &FuncBody,
         loaded: &LoadedFunction,
     ) -> Result<Option<Op>, String> {
         let (ctx, op) = (site.ctx, site.op);
@@ -543,7 +584,10 @@ impl Loader<'_> {
                 // A `kgen.source_loc` no inliner folded reports where
                 // nothing inlines its function further, as the lowering's
                 // `resolve_source_loc` materializes it.
-                let point = source_loc.reported(site.ctx).value();
+                let point = match func.locations {
+                    SourceLocations::Reported => source_loc.reported(site.ctx).value(),
+                    SourceLocations::Placeholder => mojito_mir::mir::unknown_source_location(),
+                };
                 self.decode_source_location(site.dest()?, &point, loaded)?
             } else {
                 return Ok(None);
@@ -803,6 +847,15 @@ const SHAPE: &str = " holding other operands or results than its op names";
 type Family<'a> =
     fn(&Loader<'a>, &Site<'_>, &FuncBody, &LoadedFunction) -> Result<Option<Op>, String>;
 
+/// What a `kgen.source_loc` the loader meets answers: where it reports, in
+/// a program, or the pin's parameter-context placeholder, in a compile-time
+/// fragment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceLocations {
+    Reported,
+    Placeholder,
+}
+
 /// A `kgen.func` as the loader reads it: its symbol, the register each of
 /// its values is, and what its declaration says of its parameters.
 struct FuncBody {
@@ -817,6 +870,7 @@ struct FuncBody {
     entry_regs: Vec<Reg>,
     error_slot: Option<Reg>,
     bindings: Vec<Binding>,
+    locations: SourceLocations,
 }
 
 impl FuncBody {
@@ -827,6 +881,7 @@ impl FuncBody {
         params: &ExportContext,
         op: Ptr<Operation>,
         declarations: &MirDeclarations,
+        locations: SourceLocations,
     ) -> Result<Self, String> {
         let refused = |error: mojito_dialect::pliron::result::Error| error.disp(ctx).to_string();
         let signature = Signature::of(ctx, op).map_err(refused)?;
@@ -893,6 +948,7 @@ impl FuncBody {
             entry_regs,
             error_slot,
             bindings,
+            locations,
         })
     }
 

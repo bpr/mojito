@@ -1329,7 +1329,10 @@ fn compile_mir_through_dialects(
         program,
         None,
         &options.entries,
-        Some(&options.target),
+        mojito_native::native::elaborate::ElaboratorOptions {
+            target: Some(&options.target),
+            optimize_interpreter: pipeline == ConcretePipeline::Mandatory,
+        },
     )
     .and_then(mojito_native::native::elaborate::Elaborated::whole)?;
     let staged = StagedProgram {

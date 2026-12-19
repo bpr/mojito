@@ -291,7 +291,10 @@ impl CompiledProgram {
                 mir,
                 self.package.as_deref().map(|package| &package.bodies),
                 &crate::mir::entry_roots(mir),
-                self.target.as_ref(),
+                crate::native::elaborate::ElaboratorOptions {
+                    target: self.target.as_ref(),
+                    optimize_interpreter: self.concrete_pipeline() == ConcretePipeline::Mandatory,
+                },
             )
         })
         .and_then(crate::native::elaborate::Elaborated::whole)

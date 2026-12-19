@@ -82,7 +82,15 @@ which keeps each named allocation's name), the rest of the concrete
 pipeline run over the instances by `mojito-dialect`'s
 `transforms::finish::finish_concrete`, the driver the lowering through
 the dialects shares, and the module run by `Backend::run_module`.
-Compile-time fragments still run exported MIR.
+Under the elaborator, a compile-time application's fragment runs the
+elaborator's own instances, as upstream's `compileIfNecessary` compiles a
+concrete function for its interpreter: once every member is built
+(`mono::Blocker::Fragment`), `native::elaborate::fragments` clones them
+into a module of the fragment's declarations
+(`mojito_dialect::import::fragment_module`), types each call by its
+instance, runs upstream's interpreter passes over the clones at `-O0`
+alone (`ElaboratorOptions::optimize_interpreter`), and the VM loads them
+before `lower-arg-conventions` (`Backend::load_fragment`).
 `crates/mojito-runtime` remains the
 independently versioned native C-ABI runtime, depending on nothing above.
 `mojito-checked` also owns the checked declaration metadata MIR carries
@@ -525,8 +533,8 @@ last promoting a slot back where an instance returns the value, as
 inliner bind the callee's `out self` to the caller's storage;
 and a parametric instruction, terminator, or constant reaching it is a
 compiler invariant error, since `verify_concrete` rejects each before a
-program runs. Compile-time evaluation runs concrete fragments the elaborator
-builds (`VmBackend::evaluate`), whose calls the caller half of
+program runs. Compile-time evaluation under `mono` runs concrete fragments
+it builds (`VmBackend::evaluate`), whose calls the caller half of
 `lower-arg-conventions` (`mir::load_register_passable_operands`) loads
 first (`Specializer::verified_fragment`), so a fragment's call passes a
 by-value parameter its value as the program's calls do, and which

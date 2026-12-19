@@ -66,10 +66,7 @@ pub fn finish_concrete(
         eliminate_dead_symbols::PASS_NAME,
         EliminateDeadSymbolsPass::new(roots),
     ));
-    for name in &plan.body {
-        let registered = pass_named(name).ok_or_else(|| FinishError::Unheld(name.to_string()))?;
-        passes.add_pass(Timed(registered.name, (registered.build)(roots)));
-    }
+    add_named(&mut passes, &plan.body, roots)?;
     if plan.optimizing {
         passes.add_pass(timed(
             dead_argument_elimination::PASS_NAME,
@@ -83,6 +80,27 @@ pub fn finish_concrete(
     if plan.optimizing {
         passes.add_pass(timed(translation_check::PASS_NAME, TranslationCheckPass));
     }
+    passes
+        .run(module.get_operation(), ctx, &mut AnalysisManager::default())
+        .map(|_| ())
+        .map_err(FinishError::Failed)
+}
+
+/// Run the passes registered under `names` over `module`, in order, each
+/// timed as [`finish_concrete`] times it, rooted at `roots`.
+///
+/// # Errors
+///
+/// A pass the dialects do not hold, before any pass runs, and the first
+/// refusal of a pass.
+pub fn run_named(
+    ctx: &mut Context,
+    module: ModuleOp,
+    names: &[&str],
+    roots: &[String],
+) -> Result<(), FinishError> {
+    let mut passes = Passes::default();
+    add_named(&mut passes, names, roots)?;
     passes
         .run(module.get_operation(), ctx, &mut AnalysisManager::default())
         .map(|_| ())
@@ -119,3 +137,12 @@ impl Pass for Timed {
 }
 
 impl PassManager for Timed {}
+
+/// Add the passes registered under `names` to `passes`, in order.
+fn add_named(passes: &mut Passes, names: &[&str], roots: &[String]) -> Result<(), FinishError> {
+    for name in names {
+        let registered = pass_named(name).ok_or_else(|| FinishError::Unheld(name.to_string()))?;
+        passes.add_pass(Timed(registered.name, (registered.build)(roots)));
+    }
+    Ok(())
+}

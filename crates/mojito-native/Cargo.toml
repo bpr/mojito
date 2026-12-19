@@ -20,7 +20,7 @@ mojito-types = { path = "../mojito-types" }
 mojito-vm = { path = "../mojito-vm" }
 
 [features]
-dialect = ["dep:mojito-dialect"]
+dialect = ["dep:mojito-dialect", "mojito-vm/dialect"]
 
 [dev-dependencies]
 mojito = { path = "../.." }

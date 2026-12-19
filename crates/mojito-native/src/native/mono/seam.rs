@@ -9,11 +9,13 @@
 //! for every op it processes. A compile-time application a closing meets
 //! runs on `mono`'s evaluator (`demand_application`), over a fragment whose
 //! instances the elaborator builds: in its run ([`Specializer::elaborating`])
-//! a member of the fragment it has not built, or whose body it has not
-//! exported, blocks the closing ([`Blocker`]), as upstream's
-//! `getConcreteFunction` answers null for a callee not built yet and
-//! registers a blocker. The elaborator answers the blocker and closes the
-//! use again ([`Closed::Blocked`]).
+//! a member of the fragment it has not built blocks the closing
+//! ([`Blocker`]), as upstream's `getConcreteFunction` answers null for a
+//! callee not built yet and registers a blocker, and so does a fragment
+//! whose members are all built but not yet loaded, which the elaborator
+//! loads from clones of its own instances, as upstream's interpreter
+//! compiles the concrete functions it runs. The elaborator answers the
+//! blocker and closes the use again ([`Closed::Blocked`]).
 
 use super::gather;
 use super::method_call::ResolvedMethod;
@@ -35,8 +37,8 @@ pub(in crate::native) enum Builder {
     /// materialized on demand.
     #[default]
     Mono,
-    /// The elaborator over the dialects: a member it has not built, or
-    /// whose body it has not exported, blocks the demand ([`Blocker`]).
+    /// The elaborator over the dialects: a member it has not built, or a
+    /// fragment it has not loaded, blocks the demand ([`Blocker`]).
     Elaborator,
 }
 
@@ -46,10 +48,10 @@ pub(in crate::native) enum Builder {
 pub(in crate::native) enum Blocker {
     /// A pending instance a fragment reaches: build it.
     Instance(Box<PendingMember>),
-    /// The instance the elaborator accepted under this name, whose MIR body
-    /// the fragment the VM runs holds: export it
-    /// ([`Specializer::record_body`]).
-    Body(String),
+    /// The fragment of an application whose members the elaborator has
+    /// all built: load it from clones of its accepted instances
+    /// ([`Specializer::record_fragment`]).
+    Fragment(Box<FragmentRequest>),
     /// The instance `instance` the elaborator refused, which the fragment
     /// of the application of `application` reaches: the use is refused.
     Refused {
@@ -66,6 +68,22 @@ pub(in crate::native) struct PendingMember {
     pub(in crate::native) bindings: Bindings,
     /// The instance whose application's fragment reaches it.
     pub(in crate::native) application: String,
+}
+
+/// The fragment a compile-time application runs, every member built
+/// ([`Blocker::Fragment`]).
+pub(in crate::native) struct FragmentRequest {
+    /// The key [`Specializer::record_fragment`] records it under.
+    pub(in crate::native) key: String,
+    /// The instance applied.
+    pub(in crate::native) application: String,
+    /// The template whose instance's use applies it.
+    pub(in crate::native) template: String,
+    /// Each member instance, in closure order.
+    pub(in crate::native) members: Vec<String>,
+    /// The struct, trait, and member function declarations the fragment
+    /// lays its values out and binds its calls by.
+    pub(in crate::native) declarations: MirDeclarations,
 }
 
 /// What binding a direct call came to ([`Specializer::bind_direct_call`]).
@@ -231,13 +249,36 @@ impl Specializer<'_> {
         self.demand_stack.pop();
     }
 
-    /// Record `function`, the MIR body of the instance `name` the
-    /// elaborator accepted, where `mono` records each instance it
-    /// materializes, for the fragments the VM runs to hold.
-    pub(in crate::native) fn record_body(&mut self, name: String, function: MirFunction) {
-        self.output_positions
-            .insert(name.clone(), self.output_functions.len());
-        self.output_functions.push((name, function));
+    /// Record `fragment`, loaded for the application [`Blocker::Fragment`]
+    /// asked it for under `key`, which the application's demand runs once
+    /// closed again.
+    pub(in crate::native) fn record_fragment(&mut self, key: String, fragment: ConcreteProgram) {
+        self.fragments.insert(key.clone(), Rc::new(fragment));
+        self.recorded_fragment = Some(key);
+    }
+
+    /// The fragment of `module`'s `kgen.func` ops in `ctx`, declared by
+    /// `declarations`, as the engine loads it for the application of
+    /// `name`, which a use of an instance of `template` applies.
+    ///
+    /// # Errors
+    ///
+    /// A fragment the engine cannot load.
+    pub(in crate::native) fn load_fragment(
+        &self,
+        ctx: &mojito_dialect::pliron::context::Context,
+        module: mojito_dialect::pliron::builtin::ops::ModuleOp,
+        (template, name): (&str, &str),
+        declarations: &MirDeclarations,
+    ) -> Result<ConcreteProgram, MonoError> {
+        self.vm
+            .load_fragment(ctx, module, declarations)
+            .map_err(|error| {
+                self.error(
+                    Some(template),
+                    format!("compile-time application `{name}` does not load: {error}"),
+                )
+            })
     }
 
     /// The standard output and standard error the compile-time
@@ -376,7 +417,9 @@ impl Specializer<'_> {
     /// `owner` and `types`, the types its body holds, reach
     /// ([`Self::discover_struct_types`]), as `mono` discovers a
     /// materialized instance's structs. A discovery a blocker stopped
-    /// resumes where it stopped when it is closed again.
+    /// resumes where it stopped when it is closed again. The types are
+    /// the instance's for the lifecycle members a fragment holding it
+    /// runs, as `mono` reads a materialized body's.
     ///
     /// # Errors
     ///
@@ -388,16 +431,18 @@ impl Specializer<'_> {
         types: &[Ty],
     ) -> Result<Closed<()>, MonoError> {
         self.closing(|this| {
-            let work = this.discoveries.remove(name).unwrap_or_else(|| {
-                let signature = this.instance_signature(name);
-                (0..signature.slot_count())
-                    .filter_map(|slot| signature.param_ty_with(slot, |_| None))
-                    .chain(signature.declaration().map(|_| signature.ret_ty()))
-                    .chain(signature.error_ty().cloned())
-                    .chain(types.iter().cloned())
-                    .map(|ty| (ty, true))
-                    .collect()
-            });
+            let signature = this.instance_signature(name);
+            let listed: Vec<Ty> = (0..signature.slot_count())
+                .filter_map(|slot| signature.param_ty_with(slot, |_| None))
+                .chain(signature.declaration().map(|_| signature.ret_ty()))
+                .chain(signature.error_ty().cloned())
+                .chain(types.iter().cloned())
+                .collect();
+            let work = this
+                .discoveries
+                .remove(name)
+                .unwrap_or_else(|| listed.iter().map(|ty| (ty.clone(), true)).collect());
+            this.instance_types.insert(name.to_string(), listed);
             this.discover_struct_stack(owner, work)
                 .map_err(|(error, left)| {
                     // The type the blocker stopped is discovered again.
@@ -1442,9 +1487,8 @@ impl Specializer<'_> {
 
     /// The blocker the member at `index` of the fragment of the application
     /// of `application` raises in the elaborator's run: a pending instance
-    /// it has not built, one it refused, and one whose body it has not
-    /// exported. `None` in `mono`'s own run, and for a member the fragment
-    /// can hold.
+    /// it has not built, and one it refused. `None` in `mono`'s own run, and
+    /// for a member the fragment can hold.
     pub(super) fn closure_blocker(&self, application: &str, index: usize) -> Option<Blocker> {
         if self.builder != Builder::Elaborator {
             return None;
@@ -1469,9 +1513,6 @@ impl Specializer<'_> {
                 application: application.to_string(),
                 instance: instance.clone(),
             },
-            InstanceState::Completed if !self.output_positions.contains_key(instance) => {
-                Blocker::Body(instance.clone())
-            }
             InstanceState::Active | InstanceState::Completed => return None,
         })
     }
@@ -1482,7 +1523,8 @@ impl Specializer<'_> {
     pub(super) fn block_on(&mut self, application: &str, blocker: Blocker) -> MonoError {
         let instance = match &blocker {
             Blocker::Instance(member) => self.instance_name(&member.key).to_string(),
-            Blocker::Body(instance) | Blocker::Refused { instance, .. } => instance.clone(),
+            Blocker::Fragment(request) => request.application.clone(),
+            Blocker::Refused { instance, .. } => instance.clone(),
         };
         self.blocked.get_or_insert(blocker);
         self.error(

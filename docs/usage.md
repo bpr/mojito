@@ -176,8 +176,8 @@ first op no pass converts
 `run --vm-input dialects` (default `mir`), in a build with
 `pliron-dialect`, runs the elaborator's `kgen.func` ops on the VM, once
 the rest of the concrete pipeline has run over them, instead of the
-concrete MIR; compile-time applications still run exported MIR either
-way. `--timings` works with every command (the
+concrete MIR, and its compile-time applications run the elaborator's own
+instances, loaded by the VM, instead of `mono`'s concrete MIR fragments. `--timings` works with every command (the
 `elaborate` counters appear only for commands that elaborate, `run` and
 `compile`): it prints one
 `timing\t<phase path>\t<inclusive µs>\t<self µs>\t<count>` record per

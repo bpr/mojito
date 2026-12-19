@@ -535,14 +535,7 @@ impl<'a> GeneratorModule<'a> {
         }
         let block = module.get_body(ctx, 0);
         let mut legalizer = Legaliser::default();
-        for declaration in &declarations.traits {
-            let op = import_trait(ctx, &mut legalizer, declaration)?;
-            op.get_operation().insert_at_back(block, ctx);
-        }
-        for declaration in &declarations.structs {
-            let op = import_struct(ctx, &mut legalizer, declaration)?;
-            op.get_operation().insert_at_back(block, ctx);
-        }
+        declare_types(ctx, block, &mut legalizer, declarations)?;
         let declared: HashMap<&str, &FunctionDeclaration> = declarations
             .functions
             .iter()
@@ -602,6 +595,24 @@ impl<'a> GeneratorModule<'a> {
     }
 }
 
+/// A module holding `declarations`' traits and structs alone.
+///
+/// A compile-time application's fragment clones its members into it, as
+/// upstream's interpreter compiles a concrete function beside the
+/// declarations it reads. Its symbols are legalized apart from every other
+/// module's, so the fragments a compilation builds leave its own module's
+/// names as they are.
+///
+/// # Errors
+///
+/// A declaration that does not import.
+pub fn fragment_module(ctx: &mut Context, declarations: &MirDeclarations) -> Result<ModuleOp> {
+    let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
+    let block = module.get_body(ctx, 0);
+    declare_types(ctx, block, &mut Legaliser::default(), declarations)?;
+    Ok(module)
+}
+
 /// The ops a fragment imported as ([`GeneratorModule::import_ops`]).
 pub struct ImportedOps {
     /// The ops, in the fragment's order.
@@ -643,6 +654,25 @@ pub fn pointer_conversion(ctx: &mut Context, value: Value, ty: TypeHandle) -> Pt
     } else {
         PointerConvertOp::new(ctx, value, ty).get_operation()
     }
+}
+
+/// Declare each of `declarations`' traits, then each of its structs, at
+/// the back of `block`.
+fn declare_types(
+    ctx: &mut Context,
+    block: Ptr<BasicBlock>,
+    legalizer: &mut Legaliser,
+    declarations: &MirDeclarations,
+) -> Result<()> {
+    for declaration in &declarations.traits {
+        let op = import_trait(ctx, legalizer, declaration)?;
+        op.get_operation().insert_at_back(block, ctx);
+    }
+    for declaration in &declarations.structs {
+        let op = import_struct(ctx, legalizer, declaration)?;
+        op.get_operation().insert_at_back(block, ctx);
+    }
+    Ok(())
 }
 
 /// How a program crosses: where `locate` places its spans and call sites,

@@ -51,8 +51,8 @@ use mojito_types::types::{
 use mojito_vm::backend::{Backend, ConcreteProgram};
 #[cfg(feature = "dialect")]
 pub(in crate::native) use seam::{
-    Blocker, ByParts, CallFacts, Closed, Construction, DirectBinding, InitializerSite, NamedValue,
-    StorageCopy, StorageDestroy, calls_operator_method,
+    Blocker, ByParts, CallFacts, Closed, Construction, DirectBinding, FragmentRequest,
+    InitializerSite, NamedValue, StorageCopy, StorageDestroy, calls_operator_method,
 };
 
 /// A concrete program and the concrete identity of every requested public
@@ -567,6 +567,14 @@ pub(in crate::native) struct Specializer<'a> {
     evaluations: HashMap<String, HashMap<Vec<CtValue>, CtValue>>,
     /// The prepared fragment each demanded instance runs in, by its name.
     fragments: HashMap<String, Rc<ConcreteProgram>>,
+    /// The key of the fragment the elaborator loaded last, which the
+    /// demand that asked for it runs whatever structs it declares.
+    #[cfg(feature = "dialect")]
+    recorded_fragment: Option<String>,
+    /// The types each instance the elaborator built holds, its signature's
+    /// first, by its name: where a fragment finds the lifecycle members
+    /// its values run, as `mono` reads them off a materialized body.
+    instance_types: HashMap<String, Vec<Ty>>,
     /// The applications the instances' types and parameter arguments carry
     /// ([`Bindings::applications`]).
     applications: Rc<Applications>,

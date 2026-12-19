@@ -51,12 +51,16 @@
 //! blocks the closing ([`Blocker`]), as upstream's evaluator answers null
 //! and registers a blocker, and the elaborator builds that instance by its
 //! own walk, its own scratch state suspended, then closes the use again, as
-//! upstream revisits a node once its blocker completes. An accepted member
-//! is exported to MIR for the VM (`export_body`), and a member the
+//! upstream revisits a node once its blocker completes. A member the
 //! elaborator refused refuses the use ([`Construct::ApplicationRefused`])
 //! once the rest of the fragment is built. The members are built in the
 //! order `mono` materializes them, so the instances and their names are
-//! `mono`'s.
+//! `mono`'s. Once every member is built, the fragment is loaded from clones
+//! of the accepted instances ([`fragments`]), as upstream's
+//! `compileIfNecessary` compiles a concrete function for its interpreter
+//! (`:70`): each clone typed by its callees' instances, run through the
+//! interpreter's passes at `-O0` ([`ElaboratorOptions::optimize_interpreter`]),
+//! and loaded by the VM before `lower-arg-conventions`.
 //!
 //! A `comptime if` is decided where the walk reaches it, as upstream's
 //! `processComptimeIfOp` (`:1084`) and `mono`'s `select.rs` decide it: the
@@ -296,6 +300,7 @@ use crate::native::mono::{
 };
 
 mod by_parts;
+mod fragments;
 mod function_values;
 mod indirect_calls;
 mod initializers;
@@ -306,6 +311,18 @@ mod unroll;
 /// Where a span is placed, as [`elaborate`] is given it: a function the
 /// elaboration's own thread may call.
 pub type Placing<'a> = dyn Fn(&SourceSpan) -> Option<SourcePoint> + Sync + 'a;
+
+/// What an elaboration is asked to do beside its program, upstream's
+/// `ElaboratorOptions`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ElaboratorOptions<'a> {
+    /// The target values are laid out for.
+    pub target: Option<&'a NativeTarget>,
+    /// Whether each compile-time application's fragment runs the
+    /// interpreter's passes before it loads, as upstream's
+    /// `optimizeInterpreter` (`Pipeline.cpp:139`), set at `-O0` alone.
+    pub optimize_interpreter: bool,
+}
 
 /// The program `elaborate` made of a module of generators.
 pub struct Elaborated {
@@ -488,7 +505,7 @@ impl fmt::Display for Construct {
 
 /// Elaborate the program `generators` holds from `entries`, as
 /// `mono::specialize_importing` elaborates `program`, the MIR it was
-/// imported from, against `package`, laying out for `target`.
+/// imported from, against `package`, as `options` ask.
 ///
 /// `locate` places the spans and call sites of the generators it
 /// imports. With `place`, a reader's placement of a span, each generator
@@ -510,7 +527,7 @@ pub fn elaborate(
     program: &MirProgram,
     package: Option<&PackageBodies>,
     entries: &[String],
-    target: Option<&NativeTarget>,
+    options: ElaboratorOptions<'_>,
 ) -> Result<Elaborated, MonoError> {
     on_elaborator_stack(|| {
         let generators = match place {
@@ -522,7 +539,7 @@ pub fn elaborate(
             function: None,
             construct: format!("the program does not import: {}", error.disp(ctx)),
         })?;
-        elaborate_generators(ctx, &mut generators, program, package, entries, target)
+        elaborate_generators(ctx, &mut generators, program, package, entries, options)
     })
 }
 
@@ -631,9 +648,9 @@ fn elaborate_generators(
     program: &MirProgram,
     package: Option<&PackageBodies>,
     entries: &[String],
-    target: Option<&NativeTarget>,
+    options: ElaboratorOptions<'_>,
 ) -> Result<Elaborated, MonoError> {
-    let mut specializer = Specializer::new(program, target)
+    let mut specializer = Specializer::new(program, options.target)
         .importing(package)
         .elaborating();
     let mut entry_map = HashMap::new();
@@ -647,6 +664,7 @@ fn elaborate_generators(
         accepted: Vec::new(),
         positions: HashMap::new(),
         refusals: Vec::new(),
+        optimize_interpreter: options.optimize_interpreter,
     };
     while let Some((key, bindings)) = specializer.next_pending() {
         build(ctx, &mut specializer, &mut shared, &params, &key, &bindings)?;
@@ -826,6 +844,9 @@ struct Shared<'s, 'g> {
     /// Each construct an instance was refused for, in the order it was
     /// built.
     refusals: Vec<Refusal>,
+    /// Whether a fragment's clones run the interpreter's passes
+    /// ([`ElaboratorOptions::optimize_interpreter`]).
+    optimize_interpreter: bool,
 }
 
 /// One instance being made.
@@ -2731,8 +2752,9 @@ impl Instantiation<'_, '_, '_, '_> {
 
     /// Answer `blocker`: build the pending member of a fragment with this
     /// instance's scratch state suspended, under the demand of the
-    /// application whose fragment it is, or export an accepted member's
-    /// body for the VM; the refusal of a use reaching a refused one.
+    /// application whose fragment it is, or load a fragment whose members
+    /// are all built ([`Self::answer_fragment`]); the refusal of a use
+    /// reaching a refused one.
     fn answer(&mut self, blocker: Blocker) -> Result<Option<(Construct, String)>, MonoError> {
         match blocker {
             Blocker::Instance(member) => {
@@ -2750,24 +2772,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 self.specializer.resume(suspended);
                 built.map(|()| None)
             }
-            Blocker::Body(name) => {
-                let Some(&position) = self.shared.positions.get(&name) else {
-                    return Ok(Some((
-                        Construct::NotAGeneratorOp,
-                        format!("a compile-time application reaches `{name}`, never built"),
-                    )));
-                };
-                match export_body(self.ctx, self.params, self.shared.accepted[position].op) {
-                    Ok((_, function, _)) => {
-                        self.specializer.record_body(name, function);
-                        Ok(None)
-                    }
-                    Err(error) => Ok(Some((
-                        Construct::NotAGeneratorOp,
-                        format!("`{name}` does not export: {}", error.disp(self.ctx)),
-                    ))),
-                }
-            }
+            Blocker::Fragment(request) => self.answer_fragment(*request),
             Blocker::Refused {
                 application,
                 instance,
@@ -2809,50 +2814,17 @@ fn rebuild_module(
     refusals: &mut Vec<Refusal>,
 ) -> Vec<(String, String)> {
     let mut accepted = refuse_callers_of_refused(ctx, accepted, refusals);
-    let declared: HashMap<String, TypeHandle> = accepted
+    let instances: Vec<(String, String, Ptr<Operation>)> = accepted
         .iter()
-        .filter_map(|instance| {
-            Operation::get_op::<FuncOp>(instance.op, ctx)
-                .and_then(|func| func.declared(ctx))
-                .map(|declared| (instance.name.clone(), declared))
+        .map(|instance| {
+            (
+                instance.name.clone(),
+                instance.template.clone(),
+                instance.op,
+            )
         })
         .collect();
-    let types = TrivialTypes::new(MirDeclarations::default());
-    let callees = Callees::default();
-    let constants = |_: &Context, _: Value| None;
-    for instance in &accepted {
-        let adaptor = FoldAdaptor::new(&types, &callees, &constants);
-        let mut rewriter = PatternRewriter::new(ctx, instance.op, adaptor);
-        let ops = nested_ops(ctx, instance.op);
-        for op in &ops {
-            let constructor = constructor(ctx, *op).and_then(|mut member| {
-                member.signature = *declared.get(&member.symbol)?;
-                Some(member)
-            });
-            if constructor.is_some() {
-                set_constructor(ctx, *op, constructor);
-            }
-        }
-        let calls: Vec<CallOp> = ops
-            .into_iter()
-            .filter_map(|op| Operation::get_op::<CallOp>(op, ctx))
-            .collect();
-        for call in calls {
-            let signature = call
-                .callee(ctx)
-                .and_then(|callee| declared.get(&callee.symbol).copied());
-            if let Some(signature) = signature
-                && let Err(error) = pass_result_slot(ctx, &mut rewriter, call, signature)
-            {
-                refusals.push(Refusal {
-                    instance: instance.name.clone(),
-                    template: instance.template.clone(),
-                    construct: Construct::NotAGeneratorOp,
-                    detail: error.disp(ctx).to_string(),
-                });
-            }
-        }
-    }
+    refusals.extend(type_by_instances(ctx, &instances));
     let block = module.get_body(ctx, 0);
     let mut positions = HashMap::new();
     let functions: Vec<Ptr<Operation>> = block
@@ -2897,6 +2869,64 @@ fn rebuild_module(
         }
     }
     instances
+}
+
+/// Type each call `instances` make, and each variant constructor they
+/// name, by the instance it names, as upstream's concretized callee is
+/// typed by its instance: a call of an instance among `instances` takes
+/// the callee's declared type, passing its result slot as the callee
+/// takes it. Each instance is its name, its template, and its op. The
+/// refusal of each call whose result slot does not pass.
+fn type_by_instances(
+    ctx: &mut Context,
+    instances: &[(String, String, Ptr<Operation>)],
+) -> Vec<Refusal> {
+    let declared: HashMap<String, TypeHandle> = instances
+        .iter()
+        .filter_map(|(name, _, op)| {
+            Operation::get_op::<FuncOp>(*op, ctx)
+                .and_then(|func| func.declared(ctx))
+                .map(|declared| (name.clone(), declared))
+        })
+        .collect();
+    let types = TrivialTypes::new(MirDeclarations::default());
+    let callees = Callees::default();
+    let constants = |_: &Context, _: Value| None;
+    let mut refusals = Vec::new();
+    for (name, template, op) in instances {
+        let adaptor = FoldAdaptor::new(&types, &callees, &constants);
+        let mut rewriter = PatternRewriter::new(ctx, *op, adaptor);
+        let ops = nested_ops(ctx, *op);
+        for op in &ops {
+            let constructor = constructor(ctx, *op).and_then(|mut member| {
+                member.signature = *declared.get(&member.symbol)?;
+                Some(member)
+            });
+            if constructor.is_some() {
+                set_constructor(ctx, *op, constructor);
+            }
+        }
+        let calls: Vec<CallOp> = ops
+            .into_iter()
+            .filter_map(|op| Operation::get_op::<CallOp>(op, ctx))
+            .collect();
+        for call in calls {
+            let signature = call
+                .callee(ctx)
+                .and_then(|callee| declared.get(&callee.symbol).copied());
+            if let Some(signature) = signature
+                && let Err(error) = pass_result_slot(ctx, &mut rewriter, call, signature)
+            {
+                refusals.push(Refusal {
+                    instance: name.clone(),
+                    template: template.clone(),
+                    construct: Construct::NotAGeneratorOp,
+                    detail: error.disp(ctx).to_string(),
+                });
+            }
+        }
+    }
+    refusals
 }
 
 /// `accepted` without each instance calling one that is not in it, each

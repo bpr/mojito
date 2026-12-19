@@ -5252,6 +5252,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- Under `mojito run --vm-input dialects`, a compile-time application now
+  runs the elaborator's own Pliron instances, cloned and loaded by the VM,
+  as upstream's interpreter runs the functions its elaborator built,
+  instead of their export to MIR. At `-O0` the clones first run
+  upstream's interpreter passes (`canonicalize`, `sroa`, `mem-2-reg`,
+  `canonicalize`, `cse`). Every compile-time evaluation fixture prints as
+  through MIR at both levels (R3331).
+
 - `mojito run --vm-input dialects`, in a build with `--features
   pliron-dialect`, runs a program on the VM as the elaborator's Pliron
   `kgen.func` ops, after the rest of the concrete pipeline has run over

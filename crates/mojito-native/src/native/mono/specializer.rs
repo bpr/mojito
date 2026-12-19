@@ -50,6 +50,9 @@ impl<'a> Specializer<'a> {
             demand_stack: Vec::new(),
             evaluations: HashMap::new(),
             fragments: HashMap::new(),
+            #[cfg(feature = "dialect")]
+            recorded_fragment: None,
+            instance_types: HashMap::new(),
             applications: Rc::new(Applications {
                 declared: source
                     .declarations
@@ -1169,14 +1172,24 @@ impl<'a> Specializer<'a> {
 
     /// The lifecycle members of the structs the completed instance at
     /// `index` names in its types, fields of fields included, that no
-    /// earlier member named (`structs`).
+    /// earlier member named (`structs`): its materialized body's, or those
+    /// the elaborator listed of the instance it built.
     fn lifecycle_references(&self, index: usize, structs: &mut HashSet<String>) -> Vec<usize> {
-        let Some(&position) = self.output_positions.get(&self.instances[index].1) else {
-            return Vec::new();
+        let instance = &self.instances[index].1;
+        let mut types: Vec<Ty> = match self.output_positions.get(instance) {
+            Some(&position) => {
+                let (name, function) = &self.output_functions[position];
+                let mut types: Vec<Ty> =
+                    function_types(function, self.instance_signature(name)).collect();
+                push_instruction_types(&function.body, &mut types);
+                types
+            }
+            None => self
+                .instance_types
+                .get(instance)
+                .cloned()
+                .unwrap_or_default(),
         };
-        let (name, function) = &self.output_functions[position];
-        let mut types: Vec<Ty> = function_types(function, self.instance_signature(name)).collect();
-        push_instruction_types(&function.body, &mut types);
         let mut references = Vec::new();
         while let Some(ty) = types.pop() {
             collect_nested_types(&ty, &mut types);
@@ -2223,14 +2236,39 @@ impl<'a> Specializer<'a> {
             .chain(function_values.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" ");
+        // The fragment the elaborator just loaded for this demand is run
+        // whatever structs it declares: they are the elaboration's now.
+        #[cfg(feature = "dialect")]
+        let recorded = self.recorded_fragment.as_ref() == Some(&fragment_key);
+        #[cfg(not(feature = "dialect"))]
+        let recorded = false;
         let fragment = if let Some(fragment) =
             self.fragments.get(&fragment_key).filter(|fragment| {
-                called
-                    .iter()
-                    .all(|value| value.all_structs(&|name| fragment.declares_struct(name)))
+                recorded
+                    || called
+                        .iter()
+                        .all(|value| value.all_structs(&|name| fragment.declares_struct(name)))
             }) {
             Rc::clone(fragment)
         } else {
+            // The elaborator loads the fragment from its own instances, as
+            // upstream's interpreter compiles the concrete functions the
+            // elaborator built.
+            #[cfg(feature = "dialect")]
+            if self.builder == seam::Builder::Elaborator {
+                let closure = self.fragment_closure(template, &name, &function_values)?;
+                let request = seam::FragmentRequest {
+                    key: fragment_key,
+                    application: name.clone(),
+                    template: template.to_string(),
+                    members: closure
+                        .iter()
+                        .map(|&member| self.instances[member].1.clone())
+                        .collect(),
+                    declarations: self.fragment_declarations(&closure),
+                };
+                return Err(self.block_on(&name, seam::Blocker::Fragment(Box::new(request))));
+            }
             let fragment = Rc::new(ConcreteProgram::new(&self.lowered_fragment(
                 template,
                 &name,
@@ -2239,6 +2277,10 @@ impl<'a> Specializer<'a> {
             self.fragments.insert(fragment_key, Rc::clone(&fragment));
             fragment
         };
+        #[cfg(feature = "dialect")]
+        if recorded {
+            self.recorded_fragment = None;
+        }
         self.fuel = self.fuel.checked_sub(1).ok_or_else(|| {
             self.error(
                 Some(template),
@@ -2416,15 +2458,17 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// The verified fragment the application of instance `name` runs:
-    /// its closure, and those of the function instances `function_values`
-    /// its run-time arguments hold.
-    fn verified_fragment(
+    /// The members of the fragment the application of instance `name`
+    /// runs, by their positions: its reference closure, materialized now
+    /// in `mono`'s run, and those of the function instances
+    /// `function_values` its run-time arguments hold. A demand on an
+    /// instance being materialized is a cycle in the parameter domain.
+    fn fragment_closure(
         &mut self,
         template: &str,
         name: &str,
         function_values: &[String],
-    ) -> Result<ConcreteMir, MonoError> {
+    ) -> Result<Vec<usize>, MonoError> {
         let index = self.instance_names[name];
         #[cfg(feature = "dialect")]
         if self.states[index] == InstanceState::Failed
@@ -2432,7 +2476,7 @@ impl<'a> Specializer<'a> {
         {
             return Err(self.block_on(name, blocker));
         }
-        let closure = match self.states[index] {
+        match self.states[index] {
             InstanceState::Active => {
                 let path = self
                     .demand_stack
@@ -2441,20 +2485,18 @@ impl<'a> Specializer<'a> {
                     .chain(std::iter::once(name))
                     .collect::<Vec<_>>()
                     .join(" -> ");
-                return Err(self.error(
+                Err(self.error(
                     Some(template),
                     format!(
                         "function instantiation in parameter domain that recursively requires \
                          itself: {path}"
                     ),
-                ));
+                ))
             }
-            InstanceState::Failed => {
-                return Err(self.error(
-                    Some(template),
-                    format!("compile-time application `{name}` failed to elaborate"),
-                ));
-            }
+            InstanceState::Failed => Err(self.error(
+                Some(template),
+                format!("compile-time application `{name}` failed to elaborate"),
+            )),
             // The fragment the VM runs holds every instance the thunk can
             // reach, and only those: the demand blocks on its own closure.
             InstanceState::Pending | InstanceState::Completed => {
@@ -2473,43 +2515,62 @@ impl<'a> Specializer<'a> {
                 closure.map_err(|mut error| {
                     error.function.get_or_insert_with(|| template.to_string());
                     error
-                })?
+                })
             }
-        };
+        }
+    }
+
+    /// The declarations of the fragment whose members are at `closure`:
+    /// every struct instance, its member table cut to the members, each
+    /// member's function declaration, and the source's traits.
+    fn fragment_declarations(&self, closure: &[usize]) -> MirDeclarations {
         let names: HashSet<&str> = closure
             .iter()
             .map(|&member| self.instances[member].1.as_str())
             .collect();
+        MirDeclarations {
+            // A member table names only the instances the fragment
+            // holds.
+            structs: self
+                .output_structs
+                .iter()
+                .map(|declaration| {
+                    let mut declaration = declaration.clone();
+                    declaration
+                        .members
+                        .retain(|entry| names.contains(entry.symbol.as_str()));
+                    declaration
+                })
+                .collect(),
+            functions: self
+                .output_function_decls
+                .iter()
+                .filter(|declaration| names.contains(declaration.lowered_name.as_str()))
+                .cloned()
+                .collect(),
+            traits: self.source.declarations.traits.clone(),
+            imported: None,
+            collectors: mojito_mir::mir::variadics::CollectorParams::default(),
+        }
+    }
+
+    /// The verified fragment the application of instance `name` runs:
+    /// its closure, and those of the function instances `function_values`
+    /// its run-time arguments hold.
+    fn verified_fragment(
+        &mut self,
+        template: &str,
+        name: &str,
+        function_values: &[String],
+    ) -> Result<ConcreteMir, MonoError> {
+        let closure = self.fragment_closure(template, name, function_values)?;
         let mut program = MirProgram {
             functions: closure
                 .iter()
                 .filter_map(|&member| self.output_positions.get(&self.instances[member].1))
                 .map(|&position| self.output_functions[position].clone())
                 .collect(),
-            declarations: MirDeclarations {
-                // A member table names only the instances the fragment
-                // holds.
-                structs: self
-                    .output_structs
-                    .iter()
-                    .map(|declaration| {
-                        let mut declaration = declaration.clone();
-                        declaration
-                            .members
-                            .retain(|entry| names.contains(entry.symbol.as_str()));
-                        declaration
-                    })
-                    .collect(),
-                functions: self
-                    .output_function_decls
-                    .iter()
-                    .filter(|declaration| names.contains(declaration.lowered_name.as_str()))
-                    .cloned()
-                    .collect(),
-                traits: self.source.declarations.traits.clone(),
-                imported: None,
-                collectors: mojito_mir::mir::variadics::CollectorParams::default(),
-            },
+            declarations: self.fragment_declarations(&closure),
             invariant_errors: Vec::new(),
         };
         // The fragment runs as a concrete program, so it takes
@@ -4964,7 +5025,7 @@ impl<'a> Specializer<'a> {
 
     /// The template the instance `instance` is of, or `instance` itself
     /// where it is a template's own name.
-    pub(super) fn instance_template<'n>(&'n self, instance: &'n str) -> &'n str {
+    pub(in crate::native) fn instance_template<'n>(&'n self, instance: &'n str) -> &'n str {
         self.instance_names
             .get(instance)
             .map(|&index| self.instances[index].0.template.as_str())

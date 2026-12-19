@@ -39,6 +39,17 @@ pub struct LoadedFragment {
     code: Cell<u64>,
 }
 
+impl LoadedFragment {
+    /// The fragment `program` is, laying values out by `structs`.
+    pub(super) const fn new(program: LoadedProgram, structs: StructFieldIndex) -> Self {
+        Self {
+            program,
+            structs,
+            code: Cell::new(0),
+        }
+    }
+}
+
 impl VmBackend {
     /// Evaluate the compile-time application of `name` in `program` to
     /// `args` under `fuel`: the result frozen at the function's result
@@ -51,8 +62,7 @@ impl VmBackend {
         fuel: usize,
     ) -> Result<(CtValue, usize), RuntimeError> {
         let target = self.native_target()?;
-        let fragment = program.loaded(|| {
-            let mir = program.mir();
+        let fragment = program.loaded(|mir| {
             let structs = mojito_mir::mir::struct_field_index(&mir.declarations);
             let program = LoadedProgram::load(
                 mir,
@@ -61,11 +71,7 @@ impl VmBackend {
                     structs: &structs,
                 },
             );
-            LoadedFragment {
-                program,
-                structs,
-                code: Cell::new(0),
-            }
+            LoadedFragment::new(program, structs)
         });
         let cx = LayoutCx {
             target: &target,

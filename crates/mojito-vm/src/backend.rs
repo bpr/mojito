@@ -12,7 +12,7 @@
 //! `match` below rather than introducing dynamic dispatch.
 
 use crate::runtime::RuntimeError;
-use mojito_mir::mir::{LoweredMir, MirProgram};
+use mojito_mir::mir::{LoweredMir, MirDeclarations, MirProgram};
 use mojito_types::ct::CtValue;
 
 pub use crate::machine::VmBackend;
@@ -69,6 +69,25 @@ impl Backend {
     ) -> Result<(), RuntimeError> {
         match self {
             Self::Vm(vm) => vm.run_module(ctx, module, entries),
+        }
+    }
+
+    /// Load the `kgen.func` ops of `module` in `ctx`, a compile-time
+    /// application's fragment as the elaborator built it, declared by
+    /// `declarations`, for [`Self::evaluate`] to run.
+    ///
+    /// # Errors
+    ///
+    /// A module the engine cannot load.
+    #[cfg(feature = "dialect")]
+    pub fn load_fragment(
+        &self,
+        ctx: &mojito_dialect::pliron::context::Context,
+        module: mojito_dialect::pliron::builtin::ops::ModuleOp,
+        declarations: &MirDeclarations,
+    ) -> Result<ConcreteProgram, RuntimeError> {
+        match self {
+            Self::Vm(vm) => vm.load_fragment(ctx, module, declarations),
         }
     }
 
@@ -162,13 +181,15 @@ impl BackendKind {
     }
 }
 
-/// A verified concrete fragment prepared for compile-time calls: its
-/// lowered concrete MIR, the struct instances it declares, and its functions as
-/// the VM loaded them, the first time the VM runs one.
+/// A concrete fragment prepared for compile-time calls.
+///
+/// It holds the struct instances it declares, and its functions as the VM
+/// loaded them, from its lowered concrete MIR the first time the VM runs
+/// one, or from the elaborator's `kgen.func` ops
+/// ([`VmBackend::load_fragment`]).
 pub struct ConcreteProgram {
-    mir: MirProgram,
     structs: std::collections::HashSet<String>,
-    loaded: std::cell::OnceCell<crate::machine::LoadedFragment>,
+    form: Form,
 }
 
 impl ConcreteProgram {
@@ -177,14 +198,21 @@ impl ConcreteProgram {
     pub fn new(mir: &LoweredMir) -> Self {
         let mir: MirProgram = (**mir).clone();
         Self {
-            structs: mir
-                .declarations
-                .structs
-                .iter()
-                .map(|declaration| declaration.name.clone())
-                .collect(),
-            mir,
-            loaded: std::cell::OnceCell::new(),
+            structs: struct_names(&mir.declarations),
+            form: Form::Mir(Box::new((mir, std::cell::OnceCell::new()))),
+        }
+    }
+
+    /// The fragment whose functions are `loaded`, declared by
+    /// `declarations`.
+    #[cfg(feature = "dialect")]
+    pub(crate) fn loaded_from(
+        declarations: &MirDeclarations,
+        loaded: crate::machine::LoadedFragment,
+    ) -> Self {
+        Self {
+            structs: struct_names(declarations),
+            form: Form::Loaded(Box::new(loaded)),
         }
     }
 
@@ -194,17 +222,39 @@ impl ConcreteProgram {
         self.structs.contains(name)
     }
 
-    /// The fragment's lowered concrete MIR.
-    pub(crate) const fn mir(&self) -> &MirProgram {
-        &self.mir
-    }
-
-    /// The fragment's functions as the VM loaded them, loading them by
+    /// The fragment's functions as the VM loaded them, loading its MIR by
     /// `load` the first time.
     pub(crate) fn loaded(
         &self,
-        load: impl FnOnce() -> crate::machine::LoadedFragment,
+        load: impl FnOnce(&MirProgram) -> crate::machine::LoadedFragment,
     ) -> &crate::machine::LoadedFragment {
-        self.loaded.get_or_init(load)
+        match &self.form {
+            Form::Mir(mir) => mir.1.get_or_init(|| load(&mir.0)),
+            #[cfg(feature = "dialect")]
+            Form::Loaded(loaded) => loaded,
+        }
     }
+}
+
+/// What a [`ConcreteProgram`] was prepared from.
+enum Form {
+    /// Lowered concrete MIR, and its load once the VM has run it.
+    Mir(
+        Box<(
+            MirProgram,
+            std::cell::OnceCell<crate::machine::LoadedFragment>,
+        )>,
+    ),
+    /// The elaborator's `kgen.func` ops, already loaded.
+    #[cfg(feature = "dialect")]
+    Loaded(Box<crate::machine::LoadedFragment>),
+}
+
+/// The names of the struct instances `declarations` declares.
+fn struct_names(declarations: &MirDeclarations) -> std::collections::HashSet<String> {
+    declarations
+        .structs
+        .iter()
+        .map(|declaration| declaration.name.clone())
+        .collect()
 }

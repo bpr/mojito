@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3335**.
+Next free ID: **R3336**.
 
 ## Ordered Work
 
@@ -1306,37 +1306,26 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3331 Compile-time fragments still run exported MIR**
+- [ ] **R3335 At `-O0`, the elaborator refuses a `kgen.rebind` of a
+  loaded value, so `run --vm-input dialects` fails where MIR runs**
 
-  Slice W1.30b of `docs/pliron-backend-pivot-plan.md`. Under the
-  elaborator, each compile-time application's fragment is its members'
-  bodies exported to MIR (`export::export_body`,
-  `Specializer::record_body`), lowered by `mono`'s fragment steps, and run
-  by MIR's loader. Upstream's interpreter compiles the elaborator's own
-  concrete functions (`InterpreterCache`, `FunctionIRBytecode::compile`).
-  - Load each member's `kgen.func` from the elaborator's module through
-    the dialect loader (`LoadedProgram::load_module` over a fragment
-    module of clones), as `run --vm-input dialects` loads a program, and
-    delete `Blocker::Body` and `Specializer::record_body`.
-  - At `-O0` alone (`ConcretePipeline::Mandatory`; upstream's
-    `optimizeInterpreter = optimizationLevel == 0`, `Pipeline.cpp:139`),
-    run `canonicalize`, `sroa`, `mem-2-reg`, `canonicalize`, then `cse`
-    over each clone before it loads, as `compileIfNecessary` does
-    (`Elaborator.cpp:72`). The optimizing pipeline runs none. This
-    answers R3254's question: Mojito should, as upstream does.
-  - Load each clone as the elaborator leaves it, before
-    `lower-arg-conventions`, as upstream's interpreter compiles a
-    concrete function before `LowerArgConventions` runs. R3333 makes the
-    VM bind such a call.
-  - Done when the compile-time evaluation fixtures (`assets/ok/*ctfe*`,
-    `comptime_collections`, `vm_backed_ctfe_recursive_call`) print alike
-    through `--vm-input dialects` and through MIR, with
-    `tests/comptime_test.rs::ctfe_is_fuel_bounded` updated if fuel moved.
-  - Slice 5 of `R3254-run-and-every-compile-time-fragment-plan.md`
-    outlines the protocol (`Blocker::Fragment`); its pass list and its
-    `lower-arg-conventions` step are superseded by the bullets above.
-  - Depends on R3333.
-  - Model: Fable, Not Planned.
+  The elaborator's rebind discharge (`refuse_loaded_root` in
+  `mojito_dialect::transforms::rebinds`) refuses a `kgen.rebind` whose
+  input a `pop.load` defines through an address whose pointee is not the
+  rebind's type, where `mono` reads it through a bitcast of that address.
+  - At the default level the pre-elaboration passes fold the load away,
+    so no program reaches it. At `-O0` (`MOJITO_PRE_ELABORATION=0`) the
+    library `rebind` body still holds it.
+  - Upstream's `processRebindOp` erases every rebind whose types agree once
+    concretized, whatever defines its input.
+  - Probe: `MOJITO_PRE_ELABORATION=0 mojito run --vm-input dialects
+    assets/ok/llvm_intrinsic.mojo` refuses "`kgen.rebind` retypes a
+    `pop.load` of `None` to `NoneType` in the instance
+    `…rebind$ov$SrcType$TrivialRegisterPassable$mono$TNone$TNoneType`".
+  - Probe: `assets/ok/library_snake_case_members.mojo`, the same way.
+  - Done when both print as `--vm-input mir` does at `-O0`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3255 Native production lowers from MIR, though the dialect path
   does the same work**
@@ -10725,6 +10714,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   reaches is loaded again per fragment key.
   - Load each instance once per elaboration, cached by its symbol, with a
     fragment's calls resolving through that cache.
+  - At `-O0` the interpreter's passes also run over each fragment's
+    clones per fragment key (`native::elaborate::fragments`), where
+    upstream runs them once per function. Caching per symbol covers both.
   - Measure with `--timings` over `assets/ok/*ctfe*` and
     `comptime_collections`: each function should load once.
   - Depends on R3331.

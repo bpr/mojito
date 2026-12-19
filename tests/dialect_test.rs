@@ -188,6 +188,59 @@ fn programs_run_through_the_dialects_as_through_mir() {
     assert_eq!(run_on(VmInput::Dialects, &snippet, &compiled), through_mir);
 }
 
+/// A compile-time application runs the elaborator's own instances, cloned
+/// and loaded by the VM, as MIR's run runs `mono`'s fragment: the same
+/// output at the default level and at `-O0`, where the clones run the
+/// interpreter's passes first. A fragment reaching `input` is refused, and
+/// one that never returns runs out of fuel, through the dialects too.
+#[test]
+fn compile_time_fragments_run_through_the_dialects_as_through_mir() {
+    use mojito::VmInput;
+
+    for compiler in [
+        Compiler::default(),
+        Compiler::default().with_pre_elaboration(false),
+    ] {
+        for path in [
+            "assets/ok/comptime_collections.mojo",
+            "assets/ok/vm_backed_ctfe_recursive_call.mojo",
+            "assets/ok/ctfe_module_comptime_prints.mojo",
+            "assets/ok/ctfe_pointer_struct_result.mojo",
+            "assets/ok/ctfe_reference_result_load.mojo",
+            "assets/ok/ctfe_serves_keyed_instances.mojo",
+        ] {
+            let compiled = compiler
+                .compile_path(Path::new(path))
+                .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+            assert_eq!(
+                run_on(VmInput::Dialects, &compiler, &compiled),
+                run_on(VmInput::Mir, &compiler, &compiled),
+                "{path}"
+            );
+        }
+        let snippet = compiler.clone().with_snippet_module_scope();
+        for (source, expected) in [
+            (
+                "def ask() raises -> String:\n    return input(\"q\")\n\n\
+                 def f() -> Int:\n    try:\n        _ = ask()\n    except:\n        pass\n    \
+                 return 1\n\ncomptime X = f()\nprint(X)\n",
+                "not safe for VM-backed",
+            ),
+            (
+                "def spin(n: Int) -> Int:\n    var i = n\n    while True:\n        i = i + 1\n    \
+                 return i\n\ncomptime X = spin(0)\nprint(X)\n",
+                "quota",
+            ),
+        ] {
+            let compiled = snippet
+                .compile_source(source, Path::new("fragment.mojo"))
+                .expect("the snippet compiles");
+            let ran = run_on(VmInput::Dialects, &snippet, &compiled);
+            assert!(ran.starts_with("error") && ran.contains(expected), "{ran}");
+        }
+    }
+}
+
 #[test]
 fn the_empty_program_round_trips_concrete() {
     let trip = concrete_round_trip_path("benchmarks/compile/empty.mojo").unwrap();
@@ -1513,7 +1566,7 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
     use mojito::dialect::pliron::context::Context;
     use mojito::dialect::types::ExportContext;
     use mojito::mir::text::package::same_body;
-    use mojito::native::elaborate::elaborate;
+    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
     use mojito::native::target::NativeTarget;
     use mojito::param_expr::ParamContext;
 
@@ -1534,7 +1587,10 @@ fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> Elaborat
         program,
         bodies,
         &entries,
-        target.as_ref(),
+        ElaboratorOptions {
+            target: target.as_ref(),
+            optimize_interpreter: false,
+        },
     )
     .expect("the elaborator elaborates");
     assert_eq!(elaborated.entries, mono.entries);
@@ -1979,7 +2035,7 @@ fn elaborates_rebinds_like_mono() {
 #[test]
 fn elaborating_fails_a_rebind_whose_types_disagree() {
     use mojito::dialect::pliron::context::Context;
-    use mojito::native::elaborate::elaborate;
+    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
     use mojito::native::target::NativeTarget;
 
     for path in [
@@ -2004,7 +2060,10 @@ fn elaborating_fails_a_rebind_whose_types_disagree() {
             program,
             bodies,
             &entries,
-            target.as_ref(),
+            ElaboratorOptions {
+                target: target.as_ref(),
+                optimize_interpreter: false,
+            },
         ) else {
             panic!("{path} elaborates");
         };
@@ -2080,7 +2139,7 @@ fn elaborates_pack_spreads_like_mono() {
 #[test]
 fn elaborating_fails_a_lane_gather_like_mono() {
     use mojito::dialect::pliron::context::Context;
-    use mojito::native::elaborate::elaborate;
+    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
     use mojito::native::target::NativeTarget;
 
     for path in [
@@ -2109,7 +2168,10 @@ fn elaborating_fails_a_lane_gather_like_mono() {
             program,
             bodies,
             &entries,
-            target.as_ref(),
+            ElaboratorOptions {
+                target: target.as_ref(),
+                optimize_interpreter: false,
+            },
         ) else {
             panic!("{path} elaborates");
         };
@@ -2178,7 +2240,7 @@ fn elaborating_takes_a_comptime_ifs_arm() {
 /// name, with its detail.
 fn elaborate_refusals(compiled: &mojito::compiler::CompiledProgram) -> Vec<(&'static str, String)> {
     use mojito::dialect::pliron::context::Context;
-    use mojito::native::elaborate::elaborate;
+    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
     use mojito::native::target::NativeTarget;
 
     let program = compiled.elaborated_mir();
@@ -2195,7 +2257,10 @@ fn elaborate_refusals(compiled: &mojito::compiler::CompiledProgram) -> Vec<(&'st
         program,
         bodies,
         &entries,
-        target.as_ref(),
+        ElaboratorOptions {
+            target: target.as_ref(),
+            optimize_interpreter: false,
+        },
     )
     .expect("the elaborator elaborates")
     .refusals
@@ -2640,7 +2705,7 @@ fn elaborates_removed_arguments_like_mono() {
 #[test]
 fn elaborating_fails_as_mono_fails() {
     use mojito::dialect::pliron::context::Context;
-    use mojito::native::elaborate::elaborate;
+    use mojito::native::elaborate::{ElaboratorOptions, elaborate};
     use mojito::native::target::NativeTarget;
 
     for path in [
@@ -2672,7 +2737,10 @@ fn elaborating_fails_as_mono_fails() {
             program,
             bodies,
             &entries,
-            target.as_ref(),
+            ElaboratorOptions {
+                target: target.as_ref(),
+                optimize_interpreter: false,
+            },
         )
         .err()
         .unwrap_or_else(|| panic!("{path}: the elaborator fails"));

@@ -53,7 +53,7 @@ use mojito::mir::text::package::same_body;
 use mojito::mir::{
     MirDeclarations, MirFunction, MirProgram, MirStructDeclaration as StructDeclaration,
 };
-use mojito::native::elaborate::{Construct, elaborate, generator_constructs};
+use mojito::native::elaborate::{Construct, ElaboratorOptions, elaborate, generator_constructs};
 use mojito::native::target::NativeTarget;
 use mojito::param_expr::ParamContext;
 
@@ -230,7 +230,10 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
         program,
         bodies,
         &entries,
-        target.as_ref(),
+        ElaboratorOptions {
+            target: target.as_ref(),
+            optimize_interpreter: false,
+        },
     )
     .map_err(|error| format!("elaborate: {}", first_line(&error.to_string())))?;
     let detailed = std::env::var_os("MOJITO_CENSUS_DETAIL").is_some();
@@ -356,7 +359,10 @@ fn failed_alike(
             program,
             bodies,
             &entries,
-            target.as_ref(),
+            ElaboratorOptions {
+                target: target.as_ref(),
+                optimize_interpreter: false,
+            },
         )
         .map(|_| ())
         .map_err(|error| error.to_string())
