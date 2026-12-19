@@ -42,6 +42,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- At `-O0`, `run --vm-input dialects` no longer panics in `canonicalize`
+  on a `try` whose stub `else` `mem-2-reg` extended: each block argument
+  `mem-2-reg` adds now fuses a location, the stub's unnamed ones included,
+  as MLIR's `Block::addArgument` locates each, so removing the unused ones
+  finds them (R3336).
+
 - At `-O0`, `run --vm-input dialects` now runs a program whose
   instances of the library `rebind` retype a loaded value, such as
   `rebind[NoneType]` of a `None`: the elaborator over the dialects reads

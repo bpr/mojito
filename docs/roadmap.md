@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3339**.
+Next free ID: **R3340**.
 
 ## Ordered Work
 
@@ -1306,21 +1306,29 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3336 At `-O0`, the dialects' `canonicalize` panics removing a
-  `try`'s unused arguments**
+- [ ] **R3339 At `-O0`, MIR's `always-inline` leaves a `break` yielding
+  more values than its loop's results**
 
-  `remove_unused_try_args` (`mojito_dialect::lit::canonicalizers`) asks
-  `location::without_arguments` to drop an argument index past the end of
-  the location's argument list, so `run --vm-input dialects` panics where
-  MIR runs.
-  - The panic: "removal index (is 6) should be < len (is 3)" at
-    `crates/mojito-dialect/src/location.rs:343`, in the finishing
-    `canonicalize`'s region patterns.
-  - At the default level the pre-elaboration passes leave no such `try`.
-  - Probe: `MOJITO_PRE_ELABORATION=0 mojito run --vm-input dialects
-    assets/ok/collection_fill_with_raising.mojo` prints as `--vm-input
-    mir` does.
-  - Found landing R3335 (2026-12-19).
+  Splicing `String.__getitem__(grapheme=)` (`@inline(.always)`), which
+  splices `StringSpan.__getitem__(grapheme=)`, a raising method that
+  returns from inside a two-variable `while`, leaves `main` with a `break`
+  that "yields 2 values for 1 results", so the concrete verifier refuses
+  the program where `--vm-input dialects` runs it.
+  - First seen after MIR's `always-inline` (per-pass verification);
+    `lower-memory`, `lower-arg-conventions`, and the first `mem-2-reg`
+    leave `main` verified.
+  - A user function of the same shape (`while` with two carried
+    variables, a `return` inside, a `raise` after, spliced through a
+    second always-inline function) does not reproduce it, so the
+    difference is in the library method's body.
+  - At the default level the pre-elaboration passes leave no such shape.
+  - Probe: `MOJITO_PRE_ELABORATION=0 mojito run
+    assets/ok/nominal_string_graphemes.mojo` prints as `--vm-input
+    dialects` does.
+  - Probe: the same for `def outer(s: String) raises -> String` marked
+    `@inline(.always)`, returning `StringSpan(s)[grapheme=1]`, called from
+    `main`.
+  - Found landing R3336 (2026-12-19).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

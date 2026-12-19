@@ -243,7 +243,8 @@ impl PromotionState<'_> {
         }
         // A stub `else` stands for no region: it takes the variant values
         // whether or not the `try` region yields, so it still passes its
-        // arguments on, and they name no register.
+        // arguments on, and they name no register, though its location
+        // still fuses one location per argument.
         let stub = Operation::get_op::<TryOp>(op, ctx)
             .is_some_and(|try_op| try_op.has_stub_else(ctx))
             .then_some(ELSE_REGION);
@@ -262,7 +263,9 @@ impl PromotionState<'_> {
                 for &alloc in variant.iter() {
                     let ty = self.element(alloc)?;
                     let argument = node.insert_argument_to_region(ctx, ty, index);
-                    if stub != Some(index) {
+                    if stub == Some(index) {
+                        self.rewriter.locate_argument(ctx, argument);
+                    } else {
                         self.rewriter.adopt_argument(ctx, argument);
                     }
                     arguments.push(argument);

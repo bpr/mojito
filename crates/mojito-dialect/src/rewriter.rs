@@ -349,18 +349,29 @@ impl<'a> PatternRewriter<'a> {
     }
 
     /// Name `argument`, an argument of its block which a rewrite added,
-    /// and give it no span.
+    /// and give it no span ([`Self::locate_argument`]).
     pub fn adopt_argument(&mut self, ctx: &Context, argument: Value) {
-        if let (Some(_), DefiningEntity::Block(block)) =
-            (self.next_register, argument.defining_entity())
-        {
-            let position = argument.find_index(ctx);
-            let count = block.deref(ctx).get_num_arguments();
-            let location =
-                with_unknown_span_at(block.deref(ctx).loc().clone(), count - 1, position);
-            block.deref_mut(ctx).set_loc(location);
-        }
+        self.locate_argument(ctx, argument);
         self.name(ctx, argument);
+    }
+
+    /// Give `argument`, an argument of its block which a rewrite added, no
+    /// span, without naming it: a block's location that fuses one location
+    /// per argument fuses `?` for it, as MLIR's `Block::addArgument` gives
+    /// each argument a location. In a module whose values are named, a
+    /// block located `?` comes to fuse one `?` per argument.
+    pub fn locate_argument(&self, ctx: &Context, argument: Value) {
+        let DefiningEntity::Block(block) = argument.defining_entity() else {
+            return;
+        };
+        let location = block.deref(ctx).loc().clone();
+        if self.next_register.is_none() && matches!(location, Location::Unknown) {
+            return;
+        }
+        let position = argument.find_index(ctx);
+        let count = block.deref(ctx).get_num_arguments();
+        let location = with_unknown_span_at(location, count - 1, position);
+        block.deref_mut(ctx).set_loc(location);
     }
 
     /// The constant `k` of type `ty`, with no span, right before `op` and at
