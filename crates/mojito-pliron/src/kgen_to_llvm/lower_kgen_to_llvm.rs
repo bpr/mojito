@@ -114,6 +114,7 @@ use mojito_dialect::export::export_function_declaration;
 use mojito_dialect::hlcf::ops::{ReturnOp as HlcfReturnOp, UnreachableOp as HlcfUnreachableOp};
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::constant::{SourceLocOp, resolve_source_loc};
+use mojito_dialect::kgen::module::ATTR_KEY_DEPENDENCIES;
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
 use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::lit::ops::ErrorReturnOp;
@@ -956,8 +957,17 @@ const fn inline_attribute(level: InlineLevel) -> Option<&'static str> {
 
 /// Erase the module's type symbols, its `lit.struct_decl` and
 /// `lit.trait_decl` ops with the ops they hold, as upstream erases its
-/// `kgen.struct_instance` symbols, and return whether any were.
+/// `kgen.struct_instance` symbols, and the package it links, which the
+/// elaborator declared each struct instance of, and return whether any
+/// were.
 fn erase_type_symbols(ctx: &mut Context, module: ModuleOp) -> bool {
+    let linked = module
+        .get_operation()
+        .deref_mut(ctx)
+        .attributes
+        .0
+        .remove(&ATTR_KEY_DEPENDENCIES)
+        .is_some();
     let symbols: Vec<Ptr<Operation>> = module
         .get_body(ctx, 0)
         .deref(ctx)
@@ -969,5 +979,5 @@ fn erase_type_symbols(ctx: &mut Context, module: ModuleOp) -> bool {
     for op in &symbols {
         Operation::erase(*op, ctx);
     }
-    !symbols.is_empty()
+    linked || !symbols.is_empty()
 }

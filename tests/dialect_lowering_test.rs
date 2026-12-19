@@ -1,8 +1,8 @@
 //! The lowering through the dialects (`mojito_pliron::kgen_to_llvm`,
-//! `docs/notes/dialect-lowering.md`) on whole programs: the concrete
-//! program `mojito_pliron::compile` lowers, `concrete_mir` after
-//! `lower_memory`, imported as `kgen.func` ops and lowered to the `llvm`
-//! dialect, or refused by name; and
+//! `docs/notes/dialect-lowering.md`) on whole programs: the elaborator's
+//! `kgen.func` ops (`CompiledProgram::elaborate_generators`), the rest of
+//! the pipeline run over them, lowered to the `llvm` dialect, or refused by
+//! name; and
 //! `lower-kgen-to-llvm` run alone on such a program, or followed by
 //! `lower-control-flow`, the ops later passes convert left in place.
 
@@ -14,7 +14,7 @@ use mojito::backend::pliron::kgen_to_llvm::lower_global_pop_to_llvm::LowerGlobal
 use mojito::backend::pliron::kgen_to_llvm::lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_pop_to_llvm::LowerPopToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::type_converter::TypeConverter;
-use mojito::backend::pliron::kgen_to_llvm::{import_staged, lower_to_llvm, on_each_function};
+use mojito::backend::pliron::kgen_to_llvm::{finish_staged, lower_to_llvm, on_each_function};
 use mojito::backend::pliron::{
     CompileOptions, NativeLowering, NativeModule, NativeTarget, OptLevel, PlironError,
     StagedProgram, compile_mir,
@@ -48,28 +48,32 @@ fn lower_source(source: &str) -> Result<String, PlironError> {
     lower_compiled(&compiled)
 }
 
-/// Import `compiled` into `ctx` and run its final passes over the
-/// `kgen.func` ops.
-fn import(ctx: &mut Context, compiled: &CompiledProgram) -> Result<ModuleOp, PlironError> {
-    mojito::dialect::register(ctx).expect("the dialects register");
+/// Elaborate `compiled` into `kgen.func` ops and run the rest of its
+/// pipeline over them.
+fn import(compiled: &CompiledProgram) -> Result<(Context, ModuleOp), PlironError> {
+    let mut context = Context::new();
+    mojito::dialect::register(&mut context).expect("the dialects register");
+    let elaborated = compiled
+        .elaborate_generators(&mut context)
+        .expect("the program elaborates");
     let locate = |span: &SourceSpan| compiled.source_point(span);
-    let staged = StagedProgram {
-        program: compiled
-            .concrete_before_final_passes()
-            .expect("the program elaborates"),
+    let mut staged = StagedProgram {
+        context,
+        module: elaborated.module,
+        entries: elaborated.entries,
         pipeline: compiled.concrete_pipeline(),
         exports: compiled.exports(),
         locate: &locate,
     };
-    import_staged(ctx, &staged, &locate).map(|(module, _)| module)
+    finish_staged(&mut staged, &locate)?;
+    Ok((staged.context, staged.module))
 }
 
 /// Lower `compiled` through the dialects, and print the module it lowers
 /// to.
 fn lower_compiled(compiled: &CompiledProgram) -> Result<String, PlironError> {
     let target = NativeTarget::host().expect("the host is a native target");
-    let mut ctx = Context::new();
-    let module = import(&mut ctx, compiled)?;
+    let (mut ctx, module) = import(compiled)?;
     lower_to_llvm(&mut ctx, module, &target, &[])?;
     let names: Vec<String> = module
         .get_body(&ctx, 0)
@@ -245,8 +249,7 @@ fn convert_through(path: &str, last: Through) -> Result<String, String> {
         .compile_path(Path::new(path))
         .expect("the program compiles");
     let target = NativeTarget::host().expect("the host is a native target");
-    let mut ctx = Context::new();
-    let module = import(&mut ctx, &compiled).expect("the program imports");
+    let (mut ctx, module) = import(&compiled).expect("the program imports");
     let converter = Rc::new(
         TypeConverter::from_module(&ctx, module, &target).expect("the declarations convert"),
     );

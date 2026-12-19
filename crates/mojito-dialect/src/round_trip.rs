@@ -247,7 +247,7 @@ mod tests {
     use pliron::common_traits::Named;
 
     use crate::export::{export_function_declaration, export_type_declarations};
-    use crate::import::import_concrete_for_lowering;
+    use crate::import::import_concrete_program;
     use crate::kgen::ops::{FuncOp, Signature};
     use crate::location::location_span;
     use mojito_ast::ast::ArgConvention;
@@ -529,10 +529,11 @@ mod tests {
         );
     }
 
-    /// The lowering's import gives each op one location, its own or its
-    /// register's, and names no value but the error slot.
+    /// Placing a concrete program for the lowering gives each op one
+    /// location, its own or its register's, and names no value but the
+    /// error slot.
     #[test]
-    fn an_import_for_the_lowering_has_one_location_per_op_and_names_the_error_slot() {
+    fn placing_for_the_lowering_gives_one_location_per_op_and_names_the_error_slot() {
         let slot = |dest, name: Option<&str>| mojito_mir::mir::MirInstr::StackAllocation {
             dest: Reg(dest),
             name: name.map(str::to_string),
@@ -557,8 +558,8 @@ mod tests {
         function.n_regs = 3;
         let ctx = &mut Context::new();
         crate::register(ctx).unwrap();
-        let module =
-            import_concrete_for_lowering(ctx, &lowered(program), &unplaced, &unplaced).unwrap();
+        let module = import_concrete_program(ctx, &lowered(program), &unplaced).unwrap();
+        crate::lowering_detail::place_for_lowering(ctx, module, &unplaced, &unplaced).unwrap();
         let func = module
             .get_body(ctx, 0)
             .deref(ctx)

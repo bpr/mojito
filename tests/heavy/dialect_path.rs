@@ -7,7 +7,9 @@
 //! `O0` executable, which must run as its row pins the MIR path's: the VM's
 //! stdout and stderr and exit 0, or the VM's trap category and stderr. A
 //! program the pipeline refuses, or one that does not elaborate, must be
-//! refused for a cause [`REFUSALS`] names. A program that runs other than
+//! refused for a cause [`REFUSALS`] names. The program is the elaborator's
+//! `kgen.func` ops (`CompiledProgram::elaborate_generators`), as the CLI
+//! compiles it. A program that runs other than
 //! its row pins must be one [`DIVERGENCES`] names. Step 3's exit criteria 1
 //! and 2 are met when both lists are empty and [`DIALECT_RUNS`] counts
 //! every row.
@@ -154,13 +156,15 @@ fn run_through_dialects(rel: &str, status: &str) -> Outcome {
         Ok(compiled) => compiled,
         Err(error) => return Outcome::Refused(format!("does not compile: {error}")),
     };
-    let concrete = match compiled.concrete_before_final_passes() {
-        Ok(concrete) => concrete,
+    let mut context = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut context).expect("the dialects register");
+    let elaborated = match compiled.elaborate_generators(&mut context) {
+        Ok(elaborated) => elaborated,
         Err(error) => return Outcome::Refused(format!("does not elaborate: {error}")),
     };
     let entries = ["main", "__toplevel__"]
         .into_iter()
-        .filter(|entry| concrete.entries.contains_key(*entry))
+        .filter(|entry| elaborated.entries.contains_key(*entry))
         .map(ToString::to_string)
         .collect();
     let options = CompileOptions {
@@ -171,12 +175,14 @@ fn run_through_dialects(rel: &str, status: &str) -> Outcome {
         lowering: NativeLowering::Dialects,
     };
     let staged = StagedProgram {
-        program: concrete,
+        context,
+        module: elaborated.module,
+        entries: elaborated.entries,
         pipeline: compiled.concrete_pipeline(),
         exports: compiled.exports(),
         locate: &|span| compiled.source_point(span),
     };
-    let mut module = match native::compile_staged(&staged, &options) {
+    let mut module = match native::compile_staged(staged, &options) {
         Ok(module) => module,
         Err(error) => return Outcome::Refused(error.display_with_sources(&options.sources)),
     };

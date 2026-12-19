@@ -6,9 +6,9 @@
 //! (`docs/notes/dialect-lowering.md`). [`crate::compile_staged`] takes it
 //! under [`crate::NativeLowering::Dialects`] ([`lower_native`]).
 //!
-//! The program is imported before the final passes of its concrete
-//! pipeline, which run over the `kgen.func` ops ahead of the lowering
-//! ([`import_staged`], [`mojito_dialect::transforms`]).
+//! The program is the elaborator's `kgen.func` ops, over which the rest of
+//! its concrete pipeline runs ahead of the lowering ([`finish_staged`],
+//! [`mojito_dialect::transforms`]).
 //!
 //! Upstream runs seven passes, in order; the pipeline runs those that have
 //! content, and leaves each other out until the entry that gives it some.
@@ -62,9 +62,9 @@
 //! checks each address a `pop.offset` derives before its first use, as the
 //! MIR lowering's pointer guards do; upstream has no such check.
 //!
-//! The import ([`import_concrete_for_lowering`]) gives each op the one
-//! location upstream's has from its source, and every conversion gives it
-//! to the ops it writes.
+//! Before the passes, each op is given the one location upstream's has from
+//! its source ([`place_for_lowering`]), and every conversion gives it to
+//! the ops it writes.
 //!
 //! The legality check ([`legality`]) allows only `llvm` and `builtin` ops,
 //! types, and attributes: the first other op is refused by name, as an op
@@ -92,7 +92,6 @@ pub mod type_converter;
 mod operand_reads;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use pliron::builtin::ops::ModuleOp;
@@ -107,8 +106,8 @@ use pliron_llvm::ops::FuncOp;
 
 use mojito_analysis::analysis::ConcretePipeline;
 use mojito_dialect::dialect_legality::{DialectLegalityErr, LegalityCheckPass};
-use mojito_dialect::import::import_concrete_for_lowering;
 use mojito_dialect::location::{Locate, location_span};
+use mojito_dialect::lowering_detail::place_for_lowering;
 use mojito_dialect::reconcile_unrealized_casts::{self, ReconcileUnrealizedCastsPass};
 use mojito_dialect::transforms::dead_argument_elimination::{self, DeadArgumentEliminationPass};
 use mojito_dialect::transforms::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
@@ -116,14 +115,12 @@ use mojito_dialect::transforms::eliminate_duplicate_functions::{
     self, EliminateDuplicateFunctionsPass,
 };
 use mojito_dialect::transforms::pass_named;
-use mojito_mir::mir::{LoweredMir, MirProgram, Signature, struct_field_index};
-use mojito_native::native::layout::LayoutCx;
 use mojito_native::native::target::NativeTarget;
 
 use crate::pipeline::timing;
 use crate::{
     CompileOptions, FnMeta, LoweredModule, PlironError, PlironErrorKind, SourceLines,
-    StagedProgram, lowered_memory, unsupported, verify_module,
+    StagedProgram, unsupported, verify_module,
 };
 use debug_info_to_llvm::DebugInfoToLlvmPass;
 use guard_pointer_offsets::GuardPointerOffsetsPass;
@@ -138,8 +135,8 @@ use translation_check::TranslationCheckPass;
 use type_converter::TypeConverter;
 
 /// Lower `module`, a concrete program's `builtin.module` of `kgen.func`
-/// ops at one location each ([`import_concrete_for_lowering`]), to the
-/// `llvm` dialect for `target`.
+/// ops at one location each ([`place_for_lowering`]), to the `llvm`
+/// dialect for `target`.
 ///
 /// The lowering then checks that nothing else remains and verifies the
 /// module. `exported` names the MIR symbols the compile exports, which keep
@@ -156,10 +153,21 @@ pub fn lower_to_llvm(
     target: &NativeTarget,
     exported: &[&str],
 ) -> Result<(), PlironError> {
+    lower_recording(ctx, module, target, exported, &Rc::default())
+}
+
+/// [`lower_to_llvm`], recording each function's native signature in
+/// `thunks`.
+fn lower_recording(
+    ctx: &mut Context,
+    module: ModuleOp,
+    target: &NativeTarget,
+    exported: &[&str],
+    thunks: &Rc<RefCell<Thunks>>,
+) -> Result<(), PlironError> {
     let converter = TypeConverter::from_module(ctx, module, target)
         .map(Rc::new)
         .map_err(|error| refusal(ctx, error))?;
-    let thunks = Rc::new(RefCell::new(Thunks::default()));
     let mut passes = Passes::default();
     passes.add_pass(timed(
         guard_pointer_offsets::PASS_NAME,
@@ -170,12 +178,12 @@ pub fn lower_to_llvm(
         LowerKgenToLlvmPass::new(
             Rc::clone(&converter),
             exported.iter().map(ToString::to_string).collect(),
-            Rc::clone(&thunks),
+            Rc::clone(thunks),
         ),
     ));
     passes.add_pass(timed(
         lower_global_pop_to_llvm::PASS_NAME,
-        LowerGlobalPopToLlvmPass::new(Rc::clone(&converter), thunks),
+        LowerGlobalPopToLlvmPass::new(Rc::clone(&converter), Rc::clone(thunks)),
     ));
     let mut function_passes = Passes::default();
     function_passes.add_pass(timed(
@@ -208,67 +216,40 @@ pub fn on_each_function(pass: impl Pass + 'static) -> NestedOpsPass {
     NestedOpsPass::new(OpPass::<FuncOp, _>::new(OpGuard::default(), pass))
 }
 
-/// Import the lowered concrete `program`, its locations placed by
-/// `locate`, into a fresh context, and lower it ([`lower_to_llvm`]).
+/// Run the rest of the pipeline of `staged` over its `kgen.func` ops, as
+/// the driver runs it over the concrete MIR after the elaborator.
 ///
-/// # Errors
-///
-/// A form the import refuses is [`PlironErrorKind::Unsupported`], as is
-/// every refusal of [`lower_to_llvm`].
-pub fn lower_program_to_llvm(
-    program: &LoweredMir,
-    locate: Locate<'_>,
-    target: &NativeTarget,
-    exported: &[&str],
-) -> Result<(Context, ModuleOp), PlironError> {
-    let mut ctx = Context::new();
-    mojito_dialect::register(&mut ctx).map_err(|error| refusal(&ctx, error))?;
-    let module = timing("import", || {
-        import_concrete_for_lowering(&mut ctx, program, locate, locate)
-    })
-    .map_err(|error| refusal(&ctx, error))?;
-    lower_to_llvm(&mut ctx, module, target, exported)?;
-    Ok((ctx, module))
-}
-
-/// Import `staged` into `ctx`, whose dialects are registered, its ops'
-/// locations placed by `locate`, and run the final passes of its pipeline
-/// over the `kgen.func` ops.
-///
-/// The import sits directly behind the elaborator and its `lower-memory`.
-/// The passes are the elaborator's symbol passes, upstream's
-/// `EliminateDuplicateFunctions` and `EliminateDeadSymbols`
+/// First each op is given the one location the lowering reads
+/// ([`place_for_lowering`]), placed by `locate`, a `kgen.source_loc`'s
+/// sites by `staged.locate`. The passes are the elaborator's symbol
+/// passes, upstream's `EliminateDuplicateFunctions` and
+/// `EliminateDeadSymbols`
 /// ([`mojito_analysis::analysis::ELABORATED_SYMBOL_PASSES`]), the
-/// pipeline's last body passes
-/// ([`ConcretePipeline::final_body_passes`]), each as the dialects hold it
-/// ([`pass_named`]), the symbol passes of
+/// pipeline's body passes after `lower-memory`, which has nothing to do on
+/// the elaborator's ops ([`ConcretePipeline::final_body_passes`]), each as
+/// the dialects hold it ([`pass_named`]), the symbol passes of
 /// [`ConcretePipeline::symbol_passes`], and, as the driver ends the
 /// optimizing pipeline, `check-llvm-translation` ([`translation_check`]).
-/// A `kgen.source_loc` keeps the call sites `staged.locate` places for
-/// [`lower_kgen_to_llvm`].
-///
-/// Returns the module with the lowered program it was imported from.
 ///
 /// # Errors
 ///
-/// A program `lower-memory` refuses is
-/// [`PlironErrorKind::InvariantViolations`], a form the import refuses
-/// [`PlironErrorKind::Unsupported`], and what LLVM translation rejects
-/// [`PlironErrorKind::Instantiation`].
-pub fn import_staged(
-    ctx: &mut Context,
-    staged: &StagedProgram<'_>,
+/// A location the step does not read, and a pass the dialects do not
+/// hold, is [`PlironErrorKind::Unsupported`], and what LLVM translation
+/// rejects [`PlironErrorKind::Instantiation`].
+pub fn finish_staged(
+    staged: &mut StagedProgram<'_>,
     locate: Locate<'_>,
-) -> Result<(ModuleOp, LoweredMir), PlironError> {
+) -> Result<(), PlironError> {
+    let ctx = &mut staged.context;
+    let module = staged.module;
     let roots: Vec<String> = staged
         .exports
         .iter()
-        .chain(staged.program.entries.values())
+        .chain(staged.entries.values())
         .cloned()
         .collect();
-    let lowered = lowered_memory(staged.program.program.clone())?;
-    let module = timing("import", || {
-        import_concrete_for_lowering(ctx, &lowered, locate, staged.locate)
+    timing("place-for-lowering", || {
+        place_for_lowering(ctx, module, locate, staged.locate)
     })
     .map_err(|error| refusal(ctx, error))?;
     let mut passes = Passes::default();
@@ -305,30 +286,32 @@ pub fn import_staged(
     }
     passes
         .run(module.get_operation(), ctx, &mut AnalysisManager::default())
-        .map_err(|error| refusal(ctx, error))?;
-    Ok((module, lowered))
+        .map(|_| ())
+        .map_err(|error| refusal(ctx, error))
 }
 
 /// Lower `staged` through the dialects, as [`crate::compile_staged`] does.
 ///
-/// The whole program imports ([`import_staged`]), its spans placed against
-/// `options.sources`, and lowers ([`lower_to_llvm`]). Every entry of
-/// `concrete_entries` is exported, as upstream's `KGENCompiler` exports the
-/// function it compiles, but `main` and `__toplevel__`, which the
-/// executable wrapper calls from the same module.
+/// The rest of its pipeline runs over its ops ([`finish_staged`]), its
+/// spans placed against `options.sources`, and it lowers
+/// ([`lower_to_llvm`]). Every entry of `concrete_entries` is exported, as
+/// upstream's `KGENCompiler` exports the function it compiles, but `main`
+/// and `__toplevel__`, which the executable wrapper calls from the same
+/// module. The facts kept of each entry are those of the native signature
+/// `lower-kgen-to-llvm` gives it, the one both lowerings give a function
+/// (`docs/notes/dialect-lowering.md`, decision 4).
 ///
 /// # Errors
 ///
-/// Every refusal of [`import_staged`] and [`lower_to_llvm`], and an entry
-/// whose native signature the MIR-to-LLVM lowering refuses.
+/// Every refusal of [`finish_staged`] and [`lower_to_llvm`].
 pub(crate) fn lower_native(
-    staged: &StagedProgram<'_>,
+    mut staged: StagedProgram<'_>,
     concrete_entries: &[String],
     options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
     let wrapped: Vec<&str> = WRAPPED_ENTRIES
         .iter()
-        .filter_map(|entry| staged.program.entries.get(*entry).map(String::as_str))
+        .filter_map(|entry| staged.entries.get(*entry).map(String::as_str))
         .collect();
     let exported: Vec<&str> = concrete_entries
         .iter()
@@ -336,11 +319,22 @@ pub(crate) fn lower_native(
         .filter(|entry| !wrapped.contains(entry))
         .collect();
     let sources = SourceLines::new(&options.sources);
-    let mut context = Context::new();
-    mojito_dialect::register(&mut context).map_err(|error| refusal(&context, error))?;
-    let (module, lowered) = import_staged(&mut context, staged, &|span| sources.point(span))?;
-    lower_to_llvm(&mut context, module, &options.target, &exported)?;
-    let functions = entry_facts(&context, &lowered, concrete_entries, &options.target)?;
+    finish_staged(&mut staged, &|span| sources.point(span))?;
+    let StagedProgram {
+        mut context,
+        module,
+        ..
+    } = staged;
+    let thunks = Rc::default();
+    lower_recording(&mut context, module, &options.target, &exported, &thunks)?;
+    let thunks = thunks.borrow();
+    let functions = concrete_entries
+        .iter()
+        .filter_map(|entry| {
+            let signature = thunks.signature(entry)?;
+            Some((entry.clone(), FnMeta::of(signature, signature.params.len())))
+        })
+        .collect();
     let unhandled_error_declared = declares(&context, module, "mjrt_unhandled_error");
     Ok(LoweredModule {
         context,
@@ -426,48 +420,6 @@ fn refusal(ctx: &Context, error: pliron::result::Error) -> PlironError {
         kind: PlironErrorKind::Unsupported { construct },
         location,
     }
-}
-
-/// The facts [`NativeModule`] keeps of each of `entries`, the functions
-/// the JIT and the executable wrapper reach by name, by the native
-/// signature both lowerings give a function
-/// (`docs/notes/dialect-lowering.md`, decision 4).
-fn entry_facts(
-    ctx: &Context,
-    program: &MirProgram,
-    entries: &[String],
-    target: &NativeTarget,
-) -> Result<HashMap<String, FnMeta>, PlironError> {
-    let structs = struct_field_index(&program.declarations);
-    let layout = LayoutCx {
-        target,
-        structs: &structs,
-    };
-    entries
-        .iter()
-        .filter_map(|entry| program.functions.iter().find(|(name, _)| name == entry))
-        .map(|(name, function)| {
-            let declaration = program
-                .declarations
-                .functions
-                .iter()
-                .find(|declaration| declaration.lowered_name == *name);
-            let signature = Signature::of(declaration);
-            let slot_tys: Vec<_> = (0..signature.slot_count())
-                .map(|slot| signature.param_ty(slot, function))
-                .collect();
-            let native = crate::lower::native_signature(
-                ctx,
-                name,
-                signature,
-                &slot_tys,
-                &layout,
-                &program.declarations,
-                &|ty| crate::lower::lower_ty(name, ty, &layout, &program.declarations, None),
-            )?;
-            Ok((name.clone(), FnMeta::of(&native, function)))
-        })
-        .collect()
 }
 
 #[cfg(test)]

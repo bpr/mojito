@@ -64,8 +64,10 @@ instance with `mono`'s own rules, running each compile-time application on
 `mojito-vm` over the instances it builds itself, exported to MIR, unrolling
 each `comptime for` it reaches as upstream's `processComptimeForOp` does,
 and refusing by name every construct it has not taken yet. It runs on `mono`'s
-elaborator stack. No command reaches it until R3250 switches the dialect lowering
-to it. `crates/mojito-runtime` remains the
+elaborator stack. The lowering through the dialects elaborates with it
+(`Compiler::elaborate_generators`, `pliron::compile_mir`), refusing a
+program with any instance it refuses (`Elaborated::whole`).
+`crates/mojito-runtime` remains the
 independently versioned native C-ABI runtime, depending on nothing above.
 `mojito-checked` also owns the checked declaration metadata MIR carries
 (`declaration`: `StructDeclaration` and `FunctionDeclaration`, which `mir`
@@ -117,7 +119,7 @@ each named by its accessor and each computed once:
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`SpecializedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
 | Concrete MIR | `concrete_mir()` | The elaborator's entry-rooted output, a `SpecializedProgram` whose `mir::ConcreteMir` passed `verify_concrete`, lowered by `lower-memory` at the head of the post-elaboration (or mandatory) pipeline, so its bodies hold stack allocations, GEPs, loads, and stores, never a slot | The VM and the native backend |
-| Concrete MIR before its final passes | `concrete_before_final_passes()` | The elaborator's output with its slots lowered (`lower-memory`), before its pipeline's final passes (`concrete_pipeline()`): the elaborated symbol passes (`analysis::ELABORATED_SYMBOL_PASSES`), every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`), and the final symbol passes not run, and its `kgen.source_loc` ops unresolved; `concrete_mir()` starts from it once computed | The lowering through the dialects, which runs the rest over `kgen.func` (`pliron::compile_staged`) |
+| Concrete MIR before its final passes | `concrete_before_final_passes()` | The elaborator's output with its slots lowered (`lower-memory`), before its pipeline's final passes (`concrete_pipeline()`): the elaborated symbol passes (`analysis::ELABORATED_SYMBOL_PASSES`), every body pass after `lower-memory` (`ConcretePipeline::final_body_passes`), and the final symbol passes not run, and its `kgen.source_loc` ops unresolved; `concrete_mir()` starts from it once computed | `concrete_mir()`, and the oracles that compare a dialect pass with its MIR pass |
 
 ### The Bundled Library Is An Imported Package
 
@@ -10562,8 +10564,8 @@ concrete verifier rejects a reference slot read as its handle.
   resolves each op to the `(line, column, file)` constants of the site its
   `inline_count` names, saturating at the outermost
   (`mir::resolve_source_locations` against `locations::SourceTexts`). The
-  lowering through the dialects imports the op with the point of each site
-  beside it. Its `canonicalize` folds the op once its chain reaches the
+  lowering through the dialects places the elaborator's op with the point
+  of each site beside it (`lowering_detail::place_for_lowering`). Its `canonicalize` folds the op once its chain reaches the
   frame `inline_count` names, as upstream's does, and `lower-kgen-to-llvm`
   converts one left (`mojito_dialect::kgen::constant::resolve_source_loc`).
   The resolution
@@ -10574,12 +10576,14 @@ concrete verifier rejects a reference slot read as its handle.
   one left for Pliron.
 - **Final passes.** The pipeline runs in two parts
   (`ConcretePipeline::{run_before_final, run_final}`). The driver caches the
-  program between them (`concrete_before_final_passes`), which the lowering
-  through the dialects imports to run the rest itself: the first part is
-  `lower-memory` alone, so the import sits directly behind the elaborator
-  (R3313). The elaborated symbol passes (`ELABORATED_SYMBOL_PASSES`) open
-  the second part, in the driver (`SpecializedProgram::pruned`) and in
-  the dialects alike (`kgen_to_llvm::import_staged`).
+  program between them (`concrete_before_final_passes`). The lowering
+  through the dialects never reads it: it runs the elaborator over the
+  imported generators (`native::elaborate`), whose instances are built
+  lowered, so the first part, `lower-memory` alone, has nothing left to do
+  there, and it runs the second part itself over the `kgen.func` ops. The
+  elaborated symbol passes (`ELABORATED_SYMBOL_PASSES`) open the second
+  part, in the driver (`SpecializedProgram::pruned`) and in the dialects
+  alike (`kgen_to_llvm::finish_staged`).
   `final_body_passes` names the body passes in the second part: every
   pass after `lower-memory`, `lower-arg-conventions` first.
 - **Re-admission and recount.** Each `BodyPass` returns whether it changed

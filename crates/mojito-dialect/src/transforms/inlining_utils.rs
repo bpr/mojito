@@ -1091,7 +1091,7 @@ struct CallSite {
     /// variable it originates in.
     span: Location,
     /// The site a `kgen.source_loc` of the callee gains: the result's span,
-    /// or, in a module imported for the lowering, the call's own site
+    /// or, in a module placed for the lowering, the call's own site
     /// (`mojito_call_site`).
     site: Option<PayloadSite>,
 }

@@ -67,10 +67,12 @@ production, and R3257 (W1.33) deletes the other.
    - `mojito-dialect` stays LLVM-free: the cast and its reconciliation live
      there, every conversion to `llvm` lives in `mojito-pliron`.
 2. **The concrete program crosses as `kgen.func` ops.**
-   - The input is the concrete program before its final passes
-     (`CompiledProgram::concrete_before_final_passes`), after
-     `lower_memory`. The passes left run over the `kgen.func` ops
-     (§Passes before the lowering).
+   - The input is the elaborator's module over the dialects
+     (`Compiler::elaborate_generators`, `native::elaborate`): the
+     generators are imported once per template, and each instance is a
+     `kgen.func` built from its generator, already lowered, so no concrete
+     body is imported. The concrete pipeline's final passes run over the
+     `kgen.func` ops (§Passes before the lowering).
    - A concrete body is upstream's `kgen.func` op, not a `kgen.generator`
      with no parameters, so "no generators after elaboration" is a legality
      rule like upstream's.
@@ -388,18 +390,20 @@ Depends.
 | Argument conventions | R3238 (landed 2026-12-18) | `lower-arg-conventions` runs over `kgen.func` (`transforms::lower_arg_conventions`), the caller half of upstream's `LowerArgConventions` at each `kgen.call`, picking the arguments it loads and spills by MIR's rule (`mir::{loaded_call_operands, spilled_call_operands}`), so the import sits directly behind `lower-memory` in both concrete pipelines. Every op it makes, the lifetime end after the call included, is at the call's location, in both copies. Its 13 goldens now compute on `!kgen.simd` lanes and call methods directly, so the dialects can import them. The machine code of every sampled program is unchanged (§Measurement, "What R3238 moved"). `eliminate-duplicate-functions` (R3312) and `lower-memory`'s rebind of entry registers (R3313) still run on MIR alone. |
 | Duplicate functions | R3312 (landed 2026-12-18) | `eliminate-duplicate-functions` runs over `kgen.func` (`transforms::eliminate_duplicate_functions`) and merges each of its 3 goldens as MIR's copy does, the 2 old ones rewritten on `!kgen.simd` lanes and a recursive pair added. It runs above `lower-memory`, so the import does not move; R3313 moves it. |
 | Behind the elaborator | R3313 (landed 2026-12-18) | `lower-arg-conventions` holds upstream's callee half (`lowerFuncOp`), the rebind of an instance's entry registers `lower-memory` did on MIR alone, run before its caller half in both copies and in each compile-time fragment. Both copies of `eliminate-duplicate-functions` compare bodies up to the numbering of their values, as MLIR's region equivalence does. The elaborated symbol passes now run after `lower-memory` in both native paths, so the import sits directly behind the elaborator's `lower-memory` (§Measurement, "What R3313 moved"). |
+| The elaborator | R3250 (landed 2026-12-18) | The lowering reads the elaborator's module (`native::elaborate`) in both pipelines, `compile_mir` and the CLI's, and refuses a program with any instance the elaborator refuses (`Elaborated::whole`). `import_concrete_for_lowering` is gone: `lowering_detail::place_for_lowering` gives the elaborator's ops the one location and the names it gave, and the entry facts come from the signatures `lower-kgen-to-llvm` records. Over 194 programs at `O0` every module equals the old one up to function order, private-constant numbering, and which duplicate survives, with the same locations, and each refusal reads the same. |
 | Uniqued locations | R3223 | Drop `#mojito.uniqued_loc` once a release uniques locations. |
 | Definition generator | R3198 (landed 2026-12-17) | Not yet. `crates/mojito-dialect` defines 128 ops, 90 by hand and 38 by four macros. A generator alone would remove about 1,140 of the hand-written ones' 5,055 code lines, before its definition files are counted. R3291 counts again once stages W3 and W4 have added their ops (§Definition generator). |
 | Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
 
 ## Passes before the lowering
 
-The import sits where `CompiledProgram::concrete_before_final_passes` cuts
-the concrete pipeline, the optimizing one or `MANDATORY_PIPELINE`. What is
-left of it runs over the module's `kgen.func` ops
-(`kgen_to_llvm::import_staged`). The import sits directly behind the
-elaborator and `lower-memory`, the pass over every body that opens both
-pipelines, which lowers the slots the elaborator wrote into an instance.
+The lowering starts from the elaborator's module over the dialects, at the
+point `CompiledProgram::concrete_before_final_passes` cuts the concrete
+pipeline, the optimizing one or `MANDATORY_PIPELINE`. What is left of it
+runs over the module's `kgen.func` ops (`kgen_to_llvm::finish_staged`).
+`lower-memory`, the pass over every body that opens both pipelines, has
+nothing to do there: the elaborator builds each instance lowered, as
+upstream's does.
 The elaborator's symbol passes run first, as upstream's
 `buildFirstOptPipeline` opens: `eliminate-duplicate-functions`, then
 `eliminate-dead-symbols` (`ELABORATED_SYMBOL_PASSES`). The body passes
@@ -634,15 +638,18 @@ alone, and R3225 ×16, the benchmarks, and a sample of the corpus. Each used ste
 
 ### What is compared
 
-- **Both modes** compile the input to its concrete program before the final
-  passes (`concrete_before_final_passes`) and take it to a verified `llvm`
-  dialect module, as a native compile does before its cleanup passes.
-  - `mir` runs the final passes and `lower_memory` over MIR, and lowers by
-    `lower/` (`mojito_pliron::lower_to_llvm`).
-  - `dialects` imports, runs the final passes and the pipeline, and checks
-    legality (`mojito_pliron::lower_staged_to_llvm`).
-  - Until R3226 both started from the final program after `lower_memory`,
-    so every table below leaves the final passes out of both sides.
+- **Both modes** compile the input to its drop-elaborated program
+  (`elaborated_mir`) and take it to a verified `llvm` dialect module, as a
+  native compile does before its cleanup passes.
+  - `mir` elaborates with `mono`, runs the concrete pipeline and
+    `lower_memory` over MIR, and lowers by `lower/`
+    (`mojito_pliron::lower_to_llvm`).
+  - `dialects` imports the generators, elaborates them
+    (`Compiler::elaborate_generators`), runs the final passes and the
+    pipeline, and checks legality (`mojito_pliron::lower_staged_to_llvm`).
+  - Until R3250 both started from the concrete program before its final
+    passes, and before R3226 from the final program after `lower_memory`,
+    so the tables below measure the lowering alone.
 - **Time** is that step's alone.
 - **Memory** is the most the live heap grew during that call, counted by
   the tool's allocator. Resident memory would hide the lowering behind

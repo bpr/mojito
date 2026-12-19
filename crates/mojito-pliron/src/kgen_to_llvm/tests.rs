@@ -21,7 +21,9 @@ use pliron::printable::Printable;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ResultConvention;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::import::import_concrete_for_lowering;
+use mojito_dialect::import::import_concrete_program;
+use mojito_dialect::location::Locate;
+use mojito_dialect::lowering_detail::place_for_lowering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -42,7 +44,7 @@ use super::lower_global_pop_to_llvm::LowerGlobalPopToLlvmPass;
 use super::lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use super::lower_pop_to_llvm::LowerPopToLlvmPass;
 use super::type_converter::TypeConverter;
-use super::{lower_program_to_llvm, lower_to_llvm, on_each_function};
+use super::{lower_to_llvm, on_each_function};
 use crate::{PlironError, PlironErrorKind};
 
 /// MLIR's builtin `index`, which lowers to an `i64` with no declaration,
@@ -110,6 +112,34 @@ fn program(declaration: FunctionDeclaration, term: MirTerm) -> MirProgram {
         },
         invariant_errors: Vec::new(),
     }
+}
+
+/// The lowered concrete `program` imported into `ctx` and placed for the
+/// lowering, its locations and sites placed by `locate`.
+fn import_for_lowering(
+    ctx: &mut Context,
+    program: &LoweredMir,
+    locate: Locate<'_>,
+) -> Result<ModuleOp, PlironError> {
+    let module = import_concrete_program(ctx, program, locate)
+        .map_err(|error| super::refusal(ctx, error))?;
+    place_for_lowering(ctx, module, locate, locate).map_err(|error| super::refusal(ctx, error))?;
+    Ok(module)
+}
+
+/// The lowered concrete `program`, its locations placed by `locate`,
+/// imported into a fresh context and lowered ([`lower_to_llvm`]).
+fn lower_program_to_llvm(
+    program: &LoweredMir,
+    locate: Locate<'_>,
+    target: &NativeTarget,
+    exported: &[&str],
+) -> Result<(Context, ModuleOp), PlironError> {
+    let mut ctx = Context::new();
+    mojito_dialect::register(&mut ctx).unwrap();
+    let module = import_for_lowering(&mut ctx, program, locate)?;
+    lower_to_llvm(&mut ctx, module, target, exported)?;
+    Ok((ctx, module))
 }
 
 /// `program` lowered to the `llvm` dialect, printed.
@@ -375,7 +405,7 @@ fn convert(program: MirProgram) -> Result<String, PlironError> {
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None, &|_| None).unwrap();
+    let module = import_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
     let converter = TypeConverter::from_module(&ctx, module, &target).unwrap();
     LowerKgenToLlvmPass::new(Rc::new(converter), Vec::new(), Rc::default())
         .run(
@@ -394,7 +424,7 @@ fn casts_left(program: MirProgram) -> [usize; 3] {
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None, &|_| None).unwrap();
+    let module = import_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
     let converter = Rc::new(TypeConverter::from_module(&ctx, module, &target).unwrap());
     let passes: [Box<dyn Pass>; 3] = [
         Box::new(LowerKgenToLlvmPass::new(
@@ -1145,7 +1175,7 @@ fn a_compile_time_region_op_is_refused_by_name() {
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None, &|_| None).unwrap();
+    let module = import_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
     let func = module
         .get_body(&ctx, 0)
         .deref(&ctx)
@@ -1661,7 +1691,7 @@ fn the_module_passes_declare_what_the_function_passes_call() {
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None, &|_| None).unwrap();
+    let module = import_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
     let converter = Rc::new(TypeConverter::from_module(&ctx, module, &target).unwrap());
     let thunks = Rc::default();
     let mut run = |mut pass: Box<dyn Pass>| {
@@ -2213,7 +2243,7 @@ fn translation_error(program: &MirProgram) -> Option<String> {
     let lowered = LoweredMir::verified(program.clone()).unwrap();
     let mut ctx = Context::new();
     mojito_dialect::register(&mut ctx).unwrap();
-    let module = import_concrete_for_lowering(&mut ctx, &lowered, &|_| None, &|_| None).unwrap();
+    let module = import_for_lowering(&mut ctx, &lowered, &|_| None).unwrap();
     super::translation_check::TranslationCheckPass
         .run(
             module.get_operation(),

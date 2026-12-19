@@ -30,7 +30,9 @@ use pliron::printable::Printable;
 use std::path::Path;
 
 use mojito_analysis::analysis::ConcretePipeline;
-use mojito_common::token::{LineIndex, SourceSpan};
+#[cfg(feature = "dialect")]
+use mojito_common::token::LineIndex;
+use mojito_common::token::SourceSpan;
 use mojito_mir::mir::{
     ConcreteMir, LoweredMir, MirFunction, MirInstr, MirProgram, MirStructDeclaration, SourcePoint,
 };
@@ -54,16 +56,20 @@ mod lower;
 mod pipeline;
 mod toolchain;
 
-/// The concrete program before the final passes of its pipeline, with what
-/// those passes read: what the driver's `concrete_before_final_passes`
-/// answers.
+/// The concrete program as the elaborator over the dialects leaves it, a
+/// module of `kgen.func` ops, with what the rest of its pipeline reads:
+/// what the driver's `elaborate_generators` answers.
 pub struct StagedProgram<'a> {
-    pub program: &'a SpecializedProgram,
-    /// The pipeline whose body passes have run over `program`, but the final
-    /// ones ([`ConcretePipeline::final_body_passes`]); the elaborator's
-    /// symbol passes have not run over it either.
+    /// The context holding `module`, its dialects registered.
+    pub context: Context,
+    /// The elaborator's module, before the passes of `pipeline`.
+    pub module: ModuleOp,
+    /// The instance each requested entry names.
+    pub entries: HashMap<String, String>,
+    /// The pipeline whose passes run over `module`, from the elaborated
+    /// symbol passes on (`mojito_analysis::analysis::ELABORATED_SYMBOL_PASSES`).
     pub pipeline: ConcretePipeline,
-    /// The symbols the compilation exports beside `program`'s entries.
+    /// The symbols the compilation exports beside its entries.
     pub exports: &'a [String],
     /// Where a call site's span starts, which a `kgen.source_loc` reports.
     pub locate: &'a dyn Fn(&SourceSpan) -> Option<SourcePoint>,
@@ -91,7 +97,7 @@ pub struct StagedProgram<'a> {
 ///
 /// A lowered program the lowered verifier refuses reports its findings as
 /// invariant violations. [`NativeLowering::Dialects`] is refused by name:
-/// it reads the program before its final passes ([`compile_staged`]).
+/// it reads the elaborator's `kgen.func` ops ([`compile_staged`]).
 pub fn compile(
     specialized: &SpecializedProgram,
     options: &CompileOptions,
@@ -101,16 +107,16 @@ pub fn compile(
     let lowered = pipeline::timing("lower-to-llvm", || {
         lower_to_llvm(specialized, &lowered, options)
     })?;
-    cleaned(lowered, specialized, options)
+    cleaned(lowered, specialized.entries.clone(), options)
 }
 
-/// Compile the concrete program `staged`, whose final passes are yet to
-/// run, to an LLVM-dialect module by the lowering through the dialects
+/// Compile the concrete program `staged`, the elaborator's `kgen.func`
+/// ops, to an LLVM-dialect module by the lowering through the dialects
 /// ([`NativeLowering::Dialects`]).
 ///
-/// The program is imported as `kgen.func` ops, which the final passes run
-/// over, and the whole of it is lowered, or refused naming the first op no
-/// pass converts. [`compile`]'s cleanup passes end it.
+/// The rest of the program's pipeline runs over the ops, and the whole of
+/// it is lowered, or refused naming the first op no pass converts.
+/// [`compile`]'s cleanup passes end it.
 ///
 /// # Errors
 ///
@@ -118,12 +124,12 @@ pub fn compile(
 /// reports it of the final concrete program. Every other refusal is as
 /// [`compile`]'s. [`NativeLowering::Mir`] is refused by name.
 pub fn compile_staged(
-    staged: &StagedProgram<'_>,
+    staged: StagedProgram<'_>,
     options: &CompileOptions,
 ) -> Result<NativeModule, PlironError> {
-    check_invariants(&staged.program.program)?;
+    let entries = staged.entries.clone();
     let lowered = pipeline::timing("lower-to-llvm", || lower_staged_to_llvm(staged, options))?;
-    cleaned(lowered, staged.program, options)
+    cleaned(lowered, entries, options)
 }
 
 /// Lower `lowered`, [`mojito_mir::mir::lower_memory`]'s output over
@@ -148,26 +154,31 @@ pub fn lower_to_llvm(
             "lowering through the dialects of a program whose final passes have run",
         ));
     }
-    lower_through_mir(lowered, &concrete_entries(specialized, options)?, options)
+    lower_through_mir(
+        lowered,
+        &concrete_entries(&specialized.entries, options)?,
+        options,
+    )
 }
 
-/// Run the final passes of `staged` over its `kgen.func` ops and lower them
-/// to a verified `llvm` dialect module, as [`compile_staged`] does before
-/// the cleanup passes.
+/// Run the rest of the pipeline of `staged` over its `kgen.func` ops and
+/// lower them to a verified `llvm` dialect module, as [`compile_staged`]
+/// does before the cleanup passes.
 ///
 /// # Errors
 ///
 /// As [`compile_staged`].
 pub fn lower_staged_to_llvm(
-    staged: &StagedProgram<'_>,
+    staged: StagedProgram<'_>,
     options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
     if options.lowering != NativeLowering::Dialects {
         return Err(unsupported(
-            "lowering from MIR of a program whose final passes have not run",
+            "lowering from MIR of the elaborator's `kgen.func` ops",
         ));
     }
-    lower_through_dialects(staged, &concrete_entries(staged.program, options)?, options)
+    let entries = concrete_entries(&staged.entries, options)?;
+    lower_through_dialects(staged, &entries, options)
 }
 
 /// Elaborate drop-elaborated MIR from `options.entries`, run the
@@ -181,33 +192,26 @@ pub fn compile_mir(
 ) -> Result<NativeModule, PlironError> {
     check_invariants(program)?;
     let pipeline = ConcretePipeline::Optimizing;
-    let staged =
-        mojito_native::native::mono::specialize(program, &options.entries, Some(&options.target))
-            .and_then(|concrete| {
-            concrete.rewritten(&[], |program, roots| {
-                pipeline.run_before_final(program, roots)
-            })
-        })?;
     match options.lowering {
         NativeLowering::Mir => {
-            let specialized = staged
-                .pruned(&[], mojito_analysis::analysis::eliminate_elaborated_symbols)?
-                .rewritten(&[], |program, roots| pipeline.run_final(program, roots))?
-                .pruned(&[], |program, roots| {
-                    pipeline.eliminate_symbols(program, roots);
-                })?;
+            let specialized = mojito_native::native::mono::specialize(
+                program,
+                &options.entries,
+                Some(&options.target),
+            )
+            .and_then(|concrete| {
+                concrete.rewritten(&[], |program, roots| {
+                    pipeline.run_before_final(program, roots)
+                })
+            })?
+            .pruned(&[], mojito_analysis::analysis::eliminate_elaborated_symbols)?
+            .rewritten(&[], |program, roots| pipeline.run_final(program, roots))?
+            .pruned(&[], |program, roots| {
+                pipeline.eliminate_symbols(program, roots);
+            })?;
             compile(&specialized, options)
         }
-        NativeLowering::Dialects => {
-            let sources = SourceLines::new(&options.sources);
-            let staged = StagedProgram {
-                program: &staged,
-                pipeline,
-                exports: &[],
-                locate: &|span| sources.point(span),
-            };
-            compile_staged(&staged, options)
-        }
+        NativeLowering::Dialects => compile_mir_through_dialects(program, pipeline, options),
     }
 }
 
@@ -502,12 +506,13 @@ struct FnMeta {
 }
 
 impl FnMeta {
-    /// The facts of `function`, compiled to `signature`.
-    fn of(signature: &lower::FnSignature, function: &MirFunction) -> Self {
+    /// The facts of a function of `n_params` parameters, compiled to
+    /// `signature`.
+    fn of(signature: &lower::FnSignature, n_params: usize) -> Self {
         Self {
             mangled: signature.mangled.clone(),
             returns_value: signature.returns_value,
-            n_params: function.n_params,
+            n_params,
             ret: signature.ret,
             outcome: signature
                 .outcome
@@ -1177,7 +1182,7 @@ fn lower_through_mir(
             &layout,
             &program.declarations,
         )?;
-        functions.insert(name.to_string(), FnMeta::of(&signature, function));
+        functions.insert(name.to_string(), FnMeta::of(&signature, function.n_params));
         signatures.insert(name.to_string(), signature);
         declared.push((name, function, func_op));
     }
@@ -1220,7 +1225,7 @@ fn lower_through_mir(
 /// ([`NativeLowering::Dialects`]).
 #[cfg(feature = "dialect")]
 fn lower_through_dialects(
-    staged: &StagedProgram<'_>,
+    staged: StagedProgram<'_>,
     concrete_entries: &[String],
     options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
@@ -1231,20 +1236,76 @@ fn lower_through_dialects(
 /// dialects, so it refuses one by name.
 #[cfg(not(feature = "dialect"))]
 fn lower_through_dialects(
-    _staged: &StagedProgram<'_>,
+    _staged: StagedProgram<'_>,
     _concrete_entries: &[String],
     _options: &CompileOptions,
 ) -> Result<LoweredModule, PlironError> {
-    Err(unsupported(
-        "lowering through the dialects in a build without the `pliron-dialect` feature",
-    ))
+    Err(without_dialects())
 }
 
-/// Run the cleanup passes over the module `lowered` of `specialized`, stamp
-/// it for the target, and verify it.
+/// [`compile_mir`] through the dialects: `program`'s generators elaborated
+/// from `options.entries` ([`mojito_native::native::elaborate::elaborate`])
+/// and compiled ([`compile_staged`]), its spans and call sites placed
+/// against `options.sources`.
+#[cfg(feature = "dialect")]
+fn compile_mir_through_dialects(
+    program: &MirProgram,
+    pipeline: ConcretePipeline,
+    options: &CompileOptions,
+) -> Result<NativeModule, PlironError> {
+    let sources = SourceLines::new(&options.sources);
+    let locate = |span: &SourceSpan| sources.point(span);
+    let mut context = Context::new();
+    mojito_dialect::register(&mut context).map_err(|error| PlironError {
+        function: None,
+        kind: PlironErrorKind::Unsupported {
+            construct: error.disp(&context).to_string(),
+        },
+        location: None,
+    })?;
+    let elaborated = mojito_native::native::elaborate::elaborate(
+        &mut context,
+        &locate,
+        program,
+        None,
+        &options.entries,
+        Some(&options.target),
+    )
+    .and_then(mojito_native::native::elaborate::Elaborated::whole)?;
+    let staged = StagedProgram {
+        context,
+        module: elaborated.module,
+        entries: elaborated.entries,
+        pipeline,
+        exports: &[],
+        locate: &locate,
+    };
+    compile_staged(staged, options)
+}
+
+/// A build without the `dialect` feature has no lowering through the
+/// dialects, so it refuses one by name.
+#[cfg(not(feature = "dialect"))]
+fn compile_mir_through_dialects(
+    _program: &MirProgram,
+    _pipeline: ConcretePipeline,
+    _options: &CompileOptions,
+) -> Result<NativeModule, PlironError> {
+    Err(without_dialects())
+}
+
+/// The refusal of a lowering through the dialects in a build without them.
+#[cfg(not(feature = "dialect"))]
+fn without_dialects() -> PlironError {
+    unsupported("lowering through the dialects in a build without the `pliron-dialect` feature")
+}
+
+/// Run the cleanup passes over the module `lowered`, whose requested
+/// entries name the instances `entries` maps them to, stamp it for the
+/// target, and verify it.
 fn cleaned(
     lowered: LoweredModule,
-    specialized: &SpecializedProgram,
+    entries: HashMap<String, String>,
     options: &CompileOptions,
 ) -> Result<NativeModule, PlironError> {
     let LoweredModule {
@@ -1265,7 +1326,7 @@ fn cleaned(
         context,
         module,
         functions,
-        entries: specialized.entries.clone(),
+        entries,
         target: options.target.clone(),
         exe_wrapper_added: false,
         unhandled_error_declared,
@@ -1283,16 +1344,17 @@ fn lowered_memory(program: ConcreteMir) -> Result<LoweredMir, PlironError> {
     )
 }
 
-/// The symbol each of `options.entries` has in `specialized`.
+/// The symbol each of `options.entries` has, by the instance `entries`
+/// maps it to.
 fn concrete_entries(
-    specialized: &SpecializedProgram,
+    entries: &HashMap<String, String>,
     options: &CompileOptions,
 ) -> Result<Vec<String>, PlironError> {
     options
         .entries
         .iter()
         .map(|entry| {
-            specialized.entries.get(entry).cloned().ok_or_else(|| {
+            entries.get(entry).cloned().ok_or_else(|| {
                 unsupported(&format!(
                     "entry function `{entry}` (not found in the MIR program)"
                 ))
@@ -1313,8 +1375,10 @@ fn unsupported(construct: &str) -> PlironError {
 }
 
 /// The line index of each source text of a compile, by name.
+#[cfg(feature = "dialect")]
 struct SourceLines<'s>(Vec<(&'s str, LineIndex)>);
 
+#[cfg(feature = "dialect")]
 impl<'s> SourceLines<'s> {
     fn new(sources: &'s [(String, String)]) -> Self {
         let indexed = sources

@@ -69,7 +69,7 @@ pliron::dict_key!(
 );
 pliron::dict_key!(
     /// The key of a `kgen.call`'s own site, a one-site [`SourceSitesAttr`],
-    /// in a module imported for the lowering: the site a `kgen.source_loc`
+    /// in a module placed for the lowering: the site a `kgen.source_loc`
     /// the call's splice brings gains, which upstream reads from the call's
     /// own location and the round trip from its result's span.
     ATTR_KEY_MOJITO_CALL_SITE,

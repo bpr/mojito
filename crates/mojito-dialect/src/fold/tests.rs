@@ -17,9 +17,10 @@ use mojito_types::ct::CtValue;
 use mojito_types::types::{Ty, TyKind, nominal_type};
 
 use crate::export::export_program;
-use crate::import::{import_concrete_for_lowering, import_concrete_program};
+use crate::import::import_concrete_program;
 use crate::kgen::call::tests::{body, declared_body, first, program, unplaced};
 use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_constant, resolve_source_loc};
+use crate::lowering_detail::place_for_lowering;
 use crate::transforms::pass_named;
 use crate::types::ExportContext;
 
@@ -95,12 +96,13 @@ fn folded(program: MirProgram) -> Vec<CtValue> {
     constant_values(ctx, *module)
 }
 
-/// `program`, imported as the lowering imports it.
+/// `program`, imported and placed for the lowering.
 fn located_module(program: MirProgram) -> (Context, Ptr<Operation>) {
     let mut ctx = Context::new();
     crate::register(&mut ctx).unwrap();
     let lowered = LoweredMir::verified(program).unwrap();
-    let module = import_concrete_for_lowering(&mut ctx, &lowered, &unplaced, &locate).unwrap();
+    let module = import_concrete_program(&mut ctx, &lowered, &locate).unwrap();
+    place_for_lowering(&mut ctx, module, &unplaced, &locate).unwrap();
     (ctx, module.get_operation())
 }
 

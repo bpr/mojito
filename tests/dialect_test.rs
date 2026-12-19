@@ -1007,13 +1007,8 @@ fn every_function_prices_as_on_mir() {
             .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
         let mut ctx = mojito::dialect::pliron::context::Context::new();
         mojito::dialect::register(&mut ctx).unwrap();
-        let module = mojito::dialect::import::import_concrete_for_lowering(
-            &mut ctx,
-            &lowered,
-            &|_| None,
-            &|_| None,
-        )
-        .unwrap_or_else(|error| panic!("{path} imports: {}", error.err));
+        let module = import_for_lowering(&mut ctx, &lowered, &|_| None)
+            .unwrap_or_else(|error| panic!("{path} imports: {}", error.err));
         let mut analyses = AnalysisManager::default();
         let types = TrivialTypes::compute(module.get_operation(), &ctx, &mut analyses).unwrap();
         let callees = Callees::compute(module.get_operation(), &ctx, &mut analyses).unwrap();
@@ -1123,9 +1118,8 @@ fn a_lowering_module_keeps_its_locations_through_its_final_passes() {
     let mut ctx = Context::new();
     mojito::dialect::register(&mut ctx).unwrap();
     let locate = |span: &_| compiled.source_point(span);
-    let module =
-        mojito::dialect::import::import_concrete_for_lowering(&mut ctx, &lowered, &locate, &locate)
-            .unwrap_or_else(|error| panic!("{path} imports: {}", error.err));
+    let module = import_for_lowering(&mut ctx, &lowered, &locate)
+        .unwrap_or_else(|error| panic!("{path} imports: {}", error.err));
     let roots: Vec<String> = concrete.entries.values().cloned().collect();
     let mut analyses = AnalysisManager::default();
     for pass in compiled.concrete_pipeline().final_body_passes() {
@@ -1304,6 +1298,19 @@ struct ElaboratedLikeMono {
     main_callees: Vec<String>,
     /// What `main` calls in `mono`'s output.
     mono_main_callees: Vec<String>,
+}
+
+/// The lowered concrete `program` imported into `ctx` and placed for the
+/// lowering, as a pass port's MIR oracle compares it, its locations and
+/// sites placed by `locate`.
+fn import_for_lowering(
+    ctx: &mut mojito::dialect::pliron::context::Context,
+    program: &mojito::mir::LoweredMir,
+    locate: mojito::dialect::location::Locate<'_>,
+) -> mojito::dialect::pliron::result::Result<mojito::dialect::pliron::builtin::ops::ModuleOp> {
+    let module = mojito::dialect::import::import_concrete_program(ctx, program, locate)?;
+    mojito::dialect::lowering_detail::place_for_lowering(ctx, module, locate, locate)?;
+    Ok(module)
 }
 
 fn elaborate_like_mono(compiled: &mojito::compiler::CompiledProgram) -> ElaboratedLikeMono {
@@ -2089,6 +2096,18 @@ fn elaborates_a_reflected_name_list_read_whole_like_mono() {
         );
     }
     assert_eq!(elaborated.refused, Vec::new());
+}
+
+/// A reflected name list read whole in a lifted body with no slot, which
+/// is both forms, is built by lowered ops, the only form the elaborator
+/// imports, so the program elaborates whole.
+#[test]
+fn elaborates_a_name_list_construction_in_a_body_of_both_forms() {
+    let path = "assets/ok/list_reflected_fields.mojo";
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+    assert_eq!(elaborate_refusals(&compiled), Vec::new());
 }
 
 /// A generic instance calling through a trait bound binds its witness

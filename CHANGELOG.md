@@ -3363,6 +3363,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `--native-lowering dialects` now lowers the output of the elaborator over
+  the Pliron dialects, in `compile`, `run --backend pliron`, and a named
+  entry's compile: each instance is built from its imported generator, and
+  no concrete body is imported from MIR. A program with an instance the
+  elaborator refuses is refused under its words. Over 194 sampled programs
+  the lowered modules equal the old ones up to function order and naming
+  (R3250).
+
 - `dead-argument-elimination` decides every argument in one survey of the
   call graph, as upstream's `DeadArgumentElimination` does. An argument
   mutually recursive functions only pass to each other now goes, as do a

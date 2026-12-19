@@ -24,11 +24,11 @@ pliron-llvm = "0.20.0"
 sha2 = { version = "0.11.0" }
 
 # The lowering through the dialects (`kgen_to_llvm`), which reads the
-# `mojito-dialect` ops and builds `pliron-llvm` ones
+# elaborator's `mojito-dialect` ops and builds `pliron-llvm` ones
 # (docs/notes/dialect-lowering.md, decision 1). The root's `pliron-dialect`
 # feature enables it when `backend-pliron` is on too.
 [features]
-dialect = ["dep:mojito-dialect"]
+dialect = ["dep:mojito-dialect", "mojito-native/dialect"]
 
 [dev-dependencies]
 expect-test = "1.5.1"

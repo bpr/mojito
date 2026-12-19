@@ -266,6 +266,32 @@ pub fn op_spans(
     }
 }
 
+/// An op's own location and the spans its location fuses after it, as
+/// [`op_spans`] reads them, however many there are: none for `?`. The ops
+/// a rewrite makes may fuse fewer spans than they have results.
+pub fn fused_spans(
+    ctx: &Context,
+    location: &Location,
+) -> Result<(Option<MirLoc>, Vec<Option<RegSpan>>)> {
+    match location {
+        Location::Unknown => Ok((None, Vec::new())),
+        Location::Fused {
+            metadata: None,
+            locations,
+        } => {
+            let Some((own, spans)) = locations.split_first() else {
+                return Ok((None, Vec::new()));
+            };
+            let spans = spans
+                .iter()
+                .map(|location| location_span(ctx, location))
+                .collect::<Result<_>>()?;
+            Ok((own_loc(ctx, own)?, spans))
+        }
+        _ => input_err_noloc!("an op's location fuses its own location and its results' spans"),
+    }
+}
+
 /// The spans of a block's `count` arguments, from its location.
 pub fn argument_spans(
     ctx: &Context,
@@ -287,7 +313,9 @@ pub fn argument_spans(
 
 /// `location`, a block's that fuses one location per argument
 /// ([`arguments_location`]), without those of the arguments at the ascending
-/// `positions`; a location that fuses none, a lowering import's, stays.
+/// `positions`.
+///
+/// A location that fuses none, one placed for the lowering, stays.
 pub fn without_arguments(location: Location, positions: &[usize]) -> Location {
     let Location::Fused {
         metadata: None,
@@ -310,7 +338,7 @@ pub fn without_arguments(location: Location, positions: &[usize]) -> Location {
 
 /// `location`, an op's that fuses its own location and one per result
 /// ([`op_location`]), without those of the results at the ascending
-/// `positions`; one that fuses none, a lowering import's, stays.
+/// `positions`; one that fuses none, one placed for the lowering, stays.
 pub fn without_results(location: Location, positions: &[usize]) -> Location {
     let shifted: Vec<usize> = positions.iter().map(|position| position + 1).collect();
     without_arguments(location, &shifted)

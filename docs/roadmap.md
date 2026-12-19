@@ -1284,8 +1284,8 @@ imported from MIR. The design, the decisions, and one table per stage are in
 entry names its slice there.
 
 - Stage W1 has the elaborator hand the lowering `kgen.func` ops. The import
-  of concrete bodies ends at R3250, and R3251 then judges step 3's time
-  and heap limits.
+  of concrete bodies ended at R3250, and R3251 judges step 3's time and
+  heap limits.
 - W2 moves the passes over generators, W3 ownership and drops, and W4 the
   lowering of the checked program. W5 alone needs a Pliron bytecode.
 - A slice ports one pass or construct and moves the import above it, so the
@@ -1305,24 +1305,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3250 The lowering through the dialects still imports its concrete
-  program from MIR**
-
-  Slice W1.26 of `docs/pliron-backend-pivot-plan.md`.
-  - Make `--native-lowering dialects` elaborate the imported generators and
-    run the ported passes on the result, in both pipelines.
-  - Delete `import_concrete_for_lowering`
-    (`crates/mojito-dialect/src/import.rs`), whose phase takes 138 ms on
-    `trait_defaults` ×16 and 605 KiB on `benchmarks/compile/hello.mojo`.
-  - This ends the import of concrete bodies. Generators are still imported,
-    once per template, until W4.
-  - Move the concrete half of `tests/heavy/round_trip.rs` to the
-    elaborator's output.
-  - Done when no fixture of `conformance/pliron-parity.tsv` is refused that
-    the old path lowered and the function has no caller left.
-  - Depends on R3238 (W1.14), R3249 (W1.25), R3313 (W1.14c).
-  - Model: Fable, Planned.
-
 - [ ] **R3251 Whether the lowering through the dialects meets its time and
   heap limits is not known without the import**
 
@@ -1333,7 +1315,9 @@ track.
     `crates/mojito-pliron/src/lower` from its `LoweredMir`.
   - Record beside it both whole paths from the drop-elaborated program they
     share, the import of generators included, so no cost is hidden by where
-    the timing starts.
+    the timing starts. `examples/pliron_dialect.rs`'s window already starts
+    there in both modes: `mir` runs `mono`, `dialects` the elaborator over
+    the generators.
   - Done when both lanes are recorded there and the criterion is met, or
     each cause left is filed and named in the Depends bullet of R3255
     (W1.31).
@@ -12113,17 +12097,14 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     reflection typing (`checker/reflection.rs`), where the pin applies the
     library `len` to the `Array` value; with `field_names()` bundled, both
     arms go (found while landing R1284, 2026-11-09).
-  - Probe: the elaborator over `kgen.func` refuses the construction in a
-    lifted body with no parameter and no allocation, 8 instances in
-    `array_inline_storage_size.mojo`, `comptime_for_value_pack_iterator.mojo`,
+  - Probe: the elaborator over `kgen.func` builds the construction in
+    `array_inline_storage_size.mojo`,
+    `comptime_for_value_pack_iterator.mojo`,
     `comptime_local_display_applications.mojo`,
     `list_reflected_fields.mojo`, and `reflection_comptime_for_served.mojo`
-    (`$comptime$names$c0`, `$comptime$main$c0`, `$comptime$main$c10`).
-    `is_lowered_only` does not flag such a body, so `mono` builds the list
-    over variable slots, which `GeneratorModule::import_ops` refuses. A
-    `comptime for` header now demands these members (found while landing
-    R3317, 2026-12-18). These are the only refusals left over `assets/ok`
-    (R3249, 2026-12-18).
+    with lowered ops, since a body with no slot is both forms
+    (`construct_constant`, R3250, 2026-12-18); the construction itself is
+    what this entry removes.
   - Found while landing R789 (2026-10-14).
   - Depends on R324.
   - Model: Fable, Not Planned.

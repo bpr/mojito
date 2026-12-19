@@ -242,7 +242,7 @@ use mojito_dialect::mojito::{
 use mojito_dialect::pliron::basic_block::BasicBlock;
 use mojito_dialect::pliron::builtin::attributes::TypeAttr;
 use mojito_dialect::pliron::builtin::op_interfaces::{
-    OneRegionInterface, OneResultInterface, SingleBlockRegionInterface, SymbolOpInterface,
+    OneRegionInterface, OneResultInterface, SingleBlockRegionInterface,
 };
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::builtin::type_interfaces::FunctionTypeInterface;
@@ -317,6 +317,36 @@ pub struct Elaborated {
     pub compile_time_output: String,
     /// The standard error the compile-time applications wrote.
     pub compile_time_stderr: String,
+}
+
+impl Elaborated {
+    /// The program, when no instance was refused: what the lowering
+    /// through the dialects reads.
+    ///
+    /// # Errors
+    ///
+    /// The first refusal, as `mono` reports a construct it does not
+    /// instantiate, naming the instance's template: one refused for a
+    /// construct of its own before one refused for its callee's.
+    pub fn whole(self) -> Result<Self, MonoError> {
+        let first = self
+            .refusals
+            .iter()
+            .find(|refusal| refusal.construct.owner() != "callee")
+            .or_else(|| self.refusals.first());
+        match first {
+            None => Ok(self),
+            Some(refusal) => Err(MonoError {
+                kind: MonoErrorKind::Unsupported,
+                function: Some(refusal.template.clone()),
+                construct: format!(
+                    "{} in the instance `{}`, which the elaborator over the dialects \
+                     refuses ({})",
+                    refusal.detail, refusal.instance, refusal.construct
+                ),
+            }),
+        }
+    }
 }
 
 /// One construct an instance was refused for.
@@ -530,6 +560,52 @@ pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct
         }
     }
     found
+}
+
+/// The concrete program `module` holds once it is rebuilt, as `mono`
+/// outputs it: each instance's body and declaration, and the struct and
+/// trait declarations, importing no package.
+///
+/// A program no instance of which is refused is the whole elaboration,
+/// which the verifier admits as it admits `mono`'s output.
+///
+/// # Errors
+///
+/// An op export does not give back.
+pub fn concrete_program(
+    ctx: &Context,
+    params: &ExportContext,
+    module: ModuleOp,
+) -> Result<MirProgram, MonoError> {
+    let mut program = MirProgram {
+        functions: Vec::new(),
+        declarations: MirDeclarations::default(),
+        invariant_errors: Vec::new(),
+    };
+    export_items(ctx, params, module, |item| match item {
+        ExportedItem::Body {
+            name,
+            function,
+            declaration,
+        } => {
+            program.declarations.functions.extend(declaration);
+            program.functions.push((name, *function));
+        }
+        ExportedItem::Declaration(declaration) => {
+            program.declarations.functions.push(declaration);
+        }
+        ExportedItem::Struct(declaration) => program.declarations.structs.push(declaration),
+        ExportedItem::Trait(declaration) => program.declarations.traits.push(declaration),
+    })
+    .map_err(|error| MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: format!(
+            "the elaborated program does not export: {}",
+            error.disp(ctx)
+        ),
+    })?;
+    Ok(program)
 }
 
 /// [`elaborate`] over the module `generators` builds, on the elaborator's
@@ -2143,7 +2219,7 @@ impl Instantiation<'_, '_, '_, '_> {
         };
         let generator_op = Operation::get_op::<GeneratorOp>(generator, ctx)
             .ok_or_else(|| format!("`{}` is no generator", self.template))?;
-        let symbol = generator_op.get_symbol_name(ctx);
+        let symbol = self.shared.generators.instance_symbol(&self.name);
         let values = match declaration {
             Some(declaration) => {
                 let result = import_type(
@@ -2806,47 +2882,6 @@ fn rebuild_module(
         }
     }
     instances
-}
-
-/// The concrete program `module` holds once it is rebuilt, as `mono`
-/// outputs it: each instance's body and declaration, and the struct and
-/// trait declarations, importing no package. A program no instance of
-/// which is refused is the whole elaboration, which the verifier admits
-/// as it admits `mono`'s output ([`Specializer::verified_output`]).
-fn concrete_program(
-    ctx: &Context,
-    params: &ExportContext,
-    module: ModuleOp,
-) -> Result<MirProgram, MonoError> {
-    let mut program = MirProgram {
-        functions: Vec::new(),
-        declarations: MirDeclarations::default(),
-        invariant_errors: Vec::new(),
-    };
-    export_items(ctx, params, module, |item| match item {
-        ExportedItem::Body {
-            name,
-            function,
-            declaration,
-        } => {
-            program.declarations.functions.extend(declaration);
-            program.functions.push((name, *function));
-        }
-        ExportedItem::Declaration(declaration) => {
-            program.declarations.functions.push(declaration);
-        }
-        ExportedItem::Struct(declaration) => program.declarations.structs.push(declaration),
-        ExportedItem::Trait(declaration) => program.declarations.traits.push(declaration),
-    })
-    .map_err(|error| MonoError {
-        kind: MonoErrorKind::Unsupported,
-        function: None,
-        construct: format!(
-            "the elaborated program does not export: {}",
-            error.disp(ctx)
-        ),
-    })?;
-    Ok(program)
 }
 
 /// `accepted` without each instance calling one that is not in it, each

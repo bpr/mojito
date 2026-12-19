@@ -1054,10 +1054,12 @@ impl Specializer<'_> {
             reg_types: HashMap::from([(dest.0, ty.clone())]),
             ..MirFunction::default()
         };
+        // A template with no slot is both forms, and the elaborator imports
+        // only lowered ops, so its construction is lowered too.
         let lowered = self
             .functions
             .get(template)
-            .is_some_and(MirFunction::is_lowered_only);
+            .is_some_and(MirFunction::is_lowered);
         let instrs = array_display_construction(
             dest,
             &value,

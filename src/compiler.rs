@@ -201,9 +201,12 @@ impl CompiledProgram {
     /// resolution of its `kgen.source_loc` ops, and the pipeline's symbol
     /// passes.
     ///
-    /// It is where the lowering through the dialects imports the program,
-    /// and runs the rest of the pipeline over the `kgen.func` ops itself.
-    /// [`Self::concrete_mir`] starts from it once it is computed.
+    /// It is the MIR path's point between the two parts of the pipeline,
+    /// where the tests of each pass the dialects hold compare the two
+    /// copies; the lowering through the dialects starts from the
+    /// elaborator's own `kgen.func` ops instead
+    /// (`Self::elaborate_generators`). [`Self::concrete_mir`] starts from
+    /// it once it is computed.
     ///
     /// # Errors
     ///
@@ -214,6 +217,44 @@ impl CompiledProgram {
             .get_or_init(|| self.body_optimized())
             .as_ref()
             .map_err(|error| CompilerError::Elaborate(error.clone()))
+    }
+
+    /// The concrete program as `kgen.func` ops in `ctx`, whose dialects are
+    /// registered: the program's generators, imported into a module of
+    /// the dialects, elaborated from its entry roots as upstream's
+    /// `ElaborateGenerators` elaborates them
+    /// ([`crate::native::elaborate::elaborate`]), the package bodies it
+    /// reaches imported as it reaches them.
+    ///
+    /// It is where the lowering through the dialects starts, and runs the
+    /// rest of the pipeline ([`Self::concrete_pipeline`]) over the module
+    /// itself.
+    ///
+    /// # Errors
+    ///
+    /// When the program does not elaborate, as [`Self::concrete_mir`], and
+    /// when the elaborator refuses an instance
+    /// ([`crate::native::elaborate::Elaborated::whole`]).
+    #[cfg(feature = "pliron-dialect")]
+    pub fn elaborate_generators(
+        &self,
+        ctx: &mut crate::dialect::pliron::context::Context,
+    ) -> Result<crate::native::elaborate::Elaborated, CompilerError> {
+        self.refuse_unverified()?;
+        let mir = self.elaborated_mir();
+        let _elaborate = timing::span("elaborate");
+        with_compile_time_defines(&self.defines, || {
+            crate::native::elaborate::elaborate(
+                ctx,
+                &|span| self.source_point(span),
+                mir,
+                self.package.as_deref().map(|package| &package.bodies),
+                &crate::mir::entry_roots(mir),
+                self.target.as_ref(),
+            )
+        })
+        .and_then(crate::native::elaborate::Elaborated::whole)
+        .map_err(CompilerError::Elaborate)
     }
 
     /// The pipeline this program's concrete MIR runs through.

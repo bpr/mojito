@@ -6,10 +6,12 @@
 //!
 //! - The elaborated sweep round-trips the fixture's `elaborated_mir`. Only
 //!   the fixtures [`NOT_ROUND_TRIPPED`] names may fail.
-//! - The concrete sweep round-trips the program `mojito_pliron::compile`
-//!   lowers, `concrete_mir` after `lower_memory`, each body a `kgen.func`
-//!   (`round_trip_concrete`). Only the fixtures [`NOT_CONCRETE_ROUND_TRIPPED`]
-//!   names may fail.
+//! - The concrete sweep takes the module of `kgen.func` ops the lowering
+//!   through the dialects reads, the elaborator's
+//!   (`CompiledProgram::elaborate_generators`): it verifies, and the
+//!   program it exports, admitted as `mono`'s output is and through
+//!   `lower_memory`, round-trips (`round_trip_concrete`). Only the fixtures
+//!   [`NOT_CONCRETE_ROUND_TRIPPED`] names may fail.
 //!
 //! Each listed fixture is owned by an open roadmap entry; the target is
 //! none. `scripts/check-parity-manifest` checks that each list and its
@@ -18,7 +20,15 @@
 use std::path::Path;
 
 use mojito::dialect::import::STD_PACKAGE;
+use mojito::dialect::pliron::context::Context;
+use mojito::dialect::pliron::op::Op;
+use mojito::dialect::pliron::operation::verify_operation;
+use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::round_trip::{round_trip, round_trip_concrete};
+use mojito::dialect::types::ExportContext;
+use mojito::mir::ConcreteMir;
+use mojito::native::elaborate::concrete_program;
+use mojito::param_expr::ParamContext;
 use mojito::{CompiledProgram, Compiler};
 
 use crate::support::{fixture_sources, parallel_map};
@@ -165,14 +175,24 @@ fn round_trip_elaborated(compiled: &CompiledProgram) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-/// The round trip of the program the lowering through the dialects imports
-/// from `compiled`: its concrete program before the final passes, after
-/// `lower_memory`.
+/// The elaborator's module of `compiled`, which the lowering through the
+/// dialects reads, verified, and the round trip of the program it exports.
 fn round_trip_lowered(compiled: &CompiledProgram) -> Result<(), String> {
-    let concrete = compiled
-        .concrete_before_final_passes()
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).map_err(|error| error.to_string())?;
+    let elaborated = compiled
+        .elaborate_generators(&mut ctx)
         .map_err(|error| format!("does not elaborate: {error}"))?;
-    let lowered = mojito::mir::lower_memory(concrete.program.clone())
+    let module = elaborated.module;
+    verify_operation(module.get_operation(), &ctx).map_err(|error| {
+        let reason = error.disp(&ctx).to_string().replace('\n', " ");
+        format!("does not verify: {reason}")
+    })?;
+    let program = concrete_program(&ctx, &ExportContext::from(ParamContext::new()), module)
+        .map_err(|error| error.to_string())?;
+    let concrete = ConcreteMir::verified(program)
+        .map_err(|findings| format!("is not concrete: {}", findings.join("; ")))?;
+    let lowered = mojito::mir::lower_memory(concrete)
         .map_err(|findings| format!("lower-memory: {}", findings.join("; ")))?;
     round_trip_concrete(&lowered, &|span| compiled.source_point(span))
         .map(drop)

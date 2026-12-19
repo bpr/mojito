@@ -682,44 +682,103 @@ fn compile_native_module(
         compiled.elaborated_mir();
     });
     let lowering = native_lowering(cli)?;
-    let concrete = cli_timing("mir-concrete", || match lowering {
-        pliron::NativeLowering::Mir => compiled.concrete_mir(),
-        pliron::NativeLowering::Dialects => compiled.concrete_before_final_passes(),
-    })
-    .map_err(|error| error.to_string())?;
-    // What the elaboration's compile-time applications printed is the
-    // compiler's output, as `mojo build` prints it; the executable never does.
-    print!("{}", concrete.compile_time_output);
-    eprint!("{}", concrete.compile_time_stderr);
-    let options = pliron::CompileOptions {
-        // `main` is required: a program without one fails in the backend,
-        // by name.
+    let target = native_target(cli)?;
+    let sources = vec![(label, source)];
+    match lowering {
+        pliron::NativeLowering::Mir => {
+            let concrete = cli_timing("mir-concrete", || compiled.concrete_mir())
+                .map_err(|error| error.to_string())?;
+            // What the elaboration's compile-time applications printed is
+            // the compiler's output, as `mojo build` prints it; the
+            // executable never does.
+            print!("{}", concrete.compile_time_output);
+            eprint!("{}", concrete.compile_time_stderr);
+            let options = native_options(&concrete.entries, sources, target, lowering);
+            cli_timing("pliron-compile", || pliron::compile(concrete, &options))
+                .map_err(|error| error.display_with_sources(&options.sources))
+        }
+        pliron::NativeLowering::Dialects => {
+            compile_through_dialects(&compiled, sources, target, lowering)
+        }
+    }
+}
+
+/// The options compiling a program whose requested entries name the
+/// instances `entries` maps them to: `main`, which is required (a program
+/// without one fails in the backend, by name), and `__toplevel__` when the
+/// program has one.
+#[cfg(feature = "backend-pliron")]
+fn native_options(
+    entries: &std::collections::HashMap<String, String>,
+    sources: Vec<(String, String)>,
+    target: mojito::backend::pliron::NativeTarget,
+    lowering: mojito::backend::pliron::NativeLowering,
+) -> mojito::backend::pliron::CompileOptions {
+    mojito::backend::pliron::CompileOptions {
         entries: std::iter::once("main".to_string())
             .chain(
-                concrete
-                    .entries
+                entries
                     .contains_key("__toplevel__")
                     .then(|| "__toplevel__".to_string()),
             )
             .collect(),
-        sources: vec![(label, source)],
-        target: native_target(cli)?,
+        sources,
+        target,
         trace_lifecycle: false,
         lowering,
+    }
+}
+
+/// Compile `compiled` through the dialects: its generators elaborated as
+/// `kgen.func` ops (`CompiledProgram::elaborate_generators`), and the rest
+/// of its pipeline run over them before they lower.
+#[cfg(all(feature = "backend-pliron", feature = "pliron-dialect"))]
+fn compile_through_dialects(
+    compiled: &mojito::CompiledProgram,
+    sources: Vec<(String, String)>,
+    target: mojito::backend::pliron::NativeTarget,
+    lowering: mojito::backend::pliron::NativeLowering,
+) -> Result<mojito::backend::pliron::NativeModule, String> {
+    use mojito::backend::pliron;
+
+    let mut context = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut context).map_err(|error| error.to_string())?;
+    let elaborated = cli_timing("elaborate", || compiled.elaborate_generators(&mut context))
+        .map_err(|error| error.to_string())?;
+    // What the elaboration's compile-time applications printed is the
+    // compiler's output, as `mojo build` prints it; the executable never does.
+    print!("{}", elaborated.compile_time_output);
+    eprint!("{}", elaborated.compile_time_stderr);
+    let options = native_options(&elaborated.entries, sources, target, lowering);
+    let locate = |span: &mojito::token::SourceSpan| compiled.source_point(span);
+    let staged = pliron::StagedProgram {
+        context,
+        module: elaborated.module,
+        entries: elaborated.entries,
+        pipeline: compiled.concrete_pipeline(),
+        exports: compiled.exports(),
+        locate: &locate,
     };
-    cli_timing("pliron-compile", || match lowering {
-        pliron::NativeLowering::Mir => pliron::compile(concrete, &options),
-        pliron::NativeLowering::Dialects => {
-            let staged = pliron::StagedProgram {
-                program: concrete,
-                pipeline: compiled.concrete_pipeline(),
-                exports: compiled.exports(),
-                locate: &|span| compiled.source_point(span),
-            };
-            pliron::compile_staged(&staged, &options)
-        }
+    cli_timing("pliron-compile", || {
+        pliron::compile_staged(staged, &options)
     })
     .map_err(|error| error.display_with_sources(&options.sources))
+}
+
+/// A build without the `pliron-dialect` feature has no lowering through
+/// the dialects, so it refuses one by name.
+#[cfg(all(feature = "backend-pliron", not(feature = "pliron-dialect")))]
+fn compile_through_dialects(
+    _compiled: &mojito::CompiledProgram,
+    _sources: Vec<(String, String)>,
+    _target: mojito::backend::pliron::NativeTarget,
+    _lowering: mojito::backend::pliron::NativeLowering,
+) -> Result<mojito::backend::pliron::NativeModule, String> {
+    Err(
+        "unsupported lowering through the dialects in a build without the \
+         `pliron-dialect` feature"
+            .to_string(),
+    )
 }
 
 /// Run `work` as one `--timings` phase — the CLI half of the native lane's

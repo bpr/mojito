@@ -2,12 +2,12 @@
 //! `PatternRewriter`, and the questions every pattern asks of an op.
 //!
 //! A rewrite applies at once, as upstream's does. A value or op it makes is
-//! what the function's import would have made
-//! ([`crate::import::import_concrete_program`] or
-//! [`crate::import::import_concrete_for_lowering`]): in a module the round
-//! trip reads, each value is named after its register and each op's location
-//! fuses its own with one per result; in one for the lowering, no value is
-//! named but the error slots ([`error_slots`]) and an op has one location.
+//! in the form of the function it is made in: in a module the round trip
+//! reads ([`crate::import::import_concrete_program`]), each value is named
+//! after its register and each op's location fuses its own with one per
+//! result; in one placed for the lowering
+//! ([`crate::lowering_detail::place_for_lowering`]), no value is named but
+//! the error slots ([`error_slots`]) and an op has one location.
 
 use pliron::basic_block::BasicBlock;
 use pliron::common_traits::Named;
@@ -458,7 +458,7 @@ pub fn named_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u
         .into_iter()
         .filter_map(|value| value_register(ctx, value).ok())
         .collect();
-    // An import for the lowering names the error slots alone. One the
+    // A module placed for the lowering names the error slots alone. One the
     // round trip reads leaves unnamed only what stands for no register:
     // the arguments of an `else` a `try` does not have.
     let slots = error_slot_registers(ctx, function);

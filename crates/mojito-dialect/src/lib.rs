@@ -57,6 +57,7 @@ pub mod inventory;
 pub mod kgen;
 pub mod lit;
 pub mod location;
+pub mod lowering_detail;
 pub mod measure;
 pub mod mojito;
 pub mod pop;
