@@ -12,8 +12,10 @@
 //! ops, and over its `kgen.generator` ops when upstream nests the pass on
 //! those too, as `dialect_pass::<pass>::<case>`, against the same
 //! `.expected`, and each case of the inliner's directory is priced on both
-//! copies as `dialect_price::<pass>::<case>`. See
-//! `tests/mir_passes/README.md`.
+//! copies as `dialect_price::<pass>::<case>`. Each case of the passes whose
+//! input is a generator `remove-unused-params` reads has every generator's
+//! unused arguments found on both copies as `dialect_census::<pass>::<case>`.
+//! See `tests/mir_passes/README.md`.
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use mojito::analysis::{Pass, opt, pass_named};
@@ -161,11 +163,13 @@ mod dialect {
     use mojito::dialect::pliron::{self, builtin::ops::ModuleOp};
     use mojito::dialect::transforms::callees::Callees;
     use mojito::dialect::transforms::trivial_types::TrivialTypes;
+    use mojito::dialect::transforms::unused_arguments::identify_unused_arguments;
     use mojito::dialect::transforms::{self, RegisteredPass};
     use mojito::dialect::types::ExportContext;
     use mojito::mir::text::disassemble;
     use mojito::mir::{
         LoweredMir, MODULE_INITIALIZER, MirProgram, Signature as MirSignature, trim_registers,
+        unused_arguments,
     };
     use std::path::{Path, PathBuf};
 
@@ -182,6 +186,114 @@ mod dialect {
     /// The directories whose cases' functions [`price_case`] prices on
     /// both sides: the inliner's, which prices each callee.
     const PRICED: &[&str] = &["automatic-inline"];
+
+    /// The directories whose cases' generators [`census_case`] reads on
+    /// both sides: those of the passes whose input `remove-unused-params`
+    /// reads, the first pass of the pre-elaboration pipeline.
+    const CENSUSED: &[&str] = &["inline-parametric", "remove-unused-params"];
+
+    /// The cases of [`CENSUSED`], as `<pass>::<case>`, whose input the
+    /// import refuses: snippets the pipeline never makes, `Int` arithmetic
+    /// on the `SIMD` struct, a callee no declaration declares, an op no
+    /// finished body holds. Each leaves the list as it is rewritten from a
+    /// real compile (R3263); a listed case that imports fails.
+    const UNIMPORTABLE: &[&str] = &[
+        "inline-parametric::always_callee_keeps_its_locations",
+        "inline-parametric::bound_iteration_own_origin",
+        "inline-parametric::capturing_callable_binder",
+        "inline-parametric::chain",
+        "inline-parametric::closed_call",
+        "inline-parametric::comptime_for_priced",
+        "inline-parametric::comptime_for_twice",
+        "inline-parametric::copy_type_param",
+        "inline-parametric::default_constructed",
+        "inline-parametric::default_literal",
+        "inline-parametric::deinit_register_receiver",
+        "inline-parametric::escaping_variable_priced",
+        "inline-parametric::field_destructor_place",
+        "inline-parametric::for_protocol",
+        "inline-parametric::forwarded_kwargs",
+        "inline-parametric::generic_constructor",
+        "inline-parametric::generic_kept",
+        "inline-parametric::generic_method",
+        "inline-parametric::generic_pack",
+        "inline-parametric::generic_struct_method",
+        "inline-parametric::generic_symbolic",
+        "inline-parametric::generic_value",
+        "inline-parametric::heterogeneous_collector",
+        "inline-parametric::keyword_call",
+        "inline-parametric::lowered_capturing_closure_kept",
+        "inline-parametric::lowered_generic_method",
+        "inline-parametric::lowered_generic_struct_method",
+        "inline-parametric::lowered_generic_value",
+        "inline-parametric::lowered_mut_param",
+        "inline-parametric::lowered_raising_call",
+        "inline-parametric::lowered_region_multi_return",
+        "inline-parametric::lowered_struct_operator",
+        "inline-parametric::lowered_tuple_members",
+        "inline-parametric::method_read_self",
+        "inline-parametric::method_read_self_call",
+        "inline-parametric::mut_param",
+        "inline-parametric::named_constructor",
+        "inline-parametric::nested_always_callees_chain_locations",
+        "inline-parametric::nested_captures",
+        "inline-parametric::nested_copy_capture",
+        "inline-parametric::nested_enclosing_binder",
+        "inline-parametric::nested_in_comptime_for",
+        "inline-parametric::nested_move_capture",
+        "inline-parametric::owned_argument_priced",
+        "inline-parametric::owned_collector_dropped",
+        "inline-parametric::raise_store_beside_dropped_operand",
+        "inline-parametric::raising_call",
+        "inline-parametric::raising_call_priced",
+        "inline-parametric::raising_call_two_raises",
+        "inline-parametric::read_collector_register",
+        "inline-parametric::read_loaded_across_region",
+        "inline-parametric::read_owned_register_temporary",
+        "inline-parametric::read_through_reference_register",
+        "inline-parametric::reassigned_variable_priced",
+        "inline-parametric::receiverless_clone_call",
+        "inline-parametric::recursive_kept",
+        "inline-parametric::region_comptime_for_callee",
+        "inline-parametric::region_generic_comptime_branch",
+        "inline-parametric::region_in_try_region",
+        "inline-parametric::region_multi_return",
+        "inline-parametric::region_nested_inline",
+        "inline-parametric::region_raising_in_try",
+        "inline-parametric::region_return_in_comptime_for",
+        "inline-parametric::region_return_in_loop",
+        "inline-parametric::region_try_callee_inlined",
+        "inline-parametric::returned_if_merge",
+        "inline-parametric::returned_static_or_pointee",
+        "inline-parametric::sibling_closure",
+        "inline-parametric::small_always",
+        "inline-parametric::spread_owned_collector",
+        "inline-parametric::spread_read_collector",
+        "inline-parametric::struct_operator",
+        "inline-parametric::transparent_wrapper_priced",
+        "inline-parametric::tuple_members",
+        "inline-parametric::tuple_members_generic",
+        "inline-parametric::tuple_reverse_closed",
+        "remove-unused-params::forwarded",
+        "remove-unused-params::forwarded_argument",
+        "remove-unused-params::lifecycle_member",
+        "remove-unused-params::lifted",
+        "remove-unused-params::lowered_unused_argument",
+        "remove-unused-params::member_call",
+        "remove-unused-params::nested_argument",
+        "remove-unused-params::nested_owner",
+        "remove-unused-params::operator_forward",
+        "remove-unused-params::read_kept",
+        "remove-unused-params::receiver_owner",
+        "remove-unused-params::receiver_owner_call",
+        "remove-unused-params::recursive_argument",
+        "remove-unused-params::static_owner",
+        "remove-unused-params::struct_member",
+        "remove-unused-params::subscript_forward",
+        "remove-unused-params::unused",
+        "remove-unused-params::unused_argument",
+        "remove-unused-params::variadic_argument",
+    ];
 
     /// One trial for each of `cases` a pass over `kgen.func` answers, and a
     /// guard that every other directory is in [`NOT_PORTED`].
@@ -217,6 +329,14 @@ mod dialect {
                 trials.push(Trial::test(
                     format!("dialect_price::{pass}::{stem}"),
                     move || price_case(&path),
+                ));
+            }
+            if CENSUSED.contains(&pass.as_str()) && !path.with_extension("error").exists() {
+                let (pass, path) = (pass.clone(), path.clone());
+                let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+                trials.push(Trial::test(
+                    format!("dialect_census::{pass}::{stem}"),
+                    move || census_case(&pass, &path),
                 ));
             }
             // An error case's input never reaches the pass: its MIR trial
@@ -333,6 +453,75 @@ mod dialect {
                     "`{symbol}` costs {on_mir} on MIR and {on_dialects:?} on the dialects"
                 ));
             }
+        }
+        if mismatches.is_empty() {
+            Ok(())
+        } else {
+            Err(Failed::from(mismatches.join("\n")))
+        }
+    }
+
+    /// Import the case at `path`, a generator program as the pass `name`
+    /// reads it, and find each generator's unused arguments on its
+    /// `kgen.generator` as MIR finds them in its body (`unused_arguments`),
+    /// with no callee's removals at hand.
+    fn census_case(name: &str, path: &Path) -> Result<(), Failed> {
+        let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
+        let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
+        let passes = super::case_passes(name, &input, mir_pass)?;
+        let program =
+            opt(&input, name, &passes[..passes.len() - 1]).map_err(|error| error.to_string())?;
+        let stem = path.file_stem().unwrap().to_string_lossy();
+        let listed = UNIMPORTABLE.contains(&format!("{name}::{stem}").as_str());
+        let ctx = &mut Context::new();
+        dialect::register(ctx).map_err(|error| report(&error))?;
+        let imported = LoweredMir::verified(program)
+            .map_err(|findings| Failed::from(findings.join("\n")))
+            .and_then(|lowered| {
+                let module =
+                    import_program(ctx, &lowered, &|_| None).map_err(|error| report(&error))?;
+                verify(ctx, module)?;
+                Ok((lowered, module))
+            });
+        let (lowered, module) = match (imported, listed) {
+            (Ok(_), true) => {
+                return Err(Failed::from(
+                    "the case imports; delete its `UNIMPORTABLE` row",
+                ));
+            }
+            (Err(_), true) => return Ok(()),
+            (imported, false) => imported?,
+        };
+        let params = ExportContext::default();
+        let mut mismatches = Vec::new();
+        let ops: Vec<_> = module.get_body(ctx, 0).deref(ctx).iter(ctx).collect();
+        let mut read = 0;
+        for op in ops {
+            let Ok(signature) = Signature::of(ctx, op) else {
+                continue;
+            };
+            let Some((symbol, body)) = lowered
+                .functions
+                .iter()
+                .find(|(symbol, _)| *symbol == signature.symbol)
+            else {
+                continue;
+            };
+            read += 1;
+            let on_mir = unused_arguments(symbol, body, &lowered.declarations);
+            let on_dialects =
+                identify_unused_arguments(ctx, &params, op).map_err(|error| error.to_string());
+            if on_dialects.as_ref() != Ok(&on_mir) {
+                mismatches.push(format!(
+                    "`{symbol}` leaves {on_mir:?} unused on MIR and {on_dialects:?} on the dialects"
+                ));
+            }
+        }
+        if read != lowered.functions.len() {
+            mismatches.push(format!(
+                "{read} of {} bodies have a generator",
+                lowered.functions.len()
+            ));
         }
         if mismatches.is_empty() {
             Ok(())

@@ -37,6 +37,7 @@ pub mod sroa;
 pub mod stack_reuse;
 pub mod translation_check;
 pub mod trivial_types;
+pub mod unused_arguments;
 
 mod symbol_uses;
 

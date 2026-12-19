@@ -52,6 +52,16 @@ the refusal.
 cargo nextest run --test mir_pass_test dialect_pass
 ```
 
+Each case of `remove-unused-params` and `inline-parametric`, whose input is
+what `remove-unused-params` reads, the pipeline's first pass, is imported as
+generators, and each generator's unused arguments are found on its
+`kgen.generator` as MIR finds them in its body
+(`dialect_census::<pass>::<case>`,
+`mojito::dialect::transforms::unused_arguments`). An input the import
+refuses, a snippet the pipeline never makes, is named in `UNIMPORTABLE`
+(`tests/mir_pass_test.rs`) until it is rewritten from a real compile
+(R3263); a listed case that imports fails.
+
 Upstream runs `eliminate-dead-symbols` over generators and again over the
 concrete program, where every call names its callee.
 `eliminate-dead-concrete-symbols` is the directory of the second run.

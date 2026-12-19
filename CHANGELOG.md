@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Which arguments a generator's body never uses, the first question
+  `remove-unused-params` asks before elaboration, is now answered on its
+  `kgen.generator` op as upstream's `identifyUnusedArguments` answers it,
+  and agrees with MIR on every program generator of the corpus. The pass
+  itself, which compile-time parameters a body reads, and an argument only
+  passed on to a callee's removed one still run on MIR, filed as R3344 to
+  R3346 ahead of the pass's port. No program compiles differently (R3258).
+
 - The lowering through the Pliron dialects still misses step 3's time
   limit now that nothing is imported from MIR: it takes 1.60 times the
   MIR-to-LLVM lowering's time on the compile benchmarks and 1.65 over the

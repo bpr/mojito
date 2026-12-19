@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3344**.
+Next free ID: **R3347**.
 
 ## Ordered Work
 
@@ -1243,19 +1243,77 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3258 Which parameters and arguments a generator's body reads is
+- [ ] **R3344 An argument a body only passes on to a callee's removed
+  argument is still a use on the dialects**
+
+  Part of slice W2.1 of `docs/pliron-backend-pivot-plan.md`, left by R3258.
+  - `transforms::unused_arguments::identify_unused_arguments` reads a
+    `kgen.generator` with no callee's removals at hand. MIR's
+    `remove-unused-params` reads the body with each such forward gone
+    (`without_removed_argument_forwards` in
+    `crates/mojito-mir/src/mir/unused_args.rs`), as upstream rewrote the
+    callee's calls before it reached the caller.
+  - Port that discount over ops: the operands `removed_call_operands`
+    binds, through a call, a resolved method call, an operator, and a
+    subscript read or store, the forward chains erased with them, and the
+    evaluation of a default the call leaves out.
+  - Port the assumption about a self-recursive call, narrowed until it holds
+    (`self_forwarded_arguments` in
+    `crates/mojito-analysis/src/analysis/unused_params.rs`).
+  - Probe: the `forwarded_argument`, `recursive_argument`,
+    `operator_forward`, and `subscript_forward` cases of
+    `tests/mir_passes/remove-unused-params`, whose inputs the import
+    refuses today (R3263's probe), and the corpus sweep of W2.1's row in
+    the plan, with each callee's removals at hand.
+  - Done when the answer matches MIR's with each callee's removals at hand.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3345 Which compile-time parameters a generator's body reads is
   known of MIR alone**
 
-  Slice W2.1 of `docs/pliron-backend-pivot-plan.md`.
-  - Port what `remove-unused-params` asks of a body: `param_uses.rs`,
-    `unused_args.rs`, and `struct_reads.rs` (`crates/mojito-mir/src/mir`),
-    as upstream's `identifyUnusedArguments` and parameter census read ops.
-  - This entry opens its stage. Check R3259 (W2.2) to R3263 (W2.6) against
-    the tree W1 left, and correct their entries first.
-  - Done when every generator of the chosen fixtures gives the answers it
-    gives on MIR.
-  - Depends on R3257 (W1.33).
-  - Model: Opus, Not Planned.
+  Part of slice W2.1 of `docs/pliron-backend-pivot-plan.md`, left by R3258.
+  - Upstream's `RemoveUnusedParams` walks every attribute and type an op
+    of the generator holds for its parameters. MIR's walk is
+    `unread_parameters` (`crates/mojito-mir/src/mir/param_uses.rs`), over
+    MIR's serialized instructions, and nothing reads ops.
+  - Port the walk with no callee's removals at hand: the candidates and
+    the signature, read off the generator's declaration; every value's
+    type and every op's attributes, a struct type read by its lowered
+    layout (`crates/mojito-mir/src/mir/struct_reads.rs`); and the ops read
+    whole, a constant, a call's parameter arguments, a compile-time
+    condition, and an op that may run a member of a type it names.
+  - Pliron has no walker over a type's or attribute's parts, so each is
+    read as the MIR value it stands for, as `transforms/symbol_uses.rs`
+    reads symbols.
+  - Probe: compare with `unread_parameters` given no removals on every
+    program generator of `assets/ok` and `assets/ownership_ok`, through a
+    temporary probe in `elaborate_generators`, as W2.1's row in the plan
+    records for the arguments.
+  - Done when every generator of that sweep gives MIR's answer.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3346 The dialects' parameter census reads no callee's removals**
+
+  Part of slice W2.1 of `docs/pliron-backend-pivot-plan.md`, left by R3258.
+  - MIR's census reads through the callees a body names: a member call,
+    and the lifecycle member a copy, move, or drop runs, read the
+    receiver's arguments at the struct parameters the member kept.
+  - A nested body (`f$…`) and a lifted one (`$comptime$f$…`) read the
+    binders they kept, and a forward to a callee's removed parameter reads
+    nothing (`without_removed_forwards`).
+  - A self-recursive call is assumed to remove the parameters it passes as
+    themselves, narrowed until that holds (`self_forwarded_parameters`).
+  - Port each over R3345's walk, the removals read from each callee's
+    `mojito.body` record.
+  - Probe: the `member_call`, `lifecycle_member`, `nested_owner`,
+    `lifted`, `struct_member`, and `receiver_owner_call` cases of
+    `tests/mir_passes/remove-unused-params`, and R3345's corpus sweep with
+    each callee's removals at hand.
+  - Done when every generator of that sweep gives MIR's answer.
+  - Depends on R3345 (its walk).
+  - Model: Opus, Planned.
 
 - [ ] **R3259 `remove-unused-params` and `eliminate-dead-symbols` run over
   generators in MIR alone**
@@ -1264,13 +1322,18 @@ track.
   - Port `unused_params.rs` (`crates/mojito-analysis/src/analysis`), the
     clones it makes of a package callee included, and run R3226 (W1.2)'s
     `eliminate-dead-symbols` over `kgen.generator`s.
-  - Done when the 28 `tests/mir_passes/remove-unused-params` cases match
-    through the dialects.
+  - The pass records what `identify_unused_arguments` and R3345's
+    census answer on each generator's `mojito.body`, callees first.
+  - Only 9 of the 28 `tests/mir_passes/remove-unused-params` inputs import
+    (R3263's probe), so the corpus is the oracle: the records each
+    generator of a corpus sample carries match MIR's.
+  - Done when those 9 cases match through the dialects, and the records
+    match MIR's on the sample.
   - Probe: the 1 `tests/mir_passes/eliminate-dead-symbols` case
     (`unreached_generics`) is this run over generators, which keeps a live
     struct's methods and an overload family. R3238 named it, but it runs
     before elaboration, so it matches through the dialects here.
-  - Depends on R3258 (W2.1).
+  - Depends on R3344 and R3346 (the forwards the census discounts).
   - Model: Opus, Not Planned.
 
 - [ ] **R3260 `inline-parametric` runs on MIR alone**
@@ -1286,8 +1349,12 @@ track.
     (`inline_parametric/splice.rs`).
   - The harness lists by name each case with a package callee. R3261 (W2.4)
     empties the list.
-  - Done when every `tests/mir_passes/inline-parametric` case with only
-    program callees matches through the dialects.
+  - Only 32 of the 108 `tests/mir_passes/inline-parametric` inputs import
+    (R3263's probe). A corpus sweep, as W2.1's row in the plan records,
+    covers the rest.
+  - Done when every importable case with only program callees matches
+    through the dialects, and the sample's generators are spliced as MIR
+    splices them.
   - Depends on R3259 (W2.2).
   - Model: Fable, Planned.
 
@@ -1297,8 +1364,8 @@ track.
   - Port `Callees` and `Cycles`
     (`crates/mojito-analysis/src/analysis/pre_elaboration.rs`): the body a
     package callee has at each pass index, its cycles, and its memo.
-  - Done when all 111 `tests/mir_passes/inline-parametric` cases match with
-    no list left.
+  - Done when every importable `tests/mir_passes/inline-parametric` case
+    matches with no list left. The inputs the import refuses are R3263's.
   - Depends on R3260 (W2.3).
   - Model: Fable, Planned.
 
@@ -1325,6 +1392,19 @@ track.
     expectations, and `mojito opt` with them.
   - Done when no MIR pass after `lower-lit` remains and every case runs from
     dialect text.
+  - Probe: 19 of the 28 `remove-unused-params` inputs and 76 of the 108
+    `inline-parametric` inputs do not import, so they cannot be printed as
+    dialect text as they stand. `UNIMPORTABLE` in `tests/mir_pass_test.rs`
+    names them, and its `dialect_census` trials fail on a listed case that
+    imports. They are snippets the pipeline never makes:
+    - 56 write `Int` arithmetic as `pop` ops on the `SIMD` struct, not on
+      its `!kgen.simd` lanes.
+    - 27 call a function no declaration declares, such as `print`, `len`,
+      `range`, or `List.__init__`.
+    - 8 hold `scalar.cast` or `unsupported`, which no finished body holds.
+    - 2 declare a positional collector before keyword-only parameters, and
+      2 count registers they do not name.
+  - Rewrite each from a real compile of its source, keeping what it pins.
   - Depends on R3262 (W2.5).
   - Model: Opus, Not Planned.
 

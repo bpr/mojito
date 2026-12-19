@@ -2799,6 +2799,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `kgen.func`, `cse::CsePass` is MLIR's `CSE` on one of them,
   `trivial_types::TrivialTypes` is the analysis of which types' values it
   may merge (`MirDeclarations::copy_is_identity`),
+  `unused_arguments::identify_unused_arguments` is upstream's
+  `identifyUnusedArguments` over a `kgen.generator` or `kgen.func`: the
+  candidates `mojito_mir::mir::argument_candidates` reads off the
+  declaration (as MIR's `unused_arguments` does), less each whose entry
+  argument has a use other than its dead spill, as
+  `remove-unused-params` asks before elaboration
+  (`tests/mir_pass_test.rs`, `dialect_census::*`),
   `dead_argument_elimination::DeadArgumentEliminationPass` is upstream's
   `DeadArgumentElimination`, reducing an op in place through
   `kgen::ops::FuncOp::drop_parameters` and

@@ -25,9 +25,37 @@ use mojito_types::origin::Origin;
 use mojito_types::types::{Ty, TyArg, TyKind, mentions};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-/// The parameter slots of `name`, the body `function`, that nothing in it
-/// uses ([`used_slots`]), ascending: the arguments upstream's
-/// `RemoveUnusedParams` removes from the generator a direct call names.
+/// The [`argument_candidates`] of `name`, the body `function`, that nothing
+/// in it uses ([`used_parameters`]), ascending.
+///
+/// They are the arguments upstream's `RemoveUnusedParams` removes from the
+/// generator a direct call names.
+pub fn unused_arguments(
+    name: &str,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+) -> Vec<VarId> {
+    let Some(declaration) = declarations.function(name) else {
+        return Vec::new();
+    };
+    let candidates = argument_candidates(name, function.n_params, declaration, |slot| {
+        crate::mir::body_slot_ty(function, slot)
+    });
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let used = used_parameters(function, declarations);
+    candidates
+        .into_iter()
+        .filter(|slot| !used.contains(slot))
+        .collect()
+}
+
+/// The parameter slots of `name`, so declared, that the pass may remove if
+/// nothing uses them, ascending.
+///
+/// The body binds `n_params` slots, and `entry` types its receiver and
+/// collectors, as [`Signature::param_ty_with`] takes it.
 ///
 /// Every function but a constructor, a lifecycle member, and a member a
 /// backend reaches from a value's type ([`crate::mir::table_member`]),
@@ -44,25 +72,22 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// too, and the call of a generator without it passes none. A collector is
 /// one too, whose elements the rewritten call passes none of, but an owned
 /// collector's drop runs code, so it is a use.
-pub fn unused_arguments(
+pub fn argument_candidates(
     name: &str,
-    function: &MirFunction,
-    declarations: &MirDeclarations,
+    n_params: usize,
+    declaration: &MirFunctionDeclaration,
+    entry: impl Fn(usize) -> Option<Ty>,
 ) -> Vec<VarId> {
-    let Some(declaration) = declarations.function(name) else {
-        return Vec::new();
-    };
-    if !reducible(name, function, declaration) {
+    if !reducible(name, n_params, declaration) {
         return Vec::new();
     }
-    let used = used_parameters(function, declarations);
     let signature = Signature::of(Some(declaration));
-    (0..function.n_params)
+    (0..n_params)
         .filter(|&slot| {
             slot < signature.slot_count()
                 && signature.result_slot() != Some(slot)
                 && !signature.is_deinit(slot)
-                && !signature.param_ty(slot, function).is_some_and(|ty| {
+                && !signature.param_ty_with(slot, &entry).is_some_and(|ty| {
                     mentions(&ty, &|ty| {
                         matches!(
                             ty.kind(),
@@ -77,7 +102,6 @@ pub fn unused_arguments(
                 })
         })
         .map(|slot| slot as VarId)
-        .filter(|slot| !used.contains(slot))
         .collect()
 }
 
@@ -580,7 +604,7 @@ pub fn count_operand_reads(block: &MirBlock, reads: &mut HashMap<u32, u32>) {
 
 /// Whether `name`, so declared, is a function whose arguments the pass may
 /// remove ([`unused_arguments`]).
-fn reducible(name: &str, function: &MirFunction, declaration: &MirFunctionDeclaration) -> bool {
+fn reducible(name: &str, n_params: usize, declaration: &MirFunctionDeclaration) -> bool {
     name != "__toplevel__"
         && (declaration.enclosing.is_some()
             || mojito_symbol::symbol::split_method_symbol(name).is_none_or(|(_, method)| {
@@ -588,7 +612,7 @@ fn reducible(name: &str, function: &MirFunction, declaration: &MirFunctionDeclar
                     && table_member(method).is_none()
             }))
         && !declaration.returns_reference
-        && Signature::of(Some(declaration)).slot_count() == function.n_params
+        && Signature::of(Some(declaration)).slot_count() == n_params
         && !declaration
             .param_types
             .iter()

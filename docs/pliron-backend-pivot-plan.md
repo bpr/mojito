@@ -1033,12 +1033,15 @@ member rows `mono` has.
 
 | Slice | Entry | Work | Stop condition | Depends |
 |---|---|---|---|---|
-| W2.1 | R3258 | What a generator's body reads of its parameters and arguments. Corrects W2.2 to W2.6 first. | Same answers as on MIR. | W1.33 |
-| W2.2 | R3259 | `remove-unused-params`, and `eliminate-dead-symbols` over generators. | 28 goldens. | W2.1 |
-| W2.3 | R3260 | `inline-parametric`: what it admits, and the substitution of parameters. | The goldens with program callees. | W2.2 |
-| W2.4 | R3261 | Its package callees, cycles, and memo. | All 111 goldens. | W2.3 |
+| W2.1 | R3258 (landed 2026-12-19) | What a generator's body reads of its parameters and arguments. Corrects W2.2 to W2.6 first. Landed as the argument half, upstream's `identifyUnusedArguments` over ops (`transforms::unused_arguments`), with no callee's removals at hand. The candidates are the declaration's question, which MIR's `unused_arguments` now shares (`argument_candidates`). The rest is W2.1a to W2.1c. | Same answers as MIR's on all 19,279 program generators the elaborator imports from 2,119 `assets/ok` and `assets/ownership_ok` fixtures, through a temporary probe in `elaborate_generators` (2 fixtures never reach it: R3180's `initializer_value` and a timeout), and on the 41 `remove-unused-params` and `inline-parametric` cases that import (`dialect_census`). | W1.33 |
+| W2.1a | R3344 | An argument passed on to a callee's removed argument, or back to the function itself, is no use. | Same answers with each callee's removals at hand. | W2.1 |
+| W2.1b | R3345 | The parameter census over every type and attribute an op holds, a struct read by its layout, with no callee's removals at hand. | Same answers as MIR's `unread_parameters` on the corpus sample. | W2.1 |
+| W2.1c | R3346 | The census through callees: members, lifecycle members, nested and lifted bodies, forwards, and self-recursion. | As W2.1b, with removals at hand. | W2.1b |
+| W2.2 | R3259 | `remove-unused-params`, and `eliminate-dead-symbols` over generators. | The 9 goldens that import, and MIR's records on a corpus sample. | W2.1a, W2.1c |
+| W2.3 | R3260 | `inline-parametric`: what it admits, and the substitution of parameters. | The importable goldens with program callees, and a corpus sample. | W2.2 |
+| W2.4 | R3261 | Its package callees, cycles, and memo. | Every importable golden. | W2.3 |
 | W2.5 | R3262 | `PIPELINE` and `run_pipeline` on generators. | Import directly behind `lower-lit`. Objects unchanged. | W2.4 |
-| W2.6 | R3263 | Delete the MIR function passes. Their goldens become dialect text. | No MIR pass after `lower-lit` remains. | W2.5 |
+| W2.6 | R3263 | Delete the MIR function passes. Their goldens become dialect text, the 95 inputs the import refuses rewritten from real compiles first. | No MIR pass after `lower-lit` remains. | W2.5 |
 
 #### W3: ownership, drops, and `lower-lit` run on `lit`
 
