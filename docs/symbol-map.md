@@ -2836,7 +2836,18 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `erase_removed_operands` sweeps a caller after a splice;
   `callees::ProgramGraph` is the call graph both call-graph passes over
   generators walk, MIR's `CallGraphWalk` (the module's function ops by row,
-  the rows a pass follows, and `bottom_up`'s walk); `export::body_removals` reads
+  the rows a pass follows, and `bottom_up`'s walk);
+  `callees::{PackageSeam, PackageCycles, PackageCallee}` are the package
+  seam both read a callee the module does not define across, MIR's
+  `Callees` at the program seam (the package's staged bodies, the running
+  pass's index, and MIR's `package_successors` for its cycle memo), read
+  by the private `callees::PackageCallees` (MIR's `package_callee` and
+  `package_clone_removals`), which imports a body a pass reads with
+  `import::import_package_callee` (its MIR register count and its
+  fresh-splice records over its values, read by `rewriter::named_values`),
+  answers it through `callees::Callees::insert`, names it apart from the
+  module's symbols by `callees::unique_identifier`, as a clone is named,
+  and erases it when the run ends; `export::body_removals` reads
   the arguments and parameters a function op's `mojito.body` records it
   removed,
   `remove_unused_params::{RemoveUnusedParamsPass, remove_unused_params}`
@@ -2845,7 +2856,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   censuses' answers on each generator's `mojito.body`, adds the
   `_REMOVED_ARG` clone (`mojito_mir::mir::removed_argument_symbol`), and
   rewrites each direct call of the generator to call it, erasing what only
-  computed a dropped operand; it reads the declarations of the program and
+  computed a dropped operand, and before each generator's run rewrites its
+  calls of a package callee whose own run removed an argument to the
+  package's clone; it reads the declarations of the program and
   its package (`RemoveUnusedParamsPass::reading`), as no module analysis
   holds a function's, and `RegisteredPass::concrete` says it runs over no
   `kgen.func`,
@@ -2853,7 +2866,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   InlineParametricRun, Unported}`
   is upstream's `InlineParametric` over a module of `kgen.generator`s for
   the calls that bind nothing or their callee's own compile-time
-  parameters or its owner's: callees first along always-inline calls, it
+  parameters or its owner's: callees first along always-inline calls,
+  reading a package callee across `callees::PackageSeam`, it
   walks each caller as MIR's `inline_in_block` does (regions first, a
   `comptime for`'s binder in scope over its body, a splice resuming at its
   scope), admits a callee by the generator's price with the records of
@@ -2876,7 +2890,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`instantiation::{instance, Instanced}`: the generator cloned and the
   binding, `mojito_mir::mir::instantiation::Instantiation`, replaced
   through every value type and attribute of the clone, as upstream's
-  `AttrTypeReplacer`, then the binding's reads in MIR's `instantiated`
+  `AttrTypeReplacer`, a `kgen.struct_gep`'s index closed as MIR's field
+  index visit closes it, each `mojito.pointer_convert` whose types closed
+  to a reference and its own pointer picked again by
+  `import::repick_pointer_conversion`, which the elaborator calls too,
+  then the binding's reads in MIR's `instantiated`
   order as op rewrites: `mojito_mir::mir::instantiation::record_selecting_bound`;
   each initializer witness call constructed
   (`transforms::initializers::construct_initializers`, MIR's

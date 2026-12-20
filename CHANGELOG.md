@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' `inline-parametric` and `remove-unused-params` now read a
+  callee from the linked package as MIR's passes read it: the inliner
+  splices std's bodies as MIR's package seam staged them, with their
+  register counts and splice records, and the parameter pass rewrites a
+  program's call of a std function that dropped an argument to the
+  function's clone. A bound tuple element's field index now closes to an
+  integer, and a bound reference-to-pointer conversion becomes the op the
+  import picks for it. No program compiles differently (R3261).
+
 - The dialects' `inline-parametric` now splices a call binding its
   callee's owner, a parametric struct whose method or initializer it
   calls, binding the owner's binders to the type the call applies, as

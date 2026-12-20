@@ -250,6 +250,13 @@ pub fn removed_argument_symbol(template: &str) -> String {
     mojito_symbol::symbol::removed_argument_symbol(template)
 }
 
+/// The generator `symbol` is a clone of without its unused arguments
+/// ([`removed_argument_symbol`]), a clone of a clone included; `symbol`
+/// itself when it is none.
+pub fn removed_argument_generator(symbol: &str) -> &str {
+    mojito_symbol::symbol::removed_argument_generator(symbol)
+}
+
 /// The entry roots of a whole program.
 ///
 /// They are `main` and the module initializer `__toplevel__`, each when the

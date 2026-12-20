@@ -84,7 +84,7 @@ use mojito_types::types::{IndexAttr, Ty, TyArg, is_symbolic, settle_symbolic_cas
 use crate::export::{export_body, export_instruction, mir_ordered_ops, value_register};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeIfOp, UnreachableOp, new_op};
-use crate::import::import_instructions;
+use crate::import::{import_instructions, repick_pointer_conversion};
 use crate::index::CmpPredicateAttr;
 use crate::interp::UninitMemAttr;
 use crate::kgen::call::{CallParamOp, FuncSymbolAttr, GetWitnessAttr};
@@ -95,7 +95,7 @@ use crate::kgen::constant::{
     import_const, import_constant, replace_constant,
 };
 use crate::kgen::func::import_generator;
-use crate::kgen::memory::ATTR_KEY_INDEX;
+use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
 use crate::kgen::param::{
     ParamAttr, ParamDeclAttr, PayloadBinder, export_key, export_param, import_key, import_param,
 };
@@ -114,6 +114,7 @@ use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
     ATTR_KEY_MOJITO_INTRIN_FORM, ATTR_KEY_MOJITO_ORDERING_FORM, ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
+use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{ATTR_KEY_MOJITO_FASTMATH_FORM, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::{BodyAttr, SpanAttr, TryErrorSlotsAttr, UniquedLocAttr};
 use crate::pop::atomic::{
@@ -121,6 +122,7 @@ use crate::pop::atomic::{
     AtomicBinOpAttr, AtomicOrderingAttr,
 };
 use crate::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN};
+use crate::pop::memory::index_attr;
 use crate::pop::scalar::{ATTR_KEY_FASTMATH, CmpPredAttr};
 use crate::rewriter::{PatternRewriter, nested_ops, region_blocks};
 use crate::transforms::callees::Callees;
@@ -263,6 +265,15 @@ fn bind(
     if replacer.refused.is_some() {
         return Ok(None);
     }
+    // A conversion whose types closed to a reference and its own pointer
+    // is the op the import picks for them.
+    let conversions: Vec<Ptr<Operation>> = nested_ops(ctx, op)
+        .into_iter()
+        .filter(|inner| Operation::is_op::<PointerConvertOp>(*inner, ctx))
+        .collect();
+    for conversion in conversions {
+        repick_pointer_conversion(ctx, conversion);
+    }
     let instantiation = replacer.instantiation;
     let mut next = registers;
     if !construct_initializers(
@@ -396,7 +407,8 @@ impl Replacer<'_, '_> {
     fn attributes(&mut self, ctx: &Context, op: Ptr<Operation>) -> Result<()> {
         let name = Operation::get_opid(op, ctx).to_string();
         let variant_indexed = VARIANT_INDEXED.contains(&name.as_str());
-        let constants = self.constants(ctx, op, variant_indexed)?;
+        let field_indexed = Operation::is_op::<StructGepOp>(op, ctx);
+        let constants = self.constants(ctx, op, variant_indexed || field_indexed)?;
         let keys: Vec<Identifier> = op.deref(ctx).attributes.0.keys().cloned().collect();
         for key in keys {
             if constants.contains(&key) {
@@ -413,6 +425,8 @@ impl Replacer<'_, '_> {
                     self.conditions(ctx, &*attribute)?
                 } else if variant_indexed && key == ATTR_KEY_INDEX {
                     self.variant_index(ctx, &*attribute)?
+                } else if field_indexed && key == ATTR_KEY_INDEX {
+                    self.field_index(ctx, &*attribute)?
                 } else {
                     self.attribute(ctx, &name, &key, &*attribute)?
                 }
@@ -426,16 +440,17 @@ impl Replacer<'_, '_> {
 
     /// Replace each constant `op` holds with its form gap, as MIR's
     /// constant visit does; the keys the constants take. A variant op's
-    /// index is no constant but MIR's variant index.
+    /// index, or a `kgen.struct_gep`'s (`indexed`), is no constant but
+    /// MIR's variant or field index.
     fn constants(
         &mut self,
         ctx: &Context,
         op: Ptr<Operation>,
-        variant_indexed: bool,
+        indexed: bool,
     ) -> Result<Vec<Identifier>> {
         let mut keys = Vec::new();
         for (value_key, form_key) in constant_keys() {
-            if variant_indexed && *value_key == ATTR_KEY_INDEX {
+            if indexed && *value_key == ATTR_KEY_INDEX {
                 continue;
             }
             let Some(constant) = constant_of(ctx, op, value_key, form_key) else {
@@ -522,6 +537,36 @@ impl Replacer<'_, '_> {
             IndexAttr::Expr(_) => Ok(None),
             IndexAttr::Known(_) => input_err_noloc!("a variant index replaces to an expression"),
         }
+    }
+
+    /// A `kgen.struct_gep`'s index, as MIR's field index visit replaces it
+    /// (`IndexAttr::try_map_expr`): known once the replaced expression is
+    /// an integer.
+    fn field_index(
+        &mut self,
+        ctx: &Context,
+        attribute: &dyn pliron::attribute::Attribute,
+    ) -> Result<Option<pliron::attribute::AttrObj>> {
+        let Some(index) = attribute.downcast_ref::<ParamAttr>() else {
+            return Ok(None);
+        };
+        let expr = export_param(ctx, self.params, index)?;
+        let mut visited = IndexAttr::Expr(expr.clone());
+        if {
+            let visited_result = self.instantiation.visit_field_index(&mut visited);
+            self.kept(visited_result)
+        }
+        .is_none()
+        {
+            return Ok(None);
+        }
+        Ok(match visited {
+            IndexAttr::Known(index) => Some(Box::new(index_attr(ctx, index as u64))),
+            IndexAttr::Expr(replaced) if replaced != expr => {
+                Some(Box::new(import_param(ctx, &replaced)?))
+            }
+            IndexAttr::Expr(_) => None,
+        })
     }
 
     /// `attribute`, under `key` on the op `name`, replaced by its kind;

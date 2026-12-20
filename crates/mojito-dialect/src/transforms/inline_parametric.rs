@@ -61,10 +61,15 @@
 //!   lifecycle site the naming lowers.
 //!
 //! Every other call stays, and the pass records why for each call MIR's
-//! copy might splice ([`Unported`]): a callee's removed arguments. A
-//! program's own generators alone are
-//! walked: a package callee's body is MIR's package seam's until the
-//! call-graph passes read package bodies.
+//! copy might splice ([`Unported`]): a callee's removed arguments.
+//!
+//! A program's own generators alone are walked. A callee the module does
+//! not define is read across the package seam ([`PackageSeam`]) as MIR's
+//! seam staged it at the running pass, under MIR's rule for a package
+//! callee (`Callees::body`): imported into the module when the walk first
+//! reaches it, with MIR's count of its registers and the records of the
+//! splices its own run made, and erased when the run ends. A package body
+//! is still finished by MIR's package seam.
 
 use std::collections::HashMap;
 
@@ -104,7 +109,9 @@ use crate::rewriter::{
     PatternRewriter, arguments, named_register_bound, nested_ops, region_block, region_blocks,
     replace_results, results,
 };
-use crate::transforms::callees::{Callees, ProgramGraph, declared_signature};
+use crate::transforms::callees::{
+    Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, declared_signature,
+};
 use crate::transforms::forward_view::erase_unread;
 use crate::transforms::inline_cost::{inline_cost, is_pointer_conversion};
 use crate::transforms::inlining_utils::{
@@ -169,7 +176,7 @@ impl Pass for InlineParametricPass {
                 "`{PASS_NAME}` runs on a `builtin.module`"
             );
         };
-        let run = inline_parametric(ctx, module, self.declarations.clone())?;
+        let run = inline_parametric(ctx, module, self.declarations.clone(), None)?;
         self.unported = run.unported;
         self.fresh = run.fresh;
         let mut result = PassResult::default();
@@ -178,13 +185,13 @@ impl Pass for InlineParametricPass {
     }
 }
 
-/// Why the pass kept a call MIR's copy might splice, by the slice of
-/// `docs/pliron-backend-pivot-plan.md` (W2.3) that ports it.
+/// Why the pass kept a call MIR's copy might splice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unported {
-    /// A callee that removed arguments, which no program calls by its own
-    /// name: a call naming a body with removals is the package seam's
-    /// (R3261).
+    /// A callee read with removed arguments, which MIR's copy splices as
+    /// its reduced generator. No corpus program reaches such a splice: MIR
+    /// keeps every call of a package callee it reads with removals, and
+    /// `docs/non-goals.md` records the port as not done.
     RemovedArguments,
 }
 
@@ -206,21 +213,23 @@ pub struct InlineParametricRun {
 }
 
 /// Run the pass over the generators of `module`, callees first, reading
-/// `declarations` when given and the module's own otherwise.
+/// `declarations` when given and the module's own otherwise, and each
+/// package callee across `package`, when given.
 ///
 /// # Errors
 ///
-/// A body or declaration that does not export.
+/// A body or declaration that does not export, and a package callee's
+/// staged body that does not import.
 pub fn inline_parametric(
     ctx: &mut Context,
     module: ModuleOp,
     declarations: Option<MirDeclarations>,
+    package: Option<PackageSeam<'_>>,
 ) -> Result<InlineParametricRun> {
-    let mut walk = Walk::new(ctx, module, declarations)?;
-    let mut changed = false;
-    for row in walk.graph.walk.order.clone() {
-        changed |= walk.run(ctx, row)?;
-    }
+    let mut walk = Walk::new(ctx, module, declarations, package)?;
+    let ran = walk.run_all(ctx);
+    walk.package.erase(ctx);
+    let changed = ran?;
     let fresh = walk
         .fresh
         .into_iter()
@@ -234,7 +243,8 @@ pub fn inline_parametric(
 }
 
 /// The walk over a module's generators, callees first.
-struct Walk {
+struct Walk<'a> {
+    module: ModuleOp,
     graph: ProgramGraph,
     params: ExportContext,
     types: TrivialTypes,
@@ -246,18 +256,23 @@ struct Walk {
     /// order.
     fresh: HashMap<usize, Vec<FreshSplice<Value>>>,
     unported: Vec<(String, Unported)>,
+    /// The package callees the run reads.
+    package: PackageCallees<'a>,
 }
 
-impl Walk {
-    fn new(ctx: &Context, module: ModuleOp, read: Option<MirDeclarations>) -> Result<Self> {
+impl<'a> Walk<'a> {
+    fn new(
+        ctx: &Context,
+        module: ModuleOp,
+        read: Option<MirDeclarations>,
+        package: Option<PackageSeam<'a>>,
+    ) -> Result<Self> {
         let params = ExportContext::default();
-        let graph =
-            ProgramGraph::build(ctx, (module, PASS_NAME), &params, read, |declaration, _| {
-                declaration.inline.is_always_inline()
-            })?;
+        let graph = ProgramGraph::build(ctx, (module, PASS_NAME), &params, read, follows)?;
         let types = TrivialTypes::new(graph.declarations.clone());
         let callees = Callees::of_module(ctx, module)?;
         Ok(Self {
+            module,
             graph,
             params,
             types,
@@ -265,7 +280,17 @@ impl Walk {
             registers: HashMap::new(),
             fresh: HashMap::new(),
             unported: Vec::new(),
+            package: PackageCallees::new(package, PASS_NAME, follows, PackageCycles::Reached),
         })
+    }
+
+    /// Run over every row callees first; returns whether a run spliced.
+    fn run_all(&mut self, ctx: &mut Context) -> Result<bool> {
+        let mut changed = false;
+        for row in self.graph.walk.order.clone() {
+            changed |= self.run(ctx, row)?;
+        }
+        Ok(changed)
     }
 
     /// Splice into the function at `row`, the module initializer aside,
@@ -310,8 +335,10 @@ impl Walk {
             declaration,
             (&self.callees, &self.types),
         )?;
+        // MIR's record reads the program's own callees alone at the
+        // program seam (`Callees::unit_removals`).
         record_lowered_callees(ctx, function, &|symbol| {
-            self.readable(symbol)
+            self.program_readable(symbol)
                 .map(|callee| self.graph.functions[callee].1)
         });
         self.call_resolved_methods(ctx, (&name, function), &mut next)?;
@@ -408,7 +435,7 @@ impl Walk {
             .declarations
             .function(&symbol)
             .is_some_and(passes_receiver);
-        if !takes_receiver || self.readable(&symbol).is_none() {
+        if !takes_receiver || self.readable(ctx, &symbol)?.is_none() {
             return Ok(None);
         }
         let Some(signature) = self
@@ -447,11 +474,11 @@ impl Walk {
         let Some(symbol) = call.callee(ctx).map(|callee| callee.symbol) else {
             return Ok(None);
         };
-        let Some(callee_row) = self.readable(&symbol) else {
+        let Some(read) = self.readable(ctx, &symbol)? else {
             return Ok(None);
         };
-        let callee = self.graph.functions[callee_row].1;
-        let callee_registers = self.registers(ctx, callee_row);
+        let callee = self.callee_op(read);
+        let callee_registers = self.callee_registers(ctx, read);
         let declarations = &self.graph.declarations;
         let Some(declaration) =
             scoped_declaration(declarations, caller.name, &caller.binders, &symbol)
@@ -472,7 +499,7 @@ impl Walk {
                             callee,
                             &self.types,
                             &self.callees,
-                            self.records(callee_row),
+                            self.records(read),
                         )? >= INLINE_SIZE_BOUND =>
                     {
                         return Ok(None);
@@ -488,7 +515,7 @@ impl Walk {
                                 return self.splice_instance(
                                     ctx,
                                     caller,
-                                    (call, callee_row, callee_registers),
+                                    (call, read, callee_registers),
                                     (declaration, owner.as_ref(), &arguments),
                                 );
                             }
@@ -503,7 +530,7 @@ impl Walk {
         let splicing = Splicing::Generator {
             callee_registers,
             fresh: FreshContext {
-                records: self.records(callee_row),
+                records: self.records(read),
                 conversions: &caller.conversions,
             },
         };
@@ -517,8 +544,8 @@ impl Walk {
         Ok(scope.map(|scope| caller.spliced(scope)))
     }
 
-    /// Splice the direct call `call` of the generator at `callee_row`,
-    /// declared `declaration` and holding `template_registers` registers,
+    /// Splice the direct call `call` of the generator `read`, declared
+    /// `declaration` and holding `template_registers` registers,
     /// which binds its callee's own compile-time parameters to `arguments`
     /// and its owner's to the type `owner` applies: the generator's
     /// instance at the binding
@@ -531,14 +558,14 @@ impl Walk {
         &self,
         ctx: &mut Context,
         caller: &mut Caller<'_>,
-        (call, callee_row, template_registers): (CallOp, usize, u32),
+        (call, read, template_registers): (CallOp, Readable, u32),
         (declaration, owner, arguments): (
             &MirFunctionDeclaration,
             Option<&OwnerInstance<'_>>,
             &[TyArg],
         ),
     ) -> Result<Option<Ptr<Operation>>> {
-        let callee = self.graph.functions[callee_row].1;
+        let callee = self.callee_op(read);
         let declarations = &self.graph.declarations;
         let Some(mut instantiation) = Instantiation::new(
             declaration,
@@ -566,7 +593,7 @@ impl Walk {
         };
         // The generator's records, read in the instance's values.
         let records: Vec<FreshSplice<Value>> = self
-            .records(callee_row)
+            .records(read)
             .iter()
             .map(|record| record.filter_map_registers(|value| mapping.lookup_value(value)))
             .collect();
@@ -594,9 +621,31 @@ impl Walk {
         Ok(scope?.map(|scope| caller.spliced(scope)))
     }
 
-    /// The records of the splices the run made into the function at `row`.
-    fn records(&self, row: usize) -> &[FreshSplice<Value>] {
-        self.fresh.get(&row).map_or(&[], Vec::as_slice)
+    /// The records of the splices made into the callee `read`: those the
+    /// run made into a program function, and those a package callee's own
+    /// run made.
+    fn records(&self, read: Readable) -> &[FreshSplice<Value>] {
+        match read {
+            Readable::Program(row) => self.fresh.get(&row).map_or(&[], Vec::as_slice),
+            Readable::Package(at) => &self.package.callee(at).fresh,
+        }
+    }
+
+    /// The function op of the callee `read`.
+    fn callee_op(&self, read: Readable) -> Ptr<Operation> {
+        match read {
+            Readable::Program(row) => self.graph.functions[row].1,
+            Readable::Package(at) => self.package.callee(at).op,
+        }
+    }
+
+    /// MIR's count of the registers of the callee `read` ([`Self::registers`]
+    /// for a program function, its own run's count for a package callee).
+    fn callee_registers(&mut self, ctx: &Context, read: Readable) -> u32 {
+        match read {
+            Readable::Program(row) => self.registers(ctx, row),
+            Readable::Package(at) => self.package.callee(at).registers,
+        }
     }
 
     /// What the call `op` of the generator `callee` named `symbol`, made in
@@ -677,10 +726,28 @@ impl Walk {
         })
     }
 
-    /// The row of the callee `symbol` whose body a call reads, as MIR's
-    /// `Callees::body` answers at the program seam: one the pass follows,
-    /// reaching no cycle of followed calls.
-    fn readable(&self, symbol: &str) -> Option<usize> {
+    /// The callee `symbol` whose body a call reads, as MIR's
+    /// `Callees::body` answers at the program seam: the program's function,
+    /// when the module defines it ([`Self::program_readable`]), and
+    /// otherwise the package callee the seam reads, imported on first reach
+    /// and answered by the module's callees from then on.
+    fn readable(&mut self, ctx: &mut Context, symbol: &str) -> Result<Option<Readable>> {
+        if self.graph.rows.contains_key(symbol) {
+            return Ok(self.program_readable(symbol).map(Readable::Program));
+        }
+        let Some(at) = self
+            .package
+            .body(ctx, self.module, &self.graph.declarations, symbol)?
+        else {
+            return Ok(None);
+        };
+        self.callees.insert(ctx, self.package.callee(at).op)?;
+        Ok(Some(Readable::Package(at)))
+    }
+
+    /// The row of the program's function `symbol` whose body a call reads:
+    /// one the pass follows, reaching no cycle of followed calls.
+    fn program_readable(&self, symbol: &str) -> Option<usize> {
         let &row = self.graph.rows.get(symbol)?;
         (self.graph.followed.contains(&row) && !self.graph.walk.reaching.contains(&row))
             .then_some(row)
@@ -760,6 +827,15 @@ impl Walk {
     }
 }
 
+/// A callee whose body a call reads ([`Walk::readable`]).
+#[derive(Clone, Copy)]
+enum Readable {
+    /// The program's function at a row of the walk.
+    Program(usize),
+    /// A package callee, by its import ([`PackageCallees::callee`]).
+    Package(usize),
+}
+
 /// The caller the walk is in.
 struct Caller<'c> {
     name: &'c str,
@@ -799,4 +875,10 @@ enum CallBinding<'d> {
         arguments: Vec<TyArg>,
         owner: Option<OwnerInstance<'d>>,
     },
+}
+
+/// Whether the pass reads the body of a callee so declared, as MIR's copy
+/// follows one: an always-inline callee.
+const fn follows(declaration: &MirFunctionDeclaration, _: &MirDeclarations) -> bool {
+    declaration.inline.is_always_inline()
 }

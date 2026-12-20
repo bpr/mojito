@@ -29,9 +29,13 @@
 //! generator stands for ([`export_body`]), as the census reads each op as
 //! the MIR instruction it stands for.
 //!
-//! A program's own generators alone are walked: a package callee's
-//! removals, and the rewrite of a call of one to its clone, are MIR's
-//! package seam's until the call-graph passes read package bodies.
+//! A program's own generators alone are walked, but before each one's
+//! run, the module initializer's included, each direct call of a package
+//! callee whose own run of the pass removed an argument is rewritten to
+//! call the package's clone ([`PackageSeam`]), as upstream rewrites a
+//! program's call of a package's `ignores` to `ignores_REMOVED_ARG`. A
+//! package body is still finished by MIR's package seam, whose stage of
+//! each callee's removals the rewrite reads.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -41,13 +45,11 @@ use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
-use pliron::identifier::{Identifier, Legaliser};
 use pliron::input_err;
 use pliron::irbuild::IRStatus;
 use pliron::irbuild::cloning::{IrMapping, clone_operation};
 use pliron::irbuild::listener::DummyListener;
 use pliron::irbuild::rewriter::IRRewriter;
-use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
@@ -80,7 +82,9 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, FnDeclAttr,
 };
 use crate::rewriter::{arguments, nested_ops, remove_arguments, remove_operands};
-use crate::transforms::callees::{Callees, ProgramGraph};
+use crate::transforms::callees::{
+    Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, unique_identifier,
+};
 use crate::transforms::forward_view::{Body, View, apply_exits, drop_results, erase_dead};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::unused_arguments::identify_unused_arguments;
@@ -129,14 +133,16 @@ impl Pass for RemoveUnusedParamsPass {
         };
         let mut result = PassResult::default();
         let declarations = self.declarations.clone();
-        result.ir_changed = IRStatus::from(remove_unused_params(ctx, module, declarations)?);
+        result.ir_changed = IRStatus::from(remove_unused_params(ctx, module, declarations, None)?);
         Ok(result)
     }
 }
 
-/// Run the pass over the generators of `module`, callees first, reading
-/// `declarations` when given and the module's own otherwise; returns
+/// Run the pass over the generators of `module`, callees first; returns
 /// whether it changed the module.
+///
+/// It reads `declarations` when given and the module's own otherwise, and
+/// the removals of each package callee across `package`, when given.
 ///
 /// # Errors
 ///
@@ -148,10 +154,12 @@ pub fn remove_unused_params(
     ctx: &mut Context,
     module: ModuleOp,
     declarations: Option<MirDeclarations>,
+    package: Option<PackageSeam<'_>>,
 ) -> Result<bool> {
-    let mut walk = Walk::new(ctx, module, declarations)?;
+    let mut walk = Walk::new(ctx, module, declarations, package)?;
     let mut changed = false;
     for row in walk.order.clone() {
+        changed |= walk.rewrite_package_calls(ctx, row)?;
         changed |= walk.run(ctx, row)?;
         changed |= walk.clone_generator(ctx, row)?;
     }
@@ -159,7 +167,7 @@ pub fn remove_unused_params(
 }
 
 /// The walk over a module's function ops, callees first.
-struct Walk {
+struct Walk<'a> {
     module: ModuleOp,
     /// Each function op with a body, by row, in the module's order, and
     /// the clones the walk adds after them.
@@ -178,10 +186,17 @@ struct Walk {
     params: ExportContext,
     types: TrivialTypes,
     callees: Callees,
+    /// The package callees whose removals a direct call's rewrite reads.
+    package: PackageCallees<'a>,
 }
 
-impl Walk {
-    fn new(ctx: &Context, module: ModuleOp, read: Option<MirDeclarations>) -> Result<Self> {
+impl<'a> Walk<'a> {
+    fn new(
+        ctx: &Context,
+        module: ModuleOp,
+        read: Option<MirDeclarations>,
+        package: Option<PackageSeam<'a>>,
+    ) -> Result<Self> {
         let params = ExportContext::default();
         let ProgramGraph {
             program,
@@ -206,7 +221,78 @@ impl Walk {
             params,
             types,
             callees,
+            package: PackageCallees::new(
+                package,
+                PASS_NAME,
+                has_parameters,
+                PackageCycles::Refused,
+            ),
         })
+    }
+
+    /// Rewrite each direct call of a package callee in the function at
+    /// `row`, the module initializer included, to call the clone without
+    /// the arguments its own run removed ([`PackageCallees::clone_removals`]),
+    /// as MIR's `CallGraphWalk::rewrite_package_calls` does before the
+    /// function's run; returns whether it rewrote one.
+    ///
+    /// The clone's declaration is the one the package registered when its
+    /// finish made it.
+    fn rewrite_package_calls(&self, ctx: &mut Context, row: usize) -> Result<bool> {
+        if !self.package.crosses() {
+            return Ok(false);
+        }
+        let (caller, function) = self.functions[row].clone();
+        let (_, body, _) = export_body(ctx, &self.params, function)?;
+        let mut targets = BTreeSet::new();
+        call_targets(&body.body, &mut targets);
+        let mut changed = false;
+        for name in targets {
+            if self.rows.contains_key(name) {
+                continue;
+            }
+            let Some(slots) = self
+                .package
+                .clone_removals(&self.declarations, &caller, name)
+            else {
+                continue;
+            };
+            let Some(declaration) = self.declarations.function(name).cloned() else {
+                continue;
+            };
+            let clone = removed_argument_symbol(name);
+            // The package registers each clone its finish makes; one it has
+            // not is declared as the clone step declares a program's.
+            let cloned = self
+                .declarations
+                .function(&clone)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let mut cloned = declaration_without_arguments(&declaration, &slots);
+                    cloned.lowered_name.clone_from(&clone);
+                    cloned
+                });
+            let (signature, _) = import_declaration(ctx, &cloned)?;
+            let target = Retarget {
+                name,
+                clone: &clone,
+                slots: &slots,
+                declaration: &declaration,
+                cloned: &cloned,
+                signature: signature.func_type_generator,
+            };
+            if retarget_calls(
+                ctx,
+                &self.types,
+                &self.callees,
+                (&caller, function),
+                &target,
+            )? {
+                retarget_removals(ctx, function, name, &clone);
+                changed = true;
+            }
+        }
+        Ok(changed)
     }
 
     /// Record the unused arguments and unread parameters of the function
@@ -1014,24 +1100,4 @@ fn erase_dead_spill(ctx: &mut Context, argument: Value) {
         }
         Operation::erase(allocation, ctx);
     }
-}
-
-/// An identifier for `symbol` no function op of `module` holds.
-fn unique_identifier(ctx: &Context, module: ModuleOp, symbol: &str) -> Identifier {
-    let held: HashSet<String> = module
-        .get_body(ctx, 0)
-        .deref(ctx)
-        .iter(ctx)
-        .filter_map(|op| Operation::get_op::<GeneratorOp>(op, ctx))
-        .map(|generator| generator.get_symbol_name(ctx).to_string())
-        .collect();
-    let mut legaliser = Legaliser::default();
-    let base = legaliser.legalise(symbol);
-    let mut name = base.clone();
-    let mut counter = 0;
-    while held.contains(&name.to_string()) {
-        name = legaliser.legalise(&format!("{base}_{counter}"));
-        counter += 1;
-    }
-    name
 }

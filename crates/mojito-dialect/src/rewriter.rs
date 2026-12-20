@@ -464,16 +464,9 @@ impl<'a> PatternRewriter<'a> {
 /// value of the function op whether or not an op still defines its
 /// register, so it is counted as MIR's `register_bound` counts it.
 pub fn named_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u32> {
-    let mut values = Vec::new();
-    for op in std::iter::once(function).chain(nested_ops(ctx, function)) {
-        values.extend(results(ctx, op));
-        for block in region_blocks(ctx, op) {
-            values.extend(arguments(ctx, block));
-        }
-    }
-    let registers: Vec<u32> = values
+    let registers: Vec<u32> = named_values(ctx, function)
         .into_iter()
-        .filter_map(|value| value_register(ctx, value).ok())
+        .map(|(reg, _)| reg)
         .collect();
     // A module placed for the lowering names the error slots alone. One the
     // round trip reads leaves unnamed only what stands for no register:
@@ -486,6 +479,23 @@ pub fn named_register_bound(ctx: &Context, function: Ptr<Operation>) -> Option<u
         .max()
         .filter(|_| named)
         .map(|last| last + 1)
+}
+
+/// Each value of `function` named after a register, `r<N>`, beside its
+/// register: the function op's results, and every block argument and op
+/// result in its regions.
+pub fn named_values(ctx: &Context, function: Ptr<Operation>) -> Vec<(u32, Value)> {
+    let mut values = Vec::new();
+    for op in std::iter::once(function).chain(nested_ops(ctx, function)) {
+        values.extend(results(ctx, op));
+        for block in region_blocks(ctx, op) {
+            values.extend(arguments(ctx, block));
+        }
+    }
+    values
+        .into_iter()
+        .filter_map(|value| value_register(ctx, value).ok().map(|reg| (reg, value)))
+        .collect()
 }
 
 /// Unname each value of `function`, a function of a module for the

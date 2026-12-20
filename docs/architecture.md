@@ -9685,9 +9685,17 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   first, it builds the census's closures as MIR's driver does, records
   the answers on each generator's `mojito.body`, adds the `_REMOVED_ARG`
   clone, and rewrites each direct call of the generator to call it,
-  erasing what only computed a dropped operand. A package callee's body
-  is MIR's alone (R3261), so the clones and records a package callee's
-  removals make are MIR's pass's.
+  erasing what only computed a dropped operand. Both it and the dialects'
+  `inline-parametric` read a package callee across the package seam
+  (`mojito_dialect::transforms::callees::PackageSeam`, R3261) as MIR's
+  seam staged it at the running pass, under MIR's rules for a package
+  callee and the same `PackageBodies` cycle memo: `remove-unused-params`
+  rewrites each program call of a package callee whose own run removed an
+  argument to call the package's clone, and `inline-parametric` imports a
+  callee it reads into the module on first reach, with MIR's register
+  count and fresh-splice records, and erases it when the run ends. The
+  package bodies themselves are still finished by MIR's seam until the
+  pipeline runs on generators (W2.5).
   A value argument, a dependent type, and a
   projection read their binders whole as well; the slot of a callable
   value parameter or a pack, the only binders whose read takes one

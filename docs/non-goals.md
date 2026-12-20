@@ -640,3 +640,21 @@ only where the call's contract cannot raise, at `E = Never`.
   generator has no edge and an instance error type a caller's error slot
   could hold, or when calls at `E = Never` keep their edge as upstream's
   `kgen.call` keeps its error argument.
+
+### A callee read with removed arguments is not spliced as its reduced generator before elaboration
+
+The dialects' `inline-parametric` keeps a call of a callee whose body
+records removed arguments (`Unported::RemovedArguments`), where MIR's copy
+admits the callee's reduced generator, the body without those arguments
+(R3261). Upstream's `RemoveUnusedParams` rewrites every direct call to
+name the `_REMOVED_ARG` clone first, so its `InlineParametric` never reads
+a callee with removals through its own name.
+
+- No program splices one: the R3261 probe read 197 package callees with
+  removed arguments that MIR admits, such as `TypeList.__len__`,
+  `ParameterList.__len__`, and `Tuple.__len__$ov$SelfRead`, over every
+  `assets/ok` and `assets/ownership_ok` fixture, and MIR kept every call
+  (2026-12-19). Every caller recording the reason alone matched MIR's
+  output.
+- Spelling that runs: none is needed. The call stays and runs.
+- Reopen when a probe finds MIR splicing a callee's reduced generator.

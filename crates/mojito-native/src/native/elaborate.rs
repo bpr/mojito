@@ -207,7 +207,7 @@ use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::hlcf::ops::{
     ComptimeForOp, ComptimeIfOp, ComptimeYieldOp, INLINED_CF_SCOPE, LoopOp, label,
 };
-use mojito_dialect::import::{GeneratorModule, pointer_conversion};
+use mojito_dialect::import::{GeneratorModule, repick_pointer_conversion};
 use mojito_dialect::kgen::aggregate::StructExtractOp;
 use mojito_dialect::kgen::call::{
     CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface,
@@ -237,7 +237,6 @@ use mojito_dialect::mojito::foreign::{
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
 use mojito_dialect::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
-use mojito_dialect::mojito::memory::PointerConvertOp;
 use mojito_dialect::mojito::scalar::ATTR_KEY_MOJITO_FASTMATH_FORM;
 use mojito_dialect::mojito::variant::{constructor, set_constructor};
 use mojito_dialect::mojito::{
@@ -251,7 +250,6 @@ use mojito_dialect::pliron::builtin::op_interfaces::{
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::builtin::type_interfaces::FunctionTypeInterface;
 use mojito_dialect::pliron::builtin::types::FunctionType;
-use mojito_dialect::pliron::common_traits::Named;
 use mojito_dialect::pliron::context::{Context, Ptr};
 use mojito_dialect::pliron::identifier::Identifier;
 use mojito_dialect::pliron::irbuild::cloning::{IrMapping, clone_region_into};
@@ -3315,32 +3313,6 @@ fn set_closed_attribute(
         return Err("no rule sets it back on its op".to_string());
     }
     Ok(())
-}
-
-/// Replace the `mojito.pointer_convert` `op` with the op the importer's
-/// rule picks for its closed types ([`pointer_conversion`]), keeping its
-/// result's name and its location: `lit.ref_to_pointer` from a reference
-/// to its own pointer.
-fn repick_pointer_conversion(ctx: &mut Context, op: Ptr<Operation>) {
-    let (operand, result) = {
-        let operation = op.deref(ctx);
-        match (operation.operands().next(), operation.results().next()) {
-            (Some(operand), Some(result)) => (operand, result),
-            _ => return,
-        }
-    };
-    let picked = pointer_conversion(ctx, operand, result.get_type(ctx));
-    if Operation::get_op::<PointerConvertOp>(picked, ctx).is_some() {
-        Operation::erase(picked, ctx);
-        return;
-    }
-    let location = op.deref(ctx).loc().clone();
-    picked.deref_mut(ctx).set_loc(location);
-    picked.insert_before(ctx, op);
-    let replacement = picked.deref(ctx).get_result(0);
-    replacement.set_name(ctx, result.given_name(ctx));
-    result.replace_all_uses_with(ctx, &replacement);
-    Operation::erase(op, ctx);
 }
 
 /// Remove the attribute `op` holds under `key`, if any.

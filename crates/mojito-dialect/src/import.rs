@@ -112,11 +112,12 @@ use std::sync::{PoisonError, RwLock};
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::TypeAttr;
-use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::FunctionType;
 
 use crate::mojito::IndexType;
+use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
 use pliron::identifier::{Identifier, Legaliser};
 use pliron::input_err_noloc;
@@ -213,6 +214,8 @@ use crate::pop::simd::{
     ShuffleOp, SimdSelectOp, SplatOp, import_mask,
 };
 use crate::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
+use crate::rewriter::named_values;
+use crate::transforms::callees::{PackageCallee, unique_identifier};
 use crate::types::{import_ty_args, import_type, read};
 
 /// The symbol of a program's module.
@@ -679,6 +682,99 @@ pub fn pointer_conversion(ctx: &mut Context, value: Value, ty: TypeHandle) -> Pt
     } else {
         PointerConvertOp::new(ctx, value, ty).get_operation()
     }
+}
+
+/// Replace the `mojito.pointer_convert` `op` with the op [`pointer_conversion`]
+/// picks for its closed types, keeping its result's name and location.
+///
+/// MIR has one `pointer.convert`, which the import picks the op of by its
+/// types, so a conversion a binding or an elaboration closed to a reference
+/// and its own pointer becomes `lit.ref_to_pointer`.
+pub fn repick_pointer_conversion(ctx: &mut Context, op: Ptr<Operation>) {
+    let (operand, result) = {
+        let operation = op.deref(ctx);
+        match (operation.operands().next(), operation.results().next()) {
+            (Some(operand), Some(result)) => (operand, result),
+            _ => return,
+        }
+    };
+    if !is_reference_pointer(ctx, operand.get_type(ctx), result.get_type(ctx)) {
+        return;
+    }
+    let picked = pointer_conversion(ctx, operand, result.get_type(ctx));
+    let location = op.deref(ctx).loc().clone();
+    picked.deref_mut(ctx).set_loc(location);
+    picked.insert_before(ctx, op);
+    let replacement = picked.deref(ctx).get_result(0);
+    replacement.set_name(ctx, result.given_name(ctx));
+    result.replace_all_uses_with(ctx, &replacement);
+    Operation::erase(op, ctx);
+}
+
+/// Import `staged`, the package function `name`'s body as a call-graph
+/// pass reads it at the package seam, at the end of `module`.
+///
+/// The body is MIR's `PackageBodies::staged`, imported as a
+/// `kgen.generator` carrying the package's declaration of it, named apart
+/// from the module's symbols, with MIR's count of its registers and the
+/// records of the splices its own run of the pass made, read over its
+/// values.
+///
+/// A staged body keeps the count its own run left, past the registers it
+/// names, and those records, which a finished body has not: a splice of it
+/// numbers the caller's values past that count, and its price reads the
+/// records, as MIR's do.
+///
+/// # Errors
+///
+/// When `declarations` declare no `name`, and every refusal of a body's
+/// import.
+pub fn import_package_callee(
+    ctx: &mut Context,
+    module: ModuleOp,
+    declarations: &MirDeclarations,
+    name: &str,
+    staged: &MirFunction,
+) -> Result<PackageCallee> {
+    let Some(declaration) = declarations.function(name) else {
+        return input_err_noloc!("the linked package declares no `{name}`");
+    };
+    let mut function = staged.clone();
+    let records = std::mem::take(&mut function.fresh_splices);
+    let registers = function.n_regs;
+    mojito_mir::mir::trim_registers(&mut function);
+    let crossing = Crossing {
+        locate: &|_| None,
+        shadow: Shadow::Elaborated,
+    };
+    let mut callees = Callees {
+        declarations,
+        signatures: HashMap::new(),
+    };
+    let op = import_function(
+        ctx,
+        crossing,
+        &mut Legaliser::default(),
+        &mut callees,
+        name,
+        &function,
+        Some(declaration),
+    )?;
+    let symbol = unique_identifier(ctx, module, name);
+    if let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) {
+        generator.set_symbol_name(ctx, symbol);
+    }
+    op.insert_at_back(module.get_body(ctx, 0), ctx);
+    let values: HashMap<u32, Value> = named_values(ctx, op).into_iter().collect();
+    let fresh = records
+        .iter()
+        .map(|record| record.filter_map_registers(|reg| values.get(&reg.0).copied()))
+        .collect();
+    Ok(PackageCallee {
+        op,
+        registers,
+        fresh,
+    })
 }
 
 /// The `mojito.body` record of the compile-time parameter `id`.

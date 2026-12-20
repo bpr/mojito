@@ -2,14 +2,18 @@
 //! the call graph a pre-elaboration pass walks over them.
 //!
 //! A callee resolves as MLIR's `SymbolTable` resolves one for the pass
-//! asking ([`Callees`]); the graph is [`ProgramGraph`].
+//! asking ([`Callees`]); the graph is [`ProgramGraph`]. A callee the module
+//! does not define is read across the package seam ([`PackageSeam`]) as
+//! MIR's seam staged it, imported into the module when a pass first reaches
+//! it, as upstream materializes a package's generator on its first use.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
-use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
+use pliron::identifier::{Identifier, Legaliser};
 use pliron::input_err;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
@@ -17,11 +21,17 @@ use pliron::operation::Operation;
 use pliron::pass::{Analysis, AnalysisManager};
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
+use pliron::value::Value;
 
 use mojito_mir::mir::call_graph::{BottomUp, bottom_up, followed_callees};
-use mojito_mir::mir::{MirDeclarations, MirFunctionDeclaration, MirProgram};
+use mojito_mir::mir::text::package::PackageBodies;
+use mojito_mir::mir::{
+    FreshSplice, MirDeclarations, MirFunction, MirFunctionDeclaration, MirProgram,
+    removed_argument_generator,
+};
 
 use crate::export::{export_function_declaration, export_program};
+use crate::import::import_package_callee;
 use crate::kgen::decl::import_declaration;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use crate::types::ExportContext;
@@ -56,6 +66,21 @@ impl Callees {
         }
         let read = self.read(ctx, *op)?;
         Ok(callee.get_or_init(|| read).as_ref())
+    }
+
+    /// Answer the function op `op` too, by the MIR symbol it carries, unless
+    /// a function op already answers it: a package callee a pass imported
+    /// into the module ([`PackageCallees::body`]).
+    ///
+    /// # Errors
+    ///
+    /// An op whose symbol does not read.
+    pub fn insert(&mut self, ctx: &Context, op: Ptr<Operation>) -> Result<()> {
+        let symbol = Signature::of(ctx, op)?.symbol;
+        self.functions
+            .entry(symbol)
+            .or_insert_with(|| (op, OnceCell::new()));
+        Ok(())
     }
 
     /// The analysis of `module`, each callee read on first use.
@@ -169,6 +194,46 @@ impl ProgramGraph {
     }
 }
 
+/// The package seam a pre-elaboration call-graph pass reads a callee the
+/// module does not define across, as MIR's `Callees` reads it at the
+/// program seam: the package's bodies, staged by MIR's package seam.
+#[derive(Clone, Copy)]
+pub struct PackageSeam<'a> {
+    pub bodies: &'a PackageBodies,
+    /// The running pass's `PIPELINE` index, whose own run over a package
+    /// callee left the body read (`PackageBodies::staged`).
+    pub stage: usize,
+    /// The callees of a package body's drop-elaborated body a package cycle
+    /// walk follows: those some pipeline call-graph pass follows, MIR's
+    /// `package_successors`, which keys the package's cycle memo alike
+    /// whoever asks.
+    pub successors: &'a dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
+}
+
+/// Which package callees on a cycle a pass reads no body of: MIR's
+/// `Cycles` at the package seam, where a caller's own component never
+/// arises, since a package body calls no program body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PackageCycles {
+    /// Every one on a cycle, as upstream's `RemoveUnusedParams` reads none.
+    Refused,
+    /// Every one on a cycle or reaching one along the pass's own calls, as
+    /// upstream's `InlineParametric` reads none.
+    Reached,
+}
+
+/// A package callee imported into a module ([`import_package_callee`]).
+pub struct PackageCallee {
+    /// Its `kgen.generator`, at the module's end.
+    pub op: Ptr<Operation>,
+    /// MIR's count of its registers, which its own run left past the
+    /// registers it names: a splice numbers the caller's values past it.
+    pub registers: u32,
+    /// The records of the splices its own run made, over its values
+    /// (`MirFunction::fresh_splices`), which its price reads.
+    pub fresh: Vec<FreshSplice<Value>>,
+}
+
 /// The `!kgen.generator` a call of `symbol` types its callee by, as the
 /// import types one.
 ///
@@ -219,6 +284,186 @@ impl Analysis for Callees {
             params: ExportContext::default(),
         })
     }
+}
+
+/// The package callees one run of a call-graph pass reads, MIR's
+/// `Callees` at the program seam for a callee the program does not define:
+/// each read once, imported into the module on first reach, and erased when
+/// the run ends ([`Self::erase`]), as MIR's program never holds them.
+pub(crate) struct PackageCallees<'a> {
+    seam: Option<PackageSeam<'a>>,
+    /// The pass's name, which keys the package's memo of the bodies that
+    /// reach a cycle along the pass's own calls.
+    pass: &'static str,
+    follows: fn(&MirFunctionDeclaration, &MirDeclarations) -> bool,
+    cycles: PackageCycles,
+    /// Each callee asked for, by MIR symbol, with its import's index when
+    /// the pass reads its body.
+    read: HashMap<String, Option<usize>>,
+    imported: Vec<PackageCallee>,
+}
+
+impl<'a> PackageCallees<'a> {
+    /// The reader of `seam` for the pass `pass`, following the callees
+    /// `follows` accepts and refusing those `cycles` says; no seam reads no
+    /// package callee.
+    pub(crate) fn new(
+        seam: Option<PackageSeam<'a>>,
+        pass: &'static str,
+        follows: fn(&MirFunctionDeclaration, &MirDeclarations) -> bool,
+        cycles: PackageCycles,
+    ) -> Self {
+        Self {
+            seam,
+            pass,
+            follows,
+            cycles,
+            read: HashMap::new(),
+            imported: Vec::new(),
+        }
+    }
+
+    /// The index of the package callee `name`'s import, which the module
+    /// does not define, when the pass reads its body, as MIR's
+    /// `Callees::body` answers at the program seam: one this thread is not
+    /// finishing, the package holds, the pass follows, and its cycle rule
+    /// admits, its body as its own run of the pass at the running pass's
+    /// index left it, lowered. It is imported at `module`'s end the first
+    /// time it is asked for.
+    ///
+    /// # Errors
+    ///
+    /// A staged body that does not import.
+    pub(crate) fn body(
+        &mut self,
+        ctx: &mut Context,
+        module: ModuleOp,
+        declarations: &MirDeclarations,
+        name: &str,
+    ) -> Result<Option<usize>> {
+        if let Some(&read) = self.read.get(name) {
+            return Ok(read);
+        }
+        let read = match self.staged(declarations, name) {
+            Some(staged) => {
+                let callee = import_package_callee(ctx, module, declarations, name, staged)?;
+                self.imported.push(callee);
+                Some(self.imported.len() - 1)
+            }
+            None => None,
+        };
+        self.read.insert(name.to_string(), read);
+        Ok(read)
+    }
+
+    /// Whether the run reads across a package seam at all.
+    pub(crate) const fn crosses(&self) -> bool {
+        self.seam.is_some()
+    }
+
+    /// The import at `at` ([`Self::body`]).
+    pub(crate) fn callee(&self, at: usize) -> &PackageCallee {
+        &self.imported[at]
+    }
+
+    /// The arguments the package callee `name`, which the module does not
+    /// define, removed, whose clone a direct call of it made in `caller`
+    /// names instead, as MIR's `Callees::package_clone_removals` answers:
+    /// its removals as its own run of the pass at the running pass's index
+    /// left them, when they hold an argument.
+    ///
+    /// `None` for one of `caller`'s own clone family, one this thread is
+    /// finishing, one the package does not hold, one the pass does not
+    /// follow, and one on a cycle through another body.
+    pub(crate) fn clone_removals(
+        &self,
+        declarations: &MirDeclarations,
+        caller: &str,
+        name: &str,
+    ) -> Option<Vec<u32>> {
+        let seam = self.seam?;
+        let package = seam.bodies;
+        if removed_argument_generator(name) == removed_argument_generator(caller)
+            || package.finishing_body(name)
+            || !package.contains(name)
+            || !declarations
+                .function(name)
+                .is_some_and(|declaration| (self.follows)(declaration, declarations))
+            || package.on_cycle_through_another(name, seam.successors)
+        {
+            return None;
+        }
+        package
+            .staged_removals(name, seam.stage)
+            .map(|(args, _)| args.to_vec())
+            .filter(|args| !args.is_empty())
+    }
+
+    /// Erase every package callee the run imported.
+    pub(crate) fn erase(self, ctx: &mut Context) {
+        for callee in self.imported {
+            Operation::erase(callee.op, ctx);
+        }
+    }
+
+    /// The body of the package callee `name` the pass reads, MIR's
+    /// `package_callee` and `PackageBodies::staged`, in MIR's order.
+    fn staged(&self, declarations: &MirDeclarations, name: &str) -> Option<&'a MirFunction> {
+        let seam = self.seam?;
+        let package = seam.bodies;
+        let follows = |callee: &str| {
+            declarations
+                .function(callee)
+                .is_some_and(|declaration| (self.follows)(declaration, declarations))
+        };
+        if package.finishing_body(name) || !package.contains(name) || !follows(name) {
+            return None;
+        }
+        let refused = match self.cycles {
+            PackageCycles::Reached => {
+                package.reaches_cycle(name, self.pass, seam.successors, &follows)
+            }
+            PackageCycles::Refused => package.on_cycle(name, seam.successors),
+        };
+        if refused {
+            return None;
+        }
+        package
+            .staged(name, seam.stage)
+            .filter(|staged| staged.is_lowered())
+    }
+}
+
+/// An identifier for `symbol` no function op of `module` holds: a
+/// generator a pass adds to a built module, a `_REMOVED_ARG` clone or an
+/// imported package callee, named apart from the module's own.
+pub(crate) fn unique_identifier(ctx: &Context, module: ModuleOp, symbol: &str) -> Identifier {
+    let held: HashSet<String> = module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter_map(|op| {
+            Operation::get_op::<GeneratorOp>(op, ctx)
+                .map(|generator| generator.get_symbol_name(ctx))
+                .or_else(|| {
+                    Operation::get_op::<FuncOp>(op, ctx).map(|func| func.get_symbol_name(ctx))
+                })
+                .or_else(|| {
+                    Operation::get_op::<ExternGeneratorOp>(op, ctx)
+                        .map(|generator| generator.get_symbol_name(ctx))
+                })
+        })
+        .map(|name| name.to_string())
+        .collect();
+    let mut legaliser = Legaliser::default();
+    let base = legaliser.legalise(symbol);
+    let mut name = base.clone();
+    let mut counter = 0;
+    while held.contains(&name.to_string()) {
+        name = legaliser.legalise(&format!("{base}_{counter}"));
+        counter += 1;
+    }
+    name
 }
 
 /// The function ops of `module` with a body, by symbol.

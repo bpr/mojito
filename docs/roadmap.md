@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3355**.
+Next free ID: **R3358**.
 
 ## Ordered Work
 
@@ -1243,49 +1243,79 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3261 The call-graph passes read a package callee's MIR body**
+- [ ] **R3355 The dialects' `inline-parametric` gives a never-returning
+  splice a `Never` result**
 
-  Slice W2.4 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `Callees` and `Cycles`
-    (`crates/mojito-analysis/src/analysis/pre_elaboration.rs`): the body a
-    package callee has at each pass index, its cycles, and its memo.
-  - No `tests/mir_passes` case reads a package, so the goldens cannot pin
-    this. The corpus does.
-  - Done when, through a probe at the program seam with the package read,
-    the dialects' `remove-unused-params` and `inline-parametric` leave every
-    program generator of every `assets/ok` and `assets/ownership_ok`
-    fixture that imports as MIR's passes leave it.
-  - Probe: the dialects' `remove-unused-params`
-    (`transforms::remove_unused_params`, R3259) walks a program's own
-    generators alone, so a package callee has no removals there.
-    - Against MIR's first run with the package, 33 records differ in 25
-      fixtures, such as `bare_string_literal_argument`,
-      `compile_time_string_types`, and `comptime_for_user_iterator`: an
-      argument or parameter passed only to a package callee's removed one.
-      The 28 clones those records make are missing too.
-    - MIR rewrites a call of a package callee to its clone
-      (`CallGraphWalk::rewrite_package_calls`), such as
-      `print$REMOVED$ARG`, in 2,117 of 2,120 fixtures. The dialects' pass
-      leaves the call as it is.
-    - Without the package, both passes agree on every generator.
-  - Probe: MIR prices a package callee with the fresh-splice record its
-    staged body holds (`PackageBodies::staged`, `MirFunction::fresh_splices`),
-    which a plain `@always_inline` program callee reaches too, as
-    `always_inline_small_calls`' `clamp` (47 with records, 10 without)
-    and `transparent_wrapper_struct`'s `longer` do with the package read.
-    The dialects' records (`InlineParametricRun::fresh`, R3350) cover the
-    program's own splices alone, so the record must cross the package seam
-    or be rebuilt there.
-  - Probe: the resolved method calls a package splice leaves, which the
-    dialects' `inline-parametric` makes direct as MIR's
-    `call_resolved_methods` does (R3354) but no program-only probe
-    reaches. R3353's census found 14 in 7 `main`s, splices of std's
-    `next`, `iter`, `map`, and `repr`: `dtype_library_struct`,
-    `free_iter_associated_result_annotated`, `free_iter_function`,
-    `iterator_bounds`, `receiver_origin_iterator_argument`,
-    `repr_library_function`, and `std_iter_map` (4 adapter reads, 2 with
-    compile-time arguments, 8 with compile-time arguments and a lent
-    receiver).
+  Slice W2.4a of `docs/pliron-backend-pivot-plan.md`.
+  - When std's `abort` (typed `Never`) is spliced, the dialects'
+    `INLINED_CF_SCOPE` loop yields a value typed `Never`. MIR's loop has
+    no result, and the call's register is retired.
+  - Lever: compare `inlining_utils::inline_region` (`Returned`, the scope's
+    results) with MIR's `splice_region` and `fold_inlined_scopes` for a
+    body that never returns.
+  - Probe: with the package read (the W2.4 probe the pivot plan
+    describes), 8 generators in 7 fixtures differ at index 14, by this
+    alone:
+    - `abort_after_mut_parameter_move`'s `f`;
+    - `abort_ends_out_self_initializer`'s `S.__init__`;
+    - `abort_ends_a_returning_body`'s `f`;
+    - `never_call_ends_returning_path`'s `halve` and `named`;
+    - `origin_mutability_binder_body_read`'s `main`;
+    - `pack_element_rebind`'s `Bag.get`;
+    - `simd_length_struct`'s `main`.
+  - Done when that probe finds every index-14 generator matching MIR's.
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3356 The dialects' rewrite of a call to a `_REMOVED_ARG` clone
+  keeps a value MIR's rewrite erases**
+
+  Slice W2.4b of `docs/pliron-backend-pivot-plan.md`.
+  - After the dialects' `remove-unused-params` rewrites a call to a clone
+    (`retarget_calls`), the caller keeps one of two values MIR's
+    `rewrite_removed_argument_calls` erased:
+    - its own error-slot allocation (`pop.stack_allocation` of `*Error`),
+      which MIR's function still names as `error_slot: %rN` with no
+      allocation left;
+    - a destroy's index constant before a `call.param` of `Deinitable`'s
+      witness, in `comptime_if_arm_destroy_joins`' `constant`.
+  - These are the two values R3347 and R3142 made the dialects' view keep
+    as read.
+  - Lever: first decide whether MIR's `argument_forwards_view(…,
+    Operands::Retarget, …)` is wrong to erase what its own census counts
+    as read. If it is, fix MIR's rewrite; otherwise make `retarget_calls`'
+    erasure MIR's. Check too whether rewriting every callee in one view,
+    as MIR does, changes the result.
+  - Probe: the W2.4 probe the pivot plan describes finds 37 generators in
+    34 fixtures differing at index 0 with the package read, such as
+    `always_inline_nodebug_calls`' `main`,
+    `raise_exit_destroys_live_values`' `leaves_try_body` and
+    `handler_reads_outer`, and `try_region_drop_timing`'s `regions`.
+  - Probe: the same cause reaches a program generator's own clone rewrite
+    (`clone_generator`), with no package read, in 5 of those fixtures:
+    `method_unused_argument_instances`, `method_unused_receiver`,
+    `template_def_slice_stringify`,
+    `trait_default_beside_unsatisfying_method`, and
+    `unused_argument_nested_variadic_instances`, each `main`.
+  - Done when that probe finds every generator matching at all four
+    `remove-unused-params` indices, with and without the package.
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3357 A bound `kgen.param_constant` typed by a symbolic array fails
+  the verifier**
+
+  Slice W2.4c of `docs/pliron-backend-pivot-plan.md`.
+  - After the dialects' `inline-parametric` binds a std callee, a
+    `kgen.param_constant`'s parameter type is a `pop.array` whose size is
+    still an expression, and the op's verifier refuses it. The exported
+    text matches MIR's.
+  - Lever: decide from MIR's verifier (`mir::verify`) whether the type
+    should close at the binding (the instance's `Replacer::ty`) or the op's
+    verifier is stricter than MIR's.
+  - Probe: the W2.4 probe the pivot plan describes fails the verify of
+    `main` at index 5 in `index_list` and `static_tuple`.
+  - Done when that probe verifies both.
   - Depends on nothing.
   - Model: Fable, Planned.
 
@@ -1301,7 +1331,8 @@ track.
     it.
   - Done when the import sits directly behind `lower-lit`, with the object
     files unchanged.
-  - Depends on R3261 (W2.4).
+  - Depends on R3261 (W2.4), R3355 (W2.4a), R3356 (W2.4b), and R3357
+    (W2.4c).
   - Model: Fable, Planned.
 
 - [ ] **R3263 The MIR function passes have no user left**
@@ -1312,7 +1343,7 @@ track.
     expectations, and `mojito opt` with them.
   - Done when no MIR pass after `lower-lit` remains and every case runs from
     dialect text.
-  - Probe: 19 of the 28 `remove-unused-params` inputs and 76 of the 108
+  - Probe: 19 of the 28 `remove-unused-params` inputs and 75 of the 108
     `inline-parametric` inputs do not import, so they cannot be printed as
     dialect text as they stand. `UNIMPORTABLE` in `tests/mir_pass_test.rs`
     names them, and its `dialect_census` trials fail on a listed case that
@@ -1321,7 +1352,7 @@ track.
       its `!kgen.simd` lanes.
     - 27 call a function no declaration declares, such as `print`, `len`,
       `range`, or `List.__init__`.
-    - 8 hold `scalar.cast` or `unsupported`, which no finished body holds.
+    - 7 hold `scalar.cast` or `unsupported`, which no finished body holds.
     - 2 declare a positional collector before keyword-only parameters, and
       2 count registers they do not name.
   - Probe: the 1 `eliminate-dead-symbols` input (`unreached_generics`)

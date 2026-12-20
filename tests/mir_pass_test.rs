@@ -235,7 +235,6 @@ mod dialect {
         "inline-parametric::lowered_raising_call",
         "inline-parametric::lowered_region_multi_return",
         "inline-parametric::lowered_struct_operator",
-        "inline-parametric::lowered_tuple_members",
         "inline-parametric::method_read_self",
         "inline-parametric::method_read_self_call",
         "inline-parametric::mut_param",
@@ -534,7 +533,7 @@ mod dialect {
         let ctx = &mut Context::new();
         dialect::register(ctx).map_err(|error| report(&error))?;
         let module = import_program(ctx, &lowered, &|_| None).map_err(|error| report(&error))?;
-        let run = transforms::inline_parametric::inline_parametric(ctx, module, None)
+        let run = transforms::inline_parametric::inline_parametric(ctx, module, None, None)
             .map_err(|error| report(&error))?;
         let mut analyses = AnalysisManager::default();
         let types = TrivialTypes::new(lowered.declarations.clone());
