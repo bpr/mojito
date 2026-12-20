@@ -43,14 +43,13 @@
 //! - **After a caller's walk**, when something was spliced, in MIR's order:
 //!   what only computed a spliced call's compile-time operands goes
 //!   ([`erase_unread`]), the callees the caller now calls are recorded
-//!   ([`record_lowered_callees`]), each resolved `mojito.call_method` of a
-//!   method taking its receiver becomes the method's `kgen.call` (MIR's
-//!   `call_resolved_methods`), and each single-exit scope folds
-//!   ([`fold_inlined_scopes`]). MIR also names the spliced lifecycles,
-//!   which changes nothing after a splice binding nothing; a caller that
-//!   naming, or a method call this port leaves, would change, as one whose
-//!   splice made a copy of a bound type concrete, is recorded
-//!   ([`Unported::LifecycleNaming`]).
+//!   ([`record_lowered_callees`]), each lifecycle site a splice made
+//!   concrete is named and lowered ([`name_spliced_lifecycles`]), each
+//!   resolved `mojito.call_method` of a method taking its receiver becomes
+//!   the method's `kgen.call` (MIR's `call_resolved_methods`), and each
+//!   single-exit scope folds ([`fold_inlined_scopes`]). A caller left
+//!   holding a method call MIR's copy calls in a shape this port does not
+//!   is recorded ([`Unported::MethodCalls`]).
 //!
 //! Every other call stays, and the pass records why for each call MIR's
 //! copy might splice ([`Unported`]): a witness fold or construction MIR's
@@ -73,6 +72,7 @@ use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 use pliron::r#type::Typed;
 
+use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::InlineLevel;
 use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
 use mojito_mir::mir::instantiation::{
@@ -81,10 +81,11 @@ use mojito_mir::mir::instantiation::{
 use mojito_mir::mir::splice::scoped_declaration;
 use mojito_mir::mir::{
     MODULE_INITIALIZER, MirDeclarations, MirFunctionDeclaration, MirInstr, directly_called_method,
-    entry_parameter_ty, is_initializer, name_spliced_lifecycles, passes_receiver,
+    entry_parameter_ty, is_initializer, method_call_witness, passes_receiver,
 };
+use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamId;
-use mojito_types::types::TyArg;
+use mojito_types::types::{TyArg, TyKind};
 
 use crate::export::{body_removals, export_body, export_instruction};
 use crate::hlcf::ops::ComptimeForOp;
@@ -95,7 +96,7 @@ use crate::rewriter::{
     arguments, named_register_bound, nested_ops, region_block, region_blocks, replace_results,
     results,
 };
-use crate::transforms::callees::{Callees, ProgramGraph};
+use crate::transforms::callees::{Callees, ProgramGraph, declared_signature};
 use crate::transforms::forward_view::erase_unread;
 use crate::transforms::inline_cost::inline_cost;
 use crate::transforms::inlining_utils::{
@@ -104,6 +105,7 @@ use crate::transforms::inlining_utils::{
 use crate::transforms::instantiation::{Instanced, instance};
 use crate::transforms::method_calls::{concretize_callee, method_as_call};
 use crate::transforms::simplify_cf::fold_inlined_scopes;
+use crate::transforms::spliced_lifecycles::name_spliced_lifecycles;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::ExportContext;
 
@@ -172,8 +174,12 @@ pub enum Unported {
     FreshSplice,
     /// A member whose parametric owner the call binds.
     Owner,
-    /// A caller whose lifecycle sites MIR names again after its splices.
-    LifecycleNaming,
+    /// A caller holding a resolved method call MIR's
+    /// `call_resolved_methods` calls in a shape this port does not: one
+    /// passing compile-time arguments, reading the reference its method
+    /// returns through its result adapter, lending a `ref self` receiver it
+    /// does not write through immutably, or through a trait bound.
+    MethodCalls,
     /// A callee that removed arguments, which no program calls by its own
     /// name.
     RemovedArguments,
@@ -272,10 +278,9 @@ impl Walk {
             self.readable(symbol)
                 .map(|callee| self.graph.functions[callee].1)
         });
-        self.call_resolved_methods(ctx, (&name, function))?;
-        if self.renames_lifecycles(ctx, function)? {
-            self.unported
-                .push((name.clone(), Unported::LifecycleNaming));
+        name_spliced_lifecycles(ctx, function, (&self.types, &self.callees), &mut next)?;
+        if self.call_resolved_methods(ctx, (&name, function))? {
+            self.unported.push((name.clone(), Unported::MethodCalls));
         }
         fold_inlined_scopes(ctx, function);
         if let Some(next) = next {
@@ -634,50 +639,66 @@ impl Walk {
     /// Make each resolved `mojito.call_method` of `function`, the function
     /// op `name`, the `kgen.call` of its method, its receiver operand 0, as
     /// MIR's `call_resolved_methods` does after a splice: one naming a
-    /// declared method taking its receiver (`directly_called_method`) that
-    /// passes no compile-time argument and adapts no reference its method
-    /// returns. A result adapter of a method returning a value goes, as
-    /// MIR's does.
+    /// declared method taking its receiver (`directly_called_method`),
+    /// typed by its declaration. A result adapter of a method returning a
+    /// value goes, as MIR's does. Returns whether a method call is left
+    /// that MIR's copy rewrites in a shape this port does not
+    /// ([`Unported::MethodCalls`]).
     fn call_resolved_methods(
         &self,
         ctx: &mut Context,
         (name, function): (&str, Ptr<Operation>),
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let (_, exported, _) = export_body(ctx, &self.params, function)?;
         let declarations = &self.graph.declarations;
         let calls: Vec<CallMethodOp> = nested_ops(ctx, function)
             .into_iter()
             .filter_map(|op| Operation::get_op::<CallMethodOp>(op, ctx))
             .collect();
+        let mut unported = false;
         for call in calls {
             let op = call.get_operation();
             let instruction = export_instruction(ctx, &self.params, name, op)?;
+            if method_call_witness(&exported, &instruction, declarations).is_some() {
+                unported = true;
+                continue;
+            }
             let Some(declaration) = directly_called_method(&exported, &instruction, declarations)
             else {
                 continue;
             };
             let MirInstr::MethodCall {
+                recv,
                 resolved: Some(callee),
                 result_adapter,
                 param_arg_regs,
                 instantiated_args,
                 spread,
+                recv_writes,
                 ..
             } = &instruction
             else {
                 continue;
             };
+            // MIR lends a `ref self` receiver the call does not write
+            // through as an immutable reference, retyping a mutable one.
+            let lent = !recv_writes
+                && declaration.receiver_convention == Some(ArgConvention::Ref)
+                && exported.reg_types.get(&recv.0).is_some_and(|ty| {
+                    matches!(ty.kind(), TyKind::Ref(reference)
+                        if reference.mutability == Mutability::Mutable)
+                });
             if result_adapter.is_some() && declaration.returns_reference
                 || !param_arg_regs.is_empty()
                 || !instantiated_args.is_empty()
+                || lent
             {
+                unported = true;
                 continue;
             }
             let (Some(operands), Some(signature)) = (
                 call.call_operands(ctx),
-                self.callees
-                    .callee(ctx, callee)?
-                    .map(|callee| callee.signature),
+                declared_signature(ctx, declarations, callee)?,
             ) else {
                 continue;
             };
@@ -697,18 +718,7 @@ impl Walk {
             };
             concretize_callee(ctx, op, callee, arguments, spread);
         }
-        Ok(())
-    }
-
-    /// Whether naming `function`'s lifecycle sites and calling its resolved
-    /// methods, as MIR's `inline_calls` does after its splices, would
-    /// change it.
-    fn renames_lifecycles(&self, ctx: &Context, function: Ptr<Operation>) -> Result<bool> {
-        let (_, exported, _) = export_body(ctx, &self.params, function)?;
-        let mut named = exported.clone();
-        name_spliced_lifecycles(&mut named, &self.graph.declarations);
-        mojito_mir::mir::call_resolved_methods(&mut named, &self.graph.declarations);
-        Ok(format!("{:?}", named.body) != format!("{:?}", exported.body))
+        Ok(unported)
     }
 }
 

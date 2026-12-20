@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' `inline-parametric` now names and lowers the lifecycle
+  sites a splice makes concrete, as MIR's `name_spliced_lifecycles` does:
+  a copy, move, or drop of a type the binding made concrete becomes its
+  constructor's or destructor's call, every call passes the result slot
+  its callee takes, and a trivial copy or move is the value itself. The
+  per-site rules moved to `mojito-mir`, which both copies share. No
+  program compiles differently (R3353).
+
 - The dialects' `inline-parametric` now splices a direct call that binds
   its callee's own compile-time parameters, as upstream's
   `inlineGeneratorCall` does: it clones the generator, replaces the

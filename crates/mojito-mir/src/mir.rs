@@ -102,8 +102,9 @@ mod copies;
 pub use copies::{Relocated, StructDeclarations, relocated_structs, relocated_types};
 mod copy_calls;
 pub use copy_calls::{
-    FunctionDeclarations, constructs_from_one_value, forward_trivial_copies,
-    forward_trivial_lifecycles, forward_unnamed_moves, lower_copies_and_moves,
+    FunctionDeclarations, LifecycleSite, constructor_call_arguments, constructs_from_one_value,
+    forward_trivial_copies, forward_trivial_lifecycles, forward_unnamed_moves, forwards_trivially,
+    lower_copies_and_moves,
 };
 mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;

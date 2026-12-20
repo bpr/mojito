@@ -200,7 +200,6 @@ mod dialect {
         ),
         ("inline-parametric::destructor_arm_entry_inlined", "R3352"),
         ("inline-parametric::destructor_drop", "R3352"),
-        ("inline-parametric::generic_type", "R3353"),
         (
             "inline-parametric::lowered_function_value_arguments",
             "R3352",

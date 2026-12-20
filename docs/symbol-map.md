@@ -2875,17 +2875,31 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `inlining_utils::Instance` hands the splice the template and the
   instance's declaration), and then sweeps the caller
   (`forward_view::erase_unread`), records its callees
-  (`inlining_utils::record_lowered_callees`), makes each resolved method
-  call its method's `kgen.call` (`method_calls::concretize_callee`), and
-  folds each single-exit scope (`simplify_cf::fold_inlined_scopes`); each
-  call it keeps that MIR's copy might splice is recorded as an `Unported`
-  reason (`WitnessFold`, an instance MIR's binding folds a witness or
-  constructs a bound type in, checked by running
-  `construct_type_parameters`, `fold_destroy_witnesses`, and
+  (`inlining_utils::record_lowered_callees`), names and lowers each
+  lifecycle site a splice made concrete
+  (`spliced_lifecycles::name_spliced_lifecycles`, MIR's
+  `name_spliced_lifecycles` over ops in its steps and order: a variant
+  payload's and a result adapter's constructor named, each `drop_reg`
+  naming a destructor `lifecycle_calls::lower_drop`, each copy or move
+  naming a constructor `lifecycle_calls::{copy_source, lower_copy,
+  lower_move}` with the struct arguments
+  `mojito_mir::mir::constructor_call_arguments` restates, each
+  `kgen.call`'s slot `lower_arg_conventions::pass_result_slot`, and each
+  trivial site `lifecycle_calls::forward` by
+  `mojito_mir::mir::forwards_trivially`; a member typed by
+  `callees::declared_signature`), makes each resolved method call its
+  method's `kgen.call` (`method_calls::concretize_callee`), and folds each
+  single-exit scope (`simplify_cf::fold_inlined_scopes`); each call it
+  keeps that MIR's copy might splice is recorded as an `Unported` reason
+  (`WitnessFold`, an instance MIR's binding folds a witness or constructs
+  a bound type in, checked by running `construct_type_parameters`,
+  `fold_destroy_witnesses`, and
   `mojito_mir::mir::instantiation::fold_witnesses` on the exported
-  instance; `FreshSplice`, `Owner`, `RemovedArguments`), and a
-  caller whose lifecycles MIR names again
-  (`mojito_mir::mir::name_spliced_lifecycles`) too,
+  instance; `FreshSplice`, `Owner`, `RemovedArguments`), and a caller
+  left holding a method call MIR's `call_resolved_methods` calls in a
+  shape the port does not (`MethodCalls`: compile-time arguments, a
+  reference result's adapter, a mutable receiver lent immutably, or a
+  call through a bound) too,
   `dead_argument_elimination::DeadArgumentEliminationPass` is upstream's
   `DeadArgumentElimination`, reducing an op in place through
   `kgen::ops::FuncOp::drop_parameters` and

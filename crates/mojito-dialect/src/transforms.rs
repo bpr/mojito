@@ -37,6 +37,7 @@ pub mod rebinds;
 pub mod remove_unused_params;
 pub mod sccp;
 pub mod simplify_cf;
+pub mod spliced_lifecycles;
 pub mod sroa;
 pub mod stack_reuse;
 pub mod translation_check;

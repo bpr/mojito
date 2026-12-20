@@ -103,25 +103,78 @@ pub fn forward_trivial_lifecycles(
     function: &mut MirFunction,
     declarations: &MirDeclarations,
 ) -> usize {
-    forward_where(function, &|instruction, reg_types| match instruction {
-        MirInstr::CopyValue {
-            dest,
-            value,
-            constructor: None,
-        } => reg_types
+    forward_where(function, &|instruction, reg_types| {
+        let (site, dest, value) = match instruction {
+            MirInstr::CopyValue {
+                dest,
+                value,
+                constructor: None,
+            } => (LifecycleSite::Copy, dest, value),
+            MirInstr::MoveValue {
+                dest,
+                value,
+                constructor: None,
+            } => (LifecycleSite::Move, dest, value),
+            _ => return false,
+        };
+        reg_types
             .get(&dest.0)
-            .filter(|ty| reg_types.get(&value.0) == Some(*ty))
-            .is_some_and(|ty| declarations.copy_runs_no_code(ty)),
-        MirInstr::MoveValue {
-            dest,
-            value,
-            constructor: None,
-        } => reg_types
-            .get(&dest.0)
-            .filter(|ty| reg_types.get(&value.0) == Some(*ty))
-            .is_some_and(|ty| moves_by_bits_in_every_instance(ty, declarations)),
-        _ => false,
+            .zip(reg_types.get(&value.0))
+            .is_some_and(|(dest, value)| forwards_trivially(site, (dest, value), declarations))
     })
+}
+
+/// Whether a copy or move naming no constructor is the value itself
+/// ([`forward_trivial_lifecycles`]).
+///
+/// Its result's type `dest` and its operand's type `value` agree, and it
+/// runs no code in any instance: a copy's type copies by its bits
+/// (`copy_runs_no_code`), a move's moves by them in every instance.
+pub fn forwards_trivially(
+    site: LifecycleSite,
+    (dest, value): (&Ty, &Ty),
+    declarations: &MirDeclarations,
+) -> bool {
+    dest == value
+        && match site {
+            LifecycleSite::Copy => declarations.copy_runs_no_code(dest),
+            LifecycleSite::Move => moves_by_bits_in_every_instance(dest, declarations),
+        }
+}
+
+/// The struct arguments a call of the copy or move constructor `symbol`
+/// passes for the value of type `ty` it copies or moves.
+///
+/// They are the parameters its declaration restates, as a construction
+/// passes them; none for an instance constructor (`applied` false), which
+/// restates none.
+///
+/// `None` for a constructor whose declaration `declarations` does not
+/// answer, which raises or takes anything but the one value after `out
+/// self`, or for a `ty` applying fewer arguments than it restates: a site
+/// naming such a constructor stays a use.
+pub fn constructor_call_arguments(
+    symbol: &str,
+    declarations: &FunctionDeclarations<'_>,
+    ty: &Ty,
+    applied: bool,
+) -> Option<Vec<TyArg>> {
+    let declaration = declarations(symbol)?;
+    let struct_arguments = if applied {
+        restated_arguments(&declaration.param_decls, ty)?
+    } else {
+        Vec::new()
+    };
+    constructs_from_one_value(symbol, declaration).then_some(struct_arguments)
+}
+
+/// Which lifecycle site [`forwards_trivially`] judges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleSite {
+    /// A `value.copy`.
+    Copy,
+    /// A `value.move`.
+    Move,
 }
 
 /// Erase each trivial `value.copy` of the instance `function`.
@@ -487,14 +540,8 @@ fn constructor_argument(
     ty: &Ty,
     applied: bool,
 ) -> Option<ConstructorArgument> {
-    let declaration = declarations(symbol)?;
-    let struct_arguments = if applied {
-        restated_arguments(&declaration.param_decls, ty)?
-    } else {
-        Vec::new()
-    };
-    constructs_from_one_value(symbol, declaration)
-        .then_some(ConstructorArgument { struct_arguments })
+    constructor_call_arguments(symbol, declarations, ty, applied)
+        .map(|struct_arguments| ConstructorArgument { struct_arguments })
 }
 
 /// The arguments of the value type `ty` for the struct parameters `decls`

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3354**.
+Next free ID: **R3355**.
 
 ## Ordered Work
 
@@ -1243,37 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3353 The dialects' `inline-parametric` names no lifecycle site a
-  splice makes concrete**
-
-  Slice W2.3c2 of `docs/pliron-backend-pivot-plan.md`.
-  - MIR's copy runs `name_spliced_lifecycles`
-    (`mojito_mir::mir::destructor_calls`) after its splices. A copy, move,
-    or drop of a bound type, which named no member in the callee, names
-    its constructor or destructor in the caller and lowers to its call, as
-    upstream's substitution reaches the lifecycle calls drop insertion
-    left.
-  - The dialects' pass only checks it against MIR's copy on the exported
-    caller and records the caller (`Unported::LifecycleNaming`,
-    `Walk::renames_lifecycles`).
-  - Port it over ops in MIR's order. Name members with the shared
-    `MirDeclarations` rules on exported types (`struct_member` for
-    `__copyinit__` and `__moveinit__`, `destructor`, `drop_runs_no_code`,
-    `register_passable`), lower with `transforms::lifecycle_calls`, then
-    run `pass_result_slots` and `forward_trivial_lifecycles`.
-  - Move to `mojito-mir` any per-site rule these read that is still in a
-    MIR block walk.
-  - Drop `Unported::LifecycleNaming` and `Walk::renames_lifecycles`.
-  - Probe: `generic_type` (`PARTIAL`), a splice of `ident[T]` whose copy
-    of `T` becomes a copy of `Int` that `forward_trivial_lifecycles`
-    forwards.
-  - Probe: the corpus probe's two callers, `initializer_value`'s and
-    `always_inline_nodebug_generic_calls`'s `main`.
-  - Done when `generic_type` matches and the corpus probe records no
-    `LifecycleNaming`.
-  - Depends on R3349.
-  - Model: Fable, Planned.
-
 - [ ] **R3350 The dialects' `inline-parametric` prices no fresh splice**
 
   Slice W2.3d of `docs/pliron-backend-pivot-plan.md`, slice 5 of the plan
@@ -1317,6 +1286,15 @@ track.
     names (`callable_targets`).
   - Reuse `transforms::lifecycle_calls` and `transforms::method_calls`, and
     move the witness selection rule to `mojito-mir`.
+  - The destroy `fold_destroy_witnesses` folds lowers in
+    `spliced_lifecycles::name_spliced_lifecycles`, as MIR's
+    `name_teardown_destructors` and `lower_pointer_consumes`
+    (`instance: false`) lower it after a splice: after the drops and
+    before the copies, as MIR numbers its registers
+    (`lifecycle_calls::lower_destroy`, decided by
+    `mojito_mir::mir::destroy_lowering`).
+  - Census: MIR lowers 1,014 such destroys in 278 caller records at the
+    program seam.
   - Probe: the corpus probe's five callers at index 5, such as
     `always_inline_nodebug_type_construction`'s `main` and
     `nested_def_inline_shapes`'s `binder`.
@@ -1326,6 +1304,35 @@ track.
     corpus probe records no `WitnessFold`.
   - Depends on R3350.
   - Model: Fable, Planned.
+
+- [ ] **R3354 The dialects' `inline-parametric` leaves a resolved method
+  call MIR's copy calls**
+
+  Slice W2.3e2 of `docs/pliron-backend-pivot-plan.md`.
+  - After a splice, MIR's `call_resolved_methods` makes a resolved
+    `call.method` a `call` in shapes `Walk::call_resolved_methods` keeps
+    as `mojito.call_method`, recording `Unported::MethodCalls`.
+  - The shapes: compile-time arguments or `param_arg_regs` on the call;
+    a reference result read through its adapter
+    (`read_reference_result`); a mutable `ref self` receiver the call
+    does not write through, lent immutably (`lend_immutably`); a call
+    through a bound, made its witness's `call.param` (`as_witness_call`).
+  - Port each over ops, from `method_calls::{method_as_call,
+    concretize_callee}` and the elaborator's uses of them.
+  - Probe: R3353's census found 14 such calls in 7 `main`s that MIR
+    rewrites after a splice: `dtype_library_struct`,
+    `free_iter_associated_result_annotated`, `free_iter_function`,
+    `iterator_bounds`, `receiver_origin_iterator_argument`,
+    `repr_library_function`, and `std_iter_map` (4 adapter reads, 2 with
+    compile-time arguments, 8 with compile-time arguments and a lent
+    receiver; no call through a bound).
+  - The dialects' pass reaches none of them yet: their splices keep a
+    call for a witness fold or an owner. The corpus probe records no
+    `MethodCalls` today.
+  - Done when those 7 callers match MIR's in the corpus probe, and
+    `Unported::MethodCalls` is gone.
+  - Depends on R3351.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3352 The dialects' `inline-parametric` cannot bind a callee's owner**
 
@@ -1344,7 +1351,7 @@ track.
     generator of every `assets/ok` and `assets/ownership_ok` fixture that
     imports spliced as MIR's pass leaves it with no package read, with no
     call kept for want of a port.
-  - Depends on R3351 and R3353.
+  - Depends on R3351 and R3354.
   - Model: Fable, Planned.
 
 - [ ] **R3261 The call-graph passes read a package callee's MIR body**

@@ -1,0 +1,317 @@
+//! The lifecycle sites of a generator a splice binding a callee's
+//! parameters made concrete, named and lowered: MIR's
+//! `name_spliced_lifecycles` over ops.
+//!
+//! Upstream's copy/move and destructor insertion leaves a witness call at
+//! each lifecycle site of a type parameter's value, which
+//! `inlineGeneratorCall`'s substitution of the callee's parameter
+//! application makes concrete: the witness folds to its member's
+//! `kgen.call`, or to the value for a trivial type. A lowered body keeps
+//! such a site as a lifecycle op ([`crate::mojito::lifecycle`]), which
+//! names nothing, so after a splice each site of a type that now names its
+//! member is named and lowered, in MIR's steps and order, each a walk of
+//! the function's ops in MIR's order:
+//!
+//! 1. each `kgen.variant_create` names the `__moveinit__` of its payload,
+//!    and each `mojito.call_method`'s result adapter the `__copyinit__` of
+//!    the value it copies, as `name_constructors` names them;
+//! 2. each `mojito.drop_reg` whose type names a destructor is its call
+//!    ([`lower_drop`]), as `name_destructors` lowers it;
+//! 3. each `mojito.value_copy` and `mojito.value_move` whose type names its
+//!    `__copyinit__` or `__moveinit__` is that constructor's call, the
+//!    struct arguments it restates its compile-time arguments
+//!    ([`constructor_call_arguments`]), a copy passing the source MIR's
+//!    rule reads before any copy is lowered ([`copy_source`]), as
+//!    `lower_copies_and_moves` calls a generator's;
+//! 4. every `kgen.call` passes the result slot its callee takes
+//!    ([`pass_result_slot`]), as `pass_result_slots` gives one;
+//! 5. each copy or move left that runs no code in any instance is the
+//!    value itself ([`forwards_trivially`]).
+//!
+//! MIR's `lower_pointer_consumes`, between steps 2 and 3, lowers the
+//! destroys its binding folds out of `Deinitable.__deinit__`'s witness,
+//! which the dialects' binding does not fold yet (R3351). A call naming a
+//! struct over its own value, which MIR's naming makes the struct's copy,
+//! names a callee no declaration declares, which no generator holds.
+
+use pliron::context::{Context, Ptr};
+use pliron::input_err;
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::result::Result;
+use pliron::value::Value;
+
+use mojito_mir::mir::{
+    LifecycleSite, MirDeclarations, constructor_call_arguments, forwards_trivially,
+};
+use mojito_types::types::{Ty, TyArg};
+
+use crate::export::mir_ordered_ops;
+use crate::fold::FoldAdaptor;
+use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::kgen::memory::GepIndex;
+use crate::kgen::variant::VariantCreateOp;
+use crate::mojito::call::{
+    ATTR_KEY_MOJITO_METHOD_CALL, CallMethodOp, PayloadResultAdapter, optional_name,
+};
+use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
+use crate::mojito::variant::set_constructor;
+use crate::rewriter::PatternRewriter;
+use crate::transforms::callees::{Callees, declared_signature};
+use crate::transforms::lifecycle_calls::{
+    CopySource, copy_source, forward, lower_copy, lower_drop, lower_move,
+};
+use crate::transforms::lower_arg_conventions::pass_result_slot;
+use crate::transforms::trivial_types::TrivialTypes;
+use crate::types::import_ty_args;
+
+/// Name and lower every lifecycle site of the generator `function` a splice
+/// made concrete, as MIR's `name_spliced_lifecycles` does.
+///
+/// It runs after an inliner's splices before elaboration. The values it
+/// makes are named from `next` on, which it leaves past the last.
+///
+/// # Errors
+///
+/// A member no declaration declares, a site naming a constructor that does
+/// not take the one value it copies or moves, or a type that does not
+/// import.
+pub fn name_spliced_lifecycles(
+    ctx: &mut Context,
+    function: Ptr<Operation>,
+    (types, callees): (&TrivialTypes, &Callees),
+    next: &mut Option<u32>,
+) -> Result<()> {
+    let constants = |_: &Context, _: Value| None;
+    let mut rewriter =
+        PatternRewriter::numbered_from(FoldAdaptor::new(types, callees, &constants), *next);
+    let declarations = types.declarations();
+    name_constructors(ctx, &rewriter, function, declarations)?;
+    lower_drops(ctx, &mut rewriter, function, declarations)?;
+    lower_copies_and_moves(ctx, &mut rewriter, function, declarations)?;
+    for call in sites::<CallOp>(ctx, function) {
+        let Some(signature) = call.callee(ctx).map(|callee| callee.signature) else {
+            continue;
+        };
+        pass_result_slot(ctx, &mut rewriter, call, signature)?;
+    }
+    forward_trivial_lifecycles(ctx, &rewriter, function, declarations);
+    *next = rewriter.next_register();
+    Ok(())
+}
+
+/// The ops of `function` that are `O`s, in MIR's order.
+fn sites<O: Op>(ctx: &Context, function: Ptr<Operation>) -> Vec<O> {
+    mir_ordered_ops(ctx, function)
+        .into_iter()
+        .filter_map(|op| Operation::get_op::<O>(op, ctx))
+        .collect()
+}
+
+/// The member `symbol` as a call's callee, typed by its declaration and
+/// passing `arguments`.
+fn member(
+    ctx: &Context,
+    declarations: &MirDeclarations,
+    symbol: &str,
+    arguments: &[TyArg],
+) -> Result<FuncSymbolAttr> {
+    let Some(signature) = declared_signature(ctx, declarations, symbol)? else {
+        return pliron::input_err_noloc!(
+            "a lifecycle site names `{symbol}`, which no declaration declares"
+        );
+    };
+    Ok(FuncSymbolAttr {
+        symbol: symbol.to_string(),
+        arguments: import_ty_args(ctx, arguments)?,
+        signature,
+    })
+}
+
+/// Name the `__moveinit__` each `kgen.variant_create` of a known
+/// alternative moves its payload in by, and the `__copyinit__` each
+/// `mojito.call_method`'s result adapter copies its element by, as MIR's
+/// `name_constructors` names them.
+fn name_constructors(
+    ctx: &Context,
+    rewriter: &PatternRewriter<'_>,
+    function: Ptr<Operation>,
+    declarations: &MirDeclarations,
+) -> Result<()> {
+    for create in sites::<VariantCreateOp>(ctx, function) {
+        if !matches!(create.index(ctx), Some(GepIndex::Known(_))) {
+            continue;
+        }
+        let payload = create.get_operation().deref(ctx).get_operand(0);
+        let named = rewriter.adaptor.ty(ctx, payload).and_then(|ty| {
+            declarations
+                .struct_member(&ty, "__moveinit__")
+                .map(str::to_string)
+        });
+        if let Some(symbol) = named {
+            let moved_by = member(ctx, declarations, &symbol, &[])?;
+            set_constructor(ctx, create.get_operation(), Some(moved_by));
+        }
+    }
+    for call in sites::<CallMethodOp>(ctx, function) {
+        let Some(mut gap) = call.gap(ctx) else {
+            continue;
+        };
+        if gap.result_adapter == PayloadResultAdapter::Absent {
+            continue;
+        }
+        let copied = call
+            .value_result(ctx)
+            .and_then(|value| rewriter.adaptor.ty(ctx, value))
+            .and_then(|ty| {
+                declarations
+                    .struct_member(&ty, "__copyinit__")
+                    .map(str::to_string)
+            });
+        gap.result_adapter =
+            PayloadResultAdapter::CopyIteratorReference(optional_name(copied.as_deref()));
+        call.get_operation()
+            .deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_METHOD_CALL.clone(), gap);
+    }
+    Ok(())
+}
+
+/// Lower each `mojito.drop_reg` whose value's type names a destructor to
+/// that destructor's call, as MIR's `name_destructors` names and
+/// `lower_drops` lowers a dying register: the call passes no compile-time
+/// argument.
+fn lower_drops(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    function: Ptr<Operation>,
+    declarations: &MirDeclarations,
+) -> Result<()> {
+    for drop in sites::<DropRegOp>(ctx, function) {
+        let value = drop.get_operation().deref(ctx).get_operand(0);
+        let named = rewriter
+            .adaptor
+            .ty(ctx, value)
+            .and_then(|ty| declarations.destructor(&ty).map(str::to_string));
+        let Some(destructor) = named else {
+            continue;
+        };
+        let callee = member(ctx, declarations, &destructor, &[])?;
+        lower_drop(ctx, rewriter, drop, callee)?;
+    }
+    Ok(())
+}
+
+/// Lower each `mojito.value_copy` and `mojito.value_move` whose result's
+/// type names its `__copyinit__` or `__moveinit__` to that constructor's
+/// call, passing the struct arguments the constructor restates, as MIR's
+/// `name_constructors` names and `lower_copies_and_moves` lowers a
+/// generator's.
+///
+/// Each copy's source is read before any site is lowered, as MIR's walk
+/// judges each copy by the instructions it was given.
+fn lower_copies_and_moves(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    function: Ptr<Operation>,
+    declarations: &MirDeclarations,
+) -> Result<()> {
+    let mut named = Vec::new();
+    for op in mir_ordered_ops(ctx, function) {
+        let name = if Operation::is_op::<ValueCopyOp>(op, ctx) {
+            "__copyinit__"
+        } else if Operation::is_op::<ValueMoveOp>(op, ctx) {
+            "__moveinit__"
+        } else {
+            continue;
+        };
+        let (value, result) = operand_and_result(ctx, op);
+        let constructor = rewriter
+            .adaptor
+            .ty(ctx, result)
+            .and_then(|ty| declarations.struct_member(&ty, name).map(str::to_string));
+        let Some(constructor) = constructor else {
+            continue;
+        };
+        let arguments = rewriter.adaptor.ty(ctx, value).and_then(|ty| {
+            constructor_call_arguments(
+                &constructor,
+                &|symbol| declarations.function(symbol),
+                &ty,
+                true,
+            )
+        });
+        let Some(arguments) = arguments else {
+            return input_err!(
+                op.deref(ctx).loc(),
+                "`{}` names `{constructor}`, which takes no one value it copies or moves",
+                Operation::get_opid(op, ctx)
+            );
+        };
+        let callee = member(ctx, declarations, &constructor, &arguments)?;
+        let site = match Operation::get_op::<ValueCopyOp>(op, ctx) {
+            Some(copy) => Named::Copy(copy, copy_source(ctx, rewriter, copy)),
+            None => match Operation::get_op::<ValueMoveOp>(op, ctx) {
+                Some(moved) => Named::Move(moved),
+                None => continue,
+            },
+        };
+        named.push((site, callee));
+    }
+    for (site, callee) in named {
+        match site {
+            Named::Copy(copy, source) => {
+                lower_copy(ctx, rewriter, copy, callee, source)?;
+            }
+            Named::Move(moved) => {
+                lower_move(ctx, rewriter, moved, callee);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Forward each `mojito.value_copy` and `mojito.value_move` left that runs
+/// no code in any instance of its type, as MIR's
+/// `forward_trivial_lifecycles` does.
+fn forward_trivial_lifecycles(
+    ctx: &mut Context,
+    rewriter: &PatternRewriter<'_>,
+    function: Ptr<Operation>,
+    declarations: &MirDeclarations,
+) {
+    let forwarded: Vec<Ptr<Operation>> = mir_ordered_ops(ctx, function)
+        .into_iter()
+        .filter(|&op| {
+            let site = if Operation::is_op::<ValueCopyOp>(op, ctx) {
+                LifecycleSite::Copy
+            } else if Operation::is_op::<ValueMoveOp>(op, ctx) {
+                LifecycleSite::Move
+            } else {
+                return false;
+            };
+            let (value, result) = operand_and_result(ctx, op);
+            let ty = |value: Value| -> Option<Ty> { rewriter.adaptor.ty(ctx, value) };
+            ty(result).zip(ty(value)).is_some_and(|(dest, value)| {
+                forwards_trivially(site, (&dest, &value), declarations)
+            })
+        })
+        .collect();
+    for op in forwarded {
+        forward(ctx, op);
+    }
+}
+
+/// The one operand and the one result of the lifecycle op `op`.
+fn operand_and_result(ctx: &Context, op: Ptr<Operation>) -> (Value, Value) {
+    let operation = op.deref(ctx);
+    (operation.get_operand(0), operation.get_result(0))
+}
+
+/// A copy or move [`lower_copies_and_moves`] lowers, with the source a
+/// copy's call passes.
+enum Named {
+    Copy(ValueCopyOp, CopySource),
+    Move(ValueMoveOp),
+}

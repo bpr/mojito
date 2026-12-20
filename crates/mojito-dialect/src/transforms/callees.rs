@@ -22,6 +22,7 @@ use mojito_mir::mir::call_graph::{BottomUp, bottom_up, followed_callees};
 use mojito_mir::mir::{MirDeclarations, MirFunctionDeclaration, MirProgram};
 
 use crate::export::{export_function_declaration, export_program};
+use crate::kgen::decl::import_declaration;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use crate::types::ExportContext;
 
@@ -166,6 +167,28 @@ impl ProgramGraph {
             declarations,
         })
     }
+}
+
+/// The `!kgen.generator` a call of `symbol` types its callee by, as the
+/// import types one.
+///
+/// It is the signature `declarations` declares it with, the program's own
+/// function or its package's; `None` when nothing declares it.
+///
+/// # Errors
+///
+/// A declaration whose signature does not import.
+pub fn declared_signature(
+    ctx: &Context,
+    declarations: &MirDeclarations,
+    symbol: &str,
+) -> Result<Option<TypeHandle>> {
+    declarations
+        .function(symbol)
+        .map(|declaration| {
+            import_declaration(ctx, declaration).map(|(signature, _)| signature.func_type_generator)
+        })
+        .transpose()
 }
 
 impl Analysis for Callees {
