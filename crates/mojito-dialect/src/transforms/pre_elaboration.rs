@@ -17,6 +17,12 @@
 //! as their own finishes staged them, and each stage a caller's pass reads
 //! by the same index is exported back to MIR's form, which the package
 //! holds.
+//!
+//! Each seam imports its drop-elaborated bodies keeping their slots and
+//! lowers them with [`lower_lit_pipeline`], upstream's
+//! `buildLowerLITPipeline`, before the list runs on the same module: the
+//! program seam in `Compiler`'s driver, a package body at the start of its
+//! finish ([`lower_package_body`] when the pipeline is off).
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
@@ -129,12 +135,19 @@ pub struct PackageInputs<'a> {
     pub locate: Locate<'a>,
 }
 
-/// The callees of a package body's drop-elaborated body that a package
-/// cycle walk follows (`PackageBodies::on_cycle`).
+/// The callees of a package body that a package cycle walk follows
+/// (`PackageBodies::on_cycle`).
+///
+/// They are read from `function`, its drop-elaborated body, after
+/// `lower-lit` ([`lower_lit_pipeline`]), as upstream's call graph is read
+/// on the module `LowerLIT` left: a lifecycle member `lower-lit` forwards
+/// or folds away is no edge.
 ///
 /// They are those a call-graph pass of [`PIPELINE`] follows, a callee with
 /// parameters for `remove-unused-params` and an always-inline one for
-/// `inline-parametric`.
+/// `inline-parametric`. A body `lower-lit` refuses answers with the
+/// drop-elaborated body's callees, which hold the lowered one's; its finish
+/// reports the refusal.
 ///
 /// The package's cycle memo is keyed by it, so every seam asks alike.
 pub fn package_successors(
@@ -142,6 +155,13 @@ pub fn package_successors(
     function: &MirFunction,
     declarations: &MirDeclarations,
 ) -> Vec<String> {
+    let ctx = &mut Context::new();
+    let lowered = crate::register(ctx)
+        .and_then(|()| lit_lowered_body(ctx, (caller, function), declarations, &|_| None))
+        .ok()
+        .and_then(std::result::Result::ok)
+        .and_then(|module| exported(ctx, module, (caller, declarations)).ok());
+    let function = lowered.as_ref().unwrap_or(function);
     followed_callees(caller, function, declarations, |callee| {
         declarations.function(callee).is_some_and(|declaration| {
             has_parameters(declaration, declarations)
@@ -150,12 +170,14 @@ pub fn package_successors(
     })
 }
 
-/// Run [`PIPELINE`] over the package body `name`, `function`, as its drops
-/// and `lower-lit` left it, from the pass at index `from`.
+/// Run [`PIPELINE`] over the package body `name`, `function`, from the
+/// pass at index `from`.
 ///
-/// `from` is zero for a body, and one past the run that made it for a
-/// `_REMOVED_ARG` clone. The body is the one generator of a module of its
-/// own, declared by the package's `declarations`.
+/// `from` is zero for a body, as its drops left it, which
+/// [`lower_lit_pipeline`] lowers first; and one past the run that made it
+/// for a `_REMOVED_ARG` clone, whose seed that run's module had lowered.
+/// The body is the one generator of a module of its own, declared by the
+/// package's `declarations`.
 ///
 /// It records the stages the package seam reads, by pass index: the
 /// body after each `inline-parametric` when a pass changed it since the
@@ -193,6 +215,84 @@ pub fn finish_package_body(
             unfinished(function)
         }
     }
+}
+
+/// Lower the package body `name`, `function`, as its drops left it, with
+/// `lower-lit` ([`lower_lit_pipeline`]) and no pipeline pass: the package
+/// seam's finish when the pre-elaboration pipeline is off.
+///
+/// A refusal of the import, `lower-lit`, or the export, and a verifier
+/// finding, go to `findings`, and the body is left as it came.
+pub fn lower_package_body(
+    (name, function): (&str, MirFunction),
+    declarations: &MirDeclarations,
+    locate: Locate<'_>,
+    findings: &mut Vec<String>,
+) -> FinishedPipeline {
+    let ctx = &mut Context::new();
+    let lowered = crate::register(ctx)
+        .and_then(|()| lit_lowered_body(ctx, (name, &function), declarations, locate));
+    match lowered {
+        Ok(Ok(module)) => match exported(ctx, module, (name, declarations)) {
+            Ok(mut lowered) => {
+                trim_registers(&mut lowered);
+                FinishedPipeline {
+                    function: lowered,
+                    ..FinishedPipeline::default()
+                }
+            }
+            Err(error) => {
+                findings.push(format!(
+                    "the package body's `lower-lit` export refused: {}",
+                    error.disp(ctx)
+                ));
+                unfinished(function)
+            }
+        },
+        Ok(Err(finding)) => {
+            findings.push(finding);
+            unfinished(function)
+        }
+        Err(error) => {
+            findings.push(format!(
+                "the package body's `lower-lit` refused: {}",
+                error.disp(ctx)
+            ));
+            unfinished(function)
+        }
+    }
+}
+
+/// Upstream's `buildLowerLITPipeline` over the generators of `module`.
+///
+/// The parametric import ([`import::import_parametric_program`]) made them
+/// from drop-elaborated bodies, declared by `declarations`. So far the
+/// pipeline is its `LowerLIT` ([`crate::transforms::lower_lit::lower_lit`]),
+/// timed as `lower-lit`. [`PIPELINE`] then runs on the module it leaves.
+///
+/// In debug builds the module is verified after it, and the finding, if
+/// any, is returned, naming `lower-lit`.
+///
+/// # Errors
+///
+/// `lower-lit`'s refusal.
+pub fn lower_lit_pipeline(
+    ctx: &mut Context,
+    module: ModuleOp,
+    declarations: &MirDeclarations,
+) -> Result<Vec<String>> {
+    {
+        let _lower = mojito_common::timing::span("lower-lit");
+        crate::transforms::lower_lit::lower_lit(ctx, module, declarations)?;
+    }
+    if cfg!(debug_assertions) {
+        let verified = verify_operation(module.get_operation(), ctx)
+            .and_then(|()| verify_symbol_uses(ctx, module, &|_| None));
+        if let Err(error) = verified {
+            return Ok(vec![format!("after `lower-lit`: {}", error.disp(ctx))]);
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// Run [`PIPELINE`] over the generators of `module`, each pass timed under
@@ -234,6 +334,32 @@ pub fn run_pipeline(
     Ok(findings)
 }
 
+/// The package body `name`, `function`, as its drops left it, imported as
+/// the one generator of a module of its own keeping its slots, which
+/// [`lower_lit_pipeline`] then lowers; a verifier finding after it is
+/// returned as the inner error.
+fn lit_lowered_body(
+    ctx: &mut Context,
+    (name, function): (&str, &MirFunction),
+    declarations: &MirDeclarations,
+    locate: Locate<'_>,
+) -> Result<std::result::Result<ModuleOp, String>> {
+    let mut input = function.clone();
+    input.fresh_splices.clear();
+    let program = MirProgram {
+        functions: vec![(name.to_string(), input)],
+        declarations: declarations.clone(),
+        invariant_errors: Vec::new(),
+    };
+    let module = import::import_parametric_program(ctx, &program, locate)?;
+    let mut findings = lower_lit_pipeline(ctx, module, declarations)?;
+    Ok(if findings.is_empty() {
+        Ok(module)
+    } else {
+        Err(findings.remove(0))
+    })
+}
+
 /// How [`finish`] ended short of a refusal.
 enum Finish {
     Done(Box<FinishedPipeline>),
@@ -258,17 +384,26 @@ fn finish(
             },
         ));
     }
-    let mut input = function.clone();
-    // A seed's records of its generator's splices are read by no pass before
-    // the next `mem-2-reg`, which drops them.
-    input.fresh_splices.clear();
-    trim_registers(&mut input);
-    let program = MirProgram {
-        functions: vec![(name.to_string(), input)],
-        declarations: declarations.clone(),
-        invariant_errors: Vec::new(),
+    let module = if from == 0 {
+        match lit_lowered_body(ctx, (name, function), declarations, package.locate)? {
+            Ok(module) => module,
+            Err(finding) => return Ok(Finish::Found(finding)),
+        }
+    } else {
+        // A clone's seed was exported after `lower-lit` ran on its
+        // generator's module.
+        let mut input = function.clone();
+        // A seed's records of its generator's splices are read by no pass
+        // before the next `mem-2-reg`, which drops them.
+        input.fresh_splices.clear();
+        trim_registers(&mut input);
+        let program = MirProgram {
+            functions: vec![(name.to_string(), input)],
+            declarations: declarations.clone(),
+            invariant_errors: Vec::new(),
+        };
+        import::import_program(ctx, &program, package.locate)?
     };
-    let module = import::import_program(ctx, &program, package.locate)?;
     let mut clone = None;
     // Whether a pass changed the body since the last stage recorded, and
     // whether that stage holds records of its splices, which the next

@@ -129,21 +129,6 @@ pub fn lower_parametric_functions_memory(
         .collect()
 }
 
-/// [`lower_parametric_functions_memory`] for the one body `function`, named
-/// `name`, of an imported package, as it is materialized: whether it
-/// lowered whole.
-pub fn lower_parametric_function_memory(
-    name: &str,
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-) -> bool {
-    let mut functions = [(name.to_owned(), std::mem::take(function))];
-    let lowered = !lower_parametric_functions_memory(&mut functions, declarations).is_empty();
-    let [(_, body)] = functions;
-    *function = body;
-    lowered
-}
-
 /// How an entry register of type `entry_ty`, for a parameter of type
 /// `param` an instance binds as `binding`, is rebound.
 ///

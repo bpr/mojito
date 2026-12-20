@@ -211,9 +211,9 @@ pub struct PackageSeam<'a> {
     /// The running pass's `PIPELINE` index, whose own run over a package
     /// callee left the body read (`PackageBodies::staged`).
     pub stage: usize,
-    /// The callees of a package body's drop-elaborated body a package cycle
-    /// walk follows: those some pipeline call-graph pass follows
-    /// (`package_successors`), which keys the package's cycle memo alike
+    /// The callees of a package body's drop-elaborated body, read after
+    /// `lower-lit`, a package cycle walk follows: those some pipeline
+    /// call-graph pass follows (`package_successors`), which keys the package's cycle memo alike
     /// whoever asks.
     pub successors: &'a dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
     /// Where a package body's sites are placed, as the package's

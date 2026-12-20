@@ -27,7 +27,7 @@ use drops::*;
 use interior::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use loans::*;
-pub use lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit, lower_lit_function, lower_lit_types};
+pub use lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit, lower_lit_types};
 use mojito_ast::call::LayoutSlot;
 use mojito_common::error::OwnershipError;
 use mojito_common::timing;
@@ -41,9 +41,7 @@ use mojito_mir::mir::{
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use moves::*;
 pub use opt::{OptError, opt};
-pub use passes::{
-    BodiesPass, BodyPass, ELABORATE_DROPS, Pass, finish_package_drops, pass_named, pass_names,
-};
+pub use passes::{BodiesPass, BodyPass, ELABORATE_DROPS, Pass, pass_named, pass_names};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use receiver_drops::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -231,8 +229,9 @@ pub fn elaborate_drops_program(prog: MirProgram) -> MirProgram {
 /// It runs on `__toplevel__` too, once drop elaboration has read the
 /// bodies: the lifetime-only markers erased and memory lowered, so the pre-elaboration
 /// pipeline, the elaborator, and the backends read stack allocations,
-/// GEPs, loads, and stores. An imported package's bodies are lowered as
-/// each is finished ([`finish_package_drops`]). Each body then counts the
+/// GEPs, loads, and stores. It is the oracle of the dialects' `lower-lit`,
+/// which the compiler's seams run, and `exec`'s and `opt`'s lowering of an
+/// artifact's unlowered bodies. Each body then counts the
 /// registers it names and no more ([`mojito_mir::mir::trim_registers`]).
 pub fn lower_lit_program(program: &mut MirProgram) {
     let MirProgram {

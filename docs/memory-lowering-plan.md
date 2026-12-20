@@ -95,8 +95,9 @@ Measured at `cda2677c8`.
 
 - **`lower-lit` runs where upstream's does.**
   `crates/mojito-analysis/src/analysis/lower_lit.rs` runs after drop
-  elaboration, both at the program seam and at the package seam
-  (`finish_package_drops`). It erases the lifetime-only markers, but it
+  elaboration, both at the program seam and at the package seam (then
+  `finish_package_drops`; since R3371 the dialects' copy runs at both
+  seams, `lower_lit_pipeline`). It erases the lifetime-only markers, but it
   keeps `var.declare` and every slot op.
 - **Before `lower-lit`.** The ownership and drop analyses are upstream's
   CheckLifetimes, and they stay on slots: `moves`, `loans`, `interior`,
@@ -645,7 +646,8 @@ Every slice that adds or removes an op bumps the MIR text schema.
   - `lower-lit` (`analysis::lower_lit`) runs its op phase, then its type
     phase through `lower_parametric_functions_memory`;
     `Compiler::elaborated_mir` runs it through `lower_lit_program`, the
-    package seam through `lower_lit_function`. No corpus body keeps a
+    package seam through `lower_lit_function` (both replaced by the
+    dialects' `lower_lit_pipeline` in R3371). No corpus body keeps a
     slot past it.
   - The slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, and the
     inliner are gone. Each pass's lowered form moved into its own file,

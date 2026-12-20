@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3372**.
+Next free ID: **R3373**.
 
 ## Ordered Work
 
@@ -1246,35 +1246,22 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3371 `lower-lit` runs on MIR in the production pipeline, though
-  the dialects' copy lowers every drop-elaborated body**
+- [ ] **R3372 `exec` and `opt` lower an artifact's unlowered bodies with
+  MIR's `lower-lit`, though both seams of a compile run the dialects' copy**
 
-  Slice W3.6b of `docs/pliron-backend-pivot-plan.md`. The import should sit
-  directly behind drop elaboration, as upstream runs `LowerLIT` on `lit` ops.
-  - Program seam: `CompiledProgram::pre_elaborate_generators`
-    (`src/compiler.rs`) imports `lit_lowered_mir` with `import_program`. It
-    should import the drop-elaborated program with
-    `import_parametric_program` and run `dialect::transforms::lower_lit`
-    before `run_pipeline`.
-  - The pipeline-off path (`MOJITO_PRE_ELABORATION=0`, `elaborated_mir`'s
-    clone) needs the import, `lower_lit`, and the export too.
-  - `lit_lowered_mir`'s other readers (`tests/heavy/round_trip.rs`,
-    `tests/dialect_test.rs`, `examples/`) would read the dialects' output.
-  - Package seam: `finish_package_drops`
-    (`crates/mojito-analysis/src/analysis/passes.rs`) would insert drops
-    only, and `finish_package_body`
-    (`crates/mojito-dialect/src/transforms/pre_elaboration.rs`) would import
-    with the parametric shadow and lower at `from == 0` only. A
-    `_REMOVED_ARG` clone is already lowered.
-  - Probe: `PackageBodies::callees` (the cycle walk's edges) would read a
-    body before `lower-lit`. Show `package_successors` answers the same over
-    std.
-  - Probe: the parametric import's refusals now reach the
-    `assets/runtime_error` fixtures, which no round trip covered.
-  - Done when the object files are byte-identical at `O0` on a fixture
-    sample (a `backend-pliron` build), as W2.5 and W2.5b checked.
-  - Depends on R3269 (W3.6, the port this moves into the pipeline).
-  - Model: Fable, Planned.
+  Upstream runs `LowerLIT` on `lit` ops only, and since R3371 the compiler
+  does too (`pre_elaboration::lower_lit_pipeline`).
+  - Sites: `artifact::run_artifact` (`src/artifact.rs`, `exec`) and
+    `opt_mir` (`src/main.rs`, `opt`) call `analysis::lower_lit_program`.
+    Each should import the artifact with `import_parametric_program` and
+    run `lower_lit_pipeline`.
+  - Probe first: does the parametric import accept a body `lower-lit`
+    already lowered? An emitted artifact's bodies all are. If it refuses
+    them, lower only the bodies `MirFunction::is_lowered` rejects.
+  - Done when `exec` of an `emit-mir` artifact of `hello_world`, and of a
+    `tests/mir_passes/lower-lit` input, runs as before.
+  - Depends on R3371 (W3.6b).
+  - Model: Opus, Not Planned.
 
 - [ ] **R3270 The check of initialization and moves walks MIR**
 
@@ -1346,7 +1333,7 @@ track.
   - Update the crate list in `AGENTS.md` and `docs/architecture.md`.
   - Done when nothing analyzes MIR and the whole ownership corpus agrees.
   - Depends on R3269 (W3.6), R3371 (W3.6b), R3272 (W3.9), R3274 (W3.11),
-    R3367.
+    R3367, R3372.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 1

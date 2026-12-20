@@ -124,23 +124,23 @@ pub struct PackageBodies {
     /// by the pass, since each pass follows its own subset of the calls
     /// [`Self::cycles`] answers over.
     reaching: Mutex<HashMap<(usize, &'static str), bool>>,
-    /// Each row's callees [`Self::on_cycle`] follows, by its drop-elaborated
-    /// body, once listed.
+    /// Each row's callees [`Self::on_cycle`] follows, which `successors`
+    /// reads from its drop-elaborated body, once listed.
     edges: Mutex<HashMap<usize, Arc<[String]>>>,
     drops: Option<BodyDrops>,
     finish: Option<BodyFinish>,
 }
 
-/// What an importer does to a lowered body first: insert its drops and
-/// erase its lifetime-only markers, as upstream's importer inserts
-/// destructors in every body it materializes.
+/// What an importer does to a lowered body first: insert its drops, as
+/// upstream's importer inserts destructors in every body it materializes.
 ///
 /// It is given the body's name and the package's declarations. A plain
 /// function, since the phase it runs sits above MIR.
 pub type BodyDrops = fn(&str, MirFunction, &MirDeclarations) -> MirFunction;
 
 /// What an importer does to a body whose drops are inserted before using
-/// it: run the pre-elaboration pipeline.
+/// it: run `lower-lit`, which erases its lifetime-only markers and lowers
+/// its memory, then the pre-elaboration pipeline when it is on.
 ///
 /// It is given the body's name, the package's declarations, and the
 /// package's bodies, whose callees a pass may read, and pushes the
@@ -322,8 +322,9 @@ impl PackageBodies {
     /// declarations, and so lies on a cycle of them; memoized by row, and
     /// each body's list too.
     ///
-    /// It reads drop-elaborated bodies, as the program seam's components
-    /// are, so a cycle a destructor call closes is one; and never finished
+    /// It hands `successors` drop-elaborated bodies, which the driver's
+    /// reads after `lower-lit`, as the program seam's components are read,
+    /// so a cycle a destructor call closes is one; and never finished
     /// ones, so the answer is the same whichever body finishes first, and a
     /// finishing hook may ask it of a callee before finishing that callee: a
     /// callee on no cycle never reaches the body being finished. A body's
@@ -567,7 +568,8 @@ impl PackageBodies {
     }
 
     /// The callees `successors` lists of the drop-elaborated body of
-    /// `name`, memoized by row; `None` when it does not lower.
+    /// `name` (the driver's read after `lower-lit`), memoized by row;
+    /// `None` when it does not lower.
     fn callees(
         &self,
         name: &str,

@@ -124,7 +124,7 @@ pub use pointer_consumes::{
 mod lit_ops;
 pub use lit_ops::{lower_lit_consumes, lower_lit_ops};
 mod lit_types;
-pub use lit_types::{forward_trivial_copies_and_moves, lower_lit_function_types, lower_lit_types};
+pub use lit_types::{forward_trivial_copies_and_moves, lower_lit_types};
 mod scalar_truth;
 pub use scalar_truth::{TruthLowering, lower_scalar_truth, truth_lowering, zero_literal};
 mod facts;
@@ -134,9 +134,8 @@ mod lower_expr;
 mod lower_memory;
 pub use lower_memory::{
     EntryRebinding, entry_parameter_bindings_of, entry_rebinding, field_index, index_constant,
-    lower_functions_memory, lower_memory, lower_parametric_function_memory,
-    lower_parametric_functions_memory, pass_result_slots, projections_agree, spill_to_allocation,
-    spreads_open_pack,
+    lower_functions_memory, lower_memory, lower_parametric_functions_memory, pass_result_slots,
+    projections_agree, spill_to_allocation, spreads_open_pack,
 };
 mod lower_stmt;
 mod method_calls;

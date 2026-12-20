@@ -15,8 +15,7 @@
 use super::{
     MirBlock, MirDeclarations, MirFunction, MirInstr, forward_trivial_lifecycles,
     instruction_regions, lower_copies_and_moves, lower_lit_consumes,
-    lower_parametric_function_memory, lower_parametric_functions_memory, pass_result_slots,
-    retire_unnamed_registers,
+    lower_parametric_functions_memory, pass_result_slots, retire_unnamed_registers,
 };
 
 /// Upstream's `lowerLITTypes` over `functions`, whose op phase has run.
@@ -47,20 +46,6 @@ pub fn lower_lit_types(
         retire_unnamed_registers(&mut functions[at].1);
     }
     changed
-}
-
-/// [`lower_lit_types`] for the one body `function`, named `name`, of an
-/// imported package, as the package seam finishes it.
-pub fn lower_lit_function_types(
-    name: &str,
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-) {
-    if lower_parametric_function_memory(name, function, declarations) {
-        lower_memory_destroys(function, declarations);
-    }
-    _ = forward_trivial_copies_and_moves(function, declarations);
-    retire_unnamed_registers(function);
 }
 
 /// Call or forward each copy and move of `function`, returning whether any

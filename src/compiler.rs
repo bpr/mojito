@@ -38,6 +38,9 @@ use std::sync::{Arc, OnceLock};
 pub struct CompiledProgram {
     checked: CheckedProgram,
     mir: MirProgram,
+    /// The program's own bodies with drops inserted ([`Self::dropped_mir`]).
+    dropped: OnceLock<MirProgram>,
+    /// [`Self::dropped`] after the dialects' `lower-lit`, exported.
     lit_lowered: OnceLock<MirProgram>,
     elaborated: OnceLock<MirProgram>,
     /// With an imported package, the elaborated program with every package
@@ -101,48 +104,77 @@ impl CompiledProgram {
     }
 
     /// The program's own MIR as the pre-elaboration pipeline reads it:
-    /// [`Self::mir`] with drops inserted, then `lower-lit`, which erases the
-    /// lifetime-only markers and lowers its memory. Upstream builds that
-    /// pipeline on the module right after `LowerLIT`, and this is the
-    /// program the dialects import as its `kgen.generator`s there.
+    /// [`Self::mir`] with drops inserted, imported keeping its slots, then
+    /// the dialects' `lower-lit`, which erases the lifetime-only markers and
+    /// lowers its memory, exported. Upstream builds that pipeline on the
+    /// module right after `LowerLIT`, which the pipeline-on path runs on
+    /// without crossing back to MIR ([`Self::elaborated_mir`]); with the
+    /// pipeline off, this program is the elaborator's input. Each body
+    /// counts the registers it names and no more. A refusal of the import,
+    /// `lower-lit`, or the export, or a verifier finding after `lower-lit`,
+    /// leaves the drop-elaborated program with the finding in
+    /// `invariant_errors`.
     pub fn lit_lowered_mir(&self) -> &MirProgram {
         self.lit_lowered.get_or_init(|| {
-            let mut mir = {
-                let _drops = timing::span("drops.elaborate");
-                crate::analysis::elaborate_drops_program(self.mir.clone())
-            };
-            let _lower = timing::span("lower-lit");
-            crate::analysis::lower_lit_program(&mut mir);
-            mir
+            let dropped = self.dropped_mir();
+            if !dropped.invariant_errors.is_empty() {
+                return dropped.clone();
+            }
+            let ctx = &mut crate::dialect::pliron::context::Context::new();
+            let lowered = self.lit_lowered_module(ctx).and_then(|(module, findings)| {
+                let _export = timing::span("export");
+                let imported = dropped.declarations.imported.clone();
+                let mut program = crate::dialect::export::export_program(
+                    ctx,
+                    &crate::dialect::types::ExportContext::default(),
+                    module,
+                    &|_| imported.clone(),
+                )
+                .map_err(|error| format!("the `lower-lit` export refused: {}", error.disp(ctx)))?;
+                for (_, function) in &mut program.functions {
+                    crate::mir::trim_registers(function);
+                }
+                program.invariant_errors.extend(findings);
+                Ok(program)
+            });
+            lowered.unwrap_or_else(|finding| {
+                let mut mir = dropped.clone();
+                mir.invariant_errors.push(finding);
+                mir
+            })
         })
     }
 
-    /// The program's own drop-elaborated MIR, re-verified: the
-    /// [`Self::lit_lowered_mir`] program's `kgen.generator`s after the
-    /// pre-elaboration pipeline, which runs on them as upstream runs it after
-    /// `LowerLIT`, exported. Its bodies keep their structured control flow,
+    /// The program's own drop-elaborated MIR, re-verified: its
+    /// `kgen.generator`s after the pre-elaboration pipeline, which runs on
+    /// the module the dialects' `lower-lit` left, as upstream runs it after
+    /// `LowerLIT`, exported ([`Self::lit_lowered_mir`] with the pipeline
+    /// off). Its bodies keep their structured control flow,
     /// as upstream's generators keep `hlcf`, through elaboration and the
     /// post-elaboration pipeline; the VM runs it as it stands, and Pliron
     /// lowers it at its entry. It is the elaborator's input, beside an
-    /// imported package's bodies, which MIR's copy of the pipeline finishes
-    /// as each is materialized.
+    /// imported package's bodies, which the same passes finish as each is
+    /// materialized.
     /// Post-drop verification findings, a body's structured shape
-    /// included, and a refusal of the pipeline's import, a pass, or its
-    /// export, are folded into `invariant_errors`; consumers refuse a
-    /// non-empty list.
+    /// included, and a refusal of `lower-lit` or the pipeline's import, a
+    /// pass, or its export, are folded into `invariant_errors`; consumers
+    /// refuse a non-empty list.
     pub fn elaborated_mir(&self) -> &MirProgram {
         self.elaborated.get_or_init(|| {
-            let lowered = self.lit_lowered_mir();
-            let mut mir = if self.pre_elaboration && lowered.invariant_errors.is_empty() {
+            let mut mir = if self.pre_elaboration && self.dropped_mir().invariant_errors.is_empty()
+            {
                 let _passes = timing::span("pre_elaboration");
-                self.pre_elaborate_generators(lowered)
-                    .unwrap_or_else(|finding| {
-                        let mut mir = lowered.clone();
+                self.pre_elaborate_generators().unwrap_or_else(|finding| {
+                    // A refusal before the pipeline is the lowered
+                    // program's own finding.
+                    let mut mir = self.lit_lowered_mir().clone();
+                    if !mir.invariant_errors.contains(&finding) {
                         mir.invariant_errors.push(finding);
-                        mir
-                    })
+                    }
+                    mir
+                })
             } else {
-                lowered.clone()
+                self.lit_lowered_mir().clone()
             };
             let _verify = timing::span("mir.verify.post_drop");
             let findings = crate::mir::verify::verify(&mir);
@@ -394,25 +426,64 @@ impl CompiledProgram {
         }
     }
 
-    /// The pre-elaboration pipeline over `lowered`'s `kgen.generator`s, in
-    /// a context of its own, exported: the program seam, which reads a
-    /// package callee's body across MIR's package seam. The verifier's
-    /// findings after a pass join the program's `invariant_errors`.
+    /// The program's own bodies with drops inserted, which
+    /// [`Self::lit_lowered_module`] imports.
+    fn dropped_mir(&self) -> &MirProgram {
+        self.dropped.get_or_init(|| {
+            let _drops = timing::span("drops.elaborate");
+            crate::analysis::elaborate_drops_program(self.mir.clone())
+        })
+    }
+
+    /// [`Self::dropped_mir`]'s bodies as `kgen.generator`s keeping their
+    /// slots, lowered by the dialects' `lower-lit`
+    /// ([`crate::dialect::transforms::pre_elaboration::lower_lit_pipeline`]),
+    /// in `ctx`, with the verifier's findings after it.
     ///
     /// # Errors
     ///
-    /// A refusal of the import, a pass, or the export, naming the stage.
-    fn pre_elaborate_generators(&self, lowered: &MirProgram) -> Result<MirProgram, String> {
+    /// A refusal of the import or of `lower-lit`, naming it.
+    fn lit_lowered_module(
+        &self,
+        ctx: &mut crate::dialect::pliron::context::Context,
+    ) -> Result<(crate::dialect::pliron::builtin::ops::ModuleOp, Vec<String>), String> {
+        crate::dialect::register(ctx).map_err(|error| error.disp(ctx).to_string())?;
+        let dropped = self.dropped_mir();
+        let module = {
+            let _import = timing::span("import");
+            crate::dialect::import::import_parametric_program(ctx, dropped, &|span| {
+                self.source_point(span)
+            })
+        }
+        .map_err(|error| format!("the `lower-lit` import refused: {}", error.disp(ctx)))?;
+        let findings = crate::dialect::transforms::pre_elaboration::lower_lit_pipeline(
+            ctx,
+            module,
+            &dropped.declarations,
+        )
+        .map_err(|error| format!("`lower-lit` refused: {}", error.disp(ctx)))?;
+        Ok((module, findings))
+    }
+
+    /// The pre-elaboration pipeline over the `kgen.generator`s
+    /// [`Self::lit_lowered_module`] lowered, in a context of its own,
+    /// exported: the program seam, which reads a package callee's body
+    /// across MIR's package seam. The verifier's findings after
+    /// `lower-lit` and after a pass join the program's `invariant_errors`.
+    ///
+    /// # Errors
+    ///
+    /// A refusal of the import, `lower-lit`, a pass, or the export, naming
+    /// the stage.
+    fn pre_elaborate_generators(&self) -> Result<MirProgram, String> {
         use crate::dialect::transforms::pre_elaboration::{
             PackageInputs, PipelineInputs, run_pipeline,
         };
         let ctx = &mut crate::dialect::pliron::context::Context::new();
-        crate::dialect::register(ctx).map_err(|error| error.disp(ctx).to_string())?;
-        let module = {
-            let _import = timing::span("import");
-            crate::dialect::import::import_program(ctx, lowered, &|span| self.source_point(span))
+        let (module, mut findings) = self.lit_lowered_module(ctx)?;
+        if !findings.is_empty() {
+            return Err(findings.remove(0));
         }
-        .map_err(|error| format!("the pre-elaboration import refused: {}", error.disp(ctx)))?;
         let inputs = PipelineInputs {
             exports: &self.exports,
             package: self.package.as_deref().map(|package| PackageInputs {
@@ -424,7 +495,7 @@ impl CompiledProgram {
         let findings =
             run_pipeline(ctx, module, &inputs).map_err(|error| error.disp(ctx).to_string())?;
         let _export = timing::span("export");
-        let imported = lowered.declarations.imported.clone();
+        let imported = self.dropped_mir().declarations.imported.clone();
         let mut program = crate::dialect::export::export_program(
             ctx,
             &crate::dialect::types::ExportContext::default(),
@@ -964,6 +1035,7 @@ impl Compiler {
         Ok(CompiledProgram {
             checked,
             mir,
+            dropped: OnceLock::new(),
             lit_lowered: OnceLock::new(),
             elaborated: OnceLock::new(),
             complete: OnceLock::new(),

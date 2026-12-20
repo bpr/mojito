@@ -4,12 +4,12 @@
 //! Every pass after `lower-lit` runs on the dialects
 //! (`mojito_dialect::transforms`), which hold the pre-elaboration pipeline
 //! over a program's `kgen.generator` ops and the concrete pipeline over the
-//! elaborator's `kgen.func` ops. A package body's drops are inserted and its
-//! memory lowered here ([`finish_package_drops`]) before the dialects'
-//! pipeline finishes it.
+//! elaborator's `kgen.func` ops. A package body's drops are inserted here
+//! ([`elaborate_drops_function`], the package seam's drops hook) before the
+//! dialects' `lower-lit` and pipeline finish it.
 
 use super::elaborate_drops_function;
-use super::lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit_function};
+use super::lower_lit::{LOWER_LIT, LOWER_MEMORY};
 use mojito_mir::mir::{MirDeclarations, MirFunction, retire_unnamed_registers};
 
 /// One pass over a body.
@@ -111,25 +111,6 @@ pub fn pass_names() -> impl Iterator<Item = &'static str> {
     REGISTERED.iter().map(Pass::name)
 }
 
-/// The package seam's drops hook: a lowered body's drops inserted, then
-/// `lower-lit`, which erases its lifetime-only markers and lowers its
-/// memory.
-///
-/// It runs [`elaborate_drops_function`], then [`lower_lit_function`], as
-/// the program seam lowers its bodies before the pipeline, so the
-/// dialects' pipeline runs on stack allocations, loads, and stores, as
-/// upstream's runs after `LowerLIT`; the pipeline and
-/// `PackageBodies::on_cycle`'s walk both read the body it makes.
-pub fn finish_package_drops(
-    name: &str,
-    function: MirFunction,
-    declarations: &MirDeclarations,
-) -> MirFunction {
-    let mut function = elaborate_drops_function(name, function, declarations);
-    lower_lit_function(name, &mut function, declarations);
-    function
-}
-
 /// A verifier finding after the pass `pass` ran, naming the pass.
 pub(super) fn pass_finding(pass: &str, finding: &str) -> String {
     format!("after pass `{pass}`: {finding}")
@@ -183,10 +164,10 @@ mod tests {
         };
         // `touch`'s lowered body names no destructor: its drop of `s` does.
         assert!(!callees("touch", &lowered("touch")).contains(&"S.__deinit__".to_string()));
-        let dropped = finish_package_drops("touch", lowered("touch"), declarations);
+        let dropped = elaborate_drops_function("touch", lowered("touch"), declarations);
         assert!(callees("touch", &dropped).contains(&"S.__deinit__".to_string()));
         let destructor =
-            finish_package_drops("S.__deinit__", lowered("S.__deinit__"), declarations);
+            elaborate_drops_function("S.__deinit__", lowered("S.__deinit__"), declarations);
         assert!(callees("S.__deinit__", &destructor).contains(&"touch".to_string()));
     }
 }

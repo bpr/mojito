@@ -80,8 +80,7 @@
 use super::passes::BodiesPass;
 pub use mojito_mir::mir::lower_lit_types;
 use mojito_mir::mir::{
-    MirDeclarations, MirFunction, lower_functions_memory, lower_lit_function_types, lower_lit_ops,
-    retire_unnamed_registers,
+    MirDeclarations, MirFunction, lower_functions_memory, lower_lit_ops, retire_unnamed_registers,
 };
 
 /// The pass, under upstream's name: [`lower_lit`] over a program's bodies.
@@ -122,11 +121,4 @@ pub fn lower_lit(
     changed.sort_unstable();
     changed.dedup();
     changed
-}
-
-/// [`lower_lit`] for the one body `function`, named `name`, of an imported
-/// package, as the package seam finishes it.
-pub fn lower_lit_function(name: &str, function: &mut MirFunction, declarations: &MirDeclarations) {
-    lower_lit_ops(function, declarations);
-    lower_lit_function_types(name, function, declarations);
 }
