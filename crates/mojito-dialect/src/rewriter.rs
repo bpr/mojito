@@ -163,6 +163,20 @@ impl<'a> PatternRewriter<'a> {
         Some(constant)
     }
 
+    /// Name `value`, which a rewrite made and locates later, after a
+    /// register of its own.
+    pub fn name_fresh(&mut self, ctx: &Context, value: Value) {
+        self.name(ctx, value);
+    }
+
+    /// Locate `made` at `own`, an op's own location
+    /// ([`Self::own_location`]), each of its results without a span.
+    pub fn locate_own_unspanned(&self, ctx: &Context, own: &Location, made: Ptr<Operation>) {
+        let count = made.deref(ctx).get_num_results();
+        let location = self.placed(own.clone(), vec![Location::Unknown; count]);
+        made.deref_mut(ctx).set_loc(location);
+    }
+
     /// Locate `made`, whose one result has the span of `like`, at `op`, and
     /// name that result.
     pub fn define_fresh(

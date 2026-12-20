@@ -19,10 +19,17 @@ Each `lower-lit` case with a `<case>.expected` also runs as
 `mir_pass::lower-lit::<case>::dialect_ops`: the input, imported keeping
 its slots, goes through the dialects' copy of the op phase
 (`dialect::transforms::lower_lit_ops`), is exported, and goes through
-MIR's type phase (`analysis::lower_lit_types`); the printed `functions:`
+MIR's type phase (`mir::lower_lit_types`); the printed `functions:`
 section must be the same `<case>.expected`. An input the parametric
 import refuses fails that trial, so a `lower-lit` case holds only forms a
 drop-elaborated body can.
+
+A case named in `DIALECT_LIT_CASES` also runs as
+`mir_pass::lower-lit::<case>::dialect_lit`: both phases run on the
+dialects (`dialect::transforms::lower_lit`), and the exported body must
+print the same `<case>.expected`. A case holding a place's step or a
+reference stays off that list until the dialects' type phase lowers it
+(R3370, R3269).
 
 ## Error cases
 

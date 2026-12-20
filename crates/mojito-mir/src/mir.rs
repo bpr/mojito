@@ -123,6 +123,8 @@ pub use pointer_consumes::{
 };
 mod lit_ops;
 pub use lit_ops::{lower_lit_consumes, lower_lit_ops};
+mod lit_types;
+pub use lit_types::{forward_trivial_copies_and_moves, lower_lit_function_types, lower_lit_types};
 mod scalar_truth;
 pub use scalar_truth::{TruthLowering, lower_scalar_truth, truth_lowering, zero_literal};
 mod facts;

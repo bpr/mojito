@@ -76,6 +76,7 @@ use crate::mojito::loan::{InteriorsInvalidateOp, LoansEstablishOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::ScalarTruthOp;
 use crate::mojito::slot::is_place_step;
+use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, nested_ops, operands, results};
 use crate::transforms::callees::{Callees, witness_signature};
 use crate::transforms::lifecycle_calls::{lower_drop, plain_gap};
@@ -108,7 +109,7 @@ pub fn lower_lit_ops(
         .collect();
     let mut changed = Vec::new();
     for function in functions {
-        if lower_function_ops(ctx, function, &types, &callees)? {
+        if lower_function_ops(ctx, function, (&types, &callees), &mut None)? {
             changed.push(crate::kgen::ops::Signature::of(ctx, function)?.symbol);
         }
     }
@@ -117,24 +118,34 @@ pub fn lower_lit_ops(
 
 /// The op phase over the one function op `function`: whether it changed.
 ///
+/// The values it makes are named from `next` on, or past the function's
+/// last named value when `next` is `None`, which it reads before any
+/// marker goes; it leaves `next` past the last, as MIR's type phase mints
+/// from the register count the op phase leaves
+/// ([`crate::transforms::lower_lit_types::lower_function_types`]).
+///
 /// # Errors
 ///
 /// As [`lower_lit_ops`].
 pub fn lower_function_ops(
     ctx: &mut Context,
     function: Ptr<Operation>,
-    types: &TrivialTypes,
-    callees: &Callees,
+    (types, callees): (&TrivialTypes, &Callees),
+    next: &mut Option<u32>,
 ) -> Result<bool> {
     let constants = |_: &Context, _: Value| None;
-    let mut rewriter =
-        PatternRewriter::new(ctx, function, FoldAdaptor::new(types, callees, &constants));
+    let adaptor = FoldAdaptor::new(types, callees, &constants);
+    let mut rewriter = match *next {
+        None => PatternRewriter::new(ctx, function, adaptor),
+        Some(_) => PatternRewriter::numbered_from(adaptor, *next),
+    };
     let erased = erase_markers(ctx, function)?;
     timing::count("erased_lifetime_markers", erased as u64);
     let called = lower_named_drops(ctx, &mut rewriter, function)?;
-    let consumed = lower_consumes(ctx, &mut rewriter, function, types)?;
+    let consumed = lower_consumes(ctx, &mut rewriter, function, types, false)?;
     let tested = lower_truth_tests(ctx, &mut rewriter, function, types)?;
     let packs = lower_ref_packs(ctx, &rewriter, function);
+    *next = rewriter.next_register();
     Ok(erased + called + consumed + tested + packs > 0)
 }
 
@@ -242,29 +253,38 @@ fn lower_named_drops(
 }
 
 /// Lower each consuming load through a pointer of `function` at index 0
-/// as MIR's `lower_pointer_consumes` does outside an instance, before
-/// memory is lowered: how many went.
+/// as MIR's `lower_pointer_consumes` does outside an instance, its memory
+/// `lowered` or not: how many went.
 ///
-/// A take is the `lit.ref.load` of its element through the untracked
-/// reference its pointer is ([`untracked_reference`]). A destroy is its
-/// destructor's call on that reference or on the element read through it,
-/// the call of `Deinitable.__deinit__`'s witness on the reference, or
-/// `none`, as [`destroy_lowering`] decides. A load at another index, or
-/// through no address, stays.
-fn lower_consumes(
+/// A take is the read of its element through the untracked reference its
+/// pointer is ([`untracked_reference`]): a `lit.ref.load` before memory is
+/// lowered, a `pop.load` after. A destroy is its destructor's call on that
+/// reference or on the element read through it, the call of
+/// `Deinitable.__deinit__`'s witness on the reference, or `none`, as
+/// [`destroy_lowering`] decides. A load at another index, or through no
+/// address, stays.
+pub(crate) fn lower_consumes(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
     types: &TrivialTypes,
+    lowered: bool,
 ) -> Result<usize> {
     let declarations = types.declarations();
     let judge = ConsumeJudge {
         register_passable: &|ty| declarations.register_passable(ty),
         runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
         instance: false,
-        lowered: false,
+        lowered,
     };
-    let mut lowered = 0;
+    let read = |ctx: &mut Context, reference: Value, ty: TypeHandle| {
+        if lowered {
+            LoadOp::new(ctx, reference, ty).get_operation()
+        } else {
+            RefLoadOp::new(ctx, reference, None, ty).get_operation()
+        }
+    };
+    let mut count = 0;
     for site in mir_ordered_ops(ctx, function) {
         let (element, destroy) = if let Some(take) = Operation::get_op::<PointerTakeOp>(site, ctx) {
             (take.element(ctx), None)
@@ -290,9 +310,10 @@ fn lower_consumes(
             else {
                 continue;
             };
-            let load = RefLoadOp::new(ctx, reference, None, result.get_type(ctx)).get_operation();
+            let ty = result.get_type(ctx);
+            let load = read(ctx, reference, ty);
             replace_site(ctx, rewriter, site, result, load);
-            lowered += 1;
+            count += 1;
             continue;
         };
         let symbol = member.as_ref().map(|member| member.symbol.as_str());
@@ -308,7 +329,7 @@ fn lower_consumes(
                     continue;
                 };
                 let receiver = if lowering == DestroyLowering::CallReading {
-                    let load = RefLoadOp::new(ctx, reference, None, element_type).get_operation();
+                    let load = read(ctx, reference, element_type);
                     rewriter.define_fresh(ctx, site, load, result);
                     load.insert_before(ctx, site);
                     load.deref(ctx).get_result(0)
@@ -328,7 +349,7 @@ fn lower_consumes(
             }
             (DestroyLowering::Nothing, _) => {
                 rewriter.replace_by_constant(ctx, site, &Const::None)?;
-                lowered += 1;
+                count += 1;
                 continue;
             }
             (DestroyLowering::WitnessCall, _) => {
@@ -342,9 +363,9 @@ fn lower_consumes(
             _ => continue,
         };
         replace_site(ctx, rewriter, site, result, made);
-        lowered += 1;
+        count += 1;
     }
-    Ok(lowered)
+    Ok(count)
 }
 
 /// Lower each `mojito.scalar_truth` of `function` to the `__bool__` body it

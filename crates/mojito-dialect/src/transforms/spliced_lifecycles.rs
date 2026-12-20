@@ -58,8 +58,8 @@ use crate::mojito::call::{
     ATTR_KEY_MOJITO_METHOD_CALL, CallMethodOp, PayloadResultAdapter, optional_name,
 };
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
-use crate::mojito::variant::set_constructor;
-use crate::rewriter::PatternRewriter;
+use crate::mojito::variant::{constructor, set_constructor};
+use crate::rewriter::{PatternRewriter, nested_ops};
 use crate::transforms::callees::{Callees, declared_signature};
 use crate::transforms::lifecycle_calls::{
     CopySource, Destroy, copy_source, destroy_witness, forward, lower_copy, lower_destroy,
@@ -93,16 +93,53 @@ pub fn name_spliced_lifecycles(
     name_constructors(ctx, &rewriter, function, declarations)?;
     lower_drops(ctx, &mut rewriter, function, declarations)?;
     lower_destroys(ctx, &mut rewriter, (function, types), declarations)?;
-    lower_copies_and_moves(ctx, &mut rewriter, function, declarations)?;
+    lower_copies_and_moves(ctx, &mut rewriter, function, declarations, Naming::ByType)?;
+    pass_result_slots(ctx, &mut rewriter, function)?;
+    forward_trivial_lifecycles(ctx, &rewriter, function, declarations);
+    *next = rewriter.next_register();
+    Ok(())
+}
+
+/// `lower-lit`'s copies and moves of the generator `function`, after its
+/// memory is lowered, as MIR's `forward_trivial_copies_and_moves` lowers
+/// them: each `mojito.value_copy` and `mojito.value_move` naming its
+/// constructor is that constructor's call (steps 4 to 6 above, a site
+/// naming one that takes no one value it copies or moves staying), then
+/// each `kgen.call` passes the result slot its callee takes, and each
+/// copy or move naming none that runs no code is the value itself.
+/// Returns whether any changed.
+///
+/// # Errors
+///
+/// A member no declaration declares, or a type that does not import.
+pub(crate) fn forward_trivial_copies_and_moves(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    function: Ptr<Operation>,
+    declarations: &MirDeclarations,
+) -> Result<bool> {
+    let called = lower_copies_and_moves(ctx, rewriter, function, declarations, Naming::Carried)?;
+    let passed = pass_result_slots(ctx, rewriter, function)?;
+    let forwarded = forward_trivial_lifecycles(ctx, rewriter, function, declarations);
+    Ok(called || passed || forwarded)
+}
+
+/// Give each `kgen.call` of `function`, in MIR's order, the result slot
+/// its callee takes ([`pass_result_slot`]): whether any call passed or
+/// dropped one, which adds the slot's ops.
+pub(crate) fn pass_result_slots(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    function: Ptr<Operation>,
+) -> Result<bool> {
+    let before = nested_ops(ctx, function).len();
     for call in sites::<CallOp>(ctx, function) {
         let Some(signature) = call.callee(ctx).map(|callee| callee.signature) else {
             continue;
         };
-        pass_result_slot(ctx, &mut rewriter, call, signature)?;
+        pass_result_slot(ctx, rewriter, call, signature)?;
     }
-    forward_trivial_lifecycles(ctx, &rewriter, function, declarations);
-    *next = rewriter.next_register();
-    Ok(())
+    Ok(nested_ops(ctx, function).len() != before)
 }
 
 /// The ops of `function` that are `O`s, in MIR's order.
@@ -266,11 +303,24 @@ fn lower_destroys(
     Ok(())
 }
 
-/// Lower each `mojito.value_copy` and `mojito.value_move` whose result's
-/// type names its `__copyinit__` or `__moveinit__` to that constructor's
-/// call, passing the struct arguments the constructor restates, as MIR's
-/// `name_constructors` names and `lower_copies_and_moves` lowers a
-/// generator's.
+/// How [`lower_copies_and_moves`] finds the constructor a site calls.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    /// The `__copyinit__` or `__moveinit__` its result's type names, as
+    /// MIR's `name_constructors` names a splice's sites; a site naming one
+    /// that takes no one value it copies or moves is refused.
+    ByType,
+    /// The constructor the site carries, as `lower-lit` reads the sites the
+    /// frontend and the memory lowering named; a site whose constructor
+    /// takes no one value it copies or moves stays.
+    Carried,
+}
+
+/// Lower each `mojito.value_copy` and `mojito.value_move` naming its
+/// `__copyinit__` or `__moveinit__`, as `naming` finds it, to that
+/// constructor's call, passing the struct arguments the constructor
+/// restates, as MIR's `lower_copies_and_moves` lowers a generator's:
+/// whether any was.
 ///
 /// Each copy's source is read before any site is lowered, as MIR's walk
 /// judges each copy by the instructions it was given.
@@ -279,7 +329,8 @@ fn lower_copies_and_moves(
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
     declarations: &MirDeclarations,
-) -> Result<()> {
+    naming: Naming,
+) -> Result<bool> {
     let mut named = Vec::new();
     for op in mir_ordered_ops(ctx, function) {
         let name = if Operation::is_op::<ValueCopyOp>(op, ctx) {
@@ -290,10 +341,13 @@ fn lower_copies_and_moves(
             continue;
         };
         let (value, result) = operand_and_result(ctx, op);
-        let constructor = rewriter
-            .adaptor
-            .ty(ctx, result)
-            .and_then(|ty| declarations.struct_member(&ty, name).map(str::to_string));
+        let constructor = match naming {
+            Naming::ByType => rewriter
+                .adaptor
+                .ty(ctx, result)
+                .and_then(|ty| declarations.struct_member(&ty, name).map(str::to_string)),
+            Naming::Carried => constructor(ctx, op).map(|member| member.symbol),
+        };
         let Some(constructor) = constructor else {
             continue;
         };
@@ -306,6 +360,9 @@ fn lower_copies_and_moves(
             )
         });
         let Some(arguments) = arguments else {
+            if naming == Naming::Carried {
+                continue;
+            }
             return input_err!(
                 op.deref(ctx).loc(),
                 "`{}` names `{constructor}`, which takes no one value it copies or moves",
@@ -322,6 +379,7 @@ fn lower_copies_and_moves(
         };
         named.push((site, callee));
     }
+    let lowered = !named.is_empty();
     for (site, callee) in named {
         match site {
             Named::Copy(copy, source) => {
@@ -332,21 +390,24 @@ fn lower_copies_and_moves(
             }
         }
     }
-    Ok(())
+    Ok(lowered)
 }
 
-/// Forward each `mojito.value_copy` and `mojito.value_move` left that runs
-/// no code in any instance of its type, as MIR's
-/// `forward_trivial_lifecycles` does.
+/// Forward each `mojito.value_copy` and `mojito.value_move` left naming
+/// no constructor that runs no code in any instance of its type, as MIR's
+/// `forward_trivial_lifecycles` does: whether any was.
 fn forward_trivial_lifecycles(
     ctx: &mut Context,
     rewriter: &PatternRewriter<'_>,
     function: Ptr<Operation>,
     declarations: &MirDeclarations,
-) {
+) -> bool {
     let forwarded: Vec<Ptr<Operation>> = mir_ordered_ops(ctx, function)
         .into_iter()
         .filter(|&op| {
+            if constructor(ctx, op).is_some() {
+                return false;
+            }
             let site = if Operation::is_op::<ValueCopyOp>(op, ctx) {
                 LifecycleSite::Copy
             } else if Operation::is_op::<ValueMoveOp>(op, ctx) {
@@ -361,9 +422,11 @@ fn forward_trivial_lifecycles(
             })
         })
         .collect();
+    let any = !forwarded.is_empty();
     for op in forwarded {
         forward(ctx, op);
     }
+    any
 }
 
 /// The one operand and the one result of the lifecycle op `op`.

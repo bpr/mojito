@@ -567,7 +567,7 @@ fn pointer_load<T: Op>(
 /// Whether the generator `function` is lowered: it keeps no slots, and
 /// binds an entry argument, raises through an address, or holds a
 /// `pop.stack_allocation`.
-fn lowered_generator(ctx: &Context, function: Ptr<Operation>) -> bool {
+pub(crate) fn lowered_generator(ctx: &Context, function: Ptr<Operation>) -> bool {
     let operation = function.deref(ctx);
     if operation.attributes.0.contains_key(&ATTR_KEY_MOJITO_SLOTS) {
         return false;

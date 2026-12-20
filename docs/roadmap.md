@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3370**.
+Next free ID: **R3371**.
 
 ## Ordered Work
 
@@ -1244,20 +1244,23 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3268 `lower-lit`'s memory phase lowers slots and places on MIR
-  alone**
+- [ ] **R3370 `lower-lit`'s memory phase lowers places on MIR alone**
 
-  Slice W3.5 of `docs/pliron-backend-pivot-plan.md`.
-  - Port the slots, places, and drops of
-    `crates/mojito-mir/src/mir/lower_memory.rs`: upstream's `lowerLITTypes`
-    for `lit.var.decl` and `lit.ref.struct.ger`.
-  - A slot is a `lit.var_decl` at the head of the entry block, or a
-    parameter's entry argument, and `mojito.var_declare` marks where
-    `lower-memory` places its allocation when every use follows it
-    (`crates/mojito-dialect/src/mojito/slot.rs`).
-  - Done when every body of the chosen fixtures with no reference or
-    by-address operand equals the MIR phase's.
-  - Depends on R3267 (W3.4).
+  Slice W3.5b of `docs/pliron-backend-pivot-plan.md`.
+  - The dialects' type phase (`dialect::transforms::lower_lit_types`)
+    refuses a place's steps, `lit.ref_struct_ger` and `mojito.ref_project`,
+    naming R3370.
+  - Port `place_address` and its helpers from
+    `crates/mojito-mir/src/mir/lower_memory.rs`, upstream's
+    `lit.ref.struct.ger` lowering (`LowerLIT.cpp:2196`): the steps become
+    `kgen.struct_gep`, `pop.array_gep`, `pop.offset`, `pop.variant_bitcast`,
+    and `kgen.rebind`, then the access, the drop, or `typed_accesses`'
+    bitcast.
+  - Only std spells `Index`, `Variant`, and `FieldAt` steps, so the oracle
+    runs at the package seam too.
+  - Done when the W3.5 oracle (the W3.5 row of the pivot plan) prints no
+    body refused for R3370 and no `differ`.
+  - Depends on R3268 (W3.5).
   - Model: Fable, Planned.
 
 - [ ] **R3269 `lower-lit`'s memory phase lowers references and by-address
@@ -1266,12 +1269,16 @@ track.
   Slice W3.6 of `docs/pliron-backend-pivot-plan.md`.
   - Port the rest of `lower_memory.rs`, and `call_addresses.rs` and
     `call_operands.rs` (`crates/mojito-mir/src/mir`): references, by-address
-    operands, result slots, and error slots.
+    operands, and error slots.
+  - The dialects' type phase refuses each, naming R3269: `mojito.ref_make`,
+    an access through a reference, a place reached through one, a read
+    through a slot holding an address, a reference binding, a by-address
+    parameter typed as a reference, and an error slot that is a variable.
   - Done when the `ref_pack_create` case of `tests/mir_passes/lower-lit`
     matches and the import sits directly behind drop elaboration, with the
     object files unchanged. The 5 `.error` cases there are inputs MIR's
     verifier refuses at load, which stay with MIR's reader.
-  - Depends on R3268 (W3.5).
+  - Depends on R3370 (W3.5b).
   - Model: Fable, Planned.
 
 - [ ] **R3270 The check of initialization and moves walks MIR**

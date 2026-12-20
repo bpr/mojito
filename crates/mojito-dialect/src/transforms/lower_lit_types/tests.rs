@@ -1,0 +1,248 @@
+//! `lower-lit` over hand-built bodies keeping their slots, which MIR's
+//! verifier accepts: each exports to the text MIR's op and type phases
+//! (`mojito_mir::mir::lower_lit_ops`, `mojito_mir::mir::lower_lit_types`)
+//! make of it, keeping no slot; and a body holding a place's step or a
+//! reference made of a place is refused, naming the entry that ports it.
+
+use pliron::builtin::ops::ModuleOp;
+use pliron::common_traits::Verify;
+use pliron::context::Context;
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::printable::Printable;
+
+use std::collections::BTreeMap;
+
+use mojito_ast::ast::ArgConvention;
+use mojito_mir::mir::{
+    FuncRef, MirCaptureAccess, MirFunction, MirInstr, MirPlace, MirProgram, Proj, Reg, UseMode,
+    lower_lit_ops, lower_lit_types, retire_unnamed_registers, trim_registers,
+};
+use mojito_types::origin::{CaptureAccess, Mutability, Origin, RefTy};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+
+use crate::export::export_program;
+use crate::kgen::call::tests::declaration;
+use crate::lit::var::VarDeclOp;
+use crate::lit::var::tests::{int, module, nominal, slotted, use_var};
+use crate::mojito::slot::ATTR_KEY_MOJITO_SLOTS;
+use crate::rewriter::nested_ops;
+use crate::transforms::lower_lit::lower_lit;
+use crate::types::ExportContext;
+use mojito_types::param_expr::ParamContext;
+
+/// Run `lower-lit` over `program` imported keeping its slots, check that
+/// it verifies, keeps no slot, and exports to what MIR's two phases make
+/// of `program`, and return the context and module.
+fn lowers_like_mir(program: &MirProgram) -> (Context, ModuleOp) {
+    assert_eq!(
+        mojito_mir::mir::verify::verify(program),
+        Vec::<String>::new()
+    );
+    let (mut ctx, module) = module(program);
+    lower_lit(&mut ctx, module, &program.declarations)
+        .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
+    module
+        .verify(&ctx)
+        .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
+    let exported = export_program(
+        &ctx,
+        &ExportContext::from(ParamContext::new()),
+        module,
+        &|_| None,
+    )
+    .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
+    let mut expected = program.clone();
+    for (_, function) in &mut expected.functions {
+        if lower_lit_ops(function, &program.declarations) {
+            retire_unnamed_registers(function);
+        }
+    }
+    lower_lit_types(&mut expected.functions, &program.declarations);
+    for (_, function) in &mut expected.functions {
+        trim_registers(function);
+    }
+    let canonical = |program: &MirProgram| -> Vec<String> {
+        program
+            .functions
+            .iter()
+            .map(|(name, function)| canonical(name, function))
+            .collect()
+    };
+    assert_eq!(canonical(&exported), canonical(&expected));
+    let root = module.get_operation();
+    assert!(!nested_ops(&ctx, root).into_iter().any(|op| {
+        Operation::is_op::<VarDeclOp>(op, &ctx)
+            || op
+                .deref(&ctx)
+                .attributes
+                .0
+                .contains_key(&ATTR_KEY_MOJITO_SLOTS)
+    }));
+    (ctx, module)
+}
+
+/// `function`, named `name`, as text that orders its tables: its
+/// instructions, entry registers, slots, register count, register types,
+/// and spans.
+fn canonical(name: &str, function: &MirFunction) -> String {
+    let types: BTreeMap<_, _> = function.reg_types.iter().collect();
+    let spans: BTreeMap<_, _> = function.spans.0.iter().collect();
+    format!(
+        "{name} {} {:?} {} {:?}\n{:#?}\n{types:?}\n{spans:?}",
+        function.n_regs, function.entry_regs, function.n_vars, function.error_slot, function.body
+    )
+}
+
+fn store(var: u32, src: u32) -> MirInstr {
+    MirInstr::DefVar {
+        var,
+        src: Reg(src),
+        binding_ty: Some(Ty::int()),
+        in_place: false,
+    }
+}
+
+fn borrowed_int() -> Ty {
+    Ty::new(TyKind::Ref(RefTy {
+        referent: Ty::int(),
+        origin: Origin::Untracked { mutable: false },
+        mutability: Mutability::Immutable,
+        address_space: AddressSpaceSlot::GENERIC,
+    }))
+}
+
+/// `f(p: Int, mut q: Int)` with a declared local, one the entry allocates,
+/// a temporary it drops, and a slot it names nowhere: a by-value and a
+/// by-address parameter, each use mode, stores, and a drop that runs no
+/// code.
+fn every_slot() -> MirProgram {
+    let slots = [
+        ("p", Ty::int()),
+        ("q", Ty::int()),
+        ("x", Ty::int()),
+        ("y", Ty::int()),
+        ("$t", Ty::int()),
+        ("dead", Ty::int()),
+    ];
+    let mut program = slotted(
+        2,
+        &slots,
+        &[
+            (0, Ty::int()),
+            (1, Ty::int()),
+            (2, Ty::int()),
+            (3, borrowed_int()),
+            (4, Ty::int()),
+        ],
+        vec![
+            use_var(1, 0, UseMode::Copy),
+            MirInstr::DeclareVar { var: 2 },
+            store(2, 1),
+            use_var(2, 1, UseMode::Copy),
+            store(3, 2),
+            use_var(3, 2, UseMode::BorrowShared),
+            use_var(4, 3, UseMode::Move),
+            store(1, 4),
+            store(4, 2),
+            MirInstr::DropVar {
+                var: 4,
+                destructor: None,
+            },
+            use_var(0, 2, UseMode::Forward),
+        ],
+    );
+    let mut f = declaration("f", &[Ty::int(), Ty::int()], Ty::int());
+    f.param_conventions[1] = Some(ArgConvention::Var);
+    program.declarations.functions = vec![f];
+    program
+}
+
+#[test]
+fn slots_lower_like_mir() {
+    lowers_like_mir(&every_slot());
+}
+
+/// A call's captured-owner accesses go with its slots.
+#[test]
+fn capture_accesses_are_cleared_like_mir() {
+    let slots = [("p", nominal()), ("x", Ty::int())];
+    let mut program = slotted(
+        1,
+        &slots,
+        &[(0, Ty::int()), (1, Ty::int()), (2, Ty::int())],
+        vec![
+            int(1, 1),
+            store(1, 1),
+            MirInstr::Call {
+                dest: Reg(2),
+                func: FuncRef::named("g"),
+                raises: None,
+                args: vec![Reg(1)],
+                capture_accesses: vec![
+                    MirCaptureAccess {
+                        root: 1,
+                        path: Vec::new(),
+                        access: CaptureAccess::Read,
+                    },
+                    MirCaptureAccess {
+                        root: 0,
+                        path: Vec::new(),
+                        access: CaptureAccess::Write,
+                    },
+                ],
+                param_arg_regs: Vec::new(),
+                receiver: None,
+                instantiated_args: Vec::new(),
+                spread: None,
+                result: None,
+            },
+            use_var(0, 1, UseMode::Copy),
+        ],
+    );
+    program
+        .declarations
+        .functions
+        .push(declaration("g", &[Ty::int()], Ty::int()));
+    lowers_like_mir(&program);
+}
+
+/// The refusal `lower-lit` makes of `program`, which must hold `expected`.
+fn refused(program: &MirProgram, expected: &str) {
+    let (mut ctx, module) = module(program);
+    let error = lower_lit(&mut ctx, module, &program.declarations).unwrap_err();
+    let message = error.disp(&ctx).to_string();
+    assert!(message.contains(expected), "`{expected}` not in {message}");
+}
+
+/// A place's step is R3370's, and a reference made of a place R3269's.
+#[test]
+fn places_and_references_are_refused_by_entry() {
+    let pair = Ty::new(TyKind::Tuple(vec![Ty::int(), Ty::int()]));
+    let mut element = MirPlace::root(0, Some(pair.clone()));
+    element.project(Proj::ConstIndex(0), Ty::int());
+    let stepped = slotted(
+        0,
+        &[("t", pair.clone())],
+        &[(0, Ty::int())],
+        vec![MirInstr::LoadPlace {
+            dest: Reg(0),
+            place: element,
+        }],
+    );
+    refused(&stepped, "R3370");
+    let made = slotted(
+        0,
+        &[("x", Ty::int())],
+        &[(0, Ty::int()), (1, borrowed_int())],
+        vec![
+            int(0, 1),
+            store(0, 0),
+            MirInstr::MakeRef {
+                dest: Reg(1),
+                place: MirPlace::root(0, Some(Ty::int())),
+            },
+        ],
+    );
+    refused(&made, "R3269");
+}

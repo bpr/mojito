@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `lower-lit`'s memory phase, upstream's `lowerLITTypes`, now runs on a
+  generator module after its op phase: each slot becomes a stack
+  allocation placed where MIR places it, each parameter an entry
+  argument, each access a load or store with its lifetime markers, and
+  each destroy, copy, and move a call or the value itself. Every body it
+  lowers exports to the text MIR's phase makes; a body holding a place's
+  step or a reference is refused until R3370 and R3269. MIR's phase moved
+  to `mojito-mir`, and no pipeline runs the dialects' copy yet (R3268).
 - `lower-lit`'s op phase, upstream's `lowerLITOps`, now runs on a
   generator module keeping its slots: the lifetime-only markers are
   erased, a consuming load through a pointer becomes a load through an
