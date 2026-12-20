@@ -1,8 +1,8 @@
 //! The canonicalization patterns of `lit.try`.
 //!
-//! Upstream's op declares none. MIR's pass drops a value a `try` carries and
+//! Upstream's op declares none. These drop a value a `try` carries and
 //! nothing reads, as one an `hlcf.loop` carries is dropped
-//! ([`crate::hlcf::canonicalizers`]), and these do the same.
+//! ([`crate::hlcf::canonicalizers`]).
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -14,7 +14,7 @@ use crate::rewriter::{
     remove_operands, remove_results, results, terminator, unused,
 };
 
-/// The patterns of `lit.try`, in the order MIR's `canonicalize` tries them.
+/// The patterns of `lit.try`, in the order `canonicalize` tries them.
 pub const TRY_PATTERNS: &[Pattern] = &[
     ("removed_unused_try_results", remove_unused_try_results),
     ("removed_unused_try_args", remove_unused_try_args),

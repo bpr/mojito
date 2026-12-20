@@ -29,9 +29,6 @@
 //!   block reads it later; with no elifs and an `else` region that cannot
 //!   fall through, it is `true`. `canonicalize` then folds what reads it.
 //!
-//! The walks are those of MIR's pass of the name, so the two leave the same
-//! program.
-//!
 //! [`fold_inlined_scopes`] is the first step alone, over the scopes an
 //! inliner before elaboration leaves: upstream's inliners fold each
 //! single-exit scope `inlineRegion` reports (`foldTrivialLoop`).
@@ -90,8 +87,8 @@ impl Pass for SimplifyCfPass {
 /// Fold into its block each loop of `function` labeled `inlined_cf_scope`
 /// whose one jump is the `break` ending it; returns whether one went.
 ///
-/// This is MIR's `fold_inlined_scopes`: `tryRemovingLoop` over the
-/// single-exit scopes a splice leaves alone.
+/// It is `tryRemovingLoop` over the single-exit scopes a splice leaves
+/// alone.
 pub fn fold_inlined_scopes(ctx: &mut Context, function: Ptr<Operation>) -> bool {
     let census = Census::of(ctx, function);
     census.remove_loops(ctx, function, true) > 0
@@ -107,7 +104,7 @@ fn simplify_cf(
 ) -> bool {
     let constants = |_: &Context, _: Value| None;
     // The rewriter numbers what it makes after every register the function
-    // holds before the removals, as MIR's pass never reuses a register.
+    // holds before the removals, so it never reuses a register.
     let mut rewriter =
         PatternRewriter::new(ctx, function, FoldAdaptor::new(types, callees, &constants));
     let census = Census::of(ctx, function);

@@ -4,12 +4,11 @@
 //! walk callees first has rewritten the calls in it.
 //!
 //! The view drops the operands those calls no longer pass and erases
-//! what only computed one, as MIR's `erase_forward_chains` erases each
-//! instruction, allocation, and region result nothing reads
-//! ([`Body::erase_forward_chains`]).
+//! what only computed one: each op, allocation, and region result nothing
+//! reads ([`Body::erase_forward_chains`]).
 //!
 //! [`erase_unread`] applies the same erasures to a whole function, a view
-//! dropping nothing, as MIR's inliner sweeps a caller after a splice.
+//! dropping nothing, as an inliner sweeps a caller after a splice.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -49,11 +48,11 @@ use mojito_mir::mir::{
 /// nothing reads that only computes its results, each allocation only
 /// stored to, and each `hlcf.if` or `hlcf.loop` result nothing reads, until
 /// none is left ([`Body::erase_forward_chains`] over a view dropping
-/// nothing), as MIR's `erase_removed_operands` sweeps a caller after a
-/// splice before elaboration: the compile-time arguments of a spliced call
-/// are attributes at the pin, so what computed only their values goes
-/// with the call. `destroy_indexes` are the index constants a destroy still
-/// reads ([`Body::destroy_indexes`]). Returns whether it erased one.
+/// nothing), as an inliner sweeps a caller after a splice before
+/// elaboration: the compile-time arguments of a spliced call are attributes
+/// at the pin, so what computed only their values goes with the call.
+/// `destroy_indexes` are the index constants a destroy still reads
+/// ([`Body::destroy_indexes`]). Returns whether it erased one.
 ///
 /// # Errors
 ///
@@ -179,9 +178,9 @@ pub struct Body<'b> {
     pub types: &'b TrivialTypes,
     /// The index constants a destroy reads: those an inliner's run minted
     /// for the destroys its binding folded
-    /// ([`crate::transforms::lifecycle_calls::is_destroy_index`]), which
-    /// MIR's transient `pointer.destroy` reads until the splice's
-    /// lifecycles are lowered. Outside that window nothing reads one.
+    /// ([`crate::transforms::lifecycle_calls::is_destroy_index`]), read
+    /// until the splice's lifecycles are lowered. Outside that window
+    /// nothing reads one.
     pub destroy_indexes: &'b HashSet<Ptr<Operation>>,
 }
 
@@ -202,23 +201,20 @@ impl Body<'_> {
         Ok(view)
     }
 
-    /// Erase in `view` each op only its dropped operands read, as MIR's
-    /// `erase_forward_chains` erases each instruction, allocation, and
-    /// region result nothing reads, until none is left.
+    /// Erase in `view` each op, allocation, and region result nothing reads
+    /// once its dropped operands are gone, until none is left.
     ///
     /// An op goes when it only computes its results ([`Self::erasable`])
     /// and nothing reads them; an allocation goes with its stores when
     /// nothing but a store into it or a lifetime marker names it; and an
     /// `hlcf.if` or `hlcf.loop` result nothing reads goes, taking its arms'
     /// yielded values or its breaks' carried ones with it, and goes with
-    /// none when no exit carries it, as from a loop no `break` leaves: MIR's
-    /// `prune_unread_results` and upstream's `RemoveUnusedLoopResults` drop
-    /// an unread result whatever its exits are. A `lit.try`'s error slot
-    /// reads its allocation, as MIR's `try` reads its error register; the
+    /// none when no exit carries it, as from a loop no `break` leaves:
+    /// upstream's `RemoveUnusedLoopResults` drops an unread result whatever
+    /// its exits are. A `lit.try`'s error slot reads its allocation; the
     /// function's own is read when a `lit.error_return`, which reads it
-    /// without an operand, stands in the body, as MIR's
-    /// `function_register_reads` counts it once per error return; and no
-    /// error slot goes by the store-only rule.
+    /// without an operand, stands in the body; and no error slot goes by
+    /// the store-only rule.
     pub fn erase_forward_chains(&self, view: &mut View) -> Result<()> {
         let ctx = self.ctx;
         let slots = error_slots(ctx, self.function);
@@ -418,13 +414,12 @@ impl Body<'_> {
             .map(|callee| (slots, &callee.declaration)))
     }
 
-    /// Whether `op` only computes its results, as MIR's
-    /// `erase_forward_chains` asks of an instruction: one that would be
-    /// trivially dead but a move or a variant's construction or copy, a
-    /// built-in operator over values with no destructor, which a division's
-    /// trap does not keep, and a copy that is its value's bits
+    /// Whether `op` only computes its results: one that would be trivially
+    /// dead but a move or a variant's construction or copy, a built-in
+    /// operator over values with no destructor, which a division's trap
+    /// does not keep, and a copy that is its value's bits
     /// ([`TrivialTypes::copy_is_identity`]). A destroy's index the view
-    /// holds ([`Self::destroy_indexes`]), which MIR's destroy reads, is not.
+    /// holds ([`Self::destroy_indexes`]), which a destroy reads, is not.
     fn erasable(&self, op: Ptr<Operation>) -> Result<bool> {
         let ctx = self.ctx;
         if self.destroy_indexes.contains(&op) {
@@ -437,7 +432,7 @@ impl Body<'_> {
             return self.types.copy_is_identity(ctx, copied);
         }
         // A move, and a variant's construction or copy, may run a
-        // constructor an instance decides, which MIR's view keeps.
+        // constructor an instance decides, so it stays.
         if Operation::is_op::<ValueMoveOp>(op, ctx)
             || Operation::is_op::<VariantCreateOp>(op, ctx)
             || Operation::is_op::<VariantCopyOp>(op, ctx)
@@ -464,8 +459,8 @@ impl Body<'_> {
     /// The argument, by slot, each value of the body holds as the body
     /// received it: its entry block argument among `arguments`, a pointer
     /// conversion or bitcast of one, or a load of the allocation it spills
-    /// into ([`Self::argument_spills`]), as MIR's `parameter_views` reads
-    /// the forwards upstream sees a self-recursive call pass back.
+    /// into ([`Self::argument_spills`]): the forwards upstream sees a
+    /// self-recursive call pass back.
     fn argument_views(&self, arguments: &[Value]) -> HashMap<Value, u32> {
         let ctx = self.ctx;
         let mut views: HashMap<Value, u32> = arguments

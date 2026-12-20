@@ -1,7 +1,7 @@
-//! Folds no case of `tests/mir_passes/canonicalize` spells, as no pass of
-//! MIR's folds a `kgen.source_loc` before its resolution: each one reports
-//! the constants MIR's `resolve_source_locations` folds it to, and folds in
-//! `canonicalize` once inlining added more frames than its count names.
+//! Folds no case of `tests/dialect_passes/canonicalize` spells: each
+//! `kgen.source_loc` reports the constants `resolve_source_locations` folds
+//! it to, and folds in `canonicalize` once inlining added more frames than
+//! its count names.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;

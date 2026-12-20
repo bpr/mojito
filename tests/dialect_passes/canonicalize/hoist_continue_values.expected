@@ -1,0 +1,30 @@
+builtin.module @main 
+{
+  ^block1v1():
+    kgen.func () [] [builtin_sym_name: builtin.identifier hoist_continue, mojito_symbol: builtin.string "hoist_continue", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.pointer <lit.struct <"Bool" []>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Bool" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"c", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block2v1(r6_v0: kgen.pointer <lit.struct <"Bool" []>, Known(0)>) !0:
+        r1_v1 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(0))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !1;
+        r3_v2 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !2;
+        hlcf.loop (r1_v1) [] []: <(kgen.simd <Known(1), Known(int)>) -> ()>
+        {
+          ^block3v1(r2_v3: kgen.simd <Known(1), Known(int)>) !3:
+            r0_v4 = pop.load (r6_v0) [] []: <(kgen.pointer <lit.struct <"Bool" []>, Known(0)>) -> (lit.struct <"Bool" []>)> !4;
+            r4_v5 = pop.add (r2_v3, r3_v2) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !5;
+            r8_v6 = mojito.field_get (r0_v4) [] [field: builtin.string "_mlir_value"]: <(lit.struct <"Bool" []>) -> (kgen.simd <Known(1), Known(bool)>)> !6;
+            r7_v7 = pop.select (r8_v6, r4_v5, r2_v3) [] []: <(kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !7;
+            hlcf.continue (r7_v7) [] []: <(kgen.simd <Known(1), Known(int)>) -> ()>
+        };
+        hlcf.return r1_v1
+    }
+}
+
+outlined_attributes:
+!0 = @[fused[?]], [builtin_given_names = builtin.given_names [r6]]
+!1 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r1]]
+!2 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r3]]
+!3 = @[fused[?]], [builtin_given_names = builtin.given_names [r2]]
+!4 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r0]]
+!5 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r4]]
+!6 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r8]]
+!7 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r7]]

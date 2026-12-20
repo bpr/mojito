@@ -1,8 +1,8 @@
 //! The call graph's strongly connected components, bottom-up.
 //!
 //! This is the walk upstream's inliners take over `CallGraphBase` with
-//! `llvm::scc_iterator`, shared by MIR's call-graph passes and the
-//! dialects' `automatic-inline` and `remove-unused-params`.
+//! `llvm::scc_iterator`, which the dialects' `automatic-inline` and
+//! `remove-unused-params` take.
 //!
 //! A node is a function by its row, and `edges[row]` lists the rows it
 //! names: by a call, or by a function value it makes, as upstream's
@@ -11,8 +11,8 @@
 //!
 //! The callees a pre-elaboration body names ([`followed_callees`],
 //! [`call_targets`], [`nested_bodies`], [`direct_callers`]) are read here
-//! for both copies of a call-graph pass, MIR's and the dialects', which
-//! reads them off the body each generator stands for.
+//! for a call-graph pass, which reads them off the body each generator
+//! stands for.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;

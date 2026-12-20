@@ -1,6 +1,6 @@
-//! What the inliner's splice decides of a call by its types alone, shared
-//! by MIR's splice and the dialects' `inlineRegion`
-//! (`transforms::inlining_utils`), so the two bind a callee's entry alike.
+//! What the inliner's splice decides of a call by its types alone, which
+//! the dialects' `inlineRegion` (`transforms::inlining_utils`) reads to
+//! bind a callee's entry.
 //!
 //! - [`entry_bindings`]: how each entry of the callee binds an operand of the
 //!   call, as MLIR's inliner maps each block argument to a call operand.

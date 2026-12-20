@@ -8,8 +8,8 @@
 //! the same uses.
 //!
 //! Over a module of `kgen.generator`s, before elaboration, the walk reads
-//! the module as the MIR program it stands for, through MIR's own walk
-//! (`mojito_mir::mir::symbol_liveness`): a generic body's calls resolve by
+//! the module as the MIR program it stands for, through the walk of
+//! `mojito_mir::mir::symbol_liveness`: a generic body's calls resolve by
 //! overload family and by type, so a live function keeps its family, its
 //! nested bodies, and the one it is nested in, and a live struct its
 //! methods.
@@ -56,7 +56,7 @@ pub const PASS_NAME: &str = "eliminate-dead-symbols";
 /// values' types, and its declaration name, and the copy constructor of
 /// every struct it may copy with no call naming it, and a live struct makes
 /// live every symbol its declaration names but its own members. Over
-/// `kgen.generator`s, liveness is MIR's generic walk's
+/// `kgen.generator`s, liveness is that of `symbol_liveness`'s generic walk
 /// ([`Resolution::Generic`]).
 #[derive(Debug, Default, Clone)]
 pub struct EliminateDeadSymbolsPass {
@@ -189,8 +189,8 @@ fn has_generators(ctx: &Context, module: ModuleOp) -> bool {
 }
 
 /// Erase each function op and struct of the module of generators `module`
-/// that MIR's generic walk finds dead, and each live struct's member table
-/// entry for a dead function; returns whether it erased one.
+/// that `symbol_liveness`'s generic walk finds dead, and each live struct's
+/// member table entry for a dead function; returns whether it erased one.
 fn eliminate_dead_generators(
     ctx: &mut Context,
     module: ModuleOp,

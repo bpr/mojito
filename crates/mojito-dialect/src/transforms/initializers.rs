@@ -4,11 +4,10 @@
 //!
 //! Upstream folds the witness wherever substitution closes it. Before
 //! elaboration that is `inlineGeneratorCall`'s instance, which
-//! `inline-parametric` builds ([`construct_initializers`], MIR's
-//! `construct_type_parameters` over ops); the elaborator folds an
-//! instance's through its specializer, reading each call as
-//! [`fold_site`] does. The construction is MIR's rule
-//! (`mojito_mir::mir::construct_initializer`): a scalar's zero, the
+//! `inline-parametric` builds ([`construct_initializers`]); the elaborator
+//! folds an instance's through its specializer, reading each call as
+//! [`fold_site`] does. The construction is that of
+//! `mojito_mir::mir::construct_initializer`: a scalar's zero, the
 //! `kgen.call` of the member the conformance records, or a value copy,
 //! reading an addressed source first, imported in the call's place.
 
@@ -109,15 +108,15 @@ pub fn call_arguments(ctx: &Context, call: CallParamOp) -> Vec<Value> {
 }
 
 /// Fold each initializer witness call `types` closes into its type's
-/// construction, as MIR's `construct_type_parameters` folds an instance's.
+/// construction.
 ///
-/// The calls are those of the instance `instance`, of the generator
-/// `name`, in MIR's order. Each construction is imported before its call at the call's location,
-/// the value standing for the call's result keeping its span, and the call
-/// is erased. The read of an addressed `copy=` source is named after the
-/// register `next` counts, which it advances. Returns `false`, leaving the
-/// instance part-folded, when a closed type cannot be constructed, which
-/// keeps MIR's call.
+/// The calls are those of the instance `instance`, of the generator `name`,
+/// in MIR's order. Each construction is imported before its call at the
+/// call's location, the value standing for the call's result keeping its
+/// span, and the call is erased. The read of an addressed `copy=` source is
+/// named after the register `next` counts, which it advances. Returns
+/// `false`, leaving the instance part-folded, when a closed type cannot be
+/// constructed, which keeps the call.
 ///
 /// # Errors
 ///

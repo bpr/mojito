@@ -2,7 +2,7 @@
 //! (`Canonicalizer.cpp`), all of them over an `hlcf.if` without elifs.
 //!
 //! `IndexifyComparison`, `InvertComparison`, and `SimplifyCompareSelect` are
-//! not ported, in MIR's pass either (R3300).
+//! not ported (R3300).
 //!
 //! A `pop.select` holds only a register-passable trivial value, as upstream's
 //! SSA values are, and takes its condition as `!kgen.scalar<bool>`, which the

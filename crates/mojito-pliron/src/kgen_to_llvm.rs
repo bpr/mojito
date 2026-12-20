@@ -101,12 +101,11 @@ use pliron::op::Op;
 use pliron::pass::{AnalysisManager, NestedOpsPass, OpGuard, OpPass, Pass, Passes};
 use pliron_llvm::ops::FuncOp;
 
-use mojito_analysis::analysis::ConcretePipeline;
 use mojito_dialect::dialect_legality::{DialectLegalityErr, LegalityCheckPass};
 use mojito_dialect::location::{Locate, location_span};
 use mojito_dialect::lowering_detail::place_for_lowering;
 use mojito_dialect::reconcile_unrealized_casts::{self, ReconcileUnrealizedCastsPass};
-use mojito_dialect::transforms::finish::{FinishError, FinishPlan, finish_concrete, timed};
+use mojito_dialect::transforms::finish::{FinishError, finish_concrete, timed};
 use mojito_dialect::transforms::translation_check::Untranslatable;
 use mojito_native::native::target::NativeTarget;
 
@@ -216,7 +215,7 @@ pub fn on_each_function(pass: impl Pass + 'static) -> NestedOpsPass {
 /// sites by `staged.locate`. Then the passes run as the dialects' driver
 /// runs them ([`finish_concrete`]): the elaborator's symbol passes, the
 /// pipeline's body passes after `lower-memory`, which has nothing to do on
-/// the elaborator's ops ([`ConcretePipeline::final_body_passes`]), its
+/// the elaborator's ops ([`mojito_dialect::transforms::finish::ConcretePipeline::final_body_passes`]), its
 /// symbol passes, and the optimizing pipeline's `check-llvm-translation`.
 ///
 /// # Errors
@@ -240,15 +239,7 @@ pub fn finish_staged(
         place_for_lowering(ctx, module, locate, staged.locate)
     })
     .map_err(|error| refusal(ctx, error))?;
-    let plan = FinishPlan {
-        body: staged
-            .pipeline
-            .final_body_passes()
-            .iter()
-            .map(mojito_analysis::analysis::Pass::name)
-            .collect(),
-        optimizing: staged.pipeline == ConcretePipeline::Optimizing,
-    };
+    let plan = staged.pipeline.plan();
     finish_concrete(ctx, module, &plan, &roots).map_err(|error| match error {
         FinishError::Unheld(name) => {
             unsupported(&format!("`{name}`, a final pass the dialects do not hold"))

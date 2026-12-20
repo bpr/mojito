@@ -1,10 +1,9 @@
 //! What the inliners' price of a callee decides from a type, a constant,
 //! or a count: upstream's `getNumOperations`, calibrated against the pin.
 //!
-//! Both copies of the price, MIR's (`mojito_analysis`'s `inline_cost`) and
-//! the dialects' (`transforms::inline_cost` over a `kgen.func` or a
-//! `kgen.generator`), walk their own body form and ask these the same
-//! questions, so a callee costs the same on either.
+//! The dialects' price (`transforms::inline_cost` over a `kgen.func` or a
+//! `kgen.generator`) walks its body and asks these questions of each op's
+//! types and constants.
 
 use super::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor};
 use super::{Const, FreshSplice, MirParamArg, Proj, Signature};

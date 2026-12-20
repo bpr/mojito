@@ -5,8 +5,7 @@
 //! arguments nothing uses, and its calls the operands for them.
 //!
 //! One survey of the call graph decides every argument (upstream's
-//! `surveyFunction`), as MIR's pass of the name does, which says where the
-//! two leave upstream's:
+//! `surveyFunction`), which reads a value's uses so:
 //!
 //! - an op that is not pure ([`Effects::speculatable`] of its
 //!   [`op_effects`]), or a terminator, uses what it reads;

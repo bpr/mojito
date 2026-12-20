@@ -19,8 +19,8 @@
 //!   ([`spill_copied_value`]);
 //! - a site whose member runs no code is the value itself ([`forward`]);
 //! - a `kgen.call_param` of `Deinitable.__deinit__`'s witness, upstream's
-//!   destructor call through a bound, mints the index constant MIR's fold
-//!   gives its destroy ([`fold_destroy_witness`]), then is its destructor's
+//!   destructor call through a bound, mints the index constant its folded
+//!   destroy reads ([`fold_destroy_witness`]), then is its destructor's
 //!   `kgen.call` on the reference or on the element read through it, or
 //!   `none`, as upstream's `concretizeCallee` makes it the member's call
 //!   ([`lower_destroy`]).
@@ -129,9 +129,9 @@ pub fn destroy_witness(ctx: &Context, op: Ptr<Operation>) -> Option<CallParamOp>
     })
 }
 
-/// Mint, right before the destroy witness call `call`, the `Int` 0 that
-/// MIR's `fold_destroy_witnesses` gives the destroy it folds the call to as
-/// its index, its register's span the call result's.
+/// Mint, right before the destroy witness call `call`, the `Int` 0 the
+/// destroy it folds to reads as its index, its register's span the call
+/// result's.
 ///
 /// # Errors
 ///
@@ -159,12 +159,11 @@ pub fn fold_destroy_witness(
 /// Whether `op` is the index constant [`fold_destroy_witness`] minted for
 /// the destroy witness call at a closed type right after it.
 ///
-/// It is the `Int` 0 MIR's folded `pointer.destroy` reads as its index
-/// between the inliner's binding and `name_spliced_lifecycles`, so only
-/// the inliner's sweep, over the constants its own run minted, counts it
-/// as read. Outside that window nothing reads it, as MIR's `call.param`
-/// reads none, and the constant left once the destroy is lowered is dead
-/// (R3142).
+/// It is the `Int` 0 the folded destroy reads as its index between the
+/// inliner's binding and `name_spliced_lifecycles`, so only the inliner's
+/// sweep, over the constants its own run minted, counts it as read.
+/// Outside that window nothing reads it, and the constant left once the
+/// destroy is lowered is dead (R3142).
 ///
 /// # Errors
 ///

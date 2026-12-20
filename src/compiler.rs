@@ -1,11 +1,11 @@
 //! The authoritative whole-program compiler pipeline.
 
-use crate::analysis::ConcretePipeline;
 use crate::backend::BackendKind;
 use crate::checked::CheckedProgram;
 use crate::checker::{CheckContext, InstalledInterfaces};
 use crate::comptime::{ComptimeError, elaborate_prepared, prepare_importing};
 use crate::ct::CtValue;
+use crate::dialect::transforms::finish::ConcretePipeline;
 use crate::error::{OwnershipError, ParseError, TypeError};
 use crate::mir::MirProgram;
 use crate::mir::text::disassemble;
@@ -417,7 +417,7 @@ impl CompiledProgram {
             exports: &self.exports,
             package: self.package.as_deref().map(|package| PackageInputs {
                 bodies: &package.bodies,
-                successors: &crate::analysis::package_successors,
+                successors: &crate::dialect::transforms::pre_elaboration::package_successors,
                 locate: &crate::locations::package_locate,
             }),
         };
@@ -1173,17 +1173,10 @@ pub fn finish_elaborated(
     locate: &Placing<'_>,
 ) -> Result<(), MonoError> {
     use crate::dialect::lowering_detail::place_for_interpreter;
-    use crate::dialect::transforms::finish::{FinishError, FinishPlan, finish_concrete};
+    use crate::dialect::transforms::finish::{FinishError, finish_concrete};
     use crate::dialect::transforms::translation_check::Untranslatable;
 
-    let plan = FinishPlan {
-        body: pipeline
-            .final_body_passes()
-            .iter()
-            .map(crate::analysis::Pass::name)
-            .collect(),
-        optimizing: pipeline == ConcretePipeline::Optimizing,
-    };
+    let plan = pipeline.plan();
     let _passes = timing::span("post_elaboration");
     place_for_interpreter(ctx, module, locate, locate).map_err(|error| refusal(error.disp(ctx)))?;
     finish_concrete(ctx, module, &plan, roots).map_err(|error| match error {

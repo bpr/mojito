@@ -1,9 +1,9 @@
 //! The walk that applies the patterns of the region ops.
 //!
 //! MLIR's greedy driver takes an op off a worklist and tries its patterns by
-//! benefit. This walk tries them in MIR's order, over each block's ops
+//! benefit. This walk tries them in a fixed order, over each block's ops
 //! innermost regions first, and again until a whole walk changes nothing, so
-//! the two copies of the pass make the same registers in the same order.
+//! every run makes the same registers in the same order.
 
 use std::collections::BTreeMap;
 

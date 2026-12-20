@@ -5,8 +5,8 @@
 //! - **The walk** is the call graph's strongly connected components
 //!   bottom-up (`mojito_mir::mir::call_graph`), along the calls of a
 //!   generator that has a parameter a call may pass on
-//!   ([`has_parameters`]), as MIR's copy walks it. A callee on a cycle has
-//!   no removals a caller reads, as upstream's walk reads none.
+//!   ([`has_parameters`]). A callee on a cycle has no removals a caller
+//!   reads, as upstream's walk reads none.
 //! - **Each generator** records on its `mojito.body` the arguments its body
 //!   never uses (upstream's `identifyUnusedArguments`,
 //!   [`identify_unused_arguments`]), and the compile-time parameters its
@@ -21,26 +21,23 @@
 //!   stays, every argument included, for a function value or any other use,
 //!   until `eliminate-dead-symbols` finds nothing names it.
 //!
-//! The driver's census closures are MIR's: a callee's parameter removals
-//! are read only for the callees the body calls or whose lifecycle member
-//! it runs, and a nested or lifted body's for those it names, a nested body
-//! a closure or function value names reading every binder when it removed
-//! an argument. Which callees those are is read off the body each
-//! generator stands for ([`export_body`]), as the census reads each op as
-//! the MIR instruction it stands for.
+//! The driver's census closures read a callee's parameter removals only for the
+//! callees the body calls or whose lifecycle member it runs, and a nested or
+//! lifted body's for those it names, a nested body a closure or function value
+//! names reading every binder when it removed an argument. Which callees those
+//! are is read off the body each generator stands for ([`export_body`]), as the
+//! census reads each op as the MIR instruction it stands for.
 //!
-//! The module's own generators alone are walked, but before each one's
-//! run, the module initializer's included, each direct call of a package
-//! callee whose own run of the pass removed an argument is rewritten to
-//! call the package's clone ([`PackageSeam`]), as upstream rewrites a
-//! program's call of a package's `ignores` to `ignores_REMOVED_ARG`, reading
-//! the callee's removals as its own finish staged them. A module holding
-//! the one package body a finish runs the pipeline over
-//! ([`SeamCaller::PackageBody`]) reads its package callees' removals in its
-//! census too, as MIR's package seam does, and its clone is handed over
-//! rather than kept ([`RemoveUnusedParamsRun::seed`]): the package
-//! registers its declaration, and the clone is finished from the next pass
-//! on first use.
+//! The module's own generators alone are walked, but before each one's run, the
+//! module initializer's included, each direct call of a package callee whose
+//! own run of the pass removed an argument is rewritten to call the package's
+//! clone ([`PackageSeam`]), as upstream rewrites a program's call of a
+//! package's `ignores` to `ignores_REMOVED_ARG`, reading the callee's removals
+//! as its own finish staged them. A module holding the one package body a
+//! finish runs the pipeline over ([`SeamCaller::PackageBody`]) reads its
+//! package callees' removals in its census too, and its clone is handed over
+//! rather than kept ([`RemoveUnusedParamsRun::seed`]): the package registers
+//! its declaration, and the clone is finished from the next pass on first use.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -109,8 +106,8 @@ pub struct RemoveUnusedParamsPass {
 impl RemoveUnusedParamsPass {
     /// The pass reading `declarations`, the program's and its imported
     /// package's, which the module's own ops do not hold all of: a call of
-    /// a package function is read by the function's declaration, as MIR's
-    /// pass reads it, and the package the module links resolves to the one
+    /// a package function is read by the function's declaration, and the
+    /// package the module links resolves to the one
     /// `declarations` import. The default reads the module's alone, and
     /// refuses a module that links a package.
     pub const fn reading(declarations: MirDeclarations) -> Self {
@@ -149,12 +146,11 @@ impl Pass for RemoveUnusedParamsPass {
 pub struct RemoveUnusedParamsRun {
     /// Whether it changed the module.
     pub changed: bool,
-    /// The clone without its unused arguments of the package body the
-    /// module holds, as the run that first removed one of its arguments
-    /// made it ([`SeamCaller::PackageBody`]), MIR's `package_clone`: its
-    /// declaration registered with the package, and its body, which the
-    /// rest of the pipeline finishes from the next index, not kept in the
-    /// module.
+    /// The clone without its unused arguments of the package body the module
+    /// holds, as the run that first removed one of its arguments made it
+    /// ([`SeamCaller::PackageBody`]): its declaration registered with the
+    /// package, and its body, which the rest of the pipeline finishes from the
+    /// next index, not kept in the module.
     pub seed: Option<MirFunction>,
 }
 
@@ -163,15 +159,14 @@ pub struct RemoveUnusedParamsRun {
 /// It reads `declarations` when given and the module's own otherwise, and
 /// the removals of each package callee across `package`, when given: at a
 /// program's seam only those a direct call's rewrite to the callee's clone
-/// reads, and in a package body's finish those its census reads too, as
-/// MIR's package seam reads them.
+/// reads, and in a package body's finish those its census reads too.
 ///
 /// # Errors
 ///
 /// A body or declaration that does not export, a census that refuses a
 /// generator, and a call whose rewrite to a clone this port does not
-/// make: one of a member that keeps its receiver where MIR then names the
-/// member's call (`call_resolved_methods`).
+/// make: one of a member that keeps its receiver, where the member's call
+/// is named later (`call_resolved_methods`).
 pub fn remove_unused_params(
     ctx: &mut Context,
     module: ModuleOp,
@@ -263,8 +258,7 @@ impl<'a> Walk<'a> {
     /// Rewrite each direct call of a package callee in the function at
     /// `row`, the module initializer included, to call the clone without
     /// the arguments its own run removed ([`PackageCallees::clone_removals`]),
-    /// as MIR's `CallGraphWalk::rewrite_package_calls` does before the
-    /// function's run; returns whether it rewrote one.
+    /// before the function's run; returns whether it rewrote one.
     ///
     /// The clone's declaration is the one the package registered when its
     /// finish made it.
@@ -326,8 +320,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Record the unused arguments and unread parameters of the function
-    /// at `row`, the module initializer aside, as MIR's
-    /// `remove_unused_params` records them; returns whether its record
+    /// at `row`, the module initializer aside; returns whether its record
     /// changed.
     fn run(&self, ctx: &Context, row: usize) -> Result<bool> {
         let (name, op) = self.functions[row].clone();
@@ -491,8 +484,8 @@ impl<'a> Walk<'a> {
     /// Add the clone of the function at `row` without the arguments its
     /// run removed, unless the module holds it, and rewrite every direct
     /// call of the function in each body that called it when the walk
-    /// began, and in its own, to call the clone ([`retarget_calls`]), as
-    /// MIR's `clone_generator` does; returns whether it changed the module.
+    /// began, and in its own, to call the clone ([`retarget_calls`]);
+    /// returns whether it changed the module.
     ///
     /// The clone takes the record the run made of the generator, its
     /// removed parameters and the callee removals they relied on, and
@@ -562,11 +555,11 @@ impl<'a> Walk<'a> {
         Ok(changed)
     }
 
-    /// Add the clone of the package body at `row` without the arguments its
-    /// run removed, as MIR's `package_clone` does: register its declaration
-    /// with the package, rewrite the body's own direct calls of itself to
-    /// call the clone ([`retarget_calls`]), and give the clone's body, which
-    /// the module does not keep; `None` when the run removed no argument.
+    /// Add the clone of the package body at `row` without the arguments its run
+    /// removed: register its declaration with the package, rewrite the body's
+    /// own direct calls of itself to call the clone ([`retarget_calls`]), and
+    /// give the clone's body, which the module does not keep; `None` when the
+    /// run removed no argument.
     fn package_clone(&self, ctx: &mut Context, row: usize) -> Result<Option<MirFunction>> {
         let (name, op) = self.functions[row].clone();
         let (slots, _) = body_removals(ctx, op);
@@ -603,11 +596,11 @@ impl<'a> Walk<'a> {
         Ok(Some(seed))
     }
 
-    /// Whether every direct call of `name` names its clone without its
-    /// unused arguments, as MIR's `Callees::cloned` answers: at a program's
-    /// seam when the module holds the clone, and in a package body's finish
-    /// for the body once its finish made its clone, and for a package
-    /// callee whose calls [`Self::rewrite_package_calls`] rewrites.
+    /// Whether every direct call of `name` names its clone without its unused
+    /// arguments: at a program's seam when the module holds the clone, and in a
+    /// package body's finish for the body once its finish made its clone, and
+    /// for a package callee whose calls [`Self::rewrite_package_calls`]
+    /// rewrites.
     fn cloned(&self, name: &str) -> bool {
         match self.package.caller() {
             SeamCaller::Program => self.rows.contains_key(&removed_argument_symbol(name)),
@@ -622,11 +615,10 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The removed arguments and parameters of the callee `name` as its
-    /// run left them, as MIR's `Callees::unit_removals` answers: at a
-    /// program's seam a function the module holds, when the pass follows it
-    /// and it lies on no cycle of followed calls; in a package body's
-    /// finish a package callee as its own run of the pass at this index
+    /// The removed arguments and parameters of the callee `name` as its run
+    /// left them: at a program's seam a function the module holds, when the
+    /// pass follows it and it lies on no cycle of followed calls; in a package
+    /// body's finish a package callee as its own run of the pass at this index
     /// left it ([`PackageCallees::staged_removals`]), never the body being
     /// finished.
     fn unit_removals(&self, ctx: &Context, name: &str) -> Option<(Vec<u32>, Vec<ParamId>)> {
@@ -646,9 +638,8 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// What a body names that the census reads through, as MIR's
-/// `remove_unused_params` reads it off the body without its removed
-/// arguments.
+/// What a body names that the census reads through, read off the body
+/// without its removed arguments.
 struct BodyReads {
     /// The callee of each call and witness call, and each declared
     /// lifecycle member a drop, copy, or move runs.
@@ -709,9 +700,8 @@ enum Rewrite {
 
 /// Rewrite each direct call of `target`'s function in the body of
 /// `caller`, the function op `function`, to call its clone and pass no
-/// operand for the removed arguments, erasing what only computed one, as
-/// MIR's `rewrite_removed_argument_calls` does; returns whether it
-/// rewrote one.
+/// operand for the removed arguments, erasing what only computed one;
+/// returns whether it rewrote one.
 ///
 /// A resolved method call or operator whose callee removed its receiver
 /// becomes a `kgen.call` of the clone spelling the receiver's type, which
@@ -960,9 +950,9 @@ fn rewrite_call(
 
 /// Put the `kgen.call` of `target`'s clone in place of `op`, a resolved
 /// `mojito.call_method` or `mojito.operator_call` whose callee removed its
-/// receiver, over the arguments at `kept`, spelling `receiver`, as MIR's
-/// rewrite makes the method call a `call` whose spelled receiver names the
-/// struct parameters the clone binds.
+/// receiver, over the arguments at `kept`, spelling `receiver`: the
+/// `kgen.call`'s spelled receiver names the struct parameters the clone
+/// binds.
 fn static_call(
     ctx: &mut Context,
     op: Ptr<Operation>,
@@ -1051,8 +1041,7 @@ fn shifted_spread(spread: &OptionalNumber, dropped: &[usize]) -> OptionalNumber 
 /// Retarget the removals the body of `function` relied on of the generator
 /// `name` to its clone `clone`, whose calls replaced the generator's: its
 /// removed parameters join the clone's entry, and its removed arguments,
-/// which no call passes any more, leave, as MIR's `retarget_removals`
-/// does.
+/// which no call passes any more, leave.
 fn retarget_removals(ctx: &Context, function: Ptr<Operation>, name: &str, clone: &str) {
     let mut op = function.deref_mut(ctx);
     let Some(mut body) = op
@@ -1093,9 +1082,9 @@ fn retarget_removals(ctx: &Context, function: Ptr<Operation>, name: &str, clone:
 }
 
 /// Add to the back of `module` the clone of the generator `op` without the
-/// arguments at `slots`, carrying `signature` and `extra`, as MIR's
-/// `removed_argument_clone` makes it: each argument's dead spill goes with
-/// it, and its record removes no argument and relies on no callee's.
+/// arguments at `slots`, carrying `signature` and `extra`: each argument's
+/// dead spill goes with it, and its record removes no argument and relies
+/// on no callee's.
 fn make_clone(
     ctx: &mut Context,
     module: ModuleOp,

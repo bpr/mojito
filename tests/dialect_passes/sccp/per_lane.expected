@@ -1,0 +1,118 @@
+builtin.module @main 
+{
+  ^block1v1():
+    kgen.func () [] [builtin_sym_name: builtin.identifier int_lanes, mojito_symbol: builtin.string "int_lanes", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(4), Known(uint8)>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(4), Known(uint8)>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block2v1():
+        r6_v0 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(uint8)> | Constant(Simd<uint8 [Int("44")]>)>]: <() -> (kgen.simd <Known(1), Known(uint8)>)> !0;
+        r7_v1 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(uint8)> | Constant(Simd<uint8 [Int("255")]>)>]: <() -> (kgen.simd <Known(1), Known(uint8)>)> !1;
+        r8_v2 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(uint8)> | Constant(Simd<uint8 [Int("2")]>)>]: <() -> (kgen.simd <Known(1), Known(uint8)>)> !2;
+        r9_v3 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(uint8)> | Constant(Simd<uint8 [Int("3")]>)>]: <() -> (kgen.simd <Known(1), Known(uint8)>)> !3;
+        r10_v4 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(4), Known(uint8)> | Constant(Simd<uint8 [Int("44"), Int("44"), Int("44"), Int("44")]>)>]: <() -> (kgen.simd <Known(4), Known(uint8)>)> !4;
+        r0_v5 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("300"))>)]> | Constant(IntLiteral("300"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("300"))>)]>)> !5;
+        r1_v6 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]> | Constant(IntLiteral("1"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>)> !6;
+        r2_v7 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("-1"))>)]> | Constant(IntLiteral("-1"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("-1"))>)]>)> !7;
+        r3_v8 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !8;
+        r4_v9 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("3"))>)]> | Constant(IntLiteral("3"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("3"))>)]>)> !9;
+        r11_v10 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !10;
+        r12_v11 = pop.simd_insertelement (r10_v4, r7_v1, r11_v10) [] []: <(kgen.simd <Known(4), Known(uint8)>, kgen.simd <Known(1), Known(uint8)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(uint8)>)> !11;
+        r13_v12 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !12;
+        r14_v13 = pop.simd_insertelement (r12_v11, r8_v2, r13_v12) [] []: <(kgen.simd <Known(4), Known(uint8)>, kgen.simd <Known(1), Known(uint8)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(uint8)>)> !13;
+        r15_v14 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(3))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !14;
+        r5_v15 = pop.simd_insertelement (r14_v13, r9_v3, r15_v14) [] []: <(kgen.simd <Known(4), Known(uint8)>, kgen.simd <Known(1), Known(uint8)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(uint8)>)> !15;
+        hlcf.return r5_v15
+    };
+    kgen.func () [] [builtin_sym_name: builtin.identifier float_lanes, mojito_symbol: builtin.string "float_lanes", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(2), Known(float32)>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(2), Known(float32)>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block3v1():
+        r3_v16 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(float32)> | Constant(Simd<float32 [Float(4591870180174331904)]>)>]: <() -> (kgen.simd <Known(1), Known(float32)>)> !16;
+        r4_v17 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(float32)> | Constant(Simd<float32 [Float(4607182418800017408)]>)>]: <() -> (kgen.simd <Known(1), Known(float32)>)> !17;
+        r5_v18 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(2), Known(float32)> | Constant(Simd<float32 [Float(4591870180174331904), Float(4591870180174331904)]>)>]: <() -> (kgen.simd <Known(2), Known(float32)>)> !18;
+        r0_v19 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"FloatLiteral" [Val(<pop.float_literal  | Constant(PopFloatLiteral("1/10"))>)]> | Constant(FloatLiteral("1/10"))>]: <() -> (lit.struct <"FloatLiteral" [Val(<pop.float_literal  | Constant(PopFloatLiteral("1/10"))>)]>)> !19;
+        r1_v20 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]> | Constant(IntLiteral("1"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>)> !20;
+        r6_v21 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !21;
+        r2_v22 = pop.simd_insertelement (r5_v18, r4_v17, r6_v21) [] []: <(kgen.simd <Known(2), Known(float32)>, kgen.simd <Known(1), Known(float32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(2), Known(float32)>)> !22;
+        hlcf.return r2_v22
+    };
+    kgen.func () [] [builtin_sym_name: builtin.identifier mask_lanes, mojito_symbol: builtin.string "mask_lanes", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(2), Known(bool)>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(2), Known(bool)>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block4v1():
+        r3_v23 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(2), Known(bool)> | Constant(Simd<bool [Bool(true), Bool(true)]>)>]: <() -> (kgen.simd <Known(2), Known(bool)>)> !23;
+        r0_v24 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(bool)> | Constant(Simd<bool [Bool(true)]>)>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !24;
+        r1_v25 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(bool)> | Constant(Simd<bool [Bool(false)]>)>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !25;
+        r4_v26 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !26;
+        r2_v27 = pop.simd_insertelement (r3_v23, r1_v25, r4_v26) [] []: <(kgen.simd <Known(2), Known(bool)>, kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(2), Known(bool)>)> !27;
+        hlcf.return r2_v27
+    };
+    kgen.func () [] [builtin_sym_name: builtin.identifier lanes_sum, mojito_symbol: builtin.string "lanes_sum", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(4), Known(int32)>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(4), Known(int32)>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block5v1():
+        r7_v28 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int32)> | Constant(Simd<int32 [Int("1")]>)>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !28;
+        r8_v29 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int32)> | Constant(Simd<int32 [Int("2")]>)>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !29;
+        r9_v30 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int32)> | Constant(Simd<int32 [Int("3")]>)>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !30;
+        r10_v31 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int32)> | Constant(Simd<int32 [Int("4")]>)>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !31;
+        r12_v32 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(4), Known(int32)> | Constant(Simd<int32 [Int("1"), Int("1"), Int("1"), Int("1")]>)>]: <() -> (kgen.simd <Known(4), Known(int32)>)> !32;
+        r11_v33 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(4), Known(int32)> | Constant(Simd<int32 [Int("2"), Int("2"), Int("2"), Int("2")]>)>]: <() -> (kgen.simd <Known(4), Known(int32)>)> !33;
+        r0_v34 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]> | Constant(IntLiteral("1"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>)> !34;
+        r1_v35 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !35;
+        r2_v36 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("3"))>)]> | Constant(IntLiteral("3"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("3"))>)]>)> !36;
+        r3_v37 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("4"))>)]> | Constant(IntLiteral("4"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("4"))>)]>)> !37;
+        r13_v38 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !38;
+        r14_v39 = pop.simd_insertelement (r12_v32, r8_v29, r13_v38) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !39;
+        r15_v40 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !40;
+        r16_v41 = pop.simd_insertelement (r14_v39, r9_v30, r15_v40) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !41;
+        r17_v42 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(3))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !42;
+        r4_v43 = pop.simd_insertelement (r16_v41, r10_v31, r17_v42) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !43;
+        r5_v44 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !44;
+        r6_v45 = pop.add (r4_v43, r11_v33) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !45;
+        hlcf.return r6_v45
+    }
+}
+
+outlined_attributes:
+!0 = @[fused[?, fused<mojito.span <73, 76, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r6]]
+!1 = @[fused[?, fused<mojito.span <78, 80, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r7]]
+!2 = @[fused[?, fused<mojito.span <82, 83, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r8]]
+!3 = @[fused[?, fused<mojito.span <85, 86, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r9]]
+!4 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r10]]
+!5 = @[fused[?, fused<mojito.span <73, 76, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r0]]
+!6 = @[fused[?, fused<mojito.span <79, 80, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]
+!7 = @[fused[?, fused<mojito.span <78, 80, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r2]]
+!8 = @[fused[?, fused<mojito.span <82, 83, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r3]]
+!9 = @[fused[?, fused<mojito.span <85, 86, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r4]]
+!10 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r11]]
+!11 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r12]]
+!12 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r13]]
+!13 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r14]]
+!14 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r15]]
+!15 = @[fused[?, fused<mojito.span <52, 87, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r5]]
+!16 = @[fused[?, fused<mojito.span <168, 171, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r3]]
+!17 = @[fused[?, fused<mojito.span <173, 174, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r4]]
+!18 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r5]]
+!19 = @[fused[?, fused<mojito.span <168, 171, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r0]]
+!20 = @[fused[?, fused<mojito.span <173, 174, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]
+!21 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r6]]
+!22 = @[fused[?, fused<mojito.span <145, 175, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r2]]
+!23 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r3]]
+!24 = @[fused[?, fused<mojito.span <249, 253, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r0]]
+!25 = @[fused[?, fused<mojito.span <255, 260, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]
+!26 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r4]]
+!27 = @[fused[?, fused<mojito.span <229, 261, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r2]]
+!28 = @[fused[?, fused<mojito.span <336, 337, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r7]]
+!29 = @[fused[?, fused<mojito.span <339, 340, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r8]]
+!30 = @[fused[?, fused<mojito.span <342, 343, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r9]]
+!31 = @[fused[?, fused<mojito.span <345, 346, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r10]]
+!32 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r12]]
+!33 = @[fused[?, fused<mojito.span <350, 351, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r11]]
+!34 = @[fused[?, fused<mojito.span <336, 337, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r0]]
+!35 = @[fused[?, fused<mojito.span <339, 340, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]
+!36 = @[fused[?, fused<mojito.span <342, 343, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r2]]
+!37 = @[fused[?, fused<mojito.span <345, 346, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r3]]
+!38 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r13]]
+!39 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r14]]
+!40 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r15]]
+!41 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r16]]
+!42 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r17]]
+!43 = @[fused[?, fused<mojito.span <315, 347, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r4]]
+!44 = @[fused[?, fused<mojito.span <350, 351, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r5]]
+!45 = @[fused[?, fused<mojito.span <315, 351, Absent>>["cases.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r6]]

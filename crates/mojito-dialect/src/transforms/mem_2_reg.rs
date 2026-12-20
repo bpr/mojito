@@ -5,10 +5,10 @@
 //! An allocation is promoted when every user is a `pop.load` through it, a
 //! `pop.store` through it of a value other than its address, or a lifetime
 //! marker, none across an op that is no control-flow node (`canPromote`,
-//! [`user_crosses_function_cfg`]). As MIR's pass, it also asks that each
-//! load and stored value be of the allocation's type, origins aside, and
-//! that no error slot be the allocation, since `mojito.body` and
-//! `lit.try` name theirs by register.
+//! [`user_crosses_function_cfg`]). It also asks that each load and stored
+//! value be of the allocation's type, origins aside, and that no error slot
+//! be the allocation, since `mojito.body` and `lit.try` name theirs by
+//! register.
 //!
 //! The walk is upstream's `processRegion`: an allocation holds nothing
 //! after it; a store binds its current value; a load's every use reads that
@@ -20,8 +20,7 @@
 //! such a region itself (`insertVariants`), and a result, all found from
 //! the function's [`CfgAnalysis`].
 //!
-//! The init operands are made before a region's arguments, as MIR's pass
-//! makes them, so the two name the values they make alike. A lifetime
+//! The init operands are made before a region's arguments. A lifetime
 //! marker loses each promoted allocation, and one left naming none stays
 //! for `canonicalize`, as upstream's does.
 

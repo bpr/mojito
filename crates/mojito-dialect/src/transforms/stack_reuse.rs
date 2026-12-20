@@ -39,9 +39,9 @@
 //! `mojito_mir::mir::read_only_memory` admits, stored through the own
 //! address of a tracked allocation that nothing else stores through, makes
 //! that allocation a `pop.global_constant` of the constant, and the store
-//! and the allocation's lifetime markers go. As MIR's pass, the global
-//! takes the allocation's place and its value's name, and a store through a
-//! view counts as a store too, since it would write the read-only global.
+//! and the allocation's lifetime markers go. The global takes the
+//! allocation's place and its value's name, and a store through a view
+//! counts as a store too, since it would write the read-only global.
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
@@ -298,7 +298,7 @@ struct Allocation {
 struct Analysis {
     function: Ptr<Operation>,
     /// Every op of the body, in preorder, each before those its regions
-    /// hold, as MIR's pass numbers them.
+    /// hold.
     ops: Vec<Ptr<Operation>>,
     /// Each tracked allocation, by its address, in preorder.
     allocations: Vec<Value>,

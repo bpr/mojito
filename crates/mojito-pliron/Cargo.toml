@@ -7,7 +7,6 @@ publish = false
 
 [dependencies]
 llvm-sys = { version = "231" }
-mojito-analysis = { path = "../mojito-analysis" }
 mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }

@@ -4,7 +4,7 @@
 //! Each matches one op and rewrites it, and returns whether it did.
 //! [`IF_PATTERNS`], [`LOOP_PATTERNS`], and [`COMPTIME_IF_PATTERNS`] list
 //! them, as upstream's `getCanonicalizationPatterns` do, each under its
-//! `--timings` counter, in the order MIR's `canonicalize` tries them.
+//! `--timings` counter, in the order `canonicalize` tries them.
 //!
 //! [`remove_unused_elif_operands`] alone is none of upstream's: no pattern
 //! there drops a value an elif's condition carries on.

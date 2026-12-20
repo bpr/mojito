@@ -26,8 +26,7 @@
 //! terminator is rewritten: the `canonicalize` after the pass decides an `if`
 //! on a constant.
 //!
-//! The walk and the rewrite are those of MIR's pass of the name, so the two
-//! leave the same program. Upstream's own walk differs (R1262).
+//! Upstream's own walk differs from this one (R1262).
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};

@@ -1,12 +1,10 @@
 //! The inliners' price of a callee over a `kgen.func` or a
 //! `kgen.generator`: upstream's `KGEN::getNumOperations`
-//! (`InliningUtils.cpp`), calibrated against the pin as MIR's
-//! `inline_cost` is.
+//! (`InliningUtils.cpp`), calibrated against the pin.
 //!
-//! It walks the ops MIR's price walks the instructions of, and asks
-//! `mojito_mir::mir::inline_cost` what MIR's asks, so a function costs here
-//! what its body costs on MIR. Each MIR fact the price reads has an op-level
-//! reading:
+//! It walks a body's ops and asks `mojito_mir::mir::inline_cost` the price
+//! of each MIR fact they stand for. Each MIR fact the price reads has an
+//! op-level reading:
 //!
 //! - a register the body reads is a value with a use;
 //! - a `kgen.source_loc`'s tuple, and a `mojito.field_get` of it, is
@@ -33,14 +31,14 @@
 //! instruction it stands for.
 //!
 //! A generator `inline-parametric` spliced into in the same run is priced
-//! with the records of those splices ([`FreshSplice`], [`fresh_splice`]),
-//! as MIR's price reads `MirFunction::fresh_splices`: the pin's
-//! `InlineParametric` measures such a body as its splices left it,
-//! uncleaned until the round's `SROA`, `Mem2Reg`, and `Canonicalizer` run.
+//! with the records of those splices ([`FreshSplice`], [`fresh_splice`]):
+//! the pin's `InlineParametric` measures such a body as its splices left
+//! it, uncleaned until the round's `SROA`, `Mem2Reg`, and `Canonicalizer`
+//! run.
 //! The pass keeps the records itself, over the values of the bodies it
 //! rewrites, for the run alone. A record's value is only ever compared and
 //! looked up, never dereferenced: it may name a value a later step of the
-//! run erased, as MIR's record may name a register nothing defines.
+//! run erased.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -98,8 +96,7 @@ use crate::pop::memory::{
 };
 use crate::rewriter::{arguments, error_slots, operands, region_block, region_blocks, results};
 
-/// The cost of the `kgen.func` or `kgen.generator` `function`, as MIR's
-/// `inline_cost` prices its body.
+/// The cost of the `kgen.func` or `kgen.generator` `function`.
 ///
 /// A `kgen.func` is priced once elaborated and a `kgen.generator` before
 /// elaboration: what its ops cost, each reached `continue`, and its exits
@@ -179,8 +176,8 @@ pub struct SplicedCallee<'a> {
     pub register_result: Option<&'a Ty>,
 }
 
-/// The record of a splice of `spliced` into a caller, as MIR's
-/// `inline-parametric` records its splice.
+/// The record of a splice of `spliced` into a caller by
+/// `inline-parametric`.
 ///
 /// `inner` holds the records of the callee's own fresh splices read into
 /// the caller's values, which the record keeps beside its own
@@ -1036,8 +1033,7 @@ fn body_ops(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Ptr<Operation>> {
         .collect()
 }
 
-/// Every op in `block` and its regions, each before those in its own, as
-/// MIR's walks visit them.
+/// Every op in `block` and its regions, each before those in its own.
 fn nested(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Ptr<Operation>> {
     let mut ops = Vec::new();
     for op in block.deref(ctx).iter(ctx) {

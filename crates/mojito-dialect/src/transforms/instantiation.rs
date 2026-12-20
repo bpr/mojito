@@ -26,18 +26,16 @@
 //!   MIR's walk leaves them. An attribute of any other kind fails the
 //!   instance by name.
 //!
-//! The binding's reads then run over the instance's ops in MIR's
-//! `instantiated` order, each the shared rule, as upstream's substitution
-//! folds what it closes:
+//! The binding's reads then run over the instance's ops in this order,
+//! each the shared rule, as upstream's substitution folds what it closes:
 //!
 //! 1. a selecting bound recorded, before the replacement;
 //! 2. each initializer witness call the binding closes made its type's
-//!    construction ([`construct_initializers`], MIR's
-//!    `construct_type_parameters`);
+//!    construction ([`construct_initializers`]);
 //! 3. each destroy through `Deinitable`'s witness at a closed type given
-//!    the index constant MIR's `fold_destroy_witnesses` mints
-//!    ([`fold_destroy_witness`]): the call itself stands for MIR's
-//!    unnamed destroy, which the splice's lifecycle naming lowers;
+//!    its index constant ([`fold_destroy_witness`]): the call itself
+//!    stands for the unnamed destroy, which the splice's lifecycle naming
+//!    lowers;
 //! 4. the closed parameter constants folded and a decided `comptime if`'s
 //!    dead arm purged;
 //! 5. each witness lookup the binding closes folded, its op made again
@@ -145,14 +143,13 @@ pub enum Instanced {
         mapping: IrMapping,
         registers: u32,
     },
-    /// The binding keeps the call, as MIR's `instantiated` keeps it: a
-    /// site the substitution cannot close, or a closed type no
-    /// construction builds.
+    /// The binding keeps the call: a site the substitution cannot close,
+    /// or a closed type no construction builds.
     Kept,
 }
 
-/// The instance of the generator `callee` at `instantiation`, as MIR's
-/// `instantiated` builds it ([the module docs](self)).
+/// The instance of the generator `callee` at `instantiation`
+/// ([the module docs](self)).
 ///
 /// MIR counts `registers` registers of `callee`, which is declared
 /// `declaration`, and the binding is of a call made in `caller`.
@@ -240,9 +237,9 @@ pub(crate) fn remake(
     Ok(())
 }
 
-/// Bind the clone `op`, whose registers MIR counts `registers`, in MIR's
-/// `instantiated` order; the count past the registers its folds name, or
-/// `None` when the binding keeps the call.
+/// Bind the clone `op`, whose registers MIR counts `registers`, in the
+/// order [the module docs](self) list; the count past the registers its
+/// folds name, or `None` when the binding keeps the call.
 fn bind(
     ctx: &mut Context,
     (op, registers): (Ptr<Operation>, u32),
@@ -854,8 +851,8 @@ fn left(attribute: &dyn pliron::attribute::Attribute) -> bool {
 
 /// Fold the parameter constants the substitution closed in the instance
 /// `op`, of `caller`'s call, each `comptime if` whose one condition closed
-/// purged first, as MIR's `fold_parameter_constants` does; `exported` is
-/// the instance as it stands, whose register types the folds read.
+/// purged first; `exported` is the instance as it stands, whose register
+/// types the folds read.
 fn fold_parameter_constants(
     ctx: &mut Context,
     (op, caller): (Ptr<Operation>, &str),
@@ -890,9 +887,8 @@ fn fold_block(
     Ok(())
 }
 
-/// Fold each closed constant of `op` as MIR's `fold_parameter_constant`
-/// folds its instruction's: a `kgen.param_constant`'s value into the
-/// constant its result reads it as, and a closed intrinsic name,
+/// Fold each closed constant of `op`: a `kgen.param_constant`'s value into
+/// the constant its result reads it as, and a closed intrinsic name,
 /// side-effect flag, ordering, scope, or fast-math flag into its value.
 fn fold_constants(
     ctx: &Context,
@@ -935,8 +931,7 @@ fn fold_constants(
 }
 
 /// Close the one condition of `comptime_if` the substitution decided, and
-/// make its dead arm one block holding `hlcf.unreachable`, as MIR's
-/// `purge_closed_comptime_arm` leaves it.
+/// make its dead arm one block holding `hlcf.unreachable`.
 fn purge_closed_arm(
     ctx: &mut Context,
     comptime_if: ComptimeIfOp,
@@ -982,8 +977,8 @@ fn purge_closed_arm(
 
 /// Mint the index constant of each destroy through `Deinitable`'s witness
 /// at a closed type the instance `op` holds, in MIR's order, named from
-/// `next` on, as MIR's `fold_destroy_witnesses` folds the call into the
-/// unnamed destroy of its element ([`fold_destroy_witness`]).
+/// `next` on, the call standing for the unnamed destroy of its element
+/// ([`fold_destroy_witness`]).
 fn fold_destroy_witnesses(
     ctx: &mut Context,
     op: Ptr<Operation>,
@@ -1018,10 +1013,10 @@ fn fold_destroy_witnesses(
 }
 
 /// Fold each witness lookup the binding closed in the instance `op`, of
-/// `caller`'s call, in MIR's order, as MIR's `fold_witnesses` folds each
-/// instruction ([`fold_witness_at`]); `folded` is the instance as it
-/// stands, whose register types the rule reads. An op the rule rewrites is
-/// made again from the instruction it writes, at the op's location.
+/// `caller`'s call, in MIR's order, each op by the rule of
+/// [`fold_witness_at`]; `folded` is the instance as it stands, whose
+/// register types the rule reads. An op the rule rewrites is made again
+/// from the instruction it writes, at the op's location.
 fn fold_witnesses(
     ctx: &mut Context,
     (op, caller): (Ptr<Operation>, &str),

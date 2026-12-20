@@ -4,7 +4,7 @@
 //! Upstream's parser loads a register-passable trivial value into an SSA
 //! value and keeps any other in memory, so its passes merge, fold, and
 //! forward any result they meet. MIR holds a value of any type in a
-//! register, so a pass here asks of a result's type what the MIR passes ask
+//! register, so a pass here asks whether a result's type is one of those
 //! (`MirDeclarations::copy_is_identity`).
 
 use std::cell::RefCell;

@@ -92,10 +92,9 @@ impl ModuleSymbols {
     }
 }
 
-/// Rewrite, through `replace`, each reference an op nested in `op` holds
-/// that MIR's `replace_symbol_uses` reaches, MLIR's
-/// `SymbolTable::replaceAllSymbolUses` over the references an op holds
-/// directly: a `kgen.call`'s and a `mojito.closure_make`'s callee, a
+/// Rewrite, through `replace`, each reference an op nested in `op` holds,
+/// MLIR's `SymbolTable::replaceAllSymbolUses` over the references an op
+/// holds directly: a `kgen.call`'s and a `mojito.closure_make`'s callee, a
 /// variant op's constructor, a `kgen.param_constant`'s function, and an
 /// operator call's or indirect call's resolved method. `replace` answers a
 /// symbol's new name, if it has one. Returns whether one was rewritten.

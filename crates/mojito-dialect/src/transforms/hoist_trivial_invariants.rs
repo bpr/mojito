@@ -27,10 +27,9 @@
 //! the two, where the exported call's results would be read undefined. MIR
 //! names no register for the flag itself, so nothing reading it moves.
 //!
-//! As MIR's pass of the name does, an op moves only when its one result is
-//! of a register-passable trivial type ([`TrivialTypes`]) or a `!lit.ref`,
-//! as `cse` merges only such a result. The walk is MIR's pass's, so the two
-//! leave the same program.
+//! An op moves only when its one result is of a register-passable trivial
+//! type ([`TrivialTypes`]) or a `!lit.ref`, as `cse` merges only such a
+//! result.
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};

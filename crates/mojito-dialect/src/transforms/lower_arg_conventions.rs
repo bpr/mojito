@@ -14,8 +14,7 @@
 //! the address, which the entry loads the old argument from
 //! (`applyValueTransform`). The function's `funcTypeGenerator` then types
 //! its new arguments. Each prologue op sits at the location of the old
-//! argument's first user that has one, as MIR places it
-//! ([`mojito_mir::mir::rebind_entry_registers`]).
+//! argument's first user that has one.
 //!
 //! At each `kgen.call` and `kgen.call_indirect`, an argument passing a
 //! `!lit.ref` where the instance's callee takes the parameter by value
@@ -25,8 +24,8 @@
 //! memory is stored into a temporary of its own, whose address it passes,
 //! and whose lifetime ends after the call (upstream's `owned_in_mem`).
 //!
-//! Which arguments are MIR's rule, read from the arguments' types and, at
-//! a `kgen.call`, the callee's declaration ([`loaded_call_operands`] and
+//! Which arguments are read from the arguments' types and, at a
+//! `kgen.call`, the callee's declaration ([`loaded_call_operands`] and
 //! [`spilled_call_operands`]), at a `kgen.call_indirect` that spreads no
 //! pack, the callee value's function type
 //! ([`loaded_indirect_call_operands`] and
@@ -34,10 +33,9 @@
 //! keeps the template's form of each argument after elaboration, a `read`
 //! of a type parameter passed by reference, which a later fold carries to
 //! the direct call of a known callee. Every rebound argument comes before
-//! every load, and every load before every temporary, function wide, in
-//! the order of the calls, as MIR's walks mint their registers. Every op
-//! made at a call is at the call's location, and each value it makes has
-//! the span of the argument it stands in for.
+//! every load, and every load before every temporary, function wide, in the
+//! order of the calls. Every op made at a call is at the call's location,
+//! and each value it makes has the span of the argument it stands in for.
 //!
 //! A method op or a witness call is never left after elaboration, so only
 //! the two call ops are read.
@@ -301,9 +299,7 @@ fn new_argument(
 }
 
 /// The own location of the first op of `function`, in preorder, that reads
-/// `value` and has one, as MIR places an entry's prologue op at its
-/// register's first use; unknown when none does. A terminator, which MIR
-/// holds apart from its ops, is not read.
+/// `value` and has one; unknown when none does. A terminator is not read.
 fn first_use_location(
     ctx: &Context,
     rewriter: &PatternRewriter<'_>,
@@ -332,7 +328,7 @@ enum Half {
 
 /// A call whose arguments the caller half rewrites: a `kgen.call`, by its
 /// callee's declaration, or a `kgen.call_indirect`, by its callee value's
-/// function type, as MIR's pass reads a `call` and a `call.indirect`.
+/// function type.
 #[derive(Clone, Copy)]
 enum LoweredCall {
     Direct(CallOp),
@@ -354,7 +350,7 @@ impl LoweredCall {
         }
     }
 
-    /// The operands MIR's rule for `half` picks among the call's
+    /// The operands the rule for `half` picks among the call's
     /// arguments, in its order, as indices among the op's operands; none
     /// for a callee the module does not declare, or an indirect call that
     /// spreads a pack.
@@ -449,8 +445,7 @@ fn load_argument(
 /// and pass a mutable reference to it instead; returns the temporary, whose
 /// lifetime the call ends.
 ///
-/// The reference is named before the temporary, as MIR mints its register
-/// first.
+/// The reference is named before the temporary.
 fn spill_argument(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,

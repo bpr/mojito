@@ -5,8 +5,8 @@
 //! `mem-2-reg` can promote each part a body reads and writes.
 //!
 //! Which parts a type splits into is the question
-//! `mojito_mir::mir::aggregate_parts` answers for MIR's pass and this one
-//! alike; what follows asks the allocation's users.
+//! `mojito_mir::mir::aggregate_parts` answers; what follows asks the
+//! allocation's users.
 //!
 //! - A struct allocation (`ReplaceStructs`) splits into one allocation per
 //!   field when every user is a `kgen.struct_gep`, a `pop.load`, or a
@@ -30,10 +30,10 @@
 //!   store it, folds into the allocation.
 //!
 //! The pass repeats until nothing splits, at most `loopLimit` times, so a
-//! nested struct splits one level a round. As MIR's pass, a round names
-//! the values it makes in two phases: each split's part allocations and
-//! its loads' part loads as it plans, then each store's extractions as it
-//! rewrites the body.
+//! nested struct splits one level a round. A round names the values it
+//! makes in two phases: each split's part allocations and its loads' part
+//! loads as it plans, then each store's extractions as it rewrites the
+//! body.
 
 use pliron::context::{Context, Ptr};
 use pliron::location::Location;
@@ -153,9 +153,8 @@ fn replace_aggregates(
     Ok(changed)
 }
 
-/// One round's view of a function: its ops in MIR's preorder, its
-/// allocations in that order, and its error slots, which a raise hands
-/// out.
+/// One round's view of a function: its ops in preorder, its allocations in
+/// that order, and its error slots, which a raise hands out.
 struct Census<'a> {
     types: &'a TrivialTypes,
     ops: Vec<Ptr<Operation>>,

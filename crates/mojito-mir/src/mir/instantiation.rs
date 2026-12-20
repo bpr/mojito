@@ -7,21 +7,20 @@
 //! the type of the receiver or constructed value binds ([`call_owner`],
 //! [`owner_instance`]).
 //!
-//! Both inliners before elaboration read these rules, MIR's
-//! `inline-parametric` and the dialects' (`transforms::inline_parametric`),
-//! so the two splice the same calls. [`binding_of`] is the early answer
-//! both give: a call binding nothing splices the generator itself.
+//! The dialects' `inline-parametric` (`transforms::inline_parametric`)
+//! reads these rules before elaboration. [`binding_of`] is its early
+//! answer: a call binding nothing splices the generator itself.
 //!
 //! A call that binds its callee's parameters splices the generator's
 //! instance, the call's parameter application substituted through it, as
 //! upstream's substitution through MLIR's `AttrTypeReplacer` does.
 //! [`Instantiation`] is that substitution's policy at each site, a
-//! [`MutTypeVisitor`]: MIR's walk applies it to a body, and the dialects'
-//! replacer (`transforms::instantiation`) to every value type and
-//! attribute of a cloned generator. The binding's reads follow, each a
-//! per-instruction rule both read: a selecting bound recorded before the
-//! substitution ([`record_selecting_bound`]), the parameter constants it
-//! closed folded and a decided `comptime if` purged
+//! [`MutTypeVisitor`], which the dialects' replacer
+//! (`transforms::instantiation`) applies to every value type and attribute
+//! of a cloned generator. The binding's reads follow, each a
+//! per-instruction rule the replacer reads: a selecting bound recorded
+//! before the substitution ([`record_selecting_bound`]), the parameter
+//! constants it closed folded and a decided `comptime if` purged
 //! ([`fold_parameter_constant`], [`closed_comptime_condition`]), each
 //! witness lookup it closed folded ([`fold_witness_at`]), and the bounds a
 //! substituted receiver spells forgotten and a generic callee's binders

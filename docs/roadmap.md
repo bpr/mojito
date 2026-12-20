@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3359**.
+Next free ID: **R3363**.
 
 ## Ordered Work
 
@@ -117,7 +117,8 @@ the `pmir` track, staged in
     `assets/ok/string_literal_dunders.mojo` inlines them with a
     `StringSpan[True]`, since each body already converts the literal's own
     `StringSpan[False]` to that erased type.
-  - Lever: let `sroa`, `mem-2-reg` (`pointer_uses::typed`), and
+  - Lever: let `sroa`, `mem-2-reg` (the `typed` test of `promotable` in
+    `crates/mojito-dialect/src/transforms/mem_2_reg.rs`), and
     `canonicalize`'s round-trip fold take an erased instance and one it
     agrees with (`mir::verify::erased_instance_of`) as one type.
   - Found while landing R2893 (2026-12-06).
@@ -235,7 +236,8 @@ the `pmir` track, staged in
     instances survive because a callee's address operands keep it apart.
   - Lever: compare the top fixtures' `run --timings` counters at each
     commit after d024d953f, find the pattern the cleanup passes leave,
-    and teach the pass to fold it, with a case under `tests/mir_passes/`.
+    and teach the pass to fold it, with a case under
+    `tests/dialect_passes/`.
     Keep the lowering, which follows upstream.
   - The growth is accepted in `benchmarks/instantiation.tsv`, so the
     ratchet measures from the larger total. Refresh it again when a fix
@@ -373,7 +375,7 @@ the `pmir` track, staged in
     `flA` does).
   - Lever: the operation the pin's splice keeps for the literal argument,
     then `SIMD.__init__(FloatLiteral)`'s extra one, priced in
-    `inline_cost` (`inline_parametric/splice.rs`).
+    `inline_cost` (`crates/mojito-dialect/src/transforms/inline_cost.rs`).
   - Found while landing R3018 (2026-12-09).
   - Depends on nothing.
   - Model: Fable, Not Planned.
@@ -391,7 +393,7 @@ the `pmir` track, staged in
     value as it passes it through.
   - Lever: probe a generic `return a` over a `read` and a `ref`
     parameter, then price the loaded return in `binder_rebinds`
-    (`inline_parametric/splice.rs`).
+    (`crates/mojito-dialect/src/transforms/inline_cost.rs`).
   - Found while closing R3009 (2026-12-09), narrowed by R3019.
   - Depends on nothing.
   - Model: Fable, Not Planned.
@@ -424,11 +426,12 @@ the `pmir` track, staged in
     bound in the second run holding one `ob` versus one `other`, `other`
     around a callee refused for a cycle rather than for size, and `d2s`
     reached through a `nodebug` intermediary.
-  - Lever: `Admission::admits` or `Callees::body`
-    (`inline_parametric.rs`, `pre_elaboration.rs`), given a record of what
-    the callee's own run refused. `Callees::body` reads a package callee
-    as its own first run left it (`PackageBodies::staged`), but no record
-    of what that run refused.
+  - Lever: the admission in `splice_call` or the read in `readable`
+    (`crates/mojito-dialect/src/transforms/inline_parametric.rs`), given a
+    record of what the callee's own run refused. `PackageCallees::staged`
+    (`transforms/callees.rs`) reads a package callee as its own first run
+    left it (`PackageBodies::staged`), but no record of what that run
+    refused.
   - Pin it with an `assets/type_error` fixture through R2108's trace.
   - Depends on R3011 (a package body's first-run state).
   - Model: Fable, Not Planned.
@@ -473,11 +476,14 @@ the `pmir` track, staged in
     IR is not observable. Its binary names `kgen.recursive_inlined_form`
     and MLIR's `!inline_history`, which may carry condition (c). Its pass
     timing shows `ApplyInliner` just before the second `InlineParametric`.
-  - Lever: `Callees::body`'s `Cycles::Reached` arm (`pre_elaboration.rs`).
-    It needs a caller-side reach set over every row, which
-    `bottom_up_order` lacks (its `reaching` holds followed rows only), and
-    a count of the sites spliced since the last `mem-2-reg`, the length of
-    `MirFunction::fresh_splices`.
+  - Lever: the reach test of `program_readable`
+    (`crates/mojito-dialect/src/transforms/inline_parametric.rs`), and
+    `PackageCallees::readable`'s `PackageCycles::Reached` arm
+    (`transforms/callees.rs`) for a package callee.
+  - It needs a caller-side reach set over every row, which `bottom_up`
+    lacks (its `reaching` holds followed rows only), and a count of the
+    sites spliced since the last `mem-2-reg`, the length of the run's
+    records (`InlineParametricRun::fresh`).
   - Fixture: an `assets/type_error` twin of
     `always_inline_nodebug_reaches_cycle_kept.mojo` with `sink(W(x + i))`
     ×2 +4, beside its INLINED counterpart at +3.
@@ -1226,8 +1232,9 @@ entry names its slice there.
   "Unchanged" means byte-identical at `O0` over the session's chosen
   fixtures. `tests/heavy/dialect_path.rs` covers the corpus in the nightly
   gate.
-- Two copies of a pass exist from its port to R3263. A fix in between goes
-  in both, and the cases they share catch a miss.
+- Since R3263 (2026-12-20) every pass after `lower-lit` runs on the
+  dialects alone, its golden cases dialect text under
+  `tests/dialect_passes`.
 - Since R3256 (2026-12-19) the default build holds `pliron`, never LLVM,
   and `run` executes the elaborator's `kgen.func` ops; MIR is the
   pre-elaboration waist (`docs/architecture.md`, "Native Backend
@@ -1237,33 +1244,162 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3263 The MIR function passes have no user left**
+- [ ] **R3359 The `remove-unused-params` cases the import refused are not rewritten**
 
-  Slice W2.6 of `docs/pliron-backend-pivot-plan.md`.
-  - Delete each pass after `lower-lit` from `crates/mojito-analysis`.
-  - Rewrite their cases under `tests/mir_passes` in dialect text, inputs and
-    expectations, and `mojito opt` with them.
-  - Done when no MIR pass after `lower-lit` remains and every case runs from
-    dialect text.
-  - Probe: 19 of the 28 `remove-unused-params` inputs and 75 of the 108
-    `inline-parametric` inputs do not import, so they cannot be printed as
-    dialect text as they stand. `UNIMPORTABLE` in `tests/mir_pass_test.rs`
-    names them, and its `dialect_census` trials fail on a listed case that
-    imports. They are snippets the pipeline never makes:
-    - 56 write `Int` arithmetic as `pop` ops on the `SIMD` struct, not on
-      its `!kgen.simd` lanes.
-    - 27 call a function no declaration declares, such as `print`, `len`,
-      `range`, or `List.__init__`.
-    - 7 hold `scalar.cast` or `unsupported`, which no finished body holds.
-    - 2 declare a positional collector before keyword-only parameters, and
-      2 count registers they do not name.
-  - Probe: the 1 `eliminate-dead-symbols` input (`unreached_generics`)
-    does not import either: it writes `Int` arithmetic on the `SIMD`
-    struct. `UNIMPORTABLE` names it, so its dialect trial passes only while
-    the import refuses it, and the corpus checked the run over generators
-    instead (R3259).
-  - Rewrite each from a real compile of its source, keeping what it pins.
-  - Depends on R3262 (W2.5) and R3358 (W2.5b).
+  The 19 `remove-unused-params` pass cases whose MIR the import refused
+  pin nothing on the pass over the dialects, the only copy left.
+  - They are snippets the pipeline never makes, which the import into
+    the dialects refuses: `Int` arithmetic written as `pop` ops on the
+    `SIMD` struct rather than its `!kgen.simd` lanes, a call of a function
+    no declaration declares (`print`, `len`, `range`, `List.__init__`), a
+    `scalar.cast` or `unsupported` no finished body holds, a positional
+    collector declared before keyword-only parameters, or a register count
+    the body does not name.
+  - Each was deleted with MIR's copy of its pass (R3263). Its MIR input
+    and `.expected` are in the tree before that change:
+    `git log -1 --diff-filter=D -- tests/mir_passes/remove-unused-params/<case>.mir`
+    names the deleting commit, and its parent holds them.
+  - Rewrite each from a real compile of a Mojo program that makes the
+    shape it pins, as `tests/dialect_passes/README.md` ("Adding a case")
+    says: `MOJITO_PRE_ELABORATION=0 mojito emit-mir`,
+    `scripts/trim-mir-artifact`, `mojito opt --emit-dialect`, and
+    `mojito opt --pass remove-unused-params`, keeping the program as
+    `<case>.mojo`.
+  - Check that the new `.expected` shows what the old one pinned. A shape
+    the pass over the dialects handles otherwise is a bug in that pass, to
+    fix in the same task.
+  - Probe: the cases, absent from `tests/dialect_passes/remove-unused-params`:
+    `forwarded`, `forwarded_argument`, `lifecycle_member`, `lifted`,
+    `lowered_unused_argument`, `member_call`, `nested_argument`,
+    `nested_owner`, `operator_forward`, `read_kept`, `receiver_owner`,
+    `receiver_owner_call`, `recursive_argument`, `static_owner`,
+    `struct_member`, `subscript_forward`, `unused`, `unused_argument`,
+    `variadic_argument`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3360 The first half of the `inline-parametric` cases the import refused are not rewritten**
+
+  37 of the 75 `inline-parametric` pass cases whose MIR the import refused,
+  those from `always_callee_keeps_its_locations` to
+  `nested_always_callees_chain_locations`, pin nothing on the pass over the
+  dialects, the only copy left. R3361 holds the rest.
+  - They are snippets the pipeline never makes, which the import into
+    the dialects refuses: `Int` arithmetic written as `pop` ops on the
+    `SIMD` struct rather than its `!kgen.simd` lanes, a call of a function
+    no declaration declares (`print`, `len`, `range`, `List.__init__`), a
+    `scalar.cast` or `unsupported` no finished body holds, a positional
+    collector declared before keyword-only parameters, or a register count
+    the body does not name.
+  - Each was deleted with MIR's copy of its pass (R3263). Its MIR input
+    and `.expected` are in the tree before that change:
+    `git log -1 --diff-filter=D -- tests/mir_passes/inline-parametric/<case>.mir`
+    names the deleting commit, and its parent holds them.
+  - Rewrite each from a real compile of a Mojo program that makes the
+    shape it pins, as `tests/dialect_passes/README.md` ("Adding a case")
+    says: `MOJITO_PRE_ELABORATION=0 mojito emit-mir`,
+    `scripts/trim-mir-artifact`, `mojito opt --emit-dialect`, and
+    `mojito opt --pass inline-parametric`, keeping the program as
+    `<case>.mojo`.
+  - Check that the new `.expected` shows what the old one pinned. A shape
+    the pass over the dialects handles otherwise is a bug in that pass, to
+    fix in the same task.
+  - Probe: the cases, absent from `tests/dialect_passes/inline-parametric`:
+    `always_callee_keeps_its_locations`, `bound_iteration_own_origin`,
+    `capturing_callable_binder`, `chain`, `closed_call`,
+    `comptime_for_priced`, `comptime_for_twice`, `copy_type_param`,
+    `default_constructed`, `default_literal`, `deinit_register_receiver`,
+    `escaping_variable_priced`, `field_destructor_place`, `for_protocol`,
+    `forwarded_kwargs`, `generic_constructor`, `generic_kept`,
+    `generic_method`, `generic_pack`, `generic_struct_method`,
+    `generic_symbolic`, `generic_value`, `heterogeneous_collector`,
+    `keyword_call`, `lowered_capturing_closure_kept`,
+    `lowered_generic_method`, `lowered_generic_struct_method`,
+    `lowered_generic_value`, `lowered_mut_param`, `lowered_raising_call`,
+    `lowered_region_multi_return`, `lowered_struct_operator`,
+    `method_read_self`, `method_read_self_call`, `mut_param`,
+    `named_constructor`, `nested_always_callees_chain_locations`.
+  - Depends on R3359, whose rewrites settle the procedure on fewer cases.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3361 The second half of the `inline-parametric` cases the import refused are not rewritten**
+
+  38 of the 75 `inline-parametric` pass cases whose MIR the import refused,
+  those from `nested_captures` to `tuple_reverse_closed`, pin nothing on
+  the pass over the dialects, the only copy left. R3360 holds the rest.
+  - They are snippets the pipeline never makes, which the import into
+    the dialects refuses: `Int` arithmetic written as `pop` ops on the
+    `SIMD` struct rather than its `!kgen.simd` lanes, a call of a function
+    no declaration declares (`print`, `len`, `range`, `List.__init__`), a
+    `scalar.cast` or `unsupported` no finished body holds, a positional
+    collector declared before keyword-only parameters, or a register count
+    the body does not name.
+  - Each was deleted with MIR's copy of its pass (R3263). Its MIR input
+    and `.expected` are in the tree before that change:
+    `git log -1 --diff-filter=D -- tests/mir_passes/inline-parametric/<case>.mir`
+    names the deleting commit, and its parent holds them.
+  - Rewrite each from a real compile of a Mojo program that makes the
+    shape it pins, as `tests/dialect_passes/README.md` ("Adding a case")
+    says: `MOJITO_PRE_ELABORATION=0 mojito emit-mir`,
+    `scripts/trim-mir-artifact`, `mojito opt --emit-dialect`, and
+    `mojito opt --pass inline-parametric`, keeping the program as
+    `<case>.mojo`.
+  - Check that the new `.expected` shows what the old one pinned. A shape
+    the pass over the dialects handles otherwise is a bug in that pass, to
+    fix in the same task.
+  - Probe: the cases, absent from `tests/dialect_passes/inline-parametric`:
+    `nested_captures`, `nested_copy_capture`, `nested_enclosing_binder`,
+    `nested_in_comptime_for`, `nested_move_capture`, `owned_argument_priced`,
+    `owned_collector_dropped`, `raise_store_beside_dropped_operand`,
+    `raising_call`, `raising_call_priced`, `raising_call_two_raises`,
+    `read_collector_register`, `read_loaded_across_region`,
+    `read_owned_register_temporary`, `read_through_reference_register`,
+    `reassigned_variable_priced`, `receiverless_clone_call`,
+    `recursive_kept`, `region_comptime_for_callee`,
+    `region_generic_comptime_branch`, `region_in_try_region`,
+    `region_multi_return`, `region_nested_inline`, `region_raising_in_try`,
+    `region_return_in_comptime_for`, `region_return_in_loop`,
+    `region_try_callee_inlined`, `returned_if_merge`,
+    `returned_static_or_pointee`, `sibling_closure`, `small_always`,
+    `spread_owned_collector`, `spread_read_collector`, `struct_operator`,
+    `transparent_wrapper_priced`, `tuple_members`, `tuple_members_generic`,
+    `tuple_reverse_closed`.
+  - Depends on R3360.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3362 `mojito-mir` keeps helpers only the deleted MIR passes called**
+
+  R3263 deleted every MIR pass after `lower-lit`, and these public
+  `mojito-mir` items lost their last caller outside their own file.
+  - Delete each, its `pub use` in `crates/mojito-mir/src/mir.rs`, its own
+    tests, and the `docs/symbol-map.md` and `docs/architecture.md`
+    mentions.
+  - Probe (`mir/ir.rs`): `MirInstr::folded_constant` (and
+    `fold::scalar_cast`, which only it calls), `resolve_replacements`,
+    `identity_conversion`, `settle_registers`, `loop_continues_mut`,
+    `match_nexts_mut`, `OpBuilder::at_loc`, `remove_lifetime_operands`.
+  - Probe: `text::package::{function_identity, FunctionIdentity}`,
+    `call_addresses::{store_owned_in_memory_operands,
+    load_register_passable_operands}`, `instantiation::{
+    record_selecting_bounds, forget_spelled_bounds, adopt_callee_binders}`
+    (the dialects use the singular forms), `param_uses::unread_parameters`,
+    `unused_args::{unused_arguments,
+    with_removed_argument_forwards_erased}`.
+  - Probe: `symbol_liveness::{dead_after_inlining, symbol_use_counts,
+    called_functions}`, the `Resolution::Concrete` variant, and the private
+    `count_calls`.
+  - Probe (from R3105): `SpliceFacts::removed` and its part of
+    `FreshSplice::dropped` in `mir/inline_cost.rs`, which the dialects'
+    record leaves empty, and `mir::removed_call_operands` if nothing else
+    reads it.
+  - Check before deleting: `rebind_entry_registers`,
+    `rewrite_removed_argument_calls`, `name_spliced_lifecycles`,
+    `fold_witnesses`, and `without_removed_arguments` may have lost their
+    callers too.
+  - Items only their own file reads keep working as private items: the
+    price constants of `mir/inline_cost.rs` but the bounds,
+    `PROMOTE_TO_GLOBAL_THRESHOLD`, and `instruction_regs_mut`.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3264 A variable slot and a place have no dialect op**
@@ -2765,7 +2901,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `o`'s mutability once `m` is still symbolic after the call binds it
     (`Checker::settle_symbolic_cast_pointer`, `checker/generics.rs`; and
     `types::settle_symbolic_cast_pointers` for an inlined body's
-    registers, `analysis/inline_parametric.rs`); the lever replaces both.
+    values, `mojito-dialect`'s `transforms/instantiation.rs`); the lever
+    replaces both.
   - Found while landing R2427 (2026-11-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -10273,7 +10410,8 @@ Track: `divergences`.
     `_has_native_bf16_support` are gone. Restoring the branches needs only
     `_convert_f32_to_float8_ue8m0`, `_convert_float8_ue8m0_to_f32`, and
     the `_has_native_f8_support` query, plus VM float8 lanes (R2223).
-  - Expect inline-decision churn in `tests/mir_passes` and corpus traces.
+  - Expect inline-decision churn in `tests/dialect_passes` and corpus
+    traces.
   - Probe: a `nodebug` `leaf[n]` holding `comptime assert k < 3` and
     `_ = UInt64(x)` over an `Int` `x`, called from `gen[n]` and `gen[5]`
     from `main`, keeps its instance on the pin (the trace carries
@@ -10556,8 +10694,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   Upstream's `canInlineCallee` admits an always-inline callee (`Always`,
   `AlwaysNoDebug`, `AlwaysBuiltin`) before it looks at components, and
   requires any other callee to be `reachable` from a root.
-  - Both copies refuse every callee in the caller's strongly connected
-    component (`Cycles::CallerComponent` on MIR, `CallGraph::readable` in
+  - The pass refuses every callee in the caller's strongly connected
+    component (`CallGraph::readable` in
     `crates/mojito-dialect/src/transforms/automatic_inline.rs`).
   - A sample of 594 `assets/ok` fixtures holds 390 such calls in 195
     programs, all from `std.builtin.format.int._write_int$mono…` to the
@@ -10569,13 +10707,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `doneInlining` waits order them.
   - `reachable` goes in beside it, its roots the functions no call names
     and the exported ones: the same sample has no function it leaves out.
-  - Both copies change together, and `tests/mir_passes/automatic-inline`
-    gains a case of a cycle through an always-inline callee.
+  - `tests/dialect_passes/automatic-inline` gains a case of a cycle
+    through an always-inline callee.
   - Code changes in about a third of programs: record `--timings` on
     `hello_world`, `dict_methods_growth`, and `string_format_declared`
     before and after.
-  - At level 0, `always-inline` on both copies follows only the calls of
-    always-inline callees (`ALWAYS_INLINE.follows`, `CallGraph::build`),
+  - At level 0, `always-inline` follows only the calls of always-inline
+    callees (`CallGraph::build`),
     which gives upstream's splices whenever the pin accepts the program.
     Once the shared walk takes upstream's order, level 0 follows every
     callee too.
@@ -10588,17 +10726,16 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   Upstream's `StackReuse` erases every user of an elided allocation, so a
   marker naming it goes whole, and `optimizeReadOnlyMemory` drops each
   marker naming a promoted allocation the same way.
-  - Both copies remove only that operand: MIR's `erase_lifetime_markers`
-    (`stack_reuse.rs`'s two calls) and the dialects'
-    `stack_reuse::erase_from_markers`.
+  - The pass removes only that operand
+    (`stack_reuse::erase_from_markers` in `crates/mojito-dialect`).
   - Reachable where `sroa` splits an allocation into parts one marker names
     and `stack-reuse` elides some of them.
   - The markers kept feed the lifetime-end check of the next `StackReuse`
     run (`mostDominatingAlloc`), so the fix may change which allocations
     elide. Census which corpus programs it changes before and after.
   - Upstream: `Transforms/StackReuse.cpp:776–786` and `:679–684`.
-  - Done when both copies erase such a marker whole and their
-    `stack-reuse` goldens agree.
+  - Done when the pass erases such a marker whole and a
+    `tests/dialect_passes/stack-reuse` case pins it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -10620,75 +10757,23 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R2709 (which builds the wrapping node the literal arm becomes).
   - Model: Opus, Not Planned.
 
-- [ ] **R2181 `sroa` types a split pointer field's slot from the erased
-  declaration, not the place**
-
-  A split field's slot takes the type `MirDeclarations::field_types`
-  reports, and an erased instance declares a pointer field's pointee as
-  `None`, so the slot is `Pointer[None, …]` where its stores bind the
-  instance's pointer.
-  - Upstream's `SROA` gives each element allocation the struct's element
-    type at the instance.
-  - The place's recorded `projection_tys` carry the right type, which
-    `lower-memory`'s field GEP already prefers
-    (`crates/mojito-mir/src/mir/lower_memory.rs`).
-  - Probe: dropping the `Pointer` test in `splittable_type`
-    (`crates/mojito-analysis/src/analysis/sroa.rs`) makes
-    `assets/ok/path_operations.mojo` fail post-elaboration verification in
-    `VariadicList.__iter__$mono` ("binding of Pointer[VariadicList$mono…]
-    to a slot of type Pointer[None, …]"), as about 49 corpus fixtures do.
-  - Keep the `Pointer` test in this entry: R2182 drops it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2182 `sroa` keeps a struct with a pointer field whole, where
-  upstream's `SROA` splits it**
-
-  `splittable_type` refuses any struct with a `Pointer` field. A whole
-  pointer slot reads as the pointer in the VM and the verifier
-  (`make_ref_target`), but places past a split pointer slot misbehaved on
-  the retired `Value` VM.
-  - Probe: `assets/ok/condition_truthiness_reads_in_place.mojo` failed "vm:
-    cannot project Field("v") through a heap pointer" on that VM.
-  - Probe: `assets/ok/pointer_field_deref_index.mojo` fails "MakeRef
-    destination recovers permission unavailable through its source
-    capability": the split root is an immutable-origin `Pointer`, so the
-    verifier now judges a `ref.make` the struct root never exposed.
-  - Probe: `assets/ok/array_fixed_size_core.mojo` prints `True` where it
-    prints `False` today, and
-    `assets/ok/destructure_subscript_targets.mojo` fails "use after
-    Pointer deallocation".
-  - Probe (from R2991): an undecorated `g(x) -> Int` holding `var s = 1`,
-    n `s += x`, `sink(s)`, `var loc = call_location()`, and `return
-    loc.line() + loc.file_name().byte_length()`, printed from `main`. The
-    pin inlines it up to n = 41. Mojito keeps the `StaticString` that
-    `byte_length` reads through a reference in a slot, prices it n + 12
-    against the bound 47, and keeps it from n = 35.
-  - Fix: drop the `Pointer` test, then make the VM's projections through a
-    split pointer slot and the verifier's permission over it agree with
-    the field place they replace.
-  - The VM probes wait on R2181 to be re-run on the byte engine: with the
-    test dropped (2026-12-05), every fixture that builds a `String` fails
-    post-elaboration verification first, on `Pointer[None, …]` slots.
-  - Depends on R2181.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2676 `sroa` keeps a struct with a `!lit.ref` field whole, where
   upstream's `SROA` splits it**
 
-  `splittable_type` (`crates/mojito-analysis/src/analysis/sroa.rs`)
-  refuses a struct with any `TyKind::Ref` field by its type, as it
-  refuses a pointer field. A closure storage holds each by-reference
-  capture as such a field, so its slot and the captured place stay in
-  memory where the pin promotes both.
+  A closure storage holds each by-reference capture as a `!lit.ref`
+  field, and its slot and the captured place stay in memory where the pin
+  promotes both.
+  - MIR's `sroa` refused such a struct by its field's type. The dialects'
+    `sroa`, the only copy since R3263, splits by uses and has no
+    field-type test, so re-run the probe to find what keeps them now.
   - Probe (formerly R2183): `print(outer(4))` and `print(bumped(4))`, over
     `var y = x` with `@always_inline("nodebug") def get() {imm y}` and
     `var c = x` with `bump() {mut c}`, keep `y` and `c` in memory: the
     storage's `__init__` stores the `ref.make` of each into the unsplit
     field with a `place.store`. The pin promotes both, and `main` folds to
     `print(5)` and `print(10)`.
-  - Splitting needs R2182's places past a split slot, here a field slot
-    holding a reference the body's `ref.read` loads.
+  - Splitting needs places past a split slot to read alike, here a field
+    slot holding a reference the body's `ref.read` loads.
   - Depends on R2182.
   - Model: Fable, Not Planned.
 
@@ -10701,7 +10786,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Two allocations where the pin has one leave `self$inline1` whole,
     as `self.show()` borrows it, beside a split `w`, where the pin's one
     allocation stays whole under that borrow.
-  - Probe: `tests/mir_passes/sroa/forwarded_from_kept_slot.mir`, from
+  - Probe: `tests/dialect_passes/sroa/forwarded_from_kept_slot.mlir`, from
     `var w = W(3)` over an `@always_inline` initializer that calls
     `self.show()`, keeps `self$inline1` and splits `w`, where the pin has
     one allocation.
@@ -10718,8 +10803,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   initializer of such a type returns the value it builds, so the pin's
   first-run splice holds no storage for it.
   - `inline_cost` prices that storage as upstream's IR holds it, for
-    nothing (`register_results`, `inline_parametric/splice.rs`, R3015),
-    which this entry would retire.
+    nothing (`register_results`,
+    `crates/mojito-dialect/src/transforms/inline_cost.rs`, R3015), which
+    this entry would retire.
   - Probe: `SIMD.__init__(out self, value: FloatLiteral)` ends in `self =
     Self(mlir_value=res)`, which splices the inner construction's own
     allocation, a load of it, and a store into `self`.
@@ -11267,8 +11353,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - A binder or receiver member needs call-site substitution and rebasing
     of each union member: `rebase_self_place_pointer`,
     `substitute_struct_origins` (`checker/origins/subst.rs`), whose
-    pointer decode guard keeps an undecodable union, and the pointer arm
-    of `inline_parametric.rs`.
+    pointer decode guard keeps an undecodable union, and the dialects'
+    splice (`crates/mojito-dialect/src/transforms/inlining_utils.rs`).
   - Probe: `struct S` with `def m(self, x: Int) -> Int: var y = x; var p =
     Pointer[Int, origin_of(self, y)](to=y); return p[]`, then
     `S(1).m(5)`.
@@ -11412,7 +11498,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `symbolic_cast_pointer`.
   - Callers: `generics.rs::substitute_assoc`,
     `mojito-types/src/param_expr.rs`, and
-    `mojito-analysis/src/analysis/inline_parametric.rs`.
+    `mojito-mir/src/mir/instantiation.rs`, which the dialects'
+    `inline-parametric` reaches.
   - The end state moves the checker's `OriginBindings` and its one pass
     down to `mojito-types`, which both then call.
   - Found while landing R2487 (2026-11-22).
@@ -11796,18 +11883,18 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
   `lower-arg-conventions`' callee half places the prologue it makes for a
   rebound entry argument at the location of the old argument's first user
-  (`allocation_ops` in `crates/mojito-mir/src/mir/lower_memory.rs`,
-  `first_use_location` in
+  (`first_use_location` in
   `crates/mojito-dialect/src/transforms/lower_arg_conventions.rs`).
   - Upstream's `FuncTransform::applyOneToOneTransform` builds the
     allocation, store, or load at the argument's own location
     (`addDI(arg.getLoc())`), the parameter's declaration.
   - MIR keeps that span on the old entry register's `spans` row. The
     lowering import gives an entry block argument no location, so the
-    dialects' copy cannot read it yet.
+    pass cannot read it yet.
   - Fix: the import for the lowering locates each entry argument at its
-    register's span, and both copies place the prologue there.
-  - Probe: `tests/mir_passes/lower-arg-conventions/generic_read_argument_rebound`
+    register's span, and the pass places the prologue there.
+  - Probe:
+    `tests/dialect_passes/lower-arg-conventions/generic_read_argument_rebound.mlir`
     places `pop.stack_allocation` and `pop.store` at the first load's
     span (938..939), not the parameter's (920..921).
   - Probe: compare the DWARF line rows of `nested_operands_type_once` and
@@ -11830,22 +11917,21 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the dialect gives every terminator an unknown location, and
     natively a `ret` or branch has none.
   - Probe: the lowering's import locates a terminator from its enclosing
-    op, or from the register it returns. So the dialects' path and MIR's
-    path give it different DWARF rows once a splice or the nested pipeline
-    moves it, and neither row is upstream's (found landing R3311):
+    op, or from the register it returns. So its DWARF row is not
+    upstream's once a splice or the nested pipeline moves it (found
+    landing R3311):
     - a call's error region, which a raise spliced in place takes, ends
-      at the caller's line on the dialects and at the callee's enclosing
-      op on MIR (`template_method_raises`, and a `for` loop's exit through
-      `__next__` in `pliron_iter_range`, `reversed_iteration`,
-      `for_destructuring_targets`, `list_element_view_method_result`);
+      at the caller's line (`template_method_raises`, and a `for` loop's
+      exit through `__next__` in `pliron_iter_range`,
+      `reversed_iteration`, `for_destructuring_targets`,
+      `list_element_view_method_result`);
     - a function's return sits at the returned value's span before the
-      nested pipeline on the dialects, and after it on MIR, where
-      upstream's sits at its `return` statement
+      nested pipeline, where upstream's sits at its `return` statement
       (`mut_parameter_transfer_refilled`'s `twice` and `recover`,
       `template_method_with_statement`'s `both`);
     - since the import sits above the first `mem-2-reg` (R3238), a return
       of a parameter or a local sits at the span of the load `mem-2-reg`
-      later removes, where MIR's has none. Found with the pre-elaboration
+      later removes. Found with the pre-elaboration
       passes off in `unused_argument_nested_variadic_instances` (`cap2`'s
       `c`, `esc`'s `ign`, `fv`, `fw`) and `comptime_call_callee_shapes`
       (`nested`, whose store into its result slot comes out at line 0).
@@ -13137,9 +13223,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   function value of a thin body carries no environment, but each consumer
   still models one.
   - Drop `MirInstr::MakeClosure::captures` and `MirClosureCapture`
-    (`mir/ir.rs`), its MIR text field, and the passes and analyses that
-    read it (`inline_parametric`, `canonicalize`, `mem2reg`, `loans`,
-    `moves`, `interior`, `scan`, `register_ends`, `verify/places.rs`).
+    (`mir/ir.rs`), its MIR text field, and the analyses that read it
+    (`loans`, `moves`, `interior`, `scan`, `register_ends`,
+    `verify/places.rs`).
   - Drop the captured-place splice of a devirtualized call
     (`Specializer::capture_arguments`, the `captures_are_empty` flag of
     `mir::callable_targets`) in `native/mono`.
@@ -13245,9 +13331,8 @@ follow-ups the landed producer stages filed come last.
   `SCCP` walks its regions once, so each folds values the other keeps**
 
   Upstream's pass (`Mojo/lib/Transforms/SCCP.cpp`) is its own region walk,
-  not MLIR's sparse solver. Mojito's two copies,
-  `crates/mojito-analysis/src/analysis/sccp.rs` and
-  `crates/mojito-dialect/src/transforms/sccp.rs`, repeat a walk until no
+  not MLIR's sparse solver. Mojito's pass,
+  `crates/mojito-dialect/src/transforms/sccp.rs`, repeats a walk until no
   value changes.
   - **Ifs and matches.** `processControlFlowNode` sends an `hlcf.if` with
     elifs to its generic path ("fall through to the generic path until that
@@ -13267,10 +13352,9 @@ follow-ups the landed producer stages filed come last.
   - **The rewrite** also replaces a region op's constant results and a
     block's constant arguments, and erases an op all of whose results it
     replaced. Mojito leaves both to `canonicalize`.
-  - Port the walk to both copies, or to the dialects' alone once R3263
-    leaves one.
-  - Probe: `tests/mir_passes/sccp/elif_argument_constant.mir` and
-    `match_next_argument_constant.mir` fold where the pin keeps.
+  - Port the walk to the dialects' pass.
+  - Probe: `tests/dialect_passes/sccp/elif_argument_constant.mlir` and
+    `match_next_argument_constant.mlir` fold where the pin keeps.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -13325,8 +13409,9 @@ follow-ups the landed producer stages filed come last.
     its body never reads: `remove-unused-params` over `def f[n: Int](x:
     Int)` called as `f[3](1)` and `f[4](1)` records `removed_params: [f
     slot 0]` and keeps both callers' `instantiated_args`.
-  - The pass (`analysis/unused_params.rs`) already walks the call graph
-    callees first; it rewrites one function at a time, so the rewrite of
+  - The pass (`transforms/remove_unused_params.rs` in `mojito-dialect`)
+    already walks the call graph callees first; it rewrites one function
+    at a time, so the rewrite of
     the declaration's `param_decls` and of every `param_arg` and
     `instantiated_args` naming it needs a whole-program step after the walk.
   - The elaborator binds a removed parameter of a compile-time application
@@ -13343,33 +13428,6 @@ follow-ups the landed producer stages filed come last.
     their `mojito.body` fields.
   - Depends on nothing.
   - Model: Fable, Not Planned.
-
-- [ ] **R3105 `inline-parametric` splices a call of a generator that
-  removed arguments through a reduced view, where upstream splices the
-  generator the call names**
-
-  `inline_parametric::reduced_generator` views a callee whose
-  `removed_args` is non-empty without them, and `splice.rs` drops the
-  call's operands for them, though the call names the full generator and
-  passes every operand. Every direct call that a rewrite fits now names
-  the clone (R1263, R3101), so only a call no rewrite fits reaches this
-  path, and splicing the full generator there is upstream's behavior.
-  - Delete `reduced_generator` and its
-    `with_removed_argument_forwards_erased` and
-    `without_removed_arguments` imports.
-  - In `splice::inline_call`, delete `removed`, `reduced`, `dropped`,
-    `removed_addresses`, the `is_initializer` special case, and
-    `fresh_splice`'s `removed` parameter with its part of
-    `FreshSplice::dropped` (`SpliceFacts::removed` in
-    `mojito_mir::mir::inline_cost`, which the dialects' record leaves
-    empty).
-  - Delete `mir::removed_call_operands` if nothing else reads it.
-  - Probe: the run list of `R3101-a-package-body-s-call-keeps-plan.md`
-    §Sites prints as before, on the VM and `--backend pliron`.
-  - Found while landing R3101 (2026-12-12).
-  - Depends on nothing.
-  - Plan: `R3101-a-package-body-s-call-keeps-plan.md` §S5.
-  - Model: Opus, Planned.
 
 - [ ] **R3106 `mir::verify` does not check that every register a body
   reads is defined**
@@ -13397,14 +13455,17 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3102 A resolved operator whose dunder takes its kept operand by
   address keeps calling the full generator**
 
-  `mir::rewrite_removed_argument_calls` turns a resolved operator of a
-  cloned dunder into the dunder's method call, which passes a value where
-  the dunder receives its receiver or operand by address, so it leaves
-  the operator naming the full generator. The elaborator then drops the
-  removed operand per instance (`Specializer::drop_removed_arguments`).
-  - Probe: `tests/mir_passes/remove-unused-params/operator_forward`:
-    `fwd_add` keeps `a + b` over `Grid.__add__`, whose clone
-    `Grid.__add__$REMOVED$ARG` nothing calls, and so keeps its own `a`.
+  `remove-unused-params`' `retarget_calls`
+  (`crates/mojito-dialect/src/transforms/remove_unused_params.rs`) turns a
+  resolved operator of a cloned dunder into the dunder's method call,
+  which passes a value where the dunder receives its receiver or operand
+  by address, so it leaves the operator naming the full generator. The
+  elaborator then drops the removed operand per instance
+  (`Specializer::drop_removed_arguments`).
+  - Probe: the `remove-unused-params` case `operator_forward`, deleted
+    until R3359 rewrites it: `fwd_add` keeps `a + b` over `Grid.__add__`,
+    whose clone `Grid.__add__$REMOVED$ARG` nothing calls, and so keeps its
+    own `a`.
   - Upstream's operator is already the call, so the fix is a method call
     that addresses its operands as the `BinOp` does
     (`mir::by_address_receiver`, `mir::by_address_parameter`), not a new
@@ -13647,9 +13708,9 @@ follow-ups the landed producer stages filed come last.
   empty `!pop.array` in a `__passed_varargs__` slot and passes the
   slot's reference (`build_variadic_list`, `mir/variadics.rs`).
   - `inline_cost` prices the slot, its store, and the array constant as
-    the one null constant (`empty_reference_array`,
-    `inline_parametric/splice.rs`). That case goes once the list is
-    built as upstream builds it.
+    the one null constant (`empty_reference_array`, which
+    `crates/mojito-dialect/src/transforms/inline_cost.rs` reads). That
+    case goes once the list is built as upstream builds it.
   - Probe: `cargo run -- emit-mir` over a call `g()` of `g(*xs: Int)`
     shows the `__passed_varargs__` slot.
   - Lever: a null `!lit.ref` constant in MIR, which the VM and the
@@ -13700,7 +13761,7 @@ follow-ups the landed producer stages filed come last.
     `W(rebind[Float64](a)).v` 11, 10, 14.
   - The trial's prices predate R3134, R3135, and R3136's fixes. Measure
     again first.
-  - Lever: `crates/mojito-analysis/src/analysis/inline_parametric/splice.rs`
+  - Lever: `crates/mojito-dialect/src/transforms/inline_cost.rs`
     (`inline_cost`, `binder_rebinds`, `fresh_surcharge`).
   - Found while planning R3026 (2026-12-13).
   - Off the dialect path: landing it closes no `mojito.*` gap
@@ -14121,11 +14182,11 @@ follow-ups the landed producer stages filed come last.
   - Lever: give `MirTerm::ErrorReturn` the flag's register, as a call's
     raise edge carries its flag result, then give the op upstream's
     operand.
-  - Probe: both splices (`inline_parametric::splice_region`,
-    `inlining_utils::inline_region`) place a call's error region at each
-    raise of the inlined body, and later lift each such raise out of
-    every nested `inlined_cf_scope` (`lift_scoped_raises`) when an outer
-    splice breaks its scope with a flag, where upstream's
+  - Probe: the splice (`inlining_utils::inline_region`) places a call's
+    error region at each raise of the inlined body, and later lifts each
+    such raise out of every nested `inlined_cf_scope`
+    (`lift_scoped_raises`) when an outer splice breaks its scope with a
+    flag, where upstream's
     `handleReturn` breaks a raise like any return.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -14303,8 +14364,8 @@ follow-ups the landed producer stages filed come last.
     operand order kept (`mir::method_call_witness`).
   - Lever: give a `MirWitness` the callable bound's contract as its
     requirement (`mir::bound_call_contract`), emit the bound call as
-    `call.param`, and bind it in `verify_bound_call` and
-    `inline_parametric::fold_witnesses` from that form.
+    `call.param`, and bind it in `verify_bound_call` and the dialects'
+    `instantiation::fold_witnesses` from that form.
   - Then delete `mojito.operator_call` and its attribute. What
     `mojito.call_method` still holds is R3155's.
   - The elaborator over the dialects binds both forms as `mono` does
@@ -14370,9 +14431,10 @@ follow-ups the landed producer stages filed come last.
     sites.
   - Found while landing R3053 (2026-12-11).
   - Probe: the std package's bodies hold 8 more.
-  - Probe: an op's `MirLoc` now carries a plain splice's call-site chain,
-    and a `nodebug` splice puts the op at the call, as
-    `extend_source_locations` rewrites the sites.
+  - Probe: an op's location now carries a plain splice's call-site
+    chain, and a `nodebug` splice puts the op at the call, as the
+    dialects' splice rewrites the sites
+    (`crates/mojito-dialect/src/transforms/inlining_utils.rs`).
   - Probe: a module imported for the lowering gives each `kgen.call` its
     own site (`mojito_call_site`), which the dialects' splice gives a
     `kgen.source_loc` of the callee, where upstream reads the call op's
@@ -14380,9 +14442,8 @@ follow-ups the landed producer stages filed come last.
   - Probe: run over the concrete program of
     `assets/ok/reflection_source_location.mojo` the lowering imports, the
     dialects' `automatic-inline` folds the `field.get` of three of its
-    `kgen.source_loc`s into constants from the sites the op carries, and
-    MIR's keeps them for the driver's resolution, so `main` differs (the
-    inliner's corpus oracle, found while landing R3310, 2026-12-17).
+    `kgen.source_loc`s into constants from the sites the op carries
+    (found while landing R3310, 2026-12-17).
   - Probe: the dialects' op counts the frames inlining added in a third
     stand-in, `mojito_inlined_frames`, where upstream's inliner counts the
     op's own `inlineCount` down. MIR's form carries no count, so the import
@@ -14394,10 +14455,10 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3166 A `kgen.param_assert` spliced in with its callee carries a
   mark, where upstream reads the splice off its location**
 
-  `mark_spliced_asserts` marks each assertion a call graph pass splices
-  in, and the elaborator skips a marked one in a dropped tail
-  (`tail_asserts`). The dialect carries the mark as the gap
-  `mojito_spliced`. A plain splice's op now carries a `callsite` chain,
+  The dialects' splice (`transforms/inlining_utils.rs`) marks each
+  assertion a call graph pass splices in with the gap `mojito_spliced`,
+  and the elaborator skips a marked one in a dropped tail
+  (`tail_asserts`). A plain splice's op now carries a `callsite` chain,
   but a `nodebug` or `builtin` splice puts its ops at the call, so the
   location says nothing for most of them.
   - Probe: 15,427 of 15,501 corpus assertions are spliced, nearly all
@@ -14450,7 +14511,8 @@ follow-ups the landed producer stages filed come last.
     (`assets/ok/tstring_template_served.mojo`). Since R3115 they are
     calls of the constructor (or the value) into the same registers.
   - Lever: find the pass that types these allocations (a splice in
-    `inline_parametric/splice.rs`, or a temporary it synthesizes), and
+    `crates/mojito-dialect/src/transforms/inlining_utils.rs`, or a
+    temporary it synthesizes), and
     substitute the call's origin arguments into their types.
   - Found while landing R3054 (2026-12-11).
   - Probe: in the concrete program, an `hlcf.yield` or
@@ -14802,8 +14864,9 @@ follow-ups the landed producer stages filed come last.
   (`Signatures.cpp:2717`) that the callee writes into.
   - What it changes: an entry register for the slot, every raising
     call's operands, the VM call frame, Pliron's call lowering,
-    `docs/native-abi.md`, and `inline_parametric/splice.rs`, which already
-    maps the callee's slot to the caller's edge slot.
+    `docs/native-abi.md`, and the dialects' splice
+    (`crates/mojito-dialect/src/transforms/inlining_utils.rs`), which
+    already maps the callee's slot to the caller's edge slot.
   - Probe: `recover` in `assets/ok/mut_parameter_transfer_refilled.mojo`
     names error slot %r16, which nothing defines once its allocation is
     erased, as do `expanduser`, `_split_extension`, and `Path.devnull` in
@@ -14855,7 +14918,8 @@ follow-ups the landed producer stages filed come last.
   the full generator the arguments `remove-unused-params` dropped from its
   clone, where upstream's clone simply has fewer arguments and nothing is
   recorded on the original (`RemoveUnusedParams.cpp`, `replaceCall`).
-  - Readers once R3103 and R3105 land: `analysis/unused_params.rs`,
+  - Readers once R3103 and R3105 land:
+    `transforms/remove_unused_params.rs` (`mojito-dialect`),
     `mir/unused_args.rs`, `verify/scope.rs`, `native/mono/infer.rs`,
     `unroll.rs`, and `text/package.rs`; each is to be shown not to need
     the field.
@@ -15044,15 +15108,13 @@ follow-ups the landed producer stages filed come last.
 
   Where one arm of an `if` without elifs yields and the other leaves, each
   result is what the one yield hands on. Upstream replaces a result whose
-  yielded value is defined outside the `if` by that value. Both copies of
-  `IfYieldSelect` handle only the half where both arms yield.
+  yielded value is defined outside the `if` by that value. Mojito's
+  `IfYieldSelect` handles only the half where both arms yield.
   - Upstream: `IfYieldSelect` in `Mojo/lib/Transforms/Canonicalizer.cpp`,
     the branch under "If only one branch ends in a yield".
-  - Fix it in both copies: `if_yield_select` in
-    `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs` and in
+  - Fix it in `if_yield_select` in
     `crates/mojito-dialect/src/transforms/canonicalize/patterns.rs`.
-  - Pin it with a case under `tests/mir_passes/canonicalize`, which both
-    copies run.
+  - Pin it with a case under `tests/dialect_passes/canonicalize`.
   - Found landing R3229 (2026-12-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -15062,13 +15124,11 @@ follow-ups the landed producer stages filed come last.
 
   `HoistYieldResults` erases an `if` of bare yields that nothing reads.
   Upstream first walks the elif conditions and keeps the `if` only when one
-  holds an op that is not free of memory effects. Both copies keep it when a
+  holds an op that is not free of memory effects. Mojito keeps it when a
   condition region holds any op at all.
   - Upstream: the end of `HoistYieldResults` in
     `Mojo/lib/HLCFDialect/HLCFOpsCanonicalizers.cpp`.
-  - Fix it in both copies: `hoist_yield_results` in
-    `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs`, over
-    `mir::core::effects`, and the pattern in
+  - Fix it in `hoist_yield_results` in
     `crates/mojito-dialect/src/hlcf/canonicalizers.rs`, over
     `effects::op_effects`.
   - Found landing R3229 (2026-12-17).
@@ -15083,13 +15143,11 @@ follow-ups the landed producer stages filed come last.
     `continue`, and otherwise keeps the op with its dead arm purged.
   - It still hoists the live arm once the dead arm is purged. Upstream does
     not match such an op again.
-  - Probe: `tests/mir_passes/canonicalize/comptime_if_true_return.mir` and
-    `comptime_if_purged_dead_arm.mir` pin the two.
+  - Probe: `tests/dialect_passes/canonicalize/comptime_if_true_return.mlir`
+    and `comptime_if_purged_dead_arm.mlir` pin the two.
   - Find first what reads the hoisted form, such as a missing-return check
     or a later pass that expects the block to end there.
-  - Fix it in both copies:
-    `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs` and
-    `crates/mojito-dialect/src/hlcf/canonicalizers.rs`.
+  - Fix it in `crates/mojito-dialect/src/hlcf/canonicalizers.rs`.
   - Found landing R3229 (2026-12-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -15105,7 +15163,7 @@ follow-ups the landed producer stages filed come last.
     comparison.
   - `SimplifyCompareSelect` folds `(i < x ? x - i : 0) > 0` to `i < x`, the
     shape a `for` loop over a range leaves.
-  - Neither MIR's pass nor the one over the dialects holds them. Start from
+  - The pass over the dialects holds none of them. Start from
     which of the three shapes a concrete program still holds after the last
     `canonicalize`.
   - Found landing R3229 (2026-12-17).
@@ -15122,12 +15180,10 @@ follow-ups the landed producer stages filed come last.
   - Lever: find the pass that keeps them out at the pin. `Mem2Reg` carrying
     only a value some reader needs is the likely one. Then give Mojito's
     `mem-2-reg` that rule and delete the patterns.
-  - Sites: the `unused_try_*` and elif operand folds of
-    `crates/mojito-analysis/src/analysis/canonicalize/hlcf.rs`, and
-    `crates/mojito-dialect/src/lit/canonicalizers.rs` and
+  - Sites: `crates/mojito-dialect/src/lit/canonicalizers.rs` and
     `hlcf/canonicalizers.rs`.
-  - Probe: `tests/mir_passes/canonicalize/try_unused_result.mir` and
-    `elif_unused_operands.mir`.
+  - Probe: `tests/dialect_passes/canonicalize/try_unused_result.mlir` and
+    `elif_unused_operands.mlir`.
   - Found landing R3229 (2026-12-17).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -15139,9 +15195,9 @@ follow-ups the landed producer stages filed come last.
   `SIMDShuffleOp::fold` (`Mojo/lib/POPDialect/POPOpsFolders.cpp`) give the
   constant, for `canonicalize` and `sccp` alike. An extract from one lane is
   that lane, and an index outside the vector folds nothing.
-  - Neither MIR's instructions (`MirInstr::folded_constant`) nor the
-    dialects' ops (`crates/mojito-dialect/src/pop/simd.rs`) have these
-    folds. Put each rule in `mojito_mir::mir::fold`, which both ask.
+  - The dialects' ops (`crates/mojito-dialect/src/pop/simd.rs`) have none
+    of these folds. Put each rule in `mojito_mir::mir::fold`, which they
+    ask.
   - Compare the file's other folders with the ops that implement
     `FoldInterface`, and add those a concrete program still holds over
     constants.
@@ -16223,8 +16279,8 @@ Track: `tooling`.
     `Decoder::required` reports one.
   - The same spelling stands at some twenty sites under `mir/text/parse/`.
     Keep it only where a missing field is an older form.
-  - Probe: delete the `register_types` line of `main` in
-    `tests/mir_passes/eliminate-dead-concrete-symbols/lowered_unreached_struct.mir`.
+  - Probe: delete the `register_types` line of `markers` in
+    `tests/mir_passes/lower-lit/markers_erased.mir`.
   - Done when that input fails with a located diagnostic, pinned as an
     `.error` case.
   - Found while landing R3226 (2026-12-17).

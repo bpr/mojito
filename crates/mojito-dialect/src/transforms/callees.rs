@@ -4,8 +4,9 @@
 //! A callee resolves as MLIR's `SymbolTable` resolves one for the pass
 //! asking ([`Callees`]); the graph is [`ProgramGraph`]. A callee the module
 //! does not define is read across the package seam ([`PackageSeam`]) as
-//! MIR's seam staged it, imported into the module when a pass first reaches
-//! it, as upstream materializes a package's generator on its first use.
+//! its own finish staged it, imported into the module when a pass first
+//! reaches it, as upstream materializes a package's generator on its first
+//! use.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -111,7 +112,7 @@ impl Callees {
 }
 
 /// A module's function ops as a pre-elaboration call-graph pass walks
-/// them, MIR's `CallGraphWalk` over the program's own bodies.
+/// them, the program's own bodies alone.
 ///
 /// It holds a row per function op with a body, in the order the module
 /// exports them, the rows the pass follows, and its walk callees first
@@ -198,8 +199,8 @@ impl ProgramGraph {
 }
 
 /// The package seam a pre-elaboration call-graph pass reads a callee the
-/// module does not define across, as MIR's `Callees` reads it: the
-/// package's bodies, each staged by its own finish.
+/// module does not define across: the package's bodies, each staged by its
+/// own finish.
 #[derive(Clone, Copy)]
 pub struct PackageSeam<'a> {
     pub bodies: &'a PackageBodies,
@@ -210,8 +211,8 @@ pub struct PackageSeam<'a> {
     /// callee left the body read (`PackageBodies::staged`).
     pub stage: usize,
     /// The callees of a package body's drop-elaborated body a package cycle
-    /// walk follows: those some pipeline call-graph pass follows, MIR's
-    /// `package_successors`, which keys the package's cycle memo alike
+    /// walk follows: those some pipeline call-graph pass follows
+    /// (`package_successors`), which keys the package's cycle memo alike
     /// whoever asks.
     pub successors: &'a dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
     /// Where a package body's sites are placed, as the package's
@@ -219,8 +220,7 @@ pub struct PackageSeam<'a> {
     pub locate: Locate<'a>,
 }
 
-/// Whose bodies a module read across a [`PackageSeam`] holds, MIR's
-/// `Callees::program` and `cloned_caller`.
+/// Whose bodies a module read across a [`PackageSeam`] holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeamCaller {
     /// A program's own: a pass reads none of a package callee's removals
@@ -233,9 +233,9 @@ pub enum SeamCaller {
     PackageBody { cloned: bool },
 }
 
-/// Which package callees on a cycle a pass reads no body of: MIR's
-/// `Cycles` at the package seam, where a caller's own component never
-/// arises, since a package body calls no program body.
+/// Which package callees on a cycle a pass reads no body of. A caller's
+/// own component never arises at the package seam, since a package body
+/// calls no program body.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PackageCycles {
     /// Every one on a cycle, as upstream's `RemoveUnusedParams` reads none.
@@ -309,10 +309,10 @@ impl Analysis for Callees {
     }
 }
 
-/// The package callees one run of a call-graph pass reads, MIR's
-/// `Callees` at the program seam for a callee the program does not define:
-/// each read once, imported into the module on first reach, and erased when
-/// the run ends ([`Self::erase`]), as MIR's program never holds them.
+/// The package callees one run of a call-graph pass reads at the program
+/// seam, for a callee the program does not define: each read once,
+/// imported into the module on first reach, and erased when the run ends
+/// ([`Self::erase`]), so the program never holds them.
 pub(crate) struct PackageCallees<'a> {
     seam: Option<PackageSeam<'a>>,
     /// The pass's name, which keys the package's memo of the bodies that
@@ -346,13 +346,12 @@ impl<'a> PackageCallees<'a> {
         }
     }
 
-    /// The index of the package callee `name`'s import, which the module
-    /// does not define, when the pass reads its body, as MIR's
-    /// `Callees::body` answers at the program seam: one this thread is not
-    /// finishing, the package holds, the pass follows, and its cycle rule
-    /// admits, its body as its own run of the pass at the running pass's
-    /// index left it, lowered. It is imported at `module`'s end the first
-    /// time it is asked for.
+    /// The index of the package callee `name`'s import, which the module does
+    /// not define, when the pass reads its body at the program seam: one this
+    /// thread is not finishing, the package holds, the pass follows, and its
+    /// cycle rule admits, its body as its own run of the pass at the running
+    /// pass's index left it, lowered. It is imported at `module`'s end the
+    /// first time it is asked for.
     ///
     /// # Errors
     ///
@@ -403,8 +402,7 @@ impl<'a> PackageCallees<'a> {
     /// The removed arguments and parameters of the package callee `name`,
     /// which the module does not define, as its own run of the pass at the
     /// running pass's index left them, when the pass reads it
-    /// ([`Self::body`]'s rule): MIR's `Callees::unit_removals` at the
-    /// package seam.
+    /// ([`Self::body`]'s rule).
     pub(crate) fn staged_removals(
         &self,
         declarations: &MirDeclarations,
@@ -422,10 +420,9 @@ impl<'a> PackageCallees<'a> {
     }
 
     /// The arguments the package callee `name`, which the module does not
-    /// define, removed, whose clone a direct call of it made in `caller`
-    /// names instead, as MIR's `Callees::package_clone_removals` answers:
-    /// its removals as its own run of the pass at the running pass's index
-    /// left them, when they hold an argument.
+    /// define, removed, whose clone a direct call of it made in `caller` names
+    /// instead: its removals as its own run of the pass at the running pass's
+    /// index left them, when they hold an argument.
     ///
     /// `None` for one of `caller`'s own clone family, one this thread is
     /// finishing, one the package does not hold, one the pass does not
@@ -461,8 +458,8 @@ impl<'a> PackageCallees<'a> {
         }
     }
 
-    /// The body of the package callee `name` the pass reads, MIR's
-    /// `package_callee` and `PackageBodies::staged`, in MIR's order.
+    /// The body of the package callee `name` the pass reads, as
+    /// `PackageBodies::staged` holds it, lowered.
     fn staged(&self, declarations: &MirDeclarations, name: &str) -> Option<&'a MirFunction> {
         let seam = self.readable(declarations, name)?;
         seam.bodies
@@ -472,7 +469,7 @@ impl<'a> PackageCallees<'a> {
 
     /// The seam, when the pass reads the package callee `name`: one this
     /// thread is not finishing, the package holds, the pass follows, and
-    /// its cycle rule admits, MIR's `package_callee`.
+    /// its cycle rule admits.
     fn readable(&self, declarations: &MirDeclarations, name: &str) -> Option<PackageSeam<'a>> {
         let seam = self.seam?;
         let package = seam.bodies;

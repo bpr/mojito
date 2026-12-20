@@ -1175,97 +1175,6 @@ fn a_linked_struct_creation_unlike_its_package_declaration_is_refused() {
     }
 }
 
-/// Every function of a concrete program costs on its `kgen.func` what MIR's
-/// price gives its body: the walk processes each function before its
-/// callers and nothing rewrites it after, so each body of the concrete
-/// program before its final passes is the one `automatic-inline` priced
-/// as a callee. The fixtures cover raise edges, `try`, result slots, owned
-/// operands, variadic lists and packs, source locations, `match`, atomics,
-/// and closures.
-#[test]
-fn every_function_prices_as_on_mir() {
-    use mojito::dialect::kgen::ops::{FuncOp, Signature};
-    use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
-    use mojito::dialect::pliron::linked_list::ContainsLinkedList;
-    use mojito::dialect::pliron::op::Op;
-    use mojito::dialect::pliron::operation::Operation;
-    use mojito::dialect::pliron::pass::{Analysis, AnalysisManager};
-    use mojito::dialect::transforms::callees::Callees;
-    use mojito::dialect::transforms::inline_cost::inline_cost;
-    use mojito::dialect::transforms::trivial_types::TrivialTypes;
-    use mojito::mir::{MODULE_INITIALIZER, Signature as MirSignature};
-
-    let mut mismatches = Vec::new();
-    for fixture in PRICED_FIXTURES {
-        let path = format!("assets/ok/{fixture}.mojo");
-        let compiled = Compiler::default()
-            .compile_path(Path::new(&path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let concrete = compiled
-            .concrete_before_final_passes()
-            .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
-        let lowered = lower_concrete(&path, concrete);
-        let mut ctx = mojito::dialect::pliron::context::Context::new();
-        mojito::dialect::register(&mut ctx).unwrap();
-        let module = import_for_lowering(&mut ctx, &lowered, &|_| None)
-            .unwrap_or_else(|error| panic!("{path} imports: {}", error.err));
-        let mut analyses = AnalysisManager::default();
-        let types = TrivialTypes::compute(module.get_operation(), &ctx, &mut analyses).unwrap();
-        let callees = Callees::compute(module.get_operation(), &ctx, &mut analyses).unwrap();
-        let functions: Vec<_> = module.get_body(&ctx, 0).deref(&ctx).iter(&ctx).collect();
-        for function in functions {
-            if Operation::get_op::<FuncOp>(function, &ctx).is_none() {
-                continue;
-            }
-            let symbol = Signature::of(&ctx, function).unwrap().symbol;
-            if symbol == MODULE_INITIALIZER {
-                continue;
-            }
-            let body = lowered
-                .functions
-                .iter()
-                .find(|(name, _)| *name == symbol)
-                .map_or_else(
-                    || panic!("{path}: `{symbol}` has a MIR body"),
-                    |(_, body)| body,
-                );
-            let declaration = lowered.declarations.function(&symbol);
-            let on_mir = mojito::analysis::inline_cost(
-                body,
-                MirSignature::of(declaration),
-                &lowered.declarations,
-                true,
-            );
-            let on_dialects = inline_cost(&ctx, function, &types, &callees, &[])
-                .map_err(|error| error.to_string());
-            if on_dialects.as_ref() != Ok(&on_mir) {
-                mismatches.push(format!(
-                    "{fixture}: `{symbol}` costs {on_mir} on MIR and {on_dialects:?} on the dialects"
-                ));
-            }
-        }
-    }
-    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
-}
-
-/// The fixtures [`every_function_prices_as_on_mir`] prices.
-const PRICED_FIXTURES: &[&str] = &[
-    "hello_world",
-    "dict_methods_growth",
-    "list_methods_growth",
-    "inplace_raises_try",
-    "explicit_destroy_raise_edges",
-    "init_raise_destroys_initialized_fields",
-    "owned_operand_destroyed_on_later_raise",
-    "atomic_scalar_ops",
-    "reflection_source_location",
-    "match_exits_in_loops",
-    "application_variadic_collector",
-    "string_format_declared",
-    "error_read_in_place",
-    "closure_witness_forwards_owned_argument",
-];
-
 /// A module imported for the lowering keeps one location per op, and names
 /// nothing but error slots, through the inliner and every pass after it.
 /// `simplify-cf`, in the inliner's function pipeline, removes a `with`'s
@@ -1324,11 +1233,10 @@ fn a_lowering_module_keeps_its_locations_through_its_final_passes() {
     let roots: Vec<String> = concrete.entries.values().cloned().collect();
     let mut analyses = AnalysisManager::default();
     for pass in compiled.concrete_pipeline().final_body_passes() {
-        let registered = pass_named(pass.name())
-            .unwrap_or_else(|| panic!("the dialects hold `{}`", pass.name()));
+        let registered = pass_named(pass).unwrap_or_else(|| panic!("the dialects hold `{pass}`"));
         (registered.build)(&roots)
             .run(module.get_operation(), &mut ctx, &mut analyses)
-            .unwrap_or_else(|error| panic!("{path} runs `{}`: {}", pass.name(), error.err));
+            .unwrap_or_else(|error| panic!("{path} runs `{pass}`: {}", error.err));
     }
     let mut found = Vec::new();
     walk(&ctx, module.get_operation(), &mut found);
@@ -2660,20 +2568,4 @@ fn a_module_linking_no_package_reads_none_of_a_loaded_one() {
             .structure("__module$std$string$String")
             .is_none()
     );
-}
-
-/// The dialects' pre-elaboration pipeline lists MIR's passes in MIR's
-/// order: a call-graph pass reads a package callee's stage by its index in
-/// either list, and the package seam stages it by MIR's.
-#[test]
-fn the_dialects_pre_elaboration_pipeline_is_mirs_index_for_index() {
-    let dialects: Vec<&str> = mojito::dialect::transforms::pre_elaboration::PIPELINE
-        .iter()
-        .map(|pass| pass.name())
-        .collect();
-    let mir: Vec<&str> = mojito::analysis::PIPELINE
-        .iter()
-        .map(|pass| pass.name())
-        .collect();
-    assert_eq!(dialects, mir);
 }

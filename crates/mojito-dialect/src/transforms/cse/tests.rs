@@ -1,6 +1,6 @@
-//! What the pass tests of `tests/mir_passes/cse` do not spell: the reads and
-//! locations two ops that look alike may not share, and the function no pass
-//! rewrites.
+//! What the pass tests of `tests/dialect_passes/cse` do not spell: the
+//! reads and locations two ops that look alike may not share, and the
+//! function no pass rewrites.
 
 use std::collections::HashMap;
 

@@ -74,9 +74,10 @@ reject  assets/type_error/implicit_copy_owned_argument.mojo
 reject  assets/type_error/implicit_copy_field_store.mojo
 
 # Suites a session never runs, whose breakage used to surface only overnight
-# (or be filed as residue): MIR pass cases, MIR text snapshots and schema, and
-# the native backend's own tests. `--suites` only.
+# (or be filed as residue): MIR and dialect pass cases, MIR text snapshots and
+# schema, and the native backend's own tests. `--suites` only.
 suite   mir_pass_test
+suite   dialect_pass_test
 suite   mir_disassembler_test
 suite   mir_assembler_test
 suite   mir_text_schema_test

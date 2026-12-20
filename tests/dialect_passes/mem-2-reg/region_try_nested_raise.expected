@@ -1,0 +1,206 @@
+builtin.module @main 
+{
+  ^block1v1():
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier SIMD, mojito_symbol: builtin.string "SIMD", params: builtin.type kgen.generator <[lit.struct <"DType" []>, lit.struct <"SIMDLength" []>], kgen.none , <[<"dtype", PosOrKw, NotVararg, Absent>, <"length", PosOrKw, NotVararg, Absent>] {}>, [Value<"SIMD", 0>, Value<"SIMD", 1>]>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, transparentWrapper: builtin.unit , mojito_struct_decl: mojito.struct_decl <"std.simd", [], [], [], false, [], [], [], []>]: <() -> ()>
+    {
+      ^block2v1():
+        lit.struct_field () [] [name: builtin.string "_mlir_value", type: builtin.type kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>]: <() -> ()>;
+        kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true), Bool(true)]>]: <() -> ()>
+        {
+          ^block3v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "ImplicitlyCopyable", constraint: mojito.conditions <[Bool(true), Bool(true)]>]: <() -> ()>
+        {
+          ^block4v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Movable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block5v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Deinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block6v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block7v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyMovable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block8v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block9v1():
+            
+        }
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier fail, mojito_symbol: builtin.string "fail", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, lit.struct <"Error" []>) -> (kgen.none )>, <[Unspelled, ByrefError], <true, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, mojito_body: mojito.body <Some(11), [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block10v1(r9_v0: lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) !0:
+        pop.stack_alloc_lifetime_start () [] []: <() -> ()>;
+        r11_v1 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Error" []>, Known(0)>)> !1;
+        r1_v2 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("5"))>)]> | Constant(IntLiteral("5"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("5"))>)]>)> !2;
+        r6_v3 = mojito.literal_materialize (r1_v2) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("5"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !3;
+        r2_v4 = kgen.struct_create (r6_v3) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !4;
+        r7_v5 = mojito.field_get (r9_v0) [] [field: builtin.string "_mlir_value"]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.simd <Known(1), Known(int)>)> !5;
+        r8_v6 = mojito.field_get (r2_v4) [] [field: builtin.string "_mlir_value"]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.simd <Known(1), Known(int)>)> !6;
+        r3_v7 = pop.cmp (r7_v5, r8_v6) [] [pred: kgen.cmp_pred <Gt>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Bool" []>)> !7;
+        hlcf.if (r3_v7) [] []: <(lit.struct <"Bool" []>) -> ()>
+        {
+          ^block11v1():
+            r4_v8 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("big"))>)]> | Constant(Str("big"))>]: <() -> (lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("big"))>)]>)> !8;
+            r5_v9 = kgen.call (r4_v8) [] [callee: kgen.func_symbol <"Error", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("big"))>)]>) -> (lit.struct <"Error" []>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"a0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("big"))>)]>) -> (lit.struct <"Error" []>)> !9;
+            pop.store (r5_v9, r11_v1) [] []: <(lit.struct <"Error" []>, kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> ()>;
+            lit.error_return () [] []: <() -> ()>
+        }
+        
+        {
+          ^block12v1():
+            hlcf.yield () [] []: <() -> ()>
+        };
+        hlcf.return 
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier nested_raise, mojito_symbol: builtin.string "nested_raise", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"c", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block13v1(r27_v10: lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) !10:
+        pop.stack_alloc_lifetime_start () [] []: <() -> ()>;
+        r32_v11 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Error" []>, Known(0)>)> !11;
+        r0_v12 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("0"))>)]> | Constant(IntLiteral("0"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("0"))>)]>)> !12;
+        r20_v13 = mojito.literal_materialize (r0_v12) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("0"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !13;
+        r1_v14 = kgen.struct_create (r20_v13) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !14;
+        pop.stack_alloc_lifetime_start () [] []: <() -> ()>;
+        pop.stack_alloc_lifetime_end () [] []: <() -> ()>;
+        r30_v15 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Error" []>, Known(0)>)> !15;
+        r36_v16 = lit.try () [] [label: builtin.string "try<0>", mojito_try_error_slots: mojito.try_error_slots <[Some(30)]>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>
+        {
+          ^block14v1():
+            r31_v17 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Error" []>, Known(0)>)> !16;
+            r34_v18 = lit.try () [] [label: builtin.string "try<1>", mojito_try_error_slots: mojito.try_error_slots <[Some(31)]>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>
+            {
+              ^block15v1():
+                r2_v19 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]> | Constant(IntLiteral("1"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>)> !17;
+                r21_v20 = mojito.literal_materialize (r2_v19) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !18;
+                r3_v21 = kgen.struct_create (r21_v20) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !19;
+                pop.stack_alloc_lifetime_start () [] []: <() -> ()>;
+                pop.stack_alloc_lifetime_start (r32_v11) [] []: <(kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> ()>;
+                r7_v22, r6_v23 = kgen.call (r27_v10, r32_v11) [] [callee: kgen.func_symbol <"fail", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, lit.struct <"Error" []>) -> (kgen.none )>, <[Unspelled, ByrefError], <true, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.none )> !20;
+                hlcf.if (r7_v22) [] []: <(lit.struct <"Bool" []>) -> ()>
+                {
+                  ^block16v1():
+                    r8_v24 = pop.load (r32_v11) [] []: <(kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> (lit.struct <"Error" []>)> !21;
+                    pop.stack_alloc_lifetime_end (r32_v11) [] []: <(kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> ()>;
+                    pop.stack_alloc_lifetime_end () [] []: <() -> ()>;
+                    pop.stack_alloc_lifetime_start (r31_v17) [] []: <(kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> ()>;
+                    pop.store (r8_v24, r31_v17) [] []: <(lit.struct <"Error" []>, kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> ()>;
+                    lit.try_raise (r3_v21) [] [label: builtin.string "try<1>", handlerIndex: builtin.integer <0: i64>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> ()>
+                }
+                
+                {
+                  ^block17v1():
+                    hlcf.yield () [] []: <() -> ()>
+                };
+                lit.try_yield (r3_v21) [] []: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> ()>
+            }
+            
+            {
+              ^block18v1(v25: lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) !22:
+                lit.try_yield (v25) [] []: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> ()>
+            }
+            
+            {
+              ^block19v1():
+                hlcf.unreachable () [] []: <() -> ()>
+            }
+            
+            {
+              ^block20v1(r33_v26: lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) !23:
+                r9_v27 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !24;
+                r22_v28 = mojito.literal_materialize (r9_v27) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !25;
+                r10_v29 = kgen.struct_create (r22_v28) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !26;
+                pop.stack_alloc_lifetime_start () [] []: <() -> ()>;
+                r12_v30 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("big"))>)]> | Constant(Str("big"))>]: <() -> (lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("big"))>)]>)> !27;
+                r13_v31 = kgen.call (r12_v30) [] [callee: kgen.func_symbol <"Error", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("big"))>)]>) -> (lit.struct <"Error" []>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"a0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("big"))>)]>) -> (lit.struct <"Error" []>)> !28;
+                pop.stack_alloc_lifetime_start (r30_v15) [] []: <(kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> ()>;
+                pop.store (r13_v31, r30_v15) [] []: <(lit.struct <"Error" []>, kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> ()>;
+                lit.try_raise (r10_v29) [] [label: builtin.string "try<0>", handlerIndex: builtin.integer <0: i64>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> ()>
+            } !29;
+            lit.try_yield (r34_v18) [] []: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> ()>
+        }
+        
+        {
+          ^block21v1(v32: lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) !30:
+            lit.try_yield (v32) [] []: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> ()>
+        }
+        
+        {
+          ^block22v1():
+            hlcf.unreachable () [] []: <() -> ()>
+        }
+        
+        {
+          ^block23v1(r35_v33: lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) !31:
+            r15_v34 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("10"))>)]> | Constant(IntLiteral("10"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("10"))>)]>)> !32;
+            r23_v35 = mojito.literal_materialize (r15_v34) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("10"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !33;
+            r16_v36 = kgen.struct_create (r23_v35) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !34;
+            pop.stack_alloc_lifetime_end () [] []: <() -> ()>;
+            r24_v37 = mojito.field_get (r35_v33) [] [field: builtin.string "_mlir_value"]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.simd <Known(1), Known(int)>)> !35;
+            r25_v38 = mojito.field_get (r16_v36) [] [field: builtin.string "_mlir_value"]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.simd <Known(1), Known(int)>)> !36;
+            r26_v39 = pop.add (r24_v37, r25_v38) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !37;
+            r17_v40 = kgen.struct_create (r26_v39) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !38;
+            pop.stack_alloc_lifetime_start () [] []: <() -> ()>;
+            lit.try_yield (r17_v40) [] []: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> ()>
+        } !39;
+        pop.stack_alloc_lifetime_end () [] []: <() -> ()>;
+        hlcf.return r36_v16
+    };
+    kgen.extern_generator () [] [builtin_sym_name: builtin.identifier Error, mojito_symbol: builtin.string "Error", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("big"))>)]>) -> (lit.struct <"Error" []>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"a0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("big"))>)]>) -> (lit.struct <"Error" []>)>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+}
+
+outlined_attributes:
+!0 = @[fused[?]], [builtin_given_names = builtin.given_names [r9]]
+!1 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r11]]
+!2 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r1]]
+!3 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r6]]
+!4 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r2]]
+!5 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r7]]
+!6 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r8]]
+!7 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r3]]
+!8 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r4]]
+!9 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r5]]
+!10 = @[fused[?]], [builtin_given_names = builtin.given_names [r27]]
+!11 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r32]]
+!12 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r0]]
+!13 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r20]]
+!14 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r1]]
+!15 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r30]]
+!16 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r31]]
+!17 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r2]]
+!18 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r21]]
+!19 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r3]]
+!20 = @[fused[?, ?, ?]], [builtin_given_names = builtin.given_names [r7, r6]]
+!21 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r8]]
+!22 = @[fused[?]], []
+!23 = @[fused[?]], [builtin_given_names = builtin.given_names [r33]]
+!24 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r9]]
+!25 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r22]]
+!26 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r10]]
+!27 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r12]]
+!28 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r13]]
+!29 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r34]]
+!30 = @[fused[?]], []
+!31 = @[fused[?]], [builtin_given_names = builtin.given_names [r35]]
+!32 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r15]]
+!33 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r23]]
+!34 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r16]]
+!35 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r24]]
+!36 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r25]]
+!37 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r26]]
+!38 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r17]]
+!39 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r36]]

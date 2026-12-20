@@ -264,8 +264,8 @@ verification happens. In-session verification must take seconds, not hours:
   the default gate, so run it after hand-editing either manifest.
 - `scripts/smoke` runs a corpus cross-section on both backends in under a
   minute (`docs/usage.md` §Smoke check), and with `--suites` also compiles
-  every test target and runs the MIR pass, MIR snapshot, and Pliron backend
-  suites. `scripts/claude_loop.py` runs `--suites` after every task, so a
+  every test target and runs the MIR and dialect pass, MIR snapshot, and
+  Pliron backend suites. `scripts/claude_loop.py` runs `--suites` after every task, so a
   session need not; run it when fixing a failure it reported, or to find
   every site of a rule being enforced sites-first.
 - `scripts/focused` runs the fragile-area fixtures in
@@ -318,9 +318,12 @@ gigabytes, so it is excluded from `scripts/check-pliron`;
 overnight gate (`scripts/run-overnight-gates`) runs that script as its own
 step, directly after `check-pliron`. Put a new whole-corpus sweep there, not in `tests/pliron_*.rs`.
 
-`tests/mir_passes/<pass>/` holds MIR pass tests, MIR text in and the
-expected `functions:` section out, run by `tests/mir_pass_test.rs`; a new
-pass adds its cases there (`tests/mir_passes/README.md`).
+`tests/dialect_passes/<pass>/` holds the pass tests of the passes over the
+dialects, dialect text in and the printed module out, run by
+`tests/dialect_pass_test.rs`; a new pass adds its cases there
+(`tests/dialect_passes/README.md`). `tests/mir_passes/<pass>/` holds those
+of the two passes still on MIR, drop elaboration and `lower-lit`, run by
+`tests/mir_pass_test.rs` (`tests/mir_passes/README.md`).
 
 Every executing test goes through `Compiler` (`compile_source`,
 `compile_path`, or `compile_unlinked`, with `with_snippet_module_scope` for

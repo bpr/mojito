@@ -22,11 +22,11 @@
 //! - any other op may write. A terminator is not counted: it writes nothing
 //!   an op after it in its block could read.
 //!
-//! As MIR's pass of the name does, it merges only a result whose type is
-//! register-passable trivial ([`TrivialTypes`]) or a `!lit.ref`. A value of
-//! any other type may own what its reader takes, and upstream keeps it in
-//! memory. MLIR's pass also erases an op nothing reads, which neither copy
-//! does: `canonicalize` runs before each of them.
+//! It merges only a result whose type is register-passable trivial
+//! ([`TrivialTypes`]) or a `!lit.ref`. A value of any other type may own
+//! what its reader takes, and upstream keeps it in memory. MLIR's pass also
+//! erases an op nothing reads, which this one does not: `canonicalize` runs
+//! before it.
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};

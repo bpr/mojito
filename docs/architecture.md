@@ -8870,13 +8870,16 @@ to the last `__next__`).
 ### Pre-Elaboration Pipeline
 
 Upstream runs a pass pipeline on parametric IR after destructor insertion and
-before the elaborator. Mojito's is `analysis::PIPELINE`
-(`crates/mojito-analysis/src/analysis/pre_elaboration.rs`), an ordered list of
-`Pass` rows: a `ProgramPass` rewrites the whole program once and may remove
-functions, as upstream's module passes do, a `BodyPass` rewrites each
-drop-elaborated parametric body, and a `CallGraphPass` rewrites each body
-after its callees, reading their bodies through `Callees` as the callees'
-own run of the same pass left them, as MLIR's inliner walks the call graph. `docs/pre-elaboration-optimization-plan.md`
+before the elaborator. Mojito's is
+`mojito_dialect::transforms::pre_elaboration::PIPELINE`, an ordered list
+over a program's `kgen.generator` ops: a pass nested on each generator, a
+module pass (`eliminate-dead-symbols`) that may remove functions, as
+upstream's module passes do, and the call-graph passes
+(`remove-unused-params`, `inline-parametric`), which rewrite each
+generator after its callees, reading them as the callees' own run of the
+same pass left them, as MLIR's inliner walks the call graph. Since R3263
+no copy of these passes runs on MIR: `crates/mojito-analysis` keeps drop
+elaboration and `lower-lit` alone (`analysis::pass_named`). `docs/pre-elaboration-optimization-plan.md`
 stages the passes that fill it. The list follows upstream's rounds as the
 pinned compiler's `--mlir-timing` report shows them. Each of four rounds runs
 `RemoveUnusedParams` and `EliminateDeadSymbols`, the second after an
@@ -8957,8 +8960,8 @@ template, and the elaborator lowers it on each instance, beside its
 consuming pointer loads.
 Concrete verification refuses `scalar.cast`, and neither backend runs one.
 
-- **`eliminate-dead-symbols` runs in each round** (`analysis::ELIMINATE_DEAD_SYMBOLS`,
-  `analysis/dead_symbols.rs`, R778), upstream's `EliminateDeadSymbols`, which
+- **`eliminate-dead-symbols` runs in each round** (`transforms::eliminate_dead_symbols`,
+  `crates/mojito-dialect/src/transforms/eliminate_dead_symbols.rs`, R778), upstream's `EliminateDeadSymbols`, which
   follows `RemoveUnusedParams` in each round. It
   removes the program's own functions and structs that no root reaches,
   each with its declaration (R834). Upstream's roots are the `export`
@@ -8991,8 +8994,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `dead_instructions`, and `dead_structs`. `emit-mir` and
   `drop_elaborated_mir` therefore omit every dead program function and
   struct.
-- **`canonicalize` runs next** (`analysis::CANONICALIZE`,
-  `analysis/canonicalize.rs`, R779), upstream's `Canonicalizer` (MLIR's
+- **`canonicalize` runs next** (`transforms::canonicalize`,
+  `crates/mojito-dialect/src/transforms/canonicalize.rs`, R779), upstream's `Canonicalizer` (MLIR's
   `canonicalize`), which upstream runs after `EliminateDeadSymbols`, `SROA`,
   and `Mem2Reg`. It first replaces each instruction
   `MirInstr::folded_constant` folds over operands defined once by a folded
@@ -9004,8 +9007,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   vector) with itself folds whatever it holds, `lt`, `gt`, and `ne` to
   `False` and `le`, `ge`, and `eq` to `True`, splat across a mask, as
   upstream's `foldSIMDCmp` folds `cmp(x, x)`; a float comparison stays,
-  for NaN (R1076, `tests/mir_passes/canonicalize/self_comparison.mir`). The replacement is `sccp`'s own
-  (`analysis/fold.rs`, as MLIR's `OperationFolder` serves `SCCP` and the
+  for NaN (R1076, `tests/dialect_passes/canonicalize/self_comparison.mlir`). The replacement is `sccp`'s own
+  (`crates/mojito-dialect/src/transforms/fold_utils.rs`, as MLIR's `OperationFolder` serves `SCCP` and the
   greedy driver alike), so upstream's first round folds constant operators
   with no `SCCP` in it, and Mojito's first `canonicalize` folds what
   straight-line constants decide. Before each pattern round, and again
@@ -9022,7 +9025,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   one outside). Only a `const`
   whose register has one definition and holds a
   `MirDeclarations::copy_is_identity` value takes part; any other stays
-  where it is (`tests/mir_passes/canonicalize/constants_uniqued_at_entry.mir`). On a structured body it then applies
+  where it is (`tests/dialect_passes/canonicalize/constants_uniqued_at_entry.mlir`). On a structured body it then applies
   upstream's `hlcf` canonicalization patterns (`HLCFOpsCanonicalizers.cpp`,
   in `analysis/canonicalize/hlcf.rs`, R879), innermost regions first and
   alternating with the folding until no pattern applies, as the greedy
@@ -9033,7 +9036,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   pattern, as upstream's `matchTrivialConstantElifCond` and
   `promoteElifArmToIf` fail on carried values; so no region it splices
   takes arguments, and a dropped elif's arguments are erased with it,
-  `tests/mir_passes/canonicalize/static_condition_elif_carrying_values_kept.mir`),
+  `tests/dialect_passes/canonicalize/static_condition_elif_carrying_values_kept.mlir`),
   `ConditionPropagation` reads the
   condition inside an arm of an `if` without elifs as a constant, which
   the next round materializes at the entry, `HoistUnconditionalReturn` hoists one `return`,
@@ -9050,7 +9053,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   with the argument it defines in each, as upstream's canonicalizer drops
   an unused `hlcf.if.elifcond` operand, so the `uninitmem` constant
   `mem-2-reg` carries into an elif no arm reads dies with it
-  (`tests/mir_passes/canonicalize/elif_unused_operands.mir`),
+  (`tests/dialect_passes/canonicalize/elif_unused_operands.mlir`),
   `EmptyIfToSelect` turns an `if` without elifs whose arms hold only
   their `yield` into one `pop.select` per result and removes it,
   `IfToSelect` does so for an `if` of one result whose arms each hold at
@@ -9064,7 +9067,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   carries, and read the condition's `!kgen.scalar<bool>` storage through
   a `field.get _mlir_value` of a `Bool`, or `pop.cast_from_builtin` of an
   `i1`, as `_select_register_value` spells it; an `if` with elifs keeps
-  its branch, as at the pin, `tests/mir_passes/canonicalize/empty_if_to_select*.mir`,
+  its branch, as at the pin, `tests/dialect_passes/canonicalize/empty_if_to_select*.mlir`,
   `if_to_select*.mir`, `if_yield_select*.mir`; none folds a raising
   instruction's error region, whose `if` hands its error on,
   `error_region_kept.mir`),
@@ -9132,7 +9135,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   run no code (`MirInstr::folded_constant`); such an aggregate constant
   is a folded one (`Const::is_folded`), so `sccp` tracks it too, and a
   materialized comptime table reaches its slot as one constant
-  (`tests/mir_passes/canonicalize/aggregate_constants.mir`).
+  (`tests/dialect_passes/canonicalize/aggregate_constants.mlir`).
   A `pop.select` of two equal cases, or on a constant condition, is the
   case it picks, as `arith.select` folds, and a constant `Bool`'s
   `_mlir_value` is its one `bool` lane, so an inlined `pick(True, a, b)`
@@ -9143,7 +9146,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   a constant `bool` lane is a `const`, and a
   host scalar's comparison that only the `struct.create` of a `Bool`
   reads is retyped `Bool` and replaces the creation, so an inlined
-  `__bool__` of an `Int` is one `binary` again (`tests/mir_passes/canonicalize/simd_comparison_mask.mir`).
+  `__bool__` of an `Int` is one `binary` again (`tests/dialect_passes/canonicalize/simd_comparison_mask.mlir`).
   `HoistYieldResults` skips a result nothing reads, which
   `RemoveUnusedResults` removes, so the two never trade one rewrite
   forever (`hoist_yield_unread_result.mir`).
@@ -9168,7 +9171,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   dropping the abstract `resolved`, `param_decls`, and
   `instantiated_contract`, when `f` declares no compile-time parameters
   or collectors and its signature is the callee's function type
-  (`tests/mir_passes/canonicalize/indirect_known_callee.mir`). So round
+  (`tests/dialect_passes/canonicalize/indirect_known_callee.mlir`). So round
   2's fold hands round 3's `inline-parametric` a direct call, and an
   inlined `apply[double]` inlines a `nodebug` `double` too. A closure of
   reference captures folds the same way, as `CallIndirectOp::canonicalize`
@@ -9185,7 +9188,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   which an inlined callable binder hands on as it is, while a function an
   inlined callee's run-time `def(...) thin` parameter binds is the
   `const function` this fold reaches
-  (`tests/mir_passes/inline-parametric/lowered_function_value_arguments.mir`).
+  (`tests/dialect_passes/inline-parametric/lowered_function_value_arguments.mlir`).
   A closure stored in a slot reaches the fold once `mem-2-reg`
   promotes the slot through the call. Then, until nothing
   changes, it erases each instruction whose results nothing reads and
@@ -9215,7 +9218,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   register is the value stored, when the load's result and the value each
   have one definition and one type, whatever the type owns, since the load
   reads back the bytes the store wrote (R2995,
-  `tests/mir_passes/canonicalize/store_load_forward.mir`). An erased op can
+  `tests/dialect_passes/canonicalize/store_load_forward.mlir`). An erased op can
   leave a load right after a store, so the whole sequence above repeats
   while erasure exposes such a pair, as the greedy driver's worklist
   revisits an op whose neighbor it erased. Before any of it, a
@@ -9247,7 +9250,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   The one such fold the corpus reaches is MIR's carried rule: a
   reference made mutable that a region exit carries.
 - **`inline-parametric` opens the second round and runs again in the third**
-  (`analysis::INLINE_PARAMETRIC`, `analysis/inline_parametric.rs`, R784),
+  (`transforms::inline_parametric`, `crates/mojito-dialect/src/transforms/inline_parametric.rs`, R784),
   upstream's `InlineParametric`. It follows the callees whose declaration's
   `InlineLevel` is `NoDebug`, `Builtin`, or `Always`
   (`is_inlined_before_elaboration`), and replaces a call to one with the
@@ -9492,8 +9495,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   cyclic or calls into a marked one as it pops, and at the package seam
   `PackageBodies::reaches_cycle` walks the pass's own followed calls.
   `remove-unused-params` still refuses only a callee on a cycle.
-- **`sroa` runs before each round's `mem-2-reg`** (`analysis::SROA`,
-  `analysis/sroa.rs`, R928, R2868), upstream's `SROA.cpp`. A struct
+- **`sroa` runs before each round's `mem-2-reg`** (`transforms::sroa`,
+  `crates/mojito-dialect/src/transforms/sroa.rs`, R928, R2868), upstream's `SROA.cpp`. A struct
   allocation (`ReplaceStructs`) splits into one allocation per field when
   every user is a `kgen.struct.gep`, a `pop.load`, or a `pop.store` of the
   struct's type through it; each GEP becomes its field's allocation, a
@@ -9524,7 +9527,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`mojito_dialect::transforms::sroa`, R3232), which walks the use lists
   in preorder and names what it makes in MIR's order.
 - **`mem-2-reg` runs before each round's `canonicalize`**
-  (`analysis::MEM_2_REG`, `analysis/mem2reg.rs`, R787, R2868), upstream's
+  (`transforms::mem_2_reg`, `crates/mojito-dialect/src/transforms/mem_2_reg.rs`, R787, R2868), upstream's
   `Mem2Reg.cpp`. An allocation is promoted when every user is a
   `pop.load` through it or a `pop.store` through it of a value other than
   its address, each of the allocation's type as `LowerLIT` makes it
@@ -9550,8 +9553,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   the interfaces' `insert_variants` and `insert_argument_to_region`. A
   `lit.try`'s stub `else`, which stands for none, always takes the carried
   values and passes them on.
-- **`sccp` runs between the two `canonicalize` runs** (`analysis::SCCP`,
-  `analysis/sccp.rs`, R781), upstream's `SCCP` (MLIR's sparse conditional
+- **`sccp` runs between the two `canonicalize` runs** (`transforms::sccp`,
+  `crates/mojito-dialect/src/transforms/sccp.rs`, R781), upstream's `SCCP` (MLIR's sparse conditional
   constant propagation). Each register takes a lattice value, unknown, one
   constant, or overdefined, over the regions the walk makes executable,
   the body's own first. An `if` makes only the arm a
@@ -9565,7 +9568,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   values its executable arms yield. A `match` makes its first case
   executable, and each executable `match.next` the next case (the else
   region after the last), its values meeting that region's arguments
-  (`tests/mir_passes/sccp/elif_argument_constant.mir`,
+  (`tests/dialect_passes/sccp/elif_argument_constant.mlir`,
   `match_next_argument_*.mir`). A loop's arguments meet
   its operands and the values its executable `continue`s carry, as
   `processControlFlowTerminator` does, and its results the values its
@@ -9615,7 +9618,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   float `%` does not fold.
   The rewrite replaces each instruction that folds over the final lattice
   by a `const` of the same register, which keeps its type and span, through
-  the replacement `canonicalize` shares (`analysis/fold.rs`), and
+  the replacement `canonicalize` shares (`crates/mojito-dialect/src/transforms/fold_utils.rs`), and
   materializes the constants it created once per value at their region's
   entry, as `SCCP`'s `OperationFolder` uniques what it creates but leaves
   the constants it found where they are; the first
@@ -9630,8 +9633,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   concrete pipeline over its `kgen.func` ops instead
   (`mojito_dialect::transforms::sccp`, R3230), with the same walk and
   rewrite.
-- **`remove-unused-params` runs in each round** (`analysis::REMOVE_UNUSED_PARAMS`,
-  `analysis/unused_params.rs`, R782), upstream's `RemoveUnusedParams`. It
+- **`remove-unused-params` runs in each round** (`transforms::remove_unused_params`,
+  `crates/mojito-dialect/src/transforms/remove_unused_params.rs`, R782), upstream's `RemoveUnusedParams`. It
   records on each body, as `MirFunction::removed_params`, the function's own
   compile-time parameters (`ParamId::owner` is its lowered name) that
   nothing in its body or signature reads, `mir::unread_parameters`'s
@@ -9684,8 +9687,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   argument or parameter and what only computed one, each rewritten op read
   as MIR's view rewrites its instruction, through member calls, lifecycle
   members, and nested and lifted bodies by their removals, and with the
-  self-recursion assumption narrowed until it holds, giving the answer
-  MIR's `analysis::unread_parameters_through_calls` gives. The pass
+  self-recursion assumption narrowed until it holds, giving
+  `mir::ForwardedParameters`. The pass
   itself runs over a module of generators
   (`mojito_dialect::transforms::remove_unused_params`, R3259): callees
   first, it builds the census's closures as MIR's driver does, records
@@ -9944,9 +9947,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   no receiver (`Specializer::removes_receiver`), as upstream's
   `k3(q::Holder)_REMOVED_ARG()`. As upstream does, a run that removed a
   function's arguments adds the function's clone without them to the
-  program (`analysis::unused_params::clone_generator`, for a
-  `CallGraphPass` that `clones`, run by
-  `pre_elaboration::run_program_call_graph_pass`), named by
+  program (`mojito_dialect::transforms::remove_unused_params`), named by
   `symbol::removed_argument_symbol` (`f$REMOVED$ARG`), and rewrites every
   direct call of the function in the program, its self-calls and the
   module initializer's included, to call the clone and pass no operand for
@@ -10148,8 +10149,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   components of the calls it follows (`ProgramGraph`), each callee
   rewritten before its callers; a callee the program does not define comes
   from the imported package across a `PackageSeam`, finished on first use,
-  its cycle memo keyed by `analysis::package_successors` as MIR's copy
-  keys it. The finishing hook is given the package's bodies, so a
+  its cycle memo keyed by
+  `mojito_dialect::transforms::pre_elaboration::package_successors`. The finishing hook is given the package's bodies, so a
   package body's callees come from the same package; a package
   body never calls a program body, so no cycle crosses the seam.
   Upstream's pass manager runs each pass over every generator before it
@@ -10186,20 +10187,21 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   materializes the body; a refusal of a package body's import, pass, or
   export is a finding too, and leaves the body as it came. The post-drop verify
   after the seam runs in every build.
-- **Pass tests.** `pass_named` looks a pass up by name, as MLIR's pass
-  registry does: every `PIPELINE` pass, plus `ELABORATE_DROPS`
-  (`elaborate-drops`), drop elaboration run on request, `SIMPLIFY_CF` (`simplify-cf`), which only the post-elaboration
-  pipeline runs, and `ALWAYS_INLINE` (`always-inline`), the mandatory
-  inliner, which is `automatic-inline` at upstream's `-O0`. `elaborate-drops` output is structured, as
-  every pipeline pass reads it. `analysis::opt`,
-  the `mlir-opt` analog behind `mojito opt [--pass NAME]… [FILE]`, loads a
-  MIR artifact, runs the named passes in order (a program pass over the
-  program, a body pass over every body but `__toplevel__`, a call-graph pass
-  over the same bodies callees first, with no package), and verifies the
-  whole program after each pass in every build; loading verifies the
-  input, so a body that is not structured fails at load.
-  `tests/mir_pass_test.rs` pins each case under
-  `tests/mir_passes/<pass>/` by its `functions:` section
+- **Pass tests.** `mojito_dialect::transforms::pass_named` looks a pass up
+  by name, as MLIR's pass registry does, and `mojito opt`, the `mlir-opt`
+  analog, runs the named passes over a module in dialect text
+  (`dialect::print::parse_module`), verifying after each, and prints it
+  (`print::named_text`); given a MIR artifact, it imports it first
+  (`--emit-dialect` prints the import alone). `tests/dialect_pass_test.rs`
+  pins each case under `tests/dialect_passes/<pass>/`, a module in dialect
+  text, by the whole module the pass leaves. The passes still on MIR,
+  drop elaboration (`elaborate-drops`, whose output is structured, as
+  `lower-lit` reads it), `lower-lit`, and `lower-memory`, are registered by
+  `analysis::pass_named` and run by `analysis::opt`, which loads a MIR
+  artifact, verifying it, so a body that is not structured fails at load,
+  runs them over every body but `__toplevel__`, and verifies the whole
+  program after each; `tests/mir_pass_test.rs` pins each of their cases
+  under `tests/mir_passes/<pass>/` by its `functions:` section
   (`mir::text::disassemble_functions`), so a format bump breaks no expected
   file.
 - **The switch.** `MOJITO_PRE_ELABORATION=0` turns the pipeline off, and
@@ -10225,8 +10227,8 @@ Upstream's first optimization pipeline after `ElaborateGenerators`
 `AutomaticInline` with a nested function pipeline, then `SROA`,
 `Mem2Reg`, `Canonicalizer`, and, at `-O1` and above, `SROA`, `Mem2Reg`,
 `SCCP`, `Canonicalizer`, and `CSEPass`. Mojito's is
-`analysis::POST_ELABORATION_PIPELINE`
-(`crates/mojito-analysis/src/analysis/post_elaboration.rs`, R840):
+`mojito_dialect::transforms::finish::ConcretePipeline::Optimizing`
+(`crates/mojito-dialect/src/transforms/finish.rs`, R840):
 `lower-memory`, which the program's MIR runs before the elaborator
 imports it, then `lower-arg-conventions`, its callee half
 (`lowerFuncOp`, `mir::rebind_entry_registers`) before its caller half,
@@ -10237,8 +10239,8 @@ last two runs are not ported. The passes after `lower-memory`
 (`ConcretePipeline::final_body_passes`) run by name over the
 elaborator's `kgen.func` ops, after the elaborator's symbol passes
 (`eliminate-duplicate-functions`, then `eliminate-dead-symbols`), in
-`mojito_dialect::transforms::finish::finish_concrete`; the MIR passes of the
-same names remain for `mojito opt` and the pass goldens. Every pass reads the structured instance the
+`mojito_dialect::transforms::finish::finish_concrete`. Every pass reads
+the structured instance the
 elaborator emits; the VM runs it as it stands, and Pliron lowers it at its
 entry.
 
@@ -10247,8 +10249,8 @@ After the pipeline, `finish_concrete` runs `dead-argument-elimination` and then
 optimizing pipeline ends with `DeadArgumentElimination` and
 `EliminateDeadSymbols` (R2306); upstream's `ArgPromotion`, its later
 function pipelines, and its closure and loop lowering between them are not
-ported. `dead-argument-elimination` (`analysis::DEAD_ARGUMENT_ELIMINATION`,
-`analysis/dead_arguments.rs`) removes the dead arguments of each function
+ported. `dead-argument-elimination` (`transforms::dead_argument_elimination`,
+`crates/mojito-dialect/src/transforms/dead_argument_elimination.rs`) removes the dead arguments of each function
 no root names and that nothing but its direct calls names (a `call`,
 counted against `SymbolTable` uses in bodies and declarations, the module
 initializer's calls counting as other uses). The function keeps its name,
@@ -10308,8 +10310,8 @@ the VM holds such a struct as its field (below), and Pliron's `lower_ty`
 (`lower/types.rs`) classifies every type through it, so a held struct is
 its field in registers and signatures.
 
-`automatic-inline` (`analysis::AUTOMATIC_INLINE`,
-`analysis/automatic_inline.rs`, R1271) is upstream's `AutomaticInline`
+`automatic-inline` (`transforms::automatic_inline`,
+`crates/mojito-dialect/src/transforms/automatic_inline.rs`, R1271) is upstream's `AutomaticInline`
 (`lib/Transforms/AutomaticInline.cpp`), a call-graph pass over the
 concrete functions. The seam walks the call graph's strongly connected
 components bottom-up (`run_call_graph_pass`, every function followed), so
@@ -10366,10 +10368,7 @@ it stands for upstream's `byref_error` argument, a value of the function.
   it (`collectNonCallReferencedSymbols`; a body's drop, copy, or move
   names the lifecycle member it runs with no call), and no call reaches
   it from a function that stays (`isAllInlined`, or no root reaches it).
-  MIR's copy is `analysis::erase_dead_functions` over the whole program,
-  which a body pass cannot remove a function from, so the call-graph pass
-  says it ends that way (`CallGraphPass::erases_dead`) and the seam that
-  holds the program, `opt`, runs it after the walk. The dialects' copy is
+  The erase is
   `transforms::eliminate_dead_symbols::erase_dead_functions`, which
   `AutomaticInlinePass` runs at the end of its own `run`, keeping the
   exports its registration passes it. The uses are the ones
@@ -10379,7 +10378,7 @@ it stands for upstream's `byref_error` argument, a value of the function.
   callees (counters `dead_inlined_functions` and, on MIR,
   `dead_inlined_instructions`).
 - **Hoisting invariants.** `hoist-trivial-invariants`
-  (`analysis/hoist_trivial_invariants.rs`) is upstream's
+  (`crates/mojito-dialect/src/transforms/hoist_trivial_invariants.rs`) is upstream's
   `HoistTrivialInvariants`: walking outside in, each instruction directly
   in a `loop` body, an `if` arm or `elif` condition, or a `try` body,
   handler, or `else` that is pure and region-free, and whose operands are
@@ -10392,7 +10391,7 @@ it stands for upstream's `byref_error` argument, a value of the function.
   speculatable op; as in `cse`, the result and each operand must have
   one definition and the result be a register-passable trivial value or
   a reference.
-- **Reusing allocations.** `stack-reuse` (`analysis/stack_reuse.rs`) is
+- **Reusing allocations.** `stack-reuse` (`crates/mojito-dialect/src/transforms/stack_reuse.rs`) is
   upstream's `StackReuse.cpp` over `pop.stack_allocation`s: an
   allocation whose projection does not escape (every user a load, a store
   of a value other than its address, or a view: a `kgen.struct.gep`,
@@ -10420,7 +10419,7 @@ it stands for upstream's `byref_error` argument, a value of the function.
   the promotion, where upstream counts only stores through the
   allocation itself, since it would write the read-only global. The VM
   lays the image out once as a constant allocation and Pliron as a
-  private LLVM constant (`tests/mir_passes/stack-reuse/lowered_read_only_array_*.mir`).
+  private LLVM constant (`tests/dialect_passes/stack-reuse/lowered_read_only_array_*.mlir`).
 - **Which callees.** A callee in the caller's own component has no body
   to read (`Cycles::CallerComponent`, upstream's `canInlineCallee`), so a
   recursive callee inlines once into a caller outside its cycle and keeps
@@ -10455,7 +10454,7 @@ it stands for upstream's `byref_error` argument, a value of the function.
   zero-sized parameter is a zero-sized local, which Pliron gives a null
   placeholder slot as it gives a zero-sized parameter.
 
-`simplify-cf` (`analysis::SIMPLIFY_CF`, `analysis/simplify_cf.rs`) is
+`simplify-cf` (`transforms::simplify_cf`, `crates/mojito-dialect/src/transforms/simplify_cf.rs`) is
 upstream's `SimplifyCF` (`lib/Transforms/SimplifyCF.cpp`), whole. A
 preorder walk counts the `break`s and `continue`s that resolve to each
 loop (`RegionFrame::names`) and finds each `try` with a handler whose body
@@ -10504,8 +10503,8 @@ collector through a function value included. `inline_cost` prices the
 temporary as the ops it is, the store of a call's in-place result into it
 nothing, as upstream's call writes that result into the `owned_in_mem`
 temporary itself.
-`lower-arg-conventions` (`analysis::LOWER_ARG_CONVENTIONS`,
-`analysis/mem2reg.rs`, R787, R1268) is that callee half: each `read` or
+`lower-arg-conventions` (`transforms::lower_arg_conventions`,
+`crates/mojito-dialect/src/transforms/mem_2_reg.rs`, R787, R1268) is that callee half: each `read` or
 owned parameter of a register-passable type
 (`MirDeclarations::register_passable`) that `mem-2-reg` would promote, or
 `sroa` split, were it stored at the entry, gets a fresh local every mention
@@ -10567,10 +10566,9 @@ concrete verifier rejects a reference slot read as its handle.
 
 - **Duplicate functions.** Before that first dead-symbol run, upstream's
   `EliminateDuplicateFunctions` keeps one of each set of identical
-  functions, and so does `analysis::eliminate_duplicate_functions`
-  (`analysis/duplicate_functions.rs`, R990), whose dialect copy
-  (`mojito_dialect::transforms::eliminate_duplicate_functions`) is the first
-  of the elaborator's symbol passes `finish_concrete` runs. Functions are identical when they
+  functions, and so does
+  `mojito_dialect::transforms::eliminate_duplicate_functions` (R990), the
+  first of the elaborator's symbol passes `finish_concrete` runs. Functions are identical when they
   share a `mir::text::package::function_identity`: the body's encoding,
   with each reference to the function itself spelled alike and its
   registers numbered in the order it names them, as MLIR's region
@@ -10602,7 +10600,7 @@ concrete verifier rejects a reference slot read as its handle.
   drops mention it; a `GenericFunc` register or slot still read fails the
   concrete check.
 
-- **CSE.** `cse` (`analysis::CSE`, `analysis/cse.rs`, R845) is MLIR's
+- **CSE.** `cse` (`transforms::cse`, `crates/mojito-dialect/src/transforms/cse.rs`, R845) is MLIR's
   `CSE`: it walks each region's dominator tree, which for a region's one
   block is that block, with a scoped table,
   and an instruction free of effects that a dominating one matches
@@ -10659,7 +10657,7 @@ concrete verifier rejects a reference slot read as its handle.
   The concrete program's `cse` runs over the elaborator's `kgen.func` ops
   (`mojito_dialect::transforms::cse`, R3227), by the same rules over the effects each op declares
   (`mojito_dialect::effects::op_effects`).
-- **The seam.** `analysis::ConcretePipeline` is the pipeline the concrete
+- **The seam.** `mojito_dialect::transforms::finish::ConcretePipeline` is the pipeline the concrete
   program runs through, `Optimizing` or `Mandatory`, and names its body
   passes; `compiler::finish_elaborated` and `kgen_to_llvm::finish_staged`
   hand their names to `finish_concrete`, which runs each over every
@@ -10730,11 +10728,11 @@ concrete verifier rejects a reference slot read as its handle.
   pipeline (§Dead symbols) and `MANDATORY_PIPELINE`, which
   `finish_concrete` runs over the concrete program in their place
   (`ConcretePipeline::Mandatory`):
-  `lower-arg-conventions` (`analysis::LOWER_ARG_CONVENTIONS`), then
+  `lower-arg-conventions` (`transforms::lower_arg_conventions`), then
   `mem-2-reg` over the temporaries it leaves, as the pin runs `Mem2Reg`
   between `LowerArgConventions` and `AutomaticInline` at every level
-  (R2988), then the `always-inline` pass (`analysis::ALWAYS_INLINE`,
-  `analysis/automatic_inline.rs`). Upstream's `LowerArgConventions` is
+  (R2988), then the `always-inline` pass (`transforms::automatic_inline`,
+  `crates/mojito-dialect/src/transforms/automatic_inline.rs`). Upstream's `LowerArgConventions` is
   lowering, not an optimization: a template's by-address `read` operand an
   instance proves register-passable is loaded at the call at every
   optimization level (`assets/ok/read_argument_convention_at_compile_time.mojo`

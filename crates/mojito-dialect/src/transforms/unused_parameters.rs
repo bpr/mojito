@@ -4,32 +4,30 @@
 //!
 //! Pliron has no walker over a type's or an attribute's parts, so each op
 //! is read as the MIR instruction it stands for ([`export_instruction`]),
-//! and each value type as the MIR type, by MIR's walk
-//! ([`ParameterReads`]), which [`mojito_mir::mir::unread_parameters_of`]
-//! drives over a MIR body. Every value an op holds and every type a value
-//! has is read by its lowered layout, as upstream's walk reads the
-//! structural types `LowerLIT` left; an op that may run a member of a type
-//! it names reads its attributes and its values' types whole, as do a
-//! constant, a compile-time condition or sequence, a declared callee's
-//! parameter arguments, and everything an `hlcf.match` nests. A copy or
-//! move reads what its lifecycle member reads of the value's type, a call
-//! of a copy or move constructor or a destructor the struct's member table
-//! records reads as the copy, move, or drop it lowers, and a drop or a
-//! destroy witness reads the `__deinit__` of every struct its value
-//! reaches. A binder whose read takes a slot is read when an op takes the
-//! address of the allocation named after it.
+//! and each value type as the MIR type, by the walk of [`ParameterReads`].
+//! Every value an op holds and every type a value has is read by its
+//! lowered layout, as upstream's walk reads the structural types `LowerLIT`
+//! left; an op that may run a member of a type it names reads its
+//! attributes and its values' types whole, as do a constant, a compile-time
+//! condition or sequence, a declared callee's parameter arguments, and
+//! everything an `hlcf.match` nests. A copy or move reads what its
+//! lifecycle member reads of the value's type, a call of a copy or move
+//! constructor or a destructor the struct's member table records reads as
+//! the copy, move, or drop it lowers, and a drop or a destroy witness reads
+//! the `__deinit__` of every struct its value reaches. A binder whose read
+//! takes a slot is read when an op takes the address of the allocation
+//! named after it.
 //!
-//! The body is read as upstream's walk callees first leaves it, as MIR's
-//! `remove_unused_params` reads it: without the arguments the function
-//! removed and the operands each call passes for its callee's removed
-//! arguments ([`Body::view`]), its signature with those arguments gone,
-//! and without the arguments each call passes for its callee's removed
-//! parameters, each op that only computed one erased
-//! ([`Body::erase_forward_chains`]). Each op so rewritten is read as MIR's
-//! view rewrites the instruction it stands for
+//! The body is read as upstream's walk callees first leaves it: without the
+//! arguments the function removed and the operands each call passes for its
+//! callee's removed arguments ([`Body::view`]), its signature with those
+//! arguments gone, and without the arguments each call passes for its
+//! callee's removed parameters, each op that only computed one erased
+//! ([`Body::erase_forward_chains`]). Each op so rewritten is read as the
+//! instruction it stands for with those operands dropped
 //! ([`mojito_mir::mir::drop_removed_argument_operands`],
-//! [`mojito_mir::mir::drop_removed_parameter_arguments`]). A member call,
-//! a lifecycle member, and a nested or lifted body read only what their
+//! [`mojito_mir::mir::drop_removed_parameter_arguments`]). A member call, a
+//! lifecycle member, and a nested or lifted body read only what their
 //! removals kept, when those are at hand. A self-recursive call is assumed
 //! to remove the parameters it passes as themselves, narrowed until that
 //! holds (`isRecursive`).
@@ -102,9 +100,6 @@ pub struct CalleeRemovals<'r, 'a> {
 /// The compile-time parameters of the `kgen.generator` or `kgen.func` `op`
 /// that nothing in its body or signature reads, beside the callees that
 /// relied on.
-///
-/// It is MIR's `unread_parameters_through_calls` over the body `op` stands
-/// for.
 ///
 /// The function removed the arguments `removed_args`, so its body and
 /// signature are read without them, and each call passes nothing for its
@@ -201,8 +196,7 @@ pub fn identify_unused_parameters(
     }
 }
 
-/// A function op's body read without the arguments it removed, as MIR's
-/// `without_removed_arguments` leaves the body its argument view left.
+/// A function op's body read without the arguments it removed.
 struct Reduced<'b> {
     body: &'b Body<'b>,
     entry: Ptr<BasicBlock>,
@@ -345,8 +339,7 @@ impl<'b> Reduced<'b> {
     }
 
     /// The body read with each call passing no argument for its callee's
-    /// `removed` parameters, and with what only computed one erased, as
-    /// MIR's `without_removed_forwards` views it.
+    /// `removed` parameters, and with what only computed one erased.
     fn without_removed_forwards<'r>(
         &self,
         removed: &dyn Fn(&str) -> Option<&'r [ParamId]>,

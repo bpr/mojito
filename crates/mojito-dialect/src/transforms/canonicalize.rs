@@ -2,8 +2,7 @@
 //! `kgen.generator` and each `kgen.func`.
 //!
 //! MLIR's greedy driver folds, rewrites, and erases ops until none changes.
-//! This one does so in the rounds MIR's pass of the name runs, so the two
-//! leave the same program:
+//! This one does so in rounds:
 //!
 //! - each op whose fold ([`FoldInterface`](crate::fold::FoldInterface)) is a
 //!   constant becomes one, and each constant moves to its region's entry,
@@ -365,7 +364,7 @@ fn fold_root(folds: &HMap<Value, Value>, value: Value) -> Value {
 /// reference is its pointer, so no such op stands in a conversion chain
 /// its inliner's `Canonicalizer` meets. Mojito keeps `!lit.ref` register
 /// types, and `mojito.pointer_convert` is the op that retypes an address
-/// whatever its spelling, as MIR's one `pointer.convert` does.
+/// whatever its spelling.
 fn retype_reference_readers(
     ctx: &mut Context,
     folds: &mut HMap<Value, Value>,

@@ -1,9 +1,8 @@
 //! Which array constants upstream's `StackReuse` (`StackReuse.cpp`)
 //! promotes to a `pop.global_constant` (`optimizeReadOnlyMemory`).
 //!
-//! Both copies of `stack-reuse`, MIR's and the dialects', ask it of the
-//! type of the one constant stored through an allocation before they make
-//! the allocation the global.
+//! `stack-reuse` asks it of the type of the one constant stored through
+//! an allocation before it makes the allocation the global.
 
 use super::MirDeclarations;
 use mojito_types::types::{ArraySize, Ty, TyKind};

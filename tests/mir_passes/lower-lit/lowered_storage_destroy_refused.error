@@ -1,0 +1,2 @@
+1 artifact error(s) in lower-lit/lowered_storage_destroy_refused.mir
+  MIR function 'take': `pointer.destroy` in a lowered body, which `lower-lit` lowers

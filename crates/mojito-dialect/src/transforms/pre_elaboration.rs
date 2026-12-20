@@ -2,9 +2,8 @@
 //!
 //! Upstream builds it on the module right after `LowerLIT`
 //! (`lib/Compiler/Pipeline/Pipeline.cpp`), so every pass reads the
-//! program's generators. [`PIPELINE`] lists its passes in MIR's
-//! `analysis::PIPELINE` order and under its names, each as the dialects
-//! hold it.
+//! program's generators. [`PIPELINE`] lists its passes, each under the
+//! name the dialects register it by.
 //!
 //! [`run_pipeline`] is a loop over the list rather than a Pliron
 //! `PassManager`: a call-graph pass reads the package's finished bodies
@@ -32,8 +31,9 @@ use pliron::pass::{AnalysisManager, Pass};
 use pliron::printable::Printable;
 use pliron::result::Result;
 
+use mojito_mir::mir::call_graph::followed_callees;
 use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
-use mojito_mir::mir::{MirDeclarations, MirFunction, MirProgram, trim_registers};
+use mojito_mir::mir::{MirDeclarations, MirFunction, MirProgram, has_parameters, trim_registers};
 
 use super::callees::{PackageSeam, SeamCaller};
 use super::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
@@ -63,7 +63,7 @@ pub enum PreElaborationPass {
 }
 
 impl PreElaborationPass {
-    /// The name MIR's copy of the pass runs under.
+    /// The name the pass runs under.
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Body(name) => name,
@@ -74,8 +74,17 @@ impl PreElaborationPass {
     }
 }
 
-/// The pre-elaboration pipeline, in order: upstream's four pass rounds, as
-/// MIR's `analysis::PIPELINE` lists them, index for index.
+/// The pre-elaboration pipeline, in order: upstream's four pass rounds.
+///
+/// Each round opens with `RemoveUnusedParams` and `EliminateDeadSymbols`
+/// (the second after an `InlineParametric`), then a generator pipeline:
+/// `SROA`, `Mem2Reg`, and `Canonicalizer` in the first; the same with
+/// `SCCP` before the `Canonicalizer` in the second; an `InlineParametric`,
+/// then `SROA`, `Mem2Reg`, and `Canonicalizer` in the third; and `CSEPass`
+/// in the fourth. `lower-lit` has already stored each by-value argument
+/// into an allocation of its own, which `mem-2-reg` promotes to the one
+/// value upstream's parser passes it as. A package body's stages are kept
+/// by their index in this list.
 pub const PIPELINE: &[PreElaborationPass] = &[
     PreElaborationPass::RemoveUnusedParams,
     PreElaborationPass::EliminateDeadSymbols,
@@ -105,7 +114,7 @@ pub const PIPELINE: &[PreElaborationPass] = &[
 pub struct PipelineInputs<'a> {
     /// The symbols the program exports beside its entry roots.
     pub exports: &'a [String],
-    /// The bodies of the package the module links, as MIR's package seam
+    /// The bodies of the package the module links, as the package seam
     /// finishes them, and the callees a package cycle walk follows
     /// ([`PackageSeam::successors`]).
     pub package: Option<PackageInputs<'a>>,
@@ -120,6 +129,27 @@ pub struct PackageInputs<'a> {
     pub locate: Locate<'a>,
 }
 
+/// The callees of a package body's drop-elaborated body that a package
+/// cycle walk follows (`PackageBodies::on_cycle`).
+///
+/// They are those a call-graph pass of [`PIPELINE`] follows, a callee with
+/// parameters for `remove-unused-params` and an always-inline one for
+/// `inline-parametric`.
+///
+/// The package's cycle memo is keyed by it, so every seam asks alike.
+pub fn package_successors(
+    caller: &str,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+) -> Vec<String> {
+    followed_callees(caller, function, declarations, |callee| {
+        declarations.function(callee).is_some_and(|declaration| {
+            has_parameters(declaration, declarations)
+                || inline_parametric::follows(declaration, declarations)
+        })
+    })
+}
+
 /// Run [`PIPELINE`] over the package body `name`, `function`, as its drops
 /// and `lower-lit` left it, from the pass at index `from`.
 ///
@@ -127,7 +157,7 @@ pub struct PackageInputs<'a> {
 /// `_REMOVED_ARG` clone. The body is the one generator of a module of its
 /// own, declared by the package's `declarations`.
 ///
-/// It records the stages MIR's package seam records, by pass index: the
+/// It records the stages the package seam reads, by pass index: the
 /// body after each `inline-parametric` when a pass changed it since the
 /// last stage, with the records of the run's splices into it and MIR's
 /// count of its registers; its removals after each `remove-unused-params`;
@@ -230,7 +260,7 @@ fn finish(
     }
     let mut input = function.clone();
     // A seed's records of its generator's splices are read by no pass before
-    // the next `mem-2-reg`, which drops them, as MIR's does.
+    // the next `mem-2-reg`, which drops them.
     input.fresh_splices.clear();
     trim_registers(&mut input);
     let program = MirProgram {
@@ -242,7 +272,7 @@ fn finish(
     let mut clone = None;
     // Whether a pass changed the body since the last stage recorded, and
     // whether that stage holds records of its splices, which the next
-    // `mem-2-reg` drops, as MIR's does, changing the body a caller reads.
+    // `mem-2-reg` drops, changing the body a caller reads.
     let (mut changed, mut recorded) = (true, false);
     for (stage, pass) in PIPELINE.iter().enumerate().skip(from) {
         let seam = PackageSeam {

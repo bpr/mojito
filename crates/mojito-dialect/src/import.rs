@@ -724,7 +724,7 @@ pub fn repick_pointer_conversion(ctx: &mut Context, op: Ptr<Operation>) {
 /// A staged body keeps the count its own run left, past the registers it
 /// names, and those records, which a finished body has not: a splice of it
 /// numbers the caller's values past that count, and its price reads the
-/// records, as MIR's do.
+/// records.
 ///
 /// # Errors
 ///

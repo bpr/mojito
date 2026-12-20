@@ -9,19 +9,18 @@
 //!   makes, upstream's `kgen.create_func_ptr`. A `kgen.call_indirect` is no
 //!   edge.
 //! - **The walk** is the graph's strongly connected components bottom-up
-//!   (`mojito_mir::mir::call_graph`), the walk MIR's copy takes.
-//! - **`canInlineCallee`**: a callee outside the caller's component, as MIR
-//!   decides it.
+//!   (`mojito_mir::mir::call_graph`).
+//! - **`canInlineCallee`**: a callee outside the caller's component.
 //! - **`shouldInlineCallee`**: never a `@no_inline` callee, an undecorated
 //!   one whose price (`transforms::inline_cost`) is below the threshold of
 //!   the pass's optimization level (`automatic_inline_threshold`), and any
 //!   other.
 //! - **At `-O0`** (`always-inline`, [`AutomaticInlinePass::at_level`]) the
 //!   threshold is 0, so only always-inline callees are spliced, and the
-//!   graph follows their calls alone, as MIR's `always-inline` does: for a
-//!   program the pin accepts that gives upstream's splices, since the pin
-//!   rejects a cycle of always-inline calls. The nested pipeline is empty,
-//!   as upstream's builder adds no pass below level 1.
+//!   graph follows their calls alone: for a program the pin accepts that
+//!   gives upstream's splices, since the pin rejects a cycle of
+//!   always-inline calls. The nested pipeline is empty, as upstream's
+//!   builder adds no pass below level 1.
 //! - **Per function**, the module initializer aside, the callsites a
 //!   post-order walk finds are spliced in order ([`inline_region`]), but
 //!   for those a splice erased with the error region of the call it
@@ -37,8 +36,7 @@
 //!
 //! A function that records its callees' removed parameters
 //! (`mojito.body`) gains a record for each function it calls once
-//! something is spliced into it, as MIR's `record_lowered_callees` adds
-//! them.
+//! something is spliced into it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -83,7 +81,7 @@ use crate::rewriter::{named_register_bound, region_blocks};
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "automatic-inline";
 
-/// The name MIR gives the pass at `-O0`.
+/// The pass's name at `-O0`.
 pub const ALWAYS_INLINE_PASS_NAME: &str = "always-inline";
 
 /// The function pipeline upstream's `AutomaticInline` nests.
@@ -348,9 +346,9 @@ impl CallGraph {
     }
 }
 
-/// Whether a call of `callee` is inlined (`shouldInlineCallee`), as MIR's
-/// `Admission::Automatic` decides: never a `@no_inline` callee, an
-/// undecorated one whose price is below `threshold`, and any other.
+/// Whether a call of `callee` is inlined (`shouldInlineCallee`): never a
+/// `@no_inline` callee, an undecorated one whose price is below
+/// `threshold`, and any other.
 fn should_inline_callee(
     ctx: &Context,
     callee: Ptr<Operation>,

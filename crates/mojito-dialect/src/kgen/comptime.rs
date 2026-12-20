@@ -4,7 +4,7 @@
 //! - `kgen.rebind` ([`RebindOp`]) is MIR's `value.rebind`: its operand
 //!   read at its result's type. Upstream declares it `Pure` and verifies
 //!   nothing of the two types; elaboration fails an instance where they
-//!   differ, as MIR's elaborator does.
+//!   differ.
 //! - `kgen.param_assert` ([`ParamAssertOp`]) is MIR's `comptime.assert`,
 //!   upstream's `kgen.param.assert` (Pliron's op names are identifiers).
 //!   Its `cond` is an `hlcf.comptime_if` condition's attribute

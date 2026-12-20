@@ -18,39 +18,21 @@
 //! to insert ASAP drops in the same structured regions, which every later
 //! phase reads until Pliron lowers them to LLVM blocks.
 
-pub use automatic_inline::{
-    ALWAYS_INLINE, AUTOMATIC_INLINE, AUTOMATIC_INLINE_PIPELINE, AUTOMATIC_INLINE_SIZE_BOUND,
-    automatic_inline,
-};
-pub use canonicalize::{CANONICALIZE, canonicalize};
 use copy_elision::elide_dying_copies;
-pub use cse::{CSE, cse};
-pub use dead_arguments::{DEAD_ARGUMENT_ELIMINATION, eliminate_dead_arguments};
-pub use dead_symbols::{
-    ELIMINATE_DEAD_CONCRETE_SYMBOLS, ELIMINATE_DEAD_SYMBOLS, eliminate_dead_concrete_symbols,
-    eliminate_dead_symbols, erase_dead_functions,
-};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use drop_values::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use drops::*;
-pub use duplicate_functions::{ELIMINATE_DUPLICATE_FUNCTIONS, eliminate_duplicate_functions};
-pub use hoist_trivial_invariants::{HOIST_TRIVIAL_INVARIANTS, hoist_trivial_invariants};
-pub use inline_parametric::{
-    INLINE_PARAMETRIC, inline_cost, inline_parametric, is_inlined_before_elaboration,
-};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use interior::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use loans::*;
 pub use lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit, lower_lit_function};
-pub use mem2reg::{LOWER_ARG_CONVENTIONS, MEM_2_REG, lower_arg_conventions, mem_2_reg};
 use mojito_ast::call::LayoutSlot;
 use mojito_common::error::OwnershipError;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
 pub use mojito_mir::mir::name_destructors;
-pub use mojito_mir::mir::symbol_liveness::called_functions;
 use mojito_mir::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirInteriorOrigin,
     MirIntrinsicSubscript, MirPlace, MirProgram, MirSubscriptArg, MirTerm, Proj, Reg, Signature,
@@ -59,11 +41,8 @@ use mojito_mir::mir::{
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use moves::*;
 pub use opt::{OptError, opt};
-pub use post_elaboration::{ConcretePipeline, MANDATORY_PIPELINE, POST_ELABORATION_PIPELINE};
-pub use pre_elaboration::{
-    BodiesPass, BodyPass, CallGraphPass, Callees, Cycles, ELABORATE_DROPS, PIPELINE, Pass,
-    ProgramPass, finish_package_drops, package_successors, pass_named, pass_names,
-    pre_elaborate_program, run_pipeline,
+pub use passes::{
+    BodiesPass, BodyPass, ELABORATE_DROPS, Pass, finish_package_drops, pass_named, pass_names,
 };
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use receiver_drops::*;
@@ -73,17 +52,9 @@ use region_walk::*;
 use register_loans::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use scan::*;
-pub use sccp::{SCCP, sccp};
-pub use simplify_cf::{SIMPLIFY_CF, simplify_cf};
-pub use sroa::{SROA, sroa};
-pub use stack_reuse::{PROMOTE_TO_GLOBAL_THRESHOLD, STACK_REUSE, stack_reuse};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use store_drops::*;
-pub use unused_params::{
-    ForwardedArguments, REMOVE_UNUSED_PARAMS, remove_unused_params,
-    unread_parameters_through_calls, unused_arguments_through_calls,
-};
 
 pub fn check_ownership_checked(
     program: &mojito_checked::checked::CheckedProgram,
@@ -319,37 +290,20 @@ pub fn elaborate_drops_function(
     elaborated
 }
 
-mod automatic_inline;
-mod canonicalize;
 mod copy_elision;
-mod cse;
-mod dead_arguments;
-mod dead_symbols;
 mod drop_values;
 mod drops;
-mod duplicate_functions;
-mod fold;
-mod hoist_trivial_invariants;
-mod inline_parametric;
 mod interior;
 mod loans;
 mod lower_lit;
-mod mem2reg;
 mod moves;
 mod opt;
-mod pointer_uses;
-mod post_elaboration;
-mod pre_elaboration;
+mod passes;
 mod receiver_drops;
 mod region_walk;
 mod register_loans;
 mod scan;
-mod sccp;
-mod simplify_cf;
-mod sroa;
-mod stack_reuse;
 mod store_drops;
-mod unused_params;
 
 #[cfg(test)]
 mod constant_tuple_place_tests {

@@ -176,6 +176,10 @@ name = "mir_pass_test"
 harness = false
 
 [[test]]
+name = "dialect_pass_test"
+harness = false
+
+[[test]]
 name = "dialect_test"
 
 # The census of what the elaborator over `kgen.generator` ops refuses and

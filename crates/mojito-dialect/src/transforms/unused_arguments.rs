@@ -10,26 +10,23 @@
 //! so, and the spill of one the body never reads is dead, as `mem-2-reg`
 //! erases an allocation only stored to. Which arguments are candidates at
 //! all is a question of the declaration alone
-//! ([`mojito_mir::mir::argument_candidates`]), which MIR's
-//! `unused_arguments` asks too.
+//! ([`mojito_mir::mir::argument_candidates`]).
 //!
 //! The body is read as the pipeline leaves it after `lower-lit`, with each
-//! callee's removals at hand, as upstream's walk callees first rewrote
-//! each call of a generator it removed an argument from before it reached
-//! the caller: an operand a call passes for a callee's removed argument is
-//! no use, through a `kgen.call`, a resolved `mojito.call_method`, and a
+//! callee's removals at hand, as upstream's walk callees first rewrote each
+//! call of a generator it removed an argument from before it reached the
+//! caller: an operand a call passes for a callee's removed argument is no
+//! use, through a `kgen.call`, a resolved `mojito.call_method`, and a
 //! resolved `mojito.operator_call`, a removed receiver included. Nor is
 //! anything that only computed such an operand: the view erases each op
 //! whose results nothing reads once those operands are gone, each
 //! allocation only stored to, and each `hlcf.if` or `hlcf.loop` result
-//! nothing reads with the values its arms yield or its breaks carry for
-//! it, a left-out default's evaluation among them, as MIR's
-//! `without_removed_argument_forwards` erases them. A self-recursive call
-//! is assumed to remove the arguments it passes back at their own
-//! position, and the assumption narrows to those found unused until none
-//! drops out (`isRecursive`). A subscript read or store, which MIR reaches
-//! through its accessor or setter, holds no op here: the import refuses
-//! it.
+//! nothing reads with the values its arms yield or its breaks carry for it,
+//! a left-out default's evaluation among them. A self-recursive call is
+//! assumed to remove the arguments it passes back at their own position,
+//! and the assumption narrows to those found unused until none drops out
+//! (`isRecursive`). A subscript read or store, which MIR reaches through
+//! its accessor or setter, holds no op here: the import refuses it.
 
 use std::collections::HashSet;
 

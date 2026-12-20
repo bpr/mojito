@@ -7,11 +7,11 @@
 //! or checked AST — the serialized, drop-elaborated MIR is the complete
 //! program, and it is elaborated after it is loaded.
 
-use crate::analysis::ConcretePipeline;
 use crate::backend::BackendKind;
 use crate::compiler::{Execution, finish_elaborated};
 use crate::dialect::lowering_detail::PlacementFor;
 use crate::dialect::pliron::printable::Printable;
+use crate::dialect::transforms::finish::ConcretePipeline;
 use crate::mir::entry_roots;
 use crate::mir::text::{ArtifactReport, load_artifact};
 use crate::native::elaborate::{Elaborated, ElaboratorOptions, elaborate};

@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Every MIR pass after `lower-lit` is deleted: the passes run on the
+  dialects alone. Their golden cases are now modules in dialect text under
+  `tests/dialect_passes` (`tests/dialect_pass_test.rs`), which the
+  dialects read back (`dialect::print::parse_module`) and print with their
+  values' names (`print::named_text`). `mojito opt` runs passes over
+  dialect text, or imports a MIR artifact first (`--emit-dialect`), and
+  `scripts/trim-mir-artifact` trims a real compile to a case's program.
+  The 94 `inline-parametric` and `remove-unused-params` cases whose
+  hand-written MIR the import refused are deleted until they are rewritten
+  from real compiles (R3359 to R3361). No program compiles differently
+  (R3263).
+
 - An imported package's bodies now finish through the dialects' copy of
   the pre-elaboration pipeline, each the one generator of a context of its
   own, as it is first materialized; MIR's copy has no production caller

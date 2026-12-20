@@ -24,10 +24,10 @@
 //! of its member that upstream emits for it, the receiver operand 0, which
 //! `inline-parametric` splices as any other call ([`method_as_call`]).
 //! After a splice, every resolved method call of the caller is that call
-//! ([`call_resolved_method`], MIR's `call_resolved_methods`): it binds the
-//! compile-time arguments the method call binds, a `ref self` receiver it
-//! does not write through is lent immutably ([`lend_immutably`]), and a
-//! result adapter reads and copies the reference its member returns.
+//! ([`call_resolved_method`]): it binds the compile-time arguments the
+//! method call binds, a `ref self` receiver it does not write through is
+//! lent immutably ([`lend_immutably`]), and a result adapter reads and
+//! copies the reference its member returns.
 //!
 //! Every op made sits at the call's location, and each value it mints is
 //! named after a fresh register, in the order the ops are made.
@@ -125,19 +125,18 @@ pub fn method_as_call(
     resolved_call(ctx, call, signature)
 }
 
-/// Make the resolved method call `call` the `kgen.call` of its member, as
-/// MIR's `call_resolved_methods` makes it after a splice, the member typed
-/// `signature` and declared `declaration`.
+/// Make the resolved method call `call` the `kgen.call` of its member after
+/// a splice, the member typed `signature` and declared `declaration`.
 ///
-/// In MIR's order: a `ref self` receiver the call does not write through
-/// is lent immutably ([`lend_immutably`]); the call made binds what the
-/// method call binds ([`method_as_call`]'s call), stands in its place, and
-/// takes its results; and a result adapter of a member returning a
-/// reference reads and copies it past the error region that decides it
-/// defined ([`read_reference_result`]), naming the reference and its read
-/// from `rewriter`'s next register. A result adapter of a member returning
-/// a value goes, as MIR's does. Answers the call made; `None` for an
-/// unresolved call, which stays.
+/// In order: a `ref self` receiver the call does not write through is lent
+/// immutably ([`lend_immutably`]); the call made binds what the method call
+/// binds ([`method_as_call`]'s call), stands in its place, and takes its
+/// results; and a result adapter of a member returning a reference reads
+/// and copies it past the error region that decides it defined
+/// ([`read_reference_result`]), naming the reference and its read from
+/// `rewriter`'s next register. A result adapter of a member returning a
+/// value goes. Answers the call made; `None` for an unresolved call, which
+/// stays.
 ///
 /// # Errors
 ///
@@ -180,8 +179,7 @@ pub fn call_resolved_method(
     Ok(Some(made))
 }
 
-/// Type the mutable reference `receiver` as an immutable one, as MIR's
-/// `lend_immutably` retypes its register.
+/// Type the mutable reference `receiver` as an immutable one.
 ///
 /// A call of a `ref self` method that does not write through its receiver
 /// passes it so, its origin and address space kept: upstream's call of

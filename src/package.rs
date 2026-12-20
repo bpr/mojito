@@ -184,7 +184,7 @@ type BundledPackage = Result<Option<Arc<ImportedPackage>>, (PathBuf, String)>;
 ///
 /// Its call-graph passes read the package's other bodies as their own
 /// finishes staged them, and the walks of the package's cycles follow the
-/// callees MIR's [`crate::analysis::package_successors`] names. Its sites
+/// callees [`crate::dialect::transforms::pre_elaboration::package_successors`] names. Its sites
 /// are placed against the files on disk ([`crate::locations::package_locate`]).
 pub(crate) fn finish_package_body(
     name: &str,
@@ -199,7 +199,7 @@ pub(crate) fn finish_package_body(
         declarations,
         crate::dialect::transforms::pre_elaboration::PackageInputs {
             bodies,
-            successors: &crate::analysis::package_successors,
+            successors: &crate::dialect::transforms::pre_elaboration::package_successors,
             locate: &crate::locations::package_locate,
         },
         from,

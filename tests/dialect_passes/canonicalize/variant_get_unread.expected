@@ -1,0 +1,12 @@
+builtin.module @main 
+{
+  ^block1v1():
+    kgen.func () [] [builtin_sym_name: builtin.identifier unread_payload, mojito_symbol: builtin.string "unread_payload", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.pointer <kgen.variant <kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(float32)>>, Known(0)>, kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(1), Known(int32)>)>, <[Unspelled, Unspelled], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.pointer <kgen.variant <kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(float32)>>, Known(0)>, kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(1), Known(int32)>)>, <[Unspelled, Unspelled], <false, false>, <Default, [Plain, Plain], Plain, []>>, <[<"p", PosOrKw, NotVararg, Absent>, <"n", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block2v1(r0_v0: kgen.pointer <kgen.variant <kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(float32)>>, Known(0)>, r1_v1: kgen.simd <Known(1), Known(int32)>) !0:
+        hlcf.return r1_v1
+    }
+}
+
+outlined_attributes:
+!0 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r0, r1]]

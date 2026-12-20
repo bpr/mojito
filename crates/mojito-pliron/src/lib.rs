@@ -28,9 +28,9 @@ use pliron::printable::Printable;
 
 use std::path::Path;
 
-use mojito_analysis::analysis::ConcretePipeline;
 use mojito_common::token::LineIndex;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::transforms::finish::ConcretePipeline;
 use mojito_mir::mir::{MirProgram, SourcePoint};
 use mojito_native::native::mono::{MonoError, MonoErrorKind};
 

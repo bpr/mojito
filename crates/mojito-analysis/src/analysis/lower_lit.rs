@@ -71,7 +71,7 @@
 //! `lower-arg-conventions`' to rebind, as upstream's `LowerArgConventions`
 //! rewrites an instance's arguments (`lowerFuncOp`).
 
-use super::pre_elaboration::BodiesPass;
+use super::passes::BodiesPass;
 use mojito_common::timing;
 use mojito_mir::mir::{
     ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, forward_trivial_lifecycles,

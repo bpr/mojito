@@ -44,7 +44,7 @@ scripts/smoke --bless         # record the VM's output as each golden
 `--suites` adds what a session's own testing never reaches, about a minute
 more: `cargo check --tests` over the workspace, one failure per target whose
 tests do not compile, and each `suite <target>` line's root test target run
-whole, one failure per failing test (the MIR pass cases, the MIR text
+whole, one failure per failing test (the MIR and dialect pass cases, the MIR text
 snapshots and schema, and the Pliron backend's own tests).
 
 It exits 1 when a fixture fails and 2 when the build does, and keeps the
@@ -131,7 +131,7 @@ Commands:
 | `emit-dialect` | compile as `emit-mir` does and print the program's Pliron dialect module, verified, its given names erased (no LLVM needed) |
 | `compile` | native-compile via the supported Pliron backend (requires the `backend-pliron` feature and LLVM 23.1) |
 | `exec` | execute a verified textual MIR artifact |
-| `opt` | load a textual MIR artifact, run each `--pass NAME` in order (verifying after each), and print the canonical artifact |
+| `opt` | run each `--pass NAME` in order, verifying after each, and print the result: over dialect text (`emit-dialect`'s form, `tests/dialect_passes`) the passes over the dialects; over a textual MIR artifact its leading MIR passes (`elaborate-drops`, `lower-lit`, `lower-memory`), printing MIR, then, with a pass over the dialects after them or `--emit-dialect`, the rest over the module it imports to, printing dialect text |
 
 `run` and `exec` instantiate every reachable generic body before execution,
 as the native backend does: the VM runs the elaborator's `kgen.func` ops,

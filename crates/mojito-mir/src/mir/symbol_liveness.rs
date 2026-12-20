@@ -5,9 +5,8 @@
 //! symbols reach, and which functions upstream's `AutomaticInline` leaves
 //! dead once its walk ends.
 //!
-//! MIR's `eliminate-dead-symbols` (`mojito_analysis`) and the dialects' run
-//! over `kgen.generator`s, which reads its module as the MIR program it
-//! stands for, share it.
+//! The dialects' `eliminate-dead-symbols` over `kgen.generator`s reads its
+//! module as the MIR program it stands for through it.
 
 use crate::mir::{
     LIFECYCLE_MEMBERS, MirBlock, MirFunction, MirFunctionDeclaration, MirInstr, MirProgram,

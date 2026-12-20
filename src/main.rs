@@ -1,3 +1,4 @@
+use mojito::dialect::pliron::printable::Printable;
 use mojito::{
     BackendKind, Compiler, CompilerError, LinkOptions, ModuleError, ParseError, lex,
     parse_diagnostics,
@@ -18,7 +19,7 @@ use std::process::ExitCode;
 /// mojito emit-mir [FILE] # compile and print executable textual MIR
 /// mojito emit-dialect [FILE] # print the program's Pliron dialect module
 /// mojito exec  [FILE]   # execute a verified textual MIR artifact
-/// mojito opt [--pass NAME]... [FILE] # run named MIR passes, print the artifact
+/// mojito opt [--pass NAME]... [--emit-dialect] [FILE] # run named passes, print the result
 /// mojito demo           # the built-in showcase (also the no-arg default)
 /// ```
 ///
@@ -63,8 +64,8 @@ fn main() -> ExitCode {
         eprintln!("--runtime-lib is only valid with the compile, run, and link commands");
         return ExitCode::FAILURE;
     }
-    if command != Some("opt") && !cli.passes.is_empty() {
-        eprintln!("--pass is only valid with the opt command");
+    if command != Some("opt") && (!cli.passes.is_empty() || cli.emit_dialect) {
+        eprintln!("--pass and --emit-dialect are only valid with the opt command");
         return ExitCode::FAILURE;
     }
     if cli.timings {
@@ -101,7 +102,7 @@ fn run_command(command: Option<&str>, file: Option<&str>, cli: &CliArgs) -> Exit
         Some("link") => stage_link(file, cli),
         Some("precompile") => stage_precompile(file, cli),
         Some("exec") => stage_exec(file, cli),
-        Some("opt") => stage_opt(file, &cli.passes),
+        Some("opt") => stage_opt(file, &cli.passes, cli.emit_dialect),
         Some("-h" | "--help" | "help") => {
             print_usage();
             ExitCode::SUCCESS
@@ -155,6 +156,9 @@ struct CliArgs {
     defines: Vec<(String, String)>,
     /// `--pass NAME` for `opt`, repeatable: the passes to run, in order.
     passes: Vec<String>,
+    /// `--emit-dialect` for `opt`: print a MIR input as the dialect module
+    /// it imports to, after its passes.
+    emit_dialect: bool,
 }
 
 impl CliArgs {
@@ -188,6 +192,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
     let mut native_debug = None;
     let mut runtime_lib = None;
     let mut passes = Vec::new();
+    let mut emit_dialect = false;
     let mut defines = Vec::new();
     let mut iter = raw.into_iter();
     while let Some(arg) = iter.next() {
@@ -270,6 +275,8 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
             passes.push(name.to_string());
         } else if arg == "--pass" {
             passes.push(iter.next().ok_or("--pass requires a name")?);
+        } else if arg == "--emit-dialect" {
+            emit_dialect = true;
         } else if arg.starts_with('-') && arg != "-" && !matches!(arg.as_str(), "-h" | "--help") {
             return Err(format!("unknown option '{arg}'"));
         } else {
@@ -294,6 +301,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
         native_debug,
         runtime_lib,
         passes,
+        emit_dialect,
         defines,
     })
 }
@@ -949,40 +957,29 @@ fn stage_exec(file: Option<&str>, cli: &CliArgs) -> ExitCode {
     }
 }
 
-/// `opt`: load a verified textual MIR artifact, run the named passes over
-/// its bodies in order, verifying after each, and print the canonical
-/// artifact. With no pass it only canonicalizes.
-fn stage_opt(file: Option<&str>, names: &[String]) -> ExitCode {
-    let passes = match names
-        .iter()
-        .map(|name| {
-            mojito::analysis::pass_named(name).ok_or_else(|| {
-                format!(
-                    "unknown pass '{name}'; registered passes: {}",
-                    mojito::analysis::pass_names()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(passes) => passes,
-        Err(e) => {
-            eprintln!("opt error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let bytes = match read_bytes(file) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            eprintln!("opt: cannot read input: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let printed = mojito::analysis::opt(&bytes, file.unwrap_or("-"), &passes)
-        .map_err(|e| e.to_string())
-        .and_then(|program| mojito::mir::text::disassemble(&program).map_err(|e| e.to_string()));
+/// `opt`, after `mlir-opt`: run the named passes over the input in order,
+/// verifying after each, and print the result. With no pass it only
+/// canonicalizes.
+///
+/// Dialect text (`emit-dialect`'s form, `tests/dialect_passes`) runs the
+/// passes over the dialects (`dialect::transforms::pass_named`). A textual
+/// MIR artifact runs its leading MIR passes (`analysis::pass_named`: drop
+/// elaboration, `lower-lit`, `lower-memory`) and prints MIR; with a pass
+/// over the dialects after them, or `--emit-dialect`, it is imported, its
+/// bodies lowered by `lower-lit` first when one keeps its slots, as the
+/// pipeline lowers every body before the dialects read it, and the rest of
+/// the passes run over the module, which is printed.
+fn stage_opt(file: Option<&str>, names: &[String], emit_dialect: bool) -> ExitCode {
+    let printed = read_bytes(file)
+        .map_err(|e| format!("cannot read input: {e}"))
+        .and_then(|bytes| {
+            if is_dialect_text(&bytes) {
+                let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+                opt_dialect_text(&text, names)
+            } else {
+                opt_mir(&bytes, file.unwrap_or("-"), names, emit_dialect)
+            }
+        });
     match printed {
         Ok(text) => {
             print!("{text}");
@@ -993,6 +990,125 @@ fn stage_opt(file: Option<&str>, names: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether `bytes` is dialect text: a `builtin.module`.
+fn is_dialect_text(bytes: &[u8]) -> bool {
+    bytes.trim_ascii_start().starts_with(b"builtin.module")
+}
+
+/// The dialect passes `names` names, in order.
+fn dialect_passes(
+    names: &[String],
+) -> Result<Vec<&'static mojito::dialect::transforms::RegisteredPass>, String> {
+    use mojito::dialect::transforms::{pass_named, pass_names};
+    names
+        .iter()
+        .map(|name| {
+            pass_named(name).ok_or_else(|| {
+                format!(
+                    "unknown pass '{name}'; passes over the dialects: {}",
+                    pass_names().collect::<Vec<_>>().join(", ")
+                )
+            })
+        })
+        .collect()
+}
+
+/// The module `text` spells, run through the dialect passes `names`.
+fn opt_dialect_text(text: &str, names: &[String]) -> Result<String, String> {
+    let passes = dialect_passes(names)?;
+    let mut ctx = dialect_context()?;
+    let module = mojito::dialect::print::parse_module(&mut ctx, text)
+        .map_err(|e| e.disp(&ctx).to_string())?;
+    run_dialect_passes(&mut ctx, module, &passes)
+}
+
+/// The MIR artifact `bytes` run through its leading MIR passes of
+/// `names`, then, when a dialect pass follows or `emit_dialect` asks,
+/// imported and run through the rest.
+fn opt_mir(
+    bytes: &[u8],
+    source_name: &str,
+    names: &[String],
+    emit_dialect: bool,
+) -> Result<String, String> {
+    use mojito::analysis::{opt, pass_named};
+    let split = names
+        .iter()
+        .position(|name| pass_named(name).is_none())
+        .unwrap_or(names.len());
+    let (mir_names, rest) = names.split_at(split);
+    let mir_passes: Vec<_> = mir_names
+        .iter()
+        .filter_map(|name| pass_named(name))
+        .collect();
+    let mut program = opt(bytes, source_name, &mir_passes).map_err(|e| e.to_string())?;
+    if rest.is_empty() && !emit_dialect {
+        return mojito::mir::text::disassemble(&program).map_err(|e| e.to_string());
+    }
+    let passes = dialect_passes(rest)?;
+    if program
+        .functions
+        .iter()
+        .any(|(_, function)| !function.is_lowered())
+    {
+        mojito::analysis::lower_lit_program(&mut program);
+    }
+    let lowered =
+        mojito::mir::LoweredMir::verified(program).map_err(|findings| findings.join("\n"))?;
+    let concrete = is_concrete(&lowered) && passes.iter().all(|pass| pass.concrete);
+    let mut ctx = dialect_context()?;
+    let module = if concrete {
+        mojito::dialect::import::import_concrete_program(&mut ctx, &lowered, &|_| None)
+    } else {
+        mojito::dialect::import::import_program(&mut ctx, &lowered, &|_| None)
+    }
+    .map_err(|e| e.disp(&ctx).to_string())?;
+    run_dialect_passes(&mut ctx, module, &passes)
+}
+
+/// Whether the elaborator could have left `program`: no function has a
+/// compile-time parameter, and each has a body.
+fn is_concrete(program: &mojito::mir::MirProgram) -> bool {
+    program.declarations.functions.iter().all(|declaration| {
+        declaration.param_decls.is_empty()
+            && program
+                .functions
+                .iter()
+                .any(|(name, _)| *name == declaration.lowered_name)
+    })
+}
+
+/// A context with every dialect registered.
+fn dialect_context() -> Result<mojito::dialect::pliron::context::Context, String> {
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut ctx).map_err(|e| e.disp(&ctx).to_string())?;
+    Ok(ctx)
+}
+
+/// `module` verified, run through `passes`, each followed by the verifier,
+/// and printed with its values' names.
+fn run_dialect_passes(
+    ctx: &mut mojito::dialect::pliron::context::Context,
+    module: mojito::dialect::pliron::builtin::ops::ModuleOp,
+    passes: &[&mojito::dialect::transforms::RegisteredPass],
+) -> Result<String, String> {
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::pass::AnalysisManager;
+    let verify = |ctx: &mojito::dialect::pliron::context::Context, after: &str| {
+        mojito::dialect::pliron::operation::verify_operation(module.get_operation(), ctx)
+            .and_then(|()| mojito::dialect::kgen::call::verify_symbol_uses(ctx, module, &|_| None))
+            .map_err(|e| format!("the module does not verify{after}: {}", e.disp(ctx)))
+    };
+    verify(ctx, "")?;
+    for pass in passes {
+        (pass.build)(&[])
+            .run(module.get_operation(), ctx, &mut AnalysisManager::default())
+            .map_err(|e| format!("pass `{}`: {}", pass.name, e.disp(ctx)))?;
+        verify(ctx, &format!(" after pass `{}`", pass.name))?;
+    }
+    mojito::dialect::print::named_text(ctx, module).map_err(|e| e.disp(ctx).to_string())
 }
 
 /// Read the named file, or standard input, as raw bytes — the artifact parser
@@ -1026,7 +1142,8 @@ fn print_usage() {
          \x20 --runtime-lib PATH     explicit runtime archive (first in discovery order)\n\
          \x20 --print-toolchain      report the resolved native toolchain (compile only)\n\
          \x20 --timings              print per-phase timings and counters to stderr\n\
-         \x20 --pass NAME            a MIR pass for opt to run (repeatable, in order)\n\
+         \x20 --pass NAME            a pass for opt to run (repeatable, in order)\n\
+         \x20 --emit-dialect         print opt's MIR input as its dialect module\n\
          \x20 -D, --define NAME[=VALUE] a compile-time define get_env reads (repeatable)\n\
 \n\
          commands:\n\
@@ -1039,7 +1156,7 @@ fn print_usage() {
          \x20 compile [FILE] native-compile via --backend pliron\n\
          \x20 link  OBJ      link a saved object via its .link.tsv manifest (--backend pliron)\n\
          \x20 exec  [FILE]   execute a verified textual MIR artifact\n\
-         \x20 opt   [FILE]   run the --pass passes over textual MIR and print it\n\
+         \x20 opt   [FILE]   run the --pass passes over dialect text or textual MIR\n\
          \x20 precompile DIR write the bundled library DIR's package (default ./std.mojoc)\n\
          \x20 demo           run the built-in showcase (default)\n\n\
          FILE defaults to '-' (standard input).\n"

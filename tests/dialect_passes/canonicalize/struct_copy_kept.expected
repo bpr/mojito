@@ -1,0 +1,106 @@
+builtin.module @main 
+{
+  ^block1v1():
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Pt, mojito_symbol: builtin.string "Pt", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Copyable", "Movable">, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"", [[Bool(true)], [Bool(true)]], [], [], false, [], [], [], []>]: <() -> ()>
+    {
+      ^block2v1():
+        lit.struct_field () [] [name: builtin.string "x", type: builtin.type kgen.simd <Known(1), Known(int)>]: <() -> ()>;
+        lit.struct_field () [] [name: builtin.string "y", type: builtin.type kgen.simd <Known(1), Known(int)>]: <() -> ()>;
+        kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block3v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "ImplicitlyCopyable", constraint: mojito.conditions <[]>]: <() -> ()>
+        {
+          ^block4v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Movable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block5v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Deinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block6v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block7v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyMovable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block8v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block9v1():
+            
+        }
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier take, mojito_symbol: builtin.string "take", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Pt" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"p", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <4: i32>, functionType: builtin.type builtin.function <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block10v1(r7_v0: kgen.pointer <lit.struct <"Pt" []>, Known(0)>) !0:
+        r2_v1 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(10))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !1;
+        r8_v2 = kgen.struct_gep (r7_v0) [] [index: builtin.integer <0: i64>]: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> (kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>)> !2;
+        r0_v3 = pop.load (r8_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !3;
+        r3_v4 = pop.mul (r0_v3, r2_v1) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !4;
+        r9_v5 = kgen.struct_gep (r7_v0) [] [index: builtin.integer <1: i64>]: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> (kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>)> !5;
+        r4_v6 = pop.load (r9_v5) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !6;
+        r5_v7 = pop.add (r3_v4, r4_v6) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !7;
+        hlcf.return r5_v7
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier passed_kept, mojito_symbol: builtin.string "passed_kept", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"a", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block11v1(r14_v8: kgen.simd <Known(1), Known(int)>) !8:
+        r2_v9 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !9;
+        r15_v10 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>)> !10;
+        pop.stack_alloc_lifetime_start (r15_v10) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
+        pop.store (r14_v8, r15_v10) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
+        r16_v11 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Pt" []>, Known(0)>)> !11;
+        r0_v12 = pop.load (r15_v10) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !12;
+        r17_v13 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Pt" []>, Known(0)>)> !13;
+        pop.stack_alloc_lifetime_start (r17_v13) [] []: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> ()>;
+        r18_v14 = kgen.call (r0_v12, r2_v9, r17_v13) [] [callee: kgen.func_symbol <"Pt.__init__", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, lit.struct <"Pt" []>) -> (kgen.none )>, <[Unspelled, Unspelled, ByrefResult], <false, false>, <Default, [Plain, Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>, <"y", PosOrKw, NotVararg, Absent>, <"self", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> (kgen.none )> !14;
+        r3_v15 = pop.load (r17_v13) [] []: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> (lit.struct <"Pt" []>)> !15;
+        pop.stack_alloc_lifetime_end (r17_v13) [] []: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> ()>;
+        r8_v16 = mojito.field_get (r3_v15) [] [field: builtin.string "x"]: <(lit.struct <"Pt" []>) -> (kgen.simd <Known(1), Known(int)>)> !16;
+        r9_v17 = mojito.field_get (r3_v15) [] [field: builtin.string "y"]: <(lit.struct <"Pt" []>) -> (kgen.simd <Known(1), Known(int)>)> !17;
+        r4_v18 = kgen.struct_create (r8_v16, r9_v17) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Pt" []>)> !18;
+        pop.stack_alloc_lifetime_start (r16_v11) [] []: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> ()>;
+        pop.store (r4_v18, r16_v11) [] []: <(lit.struct <"Pt" []>, kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> ()>;
+        r13_v19 = mojito.pointer_convert (r16_v11) [] []: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> (lit.ref <lit.struct <"Pt" []>, Untracked(lit.origin <Known(false)>) : lit.origin <Known(false)>, Known(0)>)> !19;
+        r5_v20 = kgen.call (r13_v19) [] [callee: kgen.func_symbol <"take", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Pt" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"p", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"Pt" []>, Untracked(lit.origin <Known(false)>) : lit.origin <Known(false)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !20;
+        r7_v21 = pop.add (r5_v20, r8_v16) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !21;
+        hlcf.return r7_v21
+    };
+    kgen.extern_generator () [] [builtin_sym_name: builtin.identifier Pt___init__, mojito_symbol: builtin.string "Pt.__init__", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, lit.struct <"Pt" []>) -> (kgen.none )>, <[Unspelled, Unspelled, ByrefResult], <false, false>, <Default, [Plain, Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>, <"y", PosOrKw, NotVararg, Absent>, <"self", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, lit.struct <"Pt" []>) -> (kgen.none )>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+}
+
+outlined_attributes:
+!0 = @[fused[?]], [builtin_given_names = builtin.given_names [r7]]
+!1 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r2]]
+!2 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r8]]
+!3 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r0]]
+!4 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r3]]
+!5 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r9]]
+!6 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r4]]
+!7 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r5]]
+!8 = @[fused[?]], [builtin_given_names = builtin.given_names [r14]]
+!9 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r2]]
+!10 = @[name: "a", loc: (fused[?, ?])], [builtin_given_names = builtin.given_names [r15]]
+!11 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r16]]
+!12 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r0]]
+!13 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r17]]
+!14 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r18]]
+!15 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r3]]
+!16 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r8]]
+!17 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r9]]
+!18 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r4]]
+!19 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r13]]
+!20 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r5]]
+!21 = @[fused[?, ?]], [builtin_given_names = builtin.given_names [r7]]

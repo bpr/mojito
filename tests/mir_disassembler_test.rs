@@ -160,8 +160,8 @@ fn identity_declaration() -> MirFunctionDeclaration {
 /// The bundled library's `SIMD` declaration, which a `struct.create` of
 /// an `Int` names.
 fn simd_declaration() -> MirStructDeclaration {
-    let artifact = include_bytes!("mir_passes/canonicalize/simd_struct_constant_folds.mir");
-    mir::text::parse_artifact(artifact, "simd_struct_constant_folds.mir")
+    let artifact = include_bytes!("snapshots/mir/simd_declaration.mir");
+    mir::text::parse_artifact(artifact, "simd_declaration.mir")
         .expect("parse the SIMD declaration's artifact")
         .program
         .declarations

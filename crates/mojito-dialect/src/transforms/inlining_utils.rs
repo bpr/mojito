@@ -18,10 +18,10 @@
 //! [`fold_trivial_loop`] is upstream's `foldTrivialLoop`, which the caller
 //! runs on a single-exit splice.
 //!
-//! The rest is what MIR's splice does beside upstream's, which the two
-//! share where they can (`mojito_mir::mir::splice`):
+//! The rest is Mojito's own beside upstream's, its shared rules in
+//! `mojito_mir::mir::splice`:
 //!
-//! - an entry binds a call operand as MIR's `entry_bindings` decides: the
+//! - an entry binds a call operand as `entry_bindings` decides: the
 //!   operand itself, a pointer conversion of it, or a fresh allocation it is
 //!   stored into, which the scope is bracketed by;
 //! - an erased struct instance the call binds to an instance of the
@@ -39,7 +39,7 @@
 //!   checker's unreachable fall-off, becomes `hlcf.unreachable`;
 //! - a call passing its result slot gets a `None` constant for its value.
 //!
-//! A raise is MIR's, which upstream does not have: Mojito's
+//! A raise is Mojito's, which upstream does not have: Mojito's
 //! `lit.error_return` carries no flag (R3081), where upstream's has become
 //! an `hlcf.return %true` that `handleReturn` breaks like any return. The
 //! callee's error slot is the storage the call's raise edge writes, its
@@ -66,22 +66,21 @@
 //!   the callee's own parameters, from the instance the pass built
 //!   ([`Instance`]): the callee's declared parameters and the call's
 //!   compile-time registers bind nothing in the clone, and what computed
-//!   only those goes with the pass's sweep. An initializer's
-//!   `out self` the call passes no slot for binds a fresh allocation of
-//!   the caller's, as MIR's splice binds it: the scope is bracketed by its
-//!   lifetime, and the call's value is a load of it past the scope, or
-//!   past the call's error region when that stays. The clones are numbered
-//!   past MIR's count of the callee's registers, which counts every one
-//!   its own splices made, even one they dropped. The splice records
-//!   itself for the price of the caller ([`InlinedScope::fresh`],
-//!   `inline_cost::fresh_splice`), as MIR's records each splice before
-//!   elaboration, holding each address the call binds to an address
-//!   parameter at its root among the caller's pointer conversions, and
-//!   the callee's own records read into the clones' values.
+//!   only those goes with the pass's sweep. An initializer's `out self`
+//!   the call passes no slot for binds a fresh allocation of the
+//!   caller's: the scope is bracketed by its lifetime, and the call's
+//!   value is a load of it past the scope, or past the call's error region
+//!   when that stays. The clones are numbered past MIR's count of the
+//!   callee's registers, which counts every one its own splices made, even
+//!   one they dropped. The splice records itself for the price of the
+//!   caller ([`InlinedScope::fresh`], `inline_cost::fresh_splice`),
+//!   holding each address the call binds to an address parameter at its
+//!   root among the caller's pointer conversions, and the callee's own
+//!   records read into the clones' values.
 //!
 //! In either mode a callee that removed arguments keeps the call, and so do
-//! a raising callee called with no raise edge, which MIR's splices keep
-//! too, and one whose error type is not the edge's.
+//! a raising callee called with no raise edge and one whose error type is
+//! not the edge's.
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::UnitAttr;
@@ -150,7 +149,7 @@ pub struct InlinedScope {
     /// The `hlcf.loop` labeled `inlined_cf_scope`.
     pub scope: Ptr<Operation>,
     /// Whether one break leaves the scope and it ends the scope's body, so
-    /// the scope folds, as MIR's `fold_inlined_scopes` decides.
+    /// the scope folds.
     pub single_exit: bool,
     /// The ops of the caller the splice erased beside the call: the call's
     /// error region and every op in it, which the clone's raises took in
@@ -181,7 +180,7 @@ pub struct InlinedScope {
 /// parameters, the generator `callee` is an instance of and the instance's
 /// declaration: the splice clones the instance, typed and bound as the
 /// declaration says, and binds each call operand as the generator takes
-/// it, as MIR's splice does.
+/// it.
 ///
 /// # Errors
 ///
@@ -574,7 +573,7 @@ impl<'a> Splice<'a> {
             map.map_value(entry, made);
         }
         // The view the call's value is loaded through is named before what
-        // the exits make, as MIR's splice makes it before placing the body.
+        // the exits make, ahead of the placed body.
         let out = out
             .map(|(address, entry_ty)| self.out_load(ctx, (address, &entry_ty), next))
             .transpose()?;
@@ -773,8 +772,7 @@ impl<'a> Splice<'a> {
     }
 
     /// Name, locate, and retype `clone`, the clone of the callee's `op`, and
-    /// the arguments of its blocks, as MIR's splice renumbers, relocates,
-    /// and retypes the callee's body; `names` is the register the callee's
+    /// the arguments of its blocks; `names` is the register the callee's
     /// first is renamed to.
     fn adapt(
         &mut self,
@@ -890,8 +888,7 @@ impl<'a> Splice<'a> {
     /// Give each value an `hlcf.return` of `scope`, the clone, returns, and
     /// each value a region result among them merges ([`carried_values`]),
     /// the call's type `ty`: every one when the callee returns a reference,
-    /// and otherwise each whose type is `ty` with its origins erased, as
-    /// MIR's `retype_returned` does.
+    /// and otherwise each whose type is `ty` with its origins erased.
     fn retype_returned(
         &self,
         ctx: &Context,
@@ -969,17 +966,16 @@ impl OutLoad {
     }
 }
 
-/// A call's error region a raise of the clone takes in place, MIR's
-/// `PlacedRegion`: the `hlcf.if` on the call's flag, the then-block it
-/// runs, and the lifetime markers between the call and it, which open the
-/// region too.
+/// A call's error region a raise of the clone takes in place: the
+/// `hlcf.if` on the call's flag, the then-block it runs, and the lifetime
+/// markers between the call and it, which open the region too.
 struct ErrorRegion {
     edge: Ptr<Operation>,
     then: Ptr<BasicBlock>,
     markers: Vec<Ptr<Operation>>,
 }
 
-/// How the clone's exits leave the scope, MIR's `ReturnExit`.
+/// How the clone's exits leave the scope.
 struct ScopeExit {
     returned: Returned,
     /// The type of the call's value, which a raise's break carries
@@ -1000,8 +996,8 @@ struct ScopeExit {
 
 impl ScopeExit {
     /// Rewrite each exit of `scope`, at any depth, as [`Self::rewrite`]
-    /// does, in the order MIR's `break_returns` visits them: the regions of
-    /// each op of a block, then the block's own terminator.
+    /// does, in the order [`block_exits`] lists them: the regions of each
+    /// op of a block, then the block's own terminator.
     fn rewrite_all(
         &mut self,
         ctx: &mut Context,
@@ -1018,11 +1014,10 @@ impl ScopeExit {
         Ok(())
     }
 
-    /// Rewrite `term`, a terminator of the clone, as MIR's
-    /// `ReturnExit::rewrite` does: a return breaks the scope, carrying the
-    /// returned value when the scope has one, or is unreachable when it
-    /// returns none there; a raise takes the call's error region in place,
-    /// or breaks the scope with an uninitialized value; the flag follows
+    /// Rewrite `term`, a terminator of the clone: a return breaks the scope,
+    /// carrying the returned value when the scope has one, or is unreachable
+    /// when it returns none there; a raise takes the call's error region in
+    /// place, or breaks the scope with an uninitialized value; the flag follows
     /// when the scope carries it. Any other terminator stays.
     fn rewrite(
         &mut self,
@@ -1068,11 +1063,10 @@ impl ScopeExit {
     }
 
     /// End the block `raise`, a `lit.error_return` of the clone, ends in the
-    /// call's error region instead, as MIR's `PlacedRegion::next` gives it:
-    /// the first raise takes the region's values as they are named, each
-    /// later one fresh values numbered from `next` in the order they are
-    /// defined. A placed op without a location takes its nearest located
-    /// enclosing op's ([`CallSite::locate_unlocated`]).
+    /// call's error region instead: the first raise takes the region's values
+    /// as they are named, each later one fresh values numbered from `next` in
+    /// the order they are defined. A placed op without a location takes its
+    /// nearest located enclosing op's ([`CallSite::locate_unlocated`]).
     fn place_region(
         &mut self,
         ctx: &mut Context,
@@ -1130,9 +1124,9 @@ impl ScopeExit {
 
 /// Lift each `lit.error_return` an `inlined_cf_scope` loop of `block`
 /// holds, at any depth, out of that loop, for a splice whose raises break
-/// its own scope with the flag of type `flag_ty`, as MIR's
-/// `lift_scoped_raises` does: a break of the scope from inside a nested one
-/// would leave the nearer loop, which carries the same label.
+/// its own scope with the flag of type `flag_ty`: a break of the scope
+/// from inside a nested one would leave the nearer loop, which carries the
+/// same label.
 ///
 /// The nested loop takes a flag result: each break of it carries `false`,
 /// and each raise becomes a break carrying an `#interp.uninitmem` value
@@ -1246,11 +1240,11 @@ fn replace_exit(ctx: &mut Context, at: &CallSite, term: Ptr<Operation>, exit: Pt
 }
 
 /// The error region of the raising call `call`, whose flag is `flag`, when
-/// each raise of `body`, the callee's block, can take it in place, as MIR's
-/// `raised_in_place` decides: the `hlcf.if` on the flag opens the ops after
-/// the call, past lifetime markers, with no result, no elif, and an empty
-/// `else`; its then-block ends in a raise and leaves by its own raise alone,
-/// naming no `lit.try` of `body`; and nothing else reads the flag.
+/// each raise of `body`, the callee's block, can take it in place: the
+/// `hlcf.if` on the flag opens the ops after the call, past lifetime markers,
+/// with no result, no elif, and an empty `else`; its then-block ends in a raise
+/// and leaves by its own raise alone, naming no `lit.try` of `body`; and
+/// nothing else reads the flag.
 fn raised_in_place(
     ctx: &Context,
     call: Ptr<Operation>,
@@ -1289,8 +1283,7 @@ fn raised_in_place(
 }
 
 /// Whether `block` and its regions leave only by a raise naming none of
-/// `tries`, and by no return, break, or continue, as MIR's
-/// `leaves_by_raise` decides.
+/// `tries`, and by no return, break, or continue.
 fn leaves_by_raise(ctx: &Context, block: Ptr<BasicBlock>, tries: &[String]) -> bool {
     let term = terminator(ctx, block);
     let own = if Operation::is_op::<TryRaiseOp>(term, ctx) {
@@ -1308,11 +1301,11 @@ fn leaves_by_raise(ctx: &Context, block: Ptr<BasicBlock>, tries: &[String]) -> b
 }
 
 /// Add to `returned` each value a region result among them merges, at any
-/// depth, as MIR's `carried_values` does: what each break of a loop
-/// carries for its result, each operand and continue value defining a loop
-/// argument, what each arm of an `hlcf.if` yields for its result, and both
-/// cases of a `pop.select`. Outer regions go first, so a nested region's
-/// result an outer one merges brings its own values.
+/// depth: what each break of a loop carries for its result, each operand and
+/// continue value defining a loop argument, what each arm of an `hlcf.if`
+/// yields for its result, and both cases of a `pop.select`. Outer regions go
+/// first, so a nested region's result an outer one merges brings its own
+/// values.
 fn carried_values(ctx: &Context, block: Ptr<BasicBlock>, returned: &mut Vec<Value>) {
     for op in block.deref(ctx).iter(ctx) {
         if Operation::is_op::<LoopOp>(op, ctx) {
@@ -1375,7 +1368,7 @@ fn block_ops(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Ptr<Operation>> {
 }
 
 /// Add to `out` the terminator of each block of the regions of `block`'s
-/// ops, at any depth, then `block`'s own, MIR's `break_returns` order.
+/// ops, at any depth, then `block`'s own.
 fn block_exits(ctx: &Context, block: Ptr<BasicBlock>, out: &mut Vec<Ptr<Operation>>) {
     for op in block.deref(ctx).iter(ctx) {
         for region in region_blocks(ctx, op) {
@@ -1410,8 +1403,8 @@ fn op_pairs(
 }
 
 /// Drop the callee's error slot `slot` from `made`, the clone of the
-/// lifetime marker `original`, as MIR's `remove_allocation` does; returns
-/// whether the marker is left naming nothing, to be erased.
+/// lifetime marker `original`; returns whether the marker is left naming
+/// nothing, to be erased.
 fn drop_slot(
     ctx: &Context,
     (original, made): (Ptr<Operation>, Ptr<Operation>),
@@ -1523,8 +1516,8 @@ impl CallSite {
     }
 
     /// The constant `k` of type `ty` right before `before`, named after the
-    /// next register, as MIR's `ReturnExit` makes one: located at the call's
-    /// result's span, which it spans too.
+    /// next register, located at the call's result's span, which it spans
+    /// too.
     fn constant(
         &self,
         ctx: &mut Context,
@@ -1560,8 +1553,7 @@ impl CallSite {
     }
 
     /// Give `op`, placed in the inlined body, the location of its nearest
-    /// enclosing op that has one when it has none, or the call's, as MIR's
-    /// `MirOp::located` locates the body its splice wraps at a located call.
+    /// enclosing op that has one when it has none, or the call's.
     fn locate_unlocated(&self, ctx: &Context, op: Ptr<Operation>) {
         let location = ctx_loc(ctx, op);
         if matches!(self.own, Location::Unknown)
@@ -1666,8 +1658,8 @@ fn viewed_as(
 }
 
 /// Every MIR type the values of `callee` hold, its `entries`, each op's
-/// results, and each argument of a block of its regions, at any depth, as
-/// MIR's `caller_instances` reads every register type of the callee.
+/// results, and each argument of a block of its regions, at any depth:
+/// every register type of the callee, which `caller_instances` reads.
 fn body_types(
     ctx: &Context,
     types: &TrivialTypes,
@@ -1760,9 +1752,8 @@ fn source_site(ctx: &Context, location: &Location) -> Option<PayloadSite> {
 }
 
 /// Add to the `mojito.body` of `call`'s function the forwards `callee`'s
-/// records to its own callees' removed parameters, as MIR's
-/// `merge_callee_removals` does: the inlined body forwards as the callee
-/// did.
+/// records to its own callees' removed parameters: the inlined body
+/// forwards as the callee did.
 fn merge_callee_removals(ctx: &Context, call: Ptr<Operation>, callee: Ptr<Operation>) {
     let from = callee
         .deref(ctx)
@@ -1792,8 +1783,8 @@ pub fn recorded_removed_params(ctx: &Context, callee: Ptr<Operation>) -> Vec<Pay
 /// each function it calls that it records none for and whose removals
 /// `removals` gives.
 ///
-/// MIR's `record_lowered_callees` does so after a splice: the inlined
-/// bodies call their callees as the callees did.
+/// A splice is followed by it: the inlined bodies call their callees as the
+/// callees did.
 pub fn record_lowered_callees(
     ctx: &Context,
     function: Ptr<Operation>,
@@ -1832,7 +1823,7 @@ pub fn record_lowered_callees(
 
 /// Add each of `from` to the `callee_removed_params` of `function`'s
 /// `mojito.body`, keeping it sorted by callee and each callee's parameters
-/// by slot, as MIR's `merge_callee_removals` does.
+/// by slot.
 pub fn record_callee_params(ctx: &Context, function: Ptr<Operation>, from: &[CalleeParams]) {
     let mut op = function.deref_mut(ctx);
     let Some(mut body) = op

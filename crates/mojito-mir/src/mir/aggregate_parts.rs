@@ -1,7 +1,7 @@
 //! The parts upstream's `SROA` (`SROA.cpp`) splits an allocation into.
 //!
-//! Both copies of `sroa`, MIR's and the dialects', ask it of an
-//! allocation's element type before they look at its users.
+//! `sroa` asks it of an allocation's element type before it looks at its
+//! users.
 //!
 //! A struct splits into its fields (`ReplaceStructs`), as its declaration
 //! lays them out at its arguments, and a `!pop.array` of a known size of

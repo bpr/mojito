@@ -244,7 +244,7 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
     }
 
     /// Read a call of the member `callee` on a value of type `receiver`,
-    /// with its own `parts`, as MIR's walk reads a member call: whether
+    /// with its own `parts`, as a body's walk reads a member call: whether
     /// it read it, which it does only with the member's removals at hand.
     /// `own_recorded` judges whether the call records the member's kept
     /// own parameters.

@@ -1,6 +1,5 @@
 //! The lifecycle sites of a generator a splice binding a callee's
-//! parameters made concrete, named and lowered: MIR's
-//! `name_spliced_lifecycles` over ops.
+//! parameters made concrete, named and lowered.
 //!
 //! Upstream's copy/move and destructor insertion leaves a witness call at
 //! each lifecycle site of a type parameter's value, which
@@ -9,8 +8,8 @@
 //! `kgen.call`, or to the value for a trivial type. A lowered body keeps
 //! such a site as a lifecycle op ([`crate::mojito::lifecycle`]), which
 //! names nothing, so after a splice each site of a type that now names its
-//! member is named and lowered, in MIR's steps and order, each a walk of
-//! the function's ops in MIR's order:
+//! member is named and lowered, in these steps, each a walk of the
+//! function's ops in MIR's order:
 //!
 //! 1. each `kgen.variant_create` names the `__moveinit__` of its payload,
 //!    and each `mojito.call_method`'s result adapter the `__copyinit__` of
@@ -20,20 +19,20 @@
 //! 3. each destroy through `Deinitable.__deinit__`'s witness at a closed
 //!    type is its destructor's call, on the reference or on the element
 //!    read through it, or `none`, as `lower_pointer_consumes` lowers the
-//!    destroy MIR's binding folds the call to ([`lower_destroy`], decided
-//!    by [`destroy_lowering`] outside an instance);
+//!    destroy the binding folds the call to ([`lower_destroy`], decided by
+//!    [`destroy_lowering`] outside an instance);
 //! 4. each `mojito.value_copy` and `mojito.value_move` whose type names its
 //!    `__copyinit__` or `__moveinit__` is that constructor's call, the
 //!    struct arguments it restates its compile-time arguments
-//!    ([`constructor_call_arguments`]), a copy passing the source MIR's
-//!    rule reads before any copy is lowered ([`copy_source`]), as
+//!    ([`constructor_call_arguments`]), a copy passing the source read
+//!    before any copy is lowered ([`copy_source`]), as
 //!    `lower_copies_and_moves` calls a generator's;
 //! 5. every `kgen.call` passes the result slot its callee takes
 //!    ([`pass_result_slot`]), as `pass_result_slots` gives one;
 //! 6. each copy or move left that runs no code in any instance is the
 //!    value itself ([`forwards_trivially`]).
 //!
-//! A call naming a struct over its own value, which MIR's naming makes the
+//! A call naming a struct over its own value, which the naming makes the
 //! struct's copy, names a callee no declaration declares, which no
 //! generator holds.
 
@@ -71,7 +70,7 @@ use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::import_ty_args;
 
 /// Name and lower every lifecycle site of the generator `function` a splice
-/// made concrete, as MIR's `name_spliced_lifecycles` does.
+/// made concrete.
 ///
 /// It runs after an inliner's splices before elaboration. The values it
 /// makes are named from `next` on, which it leaves past the last.

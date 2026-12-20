@@ -14,8 +14,8 @@
 //! the pack's elements. Any other call passes its pack whole.
 //!
 //! Upstream runs them after elaboration. Here they run on each instance
-//! before its rebinds are discharged, by MIR's decision
-//! ([`spread_expansion`], [`concat_operand_elements`]); the gap is R3325.
+//! before its rebinds are discharged, as [`spread_expansion`] and
+//! [`concat_operand_elements`] decide; the gap is R3325.
 
 use pliron::builtin::op_interfaces::{OneOpdInterface, OneResultInterface};
 use pliron::context::{Context, Ptr};

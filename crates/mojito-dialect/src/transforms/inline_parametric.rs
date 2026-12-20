@@ -6,25 +6,24 @@
 //!
 //! - **The walk** is the call graph's strongly connected components
 //!   bottom-up (`mojito_mir::mir::call_graph`), along the calls of
-//!   always-inline callees, as MIR's copy walks it ([`ProgramGraph`]). A
-//!   callee reaching a cycle of such calls has no body a caller reads.
-//! - **Each caller**, the module initializer aside, is walked as MIR's
-//!   `inline_in_block` walks it: the regions of each op before the op, in
-//!   MIR's order, a `comptime for`'s binder in scope over its body. A splice
+//!   always-inline callees ([`ProgramGraph`]). A callee reaching a cycle
+//!   of such calls has no body a caller reads.
+//! - **Each caller**, the module initializer aside, is walked block by
+//!   block: the regions of each op before the op, in region order, a
+//!   `comptime for`'s binder in scope over its body. A splice
 //!   resumes the walk at its scope, so the spliced body is walked again in
 //!   the caller.
 //! - **A direct `kgen.call` is spliced** when its callee is in scope
-//!   (`mojito_mir::mir::splice::scoped_declaration`), is admitted as MIR's
-//!   `Admission::Parametric` admits it (never `@no_inline`, a plain
+//!   (`mojito_mir::mir::splice::scoped_declaration`), is admitted
+//!   (`Admission::Parametric`: never `@no_inline`, a plain
 //!   `@always_inline` callee below `INLINE_SIZE_BOUND` by the generator's
 //!   price, with the records of the splices the run made into it
 //!   ([`InlineParametricRun::fresh`]), any other always-inline level at
 //!   any size), and the call binds
 //!   nothing of it (`mojito_mir::mir::instantiation::binding_of`). The
 //!   splice is `inlineRegion`'s ([`inline_region`], generator mode), its
-//!   values numbered as MIR's registers are: past MIR's count of each
-//!   callee's registers, which this walk keeps for each function it
-//!   rewrites.
+//!   values numbered past the count of each callee's registers, which this
+//!   walk keeps for each function it rewrites.
 //! - **A direct `kgen.call` binding its callee's own compile-time
 //!   parameters, or its owner's, is spliced from the callee's instance**,
 //!   as upstream's `inlineGeneratorCall` splices one: the generator
@@ -35,21 +34,21 @@
 //!   ([`instance`]), the instance spliced in the call's place, typed by
 //!   its declaration and binding each operand as the generator takes it,
 //!   and then erased. A binding the substitution cannot close keeps the
-//!   call, as MIR's does.
+//!   call.
 //! - **A resolved `mojito.call_method` is tried as the `kgen.call` of its
 //!   member** upstream emits for it, the receiver operand 0
-//!   ([`method_as_call`]), as MIR's `direct_call` tries it: a member taking
-//!   its receiver, the call adapting no reference it returns. The method
+//!   ([`method_as_call`]) when it is a member taking its receiver and the
+//!   call adapts no reference it returns. The method
 //!   call is back in place when the splice keeps the call.
 //! - **A `kgen.call_indirect` stays**, as upstream's call graph holds a
 //!   `kgen.call` edge and no other; `canonicalize` makes a call through a
 //!   known closure direct first. So does a raising callee called with no
-//!   raise edge, as in MIR's copy.
-//! - **After a caller's walk**, when something was spliced, in MIR's order:
+//!   raise edge.
+//! - **After a caller's walk**, when something was spliced, in this order:
 //!   what only computed a spliced call's compile-time operands goes
 //!   ([`erase_unread`]), the callees the caller now calls are recorded
 //!   ([`record_lowered_callees`]), each resolved `mojito.call_method`
-//!   becomes a direct call (MIR's `call_resolved_methods`), each lifecycle
+//!   becomes a direct call (`call_resolved_methods`), each lifecycle
 //!   site a splice made concrete is named and lowered
 //!   ([`name_spliced_lifecycles`]), and each single-exit scope folds
 //!   ([`fold_inlined_scopes`]). A method call through a trait bound becomes
@@ -60,18 +59,19 @@
 //!   reference a result adapter adapts past the call, so the copy is a
 //!   lifecycle site the naming lowers.
 //!
-//! Every other call stays, and the pass records why for each call MIR's
-//! copy might splice ([`Unported`]): a callee's removed arguments.
+//! Every other call stays, and the pass records why for each call it would
+//! splice but for a rule not ported ([`Unported`]): a callee's removed
+//! arguments.
 //!
 //! The module's own generators alone are walked. A callee the module does
 //! not define is read across the package seam ([`PackageSeam`]) as its own
-//! finish staged it at the running pass, under MIR's rule for a package
-//! callee (`Callees::body`): imported into the module when the walk first
+//! finish staged it at the running pass, under the package-callee rule
+//! (`PackageCallees::body`): imported into the module when the walk first
 //! reaches it, with MIR's count of its registers and the records of the
 //! splices its own run made, and erased when the run ends. A module holding
 //! one package body a finish runs the pipeline over
 //! ([`SeamCaller::PackageBody`]) records its package callees' removed
-//! parameters after a splice too, as MIR's package seam does, and the run
+//! parameters after a splice too, and the run
 //! gives the records and counts its stage carries
 //! ([`InlineParametricRun::fresh_registers`],
 //! [`InlineParametricRun::registers`]).
@@ -156,8 +156,8 @@ impl InlineParametricPass {
         }
     }
 
-    /// Each call the last run kept that MIR's copy might splice, by the
-    /// caller holding it, with why.
+    /// Each call the last run kept that it would splice but for a rule not
+    /// ported, by the caller holding it, with why.
     pub fn unported(&self) -> &[(String, Unported)] {
         &self.unported
     }
@@ -194,12 +194,12 @@ impl Pass for InlineParametricPass {
     }
 }
 
-/// Why the pass kept a call MIR's copy might splice.
+/// Why the pass kept a call it would splice but for a rule not ported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unported {
-    /// A callee read with removed arguments, which MIR's copy splices as
-    /// its reduced generator. No corpus program reaches such a splice: MIR
-    /// keeps every call of a package callee it reads with removals, and
+    /// A callee read with removed arguments, which would splice as its
+    /// reduced generator. No corpus program reaches such a splice: every
+    /// call of a package callee read with removals is kept, and
     /// `docs/non-goals.md` records the port as not done.
     RemovedArguments,
 }
@@ -208,20 +208,19 @@ pub enum Unported {
 pub struct InlineParametricRun {
     /// Whether it changed the module.
     pub changed: bool,
-    /// Each call it kept that MIR's copy might splice, by the caller holding
-    /// it, with why ([`Unported`]).
+    /// Each call it kept that it would splice but for a rule not ported, by
+    /// the caller holding it, with why ([`Unported`]).
     pub unported: Vec<(String, Unported)>,
     /// The records of the splices it made into each generator, by its
     /// symbol, in splice order (`inline_cost::fresh_splice`): what the
-    /// price of a generator the run spliced into reads, as MIR's reads
-    /// `MirFunction::fresh_splices`. Upstream holds no such record: its
+    /// price of a generator the run spliced into reads. Upstream holds no
+    /// such record: its
     /// count reads the uncleaned splices themselves, which the round's
     /// `SROA`, `Mem2Reg`, and `Canonicalizer` clean, and a record lives as
     /// long, the run.
     pub fresh: HashMap<String, Vec<FreshSplice<Value>>>,
     /// The same records by the registers their values are named after,
-    /// taken before the run erased any of them, as MIR's
-    /// `MirFunction::fresh_splices` keeps them: what a package body's
+    /// taken before the run erased any of them: what a package body's
     /// stage carries for a caller's splice of it to price.
     pub fresh_registers: HashMap<String, Vec<FreshSplice<Reg>>>,
     /// MIR's count of the registers of each generator the run spliced into,
@@ -328,7 +327,7 @@ impl<'a> Walk<'a> {
 
     /// Splice into the function at `row`, the module initializer aside,
     /// each call that binds nothing of an admitted callee, and finish the
-    /// caller as MIR's `inline_calls` does; returns whether it spliced one.
+    /// caller; returns whether it spliced one.
     fn run(&mut self, ctx: &mut Context, row: usize) -> Result<bool> {
         let (name, function) = self.graph.functions[row].clone();
         if name == MODULE_INITIALIZER {
@@ -337,7 +336,7 @@ impl<'a> Walk<'a> {
         let mut next = Some(self.registers(ctx, row));
         let before = nested_ops(ctx, function);
         // A held address is recorded at its root among the conversions the
-        // caller holds before the run, as MIR's `CallerBody` reads them.
+        // caller holds before the run.
         let conversions = before
             .iter()
             .copied()
@@ -377,8 +376,8 @@ impl<'a> Walk<'a> {
             );
         };
         // Only the destroy indexes this run minted are read until the
-        // splices' lifecycles are lowered, as MIR's folded destroys read
-        // theirs; one the caller held before is dead.
+        // splices' lifecycles are lowered; one the caller held before is
+        // dead.
         let before: HashSet<Ptr<Operation>> = before.into_iter().collect();
         let mut destroy_indexes = HashSet::new();
         for op in nested_ops(ctx, function) {
@@ -393,9 +392,9 @@ impl<'a> Walk<'a> {
             (&self.callees, &self.types),
             &destroy_indexes,
         )?;
-        // MIR's record reads the program's own callees alone at the
-        // program seam, and a package body's package callees as their own
-        // runs left them (`Callees::unit_removals`).
+        // The record reads the program's own callees alone at the program
+        // seam, and a package body's package callees as their own runs left
+        // them (`PackageCallees::staged_removals`).
         record_lowered_callees(ctx, function, &|symbol| match self.package.caller() {
             SeamCaller::Program => self
                 .program_readable(symbol)
@@ -442,7 +441,7 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// Walk the regions of `op` in MIR's order, a `comptime for`'s binder
+    /// Walk the regions of `op` in region order, a `comptime for`'s binder
     /// in scope over its body alone.
     fn walk_regions(
         &mut self,
@@ -463,7 +462,7 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// Splice the call `op` when MIR's copy splices it and it binds
+    /// Splice the call `op` when its callee is admitted and it binds
     /// nothing: a `kgen.call` ([`Self::splice_call`]) or a resolved
     /// `mojito.call_method` ([`Self::splice_method`]); returns the scope
     /// standing in its place. A `kgen.call_indirect` stays, as upstream's
@@ -484,9 +483,9 @@ impl<'a> Walk<'a> {
     }
 
     /// Splice the resolved method call `method` as the `kgen.call` of its
-    /// member upstream emits for it ([`method_as_call`]), as MIR's
-    /// `direct_call` tries it: a member taking its receiver, the call
-    /// adapting no reference it returns. The call stands after `method`,
+    /// member upstream emits for it ([`method_as_call`]), when it is a
+    /// member taking its receiver and the call adapts no reference it
+    /// returns. The call stands after `method`,
     /// reading its operands and read in its place, so the ops past it, its
     /// error region among them, stay past it; `method` is back in place
     /// when the splice keeps the call.
@@ -530,9 +529,10 @@ impl<'a> Walk<'a> {
         Ok(scope)
     }
 
-    /// Splice the direct call `call` when MIR's copy splices it and it
+    /// Splice the direct call `call` when its callee is admitted and it
     /// binds nothing; returns the scope standing in its place. Any other
-    /// call MIR's copy might splice is recorded ([`Unported`]).
+    /// call it would splice but for a rule not ported is recorded
+    /// ([`Unported`]).
     fn splice_call(
         &mut self,
         ctx: &mut Context,
@@ -620,9 +620,8 @@ impl<'a> Walk<'a> {
     /// instance at the binding
     /// ([`instance`]), spliced in its place and then erased, as upstream's
     /// `inlineGeneratorCall` splices the instance it builds. A binding the
-    /// substitution cannot close keeps the call, as MIR's does. The
-    /// splice numbers the instance's values past MIR's count of them,
-    /// which its folds grow.
+    /// substitution cannot close keeps the call. The splice numbers the
+    /// instance's values past the count of them, which its folds grow.
     fn splice_instance(
         &self,
         ctx: &mut Context,
@@ -718,7 +717,7 @@ impl<'a> Walk<'a> {
     }
 
     /// What the call `op` of the generator `callee` named `symbol`, made in
-    /// `caller`, binds, as MIR's `instance` reads it off the call: the type
+    /// `caller`, binds, as read off the call: the type
     /// its callee's owner takes, and the compile-time arguments it passes.
     fn binding(
         &self,
@@ -795,11 +794,11 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// The callee `symbol` whose body a call reads, as MIR's
-    /// `Callees::body` answers at the program seam: the program's function,
-    /// when the module defines it ([`Self::program_readable`]), and
-    /// otherwise the package callee the seam reads, imported on first reach
-    /// and answered by the module's callees from then on.
+    /// The callee `symbol` whose body a call reads at the program seam: the
+    /// program's function, when the module defines it
+    /// ([`Self::program_readable`]), and otherwise the package callee the seam
+    /// reads, imported on first reach and answered by the module's callees from
+    /// then on.
     fn readable(&mut self, ctx: &mut Context, symbol: &str) -> Result<Option<Readable>> {
         if self.graph.rows.contains_key(symbol) {
             return Ok(self.program_readable(symbol).map(Readable::Program));
@@ -834,13 +833,13 @@ impl<'a> Walk<'a> {
     }
 
     /// Make each resolved `mojito.call_method` of `function`, the function
-    /// op `name`, a direct call, in MIR's order, as MIR's
-    /// `call_resolved_methods` does after a splice: one naming a declared
-    /// method taking its receiver (`directly_called_method`) the
-    /// `kgen.call` of its method, typed by its declaration
-    /// ([`call_resolved_method`]), and one through a trait bound the
-    /// `kgen.call_param` of its witness (`as_witness_call`). The values it
-    /// makes are named from `next` on, which it leaves past the last.
+    /// op `name`, a direct call, in MIR's order ([`mir_ordered_ops`]),
+    /// after a splice: one naming a declared method taking its receiver
+    /// (`directly_called_method`) the `kgen.call` of its method, typed by
+    /// its declaration ([`call_resolved_method`]), and one through a trait
+    /// bound the `kgen.call_param` of its witness (`as_witness_call`). The
+    /// values it makes are named from `next` on, which it leaves past the
+    /// last.
     fn call_resolved_methods(
         &self,
         ctx: &mut Context,
@@ -935,7 +934,7 @@ impl Caller<'_> {
 enum CallBinding<'d> {
     /// Nothing: the call is spliced.
     Nothing,
-    /// The call stays, as it does in MIR's copy.
+    /// The call stays.
     Kept,
     /// The callee's own compile-time parameters, to the call's
     /// `arguments`, and its owner's, to the type `owner` applies: the call
@@ -946,8 +945,8 @@ enum CallBinding<'d> {
     },
 }
 
-/// Whether the pass reads the body of a callee so declared, as MIR's copy
-/// follows one: an always-inline callee.
-const fn follows(declaration: &MirFunctionDeclaration, _: &MirDeclarations) -> bool {
+/// Whether the pass reads the body of a callee so declared: an
+/// always-inline callee.
+pub(crate) const fn follows(declaration: &MirFunctionDeclaration, _: &MirDeclarations) -> bool {
     declaration.inline.is_always_inline()
 }

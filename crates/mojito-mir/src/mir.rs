@@ -244,8 +244,8 @@ pub struct MirProgram {
 pub const MODULE_INITIALIZER: &str = mojito_symbol::symbol::MODULE_INITIALIZER;
 
 /// The symbol of the clone of `template` without its unused arguments,
-/// upstream's `_REMOVED_ARG` generator, which a pass over another form of
-/// the program names as MIR's `remove-unused-params` does.
+/// upstream's `_REMOVED_ARG` generator, as `remove-unused-params` names
+/// it.
 pub fn removed_argument_symbol(template: &str) -> String {
     mojito_symbol::symbol::removed_argument_symbol(template)
 }

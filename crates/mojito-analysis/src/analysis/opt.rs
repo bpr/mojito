@@ -2,10 +2,8 @@
 //! named passes over its bodies in order, and verify the program after
 //! each one, in every build.
 
-use super::dead_symbols::erase_dead_functions;
-use super::pre_elaboration::{Pass, pass_finding, run_program_call_graph_pass};
+use super::passes::{Pass, pass_finding};
 use mojito_mir::mir::MirProgram;
-use mojito_mir::mir::symbol_liveness::called_functions;
 use mojito_mir::mir::text::{ArtifactReport, load_artifact};
 use std::fmt;
 
@@ -46,10 +44,8 @@ impl std::error::Error for OptError {}
 /// whole program after each pass, as lowered MIR once every body is
 /// ([`mojito_mir::mir::MirFunction::is_lowered`]).
 ///
-/// As in the pre-elaboration pipeline, a program pass runs over the
-/// program, exporting nothing beyond its entry roots; a body pass over
-/// every body but `__toplevel__`; and a call-graph pass over the same
-/// bodies callees first, with no package to read callees from.
+/// A body pass runs over every body but `__toplevel__`, whose variables
+/// keep their values for the module's bindings.
 pub fn opt(
     input: &[u8],
     source_name: &str,
@@ -60,23 +56,8 @@ pub fn opt(
         .program;
     for pass in passes {
         match pass {
-            Pass::Program(pass) => (pass.run)(&mut program, &[]),
             Pass::Bodies(pass) => {
                 pass.apply(&mut program.functions, &program.declarations);
-            }
-            Pass::CallGraph(pass) => {
-                let called = pass
-                    .erases_dead
-                    .then(|| called_functions(&program.functions));
-                run_program_call_graph_pass(
-                    pass,
-                    &mut program.functions,
-                    &mut program.declarations,
-                    None,
-                );
-                if let Some(called) = called {
-                    erase_dead_functions(&mut program, &called, &[]);
-                }
             }
             Pass::Body(pass) => {
                 let MirProgram {

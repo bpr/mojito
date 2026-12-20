@@ -1,0 +1,23 @@
+builtin.module @main 
+{
+  ^block1v1():
+    kgen.func () [] [builtin_sym_name: builtin.identifier scaled, mojito_symbol: builtin.string "scaled", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block2v1():
+        r7_v0 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(20))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !0;
+        r17_v1 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(19))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !1;
+        r25_v2 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>)> !2;
+        pop.stack_alloc_lifetime_start (r25_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
+        pop.store (r7_v0, r25_v2) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
+        pop.stack_alloc_lifetime_end (r25_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
+        pop.stack_alloc_lifetime_start (r25_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
+        pop.store (r17_v1, r25_v2) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
+        pop.stack_alloc_lifetime_end (r25_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
+        hlcf.return r17_v1
+    }
+}
+
+outlined_attributes:
+!0 = @[fused[?, fused<mojito.span <34, 59, Absent>>["probe.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r7]]
+!1 = @[fused[?, fused<mojito.span <96, 106, Absent>>["probe.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r17]]
+!2 = @[name: "n", loc: (fused[?, ?])], [builtin_given_names = builtin.given_names [r25]]

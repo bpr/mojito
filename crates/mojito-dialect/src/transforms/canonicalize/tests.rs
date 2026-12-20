@@ -1,5 +1,5 @@
-//! What the pass tests of `tests/mir_passes/canonicalize` do not spell: a
-//! fold to a value of another type, which MIR's pass applies whoever reads
+//! What the pass tests of `tests/dialect_passes/canonicalize` do not spell:
+//! a fold to a value of another type, which the pass applies whoever reads
 //! the result but where a region exit carries a reference made mutable.
 
 use pliron::op::Op;
@@ -121,8 +121,8 @@ fn a_conversion_an_edge_carries_through_a_fold_goes() {
     assert_eq!(conversions_left(&[1, 2, 3, 4], &[], chained), 0);
 }
 
-/// A reference made mutable that a region exit carries stays, as MIR's
-/// pass keeps it: the edge tells a reference's mutability apart.
+/// A reference made mutable that a region exit carries stays: the edge
+/// tells a reference's mutability apart.
 #[test]
 fn a_reference_made_mutable_an_edge_carries_stays() {
     let leaving = vec![convert(1, 0), convert(2, 0), carried(1, 2), load(4)];

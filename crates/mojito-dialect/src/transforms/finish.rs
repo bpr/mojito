@@ -1,7 +1,7 @@
 //! The rest of the concrete pipeline over the elaborator's `kgen.func` ops.
 //!
-//! The driver runs it over the concrete MIR after the elaborator, and both
-//! the lowering to LLVM and the VM read the module after it.
+//! The driver runs it after the elaborator, and both the lowering to LLVM
+//! and the VM read the module after it.
 //!
 //! The passes are the elaborator's symbol passes, upstream's
 //! `EliminateDuplicateFunctions` and `EliminateDeadSymbols`, the
@@ -23,6 +23,79 @@ use super::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
 use super::eliminate_duplicate_functions::{self, EliminateDuplicateFunctionsPass};
 use super::pass_named;
 use super::translation_check::{self, TranslationCheckPass};
+use super::{automatic_inline, canonicalize, cse, lower_arg_conventions, mem_2_reg, sccp, sroa};
+
+/// The pipeline the elaborator's output runs through, as upstream picks one
+/// by its optimization level.
+///
+/// Both open with `lower-memory`, the memory
+/// half of upstream's `LowerLIT`, which the program's MIR runs before the
+/// elaborator imports it; [`Self::final_body_passes`] are the rest of its
+/// passes over each body, which [`finish_concrete`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConcretePipeline {
+    /// Upstream's first optimization pipeline after elaboration, then
+    /// `DeadArgumentElimination` and `EliminateDeadSymbols`.
+    ///
+    /// `LowerArgConventions` (its callee half, which stores each
+    /// register-passable argument into a temporary) and `Mem2Reg` on every
+    /// function, then `AutomaticInline` with its nested function pipeline,
+    /// then the guaranteed `SROA`, `Mem2Reg`, and `Canonicalizer`, and
+    /// last `SROA`, `Mem2Reg`, `SCCP`, `Canonicalizer`, and `CSEPass`.
+    /// Upstream's `RaiseForLoops` and `LoopUnrolling` between those two
+    /// runs are not ported.
+    Optimizing,
+    /// Upstream's first optimization pipeline as it holds at every
+    /// optimization level, then `EliminateDeadSymbols`, with the pre- and
+    /// post-elaboration pipelines off.
+    ///
+    /// `lower-arg-conventions` loads each by-address `read` operand an
+    /// instance proves register-passable (upstream's `imm_mem` lowered to
+    /// `imm`), and `Mem2Reg` promotes the temporaries it leaves, then
+    /// `always-inline` inlines each `@always_inline` callee, as upstream's
+    /// `AutomaticInline` does at `-O0`, and last the guaranteed `SROA`,
+    /// `Mem2Reg`, and `Canonicalizer`, which leave an inlined intrinsic's
+    /// immediate operand the constant it is.
+    Mandatory,
+}
+
+impl ConcretePipeline {
+    /// The passes over each body after `lower-memory`, in order, by the
+    /// names the dialects register them under ([`pass_named`]).
+    pub const fn final_body_passes(self) -> &'static [&'static str] {
+        match self {
+            Self::Optimizing => &[
+                lower_arg_conventions::PASS_NAME,
+                mem_2_reg::PASS_NAME,
+                automatic_inline::PASS_NAME,
+                sroa::PASS_NAME,
+                mem_2_reg::PASS_NAME,
+                canonicalize::PASS_NAME,
+                sroa::PASS_NAME,
+                mem_2_reg::PASS_NAME,
+                sccp::PASS_NAME,
+                canonicalize::PASS_NAME,
+                cse::PASS_NAME,
+            ],
+            Self::Mandatory => &[
+                lower_arg_conventions::PASS_NAME,
+                mem_2_reg::PASS_NAME,
+                automatic_inline::ALWAYS_INLINE_PASS_NAME,
+                sroa::PASS_NAME,
+                mem_2_reg::PASS_NAME,
+                canonicalize::PASS_NAME,
+            ],
+        }
+    }
+
+    /// What [`finish_concrete`] runs for this pipeline.
+    pub fn plan(self) -> FinishPlan<'static> {
+        FinishPlan {
+            body: self.final_body_passes().to_vec(),
+            optimizing: self == Self::Optimizing,
+        }
+    }
+}
 
 /// What the rest of a concrete pipeline runs: its body passes after
 /// `lower-memory`, by the names the dialects register them under, and

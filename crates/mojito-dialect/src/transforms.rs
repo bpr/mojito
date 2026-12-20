@@ -2,11 +2,11 @@
 //! `Mojo/lib/Transforms` and the MLIR passes its pipelines name, as Pliron
 //! passes on its `builtin.module`.
 //!
-//! Each takes the place of the MIR pass of its name, and gives the module
-//! importing that pass's output gives: `tests/mir_pass_test.rs` runs the
-//! MIR pass's golden cases through it ([`pass_named`]). The lowering
-//! through the dialects runs them between the import and
-//! `LowerToLLVMPipeline` (`docs/notes/dialect-lowering.md`).
+//! Each is registered under its name ([`pass_named`]), which `mojito opt
+//! --pass` and the golden cases under `tests/dialect_passes`
+//! (`tests/dialect_pass_test.rs`) give it. The lowering through the
+//! dialects runs them between the elaborator and `LowerToLLVMPipeline`
+//! (`docs/notes/dialect-lowering.md`).
 //!
 //! A pass upstream nests on a function runs on each `kgen.generator` and
 //! `kgen.func` alike ([`on_each_function`]).
@@ -80,7 +80,7 @@ use stack_reuse::StackReusePass;
 use trivial_types::TrivialTypes;
 
 /// A pass over a program's module, under the name `mojito opt --pass` gives
-/// the MIR pass it stands for.
+/// it.
 pub struct RegisteredPass {
     pub name: &'static str,
     /// The pass over a module exporting the given symbols beside its entry
@@ -94,8 +94,7 @@ pub struct RegisteredPass {
     pub concrete: bool,
 }
 
-/// The pass registered under `name`, as `mojito_analysis`'s `pass_named`
-/// answers a MIR pass.
+/// The pass registered under `name`.
 pub fn pass_named(name: &str) -> Option<&'static RegisteredPass> {
     REGISTERED.iter().find(|pass| pass.name == name)
 }
@@ -108,8 +107,8 @@ pub fn pass_names() -> impl Iterator<Item = &'static str> {
 /// `pass` run on each `kgen.generator` and `kgen.func` of a module, as
 /// upstream's pipelines nest one on either (`addNestedPass`).
 ///
-/// The module initializer is left as it is, as no MIR pass rewrites one: the
-/// VM reads its variables once the program ends.
+/// The module initializer is left as it is: the VM reads its variables
+/// once the program ends.
 pub fn on_each_function(pass: impl Pass + 'static) -> NestedOpsPass {
     NestedOpsPass::new(GuardedPass::new(OptimizedFunction, pass))
 }
