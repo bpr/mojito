@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3363**.
+Next free ID: **R3364**.
 
 ## Ordered Work
 
@@ -1244,27 +1244,15 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3264 A variable slot and a place have no dialect op**
-
-  Slice W3.1 of `docs/pliron-backend-pivot-plan.md`.
-  - Every MIR form upstream's `lit` dialect holds before `LowerLIT` is
-    `Family::Absent` in `crates/mojito-dialect/src/inventory.rs`. This entry
-    and the next two register them all.
-  - Forms: `DeclareVar`, `DefVar`, `UseVar`, `LoadPlace`, `Store`,
-    `MovePlace`, `Index`, `MultiIndex`, `MultiSet`, and `MakeTuple`, each
-    after the upstream op its doc comment names (`lit.var.decl`,
-    `lit.ref.load`, `lit.ref.store`).
-  - This entry opens its stage. Check R3265 (W3.2) to R3275 (W3.12) against
-    the tree W2 left, and correct their entries first.
-  - Done when each form round-trips and each op has a malformed-op test.
-  - Depends on R3263 (W2.6).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3265 A reference and a loan have no dialect op**
 
   Slice W3.2 of `docs/pliron-backend-pivot-plan.md`.
-  - Forms: `MakeRef`, `ReadRef`, `WriteRef`, `StoreRef`, `EstablishLoans`,
+  - Forms: `MakeRef`, `ReadRef`, `WriteRef`, `EstablishLoans`,
     `InvalidateInteriors`, `KeepAlive`, `MakeRefPack`, and `ConcatRefPack`.
+    `StoreRef` has no producer, and R2677 deletes it.
+  - A place crosses as its root slot's `!lit.ref` and its steps since R3264
+    (`crates/mojito-dialect/src/lit/var.rs`), so a `MakeRef` of a place is
+    that reference, as upstream's `lit.ref` of a place is.
   - Upstream has no op for a loan or an interior invalidation, whose state
     lives inside `CheckLifetimes`. Those two are `mojito` gaps that R3271
     (W3.8) and R3272 (W3.9) should remove.
@@ -1277,11 +1265,34 @@ track.
   Slice W3.3 of `docs/pliron-backend-pivot-plan.md`.
   - Forms: `DropVar`, `ConsumeVar`, `DropPlace`, `MarkInitialized`,
     `MarkDestroyed`, `PointerStorageTake`, and `PointerStorageDestroy`,
-    upstream's `lit.ownership` ops and `lit.load.consume`.
+    upstream's `lit.ownership` ops. `lit.load.consume`, a move out of a slot
+    or a place, landed with R3264.
   - `Unsupported` gets no op and stays a named refusal.
+  - Before drop elaboration a `value.copy`, `value.move`, or `drop.reg`
+    names its member, which the lifecycle ops refuse (VC1, VM1, DR1 in
+    `crates/mojito-dialect/src/mojito/lifecycle.rs`). Probe: 7 pre-drop
+    bodies of every 25th `assets/ok` fixture (`Compiler::mir`).
   - Done when every body of the chosen fixtures round-trips before and after
     drop elaboration.
-  - Depends on R3265 (W3.2).
+  - Depends on R3265 (W3.2), R3363.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3363 An error slot that is a variable has no dialect form**
+
+  Before `lower-memory` a raise writes its error into a variable slot, as
+  upstream's `findNearestErrorSlot` returns a `lit.var.decl`, and the import
+  refuses all three places that name one.
+  - Since R3264 a slot is a `!lit.ref` value, so each can name the slot's
+    value where it names a register today.
+  - Probe: the function's error slot (`mojito.body`'s `error_slot`), 12
+    pre-drop bodies of every 25th `assets/ok` fixture.
+  - Probe: a raise edge's error operand (`BodyImport::error_slot` in
+    `crates/mojito-dialect/src/import.rs`).
+  - Probe: a `try` handler's slot (`mojito.try_error_slots`), 3 of those
+    bodies. Its attribute names registers, so a slot needs a form of its
+    own that prints no differently for a register.
+  - Done when each round-trips with a malformed-op or refusal test.
+  - Depends on R3264 (W3.1).
   - Model: Opus, Not Planned.
 
 - [ ] **R3267 `lower-lit`'s first phase, which ends the ownership ops, runs
@@ -1291,8 +1302,10 @@ track.
   - Port `lower_lit.rs` (`crates/mojito-analysis/src/analysis`) up to its
     memory lowering, with `pointer_consumes.rs`, `scalar_truth.rs`, and
     `drop_calls.rs` (`crates/mojito-mir/src/mir`): upstream's `lowerLITOps`.
+    Its `lit.load.consume` becomes a `lit.ref.load`.
   - Done when no ownership op is left in any body of the chosen fixtures and
-    each equals the MIR phase's.
+    each equals the MIR phase's, and the `markers_erased` and
+    `symbolic_scalar_truth` cases of `tests/mir_passes/lower-lit` match.
   - Depends on R3266 (W3.3).
   - Model: Opus, Not Planned.
 
@@ -1303,6 +1316,10 @@ track.
   - Port the slots, places, and drops of
     `crates/mojito-mir/src/mir/lower_memory.rs`: upstream's `lowerLITTypes`
     for `lit.var.decl` and `lit.ref.struct.ger`.
+  - A slot is a `lit.var_decl` at the head of the entry block, or a
+    parameter's entry argument, and `mojito.var_declare` marks where
+    `lower-memory` places its allocation when every use follows it
+    (`crates/mojito-dialect/src/mojito/slot.rs`).
   - Done when every body of the chosen fixtures with no reference or
     by-address operand equals the MIR phase's.
   - Depends on R3267 (W3.4).
@@ -1315,8 +1332,10 @@ track.
   - Port the rest of `lower_memory.rs`, and `call_addresses.rs` and
     `call_operands.rs` (`crates/mojito-mir/src/mir`): references, by-address
     operands, result slots, and error slots.
-  - Done when the 2 `tests/mir_passes/lower-lit` cases match and the import
-    sits directly behind drop elaboration, with the object files unchanged.
+  - Done when the `ref_pack_create` case of `tests/mir_passes/lower-lit`
+    matches and the import sits directly behind drop elaboration, with the
+    object files unchanged. The 5 `.error` cases there are inputs MIR's
+    verifier refuses at load, which stay with MIR's reader.
   - Depends on R3268 (W3.5).
   - Model: Fable, Planned.
 
@@ -1357,10 +1376,10 @@ track.
 - [ ] **R3273 Drop elaboration writes its destructors into MIR**
 
   Slice W3.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `drops.rs`, `drop_values.rs`, and `destructor_calls.rs`
-    (`crates/mojito-analysis/src/analysis`), with `teardown_calls.rs` and
-    `pack_drops.rs` (`crates/mojito-mir/src/mir`): upstream's
-    `DestructorInsertion`.
+  - Port `drops.rs` and `drop_values.rs`
+    (`crates/mojito-analysis/src/analysis`), with `destructor_calls.rs`,
+    `teardown_calls.rs`, and `pack_drops.rs` (`crates/mojito-mir/src/mir`):
+    upstream's `DestructorInsertion`.
   - The harness lists by name each case that needs a store, receiver, or
     copy rewrite. R3274 (W3.11) empties the list.
   - Done when every `tests/mir_passes/elaborate-drops` case not on that list

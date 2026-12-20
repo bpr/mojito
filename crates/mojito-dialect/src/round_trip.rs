@@ -4,8 +4,10 @@
 //! each call's callee against the module's symbols), exported, and
 //! compared by its canonical text, with the module's hash compared across
 //! a clone into a second fresh context. `lit_lowered_mir` crosses with each
-//! body a `kgen.generator` ([`round_trip`]), and the lowered concrete
-//! program with each body a `kgen.func` ([`round_trip_concrete`]).
+//! body a `kgen.generator` ([`round_trip`]), MIR before `lower-memory`
+//! with each body's slots kept ([`round_trip_parametric`]), and the
+//! lowered concrete program with each body a `kgen.func`
+//! ([`round_trip_concrete`]).
 
 use std::fmt;
 
@@ -26,7 +28,9 @@ use mojito_mir::mir::{LoweredMir, MirProgram};
 use mojito_types::param_expr::ParamContext;
 
 use crate::export::{Packages, export_program};
-use crate::import::{STD_PACKAGE, import_concrete_program, import_program};
+use crate::import::{
+    STD_PACKAGE, import_concrete_program, import_parametric_program, import_program,
+};
 use crate::kgen::call::verify_symbol_uses;
 use crate::location::Locate;
 use crate::types::ExportContext;
@@ -91,6 +95,18 @@ pub fn round_trip(
     packages: Packages<'_>,
 ) -> Result<RoundTrip, RoundTripError> {
     drive(program, packages, |ctx| import(ctx, program, locate))
+}
+
+/// Round-trip `program` before `lower-memory`, each body that keeps its
+/// variable slots holding them ([`import_parametric_program`]).
+pub fn round_trip_parametric(
+    program: &MirProgram,
+    locate: Locate<'_>,
+    packages: Packages<'_>,
+) -> Result<RoundTrip, RoundTripError> {
+    drive(program, packages, |ctx| {
+        import_parametric_program(ctx, program, locate).map_err(|error| refused(&error))
+    })
 }
 
 /// Round-trip the lowered concrete `program`, each body a `kgen.func`

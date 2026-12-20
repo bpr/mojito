@@ -4,8 +4,9 @@
 //! [`instruction_family`] and [`terminator_family`] are exhaustive matches
 //! over `MirInstr` and `MirTerm`, so a new MIR form does not compile until
 //! the registry places it. Every form `lit_lowered_mir`'s own bodies hold
-//! has an op; a form `lit_lowered_mir` never holds is refused by name as
-//! such ([`refusal`]). [`registered_part`] cuts a body down to the forms
+//! has an op, and so does each variable slot and place form a body keeps
+//! until `lower-memory`; a form `lit_lowered_mir` never holds, or one no
+//! verified body holds, is refused by name as such ([`refusal`]). [`registered_part`] cuts a body down to the forms
 //! that have ops, the window a census and the tests round-trip.
 
 use std::collections::{BTreeSet, HashSet};
@@ -522,7 +523,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "kgen.struct_create",
-        form: "`struct.create`",
+        form: "`struct.create`, and `tuple.make` with its `mojito.tuple_make`",
         entry: "R3055",
         malformed_tests: &[
             "kgen::aggregate::tests::a_create_of_no_struct_is_refused",
@@ -1081,6 +1082,66 @@ pub const DIALECT_OPS: &[DialectOp] = &[
             "mojito::trap::tests::a_trap_without_its_category_is_refused",
         ],
     },
+    DialectOp {
+        name: "lit.var_decl",
+        form: "a variable slot that is no parameter, which a body keeps until `lower-memory`",
+        entry: "R3264",
+        malformed_tests: &[
+            "lit::var::tests::a_slot_without_its_name_is_refused",
+            "lit::var::tests::a_slot_that_is_no_reference_is_refused",
+            "lit::var::tests::a_slot_outside_an_entry_block_is_refused",
+        ],
+    },
+    DialectOp {
+        name: "mojito.var_declare",
+        form: "`var.declare`",
+        entry: "R3264",
+        malformed_tests: &["mojito::slot::tests::a_declaration_of_no_slot_is_refused"],
+    },
+    DialectOp {
+        name: "lit.ref_load",
+        form: "`var.use` that copies or borrows, and `place.load`",
+        entry: "R3264",
+        malformed_tests: &[
+            "lit::var::tests::a_load_of_no_reference_is_refused",
+            "lit::var::tests::a_load_without_its_access_is_refused",
+            "lit::var::tests::a_use_on_the_wrong_load_is_refused",
+        ],
+    },
+    DialectOp {
+        name: "lit.load_consume",
+        form: "`var.use` that moves or forwards, and `place.move`",
+        entry: "R3264",
+        malformed_tests: &[
+            "lit::var::tests::a_load_of_no_reference_is_refused",
+            "lit::var::tests::a_use_on_the_wrong_load_is_refused",
+            "lit::var::tests::a_use_of_no_slot_is_refused",
+        ],
+    },
+    DialectOp {
+        name: "lit.ref_store",
+        form: "`var.store` and `place.store`",
+        entry: "R3264",
+        malformed_tests: &["lit::var::tests::a_malformed_store_is_refused"],
+    },
+    DialectOp {
+        name: "lit.ref_struct_ger",
+        form: "a place's field, tuple element, or parameter-indexed field step",
+        entry: "R3264",
+        malformed_tests: &["lit::var::tests::a_malformed_struct_ger_is_refused"],
+    },
+    DialectOp {
+        name: "mojito.ref_project",
+        form: "a place's subscript, variant payload, or rebind step",
+        entry: "R3264",
+        malformed_tests: &["mojito::slot::tests::a_malformed_project_is_refused"],
+    },
+    DialectOp {
+        name: "mojito.storage_get",
+        form: "`index.get` of compiler-private storage",
+        entry: "R3264",
+        malformed_tests: &["mojito::slot::tests::a_storage_read_naming_no_storage_is_refused"],
+    },
 ];
 
 /// One registered op.
@@ -1108,14 +1169,22 @@ pub enum Family {
     /// A form `lower-memory` or the pipeline before it removes, which
     /// `lit_lowered_mir`'s own bodies never hold (the note's §Census).
     Absent,
+    /// A form MIR lowering rewrites before it verifies, which no verified
+    /// body holds: a subscript naming its accessor, which lowering names as
+    /// that accessor's call (`mir::call_subscript_accessors`), as
+    /// upstream's parser emits `a[i]` as the call of `__getitem__`.
+    Rewritten,
 }
 
-/// The program a module shadows: `lit_lowered_mir`, each body a
-/// `kgen.generator`, or the lowered concrete program, each body a
-/// `kgen.func`.
+/// The program a module shadows.
+///
+/// It is `lit_lowered_mir`, each body a `kgen.generator`, MIR before
+/// `lower-memory`, each body a `kgen.generator` that may keep its variable
+/// slots, or the lowered concrete program, each body a `kgen.func`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shadow {
     Elaborated,
+    Parametric,
     Concrete,
 }
 
@@ -1125,7 +1194,9 @@ pub enum Shadow {
 /// region instructions, the calls, the constants, the memory ops, the
 /// aggregate ops, the scalar ops, the lifecycle ops, the storage
 /// destroy, the array ops, the compile-time ops, the SIMD ops, the atomics, the
-/// external calls, and the LLVM intrinsic calls.
+/// external calls, and the LLVM intrinsic calls. So are the variable
+/// slots, the places, and the storage reads a body keeps until
+/// `lower-memory`.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -1191,7 +1262,18 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::SimdReduce { .. }
         | MirInstr::Atomic { .. }
         | MirInstr::ExternalCall { .. }
-        | MirInstr::CallLlvmIntrinsic { .. } => Family::Registered,
+        | MirInstr::CallLlvmIntrinsic { .. }
+        | MirInstr::DeclareVar { .. }
+        | MirInstr::DefVar { .. }
+        | MirInstr::UseVar { .. }
+        | MirInstr::LoadPlace { .. }
+        | MirInstr::Store { .. }
+        | MirInstr::MovePlace { .. }
+        | MirInstr::MakeTuple { .. }
+        | MirInstr::Index { call: None, .. } => Family::Registered,
+        MirInstr::Index { call: Some(_), .. }
+        | MirInstr::MultiIndex { .. }
+        | MirInstr::MultiSet { .. } => Family::Rewritten,
         MirInstr::EstablishLoans { .. }
         | MirInstr::InvalidateInteriors { .. }
         | MirInstr::MakeRef { .. }
@@ -1199,16 +1281,9 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::WriteRef { .. }
         | MirInstr::KeepAlive { .. }
         | MirInstr::ScalarCast { .. }
-        | MirInstr::UseVar { .. }
-        | MirInstr::MovePlace { .. }
-        | MirInstr::DefVar { .. }
-        | MirInstr::DeclareVar { .. }
         | MirInstr::PointerStorageTake { .. }
         | MirInstr::PointerStorageDestroy { .. }
-        | MirInstr::Store { .. }
         | MirInstr::StoreRef { .. }
-        | MirInstr::LoadPlace { .. }
-        | MirInstr::MakeTuple { .. }
         | MirInstr::MakeRefPack { .. }
         | MirInstr::ConcatRefPack { .. }
         | MirInstr::DropVar { .. }
@@ -1216,9 +1291,6 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::DropPlace { .. }
         | MirInstr::MarkInitialized { .. }
         | MirInstr::MarkDestroyed { .. }
-        | MirInstr::Index { .. }
-        | MirInstr::MultiIndex { .. }
-        | MirInstr::MultiSet { .. }
         | MirInstr::Unsupported(_) => Family::Absent,
     }
 }
@@ -1278,6 +1350,9 @@ pub fn shadow_refusal(instruction: &MirInstr, shadow: Shadow) -> String {
 pub fn refusal(mnemonic: &str, family: Family) -> String {
     match family {
         Family::Absent => format!("`{mnemonic}` is never in `lit_lowered_mir`'s own bodies"),
+        Family::Rewritten => {
+            format!("`{mnemonic}` names its accessor, whose call it is in every verified body")
+        }
         Family::Registered => format!("`{mnemonic}` has a dialect op"),
     }
 }

@@ -52,7 +52,9 @@ use std::collections::HashMap;
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::TypeAttr;
-use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+use pliron::builtin::op_interfaces::{
+    OneOpdInterface, OneResultInterface, SingleBlockRegionInterface,
+};
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
@@ -74,7 +76,8 @@ use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirOp, MirProgram, MirTerm, Raises, Reg, SpanTable, signature_findings,
+    MirInstr, MirOp, MirPlace, MirProgram, MirTerm, Proj, Raises, Reg, SpanTable,
+    signature_findings,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::ParamId;
@@ -102,7 +105,7 @@ use crate::kgen::constant::{
 };
 use crate::kgen::decl::{export_declaration, export_undeclared_contract};
 use crate::kgen::func::export_generator;
-use crate::kgen::memory::{StructGepOp, gep_index};
+use crate::kgen::memory::{GepIndex, StructGepOp, gep_index};
 use crate::kgen::module::linked_package;
 use crate::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, body_function_type, concrete_signature,
@@ -118,6 +121,9 @@ use crate::lit::ops::{
 use crate::lit::pointer::RefToPointerOp;
 use crate::lit::structs::{StructDeclOp, export_struct, export_struct_type};
 use crate::lit::traits::{TraitDeclOp, export_trait};
+use crate::lit::var::{
+    Access, GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp, VarDeclOp,
+};
 use crate::location::{RegSpan, argument_spans, op_spans};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
@@ -125,6 +131,10 @@ use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
+use crate::mojito::slot::{
+    ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadProject, PlaceAttr, RefProjectOp,
+    SlotsAttr, StorageGetOp, TupleMakeAttr, VarDeclareOp, VarStoreAttr, VarUseAttr, referent,
+};
 use crate::mojito::variant::{
     VariantCopyOp, VariantTagOp, VariantTakeOp, constructor as variant_constructor,
 };
@@ -287,6 +297,7 @@ pub fn export_instruction(
         name,
         reg_types: HashMap::new(),
         spans: SpanTable::default(),
+        slots: HashMap::new(),
     };
     let results: Vec<Value> = op.deref(ctx).results().collect();
     let spans = vec![None; results.len()];
@@ -607,8 +618,17 @@ fn export_function(
         name: &name,
         reg_types: HashMap::new(),
         spans: SpanTable::default(),
+        slots: HashMap::new(),
     };
-    let entry_regs = export.block_arguments(block)?;
+    let slot_params = op
+        .deref(ctx)
+        .attributes
+        .get::<SlotsAttr>(&ATTR_KEY_MOJITO_SLOTS)
+        .cloned();
+    let (entry_regs, slots) = match &slot_params {
+        Some(slot_params) => (Vec::new(), export.slots(block, slot_params)?),
+        None => (export.block_arguments(block)?, Slots::default()),
+    };
     let function_body = export.block(block)?;
     let BodyExport {
         reg_types, spans, ..
@@ -624,8 +644,12 @@ fn export_function(
     }
     let mut function = MirFunction {
         body: function_body,
-        n_params: entry_regs.len(),
+        n_params: slot_params.map_or(entry_regs.len(), |params| params.0.len()),
         entry_regs,
+        n_vars: slots.names.len(),
+        var_names: slots.names,
+        var_tys: slots.types,
+        ref_bindings: slots.ref_bindings,
         error_slot: match body.error_slot {
             OptionalNumber::Some(reg) => Some(ErrorSlot::Address(Reg(reg))),
             OptionalNumber::Absent => None,
@@ -683,6 +707,8 @@ struct BodyExport<'a> {
     name: &'a str,
     reg_types: HashMap<u32, Ty>,
     spans: SpanTable,
+    /// Each slot's `VarId`, by its reference, in a body keeping its slots.
+    slots: HashMap<Value, u32>,
 }
 
 impl BodyExport<'_> {
@@ -731,7 +757,7 @@ impl BodyExport<'_> {
         };
         let instrs = rest
             .iter()
-            .map(|op| self.instruction(*op))
+            .filter_map(|op| self.instruction_op(*op).transpose())
             .collect::<Result<_>>()?;
         Ok(MirBlock {
             instrs,
@@ -769,6 +795,222 @@ impl BodyExport<'_> {
 
     fn operands(&self, op: Ptr<Operation>) -> Result<Vec<Reg>> {
         self.registers(op.deref(self.ctx).operands())
+    }
+
+    /// The slots of a body keeping them, whose entry block is `block`:
+    /// its parameters' (`params`), its arguments, then each `lit.var.decl`
+    /// at its head, in order.
+    fn slots(&mut self, block: Ptr<BasicBlock>, params: &SlotsAttr) -> Result<Slots> {
+        let ctx = self.ctx;
+        let arguments: Vec<Value> = block.deref(ctx).arguments().collect();
+        if arguments.len() != params.0.len() {
+            return input_err_noloc!(
+                "`{}` binds {} parameter slots to {} entry arguments",
+                self.name,
+                params.0.len(),
+                arguments.len()
+            );
+        }
+        let declared = block
+            .deref(ctx)
+            .iter(ctx)
+            .map_while(|op| Operation::get_op::<VarDeclOp>(op, ctx))
+            .map(|decl| {
+                let var = decl.var(ctx).map(|var| var.0);
+                var.map(|var| (decl.get_result(ctx), var)).ok_or_else(|| {
+                    pliron::input_error_noloc!("a `lit.var_decl` carries its `mojito.var`")
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut slots = Slots::default();
+        let all = arguments.into_iter().zip(params.0.iter().cloned());
+        for (value, var) in all.chain(declared) {
+            let slot = slots.names.len() as u32;
+            let Some(referent) = referent(ctx, value.get_type(ctx)) else {
+                return input_err_noloc!("`{}`'s slot ${slot} is no reference", self.name);
+            };
+            slots
+                .types
+                .insert(slot, export_type(ctx, self.params, referent)?);
+            slots.names.push(var.name);
+            if var.ref_binding {
+                slots.ref_bindings.insert(slot);
+            }
+            self.slots.insert(value, slot);
+        }
+        Ok(slots)
+    }
+
+    /// The region instruction `op` stands for, or `None` for a slot or a
+    /// place's step, which stand for none: a body's slots are its own
+    /// ([`Self::slots`]), and an access reads its steps ([`Self::place`]).
+    fn instruction_op(&mut self, op: Ptr<Operation>) -> Result<Option<MirOp>> {
+        let ctx = self.ctx;
+        if let Some(decl) = Operation::get_op::<VarDeclOp>(op, ctx) {
+            if !self.slots.contains_key(&decl.get_result(ctx)) {
+                return input_err_noloc!(
+                    "`{}` declares a slot past the head of its entry block",
+                    self.name
+                );
+            }
+            return Ok(None);
+        }
+        if is_place_step(ctx, op) {
+            let uses = op.deref(ctx).get_result(0).num_uses(ctx);
+            if uses != 1 {
+                return input_err_noloc!(
+                    "a place step of `{}` is read {uses} times, where one access reads it",
+                    self.name
+                );
+            }
+            return Ok(None);
+        }
+        self.instruction(op).map(Some)
+    }
+
+    /// The place an access op reaches through `reference`, carrying
+    /// `place`: its root slot and the steps from it.
+    fn place(&self, reference: Value, place: &PlaceAttr) -> Result<MirPlace> {
+        let ctx = self.ctx;
+        let mut steps = Vec::new();
+        let mut at = reference;
+        let root = loop {
+            if let Some(slot) = self.slots.get(&at) {
+                break *slot;
+            }
+            let shape = || {
+                pliron::input_error_noloc!(
+                    "a place of `{}` is reached from a slot by its steps",
+                    self.name
+                )
+            };
+            let op = at.defining_op().ok_or_else(shape)?;
+            let ty = referent(ctx, at.get_type(ctx)).ok_or_else(shape)?;
+            let step = if let Some(ger) = Operation::get_op::<RefStructGerOp>(op, ctx) {
+                match ger.element(ctx).ok_or_else(shape)? {
+                    GerElement::Field(name) => Proj::Field(name),
+                    GerElement::Index(GepIndex::Known(index)) => Proj::ConstIndex(index as usize),
+                    GerElement::Index(GepIndex::Expr(expr)) => {
+                        Proj::FieldAt(export_param(ctx, self.params, &expr)?)
+                    }
+                }
+            } else if let Some(project) = Operation::get_op::<RefProjectOp>(op, ctx) {
+                match project.step(ctx).ok_or_else(shape)? {
+                    PayloadProject::Index => {
+                        let index = op.deref(ctx).get_operand(1);
+                        Proj::Index(Reg(value_register(ctx, index)?))
+                    }
+                    PayloadProject::Variant => {
+                        let alternative = gep_index(ctx, op).ok_or_else(shape)?;
+                        Proj::Variant(alternative.export(ctx, self.params)?)
+                    }
+                    PayloadProject::Rebind => Proj::Rebind,
+                }
+            } else {
+                return Err(shape());
+            };
+            steps.push((step, export_type(ctx, self.params, ty)?));
+            at = op.deref(ctx).get_operand(0);
+        };
+        let (proj, projection_tys) = steps.into_iter().rev().unzip();
+        Ok(MirPlace {
+            root,
+            root_ty: self.optional_type(&place.root_ty)?,
+            proj,
+            projection_tys,
+            ty: self.optional_type(&place.ty)?,
+            through: match place.through {
+                OptionalNumber::Some(slot) => Some(slot),
+                OptionalNumber::Absent => None,
+            },
+        })
+    }
+
+    /// The slot `reference` is.
+    fn slot(&self, reference: Value) -> Result<u32> {
+        self.slots.get(&reference).copied().map_or_else(
+            || input_err_noloc!("`{}` uses or defines a value that is no slot", self.name),
+            Ok,
+        )
+    }
+
+    /// The slot or place access `op` stands for, with `results`; `None`
+    /// when `op` is no access op.
+    fn slot_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        if let Some(declare) = Operation::get_op::<VarDeclareOp>(op, ctx) {
+            let var = self.slot(declare.get_operand(ctx))?;
+            return Ok(Some(MirInstr::DeclareVar { var }));
+        }
+        let consumes = Operation::is_op::<LoadConsumeOp>(op, ctx);
+        let load = consumes || Operation::is_op::<RefLoadOp>(op, ctx);
+        let store = Operation::is_op::<RefStoreOp>(op, ctx);
+        if !load && !store {
+            return Ok(None);
+        }
+        let Some(access) = Access::of(ctx, op) else {
+            return input_err_noloc!(
+                "a `{}` of `{}` carries the access it stands for",
+                Operation::get_opid(op, ctx),
+                self.name
+            );
+        };
+        let operands: Vec<Value> = op.deref(ctx).operands().collect();
+        if store {
+            let [value, reference] = operands[..] else {
+                return input_err_noloc!("a `lit.ref_store` of `{}` takes two operands", self.name);
+            };
+            let src = Reg(value_register(ctx, value)?);
+            return Ok(Some(match access {
+                Access::Store(VarStoreAttr {
+                    binding_ty,
+                    in_place,
+                }) => MirInstr::DefVar {
+                    var: self.slot(reference)?,
+                    src,
+                    binding_ty: self.optional_type(&binding_ty)?,
+                    in_place,
+                },
+                Access::Place(place) => MirInstr::Store {
+                    place: self.place(reference, &place)?,
+                    src,
+                },
+                Access::Use(_) => {
+                    return input_err_noloc!("a `lit.ref_store` of `{}` uses no slot", self.name);
+                }
+            }));
+        }
+        let ([dest], [reference]) = (results, &operands[..]) else {
+            return input_err_noloc!(
+                "a `{}` of `{}` loads one value through one reference",
+                Operation::get_opid(op, ctx),
+                self.name
+            );
+        };
+        let dest = *dest;
+        Ok(Some(match access {
+            Access::Use(VarUseAttr { mode, constructor }) => MirInstr::UseVar {
+                dest,
+                var: self.slot(*reference)?,
+                mode: mode.export(),
+                constructor: name_of(&constructor).map(SymbolRef::new),
+            },
+            Access::Place(place) if consumes => MirInstr::MovePlace {
+                dest,
+                place: self.place(*reference, &place)?,
+            },
+            Access::Place(place) => MirInstr::LoadPlace {
+                dest,
+                place: self.place(*reference, &place)?,
+            },
+            Access::Store(_) => {
+                return input_err_noloc!(
+                    "a `{}` of `{}` defines no slot",
+                    Operation::get_opid(op, ctx),
+                    self.name
+                );
+            }
+        }))
     }
 
     /// The region instruction `op` stands for.
@@ -900,7 +1142,8 @@ impl BodyExport<'_> {
     /// `results`: the one its family reads it as.
     fn family_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<MirInstr> {
         let ctx = self.ctx;
-        let families: [FamilyExport<'_>; 11] = [
+        let families: [FamilyExport<'_>; 12] = [
+            Self::slot_instruction,
             Self::foreign_instruction,
             Self::call_instruction,
             Self::constant_instruction,
@@ -1333,6 +1576,7 @@ impl BodyExport<'_> {
     ) -> Result<Option<MirInstr>> {
         let ctx = self.ctx;
         let aggregate = Operation::is_op::<StructCreateOp>(op, ctx)
+            || Operation::is_op::<StorageGetOp>(op, ctx)
             || Operation::is_op::<StructExtractOp>(op, ctx)
             || Operation::is_op::<StructConcatOp>(op, ctx)
             || Operation::is_op::<StructLoadIndirectOp>(op, ctx)
@@ -1357,10 +1601,43 @@ impl BodyExport<'_> {
             [operand] => Ok(*operand),
             _ => Err(shape()),
         };
-        Ok(Some(if Operation::is_op::<StructCreateOp>(op, ctx) {
+        let tuple = op
+            .deref(ctx)
+            .attributes
+            .get::<TupleMakeAttr>(&ATTR_KEY_MOJITO_TUPLE_MAKE)
+            .cloned();
+        Ok(Some(if let Some(TupleMakeAttr { typed }) = tuple {
+            let element_types = match self.reg_types.get(&dest.0).map(Ty::kind) {
+                Some(TyKind::Tuple(elements)) if typed => Some(elements.clone()),
+                _ if typed => {
+                    return input_err_noloc!(
+                        "`{}`'s typed tuple %r{} is no tuple",
+                        self.name,
+                        dest.0
+                    );
+                }
+                _ => None,
+            };
+            MirInstr::MakeTuple {
+                dest,
+                elems: operands.clone(),
+                element_types,
+            }
+        } else if Operation::is_op::<StructCreateOp>(op, ctx) {
             MirInstr::MakeStruct {
                 dest,
                 fields: operands.clone(),
+            }
+        } else if let Some(get) = Operation::get_op::<StorageGetOp>(op, ctx) {
+            let ([base, index], Some(intrinsic)) = (&operands[..], get.intrinsic(ctx)) else {
+                return Err(shape());
+            };
+            MirInstr::Index {
+                dest,
+                base: *base,
+                index: *index,
+                call: None,
+                intrinsic: Some(intrinsic.export()),
             }
         } else if let Some(extract) = Operation::get_op::<StructExtractOp>(op, ctx) {
             let Some(index) = extract.index(ctx) else {
@@ -2048,6 +2325,21 @@ impl BodyExport<'_> {
             );
         })
     }
+}
+
+/// A body's slot table: each slot's name and type, by its `VarId`, and
+/// those binding a reference.
+#[derive(Default)]
+struct Slots {
+    names: Vec<String>,
+    types: HashMap<u32, Ty>,
+    ref_bindings: std::collections::BTreeSet<u32>,
+}
+
+/// Whether `op` is a place's step, which only the access it leads to
+/// reads.
+fn is_place_step(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<RefStructGerOp>(op, ctx) || Operation::is_op::<RefProjectOp>(op, ctx)
 }
 
 /// Push the values [`defined_values`] lists of `block` onto `out`, named

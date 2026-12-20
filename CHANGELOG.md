@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A generator body that keeps its variable slots, before `lower-memory`,
+  now crosses into the dialects and back exactly. Each slot is upstream's
+  `lit.var.decl` (a parameter slot an entry argument), and its accesses
+  are `lit.ref.load`, `lit.load.consume`, and `lit.ref.store` through a
+  place's `lit.ref.struct.ger` and `mojito.ref_project` steps; each new op
+  has a malformed-op test. A subscript naming its accessor gets no op,
+  since MIR lowering makes it that accessor's call. No program compiles
+  differently (R3264).
+
 - `mojito-mir` drops the helpers only MIR's deleted passes called: the
   instruction folds, the whole-body walks of the parameter, argument,
   instantiation, and lifecycle passes, the by-type copy and drop

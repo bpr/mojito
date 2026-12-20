@@ -1063,12 +1063,13 @@ found one session at a time.
 
 | Slice | Entry | Work | Stop condition | Depends |
 |---|---|---|---|---|
-| W3.1 | R3264 | Ops for slots and places. Corrects W3.2 to W3.12 first. | Each round-trips, with verifier negatives. | W2.6 |
+| W3.1 | R3264 (landed 2026-12-20) | Ops for slots and places. Corrects W3.2 to W3.12 first. Landed as `crates/mojito-dialect/src/lit/var.rs` and `mojito/slot.rs`, through `import_parametric_program` and `round_trip_parametric` (`Shadow::Parametric`), which no pipeline calls yet: a body keeping its slots binds each parameter slot as an entry argument (`mojito.slots`) and declares each other one as a `lit.var.decl` at the head of its entry block, a mutable `!lit.ref` to its type, as MIR's slot table is the function's; `var.declare` is the `mojito.var_declare` gap. A `var.use` is a `lit.ref.load` or, moving, a `lit.load.consume`, a `var.store` a `lit.ref.store`, each carrying the form's own fields; a place is its root's reference and one step op per projection, `lit.ref.struct.ger` for a field, a tuple element, or a parameter-indexed field, and the `mojito.ref_project` gap for a subscript, a variant payload, or a rebind, read by a `lit.ref.load`, `lit.load.consume`, or `lit.ref.store` carrying `mojito.place`. `tuple.make` is a `kgen.struct_create` carrying `mojito.tuple_make`, and a storage read `index.get` the `mojito.storage_get` gap. Contrary to the entry, `index.get` naming an accessor, `index.multi`, and `index.multi_set` get no op: MIR lowering names each as its accessor's call before it verifies, as upstream's parser does, so the registry refuses them as `Family::Rewritten`. | `lit::var::tests` and `mojito::slot::tests`. On the pre-drop MIR of every 25th `assets/ok` fixture, all 372 bodies the import takes round-trip exactly; the rest hold R3265's and R3266's forms (360), an error slot that is a variable (15, R3363), or a pre-drop lifecycle site naming its member (7, R3266). | W2.6 |
 | W3.2 | R3265 | Ops for references and loans. | As W3.1. | W3.1 |
-| W3.3 | R3266 | Ops for destruction and ownership markers. | Bodies round-trip before and after drop elaboration. | W3.2 |
+| W3.2a | R3363 | Error slots that are variables. | Each round-trips. | W3.1 |
+| W3.3 | R3266 | Ops for destruction and ownership markers. | Bodies round-trip before and after drop elaboration. | W3.2, W3.2a |
 | W3.4 | R3267 | `lower-lit`'s op phase, upstream's `lowerLITOps`. | Same bodies as the MIR phase. | W3.3 |
 | W3.5 | R3268 | Its memory phase for slots and places, upstream's `lowerLITTypes`. | Bodies with no reference match. | W3.4 |
-| W3.6 | R3269 | Its memory phase for references, by-address operands, and result slots. | 2 goldens. Import directly behind drop elaboration. | W3.5 |
+| W3.6 | R3269 | Its memory phase for references, by-address operands, and result slots. | The `ref_pack_create` golden. Import directly behind drop elaboration. | W3.5 |
 | W3.7 | R3270 | The region walk, and the check of initialization and moves. | Same diagnostics and locations. | W3.3 |
 | W3.8 | R3271 | Loans of places. | As W3.7. | W3.7 |
 | W3.9 | R3272 | Loans in registers, and interior origins. | The whole ownership corpus agrees. | W3.8 |

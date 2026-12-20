@@ -112,7 +112,9 @@ use std::sync::{PoisonError, RwLock};
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::TypeAttr;
-use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
+use pliron::builtin::op_interfaces::{
+    OneResultInterface, SingleBlockRegionInterface, SymbolOpInterface,
+};
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::FunctionType;
 
@@ -136,7 +138,7 @@ use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
     Const, ErrorSlot, LoweredMir, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
-    MirInstr, MirLoc, MirProgram, MirTerm, MirWitness, Raises, Reg,
+    MirInstr, MirLoc, MirPlace, MirProgram, MirTerm, MirWitness, Proj, Raises, Reg,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::origin::CallableEnvironment;
@@ -177,6 +179,9 @@ use crate::lit::ops::{
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::{StructDeclOp, import_struct};
 use crate::lit::traits::{import_trait, requirement_declaration};
+use crate::lit::var::{
+    Access, GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp, VarDeclOp,
+};
 use crate::location::{Locate, arguments_location, op_location, own_location};
 use crate::lowering_detail::{Placement, PlacementFor};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
@@ -188,6 +193,11 @@ use crate::mojito::constant::{LiteralMaterializeOp, SourceSitesAttr, StoreToMemO
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
+use crate::mojito::slot::{
+    ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadIntrinsic, PayloadProject,
+    PayloadUseMode, PayloadVar, PlaceAttr, RefProjectOp, SlotsAttr, StorageGetOp, TupleMakeAttr,
+    VarAttr, VarDeclareOp, VarStoreAttr, VarUseAttr, slot_type,
+};
 use crate::mojito::variant::{VariantCopyOp, VariantTagOp, VariantTakeOp};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
@@ -237,6 +247,29 @@ pub fn import_program(
     locate: Locate<'_>,
 ) -> Result<ModuleOp> {
     GeneratorModule::new(ctx, program, locate).map(|built| built.module())
+}
+
+/// The module standing for `program` before `lower-memory`.
+///
+/// It is [`import_program`]'s, but for a body keeping its variable slots:
+/// each parameter slot an argument of its generator's entry block, named
+/// in its `mojito.slots`, and each other slot a `lit.var.decl` at the
+/// block's head ([`crate::lit::var`]).
+///
+/// # Errors
+///
+/// Every refusal of [`import_program`] but a body's slots, and a body
+/// that does not name and type each slot, or whose error slot is one.
+pub fn import_parametric_program(
+    ctx: &mut Context,
+    program: &MirProgram,
+    locate: Locate<'_>,
+) -> Result<ModuleOp> {
+    let crossing = Crossing {
+        locate,
+        shadow: Shadow::Parametric,
+    };
+    GeneratorModule::build(ctx, program, crossing, None).map(|built| built.module)
 }
 
 /// The module standing for the lowered concrete `program`, its locations
@@ -862,10 +895,17 @@ fn import_fragment(
         crossing,
         callees,
         values: operands,
+        slots: Vec::new(),
+        steps: Vec::new(),
     };
     let mut ops = Vec::with_capacity(fragment.body.instrs.len());
     for instruction in &fragment.body.instrs {
         let op = import_instruction(ctx, &mut body, instruction)?;
+        for step in std::mem::take(&mut body.steps) {
+            locate_op(ctx, &body, step, instruction.loc.as_ref());
+            step.insert_before(ctx, before);
+            ops.push(step);
+        }
         locate_op(ctx, &body, op, instruction.loc.as_ref());
         op.insert_before(ctx, before);
         ops.push(op);
@@ -888,7 +928,10 @@ fn import_function(
     function: &MirFunction,
     declaration: Option<&FunctionDeclaration>,
 ) -> Result<Ptr<Operation>> {
-    refuse_unlowered(name, function)?;
+    let keeps_slots = crossing.shadow == Shadow::Parametric && keeps_slots(name, function)?;
+    if !keeps_slots {
+        refuse_unlowered(name, function)?;
+    }
     refuse_miscounted_registers(name, function)?;
     let body_signature = mojito_mir::mir::Signature::of(declaration);
     refuse_unsigned_slots(name, function, body_signature)?;
@@ -906,16 +949,22 @@ fn import_function(
         }
         None => (undeclared_signature(ctx, name)?, None),
     };
-    let entry_types = function
-        .entry_regs
-        .iter()
-        .map(|reg| register_type(ctx, name, function, *reg))
-        .collect::<Result<Vec<_>>>()?;
+    let entry_types = if keeps_slots {
+        (0..function.n_params)
+            .map(|var| slot_type(ctx, &function.var_tys[&(var as u32)]))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        function
+            .entry_regs
+            .iter()
+            .map(|reg| register_type(ctx, name, function, *reg))
+            .collect::<Result<Vec<_>>>()?
+    };
     let results = vec![import_type(ctx, &body_signature.ret_ty())?];
     let function_type = FunctionType::get(ctx, entry_types, results).into();
     let symbol = legalizer.legalise(name);
     let (op, block) = match crossing.shadow {
-        Shadow::Elaborated => {
+        Shadow::Elaborated | Shadow::Parametric => {
             let generator = GeneratorOp::new(ctx, symbol, &signature, function_type);
             (generator.get_operation(), generator.body(ctx))
         }
@@ -947,6 +996,8 @@ fn import_function(
         crossing,
         callees,
         values: HashMap::new(),
+        slots: Vec::new(),
+        steps: Vec::new(),
     };
     for (index, reg) in function.entry_regs.iter().enumerate() {
         let argument = block.deref(ctx).get_argument(index);
@@ -954,6 +1005,12 @@ fn import_function(
     }
     let location = body.defining_location(ctx, &function.entry_regs);
     block.deref_mut(ctx).set_loc(location);
+    if keeps_slots {
+        let params = declare_slots(ctx, &mut body, block)?;
+        op.deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_SLOTS.clone(), params);
+    }
     import_block(ctx, &mut body, &function.body, block)?;
     refuse_unnamed_registers(name, function, &body.values)?;
     let body = BodyAttr {
@@ -1009,6 +1066,71 @@ fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether `function` keeps its variable slots, which a `kgen.generator`
+/// holds as `lit.var.decl`s and parameter slots ([`declare_slots`]): it
+/// has slots and binds no entry register. A body keeping them must type
+/// and name each slot, and name only its own slots as binding references.
+fn keeps_slots(name: &str, function: &MirFunction) -> Result<bool> {
+    if function.n_vars == 0 || !function.entry_regs.is_empty() {
+        return Ok(false);
+    }
+    let count = function.n_vars;
+    if function.n_params > count || function.var_names.len() != count {
+        return input_err_noloc!(
+            "`{name}` names {} of its {count} slots, {} of them parameters",
+            function.var_names.len(),
+            function.n_params
+        );
+    }
+    if (0..count).any(|var| !function.var_tys.contains_key(&(var as u32)))
+        || function.var_tys.len() != count
+        || function
+            .ref_bindings
+            .iter()
+            .any(|var| *var as usize >= count)
+    {
+        return input_err_noloc!("`{name}` types each of its {count} slots and no other");
+    }
+    if !function.lowered_calls.is_empty() || !function.fresh_splices.is_empty() {
+        return input_err_noloc!(
+            "`{name}` keeps unbound calls or uncleaned splices, which a finished body has not"
+        );
+    }
+    if let Some(ErrorSlot::Var(_)) = function.error_slot {
+        return input_err_noloc!("`{name}`'s error slot is a variable, `lower-memory`'s input");
+    }
+    Ok(true)
+}
+
+/// The slots of the body `body` imports, into its entry block `block`:
+/// each parameter slot its argument, each other slot a `lit.var.decl` at
+/// the block's head, in slot order, each named `v<N>`. The parameter
+/// slots' names and bindings are the generator's [`SlotsAttr`].
+fn declare_slots(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    block: Ptr<BasicBlock>,
+) -> Result<SlotsAttr> {
+    let function = body.function;
+    let var = |slot: usize| PayloadVar {
+        name: function.var_names[slot].clone(),
+        ref_binding: function.ref_bindings.contains(&(slot as u32)),
+    };
+    for slot in 0..function.n_vars {
+        let value = if slot < function.n_params {
+            block.deref(ctx).get_argument(slot)
+        } else {
+            let ty = slot_type(ctx, &function.var_tys[&(slot as u32)])?;
+            let decl = VarDeclOp::new(ctx, VarAttr(var(slot)), ty);
+            decl.get_operation().insert_at_back(block, ctx);
+            decl.get_result(ctx)
+        };
+        value.set_name(ctx, Some(Identifier::try_from(format!("v{slot}"))?));
+        body.slots.push(value);
+    }
+    Ok(SlotsAttr((0..function.n_params).map(var).collect()))
 }
 
 /// Refuse a body whose register count export, which counts the registers
@@ -1096,6 +1218,11 @@ struct BodyImport<'a, 'c> {
     crossing: Crossing<'a>,
     callees: &'a mut Callees<'c>,
     values: HashMap<u32, Value>,
+    /// Each slot's reference, by its `VarId`, in a body keeping its slots.
+    slots: Vec<Value>,
+    /// The steps of the place the instruction being imported accesses,
+    /// which go before its op.
+    steps: Vec<Ptr<Operation>>,
 }
 
 impl BodyImport<'_, '_> {
@@ -1139,6 +1266,66 @@ impl BodyImport<'_, '_> {
 
     fn operands(&self, regs: &[Reg]) -> Result<Vec<Value>> {
         regs.iter().map(|reg| self.operand(*reg)).collect()
+    }
+
+    /// The reference slot `var` is, in a body keeping its slots.
+    fn slot(&self, var: u32) -> Result<Value> {
+        self.slots.get(var as usize).copied().map_or_else(
+            || input_err_noloc!("`{}` names slot ${var}, which it does not keep", self.name),
+            Ok,
+        )
+    }
+
+    /// The reference to `place`'s storage, its steps from its root slot
+    /// pushed onto `steps`, and what the place keeps beyond them.
+    fn place(&mut self, ctx: &mut Context, place: &MirPlace) -> Result<(Value, PlaceAttr)> {
+        if place.proj.len() != place.projection_tys.len() {
+            return input_err_noloc!(
+                "`{}` types {} of a place's {} steps",
+                self.name,
+                place.projection_tys.len(),
+                place.proj.len()
+            );
+        }
+        let mut reference = self.slot(place.root)?;
+        for (step, ty) in place.proj.iter().zip(&place.projection_tys) {
+            let result = slot_type(ctx, ty)?;
+            let ger = |ctx: &mut Context, element| {
+                RefStructGerOp::new(ctx, reference, element, result).get_operation()
+            };
+            let project = |ctx: &mut Context, step, index, alternative| {
+                RefProjectOp::new(ctx, reference, step, index, alternative, result).get_operation()
+            };
+            let op = match step {
+                Proj::Field(name) => ger(ctx, GerElement::Field(name.clone())),
+                Proj::ConstIndex(index) => {
+                    ger(ctx, GerElement::Index(GepIndex::Known(*index as u64)))
+                }
+                Proj::FieldAt(expr) => {
+                    let index = GepIndex::Expr(import_param(ctx, expr)?);
+                    ger(ctx, GerElement::Index(index))
+                }
+                Proj::Index(index) => {
+                    let index = self.operand(*index)?;
+                    project(ctx, PayloadProject::Index, Some(index), None)
+                }
+                Proj::Variant(alternative) => {
+                    let alternative = GepIndex::import(ctx, alternative)?;
+                    project(ctx, PayloadProject::Variant, None, Some(alternative))
+                }
+                Proj::Rebind => project(ctx, PayloadProject::Rebind, None, None),
+            };
+            reference = op.deref(ctx).get_result(0);
+            self.steps.push(op);
+        }
+        let attr = PlaceAttr {
+            root_ty: optional_type(ctx, place.root_ty.as_ref())?,
+            ty: optional_type(ctx, place.ty.as_ref())?,
+            through: place
+                .through
+                .map_or(OptionalNumber::Absent, OptionalNumber::Some),
+        };
+        Ok((reference, attr))
     }
 
     /// The types registers `regs` hold, each of which must record one.
@@ -1234,6 +1421,10 @@ fn import_block<'a>(
 ) -> Result<()> {
     for instruction in &block.instrs {
         let op = import_instruction(ctx, body, instruction)?;
+        for step in std::mem::take(&mut body.steps) {
+            locate_op(ctx, body, step, instruction.loc.as_ref());
+            step.insert_at_back(into, ctx);
+        }
         locate_op(ctx, body, op, instruction.loc.as_ref());
         op.insert_at_back(into, ctx);
     }
@@ -1473,7 +1664,9 @@ fn import_instruction<'a>(
         | MirInstr::GetField { .. }
         | MirInstr::StructConcat { .. }
         | MirInstr::LoadIndirect { .. }
-        | MirInstr::MakeClosure { .. } => {
+        | MirInstr::MakeClosure { .. }
+        | MirInstr::MakeTuple { .. }
+        | MirInstr::Index { .. } => {
             return import_aggregate_instruction(ctx, body, instruction);
         }
         MirInstr::MakeArray { .. }
@@ -1501,6 +1694,12 @@ fn import_instruction<'a>(
         | MirInstr::SimdExtract { .. }
         | MirInstr::SimdInsert { .. }
         | MirInstr::SimdReduce { .. } => return import_simd_instruction(ctx, body, instruction),
+        MirInstr::DeclareVar { .. }
+        | MirInstr::DefVar { .. }
+        | MirInstr::UseVar { .. }
+        | MirInstr::LoadPlace { .. }
+        | MirInstr::MovePlace { .. }
+        | MirInstr::Store { .. } => return import_slot_instruction(ctx, body, instruction),
         MirInstr::Atomic { .. } => return import_atomic(ctx, body, instruction),
         MirInstr::ExternalCall { .. } | MirInstr::CallLlvmIntrinsic { .. } => {
             return import_foreign_call(ctx, body, instruction);
@@ -1913,6 +2112,116 @@ fn import_aggregate_instruction(
                 ClosureMakeOp::new(ctx, callee, captured, ty).get_operation(),
                 dest,
             )
+        }
+        MirInstr::MakeTuple {
+            dest,
+            elems,
+            element_types,
+        } => {
+            let ty = typed(ctx, dest)?;
+            if let Some(types) = element_types
+                && body.function.reg_types.get(&dest.0)
+                    != Some(&TyKind::Tuple(types.clone()).into())
+            {
+                return input_err_noloc!(
+                    "`{}`'s tuple %r{} is typed other than its elements",
+                    body.name,
+                    dest.0
+                );
+            }
+            let elems = body.operands(elems)?;
+            let op = StructCreateOp::new(ctx, elems, ty).get_operation();
+            op.deref_mut(ctx).attributes.set(
+                ATTR_KEY_MOJITO_TUPLE_MAKE.clone(),
+                TupleMakeAttr {
+                    typed: element_types.is_some(),
+                },
+            );
+            (op, dest)
+        }
+        MirInstr::Index {
+            dest,
+            base,
+            index,
+            call: None,
+            intrinsic: Some(intrinsic),
+        } => {
+            let ty = typed(ctx, dest)?;
+            let (base, index) = (body.operand(*base)?, body.operand(*index)?);
+            let intrinsic = PayloadIntrinsic::import(*intrinsic);
+            (
+                StorageGetOp::new(ctx, base, index, intrinsic, ty).get_operation(),
+                dest,
+            )
+        }
+        other => return input_err_noloc!("{}", body.refusal(other)),
+    };
+    define_results(ctx, body, op, std::slice::from_ref(dest))
+}
+
+/// The op standing for the slot or place `instruction`
+/// ([`crate::lit::var`]): a `mojito.var_declare` of its slot, a
+/// `lit.ref.store` defining it, or a `lit.ref.load` or `lit.load.consume`
+/// using it, each carrying the form it is; or a `lit.ref.load`,
+/// `lit.load.consume`, or `lit.ref.store` of a place, after its steps.
+fn import_slot_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let (op, dest) = match instruction {
+        MirInstr::DeclareVar { var } => {
+            let slot = body.slot(*var)?;
+            return Ok(VarDeclareOp::new(ctx, slot).get_operation());
+        }
+        MirInstr::DefVar {
+            var,
+            src,
+            binding_ty,
+            in_place,
+        } => {
+            let (value, slot) = (body.operand(*src)?, body.slot(*var)?);
+            let access = Access::Store(VarStoreAttr {
+                binding_ty: optional_type(ctx, binding_ty.as_ref())?,
+                in_place: *in_place,
+            });
+            return Ok(RefStoreOp::new(ctx, value, slot, access).get_operation());
+        }
+        MirInstr::Store { place, src } => {
+            let value = body.operand(*src)?;
+            let (reference, place) = body.place(ctx, place)?;
+            let access = Access::Place(place);
+            return Ok(RefStoreOp::new(ctx, value, reference, access).get_operation());
+        }
+        MirInstr::UseVar {
+            dest,
+            var,
+            mode,
+            constructor,
+        } => {
+            let (ty, slot) = (typed(ctx, dest)?, body.slot(*var)?);
+            let access = Access::Use(VarUseAttr {
+                mode: PayloadUseMode::import(*mode),
+                constructor: optional_name(constructor.as_ref().map(SymbolRef::as_str)),
+            });
+            let op = if mode.moves() {
+                LoadConsumeOp::new(ctx, slot, access, ty).get_operation()
+            } else {
+                RefLoadOp::new(ctx, slot, access, ty).get_operation()
+            };
+            (op, dest)
+        }
+        MirInstr::LoadPlace { dest, place } | MirInstr::MovePlace { dest, place } => {
+            let ty = typed(ctx, dest)?;
+            let (reference, place) = body.place(ctx, place)?;
+            let access = Access::Place(place);
+            let op = if matches!(instruction, MirInstr::MovePlace { .. }) {
+                LoadConsumeOp::new(ctx, reference, access, ty).get_operation()
+            } else {
+                RefLoadOp::new(ctx, reference, access, ty).get_operation()
+            };
+            (op, dest)
         }
         other => return input_err_noloc!("{}", body.refusal(other)),
     };

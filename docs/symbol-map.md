@@ -3237,7 +3237,21 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`pointer_destroy_member`) is a symbol use
   `kgen::call::verify_symbol_uses` checks. A body holds no subscript: MIR
   lowering names each as its accessor's call
-  (`mir::call_subscript_accessors`), and the import refuses one.
+  (`mir::call_subscript_accessors`), and the import refuses one
+  (`inventory::Family::Rewritten`).
+  A generator body keeping its variable slots, before `lower-memory`,
+  crosses only through `import::import_parametric_program` and
+  `round_trip::round_trip_parametric` (`inventory::Shadow::Parametric`;
+  `import::keeps_slots`, `declare_slots`), as
+  `lit::var::{VarDeclOp, RefLoadOp, LoadConsumeOp, RefStoreOp,
+  RefStructGerOp}` (`lit.var_decl`, `lit.ref_load`, `lit.load_consume`,
+  `lit.ref_store`, `lit.ref_struct_ger`), which carry the form each is
+  (`lit::var::Access`), and the `mojito::slot::{VarDeclareOp,
+  RefProjectOp, StorageGetOp}` gaps (`mojito.var_declare`,
+  `mojito.ref_project`, `mojito.storage_get`); its parameter slots are the
+  generator's `mojito::slot::SlotsAttr`, a slot's type
+  `mojito::slot::slot_type`, and `tuple.make` a `kgen.struct_create`
+  carrying `mojito::slot::TupleMakeAttr`.
   The `mojito` module holds the body, declaration, struct, trait, and
   region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `TraitFnAttr`,

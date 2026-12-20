@@ -6,7 +6,9 @@
 //! its terminators ([`ops`]) and its canonicalization patterns
 //! (`canonicalizers`), the struct declaration ([`structs`]), and the
 //! trait declaration with its `lit.fn` requirements ([`traits`]), and a
-//! reference's conversion to its pointer ([`pointer`]) are `LITOps.td`'s.
+//! reference's conversion to its pointer ([`pointer`]), and a variable slot's
+//! declaration and the accesses of slots and places ([`var`]) are
+//! `LITOps.td`'s.
 
 pub(crate) mod canonicalizers;
 pub mod ops;
@@ -16,3 +18,4 @@ pub mod signature;
 pub mod structs;
 pub mod traits;
 pub mod types;
+pub mod var;

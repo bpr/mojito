@@ -139,6 +139,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
 | Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
 | Lifecycle | R3057 (landed 2026-12-12), R3115 (landed 2026-12-13) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each a site whose member only an instance decides, naming none (§Lifecycle). |
+| Slots and places | R3264 (landed 2026-12-20) | A body keeping its variable slots, before `lower-memory`: each parameter slot an entry argument (`mojito.slots`), each other slot a `lit.var.decl` at the head of the entry block, `lit.ref.load`, `lit.load.consume`, and `lit.ref.store` for the slot and place accesses, `lit.ref.struct.ger` and the `mojito.ref_project` gap for a place's steps, the `mojito.var_declare` and `mojito.storage_get` gaps, and `tuple.make` as a `kgen.struct.create` (`crates/mojito-dialect/src/lit/var.rs`, `mojito/slot.rs`). |
 | Subscripts | R3058 (landed 2026-12-12), R3116 (landed 2026-12-13), R3118 (landed 2026-12-14) | No op: a subscript is its accessor's `kgen.call`, since MIR lowering names it so, and an element's death its destructor's call or the `Deinitable` witness's `kgen.call_param` (§Subscripts). |
 | Arrays | R3059 (landed 2026-12-12) | `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and `pop.array.replace`, each declaring its core row's effects (§Arrays). |
 | Compile-time ops | R3060 (landed 2026-12-12), R3117 (landed 2026-12-14) | `kgen.rebind` and `kgen.param.assert`; a construction of a type parameter or type expression is the receiverless `kgen.call_param` of its initializer's witness since R3117 (§Compile-time ops). |
@@ -417,6 +418,11 @@ MIR form.
 | `mojito.pointer_convert` | `kgen.struct.create` or `kgen.struct.extract` of `Pointer`'s one field; after `LowerLIT` a reference is its pointer | `pointer.convert` other than a reference to its own pointer: `lower_expr/expr_call.rs::pointer_convert`, `address_op.rs::address_expr`, `mlir_op.rs`, `lower_stmt.rs`, `lower-memory` (`spill_to_allocation`, `untracked_reference`, `pointer_in`, `retype`), and the elaborator's `mono/rebind.rs`. `Pointer` to `!kgen.pointer` 21,076 in 1,531, back 19,695 in 1,477, `Pointer` to `!lit.ref` 27 in 15; `!kgen.pointer` to `!lit.ref` 116,793 in 2,094, a reference to another pointer 45 in 25. `std`: 1,822, 1,404, 16; 7,984, 42 | R3095 (the `Pointer` forms), R3096 (the `!lit.ref` forms) |
 | `mojito.field_get` | `kgen.struct.extract` of the lowered `!kgen.struct` at the field's index | `field.get` by name: `lower_expr/expr_access.rs::member_expr`, `expr_call.rs::field_invocation`, `scalar_truth.rs`, `by_type_drops.rs`, `lower_memory.rs`, `canonicalize.rs::hoist_wrapper_fields`. 141,803 in 2,093. `std`: 13,058 | R3096 |
 | `mojito.closure_make` | `kgen.param_constant` of the function's symbol | `closure.make`: `lower_expr/calls.rs::emit_nested_closure`, the elaborator's `specializer.rs::instantiate_nested_bodies`. 19 in 8, none capturing. `std`: 0 | R1947, after R1946 |
+| `mojito.var_declare` | `lit.var.decl` where it sits, which MIR's function-wide slot table cannot place | `var.declare`: `lower_stmt.rs` (`var x: T`), `try_finally.rs`. Before `lower-memory` only, no census | R3268 places the allocation there; W4 emits `lit.var.decl` at the declaration |
+| `mojito.ref_project` | `pop.variadic.get` of a subscript, `pop.variant.bitcast` of a payload, `kgen.rebind` of a pointer, each on the lowered pointer | a place's `Proj::Index`, `Proj::Variant`, `Proj::Rebind` step. Before `lower-memory` only | R3268 |
+| `mojito.storage_get` | `kgen.struct.extract` or `pop.variadic.get` of the storage | `index.get` with an intrinsic: `lower_expr/expr_access.rs`, `lower_stmt.rs`. Before `lower-memory` only | R3268 |
+| `mojito_slots`, `mojito_var`, `mojito_var_use`, `mojito_var_store`, `mojito_place` (`SlotsAttr`, `VarAttr`, `VarUseAttr`, `VarStoreAttr`, `PlaceAttr`) | a `lit.var.decl`'s name; the conventions and ownership ops `CheckLifetimes` reads | every slot body before `lower-memory` | R3266, R3267 |
+| `mojito_tuple_make` (`TupleMakeAttr`) on `kgen.struct.create` | `kgen.struct.create` | `tuple.make`: `lower_expr/expr_call.rs` (`__RuntimeTuple(a, b)`), which no fixture or library body spells | none |
 | `mojito.variant_tag` | `kgen.struct.gep` of the storage's `tag` field and `pop.load`: upstream's `enum` storage is `__UnionStorage` beside an explicit `__EnumTag[n]` | `variant.tag`, an `enum` storage's `get_discriminant()`: `lower_expr/variant_op.rs`. 0 in own bodies; in concrete bodies, 21 in 1 (`io_error_kind.mojo`, `std.io`'s `IOErrorKind`) | R1408 |
 | `mojito.variant_take` | a `pop.load` through `pop.variant.bitcast` of the storage's memory, `_DefaultVariantStorage`'s payload read | `variant.take`, `Variant.unwrap`'s storage take: `lower_expr/variant_op.rs`, `by_type_drops.rs`. In concrete bodies, 5 in 2 (`variant_owning_api.mojo`, `variant_deinit_with_linear_payload.mojo`) | R3206 |
 | `mojito.variant_copy` | the discriminant's store and the payload's `__copyinit__` in place through `pop.variant.bitcast` (`_DefaultVariantStorage.__init__(copy=)`) | `variant.copy`: the elaborator's `by_type_copies.rs`. In concrete bodies, 2 in 1 | R3206 |
@@ -1243,11 +1249,14 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   `terminator_family`, so a new MIR form does not compile until it is
   placed. A form without an op is refused naming its entry (`` `const`
   has no dialect op until R3053``), and a form `elaborated_mir`'s own bodies
-  never hold as such. It found MIR's `INSTRUCTION_MNEMONICS` missing
+  never hold as such. Since R3264 a subscript naming its accessor
+  (`index.multi`, `index.multi_set`, `index.get` with a call) is refused
+  as `Family::Rewritten`: MIR lowering names it as its accessor's call
+  before it verifies. It found MIR's `INSTRUCTION_MNEMONICS` missing
   `builtin.cast`, `pointer.bitcast`, and `select`, which it now lists.
 - **Refusals before text.** Import refuses an invariant error, a
-  slot-form body (`lower-memory`'s
-  input), unbound calls or uncleaned splices, an operand no
+  slot-form body (`lower-memory`'s input) but through
+  `import_parametric_program` (R3264), unbound calls or uncleaned splices, an operand no
   instruction defines (R3106), a register count other than one past the
   highest register the body names, and a type or span of a register no
   value defines (R3121).
