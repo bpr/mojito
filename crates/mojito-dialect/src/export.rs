@@ -141,9 +141,9 @@ use crate::mojito::loan::{InteriorsInvalidateOp, LoanOperands, LoansEstablishOp,
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp, ScalarTruthOp};
 use crate::mojito::slot::{
-    ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadProject, PlaceAttr, RefMakeOp,
-    RefProjectOp, SlotsAttr, StorageGetOp, TupleMakeAttr, VarDeclareOp, VarStoreAttr, VarUseAttr,
-    carried_place, is_place_step, referent,
+    ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadProject, PayloadVar, PlaceAttr,
+    RefMakeOp, RefProjectOp, SlotsAttr, StorageGetOp, TupleMakeAttr, VarDeclareOp, VarStoreAttr,
+    VarUseAttr, carried_place, is_place_step, referent,
 };
 use crate::mojito::variant::{
     VariantCopyOp, VariantTagOp, VariantTakeOp, constructor as variant_constructor,
@@ -549,6 +549,47 @@ pub(crate) fn chain_place(
     })
 }
 
+/// The slots of the body `name` keeping them, whose entry block is
+/// `block`, in MIR's slot order, each with what its `mojito.slots` entry
+/// or its `mojito.var` keeps: its parameters' (`params`), its entry
+/// arguments, then each `lit.var.decl` at the block's head.
+///
+/// # Errors
+///
+/// A body binding a parameter slot to no entry argument, or a
+/// `lit.var.decl` without its `mojito.var`.
+pub(crate) fn slot_values(
+    ctx: &Context,
+    block: Ptr<BasicBlock>,
+    params: &SlotsAttr,
+    name: &str,
+) -> Result<Vec<(Value, PayloadVar)>> {
+    let arguments: Vec<Value> = block.deref(ctx).arguments().collect();
+    if arguments.len() != params.0.len() {
+        return input_err_noloc!(
+            "`{name}` binds {} parameter slots to {} entry arguments",
+            params.0.len(),
+            arguments.len()
+        );
+    }
+    let declared = block
+        .deref(ctx)
+        .iter(ctx)
+        .map_while(|op| Operation::get_op::<VarDeclOp>(op, ctx))
+        .map(|decl| {
+            let var = decl.var(ctx).map(|var| var.0);
+            var.map(|var| (decl.get_result(ctx), var)).ok_or_else(|| {
+                pliron::input_error_noloc!("a `lit.var_decl` carries its `mojito.var`")
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(arguments
+        .into_iter()
+        .zip(params.0.iter().cloned())
+        .chain(declared)
+        .collect())
+}
+
 /// The compile-time parameter a `mojito.body` names by `id`.
 pub(crate) fn param_id(id: &PayloadParamId) -> ParamId {
     ParamId {
@@ -881,29 +922,8 @@ impl BodyExport<'_> {
     /// at its head, in order.
     fn slots(&mut self, block: Ptr<BasicBlock>, params: &SlotsAttr) -> Result<Slots> {
         let ctx = self.ctx;
-        let arguments: Vec<Value> = block.deref(ctx).arguments().collect();
-        if arguments.len() != params.0.len() {
-            return input_err_noloc!(
-                "`{}` binds {} parameter slots to {} entry arguments",
-                self.name,
-                params.0.len(),
-                arguments.len()
-            );
-        }
-        let declared = block
-            .deref(ctx)
-            .iter(ctx)
-            .map_while(|op| Operation::get_op::<VarDeclOp>(op, ctx))
-            .map(|decl| {
-                let var = decl.var(ctx).map(|var| var.0);
-                var.map(|var| (decl.get_result(ctx), var)).ok_or_else(|| {
-                    pliron::input_error_noloc!("a `lit.var_decl` carries its `mojito.var`")
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
         let mut slots = Slots::default();
-        let all = arguments.into_iter().zip(params.0.iter().cloned());
-        for (value, var) in all.chain(declared) {
+        for (value, var) in slot_values(ctx, block, params, self.name)? {
             let slot = slots.names.len() as u32;
             let Some(referent) = referent(ctx, value.get_type(ctx)) else {
                 return input_err_noloc!("`{}`'s slot ${slot} is no reference", self.name);

@@ -7207,6 +7207,37 @@ is iterated to a fixpoint, a compile-time `break` and `continue` are the
 loop's exits, and the elaborator's copies carry the destroys the analysis
 placed in the body.
 
+### The check of moves on the dialects
+
+The move/init half of the lifetime scan has a port to the dialects,
+`dialect::transforms::check_lifetimes` (`crates/mojito-dialect`), upstream's
+`LowerLIT/CheckLifetimes.cpp`. It reads the `kgen.generator` module
+`import_parametric_program` makes of the program before drop elaboration:
+
+- `check_lifetimes/region_walk.rs` is the forward walk (`walk_forward`,
+  `ForwardScan`, `ForwardObserver`) over `hlcf.if`, `hlcf.loop`,
+  `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, and `lit.try`. A
+  frame is keyed by the region op a terminator's `parent_node` names, and a
+  `lit.try_raise`'s by its `matching_try`.
+- `check_lifetimes/facts.rs` reads each op once into the places it reads,
+  writes, moves, and defines, its place a key path read straight off its
+  `lit.ref.struct.ger` and `mojito.ref_project` steps, and each span off the
+  value MIR reports at.
+- `check_lifetimes/moves.rs` is the scan and its checks, and the
+  module-scope refill check of `__toplevel__`, with MIR's words at MIR's
+  spans.
+
+The lattice the two copies share (`Own`, `Key`, `Node`, `place_path`,
+`place_display`) is `mojito_mir::mir::move_lattice`.
+
+`Compiler::with_ownership_on_dialects(true)`, or
+`MOJITO_OWNERSHIP_DIALECTS=1`, runs it; it is off by default. With it on,
+`check_ownership_program_with` runs, per function in program order, the
+dialects' check of moves, then MIR's scan with its interior check alone
+(`analyze_interior`), then the loan check. The interior half joins the
+dialects' scan with the loan check (R3271, R3272), and the import moves
+above ownership with the switch gone (R3275).
+
 ### Persistent local loans
 
 Local `ref name = place` bindings are checked references, not copied referent

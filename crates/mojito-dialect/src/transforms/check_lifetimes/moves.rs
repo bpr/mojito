@@ -1,0 +1,236 @@
+//! The check of initialization and moves: upstream's
+//! `UninitializedValueScan` carrying each slot's move/init place tree
+//! ([`Node`]), MIR's `analyze_lifetimes` without its interior half.
+//!
+//! Moves are field-sensitive: a value transferred with `^`, whole (`x^`)
+//! or a field (`p.a^`), may not be read again on that path, but a
+//! disjoint sibling (`p.b`) stays usable. A field moved out of a value must
+//! be written back before any other part of the value is used, before the
+//! slot is redefined, and before the function exits; a `deinit`
+//! parameter's direct fields are exempt because each is destroyed on its
+//! own. A reference parameter, and a local aliasing a borrowed
+//! parameter's place, holds a whole value again on every way out.
+//!
+//! Forms the import never makes before the check are not read: MIR's
+//! `ref.store` (no lowering builds it), a closure's captures (the import
+//! refuses them), and the subscript forms MIR lowering rewrites into
+//! their accessors' calls before it verifies.
+
+use pliron::context::{Context, Ptr};
+use pliron::operation::Operation;
+
+use mojito_common::error::OwnershipError;
+use mojito_common::token::SourceSpan;
+use mojito_mir::mir::move_lattice::{Key, Node, Own, join_states, place_display};
+
+use super::facts::{Effect, MoveFacts, OpFacts, Touch, VarId};
+use super::region_walk::{ForwardScan, walk_forward};
+
+/// Check the moves of the body `facts` reads: every use against the
+/// state reaching it, every redefinition and every exit against the
+/// holes it would destroy, and every way out against the caller's
+/// storage it leaves moved.
+pub(super) fn check_moves(ctx: &Context, facts: &MoveFacts) -> Result<(), OwnershipError> {
+    let scan = LifetimeScan { facts };
+    // The entry starts every slot `Owned`: the checker guarantees definite
+    // assignment before use, so this never causes a false negative for
+    // tracking transfers, and avoids a spurious "uninitialized" lattice.
+    let entry = vec![Node::owned(); facts.names.len()];
+    let mut check = |state: &Vec<Node>, op: Ptr<Operation>| -> Result<(), OwnershipError> {
+        let Some(op_facts) = facts.ops.get(&op) else {
+            return Ok(());
+        };
+        check_uses(state, op_facts, facts)?;
+        if let Some(var) = op_facts.defines {
+            check_whole_destruction(&state[var as usize], var, facts)?;
+        }
+        Ok(())
+    };
+    let flow = walk_forward(ctx, &scan, entry, facts.entry, &mut check)?;
+    // A reference parameter is the caller's storage, so it holds a whole
+    // value again on each channel that leaves the function.
+    for (state, raising) in [
+        (&flow.normal, false),
+        (&flow.exits, false),
+        (&flow.raises, true),
+    ] {
+        for (var, node) in (0..).zip(state.iter().flatten()) {
+            let caller_storage =
+                facts.reference_parameters.contains(&var) || facts.caller_aliases.contains(&var);
+            if caller_storage {
+                check_reference_parameter_refilled(node, var, facts, raising)?;
+            }
+        }
+    }
+    // Every slot dies at the function's exit, on each channel that leaves
+    // it: a value that gets there with a field moved out cannot be
+    // destroyed as a whole.
+    for state in [&flow.normal, &flow.exits, &flow.raises]
+        .into_iter()
+        .flatten()
+    {
+        for (var, node) in (0..).zip(state) {
+            check_whole_destruction(node, var, facts)?;
+        }
+    }
+    Ok(())
+}
+
+/// Reject a module-scope store that refills a field maybe moved out, as
+/// MIR's `module_scope_maybe_moved_refill` does: no decided drop can
+/// destroy the old value, and module scope has no drop walk to destroy it
+/// on the paths that hold it. `facts` reads the body undeclared, its
+/// parameters initialized and every other slot not.
+pub(super) fn check_module_scope_refills(
+    ctx: &Context,
+    facts: &MoveFacts,
+) -> Result<(), OwnershipError> {
+    let scan = LifetimeScan { facts };
+    let entry: Vec<Node> = (0..facts.names.len())
+        .map(|var| {
+            if var < facts.params {
+                Node::owned()
+            } else {
+                Node::moved()
+            }
+        })
+        .collect();
+    let mut refill = None;
+    let mut observe = |state: &Vec<Node>, op: Ptr<Operation>| -> Result<(), OwnershipError> {
+        if refill.is_none()
+            && let Some(store) = facts.ops.get(&op).and_then(|op| op.refill.as_ref())
+        {
+            let node = &state[store.root as usize];
+            if node.read(&store.path).0 == Own::MaybeMoved
+                && node.base_at(&store.path).0 == Own::MaybeMoved
+            {
+                refill = Some(OwnershipError::ConditionallyMoved {
+                    var: place_display(&facts.names[store.root as usize], &store.path),
+                    span: store.span.clone(),
+                });
+            }
+        }
+        Ok(())
+    };
+    walk_forward(ctx, &scan, entry, facts.entry, &mut observe)?;
+    refill.map_or(Ok(()), Err)
+}
+
+/// The moves scan of one body: each slot's place tree, moved and
+/// redefined by the effects its facts record.
+struct LifetimeScan<'f> {
+    facts: &'f MoveFacts,
+}
+
+impl ForwardScan for LifetimeScan<'_> {
+    type State = Vec<Node>;
+
+    fn join(&self, state: &Vec<Node>, other: &Vec<Node>) -> Vec<Node> {
+        join_states(state, other)
+    }
+
+    fn transfer(&self, state: &mut Vec<Node>, op: Ptr<Operation>) {
+        match self.facts.ops.get(&op).and_then(|op| op.effect.as_ref()) {
+            Some(Effect::Move(var, path)) => state[*var as usize].do_move(path),
+            Some(Effect::Def(var, path)) => state[*var as usize].do_def(path),
+            None => {}
+        }
+    }
+}
+
+/// Check one op's uses against the current state, returning the first
+/// violation: a read or write through a moved place, then a use of a
+/// place beside a hole the same value carries. A further move of a
+/// sibling is not a use: it widens the hole, which the end-of-life check
+/// reports.
+fn check_uses(state: &[Node], op: &OpFacts, facts: &MoveFacts) -> Result<(), OwnershipError> {
+    for used in &op.uses {
+        let node = &state[used.root as usize];
+        let name = &facts.names[used.root as usize];
+        let (sev, blame) = match &used.touch {
+            Touch::Read => node.read(&used.path),
+            Touch::Write { parent } => node.base_at(parent),
+        };
+        if sev != Own::Owned {
+            let var = place_display(name, &blame);
+            let span = used.span.clone();
+            return Err(match sev {
+                Own::Moved => OwnershipError::UseAfterMove { var, span },
+                _ => OwnershipError::ConditionallyMoved { var, span },
+            });
+        }
+        if op.widens_hole {
+            continue;
+        }
+        let deinit = facts.deinit_parameters.contains(&used.root);
+        if let Some(hole) = node.disjoint_moved(&used.path, deinit) {
+            return Err(OwnershipError::ConsumedFieldUsedLater {
+                field: place_display(name, &hole),
+                var: name.clone(),
+                span: used.span.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Reject leaving the function with `var`, holding the caller's storage,
+/// or a field of it, transferred away and not written back.
+fn check_reference_parameter_refilled(
+    node: &Node,
+    var: VarId,
+    facts: &MoveFacts,
+    raising: bool,
+) -> Result<(), OwnershipError> {
+    let (own, path) = node.whole();
+    if own == Own::Owned {
+        return Ok(());
+    }
+    let var_name = place_display(&facts.names[var as usize], &path);
+    let span = partial_move_span(facts, var, &path);
+    Err(if raising {
+        OwnershipError::UseAfterMove {
+            var: var_name,
+            span,
+        }
+    } else {
+        OwnershipError::ReferenceParameterLeftUninitialized {
+            var: var_name,
+            span,
+        }
+    })
+}
+
+/// Reject a whole destruction or redefinition of `var` while a field of
+/// it (or, for a `deinit` parameter, a field of one of its direct fields)
+/// is moved out and not reinitialized.
+fn check_whole_destruction(
+    node: &Node,
+    var: VarId,
+    facts: &MoveFacts,
+) -> Result<(), OwnershipError> {
+    let hole = if facts.deinit_parameters.contains(&var) {
+        node.direct_field_hole()
+    } else {
+        node.field_hole()
+    };
+    hole.map_or(Ok(()), |path| {
+        Err(OwnershipError::FieldDestroyedOutOfTheMiddle {
+            field: place_display(&facts.names[var as usize], &path),
+            span: partial_move_span(facts, var, &path),
+        })
+    })
+}
+
+/// The source span of the transfer that moved `path` out of `var`: the
+/// blamed hole's own `^`, the first in MIR's order.
+fn partial_move_span(facts: &MoveFacts, var: VarId, path: &[Key]) -> SourceSpan {
+    facts
+        .consumers
+        .iter()
+        .find(|(root, moved, _)| *root == var && moved == path)
+        .map_or_else(
+            || SourceSpan::new(None, (0, 0)),
+            |(_, _, span)| span.clone(),
+        )
+}

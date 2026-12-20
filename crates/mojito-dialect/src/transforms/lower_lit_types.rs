@@ -61,9 +61,7 @@
 use std::collections::{HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
-use pliron::builtin::op_interfaces::{
-    IsTerminatorInterface, OneResultInterface, SingleBlockRegionInterface,
-};
+use pliron::builtin::op_interfaces::{IsTerminatorInterface, SingleBlockRegionInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
@@ -78,34 +76,29 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_ast::ast::ArgConvention;
 use mojito_mir::mir::{
     Const, MirDeclarations, MirPlace, ParameterBinding, addressed_operand, entry_parameter_ty,
-    parameter_bindings_of, passes_receiver, place_holds_reference,
+    parameter_bindings_of, place_holds_reference,
 };
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
 
-use crate::export::{chain_place, mir_ordered_ops, value_register};
+use crate::export::{chain_place, mir_ordered_ops, slot_values, value_register};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp};
 use crate::import::pointer_conversion;
-use crate::kgen::call::{
-    CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface,
-};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::constant::{ParamConstantOp, import_constant};
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature, function_type};
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::TryOp;
-use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
+use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use crate::location::{uniqued, uniqued_copy, without_origin};
-use crate::mojito::call::{
-    ATTR_KEY_MOJITO_CAPTURES, CallMethodOp, OptionalConvention, captures, name_of,
-};
+use crate::mojito::call::{ATTR_KEY_MOJITO_CAPTURES, CallMethodOp, captures, name_of};
 use crate::mojito::lifecycle::{
     DestroyOp, DropRegOp, PointerDestroyOp, ValueCopyOp, ValueMoveOp, destructor, lowered_generator,
 };
-use crate::mojito::memory::{PointerConvertOp, passes_address_at};
+use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, PayloadVar, PlaceAttr, RefMakeOp, SlotsAttr, VarDeclareOp, VarUseAttr,
     carried_place, is_place_step,
@@ -122,7 +115,7 @@ use crate::pop::memory::{
 use crate::rewriter::{
     PatternRewriter, arguments, named_register_bound, nested_ops, operands, remove_arguments,
 };
-use crate::transforms::callees::{Callees, declared_signature};
+use crate::transforms::callees::{Callees, declared_signature, deinit_receiver, passed_by_address};
 use crate::transforms::lower_lit_ops::{erase_dead_steps, lower_consumes};
 use crate::transforms::spliced_lifecycles::{forward_trivial_copies_and_moves, pass_result_slots};
 use crate::transforms::trivial_types::TrivialTypes;
@@ -487,24 +480,14 @@ fn collect_slots(
         .deref(ctx)
         .attributes
         .get::<SlotsAttr>(&ATTR_KEY_MOJITO_SLOTS)
-        .map_or_else(Vec::new, |slots| slots.0.clone());
-    let mut slots = Vec::new();
-    for (var, argument) in params.into_iter().zip(arguments(ctx, block)) {
-        slots.push(slot(argument, var, true)?);
-    }
-    for op in block.deref(ctx).iter(ctx).collect::<Vec<_>>() {
-        let Some(decl) = Operation::get_op::<VarDeclOp>(op, ctx) else {
-            continue;
-        };
-        let Some(var) = decl.var(ctx) else {
-            return input_err!(
-                op.deref(ctx).loc(),
-                "a `lit.var_decl` carries its `mojito.var`"
-            );
-        };
-        slots.push(slot(decl.get_result(ctx), var.0, false)?);
-    }
-    Ok(slots)
+        .cloned()
+        .unwrap_or_else(|| SlotsAttr(Vec::new()));
+    let symbol = Signature::of(ctx, function)?.symbol;
+    slot_values(ctx, block, &params, &symbol)?
+        .into_iter()
+        .enumerate()
+        .map(|(var, (value, payload))| slot(value, payload, var < params.0.len()))
+        .collect()
 }
 
 /// Where each slot of `function` is allocated, as MIR's `declared_here`
@@ -998,7 +981,7 @@ impl Walk<'_, '_> {
     ) -> Result<HashMap<Ptr<Operation>, usize>> {
         let mut ends = HashMap::new();
         for op in nested_ops(ctx, function) {
-            let Some(receiver) = self.deinit_receiver(ctx, op) else {
+            let Some(receiver) = deinit_receiver(ctx, op, self.declarations) else {
                 continue;
             };
             let Some(make) = receiver
@@ -1007,7 +990,7 @@ impl Walk<'_, '_> {
             else {
                 continue;
             };
-            if !self.passed_by_address(ctx, receiver)? {
+            if !passed_by_address(ctx, receiver, self.types, &self.rewriter.adaptor)? {
                 continue;
             }
             let place = self.mir_place(ctx, make, make.deref(ctx).get_operand(0))?;
@@ -1016,57 +999,6 @@ impl Walk<'_, '_> {
             }
         }
         Ok(ends)
-    }
-
-    /// The `deinit` receiver `op` passes, upstream's `DeinitMem` operand:
-    /// a `mojito.call_method`'s or `kgen.call_param`'s receiver when its
-    /// callee's receiver convention is `deinit`, or the first argument of
-    /// a `kgen.call` of a function its declaration says takes a `deinit`
-    /// receiver.
-    fn deinit_receiver(&self, ctx: &Context, op: Ptr<Operation>) -> Option<Value> {
-        let deinit = |convention: &OptionalConvention| {
-            matches!(convention.export(), Ok(Some(ArgConvention::Deinit)))
-        };
-        let receiver = || op.deref(ctx).operands().next();
-        if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
-            return call
-                .gap(ctx)
-                .filter(|gap| deinit(&gap.receiver_convention))
-                .and_then(|_| receiver());
-        }
-        if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
-            return call
-                .gap(ctx)
-                .filter(|gap| gap.receiver && deinit(&gap.receiver_convention))
-                .and_then(|_| receiver());
-        }
-        let call = Operation::get_op::<CallOp>(op, ctx)?;
-        let declaration = self.declarations.function(&call.callee(ctx)?.symbol)?;
-        (passes_receiver(declaration)
-            && declaration.receiver_convention == Some(ArgConvention::Deinit))
-        .then(|| call.arguments(ctx).first().copied())
-        .flatten()
-    }
-
-    /// Whether the calls reading `value` pass it by address, as MIR's
-    /// `addressed_registers_in` reads its register: some call reads it,
-    /// and each passes the address of the value its parameter takes.
-    fn passed_by_address(&self, ctx: &Context, value: Value) -> Result<bool> {
-        let ty = self.types.export(ctx, value.get_type(ctx))?;
-        let mut called = false;
-        for using in value.uses(ctx) {
-            let op = using.user_op();
-            let dynamic = Operation::get_op_dyn(op, ctx);
-            if op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()).is_none() {
-                continue;
-            }
-            called = true;
-            let index = using.find_index(ctx);
-            if !passes_address_at(ctx, op, index, &ty, &self.rewriter.adaptor) {
-                return Ok(false);
-            }
-        }
-        Ok(called)
     }
 
     /// Bitcast the address of each `pop.load` and `pop.store` made for

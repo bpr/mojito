@@ -75,6 +75,27 @@ pub fn check_ownership_checked(
 /// into one reads its reference-parameter mask from the package's function
 /// table.
 pub fn check_ownership_program(prog: &MirProgram) -> Result<(), OwnershipError> {
+    check_ownership_program_with(prog, None)
+}
+
+/// The check of one function's initialization and moves, by its name.
+///
+/// It is the half of upstream's `CheckLifetimes` the dialects' port runs
+/// (`mojito_dialect::transforms::check_lifetimes`), the module-scope refill
+/// check of `__toplevel__` included.
+pub type MovesCheck<'a> = &'a mut dyn FnMut(&str) -> Result<(), OwnershipError>;
+
+/// [`check_ownership_program`], with each function's moves checked by
+/// `moves` when one is given, before MIR's scan checks its interior
+/// origins and its loans; MIR's own moves check otherwise.
+///
+/// # Errors
+///
+/// The first violation, function by function in program order.
+pub fn check_ownership_program_with(
+    prog: &MirProgram,
+    mut moves: Option<MovesCheck<'_>>,
+) -> Result<(), OwnershipError> {
     let MirProgram {
         functions,
         declarations,
@@ -100,9 +121,15 @@ pub fn check_ownership_program(prog: &MirProgram) -> Result<(), OwnershipError> 
     for (name, f) in functions {
         {
             let _lifetimes = timing::span("lifetimes");
-            analyze_lifetimes(f, declarations.signature(name), declarations)?;
-            if name == "__toplevel__" {
-                module_scope_maybe_moved_refill(f, declarations)?;
+            let signature = declarations.signature(name);
+            if let Some(moves) = moves.as_deref_mut() {
+                moves(name)?;
+                analyze_interior(f, signature, declarations)?;
+            } else {
+                analyze_lifetimes(f, signature, declarations)?;
+                if name == "__toplevel__" {
+                    module_scope_maybe_moved_refill(f, declarations)?;
+                }
             }
         }
         {

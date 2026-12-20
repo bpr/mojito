@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The check of initialization and moves has a port to the dialects,
+  upstream's `CheckLifetimes` over the `kgen.generator` module the
+  parametric import makes: its forward region walk, and its scan of each
+  slot's moved and initialized parts, with MIR's words at MIR's spans.
+  `MOJITO_OWNERSHIP_DIALECTS=1` runs it in place of MIR's, which stays the
+  default and the oracle; the interior-origin and loan checks still run on
+  MIR (R3270).
 - `exec` and `opt` now lower an artifact's unlowered bodies with the
   dialects' `lower-lit`, as a compile's seams do, importing the whole
   artifact keeping its slots; MIR's copy is left only as the dialects'

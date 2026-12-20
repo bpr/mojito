@@ -720,6 +720,11 @@ pub struct Compiler {
     /// elaborator. `None` defers to the `MOJITO_PRE_ELABORATION`
     /// environment variable (`0` disables).
     pre_elaboration: Option<bool>,
+    /// Check each function's initialization and moves on the dialects
+    /// (`dialect::transforms::check_lifetimes`) instead of on MIR. `None`
+    /// defers to the `MOJITO_OWNERSHIP_DIALECTS` environment variable (`1`
+    /// enables).
+    ownership_on_dialects: Option<bool>,
     /// The functions the compilation exports by name beside its entry
     /// roots, which `eliminate-dead-symbols` keeps, as upstream keeps its
     /// `export` symbols: a native entry a caller compiles from
@@ -781,6 +786,7 @@ impl Compiler {
             body_fact_reuse: None,
             std_package: None,
             pre_elaboration: None,
+            ownership_on_dialects: None,
             exports: Vec::new(),
             target: crate::native::target::NativeTarget::host(),
             defines: CompileTimeDefines::default(),
@@ -831,6 +837,14 @@ impl Compiler {
     #[must_use]
     pub const fn with_pre_elaboration(mut self, run: bool) -> Self {
         self.pre_elaboration = Some(run);
+        self
+    }
+    /// Check initialization and moves on the dialects, or on MIR, whatever
+    /// the environment says; the interior-origin and loan checks run on MIR
+    /// either way.
+    #[must_use]
+    pub const fn with_ownership_on_dialects(mut self, dialects: bool) -> Self {
+        self.ownership_on_dialects = Some(dialects);
         self
     }
     /// Export the functions `names` beside the entry roots, so the
@@ -956,6 +970,13 @@ impl Compiler {
         })
     }
 
+    /// Whether initialization and moves are checked on the dialects.
+    fn ownership_on_dialects(&self) -> bool {
+        self.ownership_on_dialects.unwrap_or_else(|| {
+            std::env::var_os("MOJITO_OWNERSHIP_DIALECTS").is_some_and(|value| value == "1")
+        })
+    }
+
     /// Link with `link` and compile the result, importing the bundled
     /// library's package when there is one, so the link reads each library
     /// module from its record, as upstream's importer reads `std.mojoc`: a
@@ -1030,7 +1051,11 @@ impl Compiler {
         }
         {
             let _ownership = timing::span("ownership");
-            crate::analysis::check_ownership_program(&mir).map_err(CompilerError::Ownership)?;
+            if self.ownership_on_dialects() {
+                check_ownership_on_dialects(&mir)?;
+            } else {
+                crate::analysis::check_ownership_program(&mir).map_err(CompilerError::Ownership)?;
+            }
         }
         Ok(CompiledProgram {
             checked,
@@ -1284,6 +1309,46 @@ fn exported(
         compile_time_output: elaborated.compile_time_output,
         compile_time_stderr: elaborated.compile_time_stderr,
     })
+}
+
+/// Check `mir`'s ownership with each function's initialization and moves
+/// checked on the dialects, over the module the parametric import makes
+/// of it ([`crate::dialect::transforms::check_lifetimes`]), and its
+/// interior origins and loans on MIR.
+fn check_ownership_on_dialects(mir: &crate::mir::MirProgram) -> Result<(), CompilerError> {
+    use crate::dialect::kgen::ops::Signature;
+    use crate::dialect::transforms::check_lifetimes::LifetimeCheck;
+    use crate::dialect::transforms::lower_lit_types::module_functions;
+    let ctx = &mut crate::dialect::pliron::context::Context::new();
+    let refused = |ctx: &crate::dialect::pliron::context::Context,
+                   error: crate::dialect::pliron::result::Error| {
+        format!("the check of moves refused: {}", error.disp(ctx))
+    };
+    crate::dialect::register(ctx)
+        .map_err(|error| CompilerError::Verify(vec![refused(ctx, error)]))?;
+    let module = {
+        let _import = timing::span("import");
+        crate::dialect::import::import_parametric_program(ctx, mir, &|_| None)
+            .map_err(|error| CompilerError::Verify(vec![refused(ctx, error)]))?
+    };
+    let ctx = &*ctx;
+    let generators: std::collections::HashMap<String, _> = module_functions(ctx, module)
+        .into_iter()
+        .filter_map(|function| Some((Signature::of(ctx, function).ok()?.symbol, function)))
+        .collect();
+    let check = LifetimeCheck::new(&mir.declarations);
+    let mut moves = |name: &str| -> Result<(), OwnershipError> {
+        let Some(&function) = generators.get(name) else {
+            return Err(OwnershipError::InvalidInput(format!(
+                "the check of moves found no generator for `{name}`"
+            )));
+        };
+        check
+            .check_function(ctx, function)
+            .unwrap_or_else(|error| Err(OwnershipError::InvalidInput(refused(ctx, error))))
+    };
+    crate::analysis::check_ownership_program_with(mir, Some(&mut moves))
+        .map_err(CompilerError::Ownership)
 }
 
 /// The refusal of `construct`, which no function names.

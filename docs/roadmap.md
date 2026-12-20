@@ -1246,23 +1246,19 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3270 The check of initialization and moves walks MIR**
-
-  Slice W3.7 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `region_walk.rs` and `moves.rs`
-    (`crates/mojito-analysis/src/analysis`), the first half of upstream's
-    `CheckLifetimes`.
-  - The language's rules stay in this analysis, never in an op's verifier.
-  - Done when the `assets/ownership_error` fixtures it owns report the same
-    words at the same locations.
-  - Depends on R3266 (W3.3).
-  - Model: Fable, Planned.
-
 - [ ] **R3271 The check of loans of places walks MIR**
 
   Slice W3.8 of `docs/pliron-backend-pivot-plan.md`.
   - Port `loans.rs` (`crates/mojito-analysis/src/analysis`): reaching loans,
     overlap, and access checks.
+  - Port the backward walk (`walk_backward`, `BackwardScan`,
+    `BackwardRecorder`) into
+    `crates/mojito-dialect/src/transforms/check_lifetimes/region_walk.rs`
+    beside the forward one W3.7 landed; `ReferenceLiveness` is its first
+    user.
+  - Run it behind the same switch as W3.7's check of moves
+    (`Compiler::with_ownership_on_dialects`), composed in
+    `analysis::check_ownership_program_with`.
   - Done when the `assets/ownership_error` fixtures it owns report the same
     words at the same locations.
   - Depends on R3270 (W3.7).
@@ -1275,6 +1271,14 @@ track.
   - Port `register_loans.rs` and `interior.rs`
     (`crates/mojito-analysis/src/analysis`), with `register_ends.rs`
     (`crates/mojito-mir/src/mir`).
+  - The interior state joins the dialects' `LifetimeScan`
+    (`check_lifetimes/moves.rs`), one walk as upstream's
+    `TrackedAndInteriorLiveness`; delete MIR's `Checks` split and
+    `analyze_interior`.
+  - Probe: `destructure_starred_source_moved` and
+    `list_element_view_used_after_list_moved` report "use of uninitialized
+    value" from the interior check's `root_moved` path, so they are this
+    slice's, not W3.7's.
   - Done when every `assets/ownership_error` fixture reports the same words
     at the same locations and every `assets/ownership_ok` one passes.
   - Depends on R3271 (W3.8).
@@ -1314,6 +1318,8 @@ track.
   - Delete the MIR analyses. `crates/mojito-analysis` then holds nothing, so
     delete the crate.
   - Update the crate list in `AGENTS.md` and `docs/architecture.md`.
+  - Remove `Compiler::with_ownership_on_dialects` and
+    `MOJITO_OWNERSHIP_DIALECTS`: the dialects' check is the only one.
   - Done when nothing analyzes MIR and the whole ownership corpus agrees.
   - Depends on R3269 (W3.6), R3371 (W3.6b), R3272 (W3.9), R3274 (W3.11),
     R3367, R3372.

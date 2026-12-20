@@ -4,347 +4,11 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+pub(super) use mojito_mir::mir::move_lattice::{
+    Key, Node, Own, field_needs_drop, join_states, may_alias_owned_storage, place_display,
+    place_path,
+};
 use mojito_mir::mir::{OperandAddresses, Signature, operand_addresses};
-
-/// A place's move/init state. A three-point lattice ordered by how "moved" a
-/// place might be; the merge of disagreeing paths is `MaybeMoved`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Own {
-    /// Initialized and not transferred — safe to use.
-    Owned,
-    /// Transferred (`^`) on every path to here — using it is a use-after-move.
-    Moved,
-    /// Transferred on some paths but not others — using it is a conditional move.
-    MaybeMoved,
-}
-
-/// The dataflow join (least upper bound): equal states are preserved; any
-/// disagreement between `Owned` and `Moved`, or anything involving `MaybeMoved`,
-/// becomes `MaybeMoved`.
-pub(super) const fn join(a: Own, b: Own) -> Own {
-    match (a, b) {
-        (Own::Owned, Own::Owned) => Own::Owned,
-        (Own::Moved, Own::Moved) => Own::Moved,
-        _ => Own::MaybeMoved,
-    }
-}
-
-/// A total order on the lattice: `Moved(2) > MaybeMoved(1) > Owned(0)`.
-pub(super) const fn severity(o: Own) -> u8 {
-    match o {
-        Own::Owned => 0,
-        Own::MaybeMoved => 1,
-        Own::Moved => 2,
-    }
-}
-
-// --- Place-tree ownership lattice (field-sensitive partial moves) -----------
-
-/// One projection step in a place path. Dynamic indices collapse to a wildcard
-/// (`Index`) and overlap every constant index. Constant indices exist only for
-/// compiler-private heterogeneous Tuple storage, where they let independently
-/// owned elements retain distinct move state.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(super) enum Key {
-    Field(String),
-    Index,
-    ConstIndex(usize),
-    /// A variant payload, by its known alternative; `None` is a template's
-    /// symbolic alternative, which may fold to any position.
-    Variant(Option<usize>),
-    /// A template's field at a symbolic index ([`Proj::FieldAt`]), which
-    /// may fold to any field.
-    FieldAt,
-}
-
-pub(super) fn keys_overlap(left: &Key, right: &Key) -> bool {
-    left == right
-        || matches!(
-            (left, right),
-            (Key::Index, Key::ConstIndex(_))
-                | (Key::ConstIndex(_), Key::Index)
-                | (Key::Variant(None), Key::Variant(_))
-                | (Key::Variant(_), Key::Variant(None))
-                | (Key::FieldAt, Key::Field(_))
-                | (Key::Field(_), Key::FieldAt)
-        )
-}
-
-/// Map a MIR place's projection chain to a path of lattice keys.
-pub(super) fn place_path(place: &MirPlace) -> Vec<Key> {
-    place
-        .proj
-        .iter()
-        .filter_map(|p| match p {
-            Proj::Field(f) => Some(Key::Field(f.clone())),
-            Proj::Index(_) => Some(Key::Index),
-            Proj::ConstIndex(index) => Some(Key::ConstIndex(*index)),
-            Proj::Variant(index) => Some(Key::Variant(index.known())),
-            Proj::FieldAt(_) => Some(Key::FieldAt),
-            Proj::Rebind => None,
-        })
-        .collect()
-}
-
-/// A human-readable place name (`p`, `p.a`, `p.items[…]`) for diagnostics,
-/// a binding's slot named by the binding's source spelling. A slot holding
-/// an expression's temporary (a call result, a materialized register value)
-/// is named as upstream names it, `(expression temporary)`.
-pub(super) fn place_display(root: &str, path: &[Key]) -> String {
-    let mut s = if root.starts_with(mojito_mir::mir::CALL_RESULT_SLOT) || root.starts_with("$mat_r")
-    {
-        "(expression temporary)".to_string()
-    } else {
-        mojito_mir::mir::binding_slot_spelling(root).to_string()
-    };
-    for k in path {
-        match k {
-            Key::Field(f) => {
-                s.push('.');
-                s.push_str(f);
-            }
-            Key::Index => s.push_str("[…]"),
-            Key::ConstIndex(index) => {
-                s.push('[');
-                s.push_str(&index.to_string());
-                s.push(']');
-            }
-            Key::Variant(index) => {
-                s.push_str("[alternative#");
-                s.push_str(&index.map_or_else(|| "?".to_string(), |index| index.to_string()));
-                s.push(']');
-            }
-            Key::FieldAt => s.push_str(".<field#?>"),
-        }
-    }
-    s
-}
-
-/// The move/init state of a place *and everything under it*, as a tree. `base`
-/// is the state of this node's own value and of any child not present in
-/// `children`; `children` refine specific sub-places (fields / the wildcard
-/// index). A partial move is `base = Owned` with a `Moved` child. Invariant: a
-/// `base == Moved` node has no children (moving the whole clears sub-state); a
-/// control-flow join may produce `base == MaybeMoved` with children.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(super) struct Node {
-    base: Own,
-    children: BTreeMap<Key, Self>,
-}
-
-impl Node {
-    pub(super) const fn owned() -> Self {
-        Self {
-            base: Own::Owned,
-            children: BTreeMap::new(),
-        }
-    }
-
-    /// An uninitialized place: one not yet defined, or wholly moved out.
-    pub(super) const fn moved() -> Self {
-        Self {
-            base: Own::Moved,
-            children: BTreeMap::new(),
-        }
-    }
-
-    /// A value whose storage exists but whose named fields are all
-    /// uninitialized, as an initializer's `out self` receiver enters its body.
-    pub(super) fn with_uninitialized_fields(fields: impl IntoIterator<Item = String>) -> Self {
-        Self {
-            base: Own::Owned,
-            children: fields
-                .into_iter()
-                .map(|field| (Key::Field(field), Self::moved()))
-                .collect(),
-        }
-    }
-
-    /// Severity of *reading the whole subtree* at this node, paired with the
-    /// relative path of the worst offender (for a precise diagnostic): the worst
-    /// of its own base (path `[]`) and every descendant's whole severity — a
-    /// moved child taints a whole read of the parent, and is named as the blame.
-    pub(super) fn whole(&self) -> (Own, Vec<Key>) {
-        let mut worst = (self.base, Vec::new());
-        for (k, c) in &self.children {
-            let (sev, sub) = c.whole();
-            if severity(sev) > severity(worst.0) {
-                let mut full = vec![k.clone()];
-                full.extend(sub);
-                worst = (sev, full);
-            }
-        }
-        worst
-    }
-
-    /// The state of *reading* the place reached by `path` (its whole subtree),
-    /// combined with any moved ancestor passed through along the way. Returns the
-    /// severity and the blamed sub-path: a moved *ancestor* blames the ancestor,
-    /// a moved *descendant* of a whole read blames the descendant.
-    pub(super) fn read(&self, path: &[Key]) -> (Own, Vec<Key>) {
-        match path.split_first() {
-            None => self.whole(),
-            // A moved ancestor on the way down blames the ancestor itself.
-            Some(_) if self.base != Own::Owned => (self.base, Vec::new()),
-            Some((key, rest)) => {
-                let mut worst = (Own::Owned, Vec::new());
-                for (candidate, child) in self
-                    .children
-                    .iter()
-                    .filter(|(candidate, _)| keys_overlap(key, candidate))
-                {
-                    let (sev, subpath) = child.read(rest);
-                    if severity(sev) > severity(worst.0) {
-                        let mut full = vec![candidate.clone()];
-                        full.extend(subpath);
-                        worst = (sev, full);
-                    }
-                }
-                worst
-            }
-        }
-    }
-
-    /// The base state of the *node itself* reached by `path` — only ancestor
-    /// bases matter, not sibling/descendant moves. Used to check a field write,
-    /// whose parent must merely be initialized (not wholly moved), so writing
-    /// `p.a` is legal even when the sibling `p.b` has been moved out. Blames the
-    /// nearest moved ancestor.
-    pub(super) fn base_at(&self, path: &[Key]) -> (Own, Vec<Key>) {
-        match path.split_first() {
-            None => (self.base, Vec::new()),
-            Some((_, _)) if self.base != Own::Owned => (self.base, Vec::new()),
-            Some((key, rest)) => {
-                let mut worst = (Own::Owned, Vec::new());
-                for (candidate, child) in self
-                    .children
-                    .iter()
-                    .filter(|(candidate, _)| keys_overlap(key, candidate))
-                {
-                    let (sev, subpath) = child.base_at(rest);
-                    if severity(sev) > severity(worst.0) {
-                        let mut full = vec![candidate.clone()];
-                        full.extend(subpath);
-                        worst = (sev, full);
-                    }
-                }
-                worst
-            }
-        }
-    }
-
-    /// The first field-only sub-place below this node whose value is moved
-    /// (or maybe moved) while the node's own value is not: the hole that a
-    /// whole destruction or redefinition of this value would trip over.
-    /// Sub-places below an index, alternative, or payload key are
-    /// compiler-private storage and are not holes.
-    pub(super) fn field_hole(&self) -> Option<Vec<Key>> {
-        self.moved_below(self.base, None)
-    }
-
-    /// A moved field-only sub-place disjoint from the place at `path`: at
-    /// every node along the path, a field child off the path that is more
-    /// moved than that node. `skip_root` leaves the node itself out, for a
-    /// `deinit` receiver whose direct fields are independent values.
-    pub(super) fn disjoint_moved(&self, path: &[Key], skip_root: bool) -> Option<Vec<Key>> {
-        let (next, rest) = path.split_first()?;
-        if !skip_root && let Some(hole) = self.moved_below(self.base, Some(next)) {
-            return Some(hole);
-        }
-        let child = self.children.get(next)?;
-        child.disjoint_moved(rest, false).map(|sub| {
-            let mut full = vec![next.clone()];
-            full.extend(sub);
-            full
-        })
-    }
-
-    /// Mark the place at `path` as wholly moved (clearing its sub-state).
-    pub(super) fn do_move(&mut self, path: &[Key]) {
-        match path.split_first() {
-            None => {
-                *self = Self {
-                    base: Own::Moved,
-                    children: BTreeMap::new(),
-                }
-            }
-            Some((k, rest)) => {
-                let base = self.base;
-                self.children
-                    .entry(k.clone())
-                    .or_insert_with(|| Self {
-                        base,
-                        children: BTreeMap::new(),
-                    })
-                    .do_move(rest);
-            }
-        }
-    }
-
-    /// Re-initialize the place at `path` to `Owned` (a def / field store).
-    pub(super) fn do_def(&mut self, path: &[Key]) {
-        match path.split_first() {
-            None => *self = Self::owned(),
-            Some((k, rest)) => {
-                // Reinitializing a field of a wholly-moved value is itself invalid
-                // (caught as a write through a moved parent); don't corrupt state.
-                if self.base == Own::Moved {
-                    return;
-                }
-                let base = self.base;
-                self.children
-                    .entry(k.clone())
-                    .or_insert_with(|| Self {
-                        base,
-                        children: BTreeMap::new(),
-                    })
-                    .do_def(rest);
-            }
-        }
-    }
-
-    /// The first field child (other than one overlapping `skip`) moved beyond
-    /// `base`, or such a hole deeper under an intact field child.
-    fn moved_below(&self, base: Own, skip: Option<&Key>) -> Option<Vec<Key>> {
-        self.children
-            .iter()
-            .filter(|(key, _)| {
-                matches!(key, Key::Field(_)) && !skip.is_some_and(|skip| keys_overlap(key, skip))
-            })
-            .find_map(|(key, child)| {
-                let sub = if severity(child.base) > severity(base) {
-                    Vec::new()
-                } else {
-                    child.moved_below(child.base, None)?
-                };
-                let mut full = vec![key.clone()];
-                full.extend(sub);
-                Some(full)
-            })
-    }
-}
-
-/// Join two place-trees at a control-flow merge (a per-node dataflow lub). A key
-/// present on only one side inherits that side's `base` for the missing child.
-pub(super) fn join_node(a: &Node, b: &Node) -> Node {
-    let base = join(a.base, b.base);
-    let mut children = BTreeMap::new();
-    let mut keys: Vec<&Key> = a.children.keys().chain(b.children.keys()).collect();
-    keys.sort_unstable();
-    keys.dedup();
-    for k in keys {
-        let ca = a.children.get(k).cloned().unwrap_or(Node {
-            base: a.base,
-            children: BTreeMap::new(),
-        });
-        let cb = b.children.get(k).cloned().unwrap_or(Node {
-            base: b.base,
-            children: BTreeMap::new(),
-        });
-        children.insert(k.clone(), join_node(&ca, &cb));
-    }
-    Node { base, children }
-}
 
 /// The per-function facts the move walk reads beside the instructions.
 pub(super) struct MoveContext {
@@ -566,11 +230,6 @@ pub(super) fn apply_effects(state: &mut [Node], i: &MirInstr, context: &MoveCont
     }
 }
 
-/// Join two per-variable place-tree states (control-flow merge).
-pub(super) fn join_states(a: &[Node], b: &[Node]) -> Vec<Node> {
-    a.iter().zip(b).map(|(x, y)| join_node(x, y)).collect()
-}
-
 /// Scan one function body's lifetimes as upstream's `UninitializedValueScan`
 /// scans them, carrying `TrackedAndInteriorLiveness`: each variable's
 /// move/init place-tree and the interior-origin generations its references
@@ -602,66 +261,18 @@ pub(super) fn analyze_lifetimes(
     signature: Signature,
     declarations: &MirDeclarations,
 ) -> Result<(), OwnershipError> {
-    let scan = LifetimeScan {
-        f,
-        context: move_context(f, signature, declarations),
-        interior: collect_interior_generations(&f.body),
-    };
-    // The entry starts every variable `Owned` — the checker guarantees definite
-    // assignment before use, so this never causes a false negative for our
-    // purpose (tracking transfers) and avoids a spurious "uninitialized" lattice.
-    let entry = LifetimeState {
-        moves: vec![Node::owned(); f.n_vars],
-        interior: InteriorState::default(),
-    };
-    let mut check = |state: &LifetimeState, instr: &MirInstr| -> Result<(), OwnershipError> {
-        check_instruction_uses(&state.moves, instr, f, &scan.context)?;
-        if let MirInstr::DefVar { var, .. } = instr {
-            check_whole_destruction(&state.moves[*var as usize], *var, f, &scan.context)?;
-        }
-        if !scan.interior.is_empty() {
-            check_interior_instruction_uses(
-                &state.interior,
-                instr,
-                f,
-                (&scan.context.addresses, &scan.context.made_refs),
-            )?;
-        }
-        Ok(())
-    };
-    let flow = walk_forward(&scan, entry, &f.body, &mut check)?;
-    // A reference parameter is the caller's storage, so it holds a whole
-    // value again on each channel that leaves the function.
-    for (state, raising) in [
-        (&flow.normal, false),
-        (&flow.exits, false),
-        (&flow.raises, true),
-    ] {
-        for (var, node) in (0..).zip(state.iter().flat_map(|state| &state.moves)) {
-            let caller_storage = scan.context.reference_parameters.contains(&var)
-                || scan.context.caller_aliases.contains(&var);
-            check_reference_parameter_refilled(
-                node,
-                var,
-                f,
-                &scan.context.addresses,
-                raising,
-                caller_storage,
-            )?;
-        }
-    }
-    // Every variable dies at the function's exit, on each channel that
-    // leaves it: a value that gets there with a field moved out cannot be
-    // destroyed as a whole.
-    for state in [&flow.normal, &flow.exits, &flow.raises]
-        .into_iter()
-        .flatten()
-    {
-        for (var, node) in (0..).zip(&state.moves) {
-            check_whole_destruction(node, var, f, &scan.context)?;
-        }
-    }
-    Ok(())
+    scan_lifetimes(f, signature, declarations, Checks::All)
+}
+
+/// [`analyze_lifetimes`]' interior half alone, for a function whose moves
+/// the dialects' port of the scan checked
+/// (`mojito_dialect::transforms::check_lifetimes`).
+pub(super) fn analyze_interior(
+    f: &MirFunction,
+    signature: Signature,
+    declarations: &MirDeclarations,
+) -> Result<(), OwnershipError> {
+    scan_lifetimes(f, signature, declarations, Checks::Interior)
 }
 
 /// Replay one function body's move states from `entry`, handing `observer`
@@ -697,6 +308,90 @@ pub(super) fn use_span(f: &MirFunction, reg: Reg) -> mojito_common::token::Sourc
         || mojito_common::token::SourceSpan::new(None, (0, 0)),
         |(span, _)| span.clone(),
     )
+}
+
+/// Which of the lifetime scan's checks a walk reports.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checks {
+    /// The move checks and the interior check.
+    All,
+    /// The interior check alone.
+    Interior,
+}
+
+/// The lifetime scan of [`analyze_lifetimes`], reporting `checks`.
+fn scan_lifetimes(
+    f: &MirFunction,
+    signature: Signature,
+    declarations: &MirDeclarations,
+    checks: Checks,
+) -> Result<(), OwnershipError> {
+    let moves = checks == Checks::All;
+    let scan = LifetimeScan {
+        f,
+        context: move_context(f, signature, declarations),
+        interior: collect_interior_generations(&f.body),
+    };
+    // The entry starts every variable `Owned` — the checker guarantees definite
+    // assignment before use, so this never causes a false negative for our
+    // purpose (tracking transfers) and avoids a spurious "uninitialized" lattice.
+    let entry = LifetimeState {
+        moves: vec![Node::owned(); f.n_vars],
+        interior: InteriorState::default(),
+    };
+    let mut check = |state: &LifetimeState, instr: &MirInstr| -> Result<(), OwnershipError> {
+        if moves {
+            check_instruction_uses(&state.moves, instr, f, &scan.context)?;
+            if let MirInstr::DefVar { var, .. } = instr {
+                check_whole_destruction(&state.moves[*var as usize], *var, f, &scan.context)?;
+            }
+        }
+        if !scan.interior.is_empty() {
+            check_interior_instruction_uses(
+                &state.interior,
+                instr,
+                f,
+                (&scan.context.addresses, &scan.context.made_refs),
+            )?;
+        }
+        Ok(())
+    };
+    let flow = walk_forward(&scan, entry, &f.body, &mut check)?;
+    if !moves {
+        return Ok(());
+    }
+    // A reference parameter is the caller's storage, so it holds a whole
+    // value again on each channel that leaves the function.
+    for (state, raising) in [
+        (&flow.normal, false),
+        (&flow.exits, false),
+        (&flow.raises, true),
+    ] {
+        for (var, node) in (0..).zip(state.iter().flat_map(|state| &state.moves)) {
+            let caller_storage = scan.context.reference_parameters.contains(&var)
+                || scan.context.caller_aliases.contains(&var);
+            check_reference_parameter_refilled(
+                node,
+                var,
+                f,
+                &scan.context.addresses,
+                raising,
+                caller_storage,
+            )?;
+        }
+    }
+    // Every variable dies at the function's exit, on each channel that
+    // leaves it: a value that gets there with a field moved out cannot be
+    // destroyed as a whole.
+    for state in [&flow.normal, &flow.exits, &flow.raises]
+        .into_iter()
+        .flatten()
+    {
+        for (var, node) in (0..).zip(&state.moves) {
+            check_whole_destruction(node, var, f, &scan.context)?;
+        }
+    }
+    Ok(())
 }
 
 /// The state one program point carries in the lifetime scan.
@@ -958,13 +653,7 @@ fn check_whole_destruction(
 ) -> Result<(), OwnershipError> {
     let addresses = &context.addresses;
     let hole = if context.deinit_parameters.contains(&var) {
-        node.children.iter().find_map(|(key, child)| {
-            child.field_hole().map(|sub| {
-                let mut full = vec![key.clone()];
-                full.extend(sub);
-                full
-            })
-        })
+        node.direct_field_hole()
     } else {
         node.field_hole()
     };

@@ -14,6 +14,7 @@
 pub mod automatic_inline;
 pub mod callees;
 pub mod canonicalize;
+pub mod check_lifetimes;
 pub mod control_flow_utils;
 pub mod cse;
 pub mod dead_argument_elimination;

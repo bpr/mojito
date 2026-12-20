@@ -1,0 +1,625 @@
+//! What the moves scan reads of one body beside its ops: each slot's name,
+//! the places each op reads, writes, moves, or defines, and the body's
+//! per-function facts, read once from the ops the parametric import makes
+//! (MIR's `MoveContext` and `place_uses`).
+//!
+//! A place is read as its key path straight off its steps
+//! ([`place_keys`]), as upstream's `CheckLifetimes` reads its access
+//! paths. A span is the span of the value standing for the register MIR
+//! reports at.
+
+use std::collections::{HashMap, HashSet};
+
+use pliron::basic_block::BasicBlock;
+use pliron::builtin::op_interfaces::{OneOpdInterface, OneResultInterface};
+use pliron::context::{Context, Ptr};
+use pliron::input_err_noloc;
+use pliron::linked_list::ContainsLinkedList;
+use pliron::op::op_cast;
+use pliron::operation::Operation;
+use pliron::result::Result;
+use pliron::value::Value;
+
+use mojito_common::token::SourceSpan;
+use mojito_mir::mir::Signature;
+use mojito_mir::mir::move_lattice::{Key, field_needs_drop};
+use mojito_types::types::TyKind;
+
+use super::region_walk::{known_terminator, region_op};
+use crate::export::{mir_ordered_ops, slot_values};
+use crate::fold::FoldAdaptor;
+use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, RaiseEdgeInterface};
+use crate::kgen::memory::{GepIndex, gep_index};
+use crate::kgen::ops::Signature as GeneratorSignature;
+use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp};
+use crate::lit::pack::RefPackCreateOp;
+use crate::lit::var::{Access, GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
+use crate::location::{location_span, value_location};
+use crate::mojito::call::CallMethodOp;
+use crate::mojito::lifecycle::DestroyOp;
+use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
+use crate::mojito::slot::{
+    ATTR_KEY_MOJITO_SLOTS, PayloadProject, PlaceAttr, RefMakeOp, RefProjectOp, SlotsAttr,
+    carried_place,
+};
+use crate::pop::array::ArrayCreateOp;
+use crate::rewriter::{named_values, operands, region_blocks};
+use crate::transforms::callees::{deinit_receiver, passed_by_address};
+use crate::transforms::trivial_types::TrivialTypes;
+
+/// A slot, by its index in MIR's slot order.
+pub(super) type VarId = u32;
+
+/// How an op touches a place: a whole-value read (using the subtree), or a
+/// write, whose structural check is on the parent (the parent must merely
+/// be initialized, not wholly moved, so reinitializing a moved `p.a` is
+/// fine).
+pub(super) enum Touch {
+    Read,
+    Write { parent: Vec<Key> },
+}
+
+/// A place an op reads or structurally touches, with the span of the
+/// value MIR reports it at.
+pub(super) struct Use {
+    pub(super) root: VarId,
+    pub(super) path: Vec<Key>,
+    pub(super) touch: Touch,
+    pub(super) span: SourceSpan,
+}
+
+/// What an op does to the move state of a place.
+pub(super) enum Effect {
+    /// Its value is transferred or ended: it is uninitialized after.
+    Move(VarId, Vec<Key>),
+    /// It holds a value again.
+    Def(VarId, Vec<Key>),
+}
+
+/// What the moves scan reads of one op.
+#[derive(Default)]
+pub(super) struct OpFacts {
+    /// The places it reads or writes, in MIR's order, each checked against
+    /// the state reaching it.
+    pub(super) uses: Vec<Use>,
+    pub(super) effect: Option<Effect>,
+    /// Whether it moves a part out of its place, which widens a hole
+    /// rather than reading beside it.
+    pub(super) widens_hole: bool,
+    /// The slot a definition redefines whole.
+    pub(super) defines: Option<VarId>,
+    /// A store into a static field or element of droppable type, not
+    /// through a reference: what the module-scope refill check reads.
+    pub(super) refill: Option<Use>,
+}
+
+/// What reading a module's bodies needs: its types, and the adaptor
+/// a call's parameters are read through.
+pub(super) struct Reader<'a> {
+    pub(super) types: &'a TrivialTypes,
+    pub(super) adaptor: &'a FoldAdaptor<'a>,
+}
+
+/// The per-function facts the moves scan reads beside the ops.
+pub(super) struct MoveFacts {
+    /// Each slot's source name.
+    pub(super) names: Vec<String>,
+    /// How many slots are parameters.
+    pub(super) params: usize,
+    pub(super) ops: HashMap<Ptr<Operation>, OpFacts>,
+    /// Each op that moves a part out of its place, in MIR's order, with
+    /// the place and the span of its transfer.
+    pub(super) consumers: Vec<(VarId, Vec<Key>, SourceSpan)>,
+    /// The function's `mut` and `ref` parameters, whose storage is the
+    /// caller's.
+    pub(super) reference_parameters: HashSet<VarId>,
+    /// The function's `deinit` parameters.
+    pub(super) deinit_parameters: HashSet<VarId>,
+    /// Each local bound to a reference into a borrowed parameter's place
+    /// (a closure body's capture of its storage's field): the caller's
+    /// storage, which a move through the local must refill by every exit,
+    /// as a reference parameter's.
+    pub(super) caller_aliases: HashSet<VarId>,
+    /// The function's entry block.
+    pub(super) entry: Ptr<BasicBlock>,
+}
+
+impl MoveFacts {
+    /// The facts of the generator `function`, whose signature is
+    /// `signature`; `refills` reads the stores the module-scope refill
+    /// check reads.
+    ///
+    /// # Errors
+    ///
+    /// A shape the scan cannot read: a place no chain of steps leads to
+    /// from a slot, an access without its slot, or a region ending in a
+    /// terminator the walk does not know.
+    pub(super) fn of(
+        ctx: &Context,
+        function: Ptr<Operation>,
+        signature: Signature<'_>,
+        reader: &Reader<'_>,
+        refills: bool,
+    ) -> Result<Self> {
+        let symbol = GeneratorSignature::of(ctx, function)?.symbol;
+        let entry = function
+            .deref(ctx)
+            .regions()
+            .next()
+            .and_then(|region| region.deref(ctx).get_head())
+            .map_or_else(|| input_err_noloc!("`{symbol}` has a body"), Ok)?;
+        let params = function
+            .deref(ctx)
+            .attributes
+            .get::<SlotsAttr>(&ATTR_KEY_MOJITO_SLOTS)
+            .cloned()
+            .unwrap_or_else(|| SlotsAttr(Vec::new()));
+        let mut names = Vec::new();
+        let mut slots = HashMap::new();
+        for (value, var) in slot_values(ctx, entry, &params, &symbol)? {
+            slots.insert(value, names.len() as VarId);
+            names.push(var.name);
+        }
+        let parameters = |flag: &dyn Fn(usize) -> bool| -> HashSet<VarId> {
+            (0..params.0.len())
+                .filter(|&slot| flag(slot))
+                .map(|slot| slot as VarId)
+                .collect()
+        };
+        let mut facts = Self {
+            names,
+            params: params.0.len(),
+            ops: HashMap::new(),
+            consumers: Vec::new(),
+            reference_parameters: parameters(&|slot| signature.is_ref(slot)),
+            deinit_parameters: parameters(&|slot| signature.is_deinit(slot)),
+            caller_aliases: HashSet::new(),
+            entry,
+        };
+        let ordered = mir_ordered_ops(ctx, function);
+        let body = Body {
+            ctx,
+            symbol: &symbol,
+            slots: &slots,
+            reader,
+            register_zero: register_zero_span(ctx, function)?,
+        };
+        let context = body.context(&ordered, signature, &mut facts)?;
+        body.terminators(entry)?;
+        for &op in &ordered {
+            if region_op(ctx, op) {
+                for block in region_blocks(ctx, op) {
+                    body.terminators(block)?;
+                }
+            }
+            let op_facts = body.op_facts(op, &context, refills)?;
+            if let Some((root, path, span)) = op_facts.consumed.clone() {
+                facts.consumers.push((root, path, span));
+            }
+            if op_facts.facts.effect.is_some()
+                || !op_facts.facts.uses.is_empty()
+                || op_facts.facts.refill.is_some()
+            {
+                facts.ops.insert(op, op_facts.facts);
+            }
+        }
+        Ok(facts)
+    }
+}
+
+/// The handles and operands of a body the scan reads per op, collected
+/// before it reads them.
+struct Handles {
+    /// Each `mojito.ref_make` naming a reference parameter's whole
+    /// referent through itself: a write or read through it carries only
+    /// the reference, so the parameter it writes back or reads is
+    /// recovered here.
+    refills: HashMap<Value, VarId>,
+    /// Each reference slot holding a call operand awaiting its setup
+    /// read, with the owner places its setup loans name: the read through
+    /// the slot reads them, so an owner moved between the operand and its
+    /// call's setup is used after its move.
+    setup_owners: HashMap<VarId, Vec<(VarId, Vec<Key>)>>,
+    /// Each value a direct call, method call, or witness call takes as an
+    /// operand, the receiver included, or an array or a variadic pack
+    /// collects for one.
+    call_operands: HashSet<Value>,
+}
+
+/// One op's facts, with the part it consumes when it moves one out.
+struct Facts {
+    facts: OpFacts,
+    consumed: Option<(VarId, Vec<Key>, SourceSpan)>,
+}
+
+/// One body being read.
+struct Body<'a> {
+    ctx: &'a Context,
+    symbol: &'a str,
+    slots: &'a HashMap<Value, VarId>,
+    reader: &'a Reader<'a>,
+    /// The span of the value standing for MIR's register 0, which MIR
+    /// reports a mark or a place's drop at.
+    register_zero: SourceSpan,
+}
+
+impl Body<'_> {
+    /// The body's [`Handles`] and its caller aliases (into `facts`), read
+    /// off `ordered`, its ops in MIR's order.
+    fn context(
+        &self,
+        ordered: &[Ptr<Operation>],
+        signature: Signature<'_>,
+        facts: &mut MoveFacts,
+    ) -> Result<Handles> {
+        let ctx = self.ctx;
+        let mut context = Handles {
+            refills: HashMap::new(),
+            setup_owners: HashMap::new(),
+            call_operands: HashSet::new(),
+        };
+        let mut parameter_references = HashSet::new();
+        for &op in ordered {
+            context.call_operands.extend(call_operand_values(ctx, op));
+            if let Some(make) = Operation::get_op::<RefMakeOp>(op, ctx) {
+                let place = make.place(ctx).map_or_else(|| self.shape(), Ok)?;
+                let (root, path) = self.place_keys(make.get_operand(ctx))?;
+                let through = through(&place);
+                let result = make.get_result(ctx);
+                if through.is_none()
+                    && (root as usize) < facts.params
+                    && !signature.is_owned(root as usize)
+                {
+                    parameter_references.insert(result);
+                } else if path.is_empty()
+                    && through == Some(root)
+                    && facts.reference_parameters.contains(&root)
+                {
+                    context.refills.insert(result, root);
+                }
+            } else if Operation::is_op::<RefStoreOp>(op, ctx)
+                && let [Access::Store(_)] = Access::carried(ctx, op)[..]
+            {
+                let [value, reference] = operands(ctx, op)[..] else {
+                    return self.shape();
+                };
+                let var = self.slot(reference)?;
+                if var as usize >= facts.params && parameter_references.contains(&value) {
+                    facts.caller_aliases.insert(var);
+                }
+            } else if let Some(establish) = Operation::get_op::<LoansEstablishOp>(op, ctx) {
+                let loans = establish.loans(ctx).map_or_else(|| self.shape(), Ok)?;
+                let lent = LoanOperands::of(ctx, op, loans.loans.len());
+                let reference = lent.reference.map_or_else(|| self.shape(), Ok)?;
+                let slot = self.slot(reference)?;
+                for (loan, place) in loans.loans.iter().zip(lent.places) {
+                    if loan.setup {
+                        let owner = self.place_keys(place)?;
+                        context.setup_owners.entry(slot).or_default().push(owner);
+                    }
+                }
+            }
+        }
+        Ok(context)
+    }
+
+    /// Refuse a block whose terminator the walk does not know.
+    fn terminators(&self, block: Ptr<BasicBlock>) -> Result<()> {
+        let ctx = self.ctx;
+        match block.deref(ctx).get_tail() {
+            Some(last) if known_terminator(ctx, last) => Ok(()),
+            Some(last) => input_err_noloc!(
+                "a region of `{}` ends in `{}`, which the check of moves does not walk",
+                self.symbol,
+                Operation::get_opid(last, ctx)
+            ),
+            None => input_err_noloc!("a region of `{}` holds an empty block", self.symbol),
+        }
+    }
+
+    /// What `op` reads, writes, moves, and defines, as MIR's `place_uses`
+    /// and `apply_effects` read the instruction it stands for.
+    fn op_facts(&self, op: Ptr<Operation>, context: &Handles, refills: bool) -> Result<Facts> {
+        let ctx = self.ctx;
+        let mut facts = OpFacts::default();
+        let mut consumed = None;
+        let read = |root, path, span| Use {
+            root,
+            path,
+            touch: Touch::Read,
+            span,
+        };
+        if let Some(make) = Operation::get_op::<RefMakeOp>(op, ctx) {
+            // A call's by-address operand reads the storage it addresses, as
+            // upstream's call checks a `read` or `mut` argument initialized.
+            let result = make.get_result(ctx);
+            if context.call_operands.contains(&result) {
+                let (root, path) = self.place_keys(make.get_operand(ctx))?;
+                facts.uses.push(read(root, path, self.span(result)?));
+            }
+        } else if Operation::is_op::<RefLoadOp>(op, ctx)
+            || Operation::is_op::<LoadConsumeOp>(op, ctx)
+        {
+            let consumes = Operation::is_op::<LoadConsumeOp>(op, ctx);
+            let reference = op.deref(ctx).get_operand(0);
+            let dest = op.deref(ctx).get_result(0);
+            match &Access::carried(ctx, op)[..] {
+                // A read through a reference parameter's own handle reads
+                // the whole referent.
+                [] => {
+                    if let Some(var) = context.refills.get(&reference) {
+                        facts.uses.push(read(*var, Vec::new(), self.span(dest)?));
+                    }
+                }
+                // A whole-variable read or borrow (a bare `x`) or move
+                // (`x^`): reads the whole variable first.
+                [Access::Use(attr)] => {
+                    let var = self.slot(reference)?;
+                    facts.uses.push(read(var, Vec::new(), self.span(dest)?));
+                    if attr.mode.export().moves() {
+                        facts.effect = Some(Effect::Move(var, Vec::new()));
+                    }
+                }
+                // A place read (`p.a`, a read-modify-write load) or a
+                // partial move (`p.a^`): reads that sub-place, then the
+                // setup owners of the slot it is reached through.
+                [Access::Place(place)] => {
+                    let (root, path) = self.place_keys(reference)?;
+                    let span = self.span(dest)?;
+                    facts.uses.push(read(root, path.clone(), span.clone()));
+                    let owners = through(place)
+                        .and_then(|slot| context.setup_owners.get(&slot))
+                        .into_iter()
+                        .flatten();
+                    for (owner, owner_path) in owners {
+                        facts
+                            .uses
+                            .push(read(*owner, owner_path.clone(), span.clone()));
+                    }
+                    if consumes {
+                        facts.widens_hole = true;
+                        consumed = Some((root, path.clone(), span));
+                        facts.effect = Some(Effect::Move(root, path));
+                    }
+                }
+                _ => return self.shape(),
+            }
+        } else if Operation::is_op::<RefStoreOp>(op, ctx) {
+            let [value, reference] = operands(ctx, op)[..] else {
+                return self.shape();
+            };
+            match &Access::carried(ctx, op)[..] {
+                // A whole write through a reference parameter's own handle
+                // puts a value back into the caller's storage.
+                [] => {
+                    if let Some(var) = context.refills.get(&reference) {
+                        facts.effect = Some(Effect::Def(*var, Vec::new()));
+                    }
+                }
+                [Access::Store(_)] => {
+                    let var = self.slot(reference)?;
+                    facts.defines = Some(var);
+                    facts.effect = Some(Effect::Def(var, Vec::new()));
+                }
+                // A place write `p….f = e`: the parent place must be
+                // initialized; a field or statically selected private
+                // Tuple element is reinitialized, a dynamic-index write
+                // keeps the whole chain as the parent.
+                [Access::Place(place)] => {
+                    let (root, path) = self.place_keys(reference)?;
+                    let span = self.span(value)?;
+                    let (parent, independent) = parent_of(&path);
+                    if independent {
+                        facts.effect = Some(Effect::Def(root, path.clone()));
+                        if refills && through(place).is_none() && self.droppable(place)? {
+                            facts.refill = Some(read(root, path.clone(), span.clone()));
+                        }
+                    }
+                    facts.uses.push(Use {
+                        root,
+                        path,
+                        touch: Touch::Write { parent },
+                        span,
+                    });
+                }
+                _ => return self.shape(),
+            }
+        } else if let Some(establish) = Operation::get_op::<LoansEstablishOp>(op, ctx) {
+            let loans = establish.loans(ctx).map_or_else(|| self.shape(), Ok)?;
+            let span = self.span(establish.get_result(ctx))?;
+            for place in LoanOperands::of(ctx, op, loans.loans.len()).places {
+                let (root, path) = self.place_keys(place)?;
+                facts.uses.push(read(root, path, span.clone()));
+            }
+        } else if Operation::is_op::<MarkInitializedOp>(op, ctx) {
+            // Marking a place initialized writes it without a value: its
+            // parent must hold a value, as for a store.
+            carried_place(ctx, op).map_or_else(|| self.shape(), Ok)?;
+            let (root, path) = self.place_keys(op.deref(ctx).get_operand(0))?;
+            let (parent, _) = parent_of(&path);
+            facts.effect = Some(Effect::Def(root, path.clone()));
+            facts.uses.push(Use {
+                root,
+                path,
+                touch: Touch::Write { parent },
+                span: self.register_zero.clone(),
+            });
+        } else if let Some(mark) = Operation::get_op::<MarkDestroyedOp>(op, ctx) {
+            let reference = mark.get_operand(ctx);
+            if mark.place(ctx).is_some() {
+                self.destroyed(reference, &mut facts)?;
+            } else {
+                // A `deinit` parameter's or pack's end before the exit.
+                facts.effect = Some(Effect::Move(self.slot(reference)?, Vec::new()));
+            }
+        } else if let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) {
+            if destroy.place(ctx).is_some() {
+                self.destroyed(destroy.get_operand(ctx), &mut facts)?;
+            }
+        } else if let Some(receiver) = deinit_receiver(ctx, op, self.reader.types.declarations())
+            && let Some(make) = receiver
+                .defining_op()
+                .and_then(|make| Operation::get_op::<RefMakeOp>(make, ctx))
+            && passed_by_address(ctx, receiver, self.reader.types, self.reader.adaptor)?
+        {
+            // A `deinit`-receiver call consumes its receiver place, as
+            // upstream's call consumes its `DeinitMem` operand, and one
+            // consuming a part of it reads that part, as `checkConsume`
+            // requires it live.
+            let (root, path) = self.place_keys(make.get_operand(ctx))?;
+            let span = self.span(receiver)?;
+            if !path.is_empty() {
+                facts.widens_hole = true;
+                facts.uses.push(read(root, path.clone(), span.clone()));
+            }
+            consumed = Some((root, path.clone(), span));
+            facts.effect = Some(Effect::Move(root, path));
+        }
+        Ok(Facts { facts, consumed })
+    }
+
+    /// A place's destruction, by a mark or a drop: it reads the place, at
+    /// MIR's register 0, and moves it out.
+    fn destroyed(&self, reference: Value, facts: &mut OpFacts) -> Result<()> {
+        let (root, path) = self.place_keys(reference)?;
+        facts.widens_hole = true;
+        facts.uses.push(Use {
+            root,
+            path: path.clone(),
+            touch: Touch::Read,
+            span: self.register_zero.clone(),
+        });
+        facts.effect = Some(Effect::Move(root, path));
+        Ok(())
+    }
+
+    /// The slot `reference` is.
+    fn slot(&self, reference: Value) -> Result<VarId> {
+        self.slots
+            .get(&reference)
+            .copied()
+            .map_or_else(|| self.shape(), Ok)
+    }
+
+    /// The root slot of the place `reference` reaches and its key path: a
+    /// field or a closed element index its own key, a symbolic index or a
+    /// subscript a wildcard, an alternative's payload its alternative, and
+    /// a rebind none.
+    fn place_keys(&self, reference: Value) -> Result<(VarId, Vec<Key>)> {
+        let ctx = self.ctx;
+        let mut keys = Vec::new();
+        let mut at = reference;
+        loop {
+            if let Some(slot) = self.slots.get(&at) {
+                keys.reverse();
+                return Ok((*slot, keys));
+            }
+            let op = at.defining_op().map_or_else(|| self.shape(), Ok)?;
+            if let Some(ger) = Operation::get_op::<RefStructGerOp>(op, ctx) {
+                keys.push(match ger.element(ctx).map_or_else(|| self.shape(), Ok)? {
+                    GerElement::Field(name) => Key::Field(name),
+                    GerElement::Index(GepIndex::Known(index)) => {
+                        Key::ConstIndex(usize::try_from(index).map_or_else(|_| self.shape(), Ok)?)
+                    }
+                    GerElement::Index(GepIndex::Expr(_)) => Key::FieldAt,
+                });
+            } else if let Some(project) = Operation::get_op::<RefProjectOp>(op, ctx) {
+                match project.step(ctx).map_or_else(|| self.shape(), Ok)? {
+                    PayloadProject::Index => keys.push(Key::Index),
+                    PayloadProject::Variant => {
+                        keys.push(Key::Variant(match gep_index(ctx, op) {
+                            Some(GepIndex::Known(index)) => usize::try_from(index).ok(),
+                            Some(GepIndex::Expr(_)) => None,
+                            None => return self.shape(),
+                        }));
+                    }
+                    PayloadProject::Rebind => {}
+                }
+            } else {
+                return self.shape();
+            }
+            at = op.deref(ctx).get_operand(0);
+        }
+    }
+
+    /// The span MIR reports a use of the register `value` stands for at.
+    fn span(&self, value: Value) -> Result<SourceSpan> {
+        value_span(self.ctx, value)
+    }
+
+    /// Whether `place` holds a value whose destruction does work.
+    fn droppable(&self, place: &PlaceAttr) -> Result<bool> {
+        let OptionalType::Some(ty) = place.ty else {
+            return Ok(false);
+        };
+        let ty = self.reader.types.export(self.ctx, ty)?;
+        Ok(!matches!(ty.kind(), TyKind::Ref(_)) && field_needs_drop(&ty))
+    }
+
+    fn shape<T>(&self) -> Result<T> {
+        input_err_noloc!(
+            "an access of `{}` names its slot or its place's steps as the check of moves reads them",
+            self.symbol
+        )
+    }
+}
+
+/// The span of `value`, the empty span when it has none, as MIR's
+/// `use_span` reads a register's.
+fn value_span(ctx: &Context, value: Value) -> Result<SourceSpan> {
+    Ok(location_span(ctx, &value_location(ctx, value))?
+        .map_or_else(|| SourceSpan::new(None, (0, 0)), |(span, _)| span))
+}
+
+/// The span of the value of `function` named after register 0.
+fn register_zero_span(ctx: &Context, function: Ptr<Operation>) -> Result<SourceSpan> {
+    named_values(ctx, function)
+        .into_iter()
+        .find(|(register, _)| *register == 0)
+        .map_or_else(
+            || Ok(SourceSpan::new(None, (0, 0))),
+            |(_, value)| value_span(ctx, value),
+        )
+}
+
+/// The parent a write of the place at `path` checks, and whether the
+/// place is a field or a closed element, which the write reinitializes on
+/// its own.
+fn parent_of(path: &[Key]) -> (Vec<Key>, bool) {
+    match path.split_last() {
+        Some((Key::Field(_) | Key::ConstIndex(_), parent)) => (parent.to_vec(), true),
+        _ => (path.to_vec(), false),
+    }
+}
+
+/// The slot the place is accessed through, when it is.
+const fn through(place: &PlaceAttr) -> Option<VarId> {
+    match place.through {
+        OptionalNumber::Some(slot) => Some(slot),
+        OptionalNumber::Absent => None,
+    }
+}
+
+/// The values `op` takes as call operands, as MIR's `move_context` counts
+/// them: a direct or indirect call's arguments, a method or witness call's
+/// receiver and arguments, and an array's or a reference pack's elements.
+fn call_operand_values(ctx: &Context, op: Ptr<Operation>) -> Vec<Value> {
+    if Operation::is_op::<ArrayCreateOp>(op, ctx) || Operation::is_op::<RefPackCreateOp>(op, ctx) {
+        return operands(ctx, op);
+    }
+    let method =
+        Operation::is_op::<CallMethodOp>(op, ctx) || Operation::is_op::<CallParamOp>(op, ctx);
+    let direct = Operation::is_op::<CallOp>(op, ctx) || Operation::is_op::<CallIndirectOp>(op, ctx);
+    if !method && !direct {
+        return Vec::new();
+    }
+    let dynamic = Operation::get_op_dyn(op, ctx);
+    let Some(split) = op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())
+        .and_then(|call| call.call_operands(ctx))
+    else {
+        return Vec::new();
+    };
+    let leading = split.leading.filter(|_| method);
+    leading.into_iter().chain(split.arguments).collect()
+}

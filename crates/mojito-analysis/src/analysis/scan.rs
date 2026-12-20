@@ -232,13 +232,6 @@ pub(super) fn is_droppable_root(f: &MirFunction, signature: Signature, v: VarId)
     f.var_names.get(vi).is_none_or(|name| name != "self")
 }
 
-/// Whether destroying a field of this type can do observable work (run a
-/// destructor, release storage). Scalars, pointers, and references die
-/// silently, so they need no instruction.
-pub(super) fn field_needs_drop(ty: &mojito_types::types::Ty) -> bool {
-    may_alias_owned_storage(ty) || ty.is_runtime_function()
-}
-
 /// A set of small dense indices (variables or registers) as a bit vector,
 /// growing to the largest member: the liveness sets the drop analyses update
 /// at every instruction.

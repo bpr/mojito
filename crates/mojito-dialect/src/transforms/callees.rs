@@ -17,27 +17,33 @@ use pliron::context::{Context, Ptr};
 use pliron::identifier::{Identifier, Legaliser};
 use pliron::input_err;
 use pliron::linked_list::ContainsLinkedList;
-use pliron::op::Op;
+use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
 use pliron::pass::{Analysis, AnalysisManager};
 use pliron::result::Result;
-use pliron::r#type::TypeHandle;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_ast::ast::ArgConvention;
 use mojito_mir::mir::call_graph::{BottomUp, bottom_up, followed_callees};
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
     FreshSplice, MirDeclarations, MirFunction, MirFunctionDeclaration, MirProgram, MirWitness,
-    removed_argument_generator,
+    passes_receiver, removed_argument_generator,
 };
 use mojito_types::param_expr::ParamId;
 
 use crate::export::{export_function_declaration, export_program};
+use crate::fold::FoldAdaptor;
 use crate::import::import_package_callee;
+use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::decl::import_declaration;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use crate::lit::traits::requirement_declaration;
 use crate::location::Locate;
+use crate::mojito::call::{CallMethodOp, OptionalConvention};
+use crate::mojito::memory::passes_address_at;
+use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::ExportContext;
 
 /// The analysis of a `builtin.module`, which reads a function's declaration
@@ -278,6 +284,69 @@ pub fn declared_signature(
             import_declaration(ctx, declaration).map(|(signature, _)| signature.func_type_generator)
         })
         .transpose()
+}
+
+/// The `deinit` receiver `op` passes, upstream's `DeinitMem` operand: a
+/// `mojito.call_method`'s or `kgen.call_param`'s receiver when its
+/// callee's receiver convention is `deinit`, or the first argument of a
+/// `kgen.call` of a function `declarations` says takes a `deinit`
+/// receiver.
+pub(crate) fn deinit_receiver(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    declarations: &MirDeclarations,
+) -> Option<Value> {
+    let deinit = |convention: &OptionalConvention| {
+        matches!(convention.export(), Ok(Some(ArgConvention::Deinit)))
+    };
+    let receiver = || op.deref(ctx).operands().next();
+    if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
+        return call
+            .gap(ctx)
+            .filter(|gap| deinit(&gap.receiver_convention))
+            .and_then(|_| receiver());
+    }
+    if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
+        return call
+            .gap(ctx)
+            .filter(|gap| gap.receiver && deinit(&gap.receiver_convention))
+            .and_then(|_| receiver());
+    }
+    let call = Operation::get_op::<CallOp>(op, ctx)?;
+    let declaration = declarations.function(&call.callee(ctx)?.symbol)?;
+    (passes_receiver(declaration) && declaration.receiver_convention == Some(ArgConvention::Deinit))
+        .then(|| call.arguments(ctx).first().copied())
+        .flatten()
+}
+
+/// Whether the calls reading `value` pass it by address, as MIR's
+/// `addressed_registers_in` reads its register: some call reads it, and
+/// each passes the address of the value its parameter takes.
+///
+/// # Errors
+///
+/// A type `types` cannot export.
+pub(crate) fn passed_by_address(
+    ctx: &Context,
+    value: Value,
+    types: &TrivialTypes,
+    adaptor: &FoldAdaptor<'_>,
+) -> Result<bool> {
+    let ty = types.export(ctx, value.get_type(ctx))?;
+    let mut called = false;
+    for using in value.uses(ctx) {
+        let op = using.user_op();
+        let dynamic = Operation::get_op_dyn(op, ctx);
+        if op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()).is_none() {
+            continue;
+        }
+        called = true;
+        let index = using.find_index(ctx);
+        if !passes_address_at(ctx, op, index, &ty, adaptor) {
+            return Ok(false);
+        }
+    }
+    Ok(called)
 }
 
 /// The signature of the requirement `witness` names, its trait's

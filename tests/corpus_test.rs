@@ -37,6 +37,10 @@
 //! - `ownership_ok::<name>` / `ownership_error::<name>` — the standalone
 //!   production compile through ownership analysis; every error fixture must
 //!   pin its message with `# expect:`.
+//! - `ownership_dialects::<name>` — every ownership fixture compiled with
+//!   its initialization and moves checked on the dialects
+//!   (`Compiler::with_ownership_on_dialects`) gives the same verdict, word
+//!   for word and span for span, as MIR's check.
 //!
 //! A fixture may pin the reported message with a top `# expect: <substring>`
 //! comment. Corpus
@@ -751,6 +755,29 @@ fn ownership_trials(trials: &mut Vec<Trial>) {
         let name = format!("{label}::{}", stem(&path));
         trials.push(Trial::test(name, move || {
             own(&path).map_err(|error| fail(format!("expected no ownership error, got {error:?}")))
+        }));
+    }
+    // Every ownership fixture gets the same verdict with its moves checked
+    // on the dialects as on MIR.
+    let fixtures = labeled_fixtures("ownership_error")
+        .into_iter()
+        .chain(labeled_fixtures("ownership_ok"));
+    for (path, _) in fixtures {
+        let name = format!("ownership_dialects::{}", stem(&path));
+        trials.push(Trial::test(name, move || {
+            let verdict = |dialects: bool| match Compiler::default()
+                .with_ownership_on_dialects(dialects)
+                .compile_path(&path)
+            {
+                Ok(_) => Ok(Ok(())),
+                Err(CompilerError::Ownership(error)) => Ok(Err(error)),
+                Err(error) => Err(fail(format!("the compile refused: {error}"))),
+            };
+            let (dialects, mir) = (verdict(true)?, verdict(false)?);
+            if dialects != mir {
+                return Err(fail(format!("the dialects gave {dialects:?}, MIR {mir:?}")));
+            }
+            Ok(())
         }));
     }
 }
