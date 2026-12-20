@@ -658,3 +658,19 @@ a callee with removals through its own name.
   output.
 - Spelling that runs: none is needed. The call stays and runs.
 - Reopen when a probe finds MIR splicing a callee's reduced generator.
+
+### A `for` over a parameter bounded only by its own `__iter__` is rejected
+
+`for _ in a` over `a: T` with `T: Walkable`, a trait declaring `__iter__`
+and an associated iterator type without refining `Iterable`, is rejected
+with "type mismatch for for-loop iterable: expected a type conforming to
+Iterable, found T". The pin accepts it, calling the bound's `__iter__` and
+its iterator's `__next__` as it would a struct's
+(`Checker::iteration_protocol`, `crates/mojito-checker/src/checker/iteration.rs`).
+
+- No corpus fixture or bundled library function spells one (2026-12-20):
+  a generic `for` bounds its iterable by `Iterable`.
+- Spelling that runs: call the protocol, `var it = a.__iter__()` and a
+  `while True` around `it.__next__()` in a `try` whose `except` leaves the
+  loop (`tests/dialect_passes/inline-parametric/bound_iteration_own_origin.mojo`).
+- Reopen when a fixture or library body iterates such a bound.

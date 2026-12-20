@@ -53,7 +53,8 @@ Write it from a real compile, keeping what the case pins:
 1. Write a small Mojo program and print its MIR as the pre-elaboration
    pipeline reads it: `MOJITO_PRE_ELABORATION=0 mojito emit-mir prog.mojo
    > prog.mir`. For a pass of the concrete pipeline, print the concrete
-   program instead.
+   program instead. The program is valid Mojo: run it at the pin too, since
+   Mojito still accepts some programs the pin rejects.
 2. Trim it to the functions the case is about and what they name:
    `scripts/trim-mir-artifact prog.mir FUNCTION... > case.mir`, naming
    each function to keep (`main` and the library bodies the program

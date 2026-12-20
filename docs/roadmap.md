@@ -1244,55 +1244,12 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3360 The first half of the `inline-parametric` cases the import refused are not rewritten**
-
-  37 of the 75 `inline-parametric` pass cases whose MIR the import refused,
-  those from `always_callee_keeps_its_locations` to
-  `nested_always_callees_chain_locations`, pin nothing on the pass over the
-  dialects, the only copy left. R3361 holds the rest.
-  - They are snippets the pipeline never makes, which the import into
-    the dialects refuses: `Int` arithmetic written as `pop` ops on the
-    `SIMD` struct rather than its `!kgen.simd` lanes, a call of a function
-    no declaration declares (`print`, `len`, `range`, `List.__init__`), a
-    `scalar.cast` or `unsupported` no finished body holds, a positional
-    collector declared before keyword-only parameters, or a register count
-    the body does not name.
-  - Each was deleted with MIR's copy of its pass (R3263). Its MIR input
-    and `.expected` are in the tree before that change:
-    `git log -1 --diff-filter=D -- tests/mir_passes/inline-parametric/<case>.mir`
-    names the deleting commit, and its parent holds them.
-  - Rewrite each from a real compile of a Mojo program that makes the
-    shape it pins, as `tests/dialect_passes/README.md` ("Adding a case")
-    says: `MOJITO_PRE_ELABORATION=0 mojito emit-mir`,
-    `scripts/trim-mir-artifact`, `mojito opt --emit-dialect`, and
-    `mojito opt --pass inline-parametric`, keeping the program as
-    `<case>.mojo`.
-  - Check that the new `.expected` shows what the old one pinned. A shape
-    the pass over the dialects handles otherwise is a bug in that pass, to
-    fix in the same task.
-  - Probe: the cases, absent from `tests/dialect_passes/inline-parametric`:
-    `always_callee_keeps_its_locations`, `bound_iteration_own_origin`,
-    `capturing_callable_binder`, `chain`, `closed_call`,
-    `comptime_for_priced`, `comptime_for_twice`, `copy_type_param`,
-    `default_constructed`, `default_literal`, `deinit_register_receiver`,
-    `escaping_variable_priced`, `field_destructor_place`, `for_protocol`,
-    `forwarded_kwargs`, `generic_constructor`, `generic_kept`,
-    `generic_method`, `generic_pack`, `generic_struct_method`,
-    `generic_symbolic`, `generic_value`, `heterogeneous_collector`,
-    `keyword_call`, `lowered_capturing_closure_kept`,
-    `lowered_generic_method`, `lowered_generic_struct_method`,
-    `lowered_generic_value`, `lowered_mut_param`, `lowered_raising_call`,
-    `lowered_region_multi_return`, `lowered_struct_operator`,
-    `method_read_self`, `method_read_self_call`, `mut_param`,
-    `named_constructor`, `nested_always_callees_chain_locations`.
-  - Depends on R3359, whose rewrites settle the procedure on fewer cases.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3361 The second half of the `inline-parametric` cases the import refused are not rewritten**
 
   38 of the 75 `inline-parametric` pass cases whose MIR the import refused,
   those from `nested_captures` to `tuple_reverse_closed`, pin nothing on
-  the pass over the dialects, the only copy left. R3360 holds the rest.
+  the pass over the dialects, the only copy left. R3360 rewrote the
+  first half.
   - They are snippets the pipeline never makes, which the import into
     the dialects refuses: `Int` arithmetic written as `pop` ops on the
     `SIMD` struct rather than its `!kgen.simd` lanes, a call of a function
@@ -1313,6 +1270,10 @@ track.
   - Check that the new `.expected` shows what the old one pinned. A shape
     the pass over the dialects handles otherwise is a bug in that pass, to
     fix in the same task.
+  - R3360's rewrites show the procedure's traps: run each program at the
+    pin too, since Mojito accepts some programs the pin rejects (R673,
+    R792), and find a `_priced` case's bound by search, varying the
+    callee's length until one more statement keeps the call.
   - Probe: the cases, absent from `tests/dialect_passes/inline-parametric`:
     `nested_captures`, `nested_copy_capture`, `nested_enclosing_binder`,
     `nested_in_comptime_for`, `nested_move_capture`, `owned_argument_priced`,
@@ -2211,6 +2172,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     (`is_mut[o=origin_of(x)]`, `f[ImmOrigin(origin_of(x)), 3]`) checks and
     runs, where the pin rejects it with the same message
     (`Checker::explicit_origin_argument`).
+  - Probe: a struct's origin argument over a read `x: Int`
+    (`Bag[origin_of(x)](x)` for `struct Bag[m: Bool, //, o: Origin[mut=m]]`)
+    checks and runs, where the pin rejects it with the same message.
   - Found while landing R668 (2026-10-13).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -4018,6 +3982,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `comptime if conforms_to(T.E, Writable):` over a projection is
     rejected as "conforms_to takes a type as its first argument"; the pin
     accepts it, as it does the `where` spelling.
+  - Probe: `def count[T: Iterable](a: T) -> Int where
+    conforms_to(T.IteratorType[origin_of(a)].Element, Deinitable)`, which
+    the pin needs to destroy each element of a `for _ in a`, is rejected
+    with "Undefined variable 'a'"; over `T.IteratorType[MutAnyOrigin]` it
+    is "conforms_to requires a parameter name".
   - The bundled `List.__init__` from an iterable
     (`stdlib/std/collections/list.mojo`) omits upstream's `where
     conforms_to(IterableType.IteratorType[origin_of(iterable)].Element,

@@ -79,8 +79,12 @@ fnames = set(re.findall(r'^        name: ("[^"]*"|[^,]+),', ftext, re.M))
 fnames = {f.strip('"') for f in fnames}
 keep_text = ftext
 kept_d, kept_s, kept_t = set(), set(), set()
+# MIR spells these `SIMD` instances by their scalar names, so a body naming
+# one names `SIMD`.
+SCALAR_ALIASES = {'SIMD': ('Int', 'UInt', 'Float64')}
 def mentions(text, name):
-    return re.search(r'(?<![A-Za-z0-9_$.])"?' + re.escape(name) + r'"?(?![A-Za-z0-9_$])', text) is not None
+    return any(re.search(r'(?<![A-Za-z0-9_$.])"?' + re.escape(n) + r'"?(?![A-Za-z0-9_$])', text) is not None
+               for n in (name,) + SCALAR_ALIASES.get(name, ()))
 changed = True
 while changed:
     changed = False

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- 37 of the 75 `inline-parametric` pass cases deleted with MIR's pass are
+  rewritten from real compiles under `tests/dialect_passes/inline-parametric`,
+  each beside its Mojo program, which also runs at the pin. Each splices
+  or keeps the calls its MIR case did. A `lowered_` case, whose MIR differed
+  from its twin's only by `lower-memory`, now pins a variant of its twin,
+  and a `_priced` case's bound was found by search over the dialects'
+  pricing. `scripts/trim-mir-artifact` now keeps the `SIMD` struct when a
+  body names it as `Int`, `UInt`, or `Float64`. No program compiles
+  differently (R3360).
+
 - The 19 `remove-unused-params` pass cases deleted with MIR's pass are
   rewritten from real compiles, as 17 cases under
   `tests/dialect_passes/remove-unused-params`, each beside its Mojo
