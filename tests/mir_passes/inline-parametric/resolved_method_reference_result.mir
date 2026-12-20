@@ -1,0 +1,115 @@
+mojito-mir 1.290
+artifact {
+  features: [],
+  files: [
+    file { id: file0, path: present("resolved_method_reference_result.mojo"), module: absent }
+  ],
+  traits: [trait { name: "__module$std$iter$Iterator", param_decls: [type_param { owner: "__module$std$iter$Iterator", slot: 0, name: _Self, bounds: ["__module$std$iter$Iterator"], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], refines: [Deinitable, Movable], requirements: [requirement { name: __next__, arity: 0, dispatch: "__trait_dispatch.__next__$ov$", param_names: [], param_types: [], defaults: [], param_conventions: [], variadic_index: absent, required: [], positional_only: absent, keyword_only: absent, variadic: absent, kw_variadic: absent, variadic_convention: absent, receiver_convention: present(mut), param_decls: [], return_type: assoc { base: Self, member: Element, arguments: [] } }, requirement { name: bounds, arity: 0, dispatch: "__trait_dispatch.bounds$ov$", param_names: [], param_types: [], defaults: [], param_conventions: [], variadic_index: absent, required: [], positional_only: absent, keyword_only: absent, variadic: absent, kw_variadic: absent, variadic_convention: absent, receiver_convention: absent, param_decls: [], return_type: struct_type { name: Tuple, arguments: [type_arg(Int), type_arg(struct_type { name: Optional, arguments: [type_arg(Int)] })] } }] }],
+  structs: [
+    struct { name: Ones, fields: [field { name: v, type: Int }], param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: "__module$std$iter$Iterator", conditions: [constraint_bool(true)] }], associated_types: [associated_type { name: Element, type: Int }], parameterized_associated_types: [], associated_values: [], module: "d1", witness_tables: [witness_table { trait: "__module$std$iter$Iterator", witnesses: [witness { requirement: "__trait_dispatch.__next__$ov$", member: "Ones.__next__" }, witness { requirement: "__trait_dispatch.bounds$ov$", member: "Ones.bounds" }] }] },
+    struct { name: "__module$std$iter$StopIteration", fields: [], param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: TrivialRegisterPassable, conditions: [constraint_bool(true)] }, conformance { trait: Writable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], provided_defaults: [provided_default { name: write_to, arity: 1 }], register_passable: true, module: "std.iter", witness_tables: [witness_table { trait: Copyable, witnesses: [witness { requirement: "__trait_dispatch.copy$ov$", member: "__module$std$iter$StopIteration.copy" }] }, witness_table { trait: Writable, witnesses: [witness { requirement: "__trait_dispatch.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer", member: "__module$std$iter$StopIteration.write_repr_to" }, witness { requirement: "__trait_dispatch.write_to$ov$Some$u5B$Writer$u5D$$Writer", member: "__module$std$iter$StopIteration.write_to$ov$Some$u5B$Writer$u5D$$Writer" }] }] }
+  ],
+  decls: [
+    decl { lowered_name: "Ones.__init__", param_names: [v], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: struct_type { name: Ones, arguments: [] }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [], inline: nodebug, synthesized: true, byref_result: true },
+    decl { lowered_name: "Ones.__next__", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(mut), param_conventions: [], return_type: Int, returns_reference: true, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: run, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: Int, returns_reference: false, raises: true, error_type: present(struct_type { name: "__module$std$iter$StopIteration", arguments: [] }), ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: take, param_names: [it], param_types: [param { owner: "take", slot: 0, name: I, bounds: ["__module$std$iter$Iterator"], callable_bound: absent }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [type_param { owner: "take", slot: 0, name: I, bounds: ["__module$std$iter$Iterator"], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], has_receiver: false, receiver_convention: absent, param_conventions: [present(mut)], return_type: assoc { base: param { owner: "take", slot: 0, name: I, bounds: ["__module$std$iter$Iterator"], callable_bound: absent }, member: Element, arguments: [] }, returns_reference: false, raises: true, error_type: present(struct_type { name: "__module$std$iter$StopIteration", arguments: [] }), ref_params: [true], availability: [], enclosing: absent, region_binders: [], inline: always }
+  ],
+  functions: [
+      fn {
+        name: "Ones.__next__",
+        registers: 3,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r1],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Ones, arguments: [] } } }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 144, end: 150, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              kgen.struct.gep { dest: %r2, container: %r1, index: 0, loc: loc { file: file0, start: 144, end: 150 } },
+              pointer.convert { dest: %r0, value: %r2, loc: loc { file: file0, start: 144, end: 150 } }
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
+      },
+      fn {
+        name: "Ones.__init__",
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r1, %r3],
+        var_types: [],
+        register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Ones, arguments: [] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              kgen.struct.gep { dest: %r4, container: %r3, index: 0, loc: loc { file: file0, start: 0, end: 150 } },
+              pop.store { value: %r1, pointer: %r4, loc: loc { file: file0, start: 0, end: 150 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: take,
+        registers: 6,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r4],
+        var_types: [],
+        error_slot: %r5,
+        register_types: [reg_type { reg: %r0, type: ref { referent: param { owner: "take", slot: 0, name: I, bounds: ["__module$std$iter$Iterator"], callable_bound: absent }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r1, type: assoc { base: param { owner: "take", slot: 0, name: I, bounds: ["__module$std$iter$Iterator"], callable_bound: absent }, member: Element, arguments: [] } }, reg_type { reg: %r3, type: Bool }, reg_type { reg: %r4, type: kgen_pointer { element: param { owner: "take", slot: 0, name: I, bounds: ["__module$std$iter$Iterator"], callable_bound: absent } } }, reg_type { reg: %r5, type: kgen_pointer { element: struct_type { name: "__module$std$iter$StopIteration", arguments: [] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 247, end: 249, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 247, end: 260, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 247, end: 260, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r5, loc: loc { file: file0, start: 247, end: 260 } },
+              pointer.convert { dest: %r0, value: %r4, loc: loc { file: file0, start: 247, end: 249 } },
+              call.param { dest: %r1, callee: get_witness { type: param { owner: "take", slot: 0, name: I, bounds: ["__module$std$iter$Iterator"], callable_bound: absent }, trait: "__module$std$iter$Iterator", requirement: "__trait_dispatch.__next__$ov$" }, recv: present(%r0), raises: present(raises { type: struct_type { name: "__module$std$iter$StopIteration", arguments: [] }, flag: %r3, error: %r5 }), reference_result: absent, result_adapter: present(copy_iterator_reference), args: [], recv_writes: true, receiver_convention: present(mut), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent, loc: loc { file: file0, start: 247, end: 260 } },
+              if { results: [], condition: %r3, then: [bb0 { instructions: [], terminator: error_return {} }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }], loc: loc { file: file0, start: 247, end: 260 } }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: run,
+        registers: 12,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        error_slot: %r9,
+        register_types: [reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: Ones, arguments: [] } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Ones, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r7, type: Bool }, reg_type { reg: %r8, type: kgen_pointer { element: struct_type { name: Ones, arguments: [] } } }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: "__module$std$iter$StopIteration", arguments: [] } } }, reg_type { reg: %r10, type: kgen_pointer { element: struct_type { name: Ones, arguments: [] } } }, reg_type { reg: %r11, type: None }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 319, end: 320, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 314, end: 321, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 338, end: 339, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 333, end: 340, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 333, end: 340, origin: absent }) }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 314, end: 321, origin: absent }) }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 314, end: 321, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r2, value: int(7), loc: loc { file: file0, start: 319, end: 320 } },
+              pop.stack_allocation { dest: %r8, name: o, loc: loc { file: file0, start: 314, end: 321 } },
+              pop.stack_allocation { dest: %r9, loc: loc { file: file0, start: 333, end: 340 } },
+              pop.stack_allocation { dest: %r10, loc: loc { file: file0, start: 314, end: 321 } },
+              pop.stack_alloc.lifetime.start { values: [%r10], loc: loc { file: file0, start: 314, end: 321 } },
+              call { dest: %r11, func: "Ones.__init__", raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r10, loc: loc { file: file0, start: 314, end: 321 } },
+              pop.load { dest: %r3, pointer: %r10, loc: loc { file: file0, start: 314, end: 321 } },
+              pop.stack_alloc.lifetime.end { values: [%r10], loc: loc { file: file0, start: 314, end: 321 } },
+              pop.stack_alloc.lifetime.start { values: [%r8], loc: loc { file: file0, start: 314, end: 321 } },
+              pop.store { value: %r3, pointer: %r8, loc: loc { file: file0, start: 314, end: 321 } },
+              pointer.convert { dest: %r4, value: %r8, loc: loc { file: file0, start: 338, end: 339 } },
+              call { dest: %r5, func: take, raises: present(raises { type: struct_type { name: "__module$std$iter$StopIteration", arguments: [] }, flag: %r7, error: %r9 }), args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [type_arg(struct_type { name: Ones, arguments: [] })], spread: absent, loc: loc { file: file0, start: 333, end: 340 } },
+              pop.stack_alloc.lifetime.end { values: [%r8], loc: loc { file: file0, start: 333, end: 340 } },
+              if { results: [], condition: %r7, then: [bb0 { instructions: [], terminator: error_return {} }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }], loc: loc { file: file0, start: 333, end: 340 } }
+            ],
+            terminator: return { value: present(%r5) }
+          }
+        ]
+      }
+  ]
+}

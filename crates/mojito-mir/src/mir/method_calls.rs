@@ -105,6 +105,54 @@ pub fn method_call_witness(
     })
 }
 
+/// Rewrite `instruction`, a `call.method` through a trait bound, into the
+/// `call.param` of its witness ([`method_call_witness`]); any other
+/// instruction stays.
+pub fn as_witness_call(
+    function: &MirFunction,
+    instruction: &mut MirInstr,
+    declarations: &MirDeclarations,
+) {
+    let Some(witness) = method_call_witness(function, instruction, declarations) else {
+        return;
+    };
+    let MirInstr::MethodCall {
+        dest,
+        recv,
+        raises,
+        reference_result,
+        result_adapter,
+        args,
+        recv_writes,
+        receiver_convention,
+        capture_accesses,
+        param_arg_regs,
+        param_decls,
+        instantiated_args,
+        spread,
+        ..
+    } = std::mem::replace(instruction, MirInstr::Unsupported(String::new()))
+    else {
+        return;
+    };
+    *instruction = MirInstr::CallParam {
+        dest,
+        callee: Box::new(witness),
+        recv: Some(recv),
+        raises,
+        reference_result,
+        result_adapter,
+        args,
+        recv_writes,
+        receiver_convention,
+        capture_accesses,
+        param_arg_regs,
+        param_decls,
+        instantiated_args,
+        spread,
+    };
+}
+
 /// The method a `call.method` names that [`call_resolved_methods`] calls
 /// directly: its resolved symbol, when that names a declared method taking
 /// its receiver and the call is not a `def(...)` bound's `__call__`.
@@ -224,53 +272,6 @@ fn rewrite_block(block: &mut MirBlock, function: &mut MirFunction, declarations:
     }
     instrs.append(&mut deferred);
     block.instrs = instrs;
-}
-
-/// Rewrite `instruction`, a `call.method` through a trait bound, into the
-/// `call.param` of its witness ([`method_call_witness`]).
-fn as_witness_call(
-    function: &MirFunction,
-    instruction: &mut MirInstr,
-    declarations: &MirDeclarations,
-) {
-    let Some(witness) = method_call_witness(function, instruction, declarations) else {
-        return;
-    };
-    let MirInstr::MethodCall {
-        dest,
-        recv,
-        raises,
-        reference_result,
-        result_adapter,
-        args,
-        recv_writes,
-        receiver_convention,
-        capture_accesses,
-        param_arg_regs,
-        param_decls,
-        instantiated_args,
-        spread,
-        ..
-    } = std::mem::replace(instruction, MirInstr::Unsupported(String::new()))
-    else {
-        return;
-    };
-    *instruction = MirInstr::CallParam {
-        dest,
-        callee: Box::new(witness),
-        recv: Some(recv),
-        raises,
-        reference_result,
-        result_adapter,
-        args,
-        recv_writes,
-        receiver_convention,
-        capture_accesses,
-        param_arg_regs,
-        param_decls,
-        instantiated_args,
-        spread,
-    };
 }
 
 /// Rewrite `instruction`, a resolved `call.method`, into the `call` of its

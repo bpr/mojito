@@ -23,12 +23,18 @@
 //! Before elaboration, a resolved `mojito.call_method` is the `kgen.call`
 //! of its member that upstream emits for it, the receiver operand 0, which
 //! `inline-parametric` splices as any other call ([`method_as_call`]).
+//! After a splice, every resolved method call of the caller is that call
+//! ([`call_resolved_method`], MIR's `call_resolved_methods`): it binds the
+//! compile-time arguments the method call binds, a `ref self` receiver it
+//! does not write through is lent immutably ([`lend_immutably`]), and a
+//! result adapter reads and copies the reference its member returns.
 //!
 //! Every op made sits at the call's location, and each value it mints is
 //! named after a fresh register, in the order the ops are made.
 
 use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
+use pliron::input_err_noloc;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -36,7 +42,10 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::types::Ty;
+use mojito_ast::ast::ArgConvention;
+use mojito_mir::mir::MirFunctionDeclaration;
+use mojito_types::origin::Mutability;
+use mojito_types::types::{Ty, TyKind};
 
 use crate::hlcf::ops::IfOp;
 use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
@@ -45,9 +54,9 @@ use crate::mojito::call::{CallAttr, CallMethodOp, PayloadResultAdapter, name_of}
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::LoadOp;
-use crate::rewriter::{PatternRewriter, ops_after};
+use crate::rewriter::{PatternRewriter, ops_after, replace_results, results};
 use crate::transforms::lifecycle_calls::{immutable_reference, plain_gap};
-use crate::types::import_type;
+use crate::types::{ExportContext, export_type, import_type};
 
 /// Where the postlude of a call's result adapter goes
 /// ([`postlude_placement`]).
@@ -110,27 +119,91 @@ pub fn method_as_call(
     signature: TypeHandle,
 ) -> Option<CallOp> {
     let gap = call.gap(ctx)?;
-    let symbol = name_of(&gap.resolved)?;
     if gap.result_adapter != PayloadResultAdapter::Absent {
         return None;
     }
+    resolved_call(ctx, call, signature)
+}
+
+/// Make the resolved method call `call` the `kgen.call` of its member, as
+/// MIR's `call_resolved_methods` makes it after a splice, the member typed
+/// `signature` and declared `declaration`.
+///
+/// In MIR's order: a `ref self` receiver the call does not write through
+/// is lent immutably ([`lend_immutably`]); the call made binds what the
+/// method call binds ([`method_as_call`]'s call), stands in its place, and
+/// takes its results; and a result adapter of a member returning a
+/// reference reads and copies it past the error region that decides it
+/// defined ([`read_reference_result`]), naming the reference and its read
+/// from `rewriter`'s next register. A result adapter of a member returning
+/// a value goes, as MIR's does. Answers the call made; `None` for an
+/// unresolved call, which stays.
+///
+/// # Errors
+///
+/// A type that does not export or import, and a result adapter whose
+/// postlude goes anywhere but after an op, which no program reaches.
+pub fn call_resolved_method(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    params: &ExportContext,
+    (call, signature): (CallMethodOp, TypeHandle),
+    declaration: &MirFunctionDeclaration,
+) -> Result<Option<CallOp>> {
+    let Some(gap) = call.gap(ctx) else {
+        return Ok(None);
+    };
+    let Some(made) = resolved_call(ctx, call, signature) else {
+        return Ok(None);
+    };
     let op = call.get_operation();
-    let operands: Vec<Value> = op.deref(ctx).operands().collect();
-    let spread = match gap.spread {
-        OptionalNumber::Some(position) => OptionalNumber::Some(position + 1),
-        OptionalNumber::Absent => OptionalNumber::Absent,
+    if !gap.recv_writes && declaration.receiver_convention == Some(ArgConvention::Ref) {
+        let receiver = op.deref(ctx).get_operand(0);
+        lend_immutably(ctx, params, receiver)?;
+    }
+    made.get_operation().insert_before(ctx, op);
+    replace_results(ctx, op, &results(ctx, made.get_operation()));
+    Operation::erase(op, ctx);
+    let adapted = gap.result_adapter != PayloadResultAdapter::Absent;
+    let value = made.value_result(ctx);
+    let Some(value) = value.filter(|_| adapted && declaration.returns_reference) else {
+        return Ok(Some(made));
     };
-    let callee = FuncSymbolAttr {
-        symbol,
-        arguments: gap.instantiated_args,
-        signature,
+    let referent = export_type(ctx, params, value.get_type(ctx))?;
+    let after = match postlude_placement(ctx, made) {
+        Placement::After(after) => after,
+        placement => {
+            return input_err_noloc!("a result adapter's postlude placed {placement:?}");
+        }
     };
-    let gap = CallAttr {
-        receiver: OptionalType::Absent,
-        spread,
-        param_args: gap.param_args,
+    let (made, _) = read_reference_result(ctx, rewriter, made, &referent, after)?;
+    Ok(Some(made))
+}
+
+/// Type the mutable reference `receiver` as an immutable one, as MIR's
+/// `lend_immutably` retypes its register.
+///
+/// A call of a `ref self` method that does not write through its receiver
+/// passes it so, its origin and address space kept: upstream's call of
+/// such a method passes a `!lit.ref` that is not `mut`. Any other value
+/// stays.
+///
+/// # Errors
+///
+/// A type that does not export or import.
+pub fn lend_immutably(ctx: &mut Context, params: &ExportContext, receiver: Value) -> Result<()> {
+    let ty = export_type(ctx, params, receiver.get_type(ctx))?;
+    let TyKind::Ref(reference) = ty.kind() else {
+        return Ok(());
     };
-    Some(call_like(ctx, op, callee, gap, operands))
+    if reference.mutability != Mutability::Mutable {
+        return Ok(());
+    }
+    let mut reference = reference.clone();
+    reference.mutability = Mutability::Immutable;
+    let lent = import_type(ctx, &Ty::new(TyKind::Ref(reference)))?;
+    receiver.set_type(ctx, lent);
+    Ok(())
 }
 
 /// The copy a dispatched `copy()` of `receiver` is, in place of the call `op`.
@@ -266,6 +339,32 @@ pub fn read_reference_result(
     copy.get_operation().insert_after(ctx, load);
     Operation::erase(site, ctx);
     Ok((made, copy))
+}
+
+/// The `kgen.call` of the member the resolved method call `call` names,
+/// typed `signature`, over the receiver and then the call's other operands,
+/// whatever result adapter it carries ([`method_as_call`]); `None` for an
+/// unresolved call.
+fn resolved_call(ctx: &mut Context, call: CallMethodOp, signature: TypeHandle) -> Option<CallOp> {
+    let gap = call.gap(ctx)?;
+    let symbol = name_of(&gap.resolved)?;
+    let op = call.get_operation();
+    let operands: Vec<Value> = op.deref(ctx).operands().collect();
+    let spread = match gap.spread {
+        OptionalNumber::Some(position) => OptionalNumber::Some(position + 1),
+        OptionalNumber::Absent => OptionalNumber::Absent,
+    };
+    let callee = FuncSymbolAttr {
+        symbol,
+        arguments: gap.instantiated_args,
+        signature,
+    };
+    let gap = CallAttr {
+        receiver: OptionalType::Absent,
+        spread,
+        param_args: gap.param_args,
+    };
+    Some(call_like(ctx, op, callee, gap, operands))
 }
 
 /// The `kgen.call` of `callee` over `arguments`, carrying `gap`, standing

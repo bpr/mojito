@@ -1243,35 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3354 The dialects' `inline-parametric` leaves a resolved method
-  call MIR's copy calls**
-
-  Slice W2.3e2 of `docs/pliron-backend-pivot-plan.md`.
-  - After a splice, MIR's `call_resolved_methods` makes a resolved
-    `call.method` a `call` in shapes `Walk::call_resolved_methods` keeps
-    as `mojito.call_method`, recording `Unported::MethodCalls`.
-  - The shapes: compile-time arguments or `param_arg_regs` on the call;
-    a reference result read through its adapter
-    (`read_reference_result`); a mutable `ref self` receiver the call
-    does not write through, lent immutably (`lend_immutably`); a call
-    through a bound, made its witness's `call.param` (`as_witness_call`).
-  - Port each over ops, from `method_calls::{method_as_call,
-    concretize_callee}` and the elaborator's uses of them.
-  - Probe: R3353's census found 14 such calls in 7 `main`s that MIR
-    rewrites after a splice: `dtype_library_struct`,
-    `free_iter_associated_result_annotated`, `free_iter_function`,
-    `iterator_bounds`, `receiver_origin_iterator_argument`,
-    `repr_library_function`, and `std_iter_map` (4 adapter reads, 2 with
-    compile-time arguments, 8 with compile-time arguments and a lent
-    receiver; no call through a bound).
-  - The dialects' pass reaches none of them yet: their splices keep a
-    call for an owner. The corpus probe at R3351 records no
-    `MethodCalls`.
-  - Done when those 7 callers match MIR's in the corpus probe, and
-    `Unported::MethodCalls` is gone.
-  - Depends on R3351.
-  - Model: Fable, Not Planned.
-
 - [ ] **R3352 The dialects' `inline-parametric` cannot bind a callee's owner**
 
   Slice W2.3f of `docs/pliron-backend-pivot-plan.md`, slice 7 of the plan
@@ -1330,6 +1301,16 @@ track.
     The dialects' records (`InlineParametricRun::fresh`, R3350) cover the
     program's own splices alone, so the record must cross the package seam
     or be rebuilt there.
+  - Probe: the resolved method calls a package splice leaves, which the
+    dialects' `inline-parametric` makes direct as MIR's
+    `call_resolved_methods` does (R3354) but no program-only probe
+    reaches. R3353's census found 14 in 7 `main`s, splices of std's
+    `next`, `iter`, `map`, and `repr`: `dtype_library_struct`,
+    `free_iter_associated_result_annotated`, `free_iter_function`,
+    `iterator_bounds`, `receiver_origin_iterator_argument`,
+    `repr_library_function`, and `std_iter_map` (4 adapter reads, 2 with
+    compile-time arguments, 8 with compile-time arguments and a lent
+    receiver).
   - Depends on R3352 (W2.3f).
   - Model: Fable, Planned.
 

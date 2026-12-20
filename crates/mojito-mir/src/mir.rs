@@ -139,8 +139,8 @@ pub use lower_memory::{
 mod lower_stmt;
 mod method_calls;
 pub use method_calls::{
-    call_resolved_methods, call_witnesses, directly_called_method, method_call_witness,
-    witness_calls_as_method_calls, witness_method_call,
+    as_witness_call, call_resolved_methods, call_witnesses, directly_called_method,
+    method_call_witness, witness_calls_as_method_calls, witness_method_call,
 };
 mod subscript_calls;
 pub use subscript_calls::call_subscript_accessors;

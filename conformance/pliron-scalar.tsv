@@ -38,6 +38,7 @@ assets/ok/always_inline_nodebug_reference_results.mojo	-	ineligible	no-scalar-en
 assets/ok/always_inline_nodebug_struct_calls.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_nodebug_tuple_members.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_nodebug_type_construction.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/always_inline_resolved_method_calls.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_result_runs_no_move.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_small_calls.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/and_alias_construction_operand.mojo	-	ineligible	no-scalar-entry-shape

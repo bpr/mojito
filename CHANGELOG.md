@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A program calling an `@always_inline` generic function that reads a
+  reference-returning `__next__` over a non-trivial element, such as
+  `next(iter(names))` over a `List[String]`, no longer fails a debug
+  build's verifier after `inline-parametric`: the resolved method calls a
+  splice leaves are now made direct before its lifecycle sites are named,
+  so the element's copy is lowered to its constructor's call. The
+  dialects' `inline-parametric` now makes every such call direct as MIR's
+  does: binding the method's compile-time arguments, lending a `ref self`
+  receiver immutably, reading and copying an adapted reference result,
+  and calling through a bound as its witness (R3354).
+
 - The dialects' `inline-parametric` now folds what a binding opens in a
   generator's instance, as MIR's binding does: an initializer witness
   call at a closed type becomes the type's construction, a destroy

@@ -1,0 +1,203 @@
+mojito-mir 1.290
+artifact {
+  features: [],
+  files: [
+    file { id: file0, path: present("resolved_method_lent_receiver.mojo"), module: absent }
+  ],
+  traits: [trait { name: Scaled, param_decls: [type_param { owner: "Scaled", slot: 0, name: _Self, bounds: [Scaled], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], refines: [], requirements: [requirement { name: scaled, arity: 0, dispatch: "__trait_dispatch.scaled$ov$$ct$k", param_names: [], param_types: [], defaults: [], param_conventions: [], variadic_index: absent, required: [], positional_only: absent, keyword_only: absent, variadic: absent, kw_variadic: absent, variadic_convention: absent, receiver_convention: absent, param_decls: [value_param { owner: "Scaled.scaled", slot: 0, name: k, type: Int, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }], return_type: Int }] }, trait { name: Viewed, param_decls: [type_param { owner: "Viewed", slot: 0, name: _Self, bounds: [Viewed], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], refines: [], requirements: [requirement { name: view, arity: 0, dispatch: "__trait_dispatch.view$ov$", param_names: [], param_types: [], defaults: [], param_conventions: [], variadic_index: absent, required: [], positional_only: absent, keyword_only: absent, variadic: absent, kw_variadic: absent, variadic_convention: absent, receiver_convention: present(ref), param_decls: [value_param { owner: "Viewed.view", slot: 0, name: "$self_is_mut", type: kgen_simd { dtype: bool, width: 1 }, default: absent, callable_default: absent, infer_only: true, variadic: false, constraints: [] }, origin_binder { owner: "Viewed.view", slot: 1, name: "$self_is_origin", origin: 1, mutability: mut_binder(binder { owner: "Viewed.view", slot: 0, name: "$self_is_mut" }), infer_only: true, lit: true }], return_type: Int }] }],
+  structs: [
+    struct { name: Cell, fields: [field { name: v, type: Int }], param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: Viewed, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], module: "d2", witness_tables: [witness_table { trait: Viewed, witnesses: [witness { requirement: "__trait_dispatch.view$ov$", member: "Cell.view" }] }] },
+    struct { name: M, fields: [field { name: v, type: Int }], param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: Scaled, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], module: "d2", witness_tables: [witness_table { trait: Scaled, witnesses: [witness { requirement: "__trait_dispatch.scaled$ov$$ct$k", member: "M.scaled" }] }] }
+  ],
+  decls: [
+    decl { lowered_name: "Cell.__init__", param_names: [v], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: struct_type { name: Cell, arguments: [] }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [], inline: nodebug, synthesized: true, byref_result: true },
+    decl { lowered_name: "Cell.view", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [value_param { owner: "Cell.view", slot: 0, name: "$self_is_mut", type: kgen_simd { dtype: bool, width: 1 }, default: absent, callable_default: absent, infer_only: true, variadic: false, constraints: [] }, origin_binder { owner: "Cell.view", slot: 1, name: "$self_is_origin", origin: 1, mutability: mut_binder(binder { owner: "Cell.view", slot: 0, name: "$self_is_mut" }), infer_only: true, lit: true }], has_receiver: true, receiver_convention: present(ref), param_conventions: [], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [], receiver_ref: ref { referent: Self, origin: origin_param(1), mutability: mutability_param(binder { owner: "Cell.view", slot: 0, name: "$self_is_mut" }) } },
+    decl { lowered_name: "M.__init__", param_names: [v], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: struct_type { name: M, arguments: [] }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [], inline: nodebug, synthesized: true, byref_result: true },
+    decl { lowered_name: "M.scaled", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [value_param { owner: "M.scaled", slot: 0, name: k, type: Int, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }], has_receiver: true, receiver_convention: absent, param_conventions: [], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: apply, param_names: [x], param_types: [param { owner: "apply", slot: 0, name: T, bounds: [Scaled], callable_bound: absent }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [type_param { owner: "apply", slot: 0, name: T, bounds: [Scaled], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [], inline: always },
+    decl { lowered_name: look, param_names: [x], param_types: [ref { referent: param { owner: "look", slot: 2, name: T, bounds: [Viewed], callable_bound: absent }, origin: origin_param(1), mutability: mutability_param(binder { owner: "look", slot: 0, name: "$x_is_mut" }) }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [value_param { owner: "look", slot: 0, name: "$x_is_mut", type: kgen_simd { dtype: bool, width: 1 }, default: absent, callable_default: absent, infer_only: true, variadic: false, constraints: [] }, origin_binder { owner: "look", slot: 1, name: "$x_is_origin", origin: 1, mutability: mut_binder(binder { owner: "look", slot: 0, name: "$x_is_mut" }), infer_only: true, lit: true }, type_param { owner: "look", slot: 2, name: T, bounds: [Viewed], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], has_receiver: false, receiver_convention: absent, param_conventions: [present(ref)], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [true], availability: [], enclosing: absent, region_binders: [], inline: always },
+    decl { lowered_name: run, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: run_scaled, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: "Cell.view",
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r2],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Cell, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 158, end: 164, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        removed_params: [param_id { owner: "Cell.view", slot: 0 }],
+        blocks: [
+          bb0 {
+            instructions: [
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0, loc: loc { file: file0, start: 158, end: 164 } },
+              pop.load { dest: %r0, pointer: %r3, loc: loc { file: file0, start: 158, end: 164 } }
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
+      },
+      fn {
+        name: "Cell.__init__",
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r1, %r3],
+        var_types: [],
+        register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Cell, arguments: [] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              kgen.struct.gep { dest: %r4, container: %r3, index: 0, loc: loc { file: file0, start: 59, end: 164 } },
+              pop.store { value: %r1, pointer: %r4, loc: loc { file: file0, start: 59, end: 164 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: "M.scaled",
+        registers: 2,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r1],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: M, arguments: [] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 334, end: 335, origin: absent }) }, reg_loc { reg: %r1, location: absent }],
+        removed_args: [$v0],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: param(param_decl_ref { owner: "M.scaled", slot: 0, name: k, type: meta_value(Int) }), loc: loc { file: file0, start: 334, end: 335 } }
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
+      },
+      fn {
+        name: "M.__init__",
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r1, %r3],
+        var_types: [],
+        register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: M, arguments: [] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              kgen.struct.gep { dest: %r4, container: %r3, index: 0, loc: loc { file: file0, start: 232, end: 335 } },
+              pop.store { value: %r1, pointer: %r4, loc: loc { file: file0, start: 232, end: 335 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: look,
+        registers: 3,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r2],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: ref { referent: param { owner: "look", slot: 2, name: T, bounds: [Viewed], callable_bound: absent }, origin: origin_untracked { mutable: true }, mutability: mutability_param(binder { owner: "look", slot: 0, name: "$x_is_mut" }) } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: param { owner: "look", slot: 2, name: T, bounds: [Viewed], callable_bound: absent } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 402, end: 403, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 402, end: 410, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pointer.convert { dest: %r0, value: %r2, loc: loc { file: file0, start: 402, end: 403 } },
+              call.param { dest: %r1, callee: get_witness { type: param { owner: "look", slot: 2, name: T, bounds: [Viewed], callable_bound: absent }, trait: Viewed, requirement: "__trait_dispatch.view$ov$" }, recv: present(%r0), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: present(imm), capture_accesses: [], param_arg_regs: [], param_decls: [value_param { owner: "Viewed.view", slot: 0, name: "$self_is_mut", type: kgen_simd { dtype: bool, width: 1 }, default: absent, callable_default: absent, infer_only: true, variadic: false, constraints: [] }, origin_binder { owner: "Viewed.view", slot: 1, name: "$self_is_origin", origin: 1, mutability: mut_binder(binder { owner: "Viewed.view", slot: 0, name: "$self_is_mut" }), infer_only: true, lit: true }], instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "look", slot: 0, name: "$x_is_mut", type: meta_value(kgen_simd { dtype: bool, width: 1 }) })), origin_arg(origin_param(1))], spread: absent, loc: loc { file: file0, start: 402, end: 410 } }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: apply,
+        registers: 3,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r2],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: ref { referent: param { owner: "apply", slot: 0, name: T, bounds: [Scaled], callable_bound: absent }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: param { owner: "apply", slot: 0, name: T, bounds: [Scaled], callable_bound: absent } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 474, end: 475, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 474, end: 487, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pointer.convert { dest: %r0, value: %r2, loc: loc { file: file0, start: 474, end: 475 } },
+              call.param { dest: %r1, callee: get_witness { type: param { owner: "apply", slot: 0, name: T, bounds: [Scaled], callable_bound: absent }, trait: Scaled, requirement: "__trait_dispatch.scaled$ov$$ct$k" }, recv: present(%r0), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [param_arg { name: present(k), value: absent, expr: absent }], param_decls: [value_param { owner: "Scaled.scaled", slot: 0, name: k, type: Int, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }], instantiated_args: [value_arg(ct_int(3))], spread: absent, loc: loc { file: file0, start: 474, end: 487 } }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: run,
+        registers: 10,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: Cell, arguments: [] } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Cell, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r7, type: kgen_pointer { element: struct_type { name: Cell, arguments: [] } } }, reg_type { reg: %r8, type: kgen_pointer { element: struct_type { name: Cell, arguments: [] } } }, reg_type { reg: %r9, type: None }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 525, end: 526, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 520, end: 527, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 544, end: 545, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 539, end: 546, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 520, end: 527, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 520, end: 527, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r2, value: int(5), loc: loc { file: file0, start: 525, end: 526 } },
+              pop.stack_allocation { dest: %r7, name: c, loc: loc { file: file0, start: 520, end: 527 } },
+              pop.stack_allocation { dest: %r8, loc: loc { file: file0, start: 520, end: 527 } },
+              pop.stack_alloc.lifetime.start { values: [%r8], loc: loc { file: file0, start: 520, end: 527 } },
+              call { dest: %r9, func: "Cell.__init__", raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r8, loc: loc { file: file0, start: 520, end: 527 } },
+              pop.load { dest: %r3, pointer: %r8, loc: loc { file: file0, start: 520, end: 527 } },
+              pop.stack_alloc.lifetime.end { values: [%r8], loc: loc { file: file0, start: 520, end: 527 } },
+              pop.stack_alloc.lifetime.start { values: [%r7], loc: loc { file: file0, start: 520, end: 527 } },
+              pop.store { value: %r3, pointer: %r7, loc: loc { file: file0, start: 520, end: 527 } },
+              pointer.convert { dest: %r4, value: %r7, loc: loc { file: file0, start: 544, end: 545 } },
+              call { dest: %r5, func: look, raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [value_arg(ct_expr(param_constant { value: ct_simd { dtype: bool, lanes: [lane_bool(true)] }, type: meta_value(kgen_simd { dtype: bool, width: 1 }) })), origin_arg(origin_place { root: $v383, path: [] }), type_arg(struct_type { name: Cell, arguments: [] })], spread: absent, loc: loc { file: file0, start: 539, end: 546 } },
+              pop.stack_alloc.lifetime.end { values: [%r7], loc: loc { file: file0, start: 539, end: 546 } }
+            ],
+            terminator: return { value: present(%r5) }
+          }
+        ]
+      },
+      fn {
+        name: run_scaled,
+        registers: 9,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: M, arguments: [] } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: M, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_pointer { element: struct_type { name: M, arguments: [] } } }, reg_type { reg: %r7, type: kgen_pointer { element: struct_type { name: M, arguments: [] } } }, reg_type { reg: %r8, type: None }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 593, end: 594, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 591, end: 595, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 591, end: 595, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 585, end: 596, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 591, end: 595, origin: absent }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 591, end: 595, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r2, value: int(4), loc: loc { file: file0, start: 593, end: 594 } },
+              pop.stack_allocation { dest: %r6, loc: loc { file: file0, start: 585, end: 596 } },
+              pop.stack_allocation { dest: %r7, loc: loc { file: file0, start: 591, end: 595 } },
+              pop.stack_alloc.lifetime.start { values: [%r7], loc: loc { file: file0, start: 591, end: 595 } },
+              call { dest: %r8, func: "M.__init__", raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r7, loc: loc { file: file0, start: 591, end: 595 } },
+              pop.load { dest: %r3, pointer: %r7, loc: loc { file: file0, start: 591, end: 595 } },
+              pop.stack_alloc.lifetime.end { values: [%r7], loc: loc { file: file0, start: 591, end: 595 } },
+              pop.stack_alloc.lifetime.start { values: [%r6], loc: loc { file: file0, start: 585, end: 596 } },
+              pop.store { value: %r3, pointer: %r6, loc: loc { file: file0, start: 585, end: 596 } },
+              pointer.convert { dest: %r4, value: %r6, loc: loc { file: file0, start: 591, end: 595 } },
+              call { dest: %r5, func: apply, raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [type_arg(struct_type { name: M, arguments: [] })], spread: absent, loc: loc { file: file0, start: 585, end: 596 } },
+              pop.stack_alloc.lifetime.end { values: [%r6], loc: loc { file: file0, start: 585, end: 596 } }
+            ],
+            terminator: return { value: present(%r5) }
+          }
+        ]
+      }
+  ]
+}

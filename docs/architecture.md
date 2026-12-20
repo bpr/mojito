@@ -4426,8 +4426,10 @@ definition chain removed (`mir::call_subscript_accessors`,
 MIR lowering then emits a method call that resolves to a
 declared method taking its receiver as the `call` of that method's symbol
 (`mir::call_resolved_methods`, `mir/method_calls.rs`, rerun after an
-`inline-parametric` splice and `RemoveUnusedParams`' removed-argument
-rewrite; `mir::directly_called_method` answers which do), reading the
+`inline-parametric` splice, before the splice's lifecycle sites are named
+so a reference result's copy is one of them, and after
+`RemoveUnusedParams`' removed-argument rewrite;
+`mir::directly_called_method` answers which do), reading the
 receiver's facts from the declaration and the receiver operand's
 mutability, a reference result's copy adapter becoming a read and copy
 after the call's error region. The same rewrite makes a call through a
@@ -9457,9 +9459,11 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   source loads it with `pop.load`). What only computed a spliced call's
   compile-time argument registers goes with the call
   (`mir::erase_removed_operands`), as those arguments are attributes at
-  the pin. After a splice each copy, move, drop, and storage destroy the
-  binding makes concrete names its constructor or destructor and is
-  lowered to its call (`name_spliced_lifecycles`). A callee
+  the pin. After a splice each resolved method call is made direct
+  (`mir::call_resolved_methods`), and then each copy, move, drop, and
+  storage destroy the binding makes concrete, a reference result's copy
+  among them, names its constructor or destructor and is lowered to its
+  call (`name_spliced_lifecycles`). A callee
   `remove-unused-params` reduced is spliced as the generator without its
   removed arguments (`reduced_generator`). A call stays a call when its
   callee keeps its slots, when its compile-time binding keeps it (a value

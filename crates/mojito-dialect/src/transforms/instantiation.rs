@@ -193,6 +193,51 @@ pub fn instance(
     }
 }
 
+/// Make `op`, an op of `caller`, again as `instruction`, the instruction
+/// MIR's rule rewrote it to, reading its operands, the registers typed as
+/// `folded` types them: the op made stands at `op`'s location and call
+/// site, its results replace `op`'s, and `op` is erased.
+///
+/// # Errors
+///
+/// An instruction that does not import as one op defining `op`'s results.
+pub(crate) fn remake(
+    ctx: &mut Context,
+    (op, caller): (Ptr<Operation>, &str),
+    instruction: MirInstr,
+    (folded, declarations): (&MirFunction, &MirDeclarations),
+) -> Result<()> {
+    let operands = op
+        .deref(ctx)
+        .operands()
+        .map(|value| Ok((value_register(ctx, value)?, value)))
+        .collect::<Result<HashMap<u32, Value>>>()?;
+    let mut fragment = MirFunction {
+        reg_types: folded.reg_types.clone(),
+        ..MirFunction::default()
+    };
+    fragment.body.instrs = vec![MirOp::new(instruction, None)];
+    let imported = import_instructions(ctx, declarations, (caller, &fragment), op, &operands)?;
+    let [made] = imported.ops[..] else {
+        return input_err_noloc!("a remade op is made of several ops");
+    };
+    let location = op.deref(ctx).loc().clone();
+    made.deref_mut(ctx).set_loc(location);
+    SourceSitesAttr::pass_call_site(ctx, op, made);
+    let (old, new): (Vec<Value>, Vec<Value>) = {
+        let (old, new) = (op.deref(ctx), made.deref(ctx));
+        (old.results().collect(), new.results().collect())
+    };
+    if old.len() != new.len() {
+        return input_err_noloc!("a remade op defines other results than the op it remakes");
+    }
+    for (old, new) in old.into_iter().zip(new) {
+        old.replace_all_uses_with(ctx, &new);
+    }
+    Operation::erase(op, ctx);
+    Ok(())
+}
+
 /// Bind the clone `op`, whose registers MIR counts `registers`, in MIR's
 /// `instantiated` order; the count past the registers its folds name, or
 /// `None` when the binding keeps the call.
@@ -948,47 +993,6 @@ fn fold_witnesses(
         }
         remake(ctx, (inner, caller), rewritten, (folded, declarations))?;
     }
-    Ok(())
-}
-
-/// Make `op`, an op of `caller`'s instance, again as `instruction`, the
-/// instruction MIR's rule rewrote it to, reading its operands: the op made
-/// stands at `op`'s location and call site, its results replace `op`'s,
-/// and `op` is erased.
-fn remake(
-    ctx: &mut Context,
-    (op, caller): (Ptr<Operation>, &str),
-    instruction: MirInstr,
-    (folded, declarations): (&MirFunction, &MirDeclarations),
-) -> Result<()> {
-    let operands = op
-        .deref(ctx)
-        .operands()
-        .map(|value| Ok((value_register(ctx, value)?, value)))
-        .collect::<Result<HashMap<u32, Value>>>()?;
-    let mut fragment = MirFunction {
-        reg_types: folded.reg_types.clone(),
-        ..MirFunction::default()
-    };
-    fragment.body.instrs = vec![MirOp::new(instruction, None)];
-    let imported = import_instructions(ctx, declarations, (caller, &fragment), op, &operands)?;
-    let [made] = imported.ops[..] else {
-        return input_err_noloc!("a folded witness call is made of several ops");
-    };
-    let location = op.deref(ctx).loc().clone();
-    made.deref_mut(ctx).set_loc(location);
-    SourceSitesAttr::pass_call_site(ctx, op, made);
-    let (old, new): (Vec<Value>, Vec<Value>) = {
-        let (old, new) = (op.deref(ctx), made.deref(ctx));
-        (old.results().collect(), new.results().collect())
-    };
-    if old.len() != new.len() {
-        return input_err_noloc!("a folded witness call defines other results than its call");
-    }
-    for (old, new) in old.into_iter().zip(new) {
-        old.replace_all_uses_with(ctx, &new);
-    }
-    Operation::erase(op, ctx);
     Ok(())
 }
 

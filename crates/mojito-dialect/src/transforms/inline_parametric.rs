@@ -45,13 +45,17 @@
 //! - **After a caller's walk**, when something was spliced, in MIR's order:
 //!   what only computed a spliced call's compile-time operands goes
 //!   ([`erase_unread`]), the callees the caller now calls are recorded
-//!   ([`record_lowered_callees`]), each lifecycle site a splice made
-//!   concrete is named and lowered ([`name_spliced_lifecycles`]), each
-//!   resolved `mojito.call_method` of a method taking its receiver becomes
-//!   the method's `kgen.call` (MIR's `call_resolved_methods`), and each
-//!   single-exit scope folds ([`fold_inlined_scopes`]). A caller left
-//!   holding a method call MIR's copy calls in a shape this port does not
-//!   is recorded ([`Unported::MethodCalls`]).
+//!   ([`record_lowered_callees`]), each resolved `mojito.call_method`
+//!   becomes a direct call (MIR's `call_resolved_methods`), each lifecycle
+//!   site a splice made concrete is named and lowered
+//!   ([`name_spliced_lifecycles`]), and each single-exit scope folds
+//!   ([`fold_inlined_scopes`]). A method call through a trait bound becomes
+//!   its witness's `kgen.call_param`; one of a method taking its receiver
+//!   becomes the method's `kgen.call` ([`call_resolved_method`]), binding
+//!   the compile-time arguments it binds, lending a `ref self` receiver it
+//!   does not write through immutably, and reading and copying the
+//!   reference a result adapter adapts past the call, so the copy is a
+//!   lifecycle site the naming lowers.
 //!
 //! Every other call stays, and the pass records why for each call MIR's
 //! copy might splice ([`Unported`]): an owner's binding, or a callee's
@@ -74,7 +78,6 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::InlineLevel;
 use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
 use mojito_mir::mir::instantiation::{
@@ -83,21 +86,20 @@ use mojito_mir::mir::instantiation::{
 use mojito_mir::mir::splice::scoped_declaration;
 use mojito_mir::mir::{
     FreshSplice, MODULE_INITIALIZER, MirDeclarations, MirFunctionDeclaration, MirInstr,
-    directly_called_method, entry_parameter_ty, is_initializer, method_call_witness,
-    passes_receiver,
+    as_witness_call, directly_called_method, entry_parameter_ty, is_initializer,
+    method_call_witness, passes_receiver,
 };
-use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamId;
-use mojito_types::types::{TyArg, TyKind};
+use mojito_types::types::TyArg;
 
-use crate::export::{body_removals, export_body, export_instruction};
+use crate::export::{body_removals, export_body, export_instruction, mir_ordered_ops};
+use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::ComptimeForOp;
-use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
-use crate::kgen::pog::OptionalNumber;
+use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::mojito::call::{CallMethodOp, name_of};
 use crate::rewriter::{
-    arguments, named_register_bound, nested_ops, region_block, region_blocks, replace_results,
-    results,
+    PatternRewriter, arguments, named_register_bound, nested_ops, region_block, region_blocks,
+    replace_results, results,
 };
 use crate::transforms::callees::{Callees, ProgramGraph, declared_signature};
 use crate::transforms::forward_view::erase_unread;
@@ -105,8 +107,8 @@ use crate::transforms::inline_cost::{inline_cost, is_pointer_conversion};
 use crate::transforms::inlining_utils::{
     FreshContext, InlinedScope, Instance, Splicing, inline_region, record_lowered_callees,
 };
-use crate::transforms::instantiation::{Instanced, instance};
-use crate::transforms::method_calls::{concretize_callee, method_as_call};
+use crate::transforms::instantiation::{Instanced, instance, remake};
+use crate::transforms::method_calls::{call_resolved_method, method_as_call};
 use crate::transforms::simplify_cf::fold_inlined_scopes;
 use crate::transforms::spliced_lifecycles::name_spliced_lifecycles;
 use crate::transforms::trivial_types::TrivialTypes;
@@ -179,12 +181,6 @@ impl Pass for InlineParametricPass {
 pub enum Unported {
     /// A member whose parametric owner the call binds.
     Owner,
-    /// A caller holding a resolved method call MIR's
-    /// `call_resolved_methods` calls in a shape this port does not: one
-    /// passing compile-time arguments, reading the reference its method
-    /// returns through its result adapter, lending a `ref self` receiver it
-    /// does not write through immutably, or through a trait bound.
-    MethodCalls,
     /// A callee that removed arguments, which no program calls by its own
     /// name.
     RemovedArguments,
@@ -316,10 +312,8 @@ impl Walk {
             self.readable(symbol)
                 .map(|callee| self.graph.functions[callee].1)
         });
+        self.call_resolved_methods(ctx, (&name, function), &mut next)?;
         name_spliced_lifecycles(ctx, function, (&self.types, &self.callees), &mut next)?;
-        if self.call_resolved_methods(ctx, (&name, function))? {
-            self.unported.push((name.clone(), Unported::MethodCalls));
-        }
         fold_inlined_scopes(ctx, function);
         if let Some(next) = next {
             self.registers.insert(row, next);
@@ -696,30 +690,36 @@ impl Walk {
     }
 
     /// Make each resolved `mojito.call_method` of `function`, the function
-    /// op `name`, the `kgen.call` of its method, its receiver operand 0, as
-    /// MIR's `call_resolved_methods` does after a splice: one naming a
-    /// declared method taking its receiver (`directly_called_method`),
-    /// typed by its declaration. A result adapter of a method returning a
-    /// value goes, as MIR's does. Returns whether a method call is left
-    /// that MIR's copy rewrites in a shape this port does not
-    /// ([`Unported::MethodCalls`]).
+    /// op `name`, a direct call, in MIR's order, as MIR's
+    /// `call_resolved_methods` does after a splice: one naming a declared
+    /// method taking its receiver (`directly_called_method`) the
+    /// `kgen.call` of its method, typed by its declaration
+    /// ([`call_resolved_method`]), and one through a trait bound the
+    /// `kgen.call_param` of its witness (`as_witness_call`). The values it
+    /// makes are named from `next` on, which it leaves past the last.
     fn call_resolved_methods(
         &self,
         ctx: &mut Context,
         (name, function): (&str, Ptr<Operation>),
-    ) -> Result<bool> {
+        next: &mut Option<u32>,
+    ) -> Result<()> {
         let (_, exported, _) = export_body(ctx, &self.params, function)?;
         let declarations = &self.graph.declarations;
-        let calls: Vec<CallMethodOp> = nested_ops(ctx, function)
+        let constants = |_: &Context, _: Value| None;
+        let mut rewriter = PatternRewriter::numbered_from(
+            FoldAdaptor::new(&self.types, &self.callees, &constants),
+            *next,
+        );
+        let calls: Vec<CallMethodOp> = mir_ordered_ops(ctx, function)
             .into_iter()
             .filter_map(|op| Operation::get_op::<CallMethodOp>(op, ctx))
             .collect();
-        let mut unported = false;
         for call in calls {
             let op = call.get_operation();
-            let instruction = export_instruction(ctx, &self.params, name, op)?;
+            let mut instruction = export_instruction(ctx, &self.params, name, op)?;
             if method_call_witness(&exported, &instruction, declarations).is_some() {
-                unported = true;
+                as_witness_call(&exported, &mut instruction, declarations);
+                remake(ctx, (op, name), instruction, (&exported, declarations))?;
                 continue;
             }
             let Some(declaration) = directly_called_method(&exported, &instruction, declarations)
@@ -727,57 +727,28 @@ impl Walk {
                 continue;
             };
             let MirInstr::MethodCall {
-                recv,
                 resolved: Some(callee),
-                result_adapter,
-                param_arg_regs,
-                instantiated_args,
-                spread,
-                recv_writes,
                 ..
             } = &instruction
             else {
                 continue;
             };
-            // MIR lends a `ref self` receiver the call does not write
-            // through as an immutable reference, retyping a mutable one.
-            let lent = !recv_writes
-                && declaration.receiver_convention == Some(ArgConvention::Ref)
-                && exported.reg_types.get(&recv.0).is_some_and(|ty| {
-                    matches!(ty.kind(), TyKind::Ref(reference)
-                        if reference.mutability == Mutability::Mutable)
-                });
-            if result_adapter.is_some() && declaration.returns_reference
-                || !param_arg_regs.is_empty()
-                || !instantiated_args.is_empty()
-                || lent
-            {
-                unported = true;
-                continue;
-            }
-            let (Some(operands), Some(signature)) = (
-                call.call_operands(ctx),
-                declared_signature(ctx, declarations, callee)?,
-            ) else {
-                continue;
+            let Some(signature) = declared_signature(ctx, declarations, callee)? else {
+                return input_err!(
+                    op.deref(ctx).loc(),
+                    "`{PASS_NAME}` calls `{callee}`, which no declaration types"
+                );
             };
-            let arguments = operands
-                .leading
-                .into_iter()
-                .chain(operands.arguments)
-                .chain(operands.error_slot)
-                .collect();
-            let spread = spread.map_or(OptionalNumber::Absent, |position| {
-                OptionalNumber::Some(position as u32 + 1)
-            });
-            let callee = FuncSymbolAttr {
-                symbol: callee.to_string(),
-                arguments: Vec::new(),
-                signature,
-            };
-            concretize_callee(ctx, op, callee, arguments, spread);
+            call_resolved_method(
+                ctx,
+                &mut rewriter,
+                &self.params,
+                (call, signature),
+                declaration,
+            )?;
         }
-        Ok(unported)
+        *next = rewriter.next_register();
+        Ok(())
     }
 }
 
