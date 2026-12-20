@@ -454,6 +454,62 @@ pub fn spill_to_allocation(
     )
 }
 
+/// The position and type of field `field` of a value of `ty`, whose
+/// structs `declarations` declares, as a place's field step addresses it:
+/// a SIMD's `_mlir_value` is field 0 of its storage.
+///
+/// # Errors
+///
+/// The tail of `lower-memory`'s refusal: a field `ty` does not declare.
+pub fn field_index(
+    declarations: &MirDeclarations,
+    ty: &Ty,
+    field: &str,
+) -> Result<(usize, Ty), String> {
+    if let Some(storage) = mojito_types::types::simd_storage(ty) {
+        return (field == mojito_types::ct::MLIR_VALUE_FIELD)
+            .then_some((0, storage))
+            .ok_or_else(|| format!(" of the field `{field}` of `{ty}`"));
+    }
+    let fields = declarations
+        .field_types(ty)
+        .ok_or_else(|| format!(" of a field of `{ty}`, which declares none"))?;
+    fields
+        .iter()
+        .position(|(name, _)| name == field)
+        .map(|position| (position, fields[position].1.clone()))
+        .ok_or_else(|| format!(" of `{ty}`'s absent field `{field}`"))
+}
+
+/// The index attribute a register the constant `k` defines holds.
+///
+/// A place's subscript reads a non-negative `Int`'s position, a
+/// compile-time parameter's (a `comptime for` variable's) expression, or
+/// its position where it folds to one.
+pub fn index_constant(k: &Const) -> Option<FieldIndex> {
+    match k {
+        Const::Int(value) | Const::Value(mojito_types::ct::CtValue::Int(value)) => {
+            usize::try_from(*value).ok().map(FieldIndex::Known)
+        }
+        Const::Param(expr) => Some(
+            expr.as_i64()
+                .and_then(|known| usize::try_from(known).ok())
+                .map_or_else(|| FieldIndex::Expr(expr.clone()), FieldIndex::Known),
+        ),
+        _ => None,
+    }
+}
+
+/// Whether a pack's `elements` spread a pack or list still open
+/// (`[*Ts]`), so an element's position waits on its length, which only
+/// elaboration closes.
+pub fn spreads_open_pack(elements: &[Ty]) -> bool {
+    elements.iter().any(|element| {
+        mojito_types::types::pack_spread(std::slice::from_ref(element)).is_some()
+            || mojito_types::types::list_spread(element).is_some()
+    })
+}
+
 /// Lower `function`, named `name`, whose callees bind their parameters as
 /// `bindings` records by name. A `parametric` body is one the elaborator
 /// has yet to instantiate.
@@ -1639,20 +1695,7 @@ impl Lowering<'_> {
 
     /// The position and type of field `field` of a value of `ty`.
     fn field_index(&self, ty: &Ty, field: &str) -> Result<(usize, Ty), String> {
-        if let Some(storage) = mojito_types::types::simd_storage(ty) {
-            return (field == mojito_types::ct::MLIR_VALUE_FIELD)
-                .then_some((0, storage))
-                .ok_or_else(|| format!(" of the field `{field}` of `{ty}`"));
-        }
-        let fields = self
-            .declarations
-            .field_types(ty)
-            .ok_or_else(|| format!(" of a field of `{ty}`, which declares none"))?;
-        fields
-            .iter()
-            .position(|(name, _)| name == field)
-            .map(|position| (position, fields[position].1.clone()))
-            .ok_or_else(|| format!(" of `{ty}`'s absent field `{field}`"))
+        field_index(self.declarations, ty, field)
     }
 
     /// The index attribute the register `index` holds, a known position or
@@ -1775,16 +1818,6 @@ fn count_unsupported(block: &MirBlock) -> usize {
                     .sum::<usize>()
         })
         .sum()
-}
-
-/// Whether a pack's `elements` spread a pack or list still open
-/// (`[*Ts]`), so an element's position waits on its length, which only
-/// elaboration closes.
-fn spreads_open_pack(elements: &[Ty]) -> bool {
-    elements.iter().any(|element| {
-        mojito_types::types::pack_spread(std::slice::from_ref(element)).is_some()
-            || mojito_types::types::list_spread(element).is_some()
-    })
 }
 
 /// The type `place` records after its step `step`.
@@ -1993,21 +2026,7 @@ fn index_constants(block: &MirBlock) -> HashMap<u32, FieldIndex> {
     let mut constants = HashMap::new();
     for instruction in &block.instrs {
         let index = match &**instruction {
-            MirInstr::Const {
-                dest,
-                k: Const::Int(value) | Const::Value(mojito_types::ct::CtValue::Int(value)),
-            } => usize::try_from(*value)
-                .ok()
-                .map(|position| (dest, FieldIndex::Known(position))),
-            MirInstr::Const {
-                dest,
-                k: Const::Param(expr),
-            } => Some((
-                dest,
-                expr.as_i64()
-                    .and_then(|known| usize::try_from(known).ok())
-                    .map_or_else(|| FieldIndex::Expr(expr.clone()), FieldIndex::Known),
-            )),
+            MirInstr::Const { dest, k } => index_constant(k).map(|index| (dest, index)),
             _ => None,
         };
         if let Some((dest, index)) = index {

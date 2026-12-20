@@ -835,6 +835,21 @@ pub(crate) fn param_id(id: &mojito_types::param_expr::ParamId) -> PayloadParamId
     }
 }
 
+/// The op a `builtin.cast` of `value` to `ty` is: `pop.cast_to_builtin`
+/// when `to_builtin`, from a `!kgen.simd`, else `pop.cast_from_builtin`.
+pub(crate) fn builtin_cast(
+    ctx: &mut Context,
+    value: Value,
+    ty: TypeHandle,
+    to_builtin: bool,
+) -> Ptr<Operation> {
+    if to_builtin {
+        CastToBuiltinOp::new(ctx, vec![value], ty).get_operation()
+    } else {
+        CastFromBuiltinOp::new(ctx, vec![value], ty).get_operation()
+    }
+}
+
 /// Declare each of `declarations`' traits, then each of its structs, at
 /// the back of `block`.
 fn declare_types(
@@ -2705,13 +2720,8 @@ fn import_scalar_instruction(
                 .reg_types
                 .get(&value.0)
                 .is_some_and(|ty| matches!(ty.kind(), TyKind::KgenSimd { .. }));
-            let value = vec![body.operand(*value)?];
-            let op = if to_builtin {
-                CastToBuiltinOp::new(ctx, value, ty).get_operation()
-            } else {
-                CastFromBuiltinOp::new(ctx, value, ty).get_operation()
-            };
-            (op, dest)
+            let value = body.operand(*value)?;
+            (builtin_cast(ctx, value, ty, to_builtin), dest)
         }
         MirInstr::Select {
             dest,

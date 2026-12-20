@@ -27,9 +27,8 @@ drop-elaborated body can.
 A case named in `DIALECT_LIT_CASES` also runs as
 `mir_pass::lower-lit::<case>::dialect_lit`: both phases run on the
 dialects (`dialect::transforms::lower_lit`), and the exported body must
-print the same `<case>.expected`. A case holding a place's step or a
-reference stays off that list until the dialects' type phase lowers it
-(R3370, R3269).
+print the same `<case>.expected`. A case holding a reference stays off
+that list until the dialects' type phase lowers it (R3269).
 
 ## Error cases
 

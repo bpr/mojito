@@ -1244,25 +1244,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3370 `lower-lit`'s memory phase lowers places on MIR alone**
-
-  Slice W3.5b of `docs/pliron-backend-pivot-plan.md`.
-  - The dialects' type phase (`dialect::transforms::lower_lit_types`)
-    refuses a place's steps, `lit.ref_struct_ger` and `mojito.ref_project`,
-    naming R3370.
-  - Port `place_address` and its helpers from
-    `crates/mojito-mir/src/mir/lower_memory.rs`, upstream's
-    `lit.ref.struct.ger` lowering (`LowerLIT.cpp:2196`): the steps become
-    `kgen.struct_gep`, `pop.array_gep`, `pop.offset`, `pop.variant_bitcast`,
-    and `kgen.rebind`, then the access, the drop, or `typed_accesses`'
-    bitcast.
-  - Only std spells `Index`, `Variant`, and `FieldAt` steps, so the oracle
-    runs at the package seam too.
-  - Done when the W3.5 oracle (the W3.5 row of the pivot plan) prints no
-    body refused for R3370 and no `differ`.
-  - Depends on R3268 (W3.5).
-  - Model: Fable, Planned.
-
 - [ ] **R3269 `lower-lit`'s memory phase lowers references and by-address
   operands on MIR alone**
 
@@ -1278,6 +1259,12 @@ track.
     matches and the import sits directly behind drop elaboration, with the
     object files unchanged. The 5 `.error` cases there are inputs MIR's
     verifier refuses at load, which stay with MIR's reader.
+  - Its oracle run is the first corpus check of R3370's `ConstIndex`,
+    `FieldAt`, `Variant`, and tuple or pack `Index` step lowerings
+    (`transforms/lower_lit_types/places.rs`): the corpus spells them only
+    in bodies holding a reference, which the type phase refuses first, so
+    only hand-built bodies (`transforms::lower_lit_types::tests`) pinned
+    them against MIR.
   - Depends on R3370 (W3.5b).
   - Model: Fable, Planned.
 

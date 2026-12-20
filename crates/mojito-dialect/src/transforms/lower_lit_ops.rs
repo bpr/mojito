@@ -482,7 +482,7 @@ fn lower_ref_packs(
 
 /// Erase each place step among `values`' definitions that nothing reads
 /// any longer, and the steps before it that only it read.
-fn erase_dead_steps(ctx: &mut Context, mut values: Vec<Value>) {
+pub(crate) fn erase_dead_steps(ctx: &mut Context, mut values: Vec<Value>) {
     while let Some(value) = values.pop() {
         let Some(step) = value.defining_op() else {
             continue;

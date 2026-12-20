@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `lower-lit`'s memory phase on the dialects now lowers a place's steps
+  as upstream's `LowerLIT` lowers `lit.ref.struct.ger`: from its slot's
+  address, each field, element, payload, and rebind becomes a GEP, an
+  offset, a variant bitcast, or a rebind before its access or drop, and
+  every such body of the corpus exports to the text MIR's phase makes. A
+  drop of a slot or a place now keeps the destructor it names, as MIR's
+  does; only bodies holding a reference are still refused (R3370).
 - `lower-lit`'s memory phase, upstream's `lowerLITTypes`, now runs on a
   generator module after its op phase: each slot becomes a stack
   allocation placed where MIR places it, each parameter an entry

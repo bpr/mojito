@@ -8912,7 +8912,9 @@ type phase (`lowerLITTypes`, `mir::lower_lit_types` in
 `dialect::transforms::lower_lit_types`). `dialect::transforms::lower_lit`
 runs the two copies in order, numbering the type phase's registers after
 the op phase's, and no pipeline calls it yet: it lowers a body's slots
-and refuses one holding a place's step or a reference (R3370, R3269). The op phase erases the lifetime-only
+and places, each place's steps a chain of GEPs, offsets, variant
+bitcasts, and rebinds from its slot's address as MIR's `place_address`
+computes it, and refuses one holding a reference (R3269). The op phase erases the lifetime-only
 markers, as upstream's `LowerLIT` erases the LIT
 ownership ops after `CheckLifetimes`: every `lifetime.keep_alive`
 (upstream's `lit.ownership.use`), every `loans.establish`, and every

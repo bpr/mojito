@@ -60,8 +60,8 @@ fn main() {
 }
 
 /// The `lower-lit` cases whose whole pass runs on the dialects too: those
-/// holding no place's step (R3370) and no reference (R3269),
-/// which the dialects' type phase does not lower yet.
+/// holding no reference, which the dialects' type phase does not lower
+/// yet (R3269).
 const DIALECT_LIT_CASES: &[&str] = &["markers_erased", "symbolic_scalar_truth"];
 
 /// Every `<pass>/<case>.mir` under `root`, sorted.
