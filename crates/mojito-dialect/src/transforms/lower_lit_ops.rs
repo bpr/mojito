@@ -1,0 +1,545 @@
+//! `lower-lit`'s op phase over a module keeping its bodies' slots:
+//! upstream's `LITLowerer::lowerLITOps`, MIR's
+//! [`mojito_mir::mir::lower_lit_ops`], which is its oracle.
+//!
+//! Upstream's op phase runs right after the lifetime check and destructor
+//! insertion, before the type phase (`lowerLITTypes`) lowers memory. It
+//! erases the ownership ops "used internally by the frontend and ownership
+//! lowering, but … not needed after that", and lowers each LIT op that
+//! needs no type lowering. Over a module the parametric import made
+//! ([`crate::import::import_parametric_program`]) that is, one function per
+//! step, each a walk of the function's ops in MIR's order:
+//!
+//! 1. each lifetime-only marker erased, with the steps of the place it
+//!    marked ([`erase_markers`]): `lit.ownership.use`,
+//!    `lit.ownership.mark_initialized`, `lit.ownership.mark_destroyed`, and
+//!    the `mojito.loans_establish` and `mojito.interiors_invalidate` gaps,
+//!    which carry what upstream's `CheckLifetimes` keeps to itself;
+//! 2. each `mojito.drop_reg` still naming its destructor called
+//!    ([`lower_named_drops`]);
+//! 3. each `mojito.pointer_take` and `mojito.pointer_destroy` at index 0,
+//!    upstream's `lit.load.consume`, the `lit.ref.load` through an
+//!    untracked `!lit.ref` that `LowerLIT` leaves, a destroy then calling
+//!    its destructor, `Deinitable.__deinit__`'s witness, or nothing
+//!    ([`lower_consumes`]);
+//! 4. each `mojito.scalar_truth` the `__bool__` body upstream inlines
+//!    ([`lower_truth_tests`]);
+//! 5. each `lit.ref.pack.create` a `kgen.struct_create` of its element
+//!    references and each `lit.ref.pack.concat` a `kgen.struct_concat`
+//!    ([`lower_ref_packs`]).
+//!
+//! Each value made is named after a fresh register in MIR's minting order,
+//! from the registers the function named before the markers went, so the
+//! module exports to the MIR phase's text. A death of a slot or a place
+//! naming its destructor is refused: drop elaboration calls each death it
+//! names (`name_destructors`), so none reaches this phase.
+
+use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+use pliron::builtin::ops::ModuleOp;
+use pliron::context::{Context, Ptr};
+use pliron::input_err;
+use pliron::linked_list::ContainsLinkedList;
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::result::Result;
+use pliron::r#type::{TypeHandle, Typed};
+use pliron::value::Value;
+
+use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
+use mojito_common::timing;
+use mojito_mir::mir::{
+    Const, ConsumeJudge, DestroyLowering, MirDeclarations, TruthLowering, destroy_lowering,
+    destroy_witness, truth_lowering, untracked_reference_ty, zero_literal,
+};
+use mojito_types::ct::MLIR_VALUE_FIELD;
+use mojito_types::types::{Ty, TyKind, kgen_simd_ty};
+
+use crate::export::mir_ordered_ops;
+use crate::fold::FoldAdaptor;
+use crate::import::import_pop_binary;
+use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
+use crate::kgen::call::{CallOp, CallParamOp, GetWitnessAttr};
+use crate::kgen::constant::{ParamConstantOp, export_constant, import_constant};
+use crate::kgen::func::import_generator;
+use crate::kgen::ops::{FuncOp, GeneratorOp};
+use crate::kgen::types::NoneType;
+use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
+use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
+use crate::lit::var::RefLoadOp;
+use crate::mojito::aggregate::FieldGetOp;
+use crate::mojito::call::{CallParamAttr, OptionalConvention, PayloadResultAdapter, import_spread};
+use crate::mojito::constant::{LiteralMaterializeOp, SourceSitesAttr};
+use crate::mojito::lifecycle::{
+    DestroyOp, DropRegOp, PointerDestroyOp, PointerTakeOp, ValueCopyOp, destructor,
+};
+use crate::mojito::loan::{InteriorsInvalidateOp, LoansEstablishOp};
+use crate::mojito::memory::PointerConvertOp;
+use crate::mojito::scalar::ScalarTruthOp;
+use crate::mojito::slot::is_place_step;
+use crate::rewriter::{PatternRewriter, nested_ops, operands, results};
+use crate::transforms::callees::{Callees, witness_signature};
+use crate::transforms::lifecycle_calls::{lower_drop, plain_gap};
+use crate::transforms::trivial_types::TrivialTypes;
+use crate::types::import_type;
+
+/// The op phase over each body of `module`, whose declarations are
+/// `declarations`. Returns the symbol of each function it changed, in the
+/// module's order.
+///
+/// # Errors
+///
+/// A marker whose result is read, a death of a slot or a place naming its
+/// destructor, a destroy's destructor or witness no declaration declares,
+/// or a type that does not import or export.
+pub fn lower_lit_ops(
+    ctx: &mut Context,
+    module: ModuleOp,
+    declarations: &MirDeclarations,
+) -> Result<Vec<String>> {
+    let types = TrivialTypes::new(declarations.clone());
+    let callees = Callees::default();
+    let functions: Vec<Ptr<Operation>> = module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter(|op| {
+            Operation::is_op::<GeneratorOp>(*op, ctx) || Operation::is_op::<FuncOp>(*op, ctx)
+        })
+        .collect();
+    let mut changed = Vec::new();
+    for function in functions {
+        if lower_function_ops(ctx, function, &types, &callees)? {
+            changed.push(crate::kgen::ops::Signature::of(ctx, function)?.symbol);
+        }
+    }
+    Ok(changed)
+}
+
+/// The op phase over the one function op `function`: whether it changed.
+///
+/// # Errors
+///
+/// As [`lower_lit_ops`].
+pub fn lower_function_ops(
+    ctx: &mut Context,
+    function: Ptr<Operation>,
+    types: &TrivialTypes,
+    callees: &Callees,
+) -> Result<bool> {
+    let constants = |_: &Context, _: Value| None;
+    let mut rewriter =
+        PatternRewriter::new(ctx, function, FoldAdaptor::new(types, callees, &constants));
+    let erased = erase_markers(ctx, function)?;
+    timing::count("erased_lifetime_markers", erased as u64);
+    let called = lower_named_drops(ctx, &mut rewriter, function)?;
+    let consumed = lower_consumes(ctx, &mut rewriter, function, types)?;
+    let tested = lower_truth_tests(ctx, &mut rewriter, function, types)?;
+    let packs = lower_ref_packs(ctx, &rewriter, function);
+    Ok(erased + called + consumed + tested + packs > 0)
+}
+
+/// Put `made`, unlinked, where `site` stands, its one result taking the
+/// place of `result`, `site`'s, and erase `site`.
+fn replace_site(
+    ctx: &mut Context,
+    rewriter: &PatternRewriter<'_>,
+    site: Ptr<Operation>,
+    result: Value,
+    made: Ptr<Operation>,
+) {
+    rewriter.replace_result(ctx, site, result, made);
+    made.insert_before(ctx, site);
+    Operation::erase(site, ctx);
+}
+
+/// The untracked mutable `!lit.ref` to `element` that `pointer` addresses,
+/// made before `site` and named after a fresh register with the span of
+/// `result`, `site`'s; a `!lit.ref` operand is its own reference. `None`
+/// when `pointer` is no address.
+fn untracked_reference(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    (site, result): (Ptr<Operation>, Value),
+    pointer: Value,
+    (element, types): (&Ty, &TrivialTypes),
+) -> Result<Option<Value>> {
+    let pointer_ty = types.export(ctx, pointer.get_type(ctx))?;
+    if matches!(pointer_ty.kind(), TyKind::Ref(_)) {
+        return Ok(Some(pointer));
+    }
+    let Some(reference) = untracked_reference_ty(&pointer_ty, element) else {
+        return Ok(None);
+    };
+    let reference = import_type(ctx, &reference)?;
+    let convert = PointerConvertOp::new(ctx, pointer, reference).get_operation();
+    rewriter.define_fresh(ctx, site, convert, result);
+    convert.insert_before(ctx, site);
+    Ok(Some(convert.deref(ctx).get_result(0)))
+}
+
+/// Whether `op` is a lifetime-only marker the op phase erases.
+fn is_marker(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<OwnershipUseOp>(op, ctx)
+        || Operation::is_op::<MarkInitializedOp>(op, ctx)
+        || Operation::is_op::<MarkDestroyedOp>(op, ctx)
+        || Operation::is_op::<LoansEstablishOp>(op, ctx)
+        || Operation::is_op::<InteriorsInvalidateOp>(op, ctx)
+}
+
+/// Erase every lifetime-only marker of `function`, and each place step
+/// only a marker read: how many markers went.
+fn erase_markers(ctx: &mut Context, function: Ptr<Operation>) -> Result<usize> {
+    let markers: Vec<Ptr<Operation>> = nested_ops(ctx, function)
+        .into_iter()
+        .filter(|op| is_marker(ctx, *op))
+        .collect();
+    for &marker in &markers {
+        if results(ctx, marker)
+            .iter()
+            .any(|result| result.num_uses(ctx) > 0)
+        {
+            return input_err!(
+                marker.deref(ctx).loc(),
+                "a lifetime-only marker's result is read"
+            );
+        }
+        let read = operands(ctx, marker);
+        Operation::erase(marker, ctx);
+        erase_dead_steps(ctx, read);
+    }
+    Ok(markers.len())
+}
+
+/// Call the destructor each `mojito.drop_reg` of `function` names on the
+/// value it drops ([`lower_drop`]), as MIR's `lower_drops` calls a dying
+/// register's: how many went.
+///
+/// A death of a slot or a place naming its destructor is refused.
+fn lower_named_drops(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    function: Ptr<Operation>,
+) -> Result<usize> {
+    let mut called = 0;
+    for op in mir_ordered_ops(ctx, function) {
+        let Some(member) = destructor(ctx, op) else {
+            continue;
+        };
+        if Operation::is_op::<DestroyOp>(op, ctx) {
+            return input_err!(
+                op.deref(ctx).loc(),
+                "a death of a slot or a place names `{}`, which drop elaboration calls",
+                member.symbol
+            );
+        }
+        let Some(drop) = Operation::get_op::<DropRegOp>(op, ctx) else {
+            continue;
+        };
+        lower_drop(ctx, rewriter, drop, member)?;
+        called += 1;
+    }
+    Ok(called)
+}
+
+/// Lower each consuming load through a pointer of `function` at index 0
+/// as MIR's `lower_pointer_consumes` does outside an instance, before
+/// memory is lowered: how many went.
+///
+/// A take is the `lit.ref.load` of its element through the untracked
+/// reference its pointer is ([`untracked_reference`]). A destroy is its
+/// destructor's call on that reference or on the element read through it,
+/// the call of `Deinitable.__deinit__`'s witness on the reference, or
+/// `none`, as [`destroy_lowering`] decides. A load at another index, or
+/// through no address, stays.
+fn lower_consumes(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    function: Ptr<Operation>,
+    types: &TrivialTypes,
+) -> Result<usize> {
+    let declarations = types.declarations();
+    let judge = ConsumeJudge {
+        register_passable: &|ty| declarations.register_passable(ty),
+        runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
+        instance: false,
+        lowered: false,
+    };
+    let mut lowered = 0;
+    for site in mir_ordered_ops(ctx, function) {
+        let (element, destroy) = if let Some(take) = Operation::get_op::<PointerTakeOp>(site, ctx) {
+            (take.element(ctx), None)
+        } else if let Some(destroy) = Operation::get_op::<PointerDestroyOp>(site, ctx) {
+            (destroy.element(ctx), Some(destructor(ctx, site)))
+        } else {
+            continue;
+        };
+        let Some(element_type) = element else {
+            continue;
+        };
+        let [pointer, index] = operands(ctx, site)[..] else {
+            continue;
+        };
+        if !is_zero_index(ctx, types, index)? {
+            continue;
+        }
+        let element = types.export(ctx, element_type)?;
+        let result = site.deref(ctx).get_result(0);
+        let Some(member) = destroy else {
+            let Some(reference) =
+                untracked_reference(ctx, rewriter, (site, result), pointer, (&element, types))?
+            else {
+                continue;
+            };
+            let load = RefLoadOp::new(ctx, reference, None, result.get_type(ctx)).get_operation();
+            replace_site(ctx, rewriter, site, result, load);
+            lowered += 1;
+            continue;
+        };
+        let symbol = member.as_ref().map(|member| member.symbol.as_str());
+        let lowering = destroy_lowering(&judge, &element, symbol);
+        let made = match (lowering, member) {
+            (
+                DestroyLowering::CallReading | DestroyLowering::CallThroughReference,
+                Some(member),
+            ) => {
+                let Some(reference) =
+                    untracked_reference(ctx, rewriter, (site, result), pointer, (&element, types))?
+                else {
+                    continue;
+                };
+                let receiver = if lowering == DestroyLowering::CallReading {
+                    let load = RefLoadOp::new(ctx, reference, None, element_type).get_operation();
+                    rewriter.define_fresh(ctx, site, load, result);
+                    load.insert_before(ctx, site);
+                    load.deref(ctx).get_result(0)
+                } else {
+                    reference
+                };
+                let call = CallOp::new(
+                    ctx,
+                    member,
+                    plain_gap(),
+                    vec![receiver],
+                    vec![result.get_type(ctx)],
+                )
+                .get_operation();
+                SourceSitesAttr::pass_call_site(ctx, site, call);
+                call
+            }
+            (DestroyLowering::Nothing, _) => {
+                rewriter.replace_by_constant(ctx, site, &Const::None)?;
+                lowered += 1;
+                continue;
+            }
+            (DestroyLowering::WitnessCall, _) => {
+                let Some(reference) =
+                    untracked_reference(ctx, rewriter, (site, result), pointer, (&element, types))?
+                else {
+                    continue;
+                };
+                destroy_witness_call(ctx, declarations, reference, &element, result)?
+            }
+            _ => continue,
+        };
+        replace_site(ctx, rewriter, site, result, made);
+        lowered += 1;
+    }
+    Ok(lowered)
+}
+
+/// Lower each `mojito.scalar_truth` of `function` to the `__bool__` body it
+/// stands for, as MIR's `lower_scalar_truth` writes it
+/// ([`truth_lowering`]): how many went.
+///
+/// A `Bool`'s test is a `mojito.value_copy` of it, a literal's its folded
+/// constant, and a scalar's the `pop.cmp ne` of its storage against
+/// `Self(0)` and the `Bool` built from the mask. A test of a literal of a
+/// symbolic value stays.
+fn lower_truth_tests(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    function: Ptr<Operation>,
+    types: &TrivialTypes,
+) -> Result<usize> {
+    let mut lowered = 0;
+    for site in mir_ordered_ops(ctx, function) {
+        let Some(truth) = Operation::get_op::<ScalarTruthOp>(site, ctx) else {
+            continue;
+        };
+        let value = truth.get_operation().deref(ctx).get_operand(0);
+        let result = site.deref(ctx).get_result(0);
+        let operand = types.export(ctx, value.get_type(ctx))?;
+        let Some(lowering) = truth_lowering(&operand) else {
+            continue;
+        };
+        lowered += 1;
+        let (storage, in_storage, zero) = match lowering {
+            TruthLowering::Itself => {
+                let copy = ValueCopyOp::new(ctx, value, result.get_type(ctx)).get_operation();
+                replace_site(ctx, rewriter, site, result, copy);
+                continue;
+            }
+            TruthLowering::Constant(truth) => {
+                rewriter.replace_by_constant(ctx, site, &Const::Bool(truth))?;
+                continue;
+            }
+            TruthLowering::Compare {
+                storage,
+                in_storage,
+                zero,
+            } => (storage, in_storage, zero),
+        };
+        let storage = import_type(ctx, &storage)?;
+        let mask_type = import_type(ctx, &kgen_simd_ty(Dtype::Bool, 1))?;
+        // `Self(0)` at a symbolic `dtype` is `#pop.int_literal_convert<0>`
+        // at the storage, which each instance folds.
+        let (literal, zero) = if let Some(zero) = zero {
+            (None, constant(ctx, &zero, storage)?)
+        } else {
+            let literal = zero_literal();
+            let literal_type = import_type(ctx, &Ty::int_literal_of(&literal))?;
+            let literal = constant(ctx, &Const::IntLiteral(literal), literal_type)?;
+            let value = literal.deref(ctx).get_result(0);
+            let zero = LiteralMaterializeOp::new(ctx, value, storage).get_operation();
+            (Some(literal), zero)
+        };
+        let bits = (!in_storage)
+            .then(|| FieldGetOp::new(ctx, value, MLIR_VALUE_FIELD, storage).get_operation());
+        let compared = bits.map_or(value, |bits| bits.deref(ctx).get_result(0));
+        let zero_value = zero.deref(ctx).get_result(0);
+        let Some(mask) = import_pop_binary(ctx, InfixOp::Ne, compared, zero_value, mask_type, None)
+        else {
+            return input_err!(site.deref(ctx).loc(), "a truth test's compare has no op");
+        };
+        // MIR mints the zero, the mask, the storage, then the literal.
+        for made in [Some(zero), Some(mask), bits, literal]
+            .into_iter()
+            .flatten()
+        {
+            rewriter.define_fresh(ctx, site, made, result);
+        }
+        for made in [bits, literal, Some(zero), Some(mask)]
+            .into_iter()
+            .flatten()
+        {
+            made.insert_before(ctx, site);
+        }
+        let mask = mask.deref(ctx).get_result(0);
+        let create = StructCreateOp::new(ctx, vec![mask], result.get_type(ctx)).get_operation();
+        replace_site(ctx, rewriter, site, result, create);
+    }
+    Ok(lowered)
+}
+
+/// Make each `lit.ref.pack.create` of `function` the `kgen.struct_create`
+/// of its element references and each `lit.ref.pack.concat` the
+/// `kgen.struct_concat` of its operands, each keeping its result's type, as
+/// MIR's op phase does: how many went.
+fn lower_ref_packs(
+    ctx: &mut Context,
+    rewriter: &PatternRewriter<'_>,
+    function: Ptr<Operation>,
+) -> usize {
+    let mut lowered = 0;
+    for site in nested_ops(ctx, function) {
+        let create = Operation::is_op::<RefPackCreateOp>(site, ctx);
+        if !create && !Operation::is_op::<RefPackConcatOp>(site, ctx) {
+            continue;
+        }
+        let (elements, result) = (operands(ctx, site), site.deref(ctx).get_result(0));
+        let ty = result.get_type(ctx);
+        let made = if create {
+            StructCreateOp::new(ctx, elements, ty).get_operation()
+        } else {
+            StructConcatOp::new(ctx, elements, ty).get_operation()
+        };
+        replace_site(ctx, rewriter, site, result, made);
+        lowered += 1;
+    }
+    lowered
+}
+
+/// Erase each place step among `values`' definitions that nothing reads
+/// any longer, and the steps before it that only it read.
+fn erase_dead_steps(ctx: &mut Context, mut values: Vec<Value>) {
+    while let Some(value) = values.pop() {
+        let Some(step) = value.defining_op() else {
+            continue;
+        };
+        if !is_place_step(ctx, step) || value.num_uses(ctx) > 0 {
+            continue;
+        }
+        values.extend(operands(ctx, step));
+        Operation::erase(step, ctx);
+    }
+}
+
+/// Whether `index` is the `Int` 0 a constant defines, the only index a
+/// consuming load lowers at.
+fn is_zero_index(ctx: &Context, types: &TrivialTypes, index: Value) -> Result<bool> {
+    let Some(constant) = index
+        .defining_op()
+        .and_then(|op| Operation::get_op::<ParamConstantOp>(op, ctx))
+        .and_then(|constant| constant.constant(ctx))
+    else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        export_constant(ctx, types.params(), &constant)?,
+        Const::Int(0)
+    ))
+}
+
+/// The `kgen.call_param` of `Deinitable.__deinit__`'s witness at
+/// `element` on `reference`, typed as `result`, unlinked: MIR's
+/// `destroy_witness_call`, upstream's destructor call through the bound.
+fn destroy_witness_call(
+    ctx: &mut Context,
+    declarations: &MirDeclarations,
+    reference: Value,
+    element: &Ty,
+    result: Value,
+) -> Result<Ptr<Operation>> {
+    let witness = destroy_witness(element.clone());
+    let Some(signature) = witness_signature(ctx, declarations, &witness)? else {
+        return pliron::input_err_noloc!(
+            "a destroy calls `{}` through `{}`, which declares no such requirement",
+            witness.requirement,
+            witness.trait_name
+        );
+    };
+    let callee = GetWitnessAttr {
+        type_value: import_type(ctx, element)?,
+        trait_symbol: witness.trait_name,
+        witness_name: witness.requirement.to_string(),
+        signature,
+    };
+    let gap = CallParamAttr {
+        receiver: true,
+        refresult: false,
+        result_adapter: PayloadResultAdapter::import(None),
+        recv_writes: true,
+        receiver_convention: OptionalConvention::import(Some(ArgConvention::Deinit)),
+        param_decls: import_generator(ctx, &[], NoneType::get(ctx).into())?,
+        instantiated_args: Vec::new(),
+        spread: import_spread(None)?,
+        param_args: Vec::new(),
+    };
+    Ok(CallParamOp::new(
+        ctx,
+        callee,
+        gap,
+        vec![reference],
+        vec![result.get_type(ctx)],
+    )
+    .get_operation())
+}
+
+/// The `kgen.param_constant` of `k`, typed `ty`, unlinked.
+fn constant(ctx: &mut Context, k: &Const, ty: TypeHandle) -> Result<Ptr<Operation>> {
+    let constant = import_constant(ctx, k, ty)?;
+    Ok(ParamConstantOp::new(ctx, constant, ty).get_operation())
+}
+
+#[cfg(test)]
+mod tests;

@@ -188,7 +188,7 @@ use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::{StructDeclOp, import_struct};
-use crate::lit::traits::{import_trait, requirement_declaration};
+use crate::lit::traits::import_trait;
 use crate::lit::var::{
     Access, GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp, VarDeclOp,
 };
@@ -241,7 +241,7 @@ use crate::pop::simd::{
 };
 use crate::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
 use crate::rewriter::named_values;
-use crate::transforms::callees::{PackageCallee, unique_identifier};
+use crate::transforms::callees::{PackageCallee, unique_identifier, witness_signature};
 use crate::types::{import_ty_args, import_type, read};
 
 /// The symbol of a program's module.
@@ -1209,16 +1209,13 @@ impl Callees<'_> {
         if let Some(signature) = self.signatures.get(&key) {
             return Ok(*signature);
         }
-        let Some(requirement) = self.declarations.witness_requirement(witness) else {
+        let Some(signature) = witness_signature(ctx, self.declarations, witness)? else {
             return input_err_noloc!(
                 "`{caller}` calls `{}` through `{}`, which declares no such requirement",
                 witness.requirement,
                 witness.trait_name
             );
         };
-        let signature = import_declaration(ctx, &requirement_declaration(requirement))?
-            .0
-            .func_type_generator;
         self.signatures.insert(key, signature);
         Ok(signature)
     }
@@ -2757,7 +2754,7 @@ fn import_index_binary(
 
 /// The `pop` op computing `op` over `lhs` and `rhs` under `flags`; `None`
 /// for an operator no `pop` op computes, or flags on one that takes none.
-fn import_pop_binary(
+pub(crate) fn import_pop_binary(
     ctx: &mut Context,
     op: InfixOp,
     lhs: Value,

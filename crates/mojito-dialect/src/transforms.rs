@@ -30,6 +30,7 @@ pub mod inlining_utils;
 pub mod instantiation;
 pub mod lifecycle_calls;
 pub mod lower_arg_conventions;
+pub mod lower_lit_ops;
 pub mod mem_2_reg;
 pub mod method_calls;
 pub mod pack_spreads;

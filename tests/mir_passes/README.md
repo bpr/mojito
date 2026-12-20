@@ -13,6 +13,17 @@ checks the input is canonical, runs the pass through `analysis::opt`
 Only that section is pinned, so a MIR format bump breaks no expected file;
 the reader still loads an input written at an older minor version.
 
+## The op phase on the dialects
+
+Each `lower-lit` case with a `<case>.expected` also runs as
+`mir_pass::lower-lit::<case>::dialect_ops`: the input, imported keeping
+its slots, goes through the dialects' copy of the op phase
+(`dialect::transforms::lower_lit_ops`), is exported, and goes through
+MIR's type phase (`analysis::lower_lit_types`); the printed `functions:`
+section must be the same `<case>.expected`. An input the parametric
+import refuses fails that trial, so a `lower-lit` case holds only forms a
+drop-elaborated body can.
+
 ## Error cases
 
 A case with a `<case>.error` file beside it expects failure, after

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `lower-lit`'s op phase, upstream's `lowerLITOps`, now runs on a
+  generator module keeping its slots: the lifetime-only markers are
+  erased, a consuming load through a pointer becomes a load through an
+  untracked reference and its destructor's call, a scalar's truth test
+  its `__bool__` body, and a reference pack a struct. Every
+  drop-elaborated body of the corpus exports to the text MIR's phase
+  makes, and each `lower-lit` pass case runs a second time with the op
+  phase on the dialects. MIR's phase moved to `mojito-mir`, split from
+  its memory phase. No pipeline runs the dialects' copy yet (R3267).
+
 - A generator body's destructions and ownership markers now cross into
   the dialects and back exactly, before and after drop elaboration. A
   place marked initialized or destroyed is upstream's

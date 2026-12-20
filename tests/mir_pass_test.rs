@@ -5,6 +5,10 @@
 //! it). A case with a `<case>.error` file instead expects `opt` to fail with that
 //! report, after `mlir-opt -verify-diagnostics`.
 //!
+//! Each `lower-lit` case that expects output also runs as
+//! `<case>::dialect_ops`: its op phase on the dialects, its type phase on
+//! MIR, and the same `<case>.expected`.
+//!
 //! Only the passes that run on MIR are here: drop elaboration and
 //! `lower-lit`. Every pass after `lower-lit` runs on the dialects, and its
 //! cases are dialect text under `tests/dialect_passes`
@@ -12,6 +16,11 @@
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use mojito::analysis::{Pass, opt, pass_named};
+use mojito::dialect;
+use mojito::dialect::pliron::context::Context;
+use mojito::dialect::pliron::op::Op;
+use mojito::dialect::pliron::operation::verify_operation;
+use mojito::dialect::pliron::printable::Printable;
 use mojito::mir::text::disassemble_functions;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +36,13 @@ fn main() {
     })];
     for (pass, path) in cases {
         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        if pass == "lower-lit" && !path.with_extension("error").exists() {
+            let path = path.clone();
+            trials.push(Trial::test(
+                format!("mir_pass::{pass}::{stem}::dialect_ops"),
+                move || run_dialect_ops_case(&path),
+            ));
+        }
         trials.push(Trial::test(
             format!("mir_pass::{pass}::{stem}"),
             move || run_case(&pass, &path),
@@ -95,6 +111,53 @@ fn run_case(pass_name: &str, path: &Path) -> Result<(), Failed> {
     }
     let printed = disassemble_functions(&program).map_err(|error| error.to_string())?;
     expect_test::expect_file![path.with_extension("expected")].assert_eq(&printed);
+    Ok(())
+}
+
+/// The `lower-lit` case at `path` with its op phase run on the dialects
+/// (`dialect::transforms::lower_lit_ops`) and its type phase on MIR
+/// (`analysis::lower_lit_types`): the printed `functions:` section must be
+/// `<case>.expected`, as the whole pass on MIR prints it.
+fn run_dialect_ops_case(path: &Path) -> Result<(), Failed> {
+    let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
+    let label = format!(
+        "lower-lit/{}",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let mut program = opt(&input, &label, &[]).map_err(|error| error.to_string())?;
+    for (_, function) in &mut program.functions {
+        mojito::mir::trim_registers(function);
+    }
+    let mut ctx = Context::new();
+    let shown = |ctx: &Context, error: dialect::pliron::result::Error| {
+        format!("{}: {}", error.disp(ctx), error.err)
+    };
+    dialect::register(&mut ctx).map_err(|error| shown(&ctx, error))?;
+    let module = dialect::import::import_parametric_program(&mut ctx, &program, &|_| None)
+        .map_err(|error| shown(&ctx, error))?;
+    dialect::transforms::lower_lit_ops::lower_lit_ops(&mut ctx, module, &program.declarations)
+        .map_err(|error| shown(&ctx, error))?;
+    verify_operation(module.get_operation(), &ctx).map_err(|error| shown(&ctx, error))?;
+    let mut lowered = dialect::export::export_program(
+        &ctx,
+        &dialect::types::ExportContext::default(),
+        module,
+        &|_| None,
+    )
+    .map_err(|error| shown(&ctx, error))?;
+    mojito::analysis::lower_lit_types(&mut lowered.functions, &lowered.declarations);
+    let findings = mojito::mir::verify::verify(&lowered);
+    if !findings.is_empty() {
+        return Err(Failed::from(findings.join("\n")));
+    }
+    let printed = disassemble_functions(&lowered).map_err(|error| error.to_string())?;
+    let expected = std::fs::read_to_string(path.with_extension("expected"))
+        .map_err(|error| format!("read the expected output: {error}"))?;
+    if printed != expected {
+        return Err(Failed::from(format!(
+            "the op phase on the dialects prints\n{printed}\nwhere MIR's prints\n{expected}"
+        )));
+    }
     Ok(())
 }
 

@@ -27,7 +27,7 @@ use drops::*;
 use interior::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use loans::*;
-pub use lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit, lower_lit_function};
+pub use lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit, lower_lit_function, lower_lit_types};
 use mojito_ast::call::LayoutSlot;
 use mojito_common::error::OwnershipError;
 use mojito_common::timing;

@@ -27,7 +27,7 @@ use pliron::value::Value;
 use mojito_mir::mir::call_graph::{BottomUp, bottom_up, followed_callees};
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
-    FreshSplice, MirDeclarations, MirFunction, MirFunctionDeclaration, MirProgram,
+    FreshSplice, MirDeclarations, MirFunction, MirFunctionDeclaration, MirProgram, MirWitness,
     removed_argument_generator,
 };
 use mojito_types::param_expr::ParamId;
@@ -36,6 +36,7 @@ use crate::export::{export_function_declaration, export_program};
 use crate::import::import_package_callee;
 use crate::kgen::decl::import_declaration;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
+use crate::lit::traits::requirement_declaration;
 use crate::location::Locate;
 use crate::types::ExportContext;
 
@@ -275,6 +276,27 @@ pub fn declared_signature(
         .function(symbol)
         .map(|declaration| {
             import_declaration(ctx, declaration).map(|(signature, _)| signature.func_type_generator)
+        })
+        .transpose()
+}
+
+/// The signature of the requirement `witness` names, its trait's
+/// declaration's as `declarations` give it; `None` when the trait declares
+/// no such requirement.
+///
+/// # Errors
+///
+/// A requirement whose declaration does not import.
+pub fn witness_signature(
+    ctx: &Context,
+    declarations: &MirDeclarations,
+    witness: &MirWitness,
+) -> Result<Option<TypeHandle>> {
+    declarations
+        .witness_requirement(witness)
+        .map(|requirement| {
+            import_declaration(ctx, &requirement_declaration(requirement))
+                .map(|(signature, _)| signature.func_type_generator)
         })
         .transpose()
 }

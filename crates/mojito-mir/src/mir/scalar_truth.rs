@@ -36,6 +36,73 @@ pub fn lower_scalar_truth(function: &mut MirFunction) -> usize {
     lowered
 }
 
+/// What the truth test of a value of type `operand` lowers to, as
+/// [`lower_scalar_truth`] writes it; `None` for a literal of a symbolic
+/// value, and for a type with no one-lane storage.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TruthLowering {
+    /// A `Bool`'s test, whose `__bool__` returns `self`: a copy of the
+    /// value itself.
+    Itself,
+    /// A literal's test, folded at compile time.
+    Constant(bool),
+    /// `SIMD.__bool__`: the `pop.cmp ne` of the one-lane `storage` (the
+    /// operand itself when `in_storage`, else its `_mlir_value` field)
+    /// against `Self(0)`, the constant `zero`, or, at a symbolic `dtype`,
+    /// the literal 0 materialized at the storage
+    /// ([`zero_literal`]), and the `Bool` built from the mask.
+    Compare {
+        storage: Ty,
+        in_storage: bool,
+        zero: Option<Const>,
+    },
+}
+
+/// What the truth test of a value of type `operand` lowers to.
+pub fn truth_lowering(operand: &Ty) -> Option<TruthLowering> {
+    if operand.is_bool() {
+        return Some(TruthLowering::Itself);
+    }
+    if let Some(literal) = literal_value(operand) {
+        let CtValue::Bool(truth) = literal.folded_conversion(ScalarConversion::Bool)? else {
+            return None;
+        };
+        return Some(TruthLowering::Constant(truth));
+    }
+    let in_storage = kgen_simd_slots(operand.kind()).is_some();
+    let storage = if in_storage {
+        operand.clone()
+    } else {
+        simd_storage(operand)?
+    };
+    let Some((dtype, SimdWidth::Known(1))) = kgen_simd_slots(storage.kind()) else {
+        return None;
+    };
+    let zero = match dtype {
+        SimdDtype::Known(dtype) => {
+            let lane = CtLane::from_value(&CtValue::IntLiteral(IntLiteral::from(0)), dtype)?;
+            Some(ct_const(
+                CtValue::Simd {
+                    dtype,
+                    lanes: vec![lane],
+                },
+                &storage,
+            )?)
+        }
+        SimdDtype::Expr(_) => None,
+    };
+    Some(TruthLowering::Compare {
+        storage,
+        in_storage,
+        zero,
+    })
+}
+
+/// The literal `Self(0)` materializes at a symbolic `dtype`.
+pub fn zero_literal() -> IntLiteral {
+    IntLiteral::from(0)
+}
+
 /// Lower the truth tests of `block` and of its regions.
 fn lower_list(block: &mut MirBlock, function: &mut MirFunction) -> usize {
     let instructions = std::mem::take(&mut block.instrs);
@@ -68,44 +135,26 @@ fn lowered_truth(instruction: &MirInstr, function: &mut MirFunction) -> Option<V
         return None;
     };
     let (dest, value) = (*dest, *value);
-    let operand = function.reg_types.get(&value.0)?.clone();
-    if operand.is_bool() {
-        return Some(vec![MirInstr::CopyValue {
-            dest,
-            value,
-            constructor: None,
-        }]);
-    }
-    if let Some(literal) = literal_value(&operand) {
-        let CtValue::Bool(truth) = literal.folded_conversion(ScalarConversion::Bool)? else {
-            return None;
-        };
-        return Some(vec![MirInstr::Const {
-            dest,
-            k: Const::Bool(truth),
-        }]);
-    }
-    let in_storage = kgen_simd_slots(operand.kind()).is_some();
-    let storage = if in_storage {
-        operand
-    } else {
-        simd_storage(&operand)?
-    };
-    let Some((dtype, SimdWidth::Known(1))) = kgen_simd_slots(storage.kind()) else {
-        return None;
-    };
-    let zero = match dtype {
-        SimdDtype::Known(dtype) => {
-            let lane = CtLane::from_value(&CtValue::IntLiteral(IntLiteral::from(0)), dtype)?;
-            Some(ct_const(
-                CtValue::Simd {
-                    dtype,
-                    lanes: vec![lane],
-                },
-                &storage,
-            )?)
+    let operand = function.reg_types.get(&value.0)?;
+    let (storage, in_storage, zero) = match truth_lowering(operand)? {
+        TruthLowering::Itself => {
+            return Some(vec![MirInstr::CopyValue {
+                dest,
+                value,
+                constructor: None,
+            }]);
         }
-        SimdDtype::Expr(_) => None,
+        TruthLowering::Constant(truth) => {
+            return Some(vec![MirInstr::Const {
+                dest,
+                k: Const::Bool(truth),
+            }]);
+        }
+        TruthLowering::Compare {
+            storage,
+            in_storage,
+            zero,
+        } => (storage, in_storage, zero),
     };
     let span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
     let mut fresh = |ty: Ty| fresh_register(function, ty, span.as_ref());
@@ -131,7 +180,7 @@ fn lowered_truth(instruction: &MirInstr, function: &mut MirFunction) -> Option<V
     } else {
         // `Self(0)` at a symbolic `dtype`: `#pop.int_literal_convert<0>`
         // at the storage, which each instance folds.
-        let literal = IntLiteral::from(0);
+        let literal = zero_literal();
         let literal_reg = fresh(Ty::int_literal_of(&literal));
         lowered.extend([
             MirInstr::Const {

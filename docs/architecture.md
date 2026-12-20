@@ -8904,8 +8904,12 @@ argument is that one value, and no pass of its own is needed. So
 
 Before the pipeline, at both seams and whether or not the pipeline is on,
 `lower-lit` (`analysis::LOWER_LIT`, `analysis/lower_lit.rs`, R837, R2874)
-lowers each body as upstream's `LowerLIT` does: its op phase
-(`lowerLITOps`) erases the lifetime-only markers, as upstream's `LowerLIT` erases the LIT
+lowers each body as upstream's `LowerLIT` does, in its two phases: the
+op phase (`lowerLITOps`, `mir::lower_lit_ops` in `mir/lit_ops.rs`, whose
+copy over the dialects is `dialect::transforms::lower_lit_ops`, not yet
+in a pipeline), then the type phase (`lowerLITTypes`,
+`analysis::lower_lit_types`). The op phase erases the lifetime-only
+markers, as upstream's `LowerLIT` erases the LIT
 ownership ops after `CheckLifetimes`: every `lifetime.keep_alive`
 (upstream's `lit.ownership.use`), every `loans.establish`, and every
 `interiors.invalidate` (state upstream keeps inside `CheckLifetimes`, with

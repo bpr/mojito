@@ -119,11 +119,7 @@ pub fn destroy_lowering(
 pub fn destroy_witness_call(dest: Reg, reference: Reg, element: Ty) -> MirInstr {
     MirInstr::CallParam {
         dest,
-        callee: Box::new(MirWitness {
-            ty: element,
-            trait_name: DEINITABLE.to_string(),
-            requirement: SymbolRef::new(TraitDeclaration::deinitializer().dispatch.as_str()),
-        }),
+        callee: Box::new(destroy_witness(element)),
         recv: Some(reference),
         raises: None,
         reference_result: None,
@@ -137,6 +133,32 @@ pub fn destroy_witness_call(dest: Reg, reference: Reg, element: Ty) -> MirInstr 
         instantiated_args: Vec::new(),
         spread: None,
     }
+}
+
+/// `Deinitable.__deinit__`'s witness at `element`, the one a destroy
+/// calls ([`destroy_witness_call`]).
+pub fn destroy_witness(element: Ty) -> MirWitness {
+    MirWitness {
+        ty: element,
+        trait_name: DEINITABLE.to_string(),
+        requirement: SymbolRef::new(TraitDeclaration::deinitializer().dispatch.as_str()),
+    }
+}
+
+/// The untracked mutable `!lit.ref` to the `element` an address of type
+/// `pointer` addresses, which a consuming load reads through; `None`
+/// when `pointer` is no address.
+pub fn untracked_reference_ty(pointer: &Ty, element: &Ty) -> Option<Ty> {
+    let (_, address_space) = pointer.kind().address_parts()?;
+    Some(
+        TyKind::Ref(RefTy {
+            referent: element.clone(),
+            origin: Origin::Untracked { mutable: true },
+            mutability: Mutability::Mutable,
+            address_space,
+        })
+        .into(),
+    )
 }
 
 /// Whether `witness` names `Deinitable.__deinit__`, the destroy
@@ -387,14 +409,7 @@ fn untracked_reference(
     if matches!(pointer_ty.kind(), TyKind::Ref(_)) {
         return Some((pointer, None));
     }
-    let (_, address_space) = pointer_ty.kind().address_parts()?;
-    let reference_ty = TyKind::Ref(RefTy {
-        referent: element.clone(),
-        origin: Origin::Untracked { mutable: true },
-        mutability: Mutability::Mutable,
-        address_space,
-    })
-    .into();
+    let reference_ty = untracked_reference_ty(pointer_ty, element)?;
     let reference = fresh_register(function, reference_ty, span(function, site).as_ref());
     Some((
         reference,

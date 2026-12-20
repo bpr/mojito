@@ -55,7 +55,10 @@
 //! already `struct.extract`, upstream's `kgen.struct.extract`, which MIR
 //! lowering emits for `lit.ref.pack.extract` too.
 //!
-//! The rest of upstream's `LowerLIT`, its type phase (`lowerLITTypes`),
+//! Those are the op phase, upstream's `lowerLITOps`
+//! ([`mojito_mir::mir::lower_lit_ops`]), whose copy over the dialects is
+//! `mojito_dialect::transforms::lower_lit_ops`. The rest of upstream's
+//! `LowerLIT`, its type phase (`lowerLITTypes`, [`lower_lit_types`]),
 //! lowers memory: each body's slots, places, and references become stack
 //! allocations, GEPs, loads, and stores
 //! ([`lower_parametric_functions_memory`]), after the ops above, as
@@ -72,12 +75,11 @@
 //! rewrites an instance's arguments (`lowerFuncOp`).
 
 use super::passes::BodiesPass;
-use mojito_common::timing;
 use mojito_mir::mir::{
-    ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, forward_trivial_lifecycles,
-    instruction_regions, instruction_regions_mut, lower_copies_and_moves, lower_drops,
-    lower_functions_memory, lower_parametric_function_memory, lower_parametric_functions_memory,
-    lower_pointer_consumes, lower_scalar_truth, pass_result_slots, retire_unnamed_registers,
+    MirBlock, MirDeclarations, MirFunction, MirInstr, forward_trivial_lifecycles,
+    instruction_regions, lower_copies_and_moves, lower_functions_memory, lower_lit_consumes,
+    lower_lit_ops, lower_parametric_function_memory, lower_parametric_functions_memory,
+    pass_result_slots, retire_unnamed_registers,
 };
 
 /// The pass, under upstream's name: [`lower_lit`] over a program's bodies.
@@ -99,9 +101,9 @@ pub const LOWER_MEMORY: BodiesPass = BodiesPass {
 /// Upstream's `LowerLIT` over `functions`, a program's bodies.
 ///
 /// It runs right after drop elaboration: each body's lifetime-only ops are
-/// erased and its LIT ops lowered ([`lower_lit_ops`]), then its memory lowered
-/// ([`lower_parametric_functions_memory`]). Returns the index of each body
-/// changed, ascending.
+/// erased and its LIT ops lowered ([`lower_lit_ops`]), then its memory
+/// lowered ([`lower_lit_types`]). Returns the index of each body changed,
+/// ascending.
 pub fn lower_lit(
     functions: &mut [(String, MirFunction)],
     declarations: &MirDeclarations,
@@ -111,11 +113,30 @@ pub fn lower_lit(
         .enumerate()
         .filter_map(|(at, (_, function))| lower_lit_ops(function, declarations).then_some(at))
         .collect();
-    let lowered = lower_parametric_functions_memory(functions, declarations);
-    for &at in &lowered {
+    for &at in &changed {
+        retire_unnamed_registers(&mut functions[at].1);
+    }
+    changed.extend(lower_lit_types(functions, declarations));
+    changed.sort_unstable();
+    changed.dedup();
+    changed
+}
+
+/// Upstream's `lowerLITTypes` over `functions`, whose op phase has run
+/// ([`lower_lit_ops`]).
+///
+/// Each body's memory is lowered ([`lower_parametric_functions_memory`]),
+/// the destroys that lowering writes called, and each copy and move
+/// naming its constructor called ([`forward_trivial_copies_and_moves`]).
+/// Returns the index of each body changed, ascending.
+pub fn lower_lit_types(
+    functions: &mut [(String, MirFunction)],
+    declarations: &MirDeclarations,
+) -> Vec<usize> {
+    let mut changed = lower_parametric_functions_memory(functions, declarations);
+    for &at in &changed {
         lower_memory_destroys(&mut functions[at].1, declarations);
     }
-    changed.extend(lowered);
     changed.extend(
         functions
             .iter_mut()
@@ -143,83 +164,11 @@ pub fn lower_lit_function(name: &str, function: &mut MirFunction, declarations: 
     retire_unnamed_registers(function);
 }
 
-/// Upstream's `lowerLITOps` over `function`: erase its lifetime-only
-/// markers and lower its consuming pointer loads, its regions included.
-///
-/// The markers are `lifetime.keep_alive`, `loans.establish`,
-/// `interiors.invalidate`, `ownership.mark_initialized`,
-/// `ownership.mark_destroyed`, and `consume.var`; each `pointer.take` and `pointer.destroy`
-/// becomes the load upstream's `LowerLIT` leaves
-/// ([`lower_pointer_consumes`]), and each scalar's truth test the
-/// `__bool__` body it stands for ([`lower_scalar_truth`]), and each
-/// `lit.ref.pack.create` a `struct.create` ([`lower_ref_packs`]).
-/// Registers are not renumbered; [`lower_lit`] retires the erased ones'
-/// types and spans. Returns whether any instruction was erased or lowered.
-fn lower_lit_ops(function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
-    let erased = erase_markers(&mut function.body);
-    timing::count("erased_lifetime_markers", erased as u64);
-    // Drop elaboration called each drop naming its destructor; one a
-    // body read from text still names is called here, so the memory
-    // lowering below makes no named death.
-    let called = named_drops(&function.body);
-    if called > 0 {
-        lower_drops(function, &|ty| declarations.register_passable(ty));
-    }
-    let lowered = consume_loads(function, declarations, false);
-    let tested = lower_scalar_truth(function);
-    let packs = lower_ref_packs(&mut function.body);
-    erased > 0 || called > 0 || lowered > 0 || tested > 0 || packs > 0
-}
-
 /// Lower each storage destroy the memory lowering wrote into `function`
-/// for a slot's drop ([`lower_pointer_consumes`]), so a lowered body holds
+/// for a slot's drop ([`lower_lit_consumes`]), so a lowered body holds
 /// its destructor's call or the `Deinitable` witness's.
 fn lower_memory_destroys(function: &mut MirFunction, declarations: &MirDeclarations) {
-    _ = consume_loads(function, declarations, true);
-}
-
-/// [`lower_pointer_consumes`] over `function`, a body `lower-lit` lowers,
-/// its memory already `lowered` or not: how many went.
-fn consume_loads(
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-    lowered: bool,
-) -> usize {
-    lower_pointer_consumes(
-        function,
-        &ConsumeJudge {
-            register_passable: &|ty| declarations.register_passable(ty),
-            runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
-            instance: false,
-            lowered,
-        },
-    )
-}
-
-/// How many drops of `block` and its regions name their destructor.
-fn named_drops(block: &MirBlock) -> usize {
-    block
-        .instrs
-        .iter()
-        .map(|instruction| {
-            usize::from(matches!(
-                &**instruction,
-                MirInstr::DropVar {
-                    destructor: Some(_),
-                    ..
-                } | MirInstr::DropPlace {
-                    destructor: Some(_),
-                    ..
-                } | MirInstr::Drop {
-                    destructor: Some(_),
-                    ..
-                }
-            )) + instruction_regions(instruction)
-                .into_iter()
-                .map(named_drops)
-                .sum::<usize>()
-        })
-        .sum()
+    _ = lower_lit_consumes(function, declarations, true);
 }
 
 /// Make each copy and move of `function` naming its constructor the
@@ -265,60 +214,4 @@ fn named_lifecycle_sites(block: &MirBlock) -> usize {
                 .sum::<usize>()
         })
         .sum()
-}
-
-/// Erase the lifetime-only markers of `block` and its regions, and return
-/// how many instructions went.
-fn erase_markers(block: &mut MirBlock) -> usize {
-    let before = block.instrs.len();
-    block.instrs.retain(|instruction| {
-        !matches!(
-            &**instruction,
-            MirInstr::KeepAlive { .. }
-                | MirInstr::MarkInitialized { .. }
-                | MirInstr::MarkDestroyed { .. }
-                | MirInstr::ConsumeVar { .. }
-                | MirInstr::EstablishLoans { .. }
-                | MirInstr::InvalidateInteriors { .. }
-        )
-    });
-    let nested: usize = block
-        .instrs
-        .iter_mut()
-        .flat_map(|op| instruction_regions_mut(op))
-        .map(erase_markers)
-        .sum();
-    before - block.instrs.len() + nested
-}
-
-/// Make each `lit.ref.pack.create` of `block` and its regions the
-/// `struct.create` of its element references, and each
-/// `lit.ref.pack.concat` the `kgen.struct.concat` of its operands, and
-/// return how many were.
-fn lower_ref_packs(block: &mut MirBlock) -> usize {
-    let mut lowered = 0;
-    for instruction in &mut block.instrs {
-        match &mut **instruction {
-            MirInstr::MakeRefPack { dest, elems } => {
-                **instruction = MirInstr::MakeStruct {
-                    dest: *dest,
-                    fields: std::mem::take(elems),
-                };
-                lowered += 1;
-            }
-            MirInstr::ConcatRefPack { dest, packs } => {
-                **instruction = MirInstr::StructConcat {
-                    dest: *dest,
-                    structs: std::mem::take(packs),
-                };
-                lowered += 1;
-            }
-            _ => {}
-        }
-        lowered += instruction_regions_mut(instruction)
-            .into_iter()
-            .map(lower_ref_packs)
-            .sum::<usize>();
-    }
-    lowered
 }

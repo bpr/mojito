@@ -1244,20 +1244,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3267 `lower-lit`'s first phase, which ends the ownership ops, runs
-  on MIR alone**
-
-  Slice W3.4 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `lower_lit.rs` (`crates/mojito-analysis/src/analysis`) up to its
-    memory lowering, with `pointer_consumes.rs`, `scalar_truth.rs`, and
-    `drop_calls.rs` (`crates/mojito-mir/src/mir`): upstream's `lowerLITOps`.
-    Its `lit.load.consume` becomes a `lit.ref.load`.
-  - Done when no ownership op is left in any body of the chosen fixtures and
-    each equals the MIR phase's, and the `markers_erased` and
-    `symbolic_scalar_truth` cases of `tests/mir_passes/lower-lit` match.
-  - Depends on R3266 (W3.3).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3268 `lower-lit`'s memory phase lowers slots and places on MIR
   alone**
 
