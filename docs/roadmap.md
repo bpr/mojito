@@ -1244,22 +1244,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3367 A `_ =` discard of a reference result keeps a slot with no
-  type**
-
-  HIR binds every `_ =` to a fresh `$discard_s<N>` slot, and MIR's
-  `lower_bind` discards a reference result's reference alone without
-  storing it, so the slot is never typed and the parametric import refuses
-  the body (`import::keeps_slots`). Upstream binds no variable for it.
-  - Probe: `assets/ok/typed_raise_converts_to_context_error.mojo`'s
-    `second` (`_ = it.__next__()`), `sequence_starred_forms.mojo`'s
-    `main`, and `view_temporaries.mojo`'s `Stepwise.write_to`.
-  - Lever: declare no slot for such a discard (`hir.rs`'s
-    `DISCARD_SLOT` binding), or drop the unused slot in MIR lowering.
-  - Found while landing R3265 (2026-12-20).
-  - Depends on R3264.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3266 A destruction and an ownership marker have no dialect op**
 
   Slice W3.3 of `docs/pliron-backend-pivot-plan.md`.

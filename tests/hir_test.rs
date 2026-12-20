@@ -812,6 +812,24 @@ fn discard_assignments_bind_distinct_slots() {
 }
 
 #[test]
+fn a_discarded_reference_result_binds_no_slot() {
+    let src = "def pick(ref x: Int) -> ref[x] Int:\n    return x\n\ndef f():\n    var n = 1\n    _ = pick(n)\n    _ = n + 1\n";
+    let cfg = linked_function_cfg(src, "f");
+    let discards = cfg
+        .vars
+        .iter()
+        .filter(|name| name.starts_with(mojito::hir::DISCARD_SLOT))
+        .count();
+    assert_eq!(discards, 1, "only the owned value's discard binds a slot");
+    assert!(
+        cfg.g
+            .node_weights()
+            .flat_map(|block| &block.instrs)
+            .any(|instruction| matches!(instruction, HirInstr::Eval(_)))
+    );
+}
+
+#[test]
 fn named_local_rebinds_one_slot() {
     let cfg = checked_function_cfg("def f():\n    var x = 1\n    x = 2\n", "f");
     let dests = bind_dests(&cfg);

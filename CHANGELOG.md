@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A `_ = e` discard of a reference result binds no slot, as upstream
+  binds no variable for it: the reference alone is evaluated, so no slot
+  is left untyped and the parametric import no longer refuses the body.
+  No program runs differently (R3367).
+
 - A call that records the accesses a closure it calls makes to the owners
   it captures now crosses into the dialects and back exactly before
   `lower-memory`, where the import refused it. The accesses ride on the

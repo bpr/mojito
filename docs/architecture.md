@@ -8193,7 +8193,9 @@ current Mojo:
   no region.
   A `_ = e` statement is the same discard: HIR binds its value to a fresh
   per-statement `$discard_s` slot, typed by that value alone and dead at its
-  definition, so `_` never names a function-wide local.
+  definition, so `_` never names a function-wide local. A `_ = e` of a
+  reference result binds no slot, as upstream binds no variable for it:
+  HIR evaluates it, and MIR's discard keeps the reference alone.
 - A result its callee returns through memory gets its storage once, at the
   call, as upstream's call emission passes the callee's synthesized
   `ByRefResult` argument its destination's buffer or a synthesized

@@ -21,7 +21,7 @@
 use mojito_checked::checked::{
     CaseCluster, CheckedCommand, CheckedCondition, CheckedExpr, CheckedMatchCase, CheckedNodeId,
     CheckedOp, CheckedPathRead, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp,
-    CheckedTables, EmittedArm, MatchEmission, ResidualCase,
+    CheckedTables, EmittedArm, ImplicitOp, MatchEmission, ResidualCase,
 };
 use mojito_types::origin::OwnerId;
 use mojito_types::types::Ty;
@@ -1056,6 +1056,15 @@ impl Lower {
             // for its operands, and nothing is bound.
             CheckedStmtOp::Assign { name, value, .. }
                 if name == "_" && is_pop_array_value_op(&checked, *value) =>
+            {
+                let value = self.expr(*value);
+                self.push(HirInstr::Eval(value));
+            }
+            // `_ = ` of a reference result discards the reference alone, as
+            // upstream binds no variable for it: the value is evaluated, and
+            // nothing is bound.
+            CheckedStmtOp::Assign { name, value, .. }
+                if name == "_" && is_reference_result(&checked, *value) =>
             {
                 let value = self.expr(*value);
                 self.push(HirInstr::Eval(value));
@@ -2272,6 +2281,27 @@ fn is_pop_array_value_op(checked: &CheckedTables, id: CheckedNodeId) -> bool {
                 ..
             }
         )
+    })
+}
+
+/// Whether the expression `id` is a reference result: the referent of the
+/// reference a call returns by its `ref` result convention
+/// ([`ImplicitOp::ReadReference`]), under any implicit operations over it.
+fn is_reference_result(checked: &CheckedTables, id: CheckedNodeId) -> bool {
+    checked.expression(id).is_some_and(|node| match &node.op {
+        CheckedOp::Implicit {
+            op: ImplicitOp::ReadReference { .. },
+            ..
+        } => true,
+        CheckedOp::Implicit { .. } => node
+            .op
+            .operands()
+            .first()
+            .is_some_and(|operand| is_reference_result(checked, *operand)),
+        op => op
+            .callee()
+            .and_then(|callee| callee.contract.as_deref())
+            .is_some_and(|contract| contract.reference_result.is_some()),
     })
 }
 
