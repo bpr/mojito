@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3368**.
+Next free ID: **R3369**.
 
 ## Ordered Work
 
@@ -1243,22 +1243,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3365 A scalar's truthiness test has no dialect op**
-
-  Before `lower-lit`, MIR keeps a `Bool` test of a numeric scalar as
-  `scalar.cast`, standing for the `@always_inline("builtin")` `__bool__`
-  upstream inlines, and the parametric import refuses it as never in
-  `lit_lowered_mir`'s own bodies.
-  - Probe: 8 pre-drop bodies of the whole `assets/ok` corpus, one of every
-    25th fixture (`comptime_condition_bool_conversion.mojo`'s
-    `$comptime$floats$c0`, `and_or_left_operand_converts.mojo`'s `main`).
-  - Lever: cross it as the `pop` op of `__bool__`'s builtin body
-    (`lower_scalar_truth` writes that body), or as a `mojito` gap if the
-    body's ops depend on the scalar's type, with a malformed-op test.
-  - Found while landing R3265 (2026-12-20).
-  - Depends on R3264.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3366 A call recording captured-owner accesses has no dialect
   form**
@@ -14501,6 +14485,30 @@ follow-ups the landed producer stages filed come last.
     drop `mojito.not`.
   - Found while landing R3056 (2026-12-11).
   - Depends on R3079.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3368 MIR keeps a scalar's truthiness test as `scalar.cast` until
+  `lower-lit`, where upstream inlines `__bool__` as it emits the call**
+
+  Upstream's IR generation calls the operand's `@always_inline("builtin")`
+  `__bool__` and inlines its body on the spot, so ownership and `LowerLIT`
+  see only that body. MIR lowering emits `scalar.cast` to `Bool`
+  (`Flatten::scalar_truth`), `lower-lit` writes the body
+  (`lower_scalar_truth`), and the dialects carry it as the
+  `mojito.scalar_truth` gap.
+  - Probe: `assets/ok/numeric_truthiness_condition.mojo`'s `main`,
+    `and_or_value_operands.mojo`'s `main`, and
+    `comptime_condition_bool_conversion.mojo`'s `$comptime$floats$c0`
+    (`Compiler::mir`).
+  - Lever: have `Flatten::scalar_truth` emit `lower_scalar_truth`'s body
+    by the operand's type, then drop `scalar.cast`, its `lower-lit` step,
+    and `mojito.scalar_truth`.
+  - A literal of a symbolic value, whose `IntLiteral.__bool__` is a
+    `#pop<int_literal_cmp>` expression MIR has no form for, is the one
+    shape with no body. If no fixture or library body spells it, the
+    checker rejects it (`docs/non-goals.md`).
+  - Found while landing R3365 (2026-12-20).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3098 MIR's `comptime assert` message is a source string or a

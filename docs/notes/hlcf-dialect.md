@@ -137,7 +137,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Memory | R3054 (landed 2026-12-11), R3119 (landed 2026-12-14), R3200 (landed 2026-12-16), R3201 (landed 2026-12-16) | `pop.stack_allocation`, its `pop.stack_alloc.lifetime.start` and `.end` markers, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `pop.global_constant`, `pop.variant.bitcast`, `pop.variant.discr_gep`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` and `mojito.variant_tag` gaps, each declaring its core row's effects (§Memory). |
 | Variant values | R3202 (landed 2026-12-16) | `kgen.variant.create`, `kgen.variant.is`, and `kgen.variant.get`, and the `mojito.variant_take` and `mojito.variant_copy` gaps and the `mojito_constructor` key, so a concrete body's tagged-union values cross (§Variant values). |
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
-| Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
+| Scalars | R3056 (landed 2026-12-12), R3365 (landed 2026-12-20) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not`, `mojito.operator_call`, and `mojito.scalar_truth` gaps (§Scalars). |
 | Lifecycle | R3057 (landed 2026-12-12), R3115 (landed 2026-12-13) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each a site whose member only an instance decides, naming none (§Lifecycle). |
 | Slots and places | R3264 (landed 2026-12-20) | A body keeping its variable slots, before `lower-memory`: each parameter slot an entry argument (`mojito.slots`), each other slot a `lit.var.decl` at the head of the entry block, `lit.ref.load`, `lit.load.consume`, and `lit.ref.store` for the slot and place accesses, `lit.ref.struct.ger` and the `mojito.ref_project` gap for a place's steps, the `mojito.var_declare` and `mojito.storage_get` gaps, and `tuple.make` as a `kgen.struct.create` (`crates/mojito-dialect/src/lit/var.rs`, `mojito/slot.rs`). |
 | References and loans | R3265 (landed 2026-12-20) | Before `lower-memory`: `lit.ref.load` and `lit.ref.store` carrying no access for `ref.read` and `ref.write`, `lit.ownership.use` for `lifetime.keep_alive`, `lit.ref.pack.create` and `lit.ref.pack.concat`, and the `mojito.ref_make`, `mojito.loans_establish`, and `mojito.interiors_invalidate` gaps (`crates/mojito-dialect/src/lit/pack.rs`, `lit/ownership.rs`, `mojito/slot.rs`, `mojito/loan.rs`). |
@@ -433,6 +433,7 @@ MIR form.
 | `mojito_constructor` on `kgen.variant_create` and `mojito.variant_copy` | the member's `kgen.call` on the storage's memory (`init_pointee_move`, `unsafe_write(copy=)`); `kgen.variant.create` moves by bits | a `variant.make` or `variant.copy` naming its member: `constructor_calls.rs`, the elaborator's `specializer.rs`. 22 imported in the 16 fixtures holding variant values, 16 of them `String.__moveinit__` | R3206 |
 | A trapping `kgen.variant_get` | `unsafe_get`'s `debug_assert` and `pop.variant.bitcast`; upstream's `kgen.variant.get` is poison on a wrong tag | `variant.get`, the storage's `unsafe_get`: `lower_expr/variant_op.rs`. In concrete bodies, 14 in 3 | R3206 |
 | `mojito.not` | `Bool.__invert__`, `pop.simd.xor` with `true` | `unary not` of a `Bool`: `lower_expr/expr.rs::prefix_op`. 7,092 in 1,044. `std`: 726 | R3097, after R3079 |
+| `mojito.scalar_truth` | the operand's `@always_inline("builtin")` `__bool__` body, inlined where it is called: `SIMD.__bool__`'s `pop.cmp ne` against zero, a literal's folded constant, or a `Bool` itself | `scalar.cast` to `Bool`, a scalar's truthiness test: `lower_expr/ctrl.rs::scalar_truth`, which `lower-lit` writes as that body (`scalar_truth.rs`). Before `lower-lit` only | R3267 ports the lowering; R3368 writes the body in MIR lowering |
 | `mojito.operator_call`, its `mojito_operator_call` | `kgen.call_param` of the requirement's witness | a resolved `binary`: `lower_expr/expr.rs::emit_comparison`. 9 in 5. `std`: 0 | R3140 |
 | `mojito.value_copy` | the value, or a call of `__copyinit__` through the bound's witness | `value.copy` naming no member, left by drop elaboration (`copy_calls.rs`) and named per instance (`by_type_copies.rs`). 298 in 168. `std`: 21 | R3123; tuple and `Variant` storage R3124 |
 | `mojito.value_move` | the value, or a call of `__moveinit__` through the witness | `value.move` naming no member (`copy_calls.rs`, `lower_memory.rs::lower_parametric_use`). 397 in 199. `std`: 85 | R3123 |
@@ -620,7 +621,9 @@ generators hold more (§Module and functions):
   (R3093), which a `pop.array_get`'s and a `pop.array_replace`'s index
   carry too (§Arrays).
 - **Scalars** (§Scalars). `mojito.not`, a built-in negation of a `Bool`,
-  where upstream calls `Bool.__invert__` (R3097); `mojito.operator_call`,
+  where upstream calls `Bool.__invert__` (R3097); `mojito.scalar_truth`, a
+  scalar's truthiness test before `lower-lit`, where upstream inlines the
+  operand's `__bool__` (R3368); `mojito.operator_call`,
   an operator resolved to a trait-dispatch symbol, where upstream calls a
   witness (R3140); `pop.cmp` over and into the `Bool` struct (R3079);
   `pop.string_address` yielding a `Pointer` of `UInt8` (R3095); and
@@ -1257,8 +1260,9 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   (`index.multi`, `index.multi_set`, `index.get` with a call) is refused
   as `Family::Rewritten`: MIR lowering names it as its accessor's call
   before it verifies. Since R3265 the reference, reference-pack,
-  keep-alive, and loan forms have ops too, leaving the destruction and
-  ownership markers, `scalar.cast`, `pointer.take`, `pointer.destroy`,
+  keep-alive, and loan forms have ops too, and since R3365 `scalar.cast`
+  has the `mojito.scalar_truth` gap, leaving the destruction and
+  ownership markers, `pointer.take`, `pointer.destroy`,
   `place.store_ref`, and `unsupported` refused as never in
   `lit_lowered_mir`'s own bodies. It found MIR's `INSTRUCTION_MNEMONICS` missing
   `builtin.cast`, `pointer.bitcast`, and `select`, which it now lists.
@@ -1971,14 +1975,19 @@ are identifiers.
 | `index.cmp` | `index::CmpOp` | `binary` compares over `index`; `pop ult`, `ule`, `ugt`, `uge` | `pred`, an `#index.cmp_predicate` |
 | `mojito.not` | none: upstream calls `Bool.__invert__`, a `pop.simd.xor` with `true` | `unary not` | — |
 | `mojito.operator_call` | none: upstream calls the operator's witness (R3140) | a resolved `binary` | `mojito_operator_call`: the operator, the resolved symbol, and the refined bound |
+| `mojito.scalar_truth` | none: upstream inlines the operand's `__bool__` body where it calls it (R3368) | `scalar.cast` to `Bool`, before `lower-lit` | — |
 
 - **Effects.** Every op is `Pure` or `NoMemoryEffect` upstream:
   `ScalarEffects` gives a division or remainder `MAY_TRAP` and the rest
   none, and none is kept when nothing reads it. `mojito.operator_call`
   calls a method, so it may do anything and is kept.
+  `mojito.scalar_truth` declares no effects, as MIR's `scalar.cast` has no
+  core row, and is dead when nothing reads it, as MIR's
+  `would_be_trivially_dead` says.
 - **Refused on import.** A raising operator (the corpus spells none),
   `pop div` (lowering spells division as `binary /`), `unary ~` and `+`,
-  `unary -` over `index`, and fast-math flags on an op that takes none.
+  `unary -` over `index`, fast-math flags on an op that takes none, and a
+  `scalar.cast` to any type but `Bool`, which MIR lowering never emits.
 
 Each op verifies upstream's rule. Each rule has a malformed-op test in
 `pop/scalar/tests.rs`:
@@ -2010,6 +2019,7 @@ Each op verifies upstream's rule. Each rule has a malformed-op test in
 | IC3 | `index.cmp` | the result is `i1` |
 | NT1 | `mojito.not` | the operand is a condition |
 | OC1 | `mojito.operator_call` | the gap names a binary operator and its resolved method |
+| TR1 | `mojito.scalar_truth` | the result is a `Bool` |
 
 `dialect_census --calls`, its registered parts now holding the scalar
 ops, round-tripped 18,146 of the 18,186 bodies of the 2085 counted

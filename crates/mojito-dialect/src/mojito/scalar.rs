@@ -3,6 +3,13 @@
 //! - `mojito.not` ([`NotOp`]) negates a condition, MIR's `unary not`.
 //!   Upstream's `not x` calls `x.__bool__().__invert__()`, whose builtin
 //!   body is `pop.simd.xor` of the condition and `#kgen.simd<true>`.
+//! - `mojito.scalar_truth` ([`ScalarTruthOp`]) tests a numeric scalar, a
+//!   numeric literal, or a `Bool`, MIR's `scalar.cast` to `Bool`. Upstream's
+//!   IR generation calls the operand's `@always_inline("builtin")`
+//!   `__bool__` and inlines its body on the spot, and that body depends on
+//!   the operand's type (`SIMD.__bool__`'s `pop.cmp ne` against zero, a
+//!   literal's folded constant, a `Bool` itself), which `lower-lit` writes
+//!   (`mojito_mir::mir::lower_scalar_truth`).
 //! - `mojito.operator_call` ([`OperatorCallOp`]) applies an operator
 //!   through the method the checker resolved it to, a `binary` carrying
 //!   `resolved`. Every one the corpus spells resolves to a
@@ -31,11 +38,13 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_mir::mir::core::Effects;
+use mojito_types::types::Ty;
 
 use super::call::OptionalBound;
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::{is_condition, new_op};
 use crate::pop::scalar::{ScalarEffects, operator_folds};
+use crate::types::import_type;
 
 pliron::dict_key!(
     /// The key of a `fastmathFlags` constant's form
@@ -122,6 +131,53 @@ impl Verify for NotOp {
             );
         }
         Ok(())
+    }
+}
+
+/// `mojito.scalar_truth`: the `Bool` its operand's `__bool__` answers, a
+/// numeric scalar's, a numeric literal's, or a `Bool`'s.
+#[pliron_op(
+    name = "mojito.scalar_truth",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<1>,
+        OneOpdInterface,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct ScalarTruthOp;
+
+impl ScalarTruthOp {
+    /// The truth of `value`, typed `result`.
+    pub fn new(ctx: &mut Context, value: Value, result: TypeHandle) -> Self {
+        new_op(ctx, vec![result], vec![value], 0)
+    }
+}
+
+/// It declares no effects, so `crate::effects::op_effects` reads it as any,
+/// as MIR's `scalar.cast` has no core row; it is dead when nothing reads
+/// it, as MIR's `would_be_trivially_dead` says.
+#[op_interface_impl]
+impl SideEffects for ScalarTruthOp {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
+        false
+    }
+}
+
+/// The result is a `Bool` (TR1), the type `__bool__` returns.
+impl Verify for ScalarTruthOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let ty = self.get_result(ctx).get_type(ctx);
+        if import_type(ctx, &Ty::bool()).is_ok_and(|bool| bool == ty) {
+            return Ok(());
+        }
+        verify_err!(
+            self.loc(ctx),
+            "`mojito.scalar_truth` yields a `Bool`, not {}",
+            ty.disp(ctx)
+        )
     }
 }
 

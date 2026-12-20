@@ -13,7 +13,7 @@ use pliron::value::Value;
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_mir::mir::core::Effects;
 use mojito_mir::mir::{Const, ErrorSlot, MirInstr, MirProgram, MirTerm, Raises, Reg};
-use mojito_types::ct::CtValue;
+use mojito_types::ct::{CtValue, ScalarConversion};
 use mojito_types::mlir::PopOp;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
@@ -25,6 +25,7 @@ use super::{
     MulOp, NegOp, RemOp, RoundOp, ScalarEffects, SelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp,
     SimdXorOp, SubOp, TruncOp, fastmath, set_fastmath,
 };
+use crate::effects::{op_effects, would_be_trivially_dead};
 use crate::hlcf::interfaces::op_name;
 use crate::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
@@ -35,7 +36,7 @@ use crate::kgen::call::tests::{
 };
 use crate::mojito::call::OptionalBound;
 use crate::mojito::scalar::{
-    ATTR_KEY_MOJITO_OPERATOR_CALL, NotOp, OperatorCallAttr, OperatorCallOp,
+    ATTR_KEY_MOJITO_OPERATOR_CALL, NotOp, OperatorCallAttr, OperatorCallOp, ScalarTruthOp,
 };
 
 fn float() -> Ty {
@@ -129,6 +130,14 @@ fn cast(dest: u32, value: u32) -> MirInstr {
     }
 }
 
+fn truth(dest: u32, value: u32, target: ScalarConversion) -> MirInstr {
+    MirInstr::ScalarCast {
+        dest: Reg(dest),
+        value: Reg(value),
+        target,
+    }
+}
+
 fn select(dest: u32, condition: u32, on_true: u32, on_false: u32) -> MirInstr {
     MirInstr::Select {
         dest: Reg(dest),
@@ -197,7 +206,8 @@ fn one(ty: Ty, instruction: MirInstr) -> MirProgram {
 
 /// Every scalar form: each operator over lanes, over `index`, and over the
 /// `Bool` struct, a resolved operator, each `pop` op, both builtin casts,
-/// and a select.
+/// a select, and the truth tests of an `Int`, a `!kgen.simd` lane, and a
+/// `Bool`.
 fn every_form() -> MirProgram {
     let resolved = MirInstr::BinOp {
         op: InfixOp::Lt,
@@ -254,6 +264,9 @@ fn every_form() -> MirProgram {
             (60, kgen_simd_ty(Dtype::UInt8, 1)),
             (61, float()),
             (62, Ty::i1()),
+            (63, Ty::bool()),
+            (64, Ty::bool()),
+            (65, Ty::bool()),
         ],
         vec![
             with_flags(binary(InfixOp::Add, 20, 1, 2)),
@@ -299,6 +312,9 @@ fn every_form() -> MirProgram {
             cast(60, 12),
             select(61, 10, 1, 2),
             cast(62, 10),
+            truth(63, 0, ScalarConversion::Bool),
+            truth(64, 1, ScalarConversion::Bool),
+            truth(65, 5, ScalarConversion::Bool),
         ],
     )
 }
@@ -322,7 +338,8 @@ fn every_scalar_form_round_trips() {
 
 /// A division or remainder may trap, a resolved operator may do anything,
 /// and every other op is pure; only the resolved operator is kept when
-/// nothing reads it.
+/// nothing reads it. A truth test declares no effects, as MIR's
+/// `scalar.cast` has no core row, and is dead when nothing reads it.
 #[test]
 fn each_op_declares_its_effects() {
     let (ctx, imported) = module(&every_form());
@@ -363,6 +380,9 @@ fn each_op_declares_its_effects() {
         declared(first::<OperatorCallOp>(&ctx, root)),
         (Effects::ANY, true)
     );
+    let truth = first::<ScalarTruthOp>(&ctx, root).unwrap();
+    assert_eq!(op_effects(&ctx, truth), Effects::ANY);
+    assert!(would_be_trivially_dead(&ctx, truth));
 }
 
 /// N1: upstream's `SameOperandsAndResultType`.
@@ -653,6 +673,23 @@ fn an_index_compare_into_no_i1_is_refused() {
 fn a_not_of_no_condition_is_refused() {
     let (ctx, imported) = module(&one(float(), unary(PrefixOp::Not, 20, 1)));
     invalid(&ctx, imported, "`mojito.not` negates a condition");
+}
+
+/// TR1.
+#[test]
+fn a_truth_test_yielding_no_bool_is_refused() {
+    let (ctx, imported) = module(&one(Ty::int(), truth(20, 1, ScalarConversion::Bool)));
+    invalid(&ctx, imported, "`mojito.scalar_truth` yields a `Bool`, not");
+}
+
+/// A `scalar.cast` to any type but `Bool`, which MIR lowering never emits,
+/// is refused on import.
+#[test]
+fn a_scalar_cast_to_no_bool_is_refused_on_import() {
+    refused(
+        &one(Ty::int(), truth(20, 1, ScalarConversion::Int)),
+        "`scalar.cast` converts to `Int`",
+    );
 }
 
 /// OC1.

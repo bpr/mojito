@@ -3224,8 +3224,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `simd_lanes`, `builtin_of`, and `index_scalar` helpers), MLIR's `index`
   dialect in `index` (`AddOp`, `SubOp`, `MulOp`, `DivSOp`, `AndOp`,
   `ShrSOp`, `CmpOp` with `CmpPredicateAttr`), and the
-  `mojito::scalar::{NotOp, OperatorCallOp, OperatorCallAttr}` gaps
-  (`mojito.not`, `mojito.operator_call`).
+  `mojito::scalar::{NotOp, OperatorCallOp, OperatorCallAttr,
+  ScalarTruthOp}` gaps (`mojito.not`, `mojito.operator_call`, and
+  `mojito.scalar_truth`, a scalar's truthiness test before `lower-lit`).
   A body's copies, moves, and register drops whose member only an
   instance decides are the
   `mojito::lifecycle::{ValueCopyOp, ValueMoveOp, DropRegOp}` gaps

@@ -140,6 +140,7 @@ use mojito_mir::mir::{
     Const, ErrorSlot, LoweredMir, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
     MirInstr, MirLoc, MirPlace, MirProgram, MirTerm, MirWitness, Proj, Raises, Reg,
 };
+use mojito_types::ct::ScalarConversion;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::symbol_ref::SymbolRef;
@@ -198,7 +199,7 @@ use crate::mojito::loan::{
     InteriorsInvalidateOp, InvalidateAttr, LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan,
 };
 use crate::mojito::memory::PointerConvertOp;
-use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
+use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp, ScalarTruthOp};
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadIntrinsic, PayloadProject,
     PayloadUseMode, PayloadVar, PlaceAttr, RefMakeOp, RefProjectOp, SlotsAttr, StorageGetOp,
@@ -1684,6 +1685,7 @@ fn import_instruction<'a>(
         MirInstr::BinOp { .. }
         | MirInstr::UnOp { .. }
         | MirInstr::Pop { .. }
+        | MirInstr::ScalarCast { .. }
         | MirInstr::BuiltinCast { .. }
         | MirInstr::Select { .. } => return import_scalar_instruction(ctx, body, instruction),
         MirInstr::CopyValue { .. } | MirInstr::MoveValue { .. } | MirInstr::Drop { .. } => {
@@ -2407,7 +2409,9 @@ fn import_array_instruction(
 
 /// The op standing for the scalar-family `instruction`, its one result
 /// typed by its register. An operator over `index` registers is MLIR's
-/// `index` op, and over `!kgen.simd` lanes its `pop` op; a raising
+/// `index` op, and over `!kgen.simd` lanes its `pop` op; a truth test is
+/// the `mojito.scalar_truth` gap, and a `scalar.cast` to any other type
+/// (which MIR lowering never emits) is refused; a raising
 /// operator, an operator no op computes, and a `pop div` (MIR's
 /// `binary /`, which no lowering spells as a `pop`) are refused.
 fn import_scalar_instruction(
@@ -2563,6 +2567,21 @@ fn import_scalar_instruction(
                 set_fastmath(ctx, op, flags);
             }
             (op, dest)
+        }
+        MirInstr::ScalarCast {
+            dest,
+            value,
+            target,
+        } => {
+            if *target != ScalarConversion::Bool {
+                return refuse(format!(
+                    "`scalar.cast` converts to `{}`, where MIR lowering emits only the truth test",
+                    target.name()
+                ));
+            }
+            let ty = typed(ctx, dest)?;
+            let value = body.operand(*value)?;
+            (ScalarTruthOp::new(ctx, value, ty).get_operation(), dest)
         }
         MirInstr::BuiltinCast { dest, value } => {
             let ty = typed(ctx, dest)?;

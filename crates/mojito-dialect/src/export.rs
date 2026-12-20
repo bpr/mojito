@@ -79,6 +79,7 @@ use mojito_mir::mir::{
     MirInstr, MirInteriorOrigin, MirLoan, MirOp, MirPlace, MirProgram, MirTerm, Proj, Raises, Reg,
     SpanTable, signature_findings,
 };
+use mojito_types::ct::ScalarConversion;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::ParamId;
 use mojito_types::symbol_ref::SymbolRef;
@@ -134,7 +135,7 @@ use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::loan::{InteriorsInvalidateOp, LoanOperands, LoansEstablishOp, OptionalPath};
 use crate::mojito::memory::PointerConvertOp;
-use crate::mojito::scalar::{NotOp, OperatorCallOp};
+use crate::mojito::scalar::{NotOp, OperatorCallOp, ScalarTruthOp};
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadProject, PlaceAttr, RefMakeOp,
     RefProjectOp, SlotsAttr, StorageGetOp, TupleMakeAttr, VarDeclareOp, VarStoreAttr, VarUseAttr,
@@ -2211,9 +2212,11 @@ impl BodyExport<'_> {
     /// `None` when `op` is no scalar op.
     fn scalar_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
         let ctx = self.ctx;
-        let Some(form) = scalar_form(ctx, op) else {
+        let truth = Operation::get_op::<ScalarTruthOp>(op, ctx);
+        let form = scalar_form(ctx, op);
+        if truth.is_none() && form.is_none() {
             return Ok(None);
-        };
+        }
         let shape = || {
             pliron::input_error_noloc!(
                 "a `{}` of `{}` holds the operands and results its op names",
@@ -2225,6 +2228,16 @@ impl BodyExport<'_> {
             return Err(shape());
         };
         let dest = *dest;
+        if let Some(truth) = truth {
+            return Ok(Some(MirInstr::ScalarCast {
+                dest,
+                value: Reg(value_register(ctx, truth.get_operand(ctx))?),
+                target: ScalarConversion::Bool,
+            }));
+        }
+        let Some(form) = form else {
+            return Err(shape());
+        };
         let operands = self.operands(op)?;
         let fastmath = fastmath(ctx, op)
             .map(|flags| export_constant(ctx, self.params, &flags))

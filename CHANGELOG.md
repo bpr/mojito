@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A scalar's truthiness test, before `lower-lit`, now crosses into the
+  dialects and back exactly, as the `mojito.scalar_truth` gap: upstream
+  inlines the operand's `__bool__` where it calls it, and that body
+  depends on the operand's type. The op has a malformed-op test. No
+  program compiles differently (R3365).
+
 - A generator body's references and loans, before `lower-memory`, now
   cross into the dialects and back exactly. A read or write through a
   reference is upstream's `lit.ref.load` or `lit.ref.store`, a keep-alive

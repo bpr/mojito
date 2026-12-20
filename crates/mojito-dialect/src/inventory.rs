@@ -848,6 +848,12 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         malformed_tests: &["pop::scalar::tests::an_operator_call_without_its_operator_is_refused"],
     },
     DialectOp {
+        name: "mojito.scalar_truth",
+        form: "`scalar.cast` to `Bool`",
+        entry: "R3365",
+        malformed_tests: &["pop::scalar::tests::a_truth_test_yielding_no_bool_is_refused"],
+    },
+    DialectOp {
         name: "mojito.value_copy",
         form: "`value.copy`",
         entry: "R3057",
@@ -1234,7 +1240,7 @@ pub enum Shadow {
 /// external calls, and the LLVM intrinsic calls. So are the variable
 /// slots, the places, the storage reads, the references, the reference
 /// packs, the keep-alives, and the loan markers a body keeps until
-/// `lower-memory`.
+/// `lower-memory`, and the scalar truth tests it keeps until `lower-lit`.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -1279,6 +1285,7 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::UnOp { .. }
         | MirInstr::BinOp { .. }
         | MirInstr::Pop { .. }
+        | MirInstr::ScalarCast { .. }
         | MirInstr::BuiltinCast { .. }
         | MirInstr::Select { .. }
         | MirInstr::CopyValue { .. }
@@ -1320,8 +1327,7 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         MirInstr::Index { call: Some(_), .. }
         | MirInstr::MultiIndex { .. }
         | MirInstr::MultiSet { .. } => Family::Rewritten,
-        MirInstr::ScalarCast { .. }
-        | MirInstr::PointerStorageTake { .. }
+        MirInstr::PointerStorageTake { .. }
         | MirInstr::PointerStorageDestroy { .. }
         | MirInstr::StoreRef { .. }
         | MirInstr::DropVar { .. }
