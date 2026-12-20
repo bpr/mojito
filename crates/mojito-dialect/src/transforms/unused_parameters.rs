@@ -55,9 +55,9 @@ use crate::kgen::constant::{ParamConstantOp, export_const};
 use crate::kgen::memory::StructGepOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
 use crate::kgen::param::export_param;
-use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::TryOp;
 use crate::lit::pointer::RefToPointerOp;
+use crate::mojito::PayloadErrorSlot;
 use crate::mojito::aggregate::FieldGetOp;
 use crate::mojito::call::CallMethodOp;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp};
@@ -658,10 +658,7 @@ impl Census<'_, '_, '_, '_, '_> {
                 .error_slots(ctx)
                 .map_or_else(Vec::new, |slots| slots.0);
             self.error_slots
-                .extend(slots.into_iter().filter_map(|slot| match slot {
-                    OptionalNumber::Some(register) => Some(register),
-                    OptionalNumber::Absent => None,
-                }));
+                .extend(slots.into_iter().filter_map(PayloadErrorSlot::register));
         } else if Operation::is_op::<MatchOp>(op, ctx) {
             nested = true;
             let operation = op.deref(ctx);

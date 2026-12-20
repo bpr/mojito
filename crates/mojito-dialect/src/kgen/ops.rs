@@ -47,13 +47,13 @@ use mojito_types::origin::CallableEnvironment;
 use mojito_types::types::TransferSet;
 
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
-use super::pog::{OptionalNumber, PogList};
+use super::pog::PogList;
 use super::types::{FuncType, GeneratorType};
 use crate::lit::signature::FnOriginMetadata;
 use crate::location::without_arguments;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL,
-    ATTR_KEY_MOJITO_SYMBOL, BodyAttr, FnDeclAttr,
+    ATTR_KEY_MOJITO_SYMBOL, BodyAttr, FnDeclAttr, PayloadErrorSlot,
 };
 
 pliron::dict_key!(
@@ -296,7 +296,7 @@ impl FuncOp {
             .deref(ctx)
             .attributes
             .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-            .is_some_and(|body| body.error_slot != OptionalNumber::Absent);
+            .is_some_and(|body| body.error_slot != PayloadErrorSlot::Absent);
         let name = signature.symbol.clone();
         Signature {
             func_type_generator: concrete_signature(ctx, &name, declared, values, error_slot)?,

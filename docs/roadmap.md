@@ -1261,26 +1261,6 @@ track.
   - Depends on R3265 (W3.2), R3363, R3365, R3366.
   - Model: Opus, Not Planned.
 
-- [ ] **R3363 An error slot that is a variable has no dialect form**
-
-  Before `lower-memory` a raise writes its error into a variable slot, as
-  upstream's `findNearestErrorSlot` returns a `lit.var.decl`, and the import
-  refuses all three places that name one.
-  - Since R3264 a slot is a `!lit.ref` value, so each can name the slot's
-    value where it names a register today.
-  - Probe: the function's error slot (`mojito.body`'s `error_slot`), 12
-    pre-drop bodies of every 25th `assets/ok` fixture, 410 of the whole
-    corpus.
-  - Probe: a raise edge's error operand (`BodyImport::error_slot` in
-    `crates/mojito-dialect/src/import.rs`).
-  - Probe: a `try` handler's slot (`mojito.try_error_slots`), 14 more
-    pre-drop bodies of every 25th fixture, 322 of the whole corpus. Its
-    attribute names registers, so a slot needs a form of its own that
-    prints no differently for a register.
-  - Done when each round-trips with a malformed-op or refusal test.
-  - Depends on R3264 (W3.1).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3267 `lower-lit`'s first phase, which ends the ownership ops, runs
   on MIR alone**
 

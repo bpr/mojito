@@ -1065,11 +1065,13 @@ fn a_capture_access_of_a_body_keeping_no_slots_is_refused() {
     refused(&program, "names slot $0, which it does not keep");
 }
 
+/// A raise edge writing a variable names its slot, which a body that
+/// keeps no slots has none of.
 #[test]
-fn a_variable_error_slot_is_refused() {
+fn a_variable_error_slot_of_a_body_keeping_no_slots_is_refused() {
     refused(
         &raising(Vec::new(), ErrorSlot::Var(0)),
-        "raise edge writes a variable",
+        "names slot $0, which it does not keep",
     );
 }
 
@@ -1077,7 +1079,7 @@ fn a_variable_error_slot_is_refused() {
 fn an_error_slot_of_another_type_is_refused() {
     refused(
         &raising(Vec::new(), ErrorSlot::Address(Reg(0))),
-        "which is no pointer to its error type",
+        "writes %r0, which holds no value of its error type",
     );
 }
 

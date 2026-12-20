@@ -27,6 +27,8 @@ use pliron::location::Location;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
+use mojito_mir::mir::{ErrorSlot, Reg};
+
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::pog::{ConstraintKey, OptionalNumber};
 
@@ -232,7 +234,7 @@ pub struct SpanAttr {
 pub struct UniquedLocAttr(pub Uniqued<Location>);
 
 /// `mojito.try_error_slots<[…]>`: per `except` region of a `lit.try`, the
-/// register holding the address of the error slot its raises fill.
+/// error slot its raises fill ([`PayloadErrorSlot`]).
 ///
 /// It names them as [`BodyAttr`]'s `error_slot` names the function's.
 /// Upstream's raise path names the handler's `__try_error__` declaration,
@@ -245,13 +247,13 @@ pub struct UniquedLocAttr(pub Uniqued<Location>);
 #[derive(
     Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
 )]
-pub struct TryErrorSlotsAttr(pub Vec<OptionalNumber>);
+pub struct TryErrorSlotsAttr(pub Vec<PayloadErrorSlot>);
 
 /// `mojito.body`: what a MIR body keeps beyond its `kgen.generator`'s
 /// region and `functionType`.
 ///
-/// - `error_slot`: the register holding the error slot's address, which
-///   upstream passes as the `byref_error` argument.
+/// - `error_slot`: the function's error slot ([`PayloadErrorSlot`]),
+///   which upstream passes as the `byref_error` argument.
 /// - the removed parameters and arguments: upstream's
 ///   `RemoveUnusedParams` result, which upstream applies rather than keeps.
 ///
@@ -269,11 +271,52 @@ pub struct TryErrorSlotsAttr(pub Vec<OptionalNumber>);
     Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
 )]
 pub struct BodyAttr {
-    pub error_slot: OptionalNumber,
+    pub error_slot: PayloadErrorSlot,
     pub removed_params: Vec<PayloadParamId>,
     pub callee_removed_params: Vec<CalleeParams>,
     pub removed_args: Vec<u32>,
     pub callee_removed_args: Vec<CalleeArgs>,
+}
+
+/// The error slot a body or a `lit.try` handler names, as MIR's
+/// [`ErrorSlot`] does.
+///
+/// `Some(N)` is the register holding its address after `lower-memory`,
+/// and `Var(N)` the variable slot `vN` before it, as upstream's
+/// `findNearestErrorSlot` returns a `lit.var.decl`. A register prints as
+/// an `OptionalNumber` does.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
+pub enum PayloadErrorSlot {
+    Absent,
+    Some(u32),
+    Var(u32),
+}
+
+impl PayloadErrorSlot {
+    pub const fn import(slot: Option<ErrorSlot>) -> Self {
+        match slot {
+            None => Self::Absent,
+            Some(ErrorSlot::Address(reg)) => Self::Some(reg.0),
+            Some(ErrorSlot::Var(var)) => Self::Var(var),
+        }
+    }
+
+    pub const fn export(self) -> Option<ErrorSlot> {
+        match self {
+            Self::Absent => None,
+            Self::Some(reg) => Some(ErrorSlot::Address(Reg(reg))),
+            Self::Var(var) => Some(ErrorSlot::Var(var)),
+        }
+    }
+
+    /// The register holding the slot's address, after `lower-memory`.
+    pub const fn register(self) -> Option<u32> {
+        match self {
+            Self::Some(reg) => Some(reg),
+            Self::Absent | Self::Var(_) => None,
+        }
+    }
 }
 
 /// A compile-time parameter's identity: its owner and slot.

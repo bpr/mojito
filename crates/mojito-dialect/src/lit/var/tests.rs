@@ -1,7 +1,8 @@
 //! The slot and place ops: a hand-built MIR body keeping its slots, which
 //! MIR's verifier accepts, round-trips with every slot, place, and step
-//! form, a body whose slots are not each typed is refused, and each
-//! malformed op is refused with its diagnostic.
+//! form and with each error slot that is a variable, a body whose slots
+//! are not each typed is refused, and each malformed op is refused with
+//! its diagnostic.
 
 use pliron::builtin::attributes::StringAttr;
 use pliron::builtin::op_interfaces::{OneResultInterface, SingleBlockRegionInterface};
@@ -11,22 +12,31 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 
 use mojito_mir::mir::{
-    Const, MirInstr, MirIntrinsicSubscript, MirPlace, MirProgram, MirTerm, Proj, Reg, UseMode,
+    Const, ErrorSlot, FuncRef, MirBlock, MirHandler, MirInstr, MirIntrinsicSubscript, MirPlace,
+    MirProgram, MirTerm, Proj, Raises, Reg, TryLabel, UseMode,
 };
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, IndexAttr, Ty, TyKind};
 
 use super::{LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp, VarDeclOp};
+use crate::export::export_program;
 use crate::import::import_parametric_program;
+use crate::kgen::call::CallOp;
 use crate::kgen::call::tests::{body, declaration, first, invalid, program, unplaced};
 use crate::kgen::memory::ATTR_KEY_INDEX;
-use crate::mojito::OptionalName;
+use crate::kgen::ops::GeneratorOp;
+use crate::lit::ops::TryOp;
 use crate::mojito::aggregate::ATTR_KEY_FIELD;
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_PLACE, ATTR_KEY_MOJITO_VAR, ATTR_KEY_MOJITO_VAR_USE, PayloadUseMode, VarUseAttr,
 };
+use crate::mojito::{
+    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, OptionalName,
+    PayloadErrorSlot, TryErrorSlotsAttr,
+};
 use crate::round_trip::{RoundTripError, round_trip_parametric};
+use crate::types::ExportContext;
 
 /// Round-trip `program`, which MIR's verifier accepts, keeping its
 /// bodies' slots, and count its ops.
@@ -222,6 +232,107 @@ fn variant() -> Ty {
     Ty::new(TyKind::Variant(vec![Ty::int(), Ty::bool()]))
 }
 
+/// `%r1 = h(%r0)` raising into the slot `error` with flag `%r2`, then the
+/// region on `%r2` ending in `raised`, as a raise edge is followed.
+fn raise_into(error: u32, raised: MirTerm) -> Vec<MirInstr> {
+    let call = MirInstr::Call {
+        dest: Reg(1),
+        func: FuncRef::named("h"),
+        raises: Some(Raises {
+            ty: Ty::error(),
+            flag: Reg(2),
+            error: ErrorSlot::Var(error),
+        }),
+        args: vec![Reg(0)],
+        capture_accesses: Vec::new(),
+        param_arg_regs: Vec::new(),
+        receiver: None,
+        instantiated_args: Vec::new(),
+        spread: None,
+        result: None,
+    };
+    let region = MirInstr::If {
+        results: Vec::new(),
+        cond: Reg(2),
+        then: Box::new(MirBlock {
+            instrs: Vec::new(),
+            term: raised,
+        }),
+        elifs: Vec::new(),
+        else_args: Vec::new(),
+        orelse: Box::new(MirBlock {
+            instrs: Vec::new(),
+            term: MirTerm::Yield(Vec::new()),
+        }),
+    };
+    vec![int(0, 1), call, region]
+}
+
+/// `f`, keeping its one slot `$err` of type `slot`, its `instrs` over
+/// `%r0` to `%r2`, beside `h(x: Int) raises -> Int`.
+fn with_raising_callee(slot: Ty, instrs: Vec<MirInstr>) -> MirProgram {
+    let defined = [(0, Ty::int()), (1, Ty::int()), (2, Ty::bool())];
+    let mut program = slotted(0, &[("$err", slot)], &defined, instrs);
+    let mut h = declaration("h", &[Ty::int()], Ty::int());
+    h.raises = true;
+    h.error_ty = Some(Ty::error());
+    program.declarations.functions.push(h);
+    program
+}
+
+/// `f() raises`, whose error slot is its slot `$err` (`v0`), of type
+/// `slot`, which a raising call writes.
+fn raising_into_its_slot(slot: Ty) -> MirProgram {
+    let instrs = raise_into(0, MirTerm::ErrorReturn);
+    let mut program = with_raising_callee(slot, instrs);
+    program.functions[0].1.error_slot = Some(ErrorSlot::Var(0));
+    let f = &mut program.declarations.functions[0];
+    f.raises = true;
+    f.error_ty = Some(Ty::error());
+    program
+}
+
+/// `f()` catching a raising call's error in its `try`'s handler, whose
+/// error slot is the slot `$err` (`v0`).
+fn catching_into_a_slot() -> MirProgram {
+    let label = TryLabel(0);
+    let mut instrs = raise_into(
+        0,
+        MirTerm::TryRaise {
+            label,
+            handler: 0,
+            values: Vec::new(),
+        },
+    );
+    let int = instrs.remove(0);
+    let try_op = MirInstr::Try {
+        label,
+        results: Vec::new(),
+        body: Box::new(MirBlock {
+            instrs: mojito_mir::mir::unlocated(instrs),
+            term: MirTerm::TryYield(Vec::new()),
+        }),
+        handlers: vec![MirHandler {
+            error: Some(ErrorSlot::Var(0)),
+            args: Vec::new(),
+            block: MirBlock {
+                instrs: Vec::new(),
+                term: MirTerm::TryYield(Vec::new()),
+            },
+        }],
+        else_args: Vec::new(),
+        orelse: None,
+    };
+    with_raising_callee(Ty::error(), vec![int, try_op])
+}
+
+/// The export refusal of `module`, which must hold `expected`.
+fn unexported(ctx: &Context, module: ModuleOp, expected: &str) {
+    let error = export_program(ctx, &ExportContext::default(), module, &|_| None).unwrap_err();
+    let message = error.err.to_string();
+    assert!(message.contains(expected), "`{expected}` not in {message}");
+}
+
 /// `program` imported, with `edit` applied to the first op of `T`.
 fn edited<T: Op>(
     program: &MirProgram,
@@ -291,6 +402,84 @@ fn a_ref_binding_slot_round_trips() {
     );
     program.functions[0].1.ref_bindings.insert(1);
     crosses(&program);
+}
+
+/// A body's error slot that is a variable, and the raise edge writing
+/// it, name the slot, as upstream's `findNearestErrorSlot` returns a
+/// `lit.var.decl`.
+#[test]
+fn a_function_error_slot_that_is_a_variable_round_trips() {
+    crosses(&raising_into_its_slot(Ty::error()));
+}
+
+/// A `try` handler's error slot that is a variable, which the raise edge
+/// in its `try` region writes.
+#[test]
+fn a_try_handler_error_slot_that_is_a_variable_round_trips() {
+    crosses(&catching_into_a_slot());
+}
+
+#[test]
+fn an_error_slot_the_body_does_not_keep_is_refused() {
+    let mut program = raising_into_its_slot(Ty::error());
+    program.functions[0].1.error_slot = Some(ErrorSlot::Var(3));
+    refused(&program, "names slot $3, which it does not keep");
+    let mut program = catching_into_a_slot();
+    if let MirInstr::Try { handlers, .. } = &mut *program.functions[0].1.body.instrs[1] {
+        handlers[0].error = Some(ErrorSlot::Var(4));
+    }
+    refused(&program, "names slot $4, which it does not keep");
+}
+
+#[test]
+fn a_raise_edge_into_a_slot_of_another_type_is_refused() {
+    refused(
+        &raising_into_its_slot(Ty::int()),
+        "writes slot $0, which holds no value of its error type",
+    );
+}
+
+/// A raising call's error slot is an address or a slot, and a body's or a
+/// handler's names a slot the body keeps.
+#[test]
+fn a_malformed_variable_error_slot_is_refused() {
+    let (ctx, module) = edited::<CallOp>(&raising_into_its_slot(Ty::error()), |ctx, op| {
+        let int = op.deref(ctx).get_operand(0);
+        Operation::replace_operand(op, ctx, 1, int);
+    });
+    invalid(
+        &ctx,
+        module,
+        "`kgen.call`'s error slot is a `!kgen.pointer` or a slot, not",
+    );
+    let (ctx, module) = edited::<GeneratorOp>(&raising_into_its_slot(Ty::error()), |ctx, op| {
+        let mut body = op
+            .deref(ctx)
+            .attributes
+            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+            .cloned()
+            .unwrap();
+        body.error_slot = PayloadErrorSlot::Var(5);
+        op.deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_BODY.clone(), body);
+    });
+    unexported(
+        &ctx,
+        module,
+        "`f` names slot $5 its error slot, which it does not keep",
+    );
+    let (ctx, module) = edited::<TryOp>(&catching_into_a_slot(), |ctx, op| {
+        let slots = TryErrorSlotsAttr(vec![PayloadErrorSlot::Var(6)]);
+        op.deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(), slots);
+    });
+    unexported(
+        &ctx,
+        module,
+        "`f` names slot $6 its error slot, which it does not keep",
+    );
 }
 
 #[test]

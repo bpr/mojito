@@ -204,12 +204,12 @@ use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp, ScalarTruth
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadIntrinsic, PayloadProject,
     PayloadUseMode, PayloadVar, PlaceAttr, RefMakeOp, RefProjectOp, SlotsAttr, StorageGetOp,
-    TupleMakeAttr, VarAttr, VarDeclareOp, VarStoreAttr, VarUseAttr, slot_type,
+    TupleMakeAttr, VarAttr, VarDeclareOp, VarStoreAttr, VarUseAttr, referent, slot_type,
 };
 use crate::mojito::variant::{VariantCopyOp, VariantTagOp, VariantTakeOp};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
-    CalleeArgs, CalleeParams, PayloadParamId, TryErrorSlotsAttr,
+    CalleeArgs, CalleeParams, PayloadErrorSlot, PayloadParamId, TryErrorSlotsAttr,
 };
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::pop::atomic::{
@@ -943,13 +943,10 @@ fn import_function(
     refuse_miscounted_registers(name, function)?;
     let body_signature = mojito_mir::mir::Signature::of(declaration);
     refuse_unsigned_slots(name, function, body_signature)?;
-    let error_slot = match function.error_slot {
-        None => OptionalNumber::Absent,
-        Some(ErrorSlot::Address(reg)) => OptionalNumber::Some(reg.0),
-        Some(ErrorSlot::Var(_)) => {
-            return input_err_noloc!("`{name}`'s error slot is a variable, `lower-memory`'s input");
-        }
-    };
+    let error_slot = PayloadErrorSlot::import(function.error_slot);
+    if !keeps_slots && matches!(error_slot, PayloadErrorSlot::Var(_)) {
+        return input_err_noloc!("`{name}`'s error slot is a variable, `lower-memory`'s input");
+    }
     let (signature, extra) = match declaration {
         Some(declaration) => {
             let (signature, extra) = import_declaration(ctx, declaration)?;
@@ -984,7 +981,7 @@ fn import_function(
                     name,
                     declared,
                     function_type,
-                    error_slot != OptionalNumber::Absent,
+                    error_slot != PayloadErrorSlot::Absent,
                 )?,
                 ..signature.clone()
             };
@@ -1015,6 +1012,9 @@ fn import_function(
     block.deref_mut(ctx).set_loc(location);
     if keeps_slots {
         let params = declare_slots(ctx, &mut body, block)?;
+        if let PayloadErrorSlot::Var(var) = error_slot {
+            body.slot(var)?;
+        }
         op.deref_mut(ctx)
             .attributes
             .set(ATTR_KEY_MOJITO_SLOTS.clone(), params);
@@ -1105,9 +1105,6 @@ fn keeps_slots(name: &str, function: &MirFunction) -> Result<bool> {
         return input_err_noloc!(
             "`{name}` keeps unbound calls or uncleaned splices, which a finished body has not"
         );
-    }
-    if let Some(ErrorSlot::Var(_)) = function.error_slot {
-        return input_err_noloc!("`{name}`'s error slot is a variable, `lower-memory`'s input");
     }
     Ok(true)
 }
@@ -1368,23 +1365,32 @@ impl BodyImport<'_, '_> {
         Ok((operands, types, results))
     }
 
-    /// The address of the error slot a raise edge writes, whose
-    /// `!kgen.pointer` holds the edge's error type, as export reads it.
+    /// The error slot a raise edge writes, as export reads it: the
+    /// address in a register, whose `!kgen.pointer` holds the edge's error
+    /// type, or, before `lower-memory`, the slot itself, a `!lit.ref` to
+    /// it.
     fn error_slot(&self, ctx: &Context, raises: &Raises) -> Result<Value> {
-        let ErrorSlot::Address(slot) = raises.error else {
-            return input_err_noloc!(
-                "`{}`'s raise edge writes a variable, `lower-memory`'s input",
-                self.name
-            );
+        let (value, holds) = match raises.error {
+            ErrorSlot::Address(slot) => {
+                let value = self.operand(slot)?;
+                let pointee =
+                    read::<PointerType>(ctx, value.get_type(ctx)).map(|pointer| pointer.element);
+                (value, pointee)
+            }
+            ErrorSlot::Var(var) => {
+                let value = self.slot(var)?;
+                (value, referent(ctx, value.get_type(ctx)))
+            }
         };
-        let value = self.operand(slot)?;
-        let pointee = read::<PointerType>(ctx, value.get_type(ctx)).map(|pointer| pointer.element);
-        if pointee != Some(import_type(ctx, &raises.ty)?) {
+        if holds != Some(import_type(ctx, &raises.ty)?) {
+            let written = match raises.error {
+                ErrorSlot::Address(reg) => format!("%r{}", reg.0),
+                ErrorSlot::Var(var) => format!("slot ${var}"),
+            };
             return input_err_noloc!(
-                "`{}`'s raise edge of {} writes %r{}, which is no pointer to its error type",
+                "`{}`'s raise edge of {} writes {written}, which holds no value of its error type",
                 self.name,
-                raises.ty,
-                slot.0
+                raises.ty
             );
         }
         Ok(value)
@@ -1599,20 +1605,15 @@ fn import_instruction<'a>(
             else_args,
             orelse,
         } => {
-            let slots = handlers
+            let slots: Vec<PayloadErrorSlot> = handlers
                 .iter()
-                .map(|handler| match handler.error {
-                    None => Ok(OptionalNumber::Absent),
-                    Some(ErrorSlot::Address(reg)) => Ok(OptionalNumber::Some(reg.0)),
-                    Some(ErrorSlot::Var(_)) => input_err_noloc!(
-                        "`{}`'s try handler error slot is a variable, `lower-memory`'s input",
-                        body.name
-                    ),
-                })
-                .collect::<Result<Vec<_>>>()?;
+                .map(|handler| PayloadErrorSlot::import(handler.error))
+                .collect();
             for slot in &slots {
-                if let OptionalNumber::Some(reg) = slot {
-                    body.name_error_slot(ctx, *reg);
+                match slot {
+                    PayloadErrorSlot::Some(reg) => body.name_error_slot(ctx, *reg),
+                    PayloadErrorSlot::Var(var) => drop(body.slot(*var)?),
+                    PayloadErrorSlot::Absent => {}
                 }
             }
             let types = body.types(ctx, results)?;

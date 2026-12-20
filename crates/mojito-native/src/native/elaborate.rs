@@ -224,7 +224,7 @@ use mojito_dialect::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature, function_type,
 };
 use mojito_dialect::kgen::param::{ParamAttr, export_param};
-use mojito_dialect::kgen::pog::{OptionalNumber, OptionalType};
+use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::DeferredType;
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::kgen::variant::VariantCreateOp;
@@ -241,6 +241,7 @@ use mojito_dialect::mojito::scalar::ATTR_KEY_MOJITO_FASTMATH_FORM;
 use mojito_dialect::mojito::variant::{constructor, set_constructor};
 use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
+    PayloadErrorSlot,
 };
 use mojito_dialect::pliron::basic_block::BasicBlock;
 use mojito_dialect::pliron::builtin::attributes::TypeAttr;
@@ -1011,7 +1012,7 @@ impl Instantiation<'_, '_, '_, '_> {
         };
         let error_slot = body
             .as_ref()
-            .map_or(OptionalNumber::Absent, |body| body.error_slot.clone());
+            .map_or(PayloadErrorSlot::Absent, |body| body.error_slot);
         let instance =
             match self.instance_op(generator, declaration.as_ref(), error_slot, bindings)? {
                 Ok(instance) => instance,
@@ -2200,7 +2201,7 @@ impl Instantiation<'_, '_, '_, '_> {
         &mut self,
         generator: Ptr<Operation>,
         declaration: Option<&mojito_mir::mir::MirFunctionDeclaration>,
-        error_slot: OptionalNumber,
+        error_slot: PayloadErrorSlot,
         bindings: &Bindings,
     ) -> Result<Result<Ptr<Operation>, (Construct, String)>, MonoError> {
         let Some(generator_values) = function_type(self.ctx, generator) else {
@@ -2244,7 +2245,7 @@ impl Instantiation<'_, '_, '_, '_> {
         &mut self,
         generator: Ptr<Operation>,
         declaration: Option<&mojito_mir::mir::MirFunctionDeclaration>,
-        error_slot: OptionalNumber,
+        error_slot: PayloadErrorSlot,
         inputs: Vec<TypeHandle>,
         results: Vec<TypeHandle>,
     ) -> Result<Ptr<Operation>, String> {
@@ -2286,7 +2287,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 &self.name,
                 declared,
                 values,
-                error_slot != OptionalNumber::Absent,
+                error_slot != PayloadErrorSlot::Absent,
             )
             .map_err(|error| detail(error, ctx))?,
             ..signature

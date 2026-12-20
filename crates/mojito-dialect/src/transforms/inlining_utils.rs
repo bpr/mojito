@@ -123,15 +123,14 @@ use crate::import::{pointer_conversion, register_name};
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::comptime::{ATTR_KEY_MOJITO_SPLICED, ParamAssertOp};
 use crate::kgen::constant::SourceLocOp;
-use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::{ErrorReturnOp, TryOp, TryRaiseOp};
 use crate::location::{inlined_location, location_span, value_location, without_origin};
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CALL_SITE, PayloadPoint, PayloadSite, SourceSitesAttr,
 };
 use crate::mojito::{
-    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, CalleeParams, PayloadParamId,
-    TryErrorSlotsAttr,
+    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, CalleeParams,
+    PayloadErrorSlot, PayloadParamId, TryErrorSlotsAttr,
 };
 use crate::pop::memory::{
     LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
@@ -323,10 +322,7 @@ impl<'a> Splice<'a> {
             .attributes
             .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
             .cloned();
-        let error_slot = body.as_ref().and_then(|body| match body.error_slot {
-            OptionalNumber::Some(slot) => Some(slot),
-            OptionalNumber::Absent => None,
-        });
+        let error_slot = body.as_ref().and_then(|body| body.error_slot.register());
         let elaborated = matches!(splicing, Splicing::Elaborated);
         if elaborated && (!declaration.param_decls.is_empty() || !operands.registers.is_empty())
             || body.is_some_and(|body| !body.removed_args.is_empty())
@@ -848,8 +844,8 @@ impl<'a> Splice<'a> {
                     .0
                     .into_iter()
                     .map(|slot| match slot {
-                        OptionalNumber::Some(reg) => OptionalNumber::Some(names + reg),
-                        OptionalNumber::Absent => OptionalNumber::Absent,
+                        PayloadErrorSlot::Some(reg) => PayloadErrorSlot::Some(names + reg),
+                        other => other,
                     })
                     .collect(),
             );

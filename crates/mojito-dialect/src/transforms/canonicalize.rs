@@ -48,13 +48,12 @@ use crate::hlcf::interfaces::{alike_along_edge, is_branch_input};
 use crate::kgen::call::{CallIndirectOp, RaiseEdgeInterface};
 use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::ParamConstantOp;
-use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::{ErrorReturnOp, TryOp};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::mojito::aggregate::FieldGetOp;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp};
 use crate::mojito::memory::PointerConvertOp;
-use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadErrorSlot};
 use crate::pop::memory::{LoadOp, StoreOp};
 use crate::rewriter::{PatternRewriter, nested_ops};
 use regions::RegionPatterns;
@@ -326,15 +325,12 @@ impl ErrorSlots {
         if returns_error {
             let op = function.deref(ctx);
             let body = op.attributes.get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY);
-            named.extend(body.map(|body| body.error_slot.clone()));
+            named.extend(body.map(|body| body.error_slot));
         }
         Self(
             named
                 .into_iter()
-                .filter_map(|slot| match slot {
-                    OptionalNumber::Some(slot) => Some(slot),
-                    OptionalNumber::Absent => None,
-                })
+                .filter_map(PayloadErrorSlot::register)
                 .collect(),
         )
     }

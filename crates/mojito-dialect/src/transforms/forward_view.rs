@@ -26,6 +26,7 @@ use crate::kgen::pog::OptionalNumber;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lit::ops::{ErrorReturnOp, TryOp};
 use crate::lit::pointer::RefToPointerOp;
+use crate::mojito::PayloadErrorSlot;
 use crate::mojito::call::{CallMethodOp, name_of};
 use crate::mojito::lifecycle::{ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
@@ -227,10 +228,7 @@ impl Body<'_> {
             .iter()
             .filter_map(|&op| Operation::get_op::<TryOp>(op, ctx)?.error_slots(ctx))
             .flat_map(|slots| slots.0)
-            .filter_map(|slot| match slot {
-                OptionalNumber::Some(slot) => Some(slot),
-                OptionalNumber::Absent => None,
-            })
+            .filter_map(PayloadErrorSlot::register)
             .collect();
         let mut exits: HashMap<Ptr<Operation>, Vec<Ptr<Operation>>> = HashMap::new();
         for &op in &self.ops {

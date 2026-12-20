@@ -564,7 +564,8 @@ generators hold more (§Module and functions):
   no upstream slot holds, and its `initial`, `hasNext`, and `getNextIter`
   as parameter expressions where upstream's two functions are
   `!kgen.generator` symbols; and `lit.try`'s `mojito_try_error_slots`,
-  each handler's error-slot register, where upstream's raise path names
+  each handler's error slot, its address's register after `lower-memory`
+  and its variable slot before, where upstream's raise path names
   the `__try_error__` declaration. The control-flow interfaces drop the
   constant operands upstream passes its interpreter.
 - **Trait declarations** (§Trait declarations). Upstream's `lower-lit`

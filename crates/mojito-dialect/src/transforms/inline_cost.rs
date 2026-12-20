@@ -82,7 +82,7 @@ use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_const, export_constant};
 use crate::kgen::memory::StructGepOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
-use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::kgen::pog::OptionalType;
 use crate::lit::ops::{ErrorReturnOp, TryOp};
 use crate::lit::pointer::RefToPointerOp;
 use crate::mojito::aggregate::FieldGetOp;
@@ -739,10 +739,7 @@ impl<'a> Pricing<'a> {
             .deref(ctx)
             .attributes
             .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-            .and_then(|body| match body.error_slot {
-                OptionalNumber::Some(slot) => Some(slot),
-                OptionalNumber::Absent => None,
-            });
+            .and_then(|body| body.error_slot.register());
         let mut facts = BodyFacts {
             fresh: fresh.is_some(),
             ..BodyFacts::default()

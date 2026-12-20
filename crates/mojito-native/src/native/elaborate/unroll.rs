@@ -24,9 +24,10 @@ use mojito_dialect::hlcf::ops::{
 };
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::param::export_param;
-use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::lit::ops::TryOp;
-use mojito_dialect::mojito::{ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, TryErrorSlotsAttr};
+use mojito_dialect::mojito::{
+    ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, PayloadErrorSlot, TryErrorSlotsAttr,
+};
 use mojito_dialect::pliron::basic_block::BasicBlock;
 use mojito_dialect::pliron::common_traits::Named;
 use mojito_dialect::pliron::context::{Context, Ptr};
@@ -458,10 +459,10 @@ fn rename_error_slots(ctx: &Context, block: Ptr<BasicBlock>, renamed: &HashMap<u
                 .0
                 .into_iter()
                 .map(|slot| match slot {
-                    OptionalNumber::Some(reg) => {
-                        OptionalNumber::Some(renamed.get(&reg).copied().unwrap_or(reg))
+                    PayloadErrorSlot::Some(reg) => {
+                        PayloadErrorSlot::Some(renamed.get(&reg).copied().unwrap_or(reg))
                     }
-                    OptionalNumber::Absent => OptionalNumber::Absent,
+                    other => other,
                 })
                 .collect(),
         );

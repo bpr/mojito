@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- An error slot that is a variable, before `lower-memory`, now crosses
+  into the dialects and back exactly as the slot itself, as upstream's
+  `findNearestErrorSlot` returns a `lit.var.decl`: a raise edge writes the
+  slot's `!lit.ref`, and a body's or a `try` handler's error slot names it
+  `Var(N)`, a register still printing `Some(N)`. Round-trip, refusal, and
+  malformed-op tests cover all three places. No program compiles
+  differently (R3363).
+
 - A `_ = e` discard of a reference result binds no slot, as upstream
   binds no variable for it: the reference alone is evaluated, so no slot
   is left untyped and the parametric import no longer refuses the body.

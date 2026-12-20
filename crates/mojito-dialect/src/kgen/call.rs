@@ -954,10 +954,10 @@ fn verify_raise_edge(ctx: &Context, op: &dyn Op) -> Result<()> {
             flag.get_type(ctx).disp(ctx)
         );
     }
-    if read::<PointerType>(ctx, slot.get_type(ctx)).is_none() {
+    if read::<PointerType>(ctx, slot.get_type(ctx)).is_none() && !is_slot(ctx, slot) {
         return verify_err!(
             op.loc(ctx),
-            "`{name}`'s error slot is a `!kgen.pointer`, not {}",
+            "`{name}`'s error slot is a `!kgen.pointer` or a slot, not {}",
             slot.get_type(ctx).disp(ctx)
         );
     }

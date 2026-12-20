@@ -32,7 +32,6 @@ use crate::hlcf::ops::{ComptimeIfOp, ReturnOp};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use crate::kgen::constant::SourceLocOp;
 use crate::kgen::ops::FuncOp;
-use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::TryOp;
 use crate::location::{
     Locate, LocationUniquer, RegSpan, fused_spans, is_placed, location_span, value_location,
@@ -42,7 +41,7 @@ use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CALL_SITE, ATTR_KEY_MOJITO_SOURCE_SITES, SourceSitesAttr,
 };
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
-use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadErrorSlot};
 use crate::rewriter::{arguments, results};
 
 /// Give each `kgen.func` of `module` the detail the lowering to LLVM
@@ -392,11 +391,11 @@ impl Placed<'_> {
 /// ([`crate::rewriter::error_slots`]).
 fn slots_of(ctx: &Context, function: Ptr<Operation>) -> HSet<u32> {
     let mut slots: HSet<u32> = HSet::default();
-    if let Some(OptionalNumber::Some(slot)) = function
+    if let Some(PayloadErrorSlot::Some(slot)) = function
         .deref(ctx)
         .attributes
         .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-        .map(|body| body.error_slot.clone())
+        .map(|body| body.error_slot)
     {
         slots.insert(slot);
     }
@@ -417,10 +416,12 @@ fn handler_slots(ctx: &Context, operation: &Operation, slots: &mut HSet<u32>) {
                 if let Some(handlers) =
                     Operation::get_op::<TryOp>(op, ctx).and_then(|op| op.error_slots(ctx))
                 {
-                    slots.extend(handlers.0.into_iter().filter_map(|slot| match slot {
-                        OptionalNumber::Some(slot) => Some(slot),
-                        OptionalNumber::Absent => None,
-                    }));
+                    slots.extend(
+                        handlers
+                            .0
+                            .into_iter()
+                            .filter_map(PayloadErrorSlot::register),
+                    );
                 }
                 handler_slots(ctx, &inner, slots);
             }

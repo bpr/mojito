@@ -35,7 +35,6 @@ use mojito_dialect::kgen::constant::{
 };
 use mojito_dialect::kgen::memory::{StructGepOp, gep_index};
 use mojito_dialect::kgen::ops::{FuncOp, Signature};
-use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
 use mojito_dialect::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryRaiseOp, TryYieldOp,
@@ -244,10 +243,7 @@ impl Loader<'_> {
             .iter()
             .filter_map(|op| Operation::get_op::<TryOp>(*op, ctx)?.error_slots(ctx))
             .flat_map(|slots| slots.0)
-            .filter_map(|slot| match slot {
-                OptionalNumber::Some(reg) => func.named(reg),
-                OptionalNumber::Absent => None,
-            })
+            .filter_map(|slot| slot.register().and_then(|reg| func.named(reg)))
             .collect();
         let mut loaded = self.frame(&sites, &catches);
         let block = FuncOp::from_operation(func.op).body(ctx);
@@ -832,10 +828,7 @@ impl FuncBody {
             .deref(ctx)
             .attributes
             .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-            .and_then(|body| match body.error_slot {
-                OptionalNumber::Some(reg) => Some(reg),
-                OptionalNumber::Absent => None,
-            })
+            .and_then(|body| body.error_slot.register())
             .filter(|reg| named.contains(reg))
             .map(Reg);
         let declaration =

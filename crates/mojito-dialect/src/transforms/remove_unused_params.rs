@@ -82,6 +82,7 @@ use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::scalar::OperatorCallOp;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, FnDeclAttr,
+    PayloadErrorSlot,
 };
 use crate::rewriter::{arguments, nested_ops, remove_arguments, remove_operands};
 use crate::transforms::callees::{
@@ -449,14 +450,14 @@ impl<'a> Walk<'a> {
             .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
             .cloned()
             .unwrap_or_else(|| BodyAttr {
-                error_slot: OptionalNumber::Absent,
+                error_slot: PayloadErrorSlot::Absent,
                 removed_params: Vec::new(),
                 callee_removed_params: Vec::new(),
                 removed_args: Vec::new(),
                 callee_removed_args: Vec::new(),
             });
         let made = BodyAttr {
-            error_slot: record.error_slot.clone(),
+            error_slot: record.error_slot,
             removed_params: removed.iter().map(record_param).collect(),
             callee_removed_params: discounted
                 .iter()

@@ -33,13 +33,12 @@ use crate::fold::{FoldAdaptor, defined_by, materialize_constant};
 use crate::hlcf::ops::{ComptimeYieldOp, IfOp, MatchOp, YieldOp, new_op};
 use crate::import::register_name;
 use crate::kgen::aggregate::StructCreateOp;
-use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TryOp};
 use crate::location::{
     is_placed, value_location, with_unknown_span, with_unknown_span_at, without_arguments,
     without_origin, without_results,
 };
-use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadErrorSlot};
 
 /// A pattern over one op, under its `--timings` counter: it rewrites the op
 /// and returns whether it did.
@@ -719,12 +718,9 @@ fn error_slot_registers(ctx: &Context, function: Ptr<Operation>) -> Vec<u32> {
     }
     let op = function.deref(ctx);
     let body = op.attributes.get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY);
-    named.extend(body.map(|body| body.error_slot.clone()));
+    named.extend(body.map(|body| body.error_slot));
     named
         .into_iter()
-        .filter_map(|slot| match slot {
-            OptionalNumber::Some(slot) => Some(slot),
-            OptionalNumber::Absent => None,
-        })
+        .filter_map(PayloadErrorSlot::register)
         .collect()
 }

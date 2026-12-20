@@ -113,7 +113,6 @@ use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::constant::{SourceLocOp, resolve_source_loc};
 use mojito_dialect::kgen::module::ATTR_KEY_DEPENDENCIES;
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
-use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::lit::ops::ErrorReturnOp;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::traits::TraitDeclOp;
@@ -867,11 +866,8 @@ fn error_slot(ctx: &Context, func: Ptr<Operation>, body: Ptr<Region>) -> Option<
         .deref(ctx)
         .attributes
         .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-        .map(|body| body.error_slot.clone());
-    let Some(OptionalNumber::Some(reg)) = named else {
-        return None;
-    };
-    named_value(ctx, body, &register_name(reg))
+        .and_then(|body| body.error_slot.register())?;
+    named_value(ctx, body, &register_name(named))
 }
 
 /// The value given `name` in `region`, a block's argument or an op's

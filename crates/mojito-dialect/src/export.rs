@@ -147,7 +147,7 @@ use crate::mojito::variant::{
 };
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
-    FnDeclAttr, PayloadParamId,
+    FnDeclAttr, PayloadErrorSlot, PayloadParamId,
 };
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::pop::atomic::{
@@ -636,6 +636,7 @@ fn export_function(
         Some(slot_params) => (Vec::new(), export.slots(block, slot_params)?),
         None => (export.block_arguments(block)?, Slots::default()),
     };
+    let error_slot = export.error_slot(body.error_slot)?;
     let function_body = export.block(block)?;
     let BodyExport {
         reg_types, spans, ..
@@ -657,10 +658,7 @@ fn export_function(
         var_names: slots.names,
         var_tys: slots.types,
         ref_bindings: slots.ref_bindings,
-        error_slot: match body.error_slot {
-            OptionalNumber::Some(reg) => Some(ErrorSlot::Address(Reg(reg))),
-            OptionalNumber::Absent => None,
-        },
+        error_slot,
         spans,
         reg_types,
         removed_params: body.removed_params.iter().map(param_id).collect(),
@@ -2367,19 +2365,41 @@ impl BodyExport<'_> {
     }
 
     /// The raise edge of `flag` and the error slot `slot`, whose pointee
-    /// is the edge's error type.
+    /// is the edge's error type: a `!kgen.pointer` in a register, or,
+    /// before `lower-memory`, a slot, its `!lit.ref`.
     fn raise_edge(&self, flag: Reg, slot: Value) -> Result<Raises> {
-        let Some(pointer) = read::<PointerType>(self.ctx, slot.get_type(self.ctx)) else {
+        let ctx = self.ctx;
+        let (error, holds) = match self.slots.get(&slot) {
+            Some(var) => (ErrorSlot::Var(*var), referent(ctx, slot.get_type(ctx))),
+            None => (
+                ErrorSlot::Address(Reg(value_register(ctx, slot)?)),
+                read::<PointerType>(ctx, slot.get_type(ctx)).map(|pointer| pointer.element),
+            ),
+        };
+        let Some(ty) = holds else {
             return input_err_noloc!(
-                "a raising call of `{}` writes a `!kgen.pointer` error slot",
+                "a raising call of `{}` writes its error to a `!kgen.pointer` or a slot",
                 self.name
             );
         };
         Ok(Raises {
-            ty: export_type(self.ctx, self.params, pointer.element)?,
+            ty: export_type(ctx, self.params, ty)?,
             flag,
-            error: ErrorSlot::Address(Reg(value_register(self.ctx, slot)?)),
+            error,
         })
+    }
+
+    /// The error slot `slot` names, a variable one among the body's slots.
+    fn error_slot(&self, slot: PayloadErrorSlot) -> Result<Option<ErrorSlot>> {
+        if let PayloadErrorSlot::Var(var) = slot
+            && var as usize >= self.slots.len()
+        {
+            return input_err_noloc!(
+                "`{}` names slot ${var} its error slot, which it does not keep",
+                self.name
+            );
+        }
+        Ok(slot.export())
     }
 
     fn param_args(
@@ -2434,10 +2454,7 @@ impl BodyExport<'_> {
             .enumerate()
             .map(|(index, slot)| {
                 let (args, block) = self.region(op, FIRST_HANDLER_REGION + index)?;
-                let error = match slot {
-                    OptionalNumber::Some(reg) => Some(ErrorSlot::Address(Reg(*reg))),
-                    OptionalNumber::Absent => None,
-                };
+                let error = self.error_slot(*slot)?;
                 Ok(MirHandler { error, args, block })
             })
             .collect::<Result<_>>()?;
