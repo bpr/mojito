@@ -236,6 +236,7 @@ impl KgenToLlvm<'_> {
                     error_slot: None,
                     result_slot: None,
                     registers: Vec::new(),
+                    captures: Vec::new(),
                 },
                 flag: None,
                 value: None,
