@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' `inline-parametric` now prices a generator it has just
+  spliced into as MIR's does, with a record of each splice kept over
+  values for the run, so a plain `@always_inline` callee its own splices
+  pushed past the size bound keeps its calls on both copies. The record's
+  assembly and weights moved to `mojito-mir`, which both copies share, and
+  MIR's register count no longer counts a record's registers. No program
+  compiles differently (R3350).
+
 - The dialects' `inline-parametric` now names and lowers the lifecycle
   sites a splice makes concrete, as MIR's `name_spliced_lifecycles` does:
   a copy, move, or drop of a type the binding made concrete becomes its

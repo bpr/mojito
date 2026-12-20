@@ -361,6 +361,14 @@ mod dialect {
                     move || price_case(&pass, &path),
                 ));
             }
+            if pass == "inline-parametric" && !path.with_extension("error").exists() {
+                let path = path.clone();
+                let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+                trials.push(Trial::test(
+                    format!("dialect_fresh_price::{pass}::{stem}"),
+                    move || fresh_price_case(&path),
+                ));
+            }
             if CENSUSED.contains(&pass.as_str()) && !path.with_extension("error").exists() {
                 let (pass, path) = (pass.clone(), path.clone());
                 let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
@@ -522,11 +530,88 @@ mod dialect {
                 &lowered.declarations,
                 elaborated,
             );
-            let on_dialects = transforms::inline_cost::inline_cost(ctx, function, &types, &callees)
-                .map_err(|error| error.to_string());
+            let on_dialects =
+                transforms::inline_cost::inline_cost(ctx, function, &types, &callees, &[])
+                    .map_err(|error| error.to_string());
             if on_dialects.as_ref() != Ok(&on_mir) {
                 mismatches.push(format!(
                     "`{symbol}` costs {on_mir} on MIR and {on_dialects:?} on the dialects"
+                ));
+            }
+        }
+        if mismatches.is_empty() {
+            Ok(())
+        } else {
+            Err(Failed::from(mismatches.join("\n")))
+        }
+    }
+
+    /// Run `inline-parametric` over the case at `path` on both sides, and
+    /// price each function it leaves as each side's next price reads it:
+    /// MIR's with the splices the run recorded in its body
+    /// (`MirFunction::fresh_splices`), the dialects' with the records the
+    /// run handed out (`InlineParametricRun::fresh`). A case
+    /// [`UNIMPORTABLE`] or [`PARTIAL`] lists, whose bodies differ, is not
+    /// priced.
+    fn fresh_price_case(path: &Path) -> Result<(), Failed> {
+        let name = "inline-parametric";
+        let stem = path.file_stem().unwrap().to_string_lossy();
+        let case = format!("{name}::{stem}");
+        if UNIMPORTABLE.contains(&case.as_str())
+            || PARTIAL.iter().any(|(listed, _)| *listed == case)
+        {
+            return Ok(());
+        }
+        let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
+        let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
+        let passes = super::case_passes(name, &input, mir_pass)?;
+        let program =
+            opt(&input, name, &passes[..passes.len() - 1]).map_err(|error| error.to_string())?;
+        let lowered = LoweredMir::verified(program).map_err(|findings| findings.join("\n"))?;
+        let spliced = opt(&input, name, &passes).map_err(|error| error.to_string())?;
+        let ctx = &mut Context::new();
+        dialect::register(ctx).map_err(|error| report(&error))?;
+        let module = import_program(ctx, &lowered, &|_| None).map_err(|error| report(&error))?;
+        let run = transforms::inline_parametric::inline_parametric(ctx, module, None)
+            .map_err(|error| report(&error))?;
+        let mut analyses = AnalysisManager::default();
+        let types = TrivialTypes::new(lowered.declarations.clone());
+        let callees = Callees::compute(module.get_operation(), ctx, &mut analyses)
+            .map_err(|error| report(&error))?;
+        let mut mismatches = Vec::new();
+        for (symbol, body) in &spliced.functions {
+            if symbol == MODULE_INITIALIZER {
+                continue;
+            }
+            let records = run.fresh.get(symbol).map_or(&[][..], Vec::as_slice);
+            if records.len() != body.fresh_splices.len() {
+                mismatches.push(format!(
+                    "`{symbol}` holds {} records on MIR and {} on the dialects",
+                    body.fresh_splices.len(),
+                    records.len()
+                ));
+                continue;
+            }
+            let function = module
+                .get_body(ctx, 0)
+                .deref(ctx)
+                .iter(ctx)
+                .find(|op| {
+                    Signature::of(ctx, *op).is_ok_and(|signature| *symbol == signature.symbol)
+                })
+                .ok_or_else(|| format!("`{symbol}` has no function op"))?;
+            let on_mir = inline_cost(
+                body,
+                MirSignature::of(spliced.declarations.function(symbol)),
+                &spliced.declarations,
+                false,
+            );
+            let on_dialects =
+                transforms::inline_cost::inline_cost(ctx, function, &types, &callees, records)
+                    .map_err(|error| error.to_string());
+            if on_dialects.as_ref() != Ok(&on_mir) {
+                mismatches.push(format!(
+                    "`{symbol}` costs {on_mir} fresh on MIR and {on_dialects:?} on the dialects"
                 ));
             }
         }

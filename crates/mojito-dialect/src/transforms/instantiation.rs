@@ -113,10 +113,12 @@ use crate::types::{
 /// What [`instance`] made of a generator at a call.
 pub enum Instanced {
     /// The instance, a detached clone of the generator the caller erases
-    /// once spliced, beside its declaration.
+    /// once spliced, beside its declaration and the clone's mapping of the
+    /// generator's values to the instance's.
     Bound {
         op: Ptr<Operation>,
         declaration: Box<MirFunctionDeclaration>,
+        mapping: IrMapping,
     },
     /// The binding keeps the call, as MIR's `instantiated` keeps it: a
     /// site the substitution cannot close.
@@ -143,17 +145,19 @@ pub fn instance(
     let Some(instance_declaration) = instantiation.declaration(declaration) else {
         return Ok(Instanced::Kept);
     };
+    let mut mapping = IrMapping::new();
     let op = clone_operation(
         callee,
         ctx,
         &mut IRRewriter::<DummyListener>::default(),
-        &mut IrMapping::new(),
+        &mut mapping,
     );
     let made = bind(ctx, op, instantiation, (declarations, caller));
     match made {
         Ok(Binding::Bound) => Ok(Instanced::Bound {
             op,
             declaration: Box::new(instance_declaration),
+            mapping,
         }),
         Ok(outcome) => {
             Operation::erase(op, ctx);

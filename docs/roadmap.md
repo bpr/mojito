@@ -1243,32 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3350 The dialects' `inline-parametric` prices no fresh splice**
-
-  Slice W2.3d of `docs/pliron-backend-pivot-plan.md`, slice 5 of the plan
-  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
-  - MIR prices a callee its run already spliced into as the pin's uncleaned
-    count: `fresh_surcharge`, `closed_condition` on a spliced
-    `comptime assert`, `untouched_slots`, and `register_results`
-    (`inline_parametric/splice.rs`).
-  - The dialects' price has no such record, as no imported module carries
-    one (`MirFunction::fresh_splices` is skipped by serde and refused by the
-    import).
-  - Make `FreshSplice` generic over its register, keep a pass-local table of
-    `FreshSplice<Value>` per generator, and let `transforms::inline_cost`
-    read it.
-  - Move what of `fresh_splice`, `binder_rebinds`, `symbolic_reads`, and
-    `pointer_traffic` reads no `MirBlock` to `mojito_mir::mir::inline_cost`,
-    and port the block walks to ops.
-  - MIR's record also keeps a splice's dropped registers in the function's
-    count (`bound_beside`), which the harness never sees, as serde skips
-    the record. R3347's corpus probe cleared it before comparing.
-  - Done when `overwritten_in_both_arms_priced` and the other cases given
-    to this slice match, and the corpus probe keeps no call for a fresh
-    splice.
-  - Depends on R3349.
-  - Model: Fable, Planned.
-
 - [ ] **R3351 The dialects' `inline-parametric` folds no witness or callable
   binder the binding closes**
 
@@ -1346,7 +1320,7 @@ track.
     receiver of a `_REMOVED_ARG` clone that removed its receiver, or an
     initializer's result slot.
   - Delete the harness's `PARTIAL` list.
-  - Done when all 32 importable `tests/mir_passes/inline-parametric` cases
+  - Done when all 33 importable `tests/mir_passes/inline-parametric` cases
     match, and the corpus probe at both indices finds every program
     generator of every `assets/ok` and `assets/ownership_ok` fixture that
     imports spliced as MIR's pass leaves it with no package read, with no
@@ -1379,6 +1353,14 @@ track.
       `print$REMOVED$ARG`, in 2,117 of 2,120 fixtures. The dialects' pass
       leaves the call as it is.
     - Without the package, both passes agree on every generator.
+  - Probe: MIR prices a package callee with the fresh-splice record its
+    staged body holds (`PackageBodies::staged`, `MirFunction::fresh_splices`),
+    which a plain `@always_inline` program callee reaches too, as
+    `always_inline_small_calls`' `clamp` (47 with records, 10 without)
+    and `transparent_wrapper_struct`'s `longer` do with the package read.
+    The dialects' records (`InlineParametricRun::fresh`, R3350) cover the
+    program's own splices alone, so the record must cross the package seam
+    or be rebuilt there.
   - Depends on R3352 (W2.3f).
   - Model: Fable, Planned.
 
@@ -13518,7 +13500,9 @@ follow-ups the landed producer stages filed come last.
   - In `splice::inline_call`, delete `removed`, `reduced`, `dropped`,
     `removed_addresses`, the `is_initializer` special case, and
     `fresh_splice`'s `removed` parameter with its part of
-    `FreshSplice::dropped`.
+    `FreshSplice::dropped` (`SpliceFacts::removed` in
+    `mojito_mir::mir::inline_cost`, which the dialects' record leaves
+    empty).
   - Delete `mir::removed_call_operands` if nothing else reads it.
   - Probe: the run list of `R3101-a-package-body-s-call-keeps-plan.md`
     §Sites prints as before, on the VM and `--backend pliron`.

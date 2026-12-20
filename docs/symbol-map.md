@@ -2849,13 +2849,21 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   its package (`RemoveUnusedParamsPass::reading`), as no module analysis
   holds a function's, and `RegisteredPass::concrete` says it runs over no
   `kgen.func`,
-  `inline_parametric::{InlineParametricPass, inline_parametric, Unported}`
+  `inline_parametric::{InlineParametricPass, inline_parametric,
+  InlineParametricRun, Unported}`
   is upstream's `InlineParametric` over a module of `kgen.generator`s for
   the calls that bind nothing or their callee's own compile-time
   parameters: callees first along always-inline calls, it
   walks each caller as MIR's `inline_in_block` does (regions first, a
   `comptime for`'s binder in scope over its body, a splice resuming at its
-  scope), admits a callee by the generator's price, decides what a call
+  scope), admits a callee by the generator's price with the records of
+  the splices the run made into it (`InlineParametricRun::fresh`, a
+  `mojito_mir::mir::FreshSplice<Value>` per splice, built by
+  `inline_cost::fresh_splice` from `inlining_utils::FreshContext`, the
+  callee's records and the caller's pointer conversions as the walk
+  found them, and returned in `inlining_utils::InlinedScope::fresh`; an
+  instance's records are the generator's read through
+  `instantiation::Instanced::Bound`'s clone mapping), decides what a call
   binds by `mojito_mir::mir::instantiation::{call_owner, owner_instance,
   binding_of, Arguments, Owner, OwnerInstance}` and its scope by
   `mojito_mir::mir::splice::scoped_declaration`, tries a resolved
@@ -2895,7 +2903,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   a bound type in, checked by running `construct_type_parameters`,
   `fold_destroy_witnesses`, and
   `mojito_mir::mir::instantiation::fold_witnesses` on the exported
-  instance; `FreshSplice`, `Owner`, `RemovedArguments`), and a caller
+  instance; `Owner`, `RemovedArguments`), and a caller
   left holding a method call MIR's `call_resolved_methods` calls in a
   shape the port does not (`MethodCalls`: compile-time arguments, a
   reference result's adapter, a mutable receiver lent immutably, or a
@@ -2974,13 +2982,21 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `AUTOMATIC_INLINE_SIZE_BOUND`, `INLINE_SIZE_BOUND`, `constant_key`,
   `struct_create_cost`, `owned_temporary_cost`, `exits_cost`,
   `returns_value`, the `comptime assert` predicates `open_condition`,
-  `closed_condition`, and `verifier_assert`, and the type predicates) and
+  `closed_condition`, and `verifier_assert`, the type predicates, and a
+  fresh splice's record and price: `fresh_surcharge`, `splice_weight`,
+  `fresh_splice` over `SpliceFacts`, `SymbolicReads::rebinds`, and the
+  `CarriedBinders` visitor, beside `FreshSplice::filter_map_registers`,
+  which reads a callee's records in its caller) and
   read a call's owned operands by position through
   `mojito_mir::mir::{owned_operand_positions,
   owned_signature_operand_positions}`, `owned_operands`' rule, a package
   callee's by the declarations beside the program's own, and a
   generator's call through a witness or a method as the MIR instruction it
-  stands for through `mojito_mir::mir::typed_owned_operands`.
+  stands for through `mojito_mir::mir::typed_owned_operands`. A generator
+  is priced with its fresh splices' records (`inline_cost::fresh_splice`,
+  `SplicedCallee`), whose op walks (`pointer_traffic`, `result_uses`,
+  `terminator_reads`, `untouched_slots`, `register_results`, and the
+  binder walk `Pricing::symbolic_reads`) restate MIR's over blocks.
   `automatic_inline::{AutomaticInlinePass, AUTOMATIC_INLINE_PIPELINE}` is
   upstream's `AutomaticInline` over the module's `kgen.func` ops, at an
   optimization level (`AutomaticInlinePass::at_level`), keeping the

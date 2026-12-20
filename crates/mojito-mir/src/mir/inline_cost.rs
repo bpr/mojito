@@ -6,10 +6,17 @@
 //! `kgen.generator`), walk their own body form and ask these the same
 //! questions, so a callee costs the same on either.
 
-use super::{Const, Signature};
+use super::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor};
+use super::{Const, FreshSplice, MirParamArg, Proj, Signature};
+use mojito_checked::checked::ComptimeSequence;
+use mojito_types::param_expr::{ParamId, ParamRef};
 use mojito_types::types::{
-    ArraySize, Ty, TyKind, is_operand_verification_message, variadic_list_element,
+    ArraySize, FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, VariantIndex,
+    is_operand_verification_message, variadic_list_element,
 };
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::convert::Infallible;
+use std::hash::Hash;
 
 /// The cost from which a plain `@always_inline` callee keeps its calls
 /// before elaboration: the pin inlines a body of 31 `s += x` statements
@@ -259,6 +266,247 @@ pub fn exits_cost(raises: bool, returns_value: bool, error_returns: usize, exits
         (false, _) => error_returns,
         (true, 0) => RAISES_COST,
         (true, _) => error_returns + usize::from(returns_value) + exit_flags(exits, error_returns),
+    }
+}
+
+/// What the bodies spliced into a body since its last `mem-2-reg`
+/// (`splices`, [`FreshSplice`]) cost at the pin beyond their instructions
+/// here.
+///
+/// That is each splice's own [`FreshSplice::surcharge`], its
+/// [`splice_weight`], and one for each copy of a constant beyond the first
+/// that the splices left, as each uncleaned splice holds its own
+/// (`sinkb(~b)` three times costs two more than three `pop.simd.xor`s with
+/// one `true`). The splices a callee's own body took count only through
+/// its surcharge ([`fresh_splice`]).
+pub fn fresh_surcharge<R>(splices: &[FreshSplice<R>]) -> usize {
+    let trigger = splices
+        .iter()
+        .any(|splice| splice.surcharge > 0 || !splice.constants.is_empty());
+    let mut copies: HashMap<&str, usize> = HashMap::new();
+    for key in splices.iter().flat_map(|splice| &splice.constants) {
+        *copies.entry(key).or_default() += 1;
+    }
+    splices
+        .iter()
+        .map(|splice| splice.surcharge + splice_weight(splice, trigger))
+        .sum::<usize>()
+        + copies.values().map(|copies| copies - 1).sum::<usize>()
+}
+
+/// What the pin's uncleaned `splice` holds beyond its instructions here
+/// and its surcharge.
+///
+/// It depends on whether a `trigger` splice, one with a surcharge or a
+/// constant, shares the body, read off the pin's prices of the first
+/// `InlineParametric` round (first matching rule):
+///
+/// - a `None`-returning callee's one (`c11(x)` over a `pass` body);
+/// - one with a surcharge one (`x * x`, `ceq1(x, x)`);
+/// - one otherwise leaving an operation nothing (`~b`, `a & b`, `bcmp(a,
+///   b)` over a concrete `Bool`);
+/// - one building a register-passable initializer result that stays a
+///   `!kgen.struct` one (`V(x)`, not a `@__transparent_wrapper`);
+/// - a pure forward, which leaves nothing and returns a value it was
+///   handed (`W(x)`, `Bool(mlir_value=..)`, `b.__bool__()`), one, or
+///   nothing beside a `trigger` (`sinkf(W(x).v)` then `sinkf(x * x)` costs
+///   what `sinkf(x * x)` beside a further splice does).
+pub fn splice_weight<R>(splice: &FreshSplice<R>, trigger: bool) -> usize {
+    if splice.returns_none || splice.surcharge > 0 {
+        1
+    } else if splice.leaves_operation {
+        0
+    } else {
+        usize::from(splice.opaque_result || !trigger)
+    }
+}
+
+/// What one splice found of its own code, beside the records of the
+/// callee's own fresh splices, read into the body it is spliced into
+/// ([`fresh_splice`]).
+pub struct SpliceFacts<R> {
+    /// The addresses of the body the splice bound to a parameter that the
+    /// spliced code loads or stores through.
+    pub touched: Vec<R>,
+    /// The addresses of the body the splice bound to a parameter that the
+    /// spliced code neither loads nor stores through.
+    pub dropped: Vec<R>,
+    /// Each address the call passed for an argument `remove-unused-params`
+    /// removed.
+    pub removed: Vec<R>,
+    /// The body's storage for a register-passable initializer result the
+    /// splice built.
+    pub result_storage: Option<R>,
+    /// What rebinding the callee's compile-time parameters costs
+    /// ([`SymbolicReads::rebinds`]).
+    pub rebinds: usize,
+    /// How many values the callee computes and stores through a
+    /// parameter's address other than its `out self`.
+    pub computed_writes: usize,
+    pub returns_none: bool,
+    pub leaves_operation: bool,
+    pub opaque_result: bool,
+    pub constants: Vec<String>,
+}
+
+/// The record of one splice ([`FreshSplice`]) from what it found of its own
+/// code (`own`) and the records of the callee's own fresh splices
+/// (`nested`), read into the body it is spliced into.
+///
+/// Its surcharge is its own splices' surcharges, but not the weights
+/// [`fresh_surcharge`] gives a body's own splices, as the pin's count of
+/// a callee's own nested splices is that of their cleaned code
+/// (`W(W(a).v).v` over a `builtin` callee costs what one `W` does), but
+/// for one more per splice of a `None`-returning callee into a callee
+/// itself returning `None`, which the pin counts as it does a further
+/// top-level splice (a `nodebug` `ncas(a)` calling a `nodebug` `cas[1](a)`
+/// costs one more than `cas[1](a)` does); what rebinding its compile-time
+/// parameters costs; and one for each value the callee computes and
+/// stores through a parameter's address other than its `out self`, the
+/// temporary the pin's uncleaned splice moves into place. It keeps its own
+/// splices' addresses and register results beside its own.
+pub fn fresh_splice<R: Copy>(own: SpliceFacts<R>, nested: &[FreshSplice<R>]) -> FreshSplice<R> {
+    let gathered = |records: fn(&FreshSplice<R>) -> &Vec<R>| -> Vec<R> {
+        nested.iter().flat_map(records).copied().collect()
+    };
+    let nested_surcharge: usize = nested
+        .iter()
+        .map(|splice| splice.surcharge + usize::from(own.returns_none && splice.returns_none))
+        .sum();
+    FreshSplice {
+        surcharge: nested_surcharge + own.rebinds + own.computed_writes,
+        register_results: [
+            gathered(|splice| &splice.register_results),
+            own.result_storage.into_iter().collect(),
+        ]
+        .concat(),
+        touched: [own.touched, gathered(|splice| &splice.touched)].concat(),
+        dropped: [own.dropped, own.removed, gathered(|splice| &splice.dropped)].concat(),
+        returns_none: own.returns_none,
+        leaves_operation: own.leaves_operation,
+        opaque_result: own.opaque_result,
+        constants: own.constants,
+    }
+}
+
+/// What a walk of a generic body found it to read of values typed over its
+/// compile-time parameters, `K` naming a value: what the pin's splice
+/// holds for rebinding them ([`Self::rebinds`]).
+pub struct SymbolicReads<K> {
+    /// Each entry value typed over the parameters, the body's initializer
+    /// result aside, and each address derived from one, keyed to the entry
+    /// value it derives from.
+    pub entries: HashMap<K, K>,
+    /// The binders named by the type of a value the body reads, the
+    /// initializer result's addresses aside, or by a compile-time value
+    /// one of its operations carries ([`CarriedBinders`]).
+    pub binders: BTreeSet<ParamId>,
+    /// The entry values of [`Self::entries`] an operation reads, beside
+    /// its terminator and building the initializer result.
+    pub read_params: HashSet<K>,
+    /// A terminator returns a value typed over the parameters that the body
+    /// computed, no entry value passed through.
+    pub computed_result: bool,
+}
+
+impl<K: Hash + Eq> SymbolicReads<K> {
+    /// The reads of a body whose entry values typed over its parameters
+    /// are `entries`, before its walk.
+    pub fn of(entries: impl IntoIterator<Item = K>) -> Self
+    where
+        K: Copy,
+    {
+        Self {
+            entries: entries.into_iter().map(|entry| (entry, entry)).collect(),
+            binders: BTreeSet::new(),
+            read_params: HashSet::new(),
+            computed_result: false,
+        }
+    }
+
+    /// What the pin's splice of the body holds for rebinding its
+    /// compile-time parameters, per parameter: one for each binder the body
+    /// reads, named by the type of a value it reads or by a compile-time
+    /// value an operation carries (a `comptime assert`'s condition, a
+    /// constant, a fast-math flag); one for each entry parameter so typed
+    /// that an operation of the body reads, beside its terminator; and one
+    /// when its terminator returns such a value it computed, not an entry
+    /// parameter it passes through. Building an initializer's result
+    /// through its `out self` only reads the value it stores, as upstream's
+    /// initializer returns the value it builds. A rule read off the pin's
+    /// prices of program-defined twins whose upstream operation is not yet
+    /// known.
+    ///
+    /// Over `[dt: DType]`, `return a` costs one more at the pin than its
+    /// `Float64` twin, `pop.neg` of `a` three, `pop.mul` of `a` and `b`
+    /// four (an unused third parameter nothing), and `pop.cmp` of `a` and
+    /// `b` to a `Scalar[DType.bool]` three; each over `[dt, w: SIMDLength]`
+    /// one more, as `SIMD`'s own members cost; the `builtin` initializer of
+    /// a `@__transparent_wrapper` `GW[dt: DType]` over a `Scalar[dt]` one
+    /// more than its `Float64` twin, its twin storing a `!kgen.simd` of two
+    /// binders two more; a `nodebug` body over `[k: Int, j: Int, l: Int]`
+    /// asserting on each three more than over `[k]`; and `SIMD.fma`, whose
+    /// `pop.fma` carries its `flag` binder, one more than over `dt` and `w`
+    /// alone.
+    pub fn rebinds(&self) -> usize {
+        self.binders.len() + self.read_params.len() + usize::from(self.computed_result)
+    }
+}
+
+/// The binders named by the compile-time values an instruction carries,
+/// as MLIR's `AttrTypeWalker` reaches an op's attributes.
+///
+/// Those are a constant, a `comptime assert`'s condition, and a fast-math
+/// flag. A call's bracket
+/// arguments are types the walk gives [`TypeVisitor::visit_param_arg`],
+/// no attribute the spliced body reads, and stay out
+/// ([`SymbolicReads::binders`]).
+pub struct CarriedBinders<'b>(pub &'b mut BTreeSet<ParamId>);
+
+impl TypeVisitor for CarriedBinders<'_> {
+    type Error = Infallible;
+
+    fn visit_constant(&mut self, constant: &Const) -> Result<(), Infallible> {
+        if let Const::Param(value) = constant
+            && !value.is_closed()
+        {
+            self.0
+                .extend(value.free_parameters().into_iter().map(|param| param.id));
+        }
+        Ok(())
+    }
+    fn visit_ty(&mut self, _: &Ty, _: TySite) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn visit_ty_arg(&mut self, _: &TyArg) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn visit_variant_alternatives(&mut self, _: &[Ty]) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn visit_variant_index(&mut self, _: &VariantIndex) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn visit_field_index(&mut self, _: &FieldIndex) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn visit_field_step(&mut self, _: &Proj, _: Option<&Ty>) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn visit_lane_mask(&mut self, _: &LaneMask) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn visit_param_arg(&mut self, _: &MirParamArg, _: ParamArgSite) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn visit_param_decls(&mut self, _: &[ParamDecl], _: ParamDeclSite) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn visit_param_ref(&mut self, _: &ParamRef) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn visit_sequence(&mut self, _: &ComptimeSequence) -> Result<(), Infallible> {
+        Ok(())
     }
 }
 

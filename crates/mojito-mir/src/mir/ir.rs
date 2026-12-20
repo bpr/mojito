@@ -1348,8 +1348,10 @@ pub fn retire_unnamed_registers(function: &mut MirFunction) {
 /// none.
 ///
 /// It names an entry register, its error slot's address, any register an
-/// instruction or terminator names at any depth, a fresh splice's
-/// register, and a key of its type or span table.
+/// instruction or terminator names at any depth, and a key of its type or
+/// span table. A fresh splice's record ([`FreshSplice`]) names none: it
+/// lives only until the body's next `mem-2-reg`, and nothing counts a
+/// body's registers before then.
 pub fn register_bound(function: &MirFunction) -> u32 {
     bound_beside(&mut function.body.clone(), function)
 }
@@ -1431,13 +1433,6 @@ fn bound_beside(body: &mut MirBlock, function: &MirFunction) -> u32 {
         .entry_regs
         .iter()
         .chain(function.error_slot.and_then(ErrorSlot::address).as_ref())
-        .chain(function.fresh_splices.iter().flat_map(|splice| {
-            splice
-                .register_results
-                .iter()
-                .chain(&splice.touched)
-                .chain(&splice.dropped)
-        }))
         .for_each(|reg| note(reg.0));
     function
         .reg_types
@@ -4612,8 +4607,11 @@ pub struct MirFunction {
 /// One splice of a callee into a body since the body's last `mem-2-reg`
 /// ([`MirFunction::fresh_splices`]), beside what its uncleaned operations
 /// cost at the pin beyond the instructions it left.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FreshSplice {
+///
+/// `R` names a value of the body: a MIR register, or the dialects' value,
+/// whose `inline-parametric` keeps the same record pass-local.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreshSplice<R = Reg> {
     /// The operations the splice holds upstream beyond its instructions
     /// here: those of the callee's own fresh splices, the rebinding of its
     /// compile-time parameters, and each value it computed and stored
@@ -4623,14 +4621,14 @@ pub struct FreshSplice {
     /// the splice built, the callee's own splices' included: storage
     /// upstream's splice does not hold, as upstream builds such an
     /// initializer's `out self` as the value it returns.
-    pub register_results: Vec<Reg>,
+    pub register_results: Vec<R>,
     /// The registers of the body holding an address the spliced code loads
     /// or stores through, the callee's own splices' included.
-    pub touched: Vec<Reg>,
+    pub touched: Vec<R>,
     /// The registers of the body holding an address the splice bound to a
     /// parameter that the spliced code neither loads nor stores through,
     /// the callee's own splices' included.
-    pub dropped: Vec<Reg>,
+    pub dropped: Vec<R>,
     /// Whether the spliced callee returns `None`.
     pub returns_none: bool,
     /// Whether the spliced code holds an operation the body's price counts,
@@ -4644,6 +4642,24 @@ pub struct FreshSplice {
     /// The value of each constant the spliced code holds, its regions'
     /// included, keyed as the body's price counts constants.
     pub constants: Vec<String>,
+}
+
+impl<R: Copy> FreshSplice<R> {
+    /// The record with each value `f` maps, and without each it maps to
+    /// `None`: a callee's record read in the body it is spliced into.
+    pub fn filter_map_registers<S>(&self, f: impl Fn(R) -> Option<S>) -> FreshSplice<S> {
+        let map = |values: &[R]| values.iter().filter_map(|value| f(*value)).collect();
+        FreshSplice {
+            surcharge: self.surcharge,
+            register_results: map(&self.register_results),
+            touched: map(&self.touched),
+            dropped: map(&self.dropped),
+            returns_none: self.returns_none,
+            leaves_operation: self.leaves_operation,
+            opaque_result: self.opaque_result,
+            constants: self.constants.clone(),
+        }
+    }
 }
 
 /// A call's keyword operands by name, as the fill binds them.

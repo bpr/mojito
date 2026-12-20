@@ -30,8 +30,17 @@
 //! value costs one less, a `kgen.param_assert` on a condition still naming
 //! a parameter one, and a register-passable owned operand its temporary.
 //! A generator's call through a witness or a method is read as the MIR
-//! instruction it stands for. The bodies spliced into a generator in the
-//! same run are not yet priced, as no pass over generators splices.
+//! instruction it stands for.
+//!
+//! A generator `inline-parametric` spliced into in the same run is priced
+//! with the records of those splices ([`FreshSplice`], [`fresh_splice`]),
+//! as MIR's price reads `MirFunction::fresh_splices`: the pin's
+//! `InlineParametric` measures such a body as its splices left it,
+//! uncleaned until the round's `SROA`, `Mem2Reg`, and `Canonicalizer` run.
+//! The pass keeps the records itself, over the values of the bodies it
+//! rewrites, for the run alone. A record's value is only ever compared and
+//! looked up, never dereferenced: it may name a value a later step of the
+//! run erased, as MIR's record may name a register nothing defines.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -47,15 +56,18 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_mir::mir::inline_cost::{
-    COMPTIME_FOR_ITERATIONS, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST, NULL_REFERENCE,
-    RAISING_CALL_COST, TRY_COST, constant_key, empty_reference_array, exits_cost, is_address,
-    open_condition, owned_temporary_cost, returns_value, struct_create_cost, verifier_assert,
+    COMPTIME_FOR_ITERATIONS, CarriedBinders, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST,
+    NULL_REFERENCE, RAISING_CALL_COST, SpliceFacts, SymbolicReads, TRY_COST, closed_condition,
+    constant_key, empty_reference_array, exits_cost, fresh_surcharge, is_address, open_condition,
+    owned_temporary_cost, returns_value, struct_create_cost, verifier_assert,
 };
+use mojito_mir::mir::visit::{TypeVisitor, walk_instruction};
 use mojito_mir::mir::{
-    MirInstr, Signature as MirSignature, owned_operand_positions,
+    FreshSplice, MirInstr, Signature as MirSignature, owned_operand_positions,
     owned_signature_operand_positions, typed_owned_operands,
 };
-use mojito_types::types::Ty;
+use mojito_types::param_expr::ParamId;
+use mojito_types::types::{Ty, is_symbolic, referenced_binders};
 
 use super::callees::Callees;
 use super::trivial_types::TrivialTypes;
@@ -64,12 +76,13 @@ use crate::hlcf::interfaces::parent_node;
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
     ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp, MatchNextOp,
-    MatchOp, YieldOp,
+    MatchOp, ReturnOp, YieldOp,
 };
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::comptime::ParamAssertOp;
-use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_constant};
+use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_const, export_constant};
+use crate::kgen::memory::StructGepOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::ops::{ErrorReturnOp, TryOp};
@@ -83,7 +96,7 @@ use crate::pop::memory::{
     LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
     StackAllocationOp, StoreOp,
 };
-use crate::rewriter::{error_slots, operands, region_block, results};
+use crate::rewriter::{arguments, error_slots, operands, region_block, region_blocks, results};
 
 /// The cost of the `kgen.func` or `kgen.generator` `function`, as MIR's
 /// `inline_cost` prices its body.
@@ -91,7 +104,12 @@ use crate::rewriter::{error_slots, operands, region_block, results};
 /// A `kgen.func` is priced once elaborated and a `kgen.generator` before
 /// elaboration: what its ops cost, each reached `continue`, and its exits
 /// ([`exits_cost`]), less one for a generator returning a value
-/// ([`returns_value`]).
+/// ([`returns_value`]). A generator is priced with `fresh`, the records of
+/// the splices into it since its last `mem-2-reg` ([`fresh_splice`]): what
+/// they cost beyond its ops ([`fresh_surcharge`]), each closed `comptime
+/// assert` one, and nothing for a variable whose address only a splice
+/// took and dropped, nor for a register-passable initializer result a
+/// splice built, nor for the loads and stores through either.
 ///
 /// # Errors
 ///
@@ -103,6 +121,7 @@ pub fn inline_cost(
     function: Ptr<Operation>,
     types: &TrivialTypes,
     callees: &Callees,
+    fresh: &[FreshSplice<Value>],
 ) -> Result<usize> {
     let elaborated = Operation::is_op::<FuncOp>(function, ctx);
     if !elaborated && !Operation::is_op::<GeneratorOp>(function, ctx) {
@@ -114,15 +133,9 @@ pub fn inline_cost(
     };
     let signature = MirSignature::of(Some(&callee.declaration));
     let body = region_block(ctx, function, 0);
-    let pricing = Pricing {
-        ctx,
-        types,
-        callees,
-        symbol: &symbol,
-        elaborated,
-        exported: RefCell::default(),
-    };
-    let facts = pricing.body_facts(function, body)?;
+    let pricing = Pricing::new(ctx, (types, callees), &symbol, elaborated);
+    let fresh = if elaborated { &[][..] } else { fresh };
+    let facts = pricing.body_facts(function, body, (!fresh.is_empty()).then_some((fresh, None)))?;
     let error_returns = error_returns(ctx, body);
     let mut walk = ContinueWalk {
         ctx,
@@ -132,7 +145,8 @@ pub fn inline_cost(
     };
     walk.region(body);
     let value_offset = usize::from(!elaborated && returns_value(signature));
-    Ok((pricing.block_cost(body, &facts, &mut BTreeSet::new())?
+    Ok((fresh_surcharge(fresh)
+        + pricing.block_cost(body, &facts, &mut BTreeSet::new())?
         + walk.back_edges
         + exits_cost(
             signature.raises(),
@@ -141,6 +155,133 @@ pub fn inline_cost(
             single_raise_exits(ctx, body),
         ))
     .saturating_sub(value_offset))
+}
+
+/// What a splice of a generator binds, read by [`fresh_splice`].
+pub struct SplicedCallee<'a> {
+    /// The generator spliced.
+    pub template: Ptr<Operation>,
+    /// The instance of `template` the splice clones: `template` itself for
+    /// a call binding nothing.
+    pub instance: Ptr<Operation>,
+    /// The records of the splices into `instance` since its last
+    /// `mem-2-reg`, over its values.
+    pub records: &'a [FreshSplice<Value>],
+    /// Each entry of `instance` taking an address, beside the caller's
+    /// value holding that address and whether it is an initializer's `out
+    /// self`.
+    pub addresses: &'a [(Value, Value, bool)],
+    /// Whether the call's value is `None`: the callee returns nothing, or
+    /// initializes the call's result slot.
+    pub returns_none: bool,
+    /// The type of the register-passable initializer result the splice
+    /// builds, if it builds one.
+    pub register_result: Option<&'a Ty>,
+}
+
+/// The record of a splice of `spliced` into a caller, as MIR's
+/// `inline-parametric` records its splice.
+///
+/// `inner` holds the records of the callee's own fresh splices read into
+/// the caller's values, which the record keeps beside its own
+/// (`mojito_mir::mir::inline_cost::fresh_splice`).
+///
+/// It touches each address the callee loads or stores through, and drops
+/// each other one it takes; a value the callee computes and stores through
+/// a parameter's address other than its `out self` costs one more, and
+/// rebinding the generator's compile-time parameters
+/// ([`SymbolicReads::rebinds`]) more still. It records whether the spliced
+/// code leaves an operation the price counts, beside the storage and
+/// traffic of a register-passable initializer result, whether that result
+/// stays a `!kgen.struct`, and the constants the code holds.
+///
+/// # Errors
+///
+/// A type, constant, or op that does not export, and a function the
+/// module's callees do not declare.
+pub fn fresh_splice(
+    ctx: &Context,
+    spliced: &SplicedCallee<'_>,
+    inner: &[FreshSplice<Value>],
+    (types, callees): (&TrivialTypes, &Callees),
+) -> Result<FreshSplice<Value>> {
+    let SplicedCallee {
+        template,
+        instance,
+        records,
+        addresses,
+        returns_none,
+        register_result,
+    } = *spliced;
+    let body = region_block(ctx, instance, 0);
+    let entries = arguments(ctx, body);
+    let mut aliases: HashMap<Value, Value> = addresses
+        .iter()
+        .map(|(entry, _, _)| (*entry, *entry))
+        .collect();
+    let mut accessed = HashSet::new();
+    let mut computed_writes = 0;
+    pointer_traffic(ctx, body, &mut aliases, &mut |op, value, root| {
+        accessed.insert(root);
+        if Operation::is_op::<StoreOp>(op, ctx)
+            && op.deref(ctx).get_operand(1) == value
+            && !entries.contains(&op.deref(ctx).get_operand(0))
+            && addresses
+                .iter()
+                .any(|(entry, _, out)| *entry == root && !out)
+        {
+            computed_writes += 1;
+        }
+    });
+    let (touched, dropped): (Vec<_>, Vec<_>) = addresses
+        .iter()
+        .partition(|(entry, _, _)| accessed.contains(entry));
+    let held = |bound: Vec<&(Value, Value, bool)>| -> Vec<Value> {
+        bound.into_iter().map(|(_, held, _)| *held).collect()
+    };
+    let out = addresses.iter().find(|(_, _, out)| *out);
+    let out_self = out
+        .and_then(|(entry, _, _)| entries.iter().position(|value| value == entry))
+        .and_then(|at| {
+            arguments(ctx, region_block(ctx, template, 0))
+                .get(at)
+                .copied()
+        });
+    let result_storage = out.filter(|_| register_result.is_some());
+    let symbol = Signature::of(ctx, instance)?.symbol;
+    let pricing = Pricing::new(ctx, (types, callees), &symbol, false);
+    let mut constants = Vec::new();
+    for op in nested(ctx, body) {
+        if let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx) {
+            constants.push(pricing.constant_key(constant)?);
+        }
+    }
+    let own = SpliceFacts {
+        touched: held(touched),
+        dropped: held(dropped),
+        removed: Vec::new(),
+        result_storage: result_storage.map(|(_, held, _)| *held),
+        rebinds: pricing.binder_rebinds(template, out_self)?,
+        computed_writes,
+        returns_none,
+        leaves_operation: pricing.leaves_operation(
+            instance,
+            records,
+            result_storage.map(|(entry, _, _)| *entry),
+        )?,
+        opaque_result: register_result
+            .is_some_and(|ty| !types.declarations().flattened_singleton(ty)),
+        constants,
+    };
+    Ok(mojito_mir::mir::inline_cost::fresh_splice(own, inner))
+}
+
+/// Whether `op` converts or bitcasts a pointer: its result is its operand's
+/// address.
+pub(crate) fn is_pointer_conversion(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<PointerConvertOp>(op, ctx)
+        || Operation::is_op::<RefToPointerOp>(op, ctx)
+        || Operation::is_op::<PointerBitcastOp>(op, ctx)
 }
 
 /// What the price reads of the module beside the body.
@@ -156,7 +297,159 @@ struct Pricing<'a> {
     exported: RefCell<HashMap<TypeHandle, Ty>>,
 }
 
-impl Pricing<'_> {
+impl<'a> Pricing<'a> {
+    fn new(
+        ctx: &'a Context,
+        (types, callees): (&'a TrivialTypes, &'a Callees),
+        symbol: &'a str,
+        elaborated: bool,
+    ) -> Self {
+        Self {
+            ctx,
+            types,
+            callees,
+            symbol,
+            elaborated,
+            exported: RefCell::default(),
+        }
+    }
+
+    /// Whether `function`'s body, spliced, holds an op the price counts
+    /// beside the storage and traffic of `out_self`, its entry for a
+    /// register-passable initializer result, and of its own fresh splices'
+    /// (`records`) register results, priced fresh before elaboration.
+    fn leaves_operation(
+        &self,
+        function: Ptr<Operation>,
+        records: &[FreshSplice<Value>],
+        out_self: Option<Value>,
+    ) -> Result<bool> {
+        let body = region_block(self.ctx, function, 0);
+        let facts = self.body_facts(function, body, Some((records, out_self)))?;
+        Ok(self.block_cost(body, &facts, &mut BTreeSet::new())? > 0)
+    }
+
+    /// What the pin's splice of `function`, a generator, holds for
+    /// rebinding its compile-time parameters ([`SymbolicReads::rebinds`]),
+    /// building an initializer's result through `out_self`, its `out self`
+    /// entry, only reading the value it stores.
+    fn binder_rebinds(&self, function: Ptr<Operation>, out_self: Option<Value>) -> Result<usize> {
+        let ctx = self.ctx;
+        let body = region_block(ctx, function, 0);
+        let mut built: HashMap<Value, Value> = out_self.iter().map(|out| (*out, *out)).collect();
+        result_uses(ctx, body, &mut built, &mut HashSet::new());
+        let entries = arguments(ctx, body);
+        let mut symbolic = Vec::new();
+        for entry in &entries {
+            if Some(*entry) != out_self && is_symbolic(&self.export(entry.get_type(ctx))?) {
+                symbolic.push(*entry);
+            }
+        }
+        let mut reads = SymbolicReads::of(symbolic);
+        self.symbolic_reads(body, (&entries, &built), &mut reads)?;
+        Ok(reads.rebinds())
+    }
+
+    /// Record in `reads` what the ops of `block` and their regions read of
+    /// values typed over the generator's compile-time parameters, its
+    /// `entries` beside it; an access through `built`, the initializer
+    /// result's addresses, only names what it reads.
+    fn symbolic_reads(
+        &self,
+        block: Ptr<BasicBlock>,
+        (entries, built): (&[Value], &HashMap<Value, Value>),
+        reads: &mut SymbolicReads<Value>,
+    ) -> Result<()> {
+        let ctx = self.ctx;
+        for op in body_ops(ctx, block) {
+            let read = operands(ctx, op);
+            let derived = derived_address(ctx, op);
+            let builds = match derived {
+                Some((_, base)) => built.contains_key(&base),
+                None => {
+                    Operation::is_op::<StoreOp>(op, ctx)
+                        && built.contains_key(&op.deref(ctx).get_operand(1))
+                }
+            };
+            self.named_binders(&read, built, &mut reads.binders)?;
+            self.carried_binders(op, &mut reads.binders)?;
+            if let Some((dest, base)) = derived
+                && let Some(&entry) = reads.entries.get(&base)
+            {
+                reads.entries.insert(dest, entry);
+            } else if !builds {
+                let params: Vec<Value> = read
+                    .iter()
+                    .filter_map(|value| reads.entries.get(value).copied())
+                    .collect();
+                reads.read_params.extend(params);
+            }
+            for region in region_blocks(ctx, op) {
+                self.symbolic_reads(region, (entries, built), reads)?;
+            }
+        }
+        let Some(terminator) = block.deref(ctx).get_terminator(ctx) else {
+            return Ok(());
+        };
+        let returned = operands(ctx, terminator);
+        self.named_binders(&returned, built, &mut reads.binders)?;
+        if Operation::is_op::<ReturnOp>(terminator, ctx) {
+            for value in returned {
+                if !entries.contains(&value)
+                    && !built.contains_key(&value)
+                    && is_symbolic(&self.export(value.get_type(ctx))?)
+                {
+                    reads.computed_result = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Add to `binders` the binders the type of each of `values` but
+    /// `built`'s names.
+    fn named_binders(
+        &self,
+        values: &[Value],
+        built: &HashMap<Value, Value>,
+        binders: &mut BTreeSet<ParamId>,
+    ) -> Result<()> {
+        for value in values.iter().filter(|value| !built.contains_key(value)) {
+            binders.extend(referenced_binders(&self.export(value.get_type(self.ctx))?));
+        }
+        Ok(())
+    }
+
+    /// Add to `binders` the binders the compile-time values `op` carries
+    /// name ([`CarriedBinders`]): a `hlcf.comptime_if`'s conditions, or
+    /// those of the instruction an op holding no region stands for.
+    fn carried_binders(&self, op: Ptr<Operation>, binders: &mut BTreeSet<ParamId>) -> Result<()> {
+        let ctx = self.ctx;
+        let mut carried = CarriedBinders(binders);
+        if let Some(comptime_if) = Operation::get_op::<ComptimeIfOp>(op, ctx) {
+            for cond in comptime_if.conds(ctx).unwrap_or_default() {
+                let Ok(()) =
+                    carried.visit_constant(&export_const(ctx, self.types.params(), &cond)?);
+            }
+            return Ok(());
+        }
+        if op.deref(ctx).num_regions() != 0 {
+            return Ok(());
+        }
+        let instruction = export_instruction(ctx, self.types.params(), self.symbol, op)?;
+        let Ok(()) = walk_instruction(&mut carried, &instruction);
+        Ok(())
+    }
+
+    /// The key the price counts the constant `constant` by.
+    fn constant_key(&self, constant: ParamConstantOp) -> Result<String> {
+        let Some(constant) = constant.constant(self.ctx) else {
+            return input_err_noloc!("a `kgen.param_constant` holds its value");
+        };
+        let k = export_constant(self.ctx, self.types.params(), &constant)?;
+        Ok(constant_key(&k))
+    }
+
     /// What the non-terminator ops of `block` and their regions cost, beside
     /// `facts` and `constants`, the constant values counted so far in its
     /// scope.
@@ -191,7 +484,10 @@ impl Pricing<'_> {
         };
         Ok(if Operation::is_op::<StackAllocationOp>(op, ctx) {
             let dest = result();
-            if facts.result_slots.contains_key(&dest) {
+            if facts.register_results.contains(&dest)
+                || facts.result_slots.contains_key(&dest)
+                || facts.untouched.contains(&dest)
+            {
                 0
             } else if facts.allocations.contains(&dest) {
                 1
@@ -202,8 +498,15 @@ impl Pricing<'_> {
             } else {
                 1
             }
+        } else if Operation::is_op::<StructGepOp>(op, ctx) {
+            usize::from(!facts.register_results.contains(&result()))
         } else if Operation::is_op::<LoadOp>(op, ctx) {
-            usize::from(!facts.result_slots.contains_key(&operand(0)))
+            let pointer = operand(0);
+            usize::from(
+                !(facts.register_results.contains(&pointer)
+                    || facts.result_slots.contains_key(&pointer)
+                    || facts.untouched.contains(&pointer)),
+            )
         } else if Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx) {
             markers(LIFETIME_START_COST)
         } else if Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx) {
@@ -211,17 +514,15 @@ impl Pricing<'_> {
         } else if Operation::is_op::<StoreOp>(op, ctx) {
             let (value, pointer) = (operand(0), operand(1));
             usize::from(
-                !facts.empty_lists.contains(&pointer)
+                !facts.register_results.contains(&pointer)
+                    && !facts.untouched.contains(&pointer)
+                    && !facts.empty_lists.contains(&pointer)
                     && !((facts.error_slots.contains(&pointer)
                         || facts.owned_temporaries.contains(&pointer))
                         && facts.in_place.contains(&value)),
             )
         } else if let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx) {
-            let Some(constant) = constant.constant(ctx) else {
-                return input_err_noloc!("a `kgen.param_constant` holds its value");
-            };
-            let k = export_constant(ctx, self.types.params(), &constant)?;
-            usize::from(constants.insert(constant_key(&k)))
+            usize::from(constants.insert(self.constant_key(constant)?))
         } else if Operation::is_op::<NotOp>(op, ctx) {
             NOT_COST
         } else if Operation::is_op::<StructCreateOp>(op, ctx) {
@@ -245,7 +546,7 @@ impl Pricing<'_> {
         {
             0
         } else if Operation::is_op::<ParamAssertOp>(op, ctx) {
-            usize::from(!self.elaborated && self.open_assert(op)?)
+            usize::from(!self.elaborated && self.counted_assert(op, facts.fresh)?)
         } else if Operation::is_op::<ComptimeIfOp>(op, ctx) {
             1 + (0..op.deref(ctx).num_regions())
                 .map(|index| arm_exit_cost(ctx, region_block(ctx, op, index)))
@@ -323,14 +624,19 @@ impl Pricing<'_> {
     }
 
     /// Whether the `kgen.param_assert` `op` costs one before elaboration:
-    /// its condition still names a parameter ([`open_condition`]), and it
-    /// stands for no `pop` operation's verifier ([`verifier_assert`]).
-    fn open_assert(&self, op: Ptr<Operation>) -> Result<bool> {
+    /// its condition still names a parameter ([`open_condition`]), or, in a
+    /// `fresh` body, is closed ([`closed_condition`]), which only the
+    /// canonicalizer erases; and it stands for no `pop` operation's verifier
+    /// ([`verifier_assert`]).
+    fn counted_assert(&self, op: Ptr<Operation>, fresh: bool) -> Result<bool> {
         let instruction = export_instruction(self.ctx, self.types.params(), self.symbol, op)?;
         let MirInstr::ComptimeAssert { value, message, .. } = instruction else {
             return input_err_noloc!("a `kgen.param_assert` stands for a `comptime assert`");
         };
-        Ok(open_condition(&value) && !verifier_assert(message.as_ref()))
+        Ok(
+            (fresh && closed_condition(&value) || open_condition(&value))
+                && !verifier_assert(message.as_ref()),
+        )
     }
 
     /// What the temporaries upstream's caller materializes for the owned
@@ -421,8 +727,16 @@ impl Pricing<'_> {
         )
     }
 
-    /// What the price reads of `function`'s body `body` beside its ops.
-    fn body_facts(&self, function: Ptr<Operation>, body: Ptr<BasicBlock>) -> Result<BodyFacts> {
+    /// What the price reads of `function`'s body `body` beside its ops,
+    /// `fresh` holding, for a body priced with its fresh splices, their
+    /// records and the entry of a register-passable initializer result the
+    /// body builds itself.
+    fn body_facts(
+        &self,
+        function: Ptr<Operation>,
+        body: Ptr<BasicBlock>,
+        fresh: Option<(&[FreshSplice<Value>], Option<Value>)>,
+    ) -> Result<BodyFacts> {
         let ctx = self.ctx;
         let named_slots = error_slots(ctx, function);
         let own_slot = function
@@ -433,7 +747,10 @@ impl Pricing<'_> {
                 OptionalNumber::Some(slot) => Some(slot),
                 OptionalNumber::Absent => None,
             });
-        let mut facts = BodyFacts::default();
+        let mut facts = BodyFacts {
+            fresh: fresh.is_some(),
+            ..BodyFacts::default()
+        };
         let mut conversions = HashMap::new();
         let mut owned_addresses = Vec::new();
         for op in nested(ctx, body) {
@@ -490,6 +807,10 @@ impl Pricing<'_> {
             .filter_map(|operand| conversions.get(&operand).copied())
             .collect();
         self.in_place_results(body, &mut facts)?;
+        if let Some((records, out_self)) = fresh {
+            untouched_slots(ctx, body, records, &mut facts);
+            register_results(ctx, body, (records, out_self), &mut facts);
+        }
         Ok(facts)
     }
 
@@ -566,13 +887,25 @@ struct BodyFacts {
     /// The temporaries an owned operand is stored into, whose address the
     /// call passes.
     owned_temporaries: HashSet<Value>,
+    /// Whether the body is priced with its fresh splices.
+    fresh: bool,
+    /// The allocations no fresh splice touches, which a `mem-2-reg` would
+    /// promote, and the pointer conversions of each ([`untouched_slots`]).
+    untouched: HashSet<Value>,
+    /// The allocations of a register-passable initializer result a fresh
+    /// splice built, and the addresses into each ([`register_results`]).
+    register_results: HashSet<Value>,
 }
 
 impl BodyFacts {
     /// Whether the allocation `value` is priced with its lifetime markers:
-    /// a variable whose address escapes, upstream's `lit.var.decl`.
+    /// a variable whose address escapes, upstream's `lit.var.decl`, but no
+    /// untouched slot or register-passable initializer result.
     fn priced(&self, value: Value) -> bool {
-        self.allocations.contains(&value) && !self.result_slots.contains_key(&value)
+        self.allocations.contains(&value)
+            && !self.untouched.contains(&value)
+            && !self.register_results.contains(&value)
+            && !self.result_slots.contains_key(&value)
     }
 
     /// The value the result slot `slot` holds once its call returns.
@@ -721,12 +1054,181 @@ fn region_head(ctx: &Context, op: Ptr<Operation>, index: usize) -> Option<Ptr<Ba
     op.deref(ctx).get_region(index).deref(ctx).get_head()
 }
 
-/// Whether `op` converts or bitcasts a pointer: its result is its operand's
-/// address.
-fn is_pointer_conversion(ctx: &Context, op: Ptr<Operation>) -> bool {
-    Operation::is_op::<PointerConvertOp>(op, ctx)
-        || Operation::is_op::<RefToPointerOp>(op, ctx)
-        || Operation::is_op::<PointerBitcastOp>(op, ctx)
+/// The address `op` derives and the address it derives it from: a
+/// `kgen.struct_gep`'s field address, or a pointer conversion or bitcast.
+fn derived_address(ctx: &Context, op: Ptr<Operation>) -> Option<(Value, Value)> {
+    (Operation::is_op::<StructGepOp>(op, ctx) || is_pointer_conversion(ctx, op))
+        .then(|| (op.deref(ctx).get_result(0), op.deref(ctx).get_operand(0)))
+}
+
+/// Add to `aliases`, mapping each address of `block` and its regions to the
+/// address it converts, a value `aliases` already holds, each pointer
+/// conversion or bitcast of one, and call `access` with each other op
+/// reading one, the value it reads, and the address that converts.
+fn pointer_traffic(
+    ctx: &Context,
+    block: Ptr<BasicBlock>,
+    aliases: &mut HashMap<Value, Value>,
+    access: &mut dyn FnMut(Ptr<Operation>, Value, Value),
+) {
+    for op in body_ops(ctx, block) {
+        if is_pointer_conversion(ctx, op) {
+            if let Some(&root) = aliases.get(&op.deref(ctx).get_operand(0)) {
+                aliases.insert(op.deref(ctx).get_result(0), root);
+            }
+        } else {
+            for value in operands(ctx, op) {
+                if let Some(&root) = aliases.get(&value) {
+                    access(op, value, root);
+                }
+            }
+        }
+        for region in region_blocks(ctx, op) {
+            pointer_traffic(ctx, region, aliases, access);
+        }
+    }
+}
+
+/// Add to `roots`, mapping each address of `block` and its regions to the
+/// allocation it addresses, a value `roots` already holds, each field
+/// address and pointer conversion or bitcast of one, and to `escaped` each
+/// allocation an op reads an address of other than to load or store
+/// through it.
+fn result_uses(
+    ctx: &Context,
+    block: Ptr<BasicBlock>,
+    roots: &mut HashMap<Value, Value>,
+    escaped: &mut HashSet<Value>,
+) {
+    for op in body_ops(ctx, block) {
+        if let Some((dest, base)) = derived_address(ctx, op)
+            && let Some(&root) = roots.get(&base)
+        {
+            roots.insert(dest, root);
+        } else {
+            for value in operands(ctx, op) {
+                let Some(&root) = roots.get(&value) else {
+                    continue;
+                };
+                let through = if Operation::is_op::<LoadOp>(op, ctx) {
+                    op.deref(ctx).get_operand(0) == value
+                } else if Operation::is_op::<StoreOp>(op, ctx) {
+                    op.deref(ctx).get_operand(1) == value
+                } else {
+                    Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
+                        || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx)
+                };
+                if !through {
+                    escaped.insert(root);
+                }
+            }
+        }
+        for region in region_blocks(ctx, op) {
+            result_uses(ctx, region, roots, escaped);
+        }
+    }
+}
+
+/// Add to `out` every value a terminator of `block` or its regions reads.
+fn terminator_reads(ctx: &Context, block: Ptr<BasicBlock>, out: &mut Vec<Value>) {
+    if let Some(terminator) = block.deref(ctx).get_terminator(ctx) {
+        out.extend(operands(ctx, terminator));
+    }
+    for op in body_ops(ctx, block) {
+        for region in region_blocks(ctx, op) {
+            terminator_reads(ctx, region, out);
+        }
+    }
+}
+
+/// Set [`BodyFacts::untouched`] to each allocation of `body` that a
+/// `mem-2-reg` would promote, every use a whole load or store through it or
+/// a pointer conversion of it, whose address a fresh splice dropped
+/// ([`FreshSplice::dropped`]) and none touches ([`FreshSplice::touched`]),
+/// with each conversion of it.
+///
+/// Such a variable is one whose address the body passed to a callee its
+/// splice then dropped. The pin's uncleaned splice holds neither the
+/// variable nor its traffic: `var s = x; nop(s)` over a `nodebug` `nop(mut
+/// a: Float64)` that is `pass` costs what `return x` costs there.
+fn untouched_slots(
+    ctx: &Context,
+    body: Ptr<BasicBlock>,
+    records: &[FreshSplice<Value>],
+    facts: &mut BodyFacts,
+) {
+    let mut aliases: HashMap<Value, Value> = facts
+        .allocations
+        .iter()
+        .map(|&allocation| (allocation, allocation))
+        .collect();
+    let mut escaped: Vec<Value> = records
+        .iter()
+        .flat_map(|splice| splice.touched.iter().copied())
+        .collect();
+    pointer_traffic(ctx, body, &mut aliases, &mut |op, value, root| {
+        let whole = Operation::is_op::<LoadOp>(op, ctx)
+            || Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
+            || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx)
+            || (Operation::is_op::<StoreOp>(op, ctx) && op.deref(ctx).get_operand(1) == value);
+        if !whole {
+            escaped.push(root);
+        }
+    });
+    terminator_reads(ctx, body, &mut escaped);
+    let roots = |values: &mut dyn Iterator<Item = Value>| -> HashSet<Value> {
+        values
+            .filter_map(|value| aliases.get(&value).copied())
+            .collect()
+    };
+    let escaped = roots(&mut escaped.into_iter());
+    let dropped = roots(
+        &mut records
+            .iter()
+            .flat_map(|splice| splice.dropped.iter().copied()),
+    );
+    facts.untouched = aliases
+        .iter()
+        .filter(|(_, root)| dropped.contains(root) && !escaped.contains(root))
+        .map(|(&value, _)| value)
+        .collect();
+}
+
+/// Set [`BodyFacts::register_results`] to each allocation of `body` holding
+/// a register-passable initializer result a fresh splice built
+/// ([`FreshSplice::register_results`]), and `out_self`, the entry of such a
+/// result the body itself builds, and each address into either, when the
+/// body only loads and stores through those addresses.
+///
+/// Upstream builds such a result as the value its initializer returns, so
+/// the pin's uncleaned splice holds neither the storage nor its traffic.
+/// An address the body passes on keeps its storage priced.
+fn register_results(
+    ctx: &Context,
+    body: Ptr<BasicBlock>,
+    (records, out_self): (&[FreshSplice<Value>], Option<Value>),
+    facts: &mut BodyFacts,
+) {
+    let mut roots: HashMap<Value, Value> = records
+        .iter()
+        .flat_map(|splice| splice.register_results.iter().copied())
+        .chain(out_self)
+        .map(|value| (value, value))
+        .collect();
+    let mut escaped = HashSet::new();
+    result_uses(ctx, body, &mut roots, &mut escaped);
+    let mut terminators = Vec::new();
+    terminator_reads(ctx, body, &mut terminators);
+    escaped.extend(
+        terminators
+            .iter()
+            .filter_map(|value| roots.get(value).copied()),
+    );
+    facts.register_results = roots
+        .into_iter()
+        .filter(|(_, root)| !escaped.contains(root))
+        .map(|(value, _)| value)
+        .collect();
 }
 
 /// Whether the terminator `terminator` resumes the frame it names (a

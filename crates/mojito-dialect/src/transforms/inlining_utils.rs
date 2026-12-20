@@ -72,7 +72,12 @@
 //!   lifetime, and the call's value is a load of it past the scope, or
 //!   past the call's error region when that stays. The clones are numbered
 //!   past MIR's count of the callee's registers, which counts every one
-//!   its own splices made, even one they dropped.
+//!   its own splices made, even one they dropped. The splice records
+//!   itself for the price of the caller ([`InlinedScope::fresh`],
+//!   `inline_cost::fresh_splice`), as MIR's records each splice before
+//!   elaboration, holding each address the call binds to an address
+//!   parameter at its root among the caller's pointer conversions, and
+//!   the callee's own records read into the clones' values.
 //!
 //! In either mode a callee that removed arguments keeps the call, and so do
 //! a raising callee called with no raise edge, which MIR's splices keep
@@ -95,16 +100,19 @@ use pliron::uniqued_any;
 use pliron::value::Value;
 
 use mojito_checked::declaration::InlineLevel;
+use mojito_mir::mir::inline_cost::is_address;
 use mojito_mir::mir::splice::{
     CallerInstances, EntryBinding, caller_instances, entry_bindings, stored_ty,
 };
 use mojito_mir::mir::{
-    Const, MirFunctionDeclaration, ParameterBinding, Signature as MirSignature, SourcePoint,
-    entry_parameter_ty, parameter_bindings_of,
+    Const, FreshSplice, MirFunctionDeclaration, ParameterBinding, Signature as MirSignature,
+    SourcePoint, entry_parameter_ty, parameter_bindings_of,
 };
 use mojito_types::types::{Ty, TyKind, erase_origins};
+use std::collections::HashMap;
 
 use super::callees::Callees;
+use super::inline_cost::{SplicedCallee, fresh_splice};
 use super::trivial_types::TrivialTypes;
 use crate::fold::materialize_constant;
 use crate::hlcf::interfaces::parent_node;
@@ -149,6 +157,10 @@ pub struct InlinedScope {
     /// place or never reach. A walk over ops gathered before the splice
     /// skips them.
     pub erased: Vec<Ptr<Operation>>,
+    /// The record of a generator splice, which the caller's price reads
+    /// until its next `mem-2-reg` (`inline_cost::fresh_splice`); `None`
+    /// for an elaborated one.
+    pub fresh: Option<FreshSplice<Value>>,
 }
 
 /// Splice `callee`, the `kgen.func` `call` names, in place of `call`, as
@@ -177,7 +189,7 @@ pub struct InlinedScope {
 pub fn inline_region(
     ctx: &mut Context,
     (call, callee): (CallOp, Ptr<Operation>),
-    (splicing, instance): (Splicing, Option<Instance<'_>>),
+    (splicing, instance): (Splicing<'_>, Option<Instance<'_>>),
     (next, slots): (&mut Option<u32>, &mut Option<u32>),
     (types, callees): (&TrivialTypes, &Callees),
 ) -> Result<Option<InlinedScope>> {
@@ -191,7 +203,7 @@ pub fn inline_region(
     else {
         return Ok(None);
     };
-    Ok(Some(plan.apply(ctx, (next, slots), types)?))
+    Ok(Some(plan.apply(ctx, (next, slots), (types, callees))?))
 }
 
 /// The generator a spliced instance binds, and the instance's declaration
@@ -204,13 +216,30 @@ pub struct Instance<'d> {
 
 /// Which inliner splices, and so what the splice binds
 /// ([the module docs](self)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Splicing {
+#[derive(Clone, Copy)]
+pub enum Splicing<'a> {
     /// `automatic-inline`'s, over a concrete callee.
     Elaborated,
     /// `inline-parametric`'s, over a generator the call binds nothing of,
-    /// whose registers MIR counts `callee_registers`.
-    Generator { callee_registers: u32 },
+    /// whose registers MIR counts `callee_registers`, beside what its
+    /// record reads.
+    Generator {
+        callee_registers: u32,
+        fresh: FreshContext<'a>,
+    },
+}
+
+/// What the record of a generator splice reads beside the splice
+/// ([`InlinedScope::fresh`]).
+#[derive(Clone, Copy)]
+pub struct FreshContext<'a> {
+    /// The records of the splices into the callee since its last
+    /// `mem-2-reg`, over the values of the op the splice clones.
+    pub records: &'a [FreshSplice<Value>],
+    /// The address each pointer conversion or bitcast of the caller
+    /// converts, as the caller held them before the run spliced into it,
+    /// by its value: a held address is recorded at its root.
+    pub conversions: &'a HashMap<Value, Value>,
 }
 
 /// Upstream's `foldTrivialLoop`: move the body of `scope`, a loop its one
@@ -244,9 +273,12 @@ enum Returned {
 }
 
 /// One splice, decided before the IR changes.
-struct Splice {
+struct Splice<'a> {
     call: Ptr<Operation>,
     callee: Ptr<Operation>,
+    /// The generator `callee` is an instance of, `callee` itself but for an
+    /// instance.
+    template: Ptr<Operation>,
     symbol: String,
     inline: InlineLevel,
     block: Ptr<BasicBlock>,
@@ -265,16 +297,16 @@ struct Splice {
     /// The call's error region, when each raise of the callee takes it in
     /// place.
     region: Option<ErrorRegion>,
-    splicing: Splicing,
+    splicing: Splicing<'a>,
 }
 
-impl Splice {
+impl<'a> Splice<'a> {
     /// The splice of `callee` at `call`, or `None` when it keeps the call.
     fn plan(
         ctx: &Context,
         call: CallOp,
         (callee, instance): (Ptr<Operation>, Option<Instance<'_>>),
-        (next, splicing): (Option<u32>, Splicing),
+        (next, splicing): (Option<u32>, Splicing<'a>),
         (types, callees): (&TrivialTypes, &Callees),
     ) -> Result<Option<Self>> {
         let Some(symbol) = call.callee(ctx).map(|callee| callee.symbol) else {
@@ -296,7 +328,7 @@ impl Splice {
             OptionalNumber::Some(slot) => Some(slot),
             OptionalNumber::Absent => None,
         });
-        let elaborated = splicing == Splicing::Elaborated;
+        let elaborated = matches!(splicing, Splicing::Elaborated);
         if elaborated && (!declaration.param_decls.is_empty() || !operands.registers.is_empty())
             || body.is_some_and(|body| !body.removed_args.is_empty())
         {
@@ -431,6 +463,7 @@ impl Splice {
         Ok(Some(Self {
             call: call.get_operation(),
             callee,
+            template: instance.map_or(callee, |instance| instance.template),
             symbol,
             inline: declaration.inline,
             block,
@@ -457,7 +490,7 @@ impl Splice {
         mut self,
         ctx: &mut Context,
         (next, slots): (&mut Option<u32>, &mut Option<u32>),
-        types: &TrivialTypes,
+        (types, callees): (&TrivialTypes, &Callees),
     ) -> Result<InlinedScope> {
         let base = *next;
         // A module for the lowering names the error slots alone: a cloned
@@ -473,9 +506,23 @@ impl Splice {
         if let Some(next) = next {
             *next += match self.splicing {
                 Splicing::Elaborated => named_register_bound(ctx, self.callee).unwrap_or(0),
-                Splicing::Generator { callee_registers } => callee_registers,
+                Splicing::Generator {
+                    callee_registers, ..
+                } => callee_registers,
             };
         }
+        let fresh = match self.splicing {
+            Splicing::Elaborated => None,
+            Splicing::Generator { fresh, .. } => Some(fresh),
+        };
+        // The address an operand holds, through the caller's conversions.
+        let root = |mut value: Value| {
+            while let Some(&source) = fresh.and_then(|fresh| fresh.conversions.get(&value)) {
+                value = source;
+            }
+            value
+        };
+        let mut addresses = Vec::new();
         let at = CallSite::of(
             ctx,
             self.call,
@@ -491,10 +538,14 @@ impl Splice {
                 .map(|(base, reg)| base + reg);
             let made = match binding {
                 EntryBinding::Operand(operand) => {
+                    if is_address(&entry_ty) {
+                        addresses.push((entry, root(operand), false));
+                    }
                     map.map_value(entry, operand);
                     continue;
                 }
                 EntryBinding::Converted(operand) => {
+                    addresses.push((entry, root(operand), false));
                     let ty = import_type(ctx, &entry_ty)?;
                     let op = pointer_conversion(ctx, operand, ty);
                     at.place(ctx, op, vec![at.span.clone()]);
@@ -507,11 +558,13 @@ impl Splice {
                     let store = StoreOp::new(ctx, operand, pointer);
                     at.place(ctx, store.get_operation(), Vec::new());
                     stored.push(address);
+                    addresses.push((entry, address, false));
                     map.map_value(entry, address);
                     continue;
                 }
                 EntryBinding::Out => {
                     let address = at.allocate(ctx, &entry_ty, name)?;
+                    addresses.push((entry, address, true));
                     out = Some((address, entry_ty));
                     map.map_value(entry, address);
                     continue;
@@ -576,6 +629,35 @@ impl Splice {
         for marker in emptied {
             Operation::erase(marker, ctx);
         }
+        let record = match fresh {
+            Some(fresh) => {
+                let slot = error.as_ref().map(|error| error.slot);
+                let inner: Vec<FreshSplice<Value>> = fresh
+                    .records
+                    .iter()
+                    .map(|record| {
+                        record.filter_map_registers(|value| {
+                            (Some(value) != slot)
+                                .then(|| map.lookup_value(value))
+                                .flatten()
+                        })
+                    })
+                    .collect();
+                let register_result = self.value.as_ref().map(|(_, ty)| ty).filter(|ty| {
+                    self.returned == Returned::Out && types.declarations().register_passable(ty)
+                });
+                let spliced = SplicedCallee {
+                    template: self.template,
+                    instance: self.callee,
+                    records: fresh.records,
+                    addresses: &addresses,
+                    returns_none: self.returned == Returned::None,
+                    register_result,
+                };
+                Some(fresh_splice(ctx, &spliced, &inner, (types, callees))?)
+            }
+            None => None,
+        };
         if let (Returned::Value, Some((_, ty))) = (self.returned, &self.value) {
             self.retype_returned(ctx, types, scope_block, ty)?;
         }
@@ -653,6 +735,7 @@ impl Splice {
             scope,
             single_exit: exit.breaks == 1 && exit.ends_scope,
             erased,
+            fresh: record,
         })
     }
 

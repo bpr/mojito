@@ -48,7 +48,14 @@ its `kgen.func`s, elaborated, and an `inline-parametric` case on its
 `kgen.generator`s, before elaboration. An `automatic-inline` case holding a
 generic body, which no concrete program does, is not priced, and an
 `inline-parametric` case `UNIMPORTABLE` lists passes while the import
-refuses it. A case
+refuses it. Each importable `inline-parametric` case `PARTIAL` does not list
+is also run through the pass on both sides and each function it leaves
+priced as the next price reads it
+(`dialect_fresh_price::inline-parametric::<case>`): MIR's with the splices
+its run recorded in the body (`MirFunction::fresh_splices`), the dialects'
+with the records their run handed out (`InlineParametricRun::fresh`).
+`fresh_splice_priced` is the case whose kept call those records alone
+decide. A case
 pinning the splice of a generic callee, as `ref_result_pointer_binder_inlined`
 does, belongs under `inline-parametric`, whose callee is declared
 `inline: always`, since `automatic-inline` splices concrete bodies alone.

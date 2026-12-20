@@ -362,7 +362,7 @@ fn should_inline_callee(
     Ok(match declared.declaration.inline {
         InlineLevel::Never => false,
         InlineLevel::Automatic => {
-            threshold > 0 && inline_cost(ctx, callee, types, callees)? < threshold
+            threshold > 0 && inline_cost(ctx, callee, types, callees, &[])? < threshold
         }
         InlineLevel::Always | InlineLevel::NoDebug | InlineLevel::Builtin => true,
     })

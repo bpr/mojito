@@ -17,7 +17,9 @@
 //!   (`mojito_mir::mir::splice::scoped_declaration`), is admitted as MIR's
 //!   `Admission::Parametric` admits it (never `@no_inline`, a plain
 //!   `@always_inline` callee below `INLINE_SIZE_BOUND` by the generator's
-//!   price, any other always-inline level at any size), and the call binds
+//!   price, with the records of the splices the run made into it
+//!   ([`InlineParametricRun::fresh`]), any other always-inline level at
+//!   any size), and the call binds
 //!   nothing of it (`mojito_mir::mir::instantiation::binding_of`). The
 //!   splice is `inlineRegion`'s ([`inline_region`], generator mode), its
 //!   values numbered as MIR's registers are: past MIR's count of each
@@ -53,12 +55,12 @@
 //!
 //! Every other call stays, and the pass records why for each call MIR's
 //! copy might splice ([`Unported`]): a witness fold or construction MIR's
-//! binding makes in the instance, an owner's binding, a fresh splice's
-//! price, or a callee's removed arguments. A program's own generators alone are
+//! binding makes in the instance, an owner's binding, or a callee's removed
+//! arguments. A program's own generators alone are
 //! walked: a package callee's body is MIR's package seam's until the
 //! call-graph passes read package bodies.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::ops::ModuleOp;
@@ -71,6 +73,7 @@ use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 use pliron::r#type::Typed;
+use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::InlineLevel;
@@ -80,8 +83,9 @@ use mojito_mir::mir::instantiation::{
 };
 use mojito_mir::mir::splice::scoped_declaration;
 use mojito_mir::mir::{
-    MODULE_INITIALIZER, MirDeclarations, MirFunctionDeclaration, MirInstr, directly_called_method,
-    entry_parameter_ty, is_initializer, method_call_witness, passes_receiver,
+    FreshSplice, MODULE_INITIALIZER, MirDeclarations, MirFunctionDeclaration, MirInstr,
+    directly_called_method, entry_parameter_ty, is_initializer, method_call_witness,
+    passes_receiver,
 };
 use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamId;
@@ -98,9 +102,9 @@ use crate::rewriter::{
 };
 use crate::transforms::callees::{Callees, ProgramGraph, declared_signature};
 use crate::transforms::forward_view::erase_unread;
-use crate::transforms::inline_cost::inline_cost;
+use crate::transforms::inline_cost::{inline_cost, is_pointer_conversion};
 use crate::transforms::inlining_utils::{
-    Instance, Splicing, inline_region, record_lowered_callees,
+    FreshContext, InlinedScope, Instance, Splicing, inline_region, record_lowered_callees,
 };
 use crate::transforms::instantiation::{Instanced, instance};
 use crate::transforms::method_calls::{concretize_callee, method_as_call};
@@ -117,16 +121,18 @@ pub const PASS_NAME: &str = "inline-parametric";
 pub struct InlineParametricPass {
     declarations: Option<MirDeclarations>,
     unported: Vec<(String, Unported)>,
+    fresh: HashMap<String, Vec<FreshSplice<Value>>>,
 }
 
 impl InlineParametricPass {
     /// The pass reading `declarations`, the program's and its imported
     /// package's, as `remove-unused-params` reads them. The default reads
     /// the module's alone, and refuses a module that links a package.
-    pub const fn reading(declarations: MirDeclarations) -> Self {
+    pub fn reading(declarations: MirDeclarations) -> Self {
         Self {
             declarations: Some(declarations),
             unported: Vec::new(),
+            fresh: HashMap::new(),
         }
     }
 
@@ -134,6 +140,11 @@ impl InlineParametricPass {
     /// caller holding it, with why.
     pub fn unported(&self) -> &[(String, Unported)] {
         &self.unported
+    }
+
+    /// The records of the last run's splices ([`InlineParametricRun::fresh`]).
+    pub const fn fresh(&self) -> &HashMap<String, Vec<FreshSplice<Value>>> {
+        &self.fresh
     }
 }
 
@@ -154,10 +165,11 @@ impl Pass for InlineParametricPass {
                 "`{PASS_NAME}` runs on a `builtin.module`"
             );
         };
-        let (changed, unported) = inline_parametric(ctx, module, self.declarations.clone())?;
-        self.unported = unported;
+        let run = inline_parametric(ctx, module, self.declarations.clone())?;
+        self.unported = run.unported;
+        self.fresh = run.fresh;
         let mut result = PassResult::default();
-        result.ir_changed = IRStatus::from(changed);
+        result.ir_changed = IRStatus::from(run.changed);
         Ok(result)
     }
 }
@@ -169,9 +181,6 @@ pub enum Unported {
     /// A callee whose instance MIR's binding folds a witness lookup in, or
     /// constructs a bound type in (W2.3e, R3351).
     WitnessFold,
-    /// A plain `@always_inline` callee the run already spliced into, which
-    /// MIR prices with its fresh splices.
-    FreshSplice,
     /// A member whose parametric owner the call binds.
     Owner,
     /// A caller holding a resolved method call MIR's
@@ -185,11 +194,25 @@ pub enum Unported {
     RemovedArguments,
 }
 
-/// Run the pass over the generators of `module`, callees first.
-///
-/// It reads `declarations` when given and the module's own otherwise, and
-/// returns whether it changed the module, and each call it kept that MIR's
-/// copy might splice ([`Unported`]).
+/// What one run of the pass did ([`inline_parametric`]).
+pub struct InlineParametricRun {
+    /// Whether it changed the module.
+    pub changed: bool,
+    /// Each call it kept that MIR's copy might splice, by the caller holding
+    /// it, with why ([`Unported`]).
+    pub unported: Vec<(String, Unported)>,
+    /// The records of the splices it made into each generator, by its
+    /// symbol, in splice order (`inline_cost::fresh_splice`): what the
+    /// price of a generator the run spliced into reads, as MIR's reads
+    /// `MirFunction::fresh_splices`. Upstream holds no such record: its
+    /// count reads the uncleaned splices themselves, which the round's
+    /// `SROA`, `Mem2Reg`, and `Canonicalizer` clean, and a record lives as
+    /// long, the run.
+    pub fresh: HashMap<String, Vec<FreshSplice<Value>>>,
+}
+
+/// Run the pass over the generators of `module`, callees first, reading
+/// `declarations` when given and the module's own otherwise.
 ///
 /// # Errors
 ///
@@ -198,13 +221,22 @@ pub fn inline_parametric(
     ctx: &mut Context,
     module: ModuleOp,
     declarations: Option<MirDeclarations>,
-) -> Result<(bool, Vec<(String, Unported)>)> {
+) -> Result<InlineParametricRun> {
     let mut walk = Walk::new(ctx, module, declarations)?;
     let mut changed = false;
     for row in walk.graph.walk.order.clone() {
         changed |= walk.run(ctx, row)?;
     }
-    Ok((changed, walk.unported))
+    let fresh = walk
+        .fresh
+        .into_iter()
+        .map(|(row, records)| (walk.graph.functions[row].0.clone(), records))
+        .collect();
+    Ok(InlineParametricRun {
+        changed,
+        unported: walk.unported,
+        fresh,
+    })
 }
 
 /// The walk over a module's generators, callees first.
@@ -216,8 +248,9 @@ struct Walk {
     /// MIR's count of each rewritten function's registers, by row: every
     /// register its splices made, even one they dropped.
     registers: HashMap<usize, u32>,
-    /// The rows the run spliced into.
-    spliced: HashSet<usize>,
+    /// The records of the splices the run made into each row, in splice
+    /// order.
+    fresh: HashMap<usize, Vec<FreshSplice<Value>>>,
     unported: Vec<(String, Unported)>,
 }
 
@@ -236,7 +269,7 @@ impl Walk {
             types,
             callees,
             registers: HashMap::new(),
-            spliced: HashSet::new(),
+            fresh: HashMap::new(),
             unported: Vec::new(),
         })
     }
@@ -250,10 +283,19 @@ impl Walk {
             return Ok(false);
         }
         let mut next = Some(self.registers(ctx, row));
+        // A held address is recorded at its root among the conversions the
+        // caller holds before the run, as MIR's `CallerBody` reads them.
+        let conversions = nested_ops(ctx, function)
+            .into_iter()
+            .filter(|op| is_pointer_conversion(ctx, *op))
+            .map(|op| (op.deref(ctx).get_result(0), op.deref(ctx).get_operand(0)))
+            .collect();
         let mut caller = Caller {
             name: &name,
             binders: Vec::new(),
             next: &mut next,
+            conversions,
+            records: Vec::new(),
             spliced: false,
         };
         let body = region_block(ctx, function, 0);
@@ -261,7 +303,7 @@ impl Walk {
         if !caller.spliced {
             return Ok(false);
         }
-        self.spliced.insert(row);
+        self.fresh.insert(row, std::mem::take(&mut caller.records));
         let Some(declaration) = self.graph.declarations.function(&name) else {
             return input_err!(
                 function.deref(ctx).loc(),
@@ -303,10 +345,7 @@ impl Walk {
             loop {
                 self.walk_regions(ctx, caller, current)?;
                 match self.splice(ctx, caller, current)? {
-                    Some(scope) => {
-                        caller.spliced = true;
-                        current = scope;
-                    }
+                    Some(scope) => current = scope,
                     None => break,
                 }
             }
@@ -434,12 +473,14 @@ impl Walk {
             } else {
                 match declaration.inline {
                     InlineLevel::Never => return Ok(None),
-                    InlineLevel::Always if self.spliced.contains(&callee_row) => {
-                        Some(Unported::FreshSplice)
-                    }
                     InlineLevel::Always
-                        if inline_cost(ctx, callee, &self.types, &self.callees)?
-                            >= INLINE_SIZE_BOUND =>
+                        if inline_cost(
+                            ctx,
+                            callee,
+                            &self.types,
+                            &self.callees,
+                            self.records(callee_row),
+                        )? >= INLINE_SIZE_BOUND =>
                     {
                         return Ok(None);
                     }
@@ -468,8 +509,13 @@ impl Walk {
             self.unported.push((caller.name.to_string(), reason));
             return Ok(None);
         }
+        let callee_registers = self.registers(ctx, callee_row);
         let splicing = Splicing::Generator {
-            callee_registers: self.registers(ctx, callee_row),
+            callee_registers,
+            fresh: FreshContext {
+                records: self.records(callee_row),
+                conversions: &caller.conversions,
+            },
         };
         let scope = inline_region(
             ctx,
@@ -478,7 +524,7 @@ impl Walk {
             (caller.next, &mut None),
             (&self.types, &self.callees),
         )?;
-        Ok(scope.map(|scope| scope.scope))
+        Ok(scope.map(|scope| caller.spliced(scope)))
     }
 
     /// Splice the direct call `call` of the generator at `callee_row`,
@@ -507,13 +553,17 @@ impl Walk {
         ) else {
             return Ok(None);
         };
-        let (op, bound) = match instance(
+        let (op, bound, mapping) = match instance(
             ctx,
             callee,
             (&mut instantiation, declaration),
             (declarations, caller.name),
         )? {
-            Instanced::Bound { op, declaration } => (op, declaration),
+            Instanced::Bound {
+                op,
+                declaration,
+                mapping,
+            } => (op, declaration, mapping),
             Instanced::Kept => return Ok(None),
             Instanced::Deferred => {
                 self.unported
@@ -521,8 +571,19 @@ impl Walk {
                 return Ok(None);
             }
         };
+        // The generator's records, read in the instance's values.
+        let records: Vec<FreshSplice<Value>> = self
+            .records(callee_row)
+            .iter()
+            .map(|record| record.filter_map_registers(|value| mapping.lookup_value(value)))
+            .collect();
+        let callee_registers = self.registers(ctx, callee_row);
         let splicing = Splicing::Generator {
-            callee_registers: self.registers(ctx, callee_row),
+            callee_registers,
+            fresh: FreshContext {
+                records: &records,
+                conversions: &caller.conversions,
+            },
         };
         let scope = inline_region(
             ctx,
@@ -538,7 +599,12 @@ impl Walk {
             (&self.types, &self.callees),
         );
         Operation::erase(op, ctx);
-        Ok(scope?.map(|scope| scope.scope))
+        Ok(scope?.map(|scope| caller.spliced(scope)))
+    }
+
+    /// The records of the splices the run made into the function at `row`.
+    fn records(&self, row: usize) -> &[FreshSplice<Value>] {
+        self.fresh.get(&row).map_or(&[], Vec::as_slice)
     }
 
     /// What the call `op` of the generator `callee` named `symbol`, made in
@@ -730,7 +796,22 @@ struct Caller<'c> {
     binders: Vec<ParamId>,
     /// The register the next value a splice makes is named after.
     next: &'c mut Option<u32>,
+    /// The address each pointer conversion or bitcast the caller held
+    /// before the walk converts, by its value.
+    conversions: HashMap<Value, Value>,
+    /// The record of each splice the walk made, in splice order.
+    records: Vec<FreshSplice<Value>>,
     spliced: bool,
+}
+
+impl Caller<'_> {
+    /// Keep the record of the splice that built `scope`, and return the
+    /// scope.
+    fn spliced(&mut self, scope: InlinedScope) -> Ptr<Operation> {
+        self.spliced = true;
+        self.records.extend(scope.fresh);
+        scope.scope
+    }
 }
 
 /// What a call binds of its callee, as the walk decides it.

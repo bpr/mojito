@@ -88,34 +88,30 @@ use super::{
     structured_back_edges,
 };
 use mojito_ast::ast::PrefixOp;
-use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::InlineLevel;
 use mojito_mir::mir::inline_cost::{
-    COMPTIME_FOR_ITERATIONS, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST, NULL_REFERENCE,
-    RAISING_CALL_COST, TRY_COST, closed_condition, constant_key, empty_reference_array, exits_cost,
-    is_address, open_condition, owned_temporary_cost, struct_create_cost, verifier_assert,
+    COMPTIME_FOR_ITERATIONS, CarriedBinders, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST,
+    NULL_REFERENCE, RAISING_CALL_COST, SpliceFacts, SymbolicReads, TRY_COST, closed_condition,
+    constant_key, empty_reference_array, exits_cost, fresh_surcharge, is_address, open_condition,
+    owned_temporary_cost, struct_create_cost, verifier_assert,
 };
 use mojito_mir::mir::instantiation::{Arguments, Owner, call_owner, owner_instance};
 use mojito_mir::mir::splice::scoped_declaration;
 use mojito_mir::mir::splice::stored_ty;
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
-use mojito_mir::mir::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor, walk_instruction};
+use mojito_mir::mir::visit::walk_instruction;
 use mojito_mir::mir::{
-    Const, ErrorSlot, FreshSplice, FuncRef, MirBlock, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirLoc, MirOp, MirParamArg, MirTerm, ParameterBinding, Proj,
-    Reg, Signature, TryLabel, count_register_reads, erase_removed_operands, fresh_register,
-    instruction_regions, instruction_regions_mut, instruction_regs_mut, owned_operands,
-    parameter_bindings, passes_receiver, removed_call_operands, subscript_read_call,
-    subscript_store_call, terminator_regs, terminator_regs_mut,
+    ErrorSlot, FreshSplice, FuncRef, MirBlock, MirDeclarations, MirFunction,
+    MirFunctionDeclaration, MirInstr, MirLoc, MirOp, MirTerm, ParameterBinding, Reg, Signature,
+    TryLabel, count_register_reads, erase_removed_operands, fresh_register, instruction_regions,
+    instruction_regions_mut, instruction_regs_mut, owned_operands, parameter_bindings,
+    passes_receiver, removed_call_operands, subscript_read_call, subscript_store_call,
+    terminator_regs, terminator_regs_mut,
 };
-use mojito_types::param_expr::{ParamId, ParamRef};
-use mojito_types::types::{
-    FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, VariantIndex, erase_origins, is_symbolic,
-    referenced_binders,
-};
+use mojito_types::param_expr::ParamId;
+use mojito_types::types::{Ty, TyArg, TyKind, erase_origins, is_symbolic, referenced_binders};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
-use std::convert::Infallible;
 
 /// Inline into the lowered `function` every direct call [`Callees::body`]
 /// answers a lowered body for whose callee `admission` admits, in its
@@ -651,7 +647,7 @@ pub(super) fn inline_cost(
     );
     let error_returns = error_returns(&callee.body);
     let fresh = if facts.fresh {
-        fresh_surcharge(callee)
+        fresh_surcharge(&callee.fresh_splices)
     } else {
         0
     };
@@ -694,23 +690,15 @@ fn mark_spliced_asserts(block: &mut MirBlock) {
 /// `removed` each address the call passed for an argument
 /// `remove-unused-params` removed.
 ///
-/// Its surcharge is its own splices' surcharges, but not the weights
-/// [`fresh_surcharge`] gives a body's own splices, as the pin's count of
-/// a callee's own nested splices is that of their cleaned code
-/// (`W(W(a).v).v` over a `builtin` callee costs what one `W` does), but
-/// for one more per splice of a `None`-returning callee into a callee
-/// itself returning `None`, which the pin counts as it does a further
-/// top-level splice (a `nodebug` `ncas(a)` calling a `nodebug` `cas[1](a)`
-/// costs one more than `cas[1](a)` does); what
-/// rebinding its compile-time parameters costs ([`binder_rebinds`]),
-/// `builtin` callees and initializers included; and one for each value
-/// the callee computes and stores through a parameter's address other
-/// than its `out self`, the temporary the pin's uncleaned splice moves
-/// into place. It touches each address the callee loads or stores
-/// through, and drops each other one it takes, beside those its own fresh
-/// splices touched and dropped, and keeps its own splices'
-/// [`FreshSplice::register_results`], beside the caller's allocation for
-/// `register_result`, the type of a register-passable initializer result.
+/// It is assembled as `mojito_mir::mir::inline_cost::fresh_splice`
+/// assembles the dialects' record too: rebinding its compile-time
+/// parameters costs [`binder_rebinds`], `builtin` callees and initializers
+/// included, and each value the callee computes and stores through a
+/// parameter's address other than its `out self` one more. It touches
+/// each address the callee loads or stores through, and drops each other
+/// one it takes, and keeps the caller's allocation for `register_result`,
+/// the type of a register-passable initializer result, among its
+/// [`FreshSplice::register_results`].
 /// It records whether the spliced code leaves an operation
 /// ([`leaves_operation`]), whether that result stays a `!kgen.struct`,
 /// and the constants the code holds, its own splices' included. `result`
@@ -742,14 +730,11 @@ fn fresh_splice(
     let (touched, dropped): (Vec<_>, Vec<_>) = addresses
         .iter()
         .partition(|(entry, _, _)| accessed.contains(&entry.0));
-    let nested = |records: fn(&FreshSplice) -> &Vec<Reg>| {
-        callee
-            .fresh_splices
-            .iter()
-            .flat_map(records)
-            .filter_map(|reg| map.get(reg.0 as usize).copied())
-            .collect::<Vec<_>>()
-    };
+    let nested: Vec<FreshSplice> = callee
+        .fresh_splices
+        .iter()
+        .map(|splice| splice.filter_map_registers(|reg| map.get(reg.0 as usize).copied()))
+        .collect();
     let held = |bound: &[&(Reg, Reg, bool)]| -> Vec<Reg> {
         bound.iter().map(|(_, held, _)| *held).collect()
     };
@@ -760,30 +745,14 @@ fn fresh_splice(
     let result_storage = out.filter(|_| register_result.is_some());
     let mut constants = Vec::new();
     constant_keys(&callee.body, &mut constants);
-    let returns_none = result == Returned::None;
-    let nested_surcharge: usize = callee
-        .fresh_splices
-        .iter()
-        .map(|splice| splice.surcharge + usize::from(returns_none && splice.returns_none))
-        .sum();
-    FreshSplice {
-        surcharge: nested_surcharge + binder_rebinds(generator, out_self) + computed_writes,
-        register_results: [
-            nested(|splice| &splice.register_results),
-            result_storage
-                .map(|(_, held, _)| *held)
-                .into_iter()
-                .collect(),
-        ]
-        .concat(),
-        touched: [held(&touched), nested(|splice| &splice.touched)].concat(),
-        dropped: [
-            held(&dropped),
-            removed.to_vec(),
-            nested(|splice| &splice.dropped),
-        ]
-        .concat(),
-        returns_none,
+    let own = SpliceFacts {
+        touched: held(&touched),
+        dropped: held(&dropped),
+        removed: removed.to_vec(),
+        result_storage: result_storage.map(|(_, held, _)| *held),
+        rebinds: binder_rebinds(generator, out_self),
+        computed_writes,
+        returns_none: result == Returned::None,
         leaves_operation: leaves_operation(
             callee,
             declarations,
@@ -791,7 +760,8 @@ fn fresh_splice(
         ),
         opaque_result: register_result.is_some_and(|ty| !declarations.flattened_singleton(ty)),
         constants,
-    }
+    };
+    mojito_mir::mir::inline_cost::fresh_splice(own, &nested)
 }
 
 /// Whether `callee`'s body, spliced, holds an operation [`block_cost`]
@@ -1825,93 +1795,23 @@ fn instruction_reads(instruction: &MirInstr, reg: Reg) -> bool {
         })
 }
 
-/// What the bodies spliced into `function` since its last `mem-2-reg`
-/// cost at the pin beyond their instructions here: each splice's own
-/// [`FreshSplice::surcharge`], its [`splice_weight`], and one for each
-/// copy of a constant beyond the first that the splices left, as each
-/// uncleaned splice holds its own (`sinkb(~b)` three times costs two more
-/// than three `pop.simd.xor`s with one `true`). The splices a callee's own
-/// body took count only through its surcharge ([`fresh_splice`]).
-fn fresh_surcharge(function: &MirFunction) -> usize {
-    let splices = &function.fresh_splices;
-    let trigger = splices
-        .iter()
-        .any(|splice| splice.surcharge > 0 || !splice.constants.is_empty());
-    let mut copies: HashMap<&str, usize> = HashMap::new();
-    for key in splices.iter().flat_map(|splice| &splice.constants) {
-        *copies.entry(key).or_default() += 1;
-    }
-    splices
-        .iter()
-        .map(|splice| splice.surcharge + splice_weight(splice, trigger))
-        .sum::<usize>()
-        + copies.values().map(|copies| copies - 1).sum::<usize>()
-}
-
-/// What the pin's uncleaned `splice` holds beyond its instructions here
-/// and its surcharge, given whether a `trigger` splice, one with a
-/// surcharge or a constant, shares the body, read off the pin's prices of
-/// the first `InlineParametric` round (first matching rule):
-///
-/// - a `None`-returning callee's one (`c11(x)` over a `pass` body);
-/// - one with a surcharge one (`x * x`, `ceq1(x, x)`);
-/// - one otherwise leaving an operation nothing (`~b`, `a & b`, `bcmp(a,
-///   b)` over a concrete `Bool`);
-/// - one building a register-passable initializer result that stays a
-///   `!kgen.struct` one (`V(x)`, not a `@__transparent_wrapper`);
-/// - a pure forward, which leaves nothing and returns a value it was
-///   handed (`W(x)`, `Bool(mlir_value=..)`, `b.__bool__()`), one, or
-///   nothing beside a `trigger` (`sinkf(W(x).v)` then `sinkf(x * x)` costs
-///   what `sinkf(x * x)` beside a further splice does).
-fn splice_weight(splice: &FreshSplice, trigger: bool) -> usize {
-    if splice.returns_none || splice.surcharge > 0 {
-        1
-    } else if splice.leaves_operation {
-        0
-    } else {
-        usize::from(splice.opaque_result || !trigger)
-    }
-}
-
 /// What the pin's splice of `generator`, a body generic over compile-time
-/// parameters, holds for rebinding them, per parameter: one for each
-/// binder the body reads, named by the type of a value it reads or by a
-/// compile-time value an operation carries (a `comptime assert`'s
-/// condition, a constant, a fast-math flag); one for each entry parameter
-/// so typed that an operation of the body reads, beside its terminator;
-/// and one when its terminator returns such a value it computed, not an
-/// entry parameter it passes through. Building an initializer's result
-/// through `out_self`, its `out self` entry register, only reads the value
-/// it stores, as upstream's initializer returns the value it builds. A
-/// rule read off the pin's prices of program-defined twins whose upstream
-/// operation is not yet known.
-///
-/// Over `[dt: DType]`, `return a` costs one more at the pin than its
-/// `Float64` twin, `pop.neg` of `a` three, `pop.mul` of `a` and `b` four
-/// (an unused third parameter nothing), and `pop.cmp` of `a` and `b` to a
-/// `Scalar[DType.bool]` three; each over `[dt, w: SIMDLength]` one more,
-/// as `SIMD`'s own members cost; the `builtin` initializer of a
-/// `@__transparent_wrapper` `GW[dt: DType]` over a `Scalar[dt]` one more
-/// than its `Float64` twin, its twin storing a `!kgen.simd` of two
-/// binders two more; a `nodebug` body over `[k: Int, j: Int, l: Int]`
-/// asserting on each three more than over `[k]`; and `SIMD.fma`, whose
-/// `pop.fma` carries its `flag` binder, one more than over `dt` and `w`
-/// alone.
+/// parameters, holds for rebinding them ([`SymbolicReads::rebinds`]).
+/// Building an initializer's result through `out_self`, its `out self`
+/// entry register, only reads the value it stores.
 fn binder_rebinds(generator: &MirFunction, out_self: Option<Reg>) -> usize {
     let mut built: HashMap<u32, u32> = out_self.iter().map(|reg| (reg.0, reg.0)).collect();
     result_uses(&generator.body, &mut built, &mut BTreeSet::new());
-    let mut reads = SymbolicReads {
-        entries: generator
+    let mut reads = SymbolicReads::of(
+        generator
             .entry_regs
             .iter()
             .filter(|reg| Some(**reg) != out_self)
             .filter(|reg| generator.reg_types.get(&reg.0).is_some_and(is_symbolic))
-            .map(|reg| (reg.0, reg.0))
-            .collect(),
-        ..SymbolicReads::default()
-    };
+            .map(|reg| reg.0),
+    );
     symbolic_reads(&generator.body, generator, &built, &mut reads);
-    reads.binders.len() + reads.read_params.len() + usize::from(reads.computed_result)
+    reads.rebinds()
 }
 
 /// Add to `aliases`, mapping each address register of `block` and its
@@ -2040,25 +1940,6 @@ fn register_results(callee: &MirFunction, out_self: Option<Reg>, facts: &mut Bod
         .collect();
 }
 
-/// What [`symbolic_reads`] found a body to read.
-#[derive(Default)]
-struct SymbolicReads {
-    /// Each entry register typed over the parameters, the body's
-    /// initializer result aside, and each address derived from one, keyed
-    /// to the entry register it derives from.
-    entries: HashMap<u32, u32>,
-    /// The binders named by the type of a value the body reads, the
-    /// initializer result's addresses aside, or by a compile-time value
-    /// one of its operations carries.
-    binders: BTreeSet<ParamId>,
-    /// The entry registers of [`Self::entries`] an operation reads, beside
-    /// its terminator and building the initializer result.
-    read_params: BTreeSet<u32>,
-    /// A terminator returns a value typed over the parameters that the body
-    /// computed, no entry register passed through.
-    computed_result: bool,
-}
-
 /// Record in `reads` what `block` and its regions, a body of `generator`,
 /// read of registers typed over its compile-time parameters; an access
 /// through `built`, the initializer result's addresses, only names what
@@ -2067,7 +1948,7 @@ fn symbolic_reads(
     block: &MirBlock,
     generator: &MirFunction,
     built: &HashMap<u32, u32>,
-    reads: &mut SymbolicReads,
+    reads: &mut SymbolicReads<u32>,
 ) {
     let typed =
         |reg: &Reg, holds: fn(&Ty) -> bool| generator.reg_types.get(&reg.0).is_some_and(holds);
@@ -2176,60 +2057,6 @@ fn terminator_reads(block: &MirBlock, out: &mut Vec<Reg>) {
     out.extend(terminator_regs(&block.term));
     for region in block.instrs.iter().flat_map(|op| instruction_regions(op)) {
         terminator_reads(region, out);
-    }
-}
-
-/// The binders named by the compile-time values an instruction carries,
-/// as MLIR's `AttrTypeWalker` reaches an op's attributes: a constant, a
-/// `comptime assert`'s condition, a fast-math flag. A call's bracket
-/// arguments are types the walk gives [`TypeVisitor::visit_param_arg`],
-/// no attribute the spliced body reads, and stay out.
-struct CarriedBinders<'b>(&'b mut BTreeSet<ParamId>);
-
-impl TypeVisitor for CarriedBinders<'_> {
-    type Error = Infallible;
-
-    fn visit_constant(&mut self, constant: &Const) -> Result<(), Infallible> {
-        if let Const::Param(value) = constant
-            && !value.is_closed()
-        {
-            self.0
-                .extend(value.free_parameters().into_iter().map(|param| param.id));
-        }
-        Ok(())
-    }
-    fn visit_ty(&mut self, _: &Ty, _: TySite) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_ty_arg(&mut self, _: &TyArg) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_variant_alternatives(&mut self, _: &[Ty]) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_variant_index(&mut self, _: &VariantIndex) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_field_index(&mut self, _: &FieldIndex) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_field_step(&mut self, _: &Proj, _: Option<&Ty>) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_lane_mask(&mut self, _: &LaneMask) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_param_arg(&mut self, _: &MirParamArg, _: ParamArgSite) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_param_decls(&mut self, _: &[ParamDecl], _: ParamDeclSite) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_param_ref(&mut self, _: &ParamRef) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_sequence(&mut self, _: &ComptimeSequence) -> Result<(), Infallible> {
-        Ok(())
     }
 }
 

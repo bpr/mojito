@@ -9338,7 +9338,15 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   Each splice pushes a `mir::FreshSplice` onto the caller's
   `MirFunction::fresh_splices`, which `mem-2-reg` clears and which is not
   encoded, so a package callee read at its own first run
-  (`PackageBodies::staged`) brings its own; it carries what the splice costs uncleaned beyond its
+  (`PackageBodies::staged`) brings its own. A record names registers the
+  body's count does not count (`register_bound`): nothing counts a body's
+  registers while one lives. The dialects' `inline-parametric` keeps the
+  same record, `FreshSplice<Value>`, pass-local over the values of the
+  generators it rewrites (`InlineParametricRun::fresh`,
+  `transforms::inline_cost::fresh_splice`), and its price reads it as
+  MIR's does; the record's assembly, weights, and binder rule are shared
+  (`mojito_mir::mir::inline_cost::{fresh_splice, fresh_surcharge,
+  splice_weight, SymbolicReads, CarriedBinders}`). A record carries what the splice costs uncleaned beyond its
   instructions here, and the caller's addresses the spliced code touched
   (loaded or stored through) or dropped, and the caller's allocations of
   a register-passable initializer result it built, whether the spliced

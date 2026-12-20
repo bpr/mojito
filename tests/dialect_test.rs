@@ -1236,8 +1236,8 @@ fn every_function_prices_as_on_mir() {
                 &lowered.declarations,
                 true,
             );
-            let on_dialects =
-                inline_cost(&ctx, function, &types, &callees).map_err(|error| error.to_string());
+            let on_dialects = inline_cost(&ctx, function, &types, &callees, &[])
+                .map_err(|error| error.to_string());
             if on_dialects.as_ref() != Ok(&on_mir) {
                 mismatches.push(format!(
                     "{fixture}: `{symbol}` costs {on_mir} on MIR and {on_dialects:?} on the dialects"
