@@ -75,12 +75,13 @@ use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitD
 use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
-    ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirInteriorOrigin, MirLoan, MirOp, MirPlace, MirProgram, MirTerm, Proj, Raises, Reg,
-    SpanTable, signature_findings,
+    ErrorSlot, FuncRef, MirBlock, MirCaptureAccess, MirCase, MirDeclarations, MirElif, MirFunction,
+    MirHandler, MirInstr, MirInteriorOrigin, MirLoan, MirOp, MirPlace, MirProgram, MirTerm, Proj,
+    Raises, Reg, SpanTable, signature_findings,
 };
 use mojito_types::ct::ScalarConversion;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
+use mojito_types::origin::CaptureAccess;
 use mojito_types::param_expr::ParamId;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FieldIndex, Ty, TyKind, kgen_simd_slots};
@@ -130,7 +131,7 @@ use crate::lit::var::{
 };
 use crate::location::{RegSpan, argument_spans, op_spans};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
-use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
+use crate::mojito::call::{CallMethodOp, captures, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::loan::{InteriorsInvalidateOp, LoanOperands, LoansEstablishOp, OptionalPath};
@@ -1147,6 +1148,38 @@ impl BodyExport<'_> {
         }))
     }
 
+    /// The captured-owner accesses the call `op` records, each rooted at
+    /// its slot among `roots`.
+    fn capture_accesses(
+        &self,
+        op: Ptr<Operation>,
+        roots: &[Value],
+    ) -> Result<Vec<MirCaptureAccess>> {
+        let accesses = captures(self.ctx, op).map_or_else(Vec::new, |captures| captures.accesses);
+        if accesses.len() != roots.len() {
+            return input_err_noloc!(
+                "a call of `{}` names a root slot for each captured-owner access",
+                self.name
+            );
+        }
+        accesses
+            .iter()
+            .zip(roots)
+            .map(|(access, root)| {
+                let MirInteriorOrigin { root, path } = self.interior(*root, &access.path)?;
+                Ok(MirCaptureAccess {
+                    root,
+                    path,
+                    access: if access.write {
+                        CaptureAccess::Write
+                    } else {
+                        CaptureAccess::Read
+                    },
+                })
+            })
+            .collect()
+    }
+
     /// The interior origin at `path` below the slot `root`.
     fn interior(&self, root: Value, path: &[PayloadSeg]) -> Result<MirInteriorOrigin> {
         Ok(MirInteriorOrigin {
@@ -1342,7 +1375,7 @@ impl BodyExport<'_> {
                     func: FuncRef(SymbolRef::new(callee.symbol)),
                     raises,
                     args,
-                    capture_accesses: Vec::new(),
+                    capture_accesses: self.capture_accesses(op, &operands.captures)?,
                     param_arg_regs: self.param_args(&gap.param_args, operands.registers)?,
                     receiver: self.optional_type(&gap.receiver)?,
                     instantiated_args: export_ty_args(ctx, params, &callee.arguments)?,
@@ -1364,7 +1397,7 @@ impl BodyExport<'_> {
                     resolved: name_of(&gap.resolved).map(SymbolRef::new),
                     raises,
                     args: self.registers(operands.arguments.into_iter())?,
-                    capture_accesses: Vec::new(),
+                    capture_accesses: self.capture_accesses(op, &operands.captures)?,
                     param_arg_regs: self.param_args(&gap.param_args, operands.registers)?,
                     param_decls: self.param_decls(gap.param_decls)?,
                     instantiated_contract: self.optional_type(&gap.instantiated_contract)?,
@@ -1405,7 +1438,7 @@ impl BodyExport<'_> {
                     args: self.registers(operands.arguments.into_iter())?,
                     recv_writes: gap.recv_writes,
                     receiver_convention: gap.receiver_convention.export()?,
-                    capture_accesses: Vec::new(),
+                    capture_accesses: self.capture_accesses(op, &operands.captures)?,
                     param_arg_regs: self.param_args(&gap.param_args, operands.registers)?,
                     param_decls: self.param_decls(gap.param_decls)?,
                     instantiated_args: export_ty_args(ctx, params, &gap.instantiated_args)?,
@@ -1445,7 +1478,7 @@ impl BodyExport<'_> {
                     args: self.registers(operands.arguments.into_iter())?,
                     recv_writes: gap.recv_writes,
                     receiver_convention: gap.receiver_convention.export()?,
-                    capture_accesses: Vec::new(),
+                    capture_accesses: self.capture_accesses(op, &operands.captures)?,
                     param_arg_regs: self.param_args(&gap.param_args, operands.registers)?,
                     param_decls: self.param_decls(gap.param_decls)?,
                     instantiated_args: export_ty_args(ctx, params, &gap.instantiated_args)?,

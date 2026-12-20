@@ -3134,7 +3134,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`kgen.call_param`), naming the requirement it calls by
   `kgen::call::GetWitnessAttr` (`kgen.get_witness`, typed by the
   requirement's `!kgen.generator`, which `lit::traits::requirement_declaration`
-  signs), and `mojito::call::CallMethodOp` (`mojito.call_method`); `kgen::call::CallOpInterface` is upstream's
+  signs), and `mojito::call::CallMethodOp` (`mojito.call_method`), any
+  of the four carrying `mojito::call::CapturesAttr` (`mojito_captures`,
+  `mojito::call::{captures, set_captures}`) when it records
+  captured-owner accesses, each root slot a trailing operand
+  (`CallOperands::captures`); `kgen::call::CallOpInterface` is upstream's
   `KGEN_CallOpInterface`, `kgen::call::RaiseEdgeInterface` splits a
   call's operands (`CallOperands`) and ports MIR's `verify_error_region`,
   and `kgen::call::verify_symbol_uses`, which `round_trip` runs after the

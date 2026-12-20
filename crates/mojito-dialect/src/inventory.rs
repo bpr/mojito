@@ -258,6 +258,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
             "kgen::call::tests::a_result_read_before_the_error_region_is_refused",
             "kgen::call::tests::a_callee_unlike_its_generator_is_refused",
             "kgen::call::tests::a_callee_the_module_neither_defines_nor_links_is_refused",
+            "mojito::call::tests::a_malformed_captures_is_refused",
         ],
     },
     DialectOp {

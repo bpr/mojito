@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A call that records the accesses a closure it calls makes to the owners
+  it captures now crosses into the dialects and back exactly before
+  `lower-memory`, where the import refused it. The accesses ride on the
+  call op as the `mojito_captures` gap, each root slot a trailing operand
+  as `mojito.loans_establish` names its slots, since upstream's
+  `CheckLifetimes` reads them from the closure's `captureOrigins`. A
+  malformed-op test covers it. No program compiles differently (R3366).
+
 - A scalar's truthiness test, before `lower-lit`, now crosses into the
   dialects and back exactly, as the `mojito.scalar_truth` gap: upstream
   inlines the operand's `__bool__` where it calls it, and that body

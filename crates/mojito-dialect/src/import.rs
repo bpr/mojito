@@ -142,7 +142,7 @@ use mojito_mir::mir::{
 };
 use mojito_types::ct::ScalarConversion;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
-use mojito_types::origin::CallableEnvironment;
+use mojito_types::origin::{CallableEnvironment, CaptureAccess};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, SimdDtype, SimdWidth, TransferSet, Ty, TyKind, kgen_simd_slots};
 
@@ -190,8 +190,9 @@ use crate::location::{Locate, arguments_location, op_location, own_location};
 use crate::lowering_detail::{Placement, PlacementFor};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{
-    CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
-    OptionalConvention, PayloadResultAdapter, import_param_args, import_spread, optional_name,
+    CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, CapturesAttr, MethodCallAttr,
+    OptionalBound, OptionalConvention, PayloadCaptureAccess, PayloadResultAdapter,
+    import_param_args, import_spread, optional_name, set_captures,
 };
 use crate::mojito::constant::{LiteralMaterializeOp, SourceSitesAttr, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
@@ -1389,16 +1390,34 @@ impl BodyImport<'_, '_> {
         Ok(value)
     }
 
-    /// Refuse a call recording captured-owner accesses, which neither
-    /// `lit_lowered_mir`'s own bodies nor the concrete program's hold.
-    fn refuse_captures(&self, accesses: &[MirCaptureAccess]) -> Result<()> {
+    /// The root slots of a call's captured-owner `accesses` and the
+    /// attribute recording them, when there are any.
+    fn captures(
+        &self,
+        ctx: &Context,
+        accesses: &[MirCaptureAccess],
+    ) -> Result<(Vec<Value>, Option<CapturesAttr>)> {
         if accesses.is_empty() {
-            return Ok(());
+            return Ok((Vec::new(), None));
         }
-        input_err_noloc!(
-            "`{}` holds a call recording captured-owner accesses, which no finished body holds",
-            self.name
-        )
+        let roots = accesses
+            .iter()
+            .map(|access| self.slot(access.root))
+            .collect::<Result<_>>()?;
+        let accesses = accesses
+            .iter()
+            .map(|access| {
+                Ok(PayloadCaptureAccess {
+                    path: access
+                        .path
+                        .iter()
+                        .map(|segment| PayloadSeg::import(ctx, segment))
+                        .collect::<Result<_>>()?,
+                    write: access.access == CaptureAccess::Write,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok((roots, Some(CapturesAttr { accesses })))
     }
 
     /// The location of a block whose arguments define `regs`, or of an op
@@ -3019,7 +3038,7 @@ fn import_call(
     body: &mut BodyImport<'_, '_>,
     instruction: &MirInstr,
 ) -> Result<Ptr<Operation>> {
-    let (op, results) = match instruction {
+    let (op, results, captures) = match instruction {
         MirInstr::Call {
             dest,
             func,
@@ -3032,7 +3051,7 @@ fn import_call(
             spread,
             result,
         } => {
-            body.refuse_captures(capture_accesses)?;
+            let (roots, captures) = body.captures(ctx, capture_accesses)?;
             let callee = FuncSymbolAttr {
                 symbol: func.0.as_str().to_string(),
                 arguments: import_ty_args(ctx, instantiated_args)?,
@@ -3052,8 +3071,9 @@ fn import_call(
             if let Some(slot) = result {
                 operands.insert(operands.len() - registers.len(), body.operand(*slot)?);
             }
+            operands.extend(roots);
             let op = CallOp::new(ctx, callee, gap, operands, types).get_operation();
-            (op, results)
+            (op, results, captures)
         }
         MirInstr::CallIndirect {
             dest,
@@ -3068,7 +3088,7 @@ fn import_call(
             instantiated_args,
             spread,
         } => {
-            body.refuse_captures(capture_accesses)?;
+            let (roots, captures) = body.captures(ctx, capture_accesses)?;
             let (param_args, registers) = import_param_args(ctx, param_arg_regs)?;
             let gap = CallIndirectAttr {
                 resolved: optional_name(resolved.as_deref()),
@@ -3078,7 +3098,7 @@ fn import_call(
                 spread: import_spread(*spread)?,
                 param_args,
             };
-            let (operands, types, results) = body.call_values(
+            let (mut operands, types, results) = body.call_values(
                 ctx,
                 &[*callee],
                 args,
@@ -3086,8 +3106,9 @@ fn import_call(
                 &registers,
                 Some(*dest),
             )?;
+            operands.extend(roots);
             let op = CallIndirectOp::new(ctx, gap, operands, types).get_operation();
-            (op, results)
+            (op, results, captures)
         }
         MirInstr::CallParam {
             dest,
@@ -3105,7 +3126,7 @@ fn import_call(
             instantiated_args,
             spread,
         } => {
-            body.refuse_captures(capture_accesses)?;
+            let (roots, captures) = body.captures(ctx, capture_accesses)?;
             if let Some(reference) = reference_result {
                 let expected = Ty::new(TyKind::Ref((**reference).clone()));
                 if body.function.reg_types.get(&dest.0) != Some(&expected) {
@@ -3135,7 +3156,7 @@ fn import_call(
                 spread: import_spread(*spread)?,
                 param_args,
             };
-            let (operands, types, results) = body.call_values(
+            let (mut operands, types, results) = body.call_values(
                 ctx,
                 recv.as_slice(),
                 args,
@@ -3143,8 +3164,9 @@ fn import_call(
                 &registers,
                 Some(*dest),
             )?;
+            operands.extend(roots);
             let op = CallParamOp::new(ctx, witness, gap, operands, types).get_operation();
-            (op, results)
+            (op, results, captures)
         }
         MirInstr::MethodCall {
             dest,
@@ -3164,7 +3186,7 @@ fn import_call(
             spread,
             refined_bound,
         } => {
-            body.refuse_captures(capture_accesses)?;
+            let (roots, captures) = body.captures(ctx, capture_accesses)?;
             if let Some(reference) = reference_result {
                 let expected = Ty::new(TyKind::Ref((**reference).clone()));
                 if body.function.reg_types.get(&dest.0) != Some(&expected) {
@@ -3189,7 +3211,7 @@ fn import_call(
                 refined_bound: OptionalBound::import(refined_bound.as_deref()),
                 param_args,
             };
-            let (operands, types, results) = body.call_values(
+            let (mut operands, types, results) = body.call_values(
                 ctx,
                 &[*recv],
                 args,
@@ -3197,11 +3219,15 @@ fn import_call(
                 &registers,
                 Some(*dest),
             )?;
+            operands.extend(roots);
             let op = CallMethodOp::new(ctx, gap, operands, types).get_operation();
-            (op, results)
+            (op, results, captures)
         }
         other => return input_err_noloc!("{}", body.refusal(other)),
     };
+    if let Some(captures) = captures {
+        set_captures(ctx, op, captures);
+    }
     define_results(ctx, body, op, &results)
 }
 

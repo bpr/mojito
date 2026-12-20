@@ -132,7 +132,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Trait declarations | R3078 (landed 2026-12-11) | `lit.trait_decl` and its bodiless `lit.fn` requirements (§Trait declarations). |
 | Region ops | R3049 (landed 2026-12-11) | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, `lit.try`, and their terminators, with upstream's control-flow interfaces and verifier (§Region ops). |
 | Edge types | R3082 (landed 2026-12-11) | The one `if` whose result type its arms did not yield (`sliced`): the checker now types a compile-time position's borrow of a compile-time binding as compile-time memory, the origin its application carries, so every region edge meets the identity check. |
-| Calls | R3052 (landed 2026-12-11), R3087 (landed 2026-12-14), R3117 (landed 2026-12-14) | `kgen.call`, `kgen.call_indirect`, `kgen.call_param` over a `#kgen.get_witness` (an initializer's with no receiver), and the `mojito.call_method` gap, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
+| Calls | R3052 (landed 2026-12-11), R3087 (landed 2026-12-14), R3117 (landed 2026-12-14), R3366 (landed 2026-12-20) | `kgen.call`, `kgen.call_indirect`, `kgen.call_param` over a `#kgen.get_witness` (an initializer's with no receiver), and the `mojito.call_method` gap, before `lower-memory` with the `mojito_captures` gap of a call's captured-owner accesses, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
 | Constants | R3053 (landed 2026-12-11) | `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`, and the `mojito.store_to_mem` and `mojito.literal_materialize` gaps, with `#interp.uninitmem` and the constant-form gap (§Constants). |
 | Memory | R3054 (landed 2026-12-11), R3119 (landed 2026-12-14), R3200 (landed 2026-12-16), R3201 (landed 2026-12-16) | `pop.stack_allocation`, its `pop.stack_alloc.lifetime.start` and `.end` markers, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `pop.global_constant`, `pop.variant.bitcast`, `pop.variant.discr_gep`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` and `mojito.variant_tag` gaps, each declaring its core row's effects (§Memory). |
 | Variant values | R3202 (landed 2026-12-16) | `kgen.variant.create`, `kgen.variant.is`, and `kgen.variant.get`, and the `mojito.variant_take` and `mojito.variant_copy` gaps and the `mojito_constructor` key, so a concrete body's tagged-union values cross (§Variant values). |
@@ -426,6 +426,7 @@ MIR form.
 | `mojito_tuple_make` (`TupleMakeAttr`) on `kgen.struct.create` | `kgen.struct.create` | `tuple.make`: `lower_expr/expr_call.rs` (`__RuntimeTuple(a, b)`), which no fixture or library body spells | none |
 | `mojito.ref_make` | the place's reference, its `lit.ref.immut`, or its `lit.ref.upcast`, typed from the variable's own origin | `ref.make`: `lower_stmt.rs`, `calls.rs`, `call_operands.rs`, and the rest of MIR lowering wherever a place is passed or bound by reference. Before `lower-memory` only; 16,172 in every 5th `assets/ok` fixture | R3364 |
 | `mojito.loans_establish`, its `mojito_loans` (`LoansAttr`) | none: `CheckLifetimes` derives a reference's loans from its origin | `loans.establish`: `lower_stmt.rs`, where a reference or a reference-bearing aggregate is bound. Before drop elaboration only | R3271 |
+| `mojito_captures` (`CapturesAttr`) on a call op | none: `CheckLifetimes` reads a closure's accesses from its `captureOrigins` | a call's `capture_accesses`: `facts.rs::call_capture_accesses`, from the checker's recorded accesses of a capturing closure's call. Before `lower-memory` only | R3271 |
 | `mojito.interiors_invalidate`, its `mojito_invalidate` (`InvalidateAttr`) | none: `CheckLifetimes` ends an interior origin's generation itself | `interiors.invalidate`: `calls.rs`, after a call that may mutate storage owning interior origins. Before drop elaboration only | R3272 |
 | `mojito.variant_tag` | `kgen.struct.gep` of the storage's `tag` field and `pop.load`: upstream's `enum` storage is `__UnionStorage` beside an explicit `__EnumTag[n]` | `variant.tag`, an `enum` storage's `get_discriminant()`: `lower_expr/variant_op.rs`. 0 in own bodies; in concrete bodies, 21 in 1 (`io_error_kind.mojo`, `std.io`'s `IOErrorKind`) | R1408 |
 | `mojito.variant_take` | a `pop.load` through `pop.variant.bitcast` of the storage's memory, `_DefaultVariantStorage`'s payload read | `variant.take`, `Variant.unwrap`'s storage take: `lower_expr/variant_op.rs`, `by_type_drops.rs`. In concrete bodies, 5 in 2 (`variant_owning_api.mojo`, `variant_deinit_with_linear_payload.mojo`) | R3206 |
@@ -1462,7 +1463,8 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
   address when the call raises, where upstream passes the callee's
   `__error__`; and the result slot's address when a `kgen.call` returns
   `None` from a callee taking a `byref_result` input, where upstream
-  passes the callee's `out` argument. A call's compile-time arguments are attributes alone, as
+  passes the callee's `out` argument; then the root slot of each
+  captured-owner access the call records, in its order (R3366). A call's compile-time arguments are attributes alone, as
   `kgen.call`'s are: each call op refuses a `param_args` entry that holds
   a run-time register (`verify_attribute_arguments`).
 - **Results.** The raise flag first when the call raises, then the
@@ -1489,8 +1491,15 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
   receiver slot: its result is the initializer's `out self`, and its
   operands are the initializer's arguments, `copy=`'s source for
   `Copyable`'s `__init__(out self, *, copy: Self)` (R3117).
-- **Import refuses** a call that reads a captured owner (`closure.make`
-  lowers those first), a raise edge whose slot is a variable
+- **`mojito_captures`** (`CapturesAttr`, R3366) rides on any of the
+  four ops when the call records the accesses a closure it calls makes
+  to the owners it captures (MIR's `capture_accesses`, which the loan
+  analysis checks before `lower-memory` clears them). Each access holds
+  its origin path below its root slot and whether it writes, and its
+  root slot is a trailing operand, as `mojito.loans_establish` names its
+  slots. Upstream has no counterpart: `CheckLifetimes` reads the
+  closure's `captureOrigins`.
+- **Import refuses** a raise edge whose slot is a variable
   (`lower-memory`'s input) or not a pointer to its error type, a callee
   no declaration declares, a witness of a requirement its trait does
   not declare, and a method or witness call whose reference result is
@@ -1499,7 +1508,7 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
 Each op's verifier is upstream's where upstream has one, with MIR's
 structure (`crates/mojito-mir/src/mir/verify/calls.rs`), and each op
 requires its gap attribute. Each rule has a malformed-op test in
-`kgen/call/tests.rs`:
+`kgen/call/tests.rs`, CA1 and CA2 in `mojito/call/tests.rs`:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -1521,6 +1530,8 @@ requires its gap attribute. Each rule has a malformed-op test in
 | P3 | `kgen.call_param` | a copy-reference adapter sits only on a value-yielding `__next__` |
 | P4 | `kgen.call_param` | a call taking no receiver calls an `__init__` witness |
 | S1 | each | the spread position is an argument the call passes |
+| CA1 | each | a `mojito_captures` records at least one access |
+| CA2 | each | each captured-owner access's root operand is a slot |
 
 `mir::verify` keeps what MIR's types decide: operand binding against the
 callee's parameters, by-address arguments, `types_compatible`,

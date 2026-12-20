@@ -13,15 +13,22 @@
 //! `call.param` do. What MIR keeps as `call.method` (a `def(...)` bound's
 //! `__call__`, and a call of a dispatch symbol no bound declares) the
 //! dialect carries as `mojito.call_method`.
+//!
+//! [`CapturesAttr`] rides on any of the four when the call records the
+//! accesses a closure it calls makes to the owners it captures, which
+//! MIR's loan analysis checks and upstream's `CheckLifetimes` reads from
+//! the closure's `captureOrigins`; each access's root slot trails the
+//! call's operands.
 
 use pliron::builtin::op_interfaces::NRegionsInterface;
 use pliron::common_traits::Verify;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
     pliron_attr, pliron_op,
 };
 use pliron::op::Op;
+use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
@@ -38,6 +45,7 @@ use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::{ParamKey, export_key, import_key};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::GeneratorType;
+use crate::lit::origin::PayloadSeg;
 use crate::lit::types::RefType;
 use crate::types::{ExportContext, PayloadTyArg, read};
 
@@ -61,6 +69,53 @@ pliron::dict_key!(
     ATTR_KEY_MOJITO_METHOD_CALL,
     "mojito_method_call"
 );
+pliron::dict_key!(
+    /// The key of a call's [`CapturesAttr`].
+    ATTR_KEY_MOJITO_CAPTURES,
+    "mojito_captures"
+);
+
+/// `mojito.captures<[access, …]>`: a call's captured-owner accesses.
+///
+/// They are the accesses the call makes, through the closure it calls, to
+/// the owners that closure captures, in order. Each access's root slot is
+/// one of the call's trailing operands ([`crate::kgen::call`]).
+#[pliron_attr(
+    name = "mojito.captures",
+    format = "`<[` vec($accesses, CharSpace(`,`)) `]>`",
+    verifier = "succ"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct CapturesAttr {
+    pub accesses: Vec<PayloadCaptureAccess>,
+}
+
+/// One captured-owner access (MIR's `MirCaptureAccess`): its origin path
+/// below its root slot, and whether it writes.
+#[format("`<[` vec($path, CharSpace(`,`)) `], ` $write `>`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct PayloadCaptureAccess {
+    pub path: Vec<PayloadSeg>,
+    pub write: bool,
+}
+
+/// The captured-owner accesses the call `op` records, if any.
+pub fn captures(ctx: &Context, op: Ptr<Operation>) -> Option<CapturesAttr> {
+    op.deref(ctx)
+        .attributes
+        .get::<CapturesAttr>(&ATTR_KEY_MOJITO_CAPTURES)
+        .cloned()
+}
+
+/// Record `captures` on the call `op`, whose trailing operands are their
+/// root slots.
+pub fn set_captures(ctx: &Context, op: Ptr<Operation>, captures: CapturesAttr) {
+    op.deref_mut(ctx)
+        .attributes
+        .set(ATTR_KEY_MOJITO_CAPTURES.clone(), captures);
+}
 
 /// `mojito.call<receiver, spread, [param_args]>`: what a `kgen.call`
 /// keeps beyond its callee and operands.
@@ -481,3 +536,6 @@ pub fn name_of(name: &OptionalName) -> Option<String> {
         OptionalName::Some(name) => Some(name.clone()),
     }
 }
+
+#[cfg(test)]
+mod tests;

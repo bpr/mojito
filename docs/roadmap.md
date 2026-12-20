@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3369**.
+Next free ID: **R3370**.
 
 ## Ordered Work
 
@@ -1243,24 +1243,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3366 A call recording captured-owner accesses has no dialect
-  form**
-
-  A call of a closure records the accesses it makes to each owner the
-  closure captures (`MirCaptureAccess`: a root slot, an origin path, and
-  the access), which the loan analysis checks, and the import refuses
-  every such call (`BodyImport::refuse_captures`). Upstream's
-  `CheckLifetimes` reads them from the closure's `captureOrigins`.
-  - Probe: 68 pre-drop bodies of the whole `assets/ok` corpus, one of
-    every 25th fixture (`callable_bound_function_value_address.mojo`'s
-    `main`; `always_inline_nodebug_nested_calls.mojo`'s `counted`).
-  - Lever: carry the accesses as a `mojito` gap attribute on the call op,
-    each root slot an operand as `mojito.loans_establish` names its slots
-    (`crates/mojito-dialect/src/mojito/loan.rs`), with a malformed-op test.
-  - Found while landing R3265 (2026-12-20).
-  - Depends on R3264.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3367 A `_ =` discard of a reference result keeps a slot with no
   type**
@@ -5336,6 +5318,24 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `for x in items: moved.append(x^)` over a borrowed `List[String]`
     reports "does not designate a value with an origin" at the pin.
   - Found while landing R2931 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3369 Nested overloaded calls through a scalar operator check in
+  time exponential in their depth again**
+
+  R2218 made `f(f(…f(1) + 1…) + 1)` over four `def f` overloads check in
+  time linear in its depth, as upstream emits each operand once, but each
+  level now costs about 2.4 times the one before, so
+  `assets/ok/nested_overloaded_operator_folds.mojo` takes 2.5 minutes to
+  `check` in release, where `docs/features.md` promises about a second.
+  - Probe: `mojito check` of `print(f(f(…f(1) + 1…) + 1))` at depths 7 to
+    10 takes 0.30, 0.64, 1.57, and 3.79 seconds in release.
+  - Probe: each of the fixture's three nests alone (`+ 1`, unary `-`,
+    and `2.0 *`) takes 15 seconds or more.
+  - Lever: bisect from R2218's commit (`148df7eed`) for the change that
+    types or folds an operand more than once.
+  - Found while landing R3366 (2026-12-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

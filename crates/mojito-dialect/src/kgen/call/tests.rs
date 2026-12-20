@@ -1047,8 +1047,10 @@ fn a_callee_the_module_neither_defines_nor_links_is_refused() {
     );
 }
 
+/// A captured-owner access names its root slot, which a body that keeps
+/// no slots has none of.
 #[test]
-fn a_capture_access_is_refused() {
+fn a_capture_access_of_a_body_keeping_no_slots_is_refused() {
     let mut program = plain();
     if let MirInstr::Call {
         capture_accesses, ..
@@ -1060,7 +1062,7 @@ fn a_capture_access_is_refused() {
             access: CaptureAccess::Read,
         });
     }
-    refused(&program, "captured-owner accesses");
+    refused(&program, "names slot $0, which it does not keep");
 }
 
 #[test]

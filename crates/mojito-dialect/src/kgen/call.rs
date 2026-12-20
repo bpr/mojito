@@ -17,7 +17,10 @@
 //! - the result slot's address when a `kgen.call` returns `None` from a
 //!   callee whose signature takes a `byref_result` input
 //!   ([`crate::kgen::decl::passes_byref_result`]), where upstream passes
-//!   the callee's `out` argument.
+//!   the callee's `out` argument;
+//! - the root slot of each captured-owner access the call records
+//!   ([`CapturesAttr`]), in its order, as `mojito.loans_establish` names
+//!   its slots ([`crate::mojito::loan`]).
 //!
 //! A call's compile-time arguments are attributes alone, its callee's
 //! ([`verify_attribute_arguments`]).
@@ -70,9 +73,11 @@ use crate::mojito::ATTR_KEY_MOJITO_DECLARATION;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::call::{
     ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_INDIRECT, ATTR_KEY_MOJITO_CALL_PARAM, CallAttr,
-    CallIndirectAttr, CallParamAttr, PayloadParamArg, PayloadResultAdapter, spread_position,
+    CallIndirectAttr, CallParamAttr, CapturesAttr, PayloadParamArg, PayloadResultAdapter, captures,
+    set_captures, spread_position,
 };
 use crate::mojito::constant::SourceSitesAttr;
+use crate::mojito::slot::is_slot;
 use crate::types::{ExportContext, export_type};
 use crate::types::{PayloadTyArg, read};
 
@@ -123,6 +128,8 @@ pub struct CallOperands {
     pub result_slot: Option<Value>,
     /// The compile-time arguments' run-time registers.
     pub registers: Vec<Value>,
+    /// The root slot of each captured-owner access.
+    pub captures: Vec<Value>,
 }
 
 /// Upstream's `KGEN_CallOpInterface`: a call of a callee symbol with its
@@ -156,6 +163,12 @@ pub trait RaiseEdgeInterface {
     /// op lacks the gap attribute that says.
     fn trailing_registers(&self, ctx: &Context) -> Option<usize>;
 
+    /// How many captured-owner root slots trail the compile-time
+    /// registers: one per access the op's [`CapturesAttr`] records.
+    fn trailing_captures(&self, ctx: &Context) -> usize {
+        captures(ctx, self.get_operation()).map_or(0, |captures| captures.accesses.len())
+    }
+
     /// How many values the op returns after its raise flag.
     fn value_results(&self) -> usize {
         1
@@ -177,7 +190,9 @@ pub trait RaiseEdgeInterface {
         let op = self.get_operation().deref(ctx);
         let operands: Vec<Value> = op.operands().collect();
         let leading = self.leading_operands(ctx);
-        let trailing = self.trailing_registers(ctx)?;
+        let registers = self.trailing_registers(ctx)?;
+        let captured = self.trailing_captures(ctx);
+        let trailing = registers + captured;
         let result = self.passes_result_slot(ctx);
         let fixed = leading + usize::from(raising) + usize::from(result) + trailing;
         if operands.len() < fixed {
@@ -185,12 +200,14 @@ pub trait RaiseEdgeInterface {
         }
         let arguments_end = operands.len() - trailing - usize::from(result) - usize::from(raising);
         let result_at = arguments_end + usize::from(raising);
+        let captures_at = operands.len() - captured;
         Some(CallOperands {
             leading: (leading == 1).then(|| operands[0]),
             arguments: operands[leading..arguments_end].to_vec(),
             error_slot: raising.then(|| operands[arguments_end]),
             result_slot: result.then(|| operands[result_at]),
-            registers: operands[operands.len() - trailing..].to_vec(),
+            registers: operands[captures_at - registers..captures_at].to_vec(),
+            captures: operands[captures_at..].to_vec(),
         })
     }
 
@@ -447,6 +464,9 @@ impl CallIndirectOp {
         let call = CallOp::new(ctx, callee, gap, arguments, types);
         let made = call.get_operation();
         made.deref_mut(ctx).set_loc(loc);
+        if let Some(captures) = captures(ctx, op) {
+            set_captures(ctx, made, captures);
+        }
         SourceSitesAttr::pass_call_site(ctx, op, made);
         made.insert_before(ctx, op);
         for (index, result) in results.iter().enumerate() {
@@ -916,12 +936,14 @@ fn verify_raise_edge(ctx: &Context, op: &dyn Op) -> Result<()> {
     let Some(operands) = edge.call_operands(ctx) else {
         return verify_err!(
             op.loc(ctx),
-            "`{name}` has {} operands, too few for its {} leading, {trailing} compile-time register, and {} error slot operands",
+            "`{name}` has {} operands, too few for its {} leading, {trailing} compile-time register, {} error slot, and {} captured root operands",
             operation.deref(ctx).get_num_operands(),
             edge.leading_operands(ctx),
-            results - values
+            results - values,
+            edge.trailing_captures(ctx)
         );
     };
+    verify_captures(ctx, op, &name, &operands.captures)?;
     let (Some(flag), Some(slot)) = (edge.raise_flag(ctx), operands.error_slot) else {
         return Ok(());
     };
@@ -968,6 +990,27 @@ fn verify_raise_edge(ctx: &Context, op: &dyn Op) -> Result<()> {
                 "a result of raising `{name}` is read before the error region decides it is defined"
             );
         }
+    }
+    Ok(())
+}
+
+/// CA1 and CA2: a call's [`CapturesAttr`] records an access, and each
+/// access's root operand is a slot.
+fn verify_captures(ctx: &Context, op: &dyn Op, name: &str, roots: &[Value]) -> Result<()> {
+    let Some(CapturesAttr { accesses }) = captures(ctx, op.get_operation()) else {
+        return Ok(());
+    };
+    if accesses.is_empty() {
+        return verify_err!(
+            op.loc(ctx),
+            "`{name}` carries `mojito_captures` only when it records a captured-owner access"
+        );
+    }
+    if roots.iter().any(|root| !is_slot(ctx, *root)) {
+        return verify_err!(
+            op.loc(ctx),
+            "`{name}` names each captured owner's root by a slot"
+        );
     }
     Ok(())
 }
