@@ -149,6 +149,7 @@ pub fn identify_unused_parameters(
         declaration: &declaration,
         callees,
         types,
+        destroy_indexes: &HashSet::new(),
     };
     let mut values = ValueTypes {
         ctx,

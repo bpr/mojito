@@ -660,6 +660,7 @@ fn retarget_calls(
         declaration,
         callees,
         types,
+        destroy_indexes: &HashSet::new(),
     };
     body.erase_forward_chains(&mut view)?;
     let dropped = apply_exits(ctx, &view);

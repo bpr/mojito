@@ -1243,41 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3356 The dialects' rewrite of a call to a `_REMOVED_ARG` clone
-  keeps a value MIR's rewrite erases**
-
-  Slice W2.4b of `docs/pliron-backend-pivot-plan.md`.
-  - After the dialects' `remove-unused-params` rewrites a call to a clone
-    (`retarget_calls`), the caller keeps one of two values MIR's
-    `rewrite_removed_argument_calls` erased:
-    - its own error-slot allocation (`pop.stack_allocation` of `*Error`),
-      which MIR's function still names as `error_slot: %rN` with no
-      allocation left;
-    - a destroy's index constant before a `call.param` of `Deinitable`'s
-      witness, in `comptime_if_arm_destroy_joins`' `constant`.
-  - These are the two values R3347 and R3142 made the dialects' view keep
-    as read.
-  - Lever: first decide whether MIR's `argument_forwards_view(…,
-    Operands::Retarget, …)` is wrong to erase what its own census counts
-    as read. If it is, fix MIR's rewrite; otherwise make `retarget_calls`'
-    erasure MIR's. Check too whether rewriting every callee in one view,
-    as MIR does, changes the result.
-  - Probe: the W2.4 probe the pivot plan describes finds 37 generators in
-    34 fixtures differing at index 0 with the package read, such as
-    `always_inline_nodebug_calls`' `main`,
-    `raise_exit_destroys_live_values`' `leaves_try_body` and
-    `handler_reads_outer`, and `try_region_drop_timing`'s `regions`.
-  - Probe: the same cause reaches a program generator's own clone rewrite
-    (`clone_generator`), with no package read, in 5 of those fixtures:
-    `method_unused_argument_instances`, `method_unused_receiver`,
-    `template_def_slice_stringify`,
-    `trait_default_beside_unsatisfying_method`, and
-    `unused_argument_nested_variadic_instances`, each `main`.
-  - Done when that probe finds every generator matching at all four
-    `remove-unused-params` indices, with and without the package.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3357 A bound `kgen.param_constant` typed by a symbolic array fails
   the verifier**
 
@@ -14778,9 +14743,11 @@ follow-ups the landed producer stages filed come last.
     copies it. The second lever erases it from both, as upstream's
     `concretizeCallee` folds the witness straight into the call.
   - Probe: the dialects' `inline-parametric` mints the same dead index
-    before each closed destroy witness call of an instance, and its sweep
-    keeps it as MIR's destroy does (`lifecycle_calls::is_destroy_index`);
-    the lever deletes both.
+    before each closed destroy witness call of an instance, and only its
+    own sweep keeps the indexes that run minted, as MIR's destroy reads
+    its index until the splice's lifecycles are lowered
+    (`lifecycle_calls::is_destroy_index` and
+    `forward_view::Body::destroy_indexes`); the lever deletes both.
   - Lever: lower the discard as `pointer.take` into a discarded owned
     register, which drop elaboration ends with a `drop.reg`.
   - Lever: write the other producers as the destructor's call or the

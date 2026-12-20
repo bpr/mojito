@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' `remove-unused-params` and `inline-parametric` now erase a
+  function's unread error-slot allocation, in a body with no error
+  return, and a destroy's dead index constant, as MIR's passes do: only
+  the index constants a splice's own binding minted stay until its
+  lifecycles are lowered. No program compiles differently (R3356).
+
 - The dialects' sweep of a caller after an `inline-parametric` splice now
   drops an unread `hlcf.if` or `hlcf.loop` result even when no exit
   carries it, as MIR's sweep and upstream's `RemoveUnusedLoopResults` do,

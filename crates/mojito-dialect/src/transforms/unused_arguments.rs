@@ -31,6 +31,8 @@
 //! through its accessor or setter, holds no op here: the import refuses
 //! it.
 
+use std::collections::HashSet;
+
 use pliron::context::{Context, Ptr};
 use pliron::input_err;
 use pliron::operation::Operation;
@@ -99,6 +101,7 @@ pub fn identify_unused_arguments<'a>(
         declaration: &declaration,
         callees,
         types,
+        destroy_indexes: &HashSet::new(),
     };
     let mut recursive = body.self_forwarded_arguments(&arguments);
     loop {

@@ -2831,9 +2831,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `dialect_census::*`, against `analysis::unread_parameters_through_calls`);
   the private `forward_view::{Body, View}` are the view of a body both
   censuses read once each call passes nothing for its callee's removals,
-  with MIR's `erase_forward_chains` erasures, and `forward_view::erase_unread`
-  applies those erasures to a whole function, as MIR's
-  `erase_removed_operands` sweeps a caller after a splice;
+  with MIR's `erase_forward_chains` erasures (a function's own error slot
+  read only when a `lit.error_return` stands in its body, as MIR counts it
+  once per error return), and `forward_view::erase_unread` applies those
+  erasures to a whole function, as MIR's `erase_removed_operands` sweeps a
+  caller after a splice, keeping the destroy indexes `Body::destroy_indexes`
+  names;
   `callees::ProgramGraph` is the call graph both call-graph passes over
   generators walk, MIR's `CallGraphWalk` (the module's function ops by row,
   the rows a pass follows, and `bottom_up`'s walk);
@@ -2902,8 +2905,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `import::import_instructions` and located by
   `location::locate_imported`); each closed destroy witness call
   (`lifecycle_calls::destroy_witness`) given its index constant
-  (`lifecycle_calls::fold_destroy_witness`, kept by the sweep as
-  `lifecycle_calls::is_destroy_index`); `fold_parameter_constant` and
+  (`lifecycle_calls::fold_destroy_witness`; the sweep keeps those the run
+  minted, picked by `lifecycle_calls::is_destroy_index`, as MIR's
+  transient destroy reads them); `fold_parameter_constant` and
   `closed_comptime_condition`; each witness lookup folded by
   `mojito_mir::mir::instantiation::fold_witness_at` and its op made again
   through `import::import_instructions`; then `forget_spelled_bound` and

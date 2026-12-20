@@ -71,7 +71,7 @@
 //! splices its own run made, and erased when the run ends. A package body
 //! is still finished by MIR's package seam.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::ops::ModuleOp;
@@ -118,6 +118,7 @@ use crate::transforms::inlining_utils::{
     FreshContext, InlinedScope, Instance, Splicing, inline_region, record_lowered_callees,
 };
 use crate::transforms::instantiation::{Instanced, instance, remake};
+use crate::transforms::lifecycle_calls::is_destroy_index;
 use crate::transforms::method_calls::{call_resolved_method, method_as_call};
 use crate::transforms::simplify_cf::fold_inlined_scopes;
 use crate::transforms::spliced_lifecycles::name_spliced_lifecycles;
@@ -302,10 +303,12 @@ impl<'a> Walk<'a> {
             return Ok(false);
         }
         let mut next = Some(self.registers(ctx, row));
+        let before = nested_ops(ctx, function);
         // A held address is recorded at its root among the conversions the
         // caller holds before the run, as MIR's `CallerBody` reads them.
-        let conversions = nested_ops(ctx, function)
-            .into_iter()
+        let conversions = before
+            .iter()
+            .copied()
             .filter(|op| is_pointer_conversion(ctx, *op))
             .map(|op| (op.deref(ctx).get_result(0), op.deref(ctx).get_operand(0)))
             .collect();
@@ -329,11 +332,22 @@ impl<'a> Walk<'a> {
                 "`{PASS_NAME}` splices into `{name}`, which no declaration declares"
             );
         };
+        // Only the destroy indexes this run minted are read until the
+        // splices' lifecycles are lowered, as MIR's folded destroys read
+        // theirs; one the caller held before is dead.
+        let before: HashSet<Ptr<Operation>> = before.into_iter().collect();
+        let mut destroy_indexes = HashSet::new();
+        for op in nested_ops(ctx, function) {
+            if !before.contains(&op) && is_destroy_index(ctx, self.types.params(), op)? {
+                destroy_indexes.insert(op);
+            }
+        }
         erase_unread(
             ctx,
             (&name, function),
             declaration,
             (&self.callees, &self.types),
+            &destroy_indexes,
         )?;
         // MIR's record reads the program's own callees alone at the
         // program seam (`Callees::unit_removals`).

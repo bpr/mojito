@@ -1,0 +1,91 @@
+  functions: [
+      fn {
+        name: ignores,
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r3],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 39, end: 40, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 39, end: 40, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 39, end: 40, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        removed_args: [$v0],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r4, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
+              pop.store { value: %r3, pointer: %r4 },
+              const { dest: %r0, value: int_literal(1), loc: loc { file: file0, start: 39, end: 40 } },
+              literal.materialize { dest: %r1, value: %r0, target: kgen_simd { dtype: int, width: 1 }, loc: loc { file: file0, start: 39, end: 40 } },
+              struct.create { dest: %r2, fields: [%r1], loc: loc { file: file0, start: 39, end: 40 } }
+            ],
+            terminator: return { value: present(%r2) }
+          }
+        ]
+      },
+      fn {
+        name: caller,
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        error_slot: %r4,
+        register_types: [reg_type { reg: %r3, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 82, end: 92, origin: absent }) }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              call { dest: %r3, func: "ignores$REMOVED$ARG", raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 82, end: 92 } }
+            ],
+            terminator: return { value: present(%r3) }
+          }
+        ]
+      },
+      fn {
+        name: main,
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        error_slot: %r3,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Bool }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Error, arguments: [] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 122, end: 130, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 122, end: 130, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r2, loc: loc { file: file0, start: 122, end: 130 } },
+              pop.stack_allocation { dest: %r3, loc: loc { file: file0, start: 122, end: 130 } },
+              call { dest: %r0, func: caller, raises: present(raises { type: struct_type { name: Error, arguments: [] }, flag: %r1, error: %r3 }), args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 122, end: 130 } },
+              if { results: [], condition: %r1, then: [bb0 { instructions: [], terminator: error_return {} }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }], loc: loc { file: file0, start: 122, end: 130 } },
+              pop.stack_alloc.lifetime.start { values: [%r2], loc: loc { file: file0, start: 122, end: 130 } },
+              pop.store { value: %r0, pointer: %r2, loc: loc { file: file0, start: 122, end: 130 } },
+              pop.stack_alloc.lifetime.end { values: [%r2], loc: loc { file: file0, start: 122, end: 130 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: "ignores$REMOVED$ARG",
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: Int }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 39, end: 40, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 39, end: 40, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 39, end: 40, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int_literal(1), loc: loc { file: file0, start: 39, end: 40 } },
+              literal.materialize { dest: %r1, value: %r0, target: kgen_simd { dtype: int, width: 1 }, loc: loc { file: file0, start: 39, end: 40 } },
+              struct.create { dest: %r2, fields: [%r1], loc: loc { file: file0, start: 39, end: 40 } }
+            ],
+            terminator: return { value: present(%r2) }
+          }
+        ]
+      }
+  ]

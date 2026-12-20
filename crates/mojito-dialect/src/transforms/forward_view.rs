@@ -25,7 +25,7 @@ use crate::hlcf::ops::{BreakOp, IfOp, LoopOp, YieldOp};
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalNumber;
 use crate::kgen::variant::VariantCreateOp;
-use crate::lit::ops::TryOp;
+use crate::lit::ops::{ErrorReturnOp, TryOp};
 use crate::lit::pointer::RefToPointerOp;
 use crate::mojito::call::{CallMethodOp, name_of};
 use crate::mojito::lifecycle::{ValueCopyOp, ValueMoveOp};
@@ -39,7 +39,6 @@ use crate::pop::memory::{
 };
 use crate::rewriter::{error_slots, nested_ops, remove_operands, remove_results};
 use crate::transforms::callees::Callees;
-use crate::transforms::lifecycle_calls::is_destroy_index;
 use crate::transforms::trivial_types::TrivialTypes;
 use mojito_mir::mir::{
     MirFunctionDeclaration, has_no_destructor, operator_method, passes_receiver,
@@ -53,7 +52,8 @@ use mojito_mir::mir::{
 /// nothing), as MIR's `erase_removed_operands` sweeps a caller after a
 /// splice before elaboration: the compile-time arguments of a spliced call
 /// are attributes at the pin, so what computed only their values goes
-/// with the call. Returns whether it erased one.
+/// with the call. `destroy_indexes` are the index constants a destroy still
+/// reads ([`Body::destroy_indexes`]). Returns whether it erased one.
 ///
 /// # Errors
 ///
@@ -63,6 +63,7 @@ pub fn erase_unread(
     (symbol, function): (&str, Ptr<Operation>),
     declaration: &MirFunctionDeclaration,
     (callees, types): (&Callees, &TrivialTypes),
+    destroy_indexes: &HashSet<Ptr<Operation>>,
 ) -> Result<bool> {
     let ops = nested_ops(ctx, function);
     let mut view = View::default();
@@ -74,6 +75,7 @@ pub fn erase_unread(
         declaration,
         callees,
         types,
+        destroy_indexes,
     }
     .erase_forward_chains(&mut view)?;
     if view.dead.is_empty() && view.dropped.is_empty() && view.unread_results.is_empty() {
@@ -175,6 +177,12 @@ pub struct Body<'b> {
     pub declaration: &'b MirFunctionDeclaration,
     pub callees: &'b Callees,
     pub types: &'b TrivialTypes,
+    /// The index constants a destroy reads: those an inliner's run minted
+    /// for the destroys its binding folded
+    /// ([`crate::transforms::lifecycle_calls::is_destroy_index`]), which
+    /// MIR's transient `pointer.destroy` reads until the splice's
+    /// lifecycles are lowered. Outside that window nothing reads one.
+    pub destroy_indexes: &'b HashSet<Ptr<Operation>>,
 }
 
 impl Body<'_> {
@@ -205,12 +213,19 @@ impl Body<'_> {
     /// yielded values or its breaks' carried ones with it, and goes with
     /// none when no exit carries it, as from a loop no `break` leaves: MIR's
     /// `prune_unread_results` and upstream's `RemoveUnusedLoopResults` drop
-    /// an unread result whatever its exits are. An error slot,
-    /// the function's own or a `lit.try`'s, reads its allocation, as MIR
-    /// counts a function's error register and a `try`'s as read.
+    /// an unread result whatever its exits are. A `lit.try`'s error slot
+    /// reads its allocation, as MIR's `try` reads its error register; the
+    /// function's own is read when a `lit.error_return`, which reads it
+    /// without an operand, stands in the body, as MIR's
+    /// `function_register_reads` counts it once per error return; and no
+    /// error slot goes by the store-only rule.
     pub fn erase_forward_chains(&self, view: &mut View) -> Result<()> {
         let ctx = self.ctx;
         let slots = error_slots(ctx, self.function);
+        let returns_error = self
+            .ops
+            .iter()
+            .any(|&op| Operation::is_op::<ErrorReturnOp>(op, ctx));
         let caught: HashSet<u32> = self
             .ops
             .iter()
@@ -256,12 +271,13 @@ impl Body<'_> {
                 if Operation::is_op::<StackAllocationOp>(op, ctx) {
                     let address = op.deref(ctx).get_result(0);
                     let register = value_register(ctx, address).ok();
-                    if register.is_some_and(|register| {
-                        caught.contains(&register) || slots.contains(&register)
-                    }) {
+                    let slot = register.is_some_and(|register| slots.contains(&register));
+                    if (returns_error && slot)
+                        || register.is_some_and(|register| caught.contains(&register))
+                    {
                         continue;
                     }
-                    if let Some(stores) = view.stores_alone(ctx, address) {
+                    if !slot && let Some(stores) = view.stores_alone(ctx, address) {
                         view.dead.insert(op);
                         view.dead.extend(stores);
                         for using in address.uses(ctx) {
@@ -407,11 +423,11 @@ impl Body<'_> {
     /// trivially dead but a move or a variant's construction or copy, a
     /// built-in operator over values with no destructor, which a division's
     /// trap does not keep, and a copy that is its value's bits
-    /// ([`TrivialTypes::copy_is_identity`]). A destroy's index, which MIR's
-    /// destroy reads, is not ([`is_destroy_index`]).
+    /// ([`TrivialTypes::copy_is_identity`]). A destroy's index the view
+    /// holds ([`Self::destroy_indexes`]), which MIR's destroy reads, is not.
     fn erasable(&self, op: Ptr<Operation>) -> Result<bool> {
         let ctx = self.ctx;
-        if is_destroy_index(ctx, self.types.params(), op)? {
+        if self.destroy_indexes.contains(&op) {
             return Ok(false);
         }
         // A copy runs the `__copyinit__` its instance's type decides, which

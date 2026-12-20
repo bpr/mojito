@@ -159,9 +159,12 @@ pub fn fold_destroy_witness(
 /// Whether `op` is the index constant [`fold_destroy_witness`] minted for
 /// the destroy witness call at a closed type right after it.
 ///
-/// It is the `Int` 0 MIR's folded `pointer.destroy` reads as its index,
-/// which keeps it as long as the destroy stands, and which stays once the
-/// destroy is lowered (R3142).
+/// It is the `Int` 0 MIR's folded `pointer.destroy` reads as its index
+/// between the inliner's binding and `name_spliced_lifecycles`, so only
+/// the inliner's sweep, over the constants its own run minted, counts it
+/// as read. Outside that window nothing reads it, as MIR's `call.param`
+/// reads none, and the constant left once the destroy is lowered is dead
+/// (R3142).
 ///
 /// # Errors
 ///
