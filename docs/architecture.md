@@ -8914,7 +8914,9 @@ runs the two copies in order, numbering the type phase's registers after
 the op phase's, and no pipeline calls it yet: it lowers a body's slots
 and places, each place's steps a chain of GEPs, offsets, variant
 bitcasts, and rebinds from its slot's address as MIR's `place_address`
-computes it, and refuses one holding a reference (R3269). The op phase erases the lifetime-only
+computes it, its references, reference bindings, and error slots as
+MIR's phase lowers them, so every drop-elaborated body MIR's phase lowers
+lowers on the dialects to the same text (R3269). The op phase erases the lifetime-only
 markers, as upstream's `LowerLIT` erases the LIT
 ownership ops after `CheckLifetimes`: every `lifetime.keep_alive`
 (upstream's `lit.ownership.use`), every `loans.establish`, and every

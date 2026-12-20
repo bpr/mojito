@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `lower-lit`'s memory phase on the dialects now lowers references,
+  reference bindings, places reached through a binding or a by-address
+  parameter, and error slots that are variables, and ends a slot's
+  lifetime after a call consuming it as its `deinit` receiver, as MIR's
+  phase does. Every drop-elaborated body of the corpus now exports to the
+  text MIR's phase makes, so no body is refused; moving the import behind
+  drop elaboration is its own step (R3269, R3371).
 - `lower-lit`'s memory phase on the dialects now lowers a place's steps
   as upstream's `LowerLIT` lowers `lit.ref.struct.ger`: from its slot's
   address, each field, element, payload, and rebind becomes a GEP, an

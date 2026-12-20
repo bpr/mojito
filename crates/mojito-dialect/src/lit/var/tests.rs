@@ -215,6 +215,52 @@ pub fn every_form() -> MirProgram {
     )
 }
 
+/// `f() raises`, whose error slot is its slot `$err` (`v0`), of type
+/// `slot`, which a raising call writes.
+pub fn raising_into_its_slot(slot: Ty) -> MirProgram {
+    let instrs = raise_into(0, MirTerm::ErrorReturn);
+    let mut program = with_raising_callee(slot, instrs);
+    program.functions[0].1.error_slot = Some(ErrorSlot::Var(0));
+    let f = &mut program.declarations.functions[0];
+    f.raises = true;
+    f.error_ty = Some(Ty::error());
+    program
+}
+
+/// `f()` catching a raising call's error in its `try`'s handler, whose
+/// error slot is the slot `$err` (`v0`).
+pub fn catching_into_a_slot() -> MirProgram {
+    let label = TryLabel(0);
+    let mut instrs = raise_into(
+        0,
+        MirTerm::TryRaise {
+            label,
+            handler: 0,
+            values: Vec::new(),
+        },
+    );
+    let int = instrs.remove(0);
+    let try_op = MirInstr::Try {
+        label,
+        results: Vec::new(),
+        body: Box::new(MirBlock {
+            instrs: mojito_mir::mir::unlocated(instrs),
+            term: MirTerm::TryYield(Vec::new()),
+        }),
+        handlers: vec![MirHandler {
+            error: Some(ErrorSlot::Var(0)),
+            args: Vec::new(),
+            block: MirBlock {
+                instrs: Vec::new(),
+                term: MirTerm::TryYield(Vec::new()),
+            },
+        }],
+        else_args: Vec::new(),
+        orelse: None,
+    };
+    with_raising_callee(Ty::error(), vec![int, try_op])
+}
+
 fn reference() -> Ty {
     Ty::new(TyKind::Ref(RefTy {
         referent: Ty::int(),
@@ -278,52 +324,6 @@ fn with_raising_callee(slot: Ty, instrs: Vec<MirInstr>) -> MirProgram {
     h.error_ty = Some(Ty::error());
     program.declarations.functions.push(h);
     program
-}
-
-/// `f() raises`, whose error slot is its slot `$err` (`v0`), of type
-/// `slot`, which a raising call writes.
-fn raising_into_its_slot(slot: Ty) -> MirProgram {
-    let instrs = raise_into(0, MirTerm::ErrorReturn);
-    let mut program = with_raising_callee(slot, instrs);
-    program.functions[0].1.error_slot = Some(ErrorSlot::Var(0));
-    let f = &mut program.declarations.functions[0];
-    f.raises = true;
-    f.error_ty = Some(Ty::error());
-    program
-}
-
-/// `f()` catching a raising call's error in its `try`'s handler, whose
-/// error slot is the slot `$err` (`v0`).
-fn catching_into_a_slot() -> MirProgram {
-    let label = TryLabel(0);
-    let mut instrs = raise_into(
-        0,
-        MirTerm::TryRaise {
-            label,
-            handler: 0,
-            values: Vec::new(),
-        },
-    );
-    let int = instrs.remove(0);
-    let try_op = MirInstr::Try {
-        label,
-        results: Vec::new(),
-        body: Box::new(MirBlock {
-            instrs: mojito_mir::mir::unlocated(instrs),
-            term: MirTerm::TryYield(Vec::new()),
-        }),
-        handlers: vec![MirHandler {
-            error: Some(ErrorSlot::Var(0)),
-            args: Vec::new(),
-            block: MirBlock {
-                instrs: Vec::new(),
-                term: MirTerm::TryYield(Vec::new()),
-            },
-        }],
-        else_args: Vec::new(),
-        orelse: None,
-    };
-    with_raising_callee(Ty::error(), vec![int, try_op])
 }
 
 /// The export refusal of `module`, which must hold `expected`.

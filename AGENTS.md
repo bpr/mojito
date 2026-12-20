@@ -218,6 +218,12 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
   land until something outside Mojito happens, such as a Pliron release,
   carries a `Waits on` bullet instead, which keeps it out of the loop's
   work order (the roadmap's **Entry Style** section).
+- Size every track so one loop run (`scripts/claude_loop.py --track T`)
+  lands it in a day: a plan files at most eight entries in a track. A plan
+  with more slices files one track per stage, or per part of a stage
+  (`waist-w4a`, `waist-w4b`), the first entry of each depending on the
+  last of the track before it. A session's splits and follow-ups stay in
+  their entry's track only when that entry depends on them.
 - Write `docs/roadmap.md` entries for a human reader: one problem per
   checkbox, its first sentence stating the issue (or that it is not to be
   fixed, and why), then short bullets — never a semicolon-chained paragraph.

@@ -478,6 +478,77 @@ pub fn scalar_form(ctx: &Context, op: Ptr<Operation>) -> Option<ScalarForm> {
     Some(compare_form(compare.predicate(ctx)?.export()))
 }
 
+/// The place an access op of the body `name` reaches through
+/// `reference`, carrying `place`: its root slot, which `slot_of` finds by
+/// its reference, and the steps from it.
+///
+/// # Errors
+///
+/// A reference no chain of steps leads to from a slot, or a type that
+/// does not export.
+pub(crate) fn chain_place(
+    ctx: &Context,
+    params: &ExportContext,
+    slot_of: impl Fn(Value) -> Option<u32>,
+    name: &str,
+    reference: Value,
+    place: &PlaceAttr,
+) -> Result<MirPlace> {
+    let mut steps = Vec::new();
+    let mut at = reference;
+    let root = loop {
+        if let Some(slot) = slot_of(at) {
+            break slot;
+        }
+        let shape = || {
+            pliron::input_error_noloc!("a place of `{name}` is reached from a slot by its steps")
+        };
+        let op = at.defining_op().ok_or_else(shape)?;
+        let ty = referent(ctx, at.get_type(ctx)).ok_or_else(shape)?;
+        let step = if let Some(ger) = Operation::get_op::<RefStructGerOp>(op, ctx) {
+            match ger.element(ctx).ok_or_else(shape)? {
+                GerElement::Field(name) => Proj::Field(name),
+                GerElement::Index(GepIndex::Known(index)) => Proj::ConstIndex(index as usize),
+                GerElement::Index(GepIndex::Expr(expr)) => {
+                    Proj::FieldAt(export_param(ctx, params, &expr)?)
+                }
+            }
+        } else if let Some(project) = Operation::get_op::<RefProjectOp>(op, ctx) {
+            match project.step(ctx).ok_or_else(shape)? {
+                PayloadProject::Index => {
+                    let index = op.deref(ctx).get_operand(1);
+                    Proj::Index(Reg(value_register(ctx, index)?))
+                }
+                PayloadProject::Variant => {
+                    let alternative = gep_index(ctx, op).ok_or_else(shape)?;
+                    Proj::Variant(alternative.export(ctx, params)?)
+                }
+                PayloadProject::Rebind => Proj::Rebind,
+            }
+        } else {
+            return Err(shape());
+        };
+        steps.push((step, export_type(ctx, params, ty)?));
+        at = op.deref(ctx).get_operand(0);
+    };
+    let optional = |ty: &OptionalType| match ty {
+        OptionalType::Some(ty) => export_type(ctx, params, *ty).map(Some),
+        OptionalType::Absent => Ok(None),
+    };
+    let (proj, projection_tys) = steps.into_iter().rev().unzip();
+    Ok(MirPlace {
+        root,
+        root_ty: optional(&place.root_ty)?,
+        proj,
+        projection_tys,
+        ty: optional(&place.ty)?,
+        through: match place.through {
+            OptionalNumber::Some(slot) => Some(slot),
+            OptionalNumber::Absent => None,
+        },
+    })
+}
+
 /// The compile-time parameter a `mojito.body` names by `id`.
 pub(crate) fn param_id(id: &PayloadParamId) -> ParamId {
     ParamId {
@@ -879,59 +950,14 @@ impl BodyExport<'_> {
     /// The place an access op reaches through `reference`, carrying
     /// `place`: its root slot and the steps from it.
     fn place(&self, reference: Value, place: &PlaceAttr) -> Result<MirPlace> {
-        let ctx = self.ctx;
-        let mut steps = Vec::new();
-        let mut at = reference;
-        let root = loop {
-            if let Some(slot) = self.slots.get(&at) {
-                break *slot;
-            }
-            let shape = || {
-                pliron::input_error_noloc!(
-                    "a place of `{}` is reached from a slot by its steps",
-                    self.name
-                )
-            };
-            let op = at.defining_op().ok_or_else(shape)?;
-            let ty = referent(ctx, at.get_type(ctx)).ok_or_else(shape)?;
-            let step = if let Some(ger) = Operation::get_op::<RefStructGerOp>(op, ctx) {
-                match ger.element(ctx).ok_or_else(shape)? {
-                    GerElement::Field(name) => Proj::Field(name),
-                    GerElement::Index(GepIndex::Known(index)) => Proj::ConstIndex(index as usize),
-                    GerElement::Index(GepIndex::Expr(expr)) => {
-                        Proj::FieldAt(export_param(ctx, self.params, &expr)?)
-                    }
-                }
-            } else if let Some(project) = Operation::get_op::<RefProjectOp>(op, ctx) {
-                match project.step(ctx).ok_or_else(shape)? {
-                    PayloadProject::Index => {
-                        let index = op.deref(ctx).get_operand(1);
-                        Proj::Index(Reg(value_register(ctx, index)?))
-                    }
-                    PayloadProject::Variant => {
-                        let alternative = gep_index(ctx, op).ok_or_else(shape)?;
-                        Proj::Variant(alternative.export(ctx, self.params)?)
-                    }
-                    PayloadProject::Rebind => Proj::Rebind,
-                }
-            } else {
-                return Err(shape());
-            };
-            steps.push((step, export_type(ctx, self.params, ty)?));
-            at = op.deref(ctx).get_operand(0);
-        };
-        let (proj, projection_tys) = steps.into_iter().rev().unzip();
-        Ok(MirPlace {
-            root,
-            root_ty: self.optional_type(&place.root_ty)?,
-            proj,
-            projection_tys,
-            ty: self.optional_type(&place.ty)?,
-            through: match place.through {
-                OptionalNumber::Some(slot) => Some(slot),
-                OptionalNumber::Absent => None,
-            },
-        })
+        chain_place(
+            self.ctx,
+            self.params,
+            |value| self.slots.get(&value).copied(),
+            self.name,
+            reference,
+            place,
+        )
     }
 
     /// The slot `reference` is.

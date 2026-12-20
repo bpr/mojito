@@ -510,6 +510,21 @@ pub fn spreads_open_pack(elements: &[Ty]) -> bool {
     })
 }
 
+/// Whether a reference binding's projection `recorded` is the place step
+/// `used`.
+#[must_use]
+pub fn projections_agree(recorded: &Proj, used: &Proj) -> bool {
+    match (recorded, used) {
+        (Proj::Field(a), Proj::Field(b)) => a == b,
+        (Proj::Index(_), Proj::Index(_)) => true,
+        (Proj::ConstIndex(a), Proj::ConstIndex(b)) => a == b,
+        (Proj::Variant(a), Proj::Variant(b)) => a.may_equal(b),
+        (Proj::FieldAt(a), Proj::FieldAt(b)) => a == b,
+        (Proj::Rebind, Proj::Rebind) => true,
+        _ => false,
+    }
+}
+
 /// Lower `function`, named `name`, whose callees bind their parameters as
 /// `bindings` records by name. A `parametric` body is one the elaborator
 /// has yet to instantiate.
@@ -2063,20 +2078,6 @@ fn clear_capture_accesses(instruction: &mut MirInstr) {
         }
         | MirInstr::MultiSet { call, .. } => call.capture_accesses.clear(),
         _ => {}
-    }
-}
-
-/// Whether a reference binding's projection `recorded` is the place step
-/// `used`.
-fn projections_agree(recorded: &Proj, used: &Proj) -> bool {
-    match (recorded, used) {
-        (Proj::Field(a), Proj::Field(b)) => a == b,
-        (Proj::Index(_), Proj::Index(_)) => true,
-        (Proj::ConstIndex(a), Proj::ConstIndex(b)) => a == b,
-        (Proj::Variant(a), Proj::Variant(b)) => a.may_equal(b),
-        (Proj::FieldAt(a), Proj::FieldAt(b)) => a == b,
-        (Proj::Rebind, Proj::Rebind) => true,
-        _ => false,
     }
 }
 

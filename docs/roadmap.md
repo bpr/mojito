@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3371**.
+Next free ID: **R3372**.
 
 ## Ordered Work
 
@@ -1227,6 +1227,8 @@ entry names its slice there.
   (`docs/non-goals.md`).
 - W2 moves the passes over generators, W3 ownership and drops, and W4 the
   lowering of the checked program. W5 alone needs a Pliron bytecode.
+- This track holds W1 to W3. W4 is the `waist-w4a` and `waist-w4b` tracks,
+  and W5 the `waist-w5` track, so each loop run lands in a day.
 - A slice ports one pass or construct and moves the import above it, so the
   path stays whole and its object files can be compared with the MIR path's.
   "Unchanged" means byte-identical at `O0` over the session's chosen
@@ -1244,28 +1246,34 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3269 `lower-lit`'s memory phase lowers references and by-address
-  operands on MIR alone**
+- [ ] **R3371 `lower-lit` runs on MIR in the production pipeline, though
+  the dialects' copy lowers every drop-elaborated body**
 
-  Slice W3.6 of `docs/pliron-backend-pivot-plan.md`.
-  - Port the rest of `lower_memory.rs`, and `call_addresses.rs` and
-    `call_operands.rs` (`crates/mojito-mir/src/mir`): references, by-address
-    operands, and error slots.
-  - The dialects' type phase refuses each, naming R3269: `mojito.ref_make`,
-    an access through a reference, a place reached through one, a read
-    through a slot holding an address, a reference binding, a by-address
-    parameter typed as a reference, and an error slot that is a variable.
-  - Done when the `ref_pack_create` case of `tests/mir_passes/lower-lit`
-    matches and the import sits directly behind drop elaboration, with the
-    object files unchanged. The 5 `.error` cases there are inputs MIR's
-    verifier refuses at load, which stay with MIR's reader.
-  - Its oracle run is the first corpus check of R3370's `ConstIndex`,
-    `FieldAt`, `Variant`, and tuple or pack `Index` step lowerings
-    (`transforms/lower_lit_types/places.rs`): the corpus spells them only
-    in bodies holding a reference, which the type phase refuses first, so
-    only hand-built bodies (`transforms::lower_lit_types::tests`) pinned
-    them against MIR.
-  - Depends on R3370 (W3.5b).
+  Slice W3.6b of `docs/pliron-backend-pivot-plan.md`. The import should sit
+  directly behind drop elaboration, as upstream runs `LowerLIT` on `lit` ops.
+  - Program seam: `CompiledProgram::pre_elaborate_generators`
+    (`src/compiler.rs`) imports `lit_lowered_mir` with `import_program`. It
+    should import the drop-elaborated program with
+    `import_parametric_program` and run `dialect::transforms::lower_lit`
+    before `run_pipeline`.
+  - The pipeline-off path (`MOJITO_PRE_ELABORATION=0`, `elaborated_mir`'s
+    clone) needs the import, `lower_lit`, and the export too.
+  - `lit_lowered_mir`'s other readers (`tests/heavy/round_trip.rs`,
+    `tests/dialect_test.rs`, `examples/`) would read the dialects' output.
+  - Package seam: `finish_package_drops`
+    (`crates/mojito-analysis/src/analysis/passes.rs`) would insert drops
+    only, and `finish_package_body`
+    (`crates/mojito-dialect/src/transforms/pre_elaboration.rs`) would import
+    with the parametric shadow and lower at `from == 0` only. A
+    `_REMOVED_ARG` clone is already lowered.
+  - Probe: `PackageBodies::callees` (the cycle walk's edges) would read a
+    body before `lower-lit`. Show `package_successors` answers the same over
+    std.
+  - Probe: the parametric import's refusals now reach the
+    `assets/runtime_error` fixtures, which no round trip covered.
+  - Done when the object files are byte-identical at `O0` on a fixture
+    sample (a `backend-pliron` build), as W2.5 and W2.5b checked.
+  - Depends on R3269 (W3.6, the port this moves into the pipeline).
   - Model: Fable, Planned.
 
 - [ ] **R3270 The check of initialization and moves walks MIR**
@@ -1337,8 +1345,19 @@ track.
     delete the crate.
   - Update the crate list in `AGENTS.md` and `docs/architecture.md`.
   - Done when nothing analyzes MIR and the whole ownership corpus agrees.
-  - Depends on R3269 (W3.6), R3272 (W3.9), R3274 (W3.11), R3367.
+  - Depends on R3269 (W3.6), R3371 (W3.6b), R3272 (W3.9), R3274 (W3.11),
+    R3367.
   - Model: Opus, Not Planned.
+
+### Move The Waist: Lower The Checked Program To `lit`, Part 1
+
+Track: `waist-w4a`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, its first half: the
+dialects stop depending on MIR, and statements, control flow, assignments,
+expressions, accesses, and constructions lower from the checked program to
+`lit`. The `waist` track's intro holds the stage's rules. The stage is split
+into two tracks so each loop run lands in a day.
 
 - [ ] **R3276 The dialects depend on MIR, so the lowering of the checked
   program cannot build them without it**
@@ -1419,6 +1438,15 @@ track.
   - Depends on R3280 (W4.5).
   - Model: Fable, Planned.
 
+### Move The Waist: Lower The Checked Program To `lit`, Part 2
+
+Track: `waist-w4b`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, its second half: calls,
+omitted arguments, and nested functions lower to `lit`, `.mir` artifacts
+end, MIR is retired, and the checked program moves toward upstream's `lit`
+ops. The `waist` track's intro holds the stage's rules.
+
 - [ ] **R3282 Method, trait, and variadic calls lower to MIR, and their ops
   are imported from it**
 
@@ -1493,6 +1521,14 @@ track.
   - Done when the plan is written and its stages are filed.
   - Depends on R3286 (W4.11).
   - Model: Fable, Planned.
+
+### Move The Waist: Packages Hold A `lit.package`
+
+Track: `waist-w5`.
+
+Stage W5 of `docs/pliron-backend-pivot-plan.md`. It waits on the Pliron
+bytecode the maintainer is building for Mojito's needs. The `waist` track's
+intro holds the stage's rules.
 
 - [ ] **R3288 A precompiled package holds checked syntax, where upstream's
   holds its `lit.package` as bytecode**

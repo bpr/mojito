@@ -10,7 +10,11 @@
 //! `pop.variant_bitcast` per alternative's payload, and a `kgen.rebind`
 //! per rebind to another type, the address retyped to each step's
 //! container first. A place reached through a reference, or rooted at a
-//! reference binding, is R3269's, which the phase refuses first.
+//! reference binding, starts from the address the slot holds (its
+//! handle) instead of the slot's own: the caller's storage for a
+//! parameter bound by address, else the handle loaded, and, when a
+//! reference binding binds a reference made of a prefix of the place, past
+//! that prefix.
 
 use pliron::context::{Context, Ptr};
 use pliron::input_err;
@@ -21,7 +25,9 @@ use pliron::result::{Error, Result};
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_mir::mir::{Const, field_index, index_constant, spreads_open_pack};
+use mojito_mir::mir::{
+    Const, MirPlace, field_index, index_constant, projections_agree, spreads_open_pack,
+};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::{FieldIndex, Ty, TyKind, storage_ty};
 
@@ -34,22 +40,26 @@ use crate::kgen::memory::{GepIndex, StructGepOp, gep_index};
 use crate::kgen::param::export_param;
 use crate::lit::var::{GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
 use crate::mojito::aggregate::FieldGetOp;
-use crate::mojito::slot::{PayloadProject, RefProjectOp, carried_place, is_place_step, referent};
-use crate::pop::memory::{ArrayGepOp, LoadOp};
+use crate::mojito::slot::{
+    PayloadProject, RefMakeOp, RefProjectOp, carried_place, is_place_step, referent,
+};
+use crate::pop::memory::{ArrayGepOp, LoadOp, StoreOp};
 use crate::pop::scalar::OffsetOp;
 use crate::pop::variant::VariantBitcastOp;
 use crate::types::import_type;
 
 impl Walk<'_, '_> {
-    /// The address the place `reference` reaches, a `!kgen.pointer`,
-    /// beside the type of the storage there, with the ops computing it put
-    /// before `op`, the access or destroy reading it, and named in MIR's
-    /// order: the root slot's address, then each step's lowering.
+    /// The address the place `reference` reaches, `place` as MIR names it,
+    /// a `!kgen.pointer`, beside the type of the storage there, with the
+    /// ops computing it put before `op`, the access, destroy, or reference
+    /// reading it, and named in MIR's order: the root's address or the
+    /// handle a slot holds, then each step's lowering.
     pub(super) fn place_address(
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
         reference: Value,
+        place: &MirPlace,
     ) -> Result<(Value, Ty)> {
         let mut steps = Vec::new();
         let mut at = reference;
@@ -66,9 +76,8 @@ impl Walk<'_, '_> {
             steps.push(step);
             at = step.deref(ctx).get_operand(0);
         };
-        let mut ty = self.slots[var].storage.0.clone();
-        let mut address = self.address(ctx, op, var)?;
-        for step in steps.into_iter().rev() {
+        let (mut ty, mut address, projected) = self.place_root(ctx, op, var, place)?;
+        for step in steps.into_iter().rev().skip(projected) {
             address = self.pointer_in(ctx, op, address, &ty, None)?;
             let result = step.deref(ctx).get_result(0).get_type(ctx);
             let recorded = referent(ctx, result).map_or_else(
@@ -79,6 +88,91 @@ impl Walk<'_, '_> {
         }
         let address = self.pointer_in(ctx, op, address, &ty, None)?;
         Ok((address, ty))
+    }
+
+    /// Where the steps of `place`, rooted at the slot `root`, start: the
+    /// type there, its address, and how many steps it is past already.
+    fn place_root(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        root: usize,
+        place: &MirPlace,
+    ) -> Result<(Ty, Value, usize)> {
+        let root_ty = self.slots[root].storage.0.clone();
+        let through = place.through.map_or(root, |through| through as usize);
+        let Some(through_slot) = self.slots.get(through) else {
+            return input_err!(
+                op.deref(ctx).loc(),
+                "a place is reached through the slot ${through}, which the body does not keep"
+            );
+        };
+        let through_ty = through_slot.storage.0.clone();
+        let binds_through = through_slot.binds_reference();
+        // A reference binding's place, when the binding's own place
+        // prefixes this one: its handle already addresses that prefix.
+        let recorded = place
+            .through
+            .map(|through| through as usize)
+            .filter(|through| *through != root)
+            .and_then(|through| {
+                let (recorded, ty) = self.bound.get(&through)?;
+                (recorded.root == place.root
+                    && recorded.proj.len() <= place.proj.len()
+                    && recorded
+                        .proj
+                        .iter()
+                        .zip(&place.proj)
+                        .all(|(a, b)| projections_agree(a, b)))
+                .then(|| (ty.clone(), recorded.proj.len()))
+            });
+        if let Some((ty, projected)) = recorded {
+            let handle = self.handle(ctx, op, through, &ty)?;
+            return Ok((ty, handle, projected));
+        }
+        let binds_root = self.slots[root].binds_reference();
+        if place.through.is_none() && !binds_root {
+            let address = self.address(ctx, op, root)?;
+            return Ok((root_ty, address, 0));
+        }
+        // A pointer local read through itself designates its pointee.
+        let designated = match root_ty.kind() {
+            TyKind::Ref(reference) if binds_root => reference.referent.clone(),
+            _ if place.through == Some(place.root) && !self.binds_caller_storage(root) => root_ty
+                .pointer_layout()
+                .map_or_else(|| root_ty.clone(), |(element, _)| element.clone()),
+            _ => root_ty.clone(),
+        };
+        if self.binds_caller_storage(through) {
+            let address = self.address(ctx, op, through)?;
+            return Ok((designated, address, 0));
+        }
+        if through_ty.kind().is_pointer_layout() || binds_through {
+            let handle = self.handle(ctx, op, through, &designated)?;
+            return Ok((designated, handle, 0));
+        }
+        Err(refusal(
+            ctx,
+            op,
+            &format!(" through the non-reference handle `{through_ty}`"),
+        ))
+    }
+
+    /// The address `var`'s storage holds, a reference binding's or a
+    /// pointer's, as a `!kgen.pointer` to `designated`: a `pop.load` of
+    /// it.
+    fn handle(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        var: usize,
+        designated: &Ty,
+    ) -> Result<Value> {
+        let (_, storage) = self.slots[var].storage_ty(ctx)?;
+        let address = self.address(ctx, op, var)?;
+        let load = LoadOp::new(ctx, address, storage).get_operation();
+        let handle = self.define(ctx, op, load);
+        self.pointer_in(ctx, op, handle, designated, None)
     }
 
     /// The address and type `step` reaches from `address`, a
@@ -384,23 +478,36 @@ impl Walk<'_, '_> {
 
     /// Put `made` before `op`, located at it with no span, naming its one
     /// result, which it returns.
-    fn define(&mut self, ctx: &Context, op: Ptr<Operation>, made: Ptr<Operation>) -> Value {
+    pub(super) fn define(
+        &mut self,
+        ctx: &Context,
+        op: Ptr<Operation>,
+        made: Ptr<Operation>,
+    ) -> Value {
         let value = self.rewriter.define_unspanned(ctx, op, made);
         made.insert_before(ctx, op);
         value
     }
 }
 
-/// `lower-memory`'s refusal of `op`, a place's access or destroy, for
-/// `what`, worded as MIR's: the instruction's mnemonic, then `what`.
+/// `lower-memory`'s refusal of `op`, an access, a destroy, or a
+/// reference, for `what`, worded as MIR's: the instruction's mnemonic,
+/// then `what`.
 pub(super) fn refusal(ctx: &Context, op: Ptr<Operation>, what: &str) -> Error {
-    let mnemonic = if Operation::is_op::<RefLoadOp>(op, ctx) {
-        "place.load"
+    let place = carried_place(ctx, op).is_some();
+    let mnemonic = if Operation::is_op::<RefMakeOp>(op, ctx) {
+        "ref.make"
+    } else if Operation::is_op::<RefLoadOp>(op, ctx) {
+        if place { "place.load" } else { "ref.read" }
     } else if Operation::is_op::<LoadConsumeOp>(op, ctx) {
         "place.move"
     } else if Operation::is_op::<RefStoreOp>(op, ctx) {
-        "place.store"
-    } else if carried_place(ctx, op).is_some() {
+        if place { "place.store" } else { "ref.write" }
+    } else if Operation::is_op::<LoadOp>(op, ctx) {
+        "pop.load"
+    } else if Operation::is_op::<StoreOp>(op, ctx) {
+        "pop.store"
+    } else if place {
         "drop.place"
     } else {
         "drop.var"

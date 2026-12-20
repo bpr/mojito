@@ -7,8 +7,8 @@
 //!
 //! Each `lower-lit` case that expects output also runs as
 //! `<case>::dialect_ops`: its op phase on the dialects, its type phase on
-//! MIR, and the same `<case>.expected`. Each in [`DIALECT_LIT_CASES`]
-//! also runs as `<case>::dialect_lit`: the whole pass on the dialects.
+//! MIR, and the same `<case>.expected`; and as `<case>::dialect_lit`: the
+//! whole pass on the dialects.
 //!
 //! Only the passes that run on MIR are here: drop elaboration and
 //! `lower-lit`. Every pass after `lower-lit` runs on the dialects, and its
@@ -38,17 +38,15 @@ fn main() {
     for (pass, path) in cases {
         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
         if pass == "lower-lit" && !path.with_extension("error").exists() {
-            let path = path.clone();
+            let ops = path.clone();
             trials.push(Trial::test(
                 format!("mir_pass::{pass}::{stem}::dialect_ops"),
-                move || run_dialect_ops_case(&path),
+                move || run_dialect_ops_case(&ops),
             ));
-        }
-        if pass == "lower-lit" && DIALECT_LIT_CASES.contains(&stem.as_str()) {
-            let path = path.clone();
+            let lit = path.clone();
             trials.push(Trial::test(
                 format!("mir_pass::{pass}::{stem}::dialect_lit"),
-                move || run_dialect_lit_case(&path),
+                move || run_dialect_lit_case(&lit),
             ));
         }
         trials.push(Trial::test(
@@ -58,11 +56,6 @@ fn main() {
     }
     libtest_mimic::run(&Arguments::from_args(), trials).exit();
 }
-
-/// The `lower-lit` cases whose whole pass runs on the dialects too: those
-/// holding no reference, which the dialects' type phase does not lower
-/// yet (R3269).
-const DIALECT_LIT_CASES: &[&str] = &["markers_erased", "symbolic_scalar_truth"];
 
 /// Every `<pass>/<case>.mir` under `root`, sorted.
 fn cases(root: &Path) -> Vec<(String, PathBuf)> {

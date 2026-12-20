@@ -138,18 +138,18 @@ pub(crate) fn fold_conversion(
     (!passed).then(|| adaptor.forward(ctx, value)).flatten()
 }
 
-/// Whether `using`, of a value of type `operand`, is a call's operand that
-/// passes the address of the value its parameter takes, as
-/// `mir::call_addresses::addressed_registers_in` reads a MIR call. A receiver, a callee, and an
-/// operand whose parameter the call does not name are when they are
-/// references.
-fn passes_address(
+/// Whether operand `index` of `op`, of type `operand`, is a call's
+/// operand that passes the address of the value its parameter takes, as
+/// `mir::call_addresses::addressed_registers_in` reads a MIR call. A
+/// receiver, a callee, and an operand whose parameter the call does not
+/// name are when they are references.
+pub(crate) fn passes_address_at(
     ctx: &Context,
-    using: &Use<Value>,
+    op: Ptr<Operation>,
+    index: usize,
     operand: &Ty,
     adaptor: &FoldAdaptor<'_>,
 ) -> bool {
-    let op = using.user_op();
     let dynamic = Operation::get_op_dyn(op, ctx);
     if !matches!(operand.kind(), TyKind::Ref(_)) {
         return false;
@@ -157,11 +157,28 @@ fn passes_address(
     let Some(call) = op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()) else {
         return false;
     };
-    using
-        .find_index(ctx)
+    index
         .checked_sub(call.leading_operands(ctx))
         .and_then(|position| parameter_ty(ctx, op, position, adaptor))
         .is_none_or(|parameter| addressed_operand(operand, &parameter).is_some())
+}
+
+/// Whether `using`, of a value of type `operand`, is a call's operand that
+/// passes the address of the value its parameter takes
+/// ([`passes_address_at`]).
+fn passes_address(
+    ctx: &Context,
+    using: &Use<Value>,
+    operand: &Ty,
+    adaptor: &FoldAdaptor<'_>,
+) -> bool {
+    passes_address_at(
+        ctx,
+        using.user_op(),
+        using.find_index(ctx),
+        operand,
+        adaptor,
+    )
 }
 
 /// The type of the parameter argument `position` of the call `op` binds;

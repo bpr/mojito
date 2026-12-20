@@ -40,7 +40,8 @@ and the slices. The roadmap's `lowering` track schedules the slices.
   dialects begin after Mojito's `lower-lit` (step 2's shadow point is
   `elaborated_mir`). Converting `lit` needs a shadow of the drop-elaborated
   program, whose places, slots, and ownership markers no op holds yet. It
-  is stage W3 of step 5 (R3264 to R3269,
+  is stage W3 of step 5 (R3264 to R3269, then R3371, which moves the
+  import behind drop elaboration,
   [`docs/pliron-backend-pivot-plan.md`](../pliron-backend-pivot-plan.md)).
 
 ## Where this stands against the architecture

@@ -135,7 +135,8 @@ mod lower_memory;
 pub use lower_memory::{
     EntryRebinding, entry_parameter_bindings_of, entry_rebinding, field_index, index_constant,
     lower_functions_memory, lower_memory, lower_parametric_function_memory,
-    lower_parametric_functions_memory, pass_result_slots, spill_to_allocation, spreads_open_pack,
+    lower_parametric_functions_memory, pass_result_slots, projections_agree, spill_to_allocation,
+    spreads_open_pack,
 };
 mod lower_stmt;
 mod method_calls;

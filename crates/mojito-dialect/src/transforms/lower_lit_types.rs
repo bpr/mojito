@@ -19,18 +19,30 @@
 //!    use, else at the entry, where a slot the body names nowhere gets none;
 //! 2. each `var.store` is a `pop.store`, after the start of the slot's
 //!    lifetime, and each `var.use` a `pop.load`, the address retyped for a
-//!    borrow held as a reference, or, for a symbolic type or one naming its
-//!    constructor, a `mojito.value_copy` or `mojito.value_move` of the value
-//!    loaded, a move then ending the slot's lifetime; each access of a
-//!    place a `pop.load` or `pop.store` of its address, its steps from the
-//!    slot's address a chain of GEPs, offsets, variant bitcasts, and
-//!    rebinds (`places`), a move of a whole slot ending its lifetime;
-//! 3. each `mojito.destroy` of a slot or a place is nothing, the drop of
+//!    borrow held as a reference or a by-address parameter typed as a
+//!    reference to its value, or, for a symbolic type or one naming its
+//!    constructor, a `mojito.value_copy` or `mojito.value_move` of the
+//!    value loaded, a move then ending the slot's lifetime; each access of
+//!    a place a `pop.load` or `pop.store` of its address, its steps from
+//!    the slot's address, or from the address a slot it is reached through
+//!    holds, a chain of GEPs, offsets, variant bitcasts, and rebinds
+//!    (`places`), a move of a whole slot ending its lifetime;
+//! 3. each `mojito.ref_make` is its place's address retyped as the
+//!    reference, a whole slot holding an address re-borrowing that address,
+//!    and each access through a reference or an address a `pop.load` or
+//!    `pop.store` of it; a reference binding bound to a made reference
+//!    records its place, whose prefix a place reached through the binding
+//!    then starts past;
+//! 4. each `mojito.destroy` of a slot or a place is nothing, the drop of
 //!    the value loaded, or the `mojito.pointer_destroy` of its storage,
 //!    naming the destructor it names, then, for a whole slot, the end of
 //!    its lifetime;
-//! 4. each call's captured-owner accesses are cleared;
-//! 5. the generator then takes its new entry arguments, keeps no slots,
+//! 5. each raise edge writing a slot starts its lifetime and writes its
+//!    address, which each `try` handler and the body name as their error
+//!    slot, and each call consuming a whole slot as its `deinit` receiver
+//!    ends its lifetime after it; each call's captured-owner accesses are
+//!    cleared;
+//! 6. the generator then takes its new entry arguments, keeps no slots,
 //!    its spans name no variable, and each `kgen.call` passes the result
 //!    slot its callee takes.
 //!
@@ -43,10 +55,8 @@
 //! Each value made is named after a fresh register in MIR's minting
 //! order, each load or store reading through an address typed as its
 //! value after everything else its op made, so the module exports to the
-//! MIR phase's text. References, by-address operands, places reached
-//! through a reference, reference bindings, and error slots that are
-//! variables are not lowered yet (R3269): a body holding one is refused by
-//! name.
+//! MIR phase's text. An access MIR's phase cannot address is refused with
+//! MIR's words.
 
 use std::collections::{HashMap, HashSet};
 
@@ -62,43 +72,49 @@ use pliron::input_err;
 use pliron::input_err_noloc;
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::location::Location;
-use pliron::op::{Op, op_impls};
+use pliron::op::{Op, op_cast, op_impls};
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_ast::ast::ArgConvention;
 use mojito_mir::mir::{
-    Const, MirDeclarations, ParameterBinding, addressed_operand, entry_parameter_ty,
-    parameter_bindings_of,
+    Const, MirDeclarations, MirPlace, ParameterBinding, addressed_operand, entry_parameter_ty,
+    parameter_bindings_of, passes_receiver, place_holds_reference,
 };
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
 
-use crate::export::mir_ordered_ops;
+use crate::export::{chain_place, mir_ordered_ops, value_register};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp};
 use crate::import::pointer_conversion;
-use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr};
+use crate::kgen::call::{
+    CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface,
+};
 use crate::kgen::constant::{ParamConstantOp, import_constant};
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature, function_type};
-use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::TryOp;
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
 use crate::location::{uniqued, uniqued_copy, without_origin};
-use crate::mojito::call::{ATTR_KEY_MOJITO_CAPTURES, CallMethodOp, captures, name_of};
+use crate::mojito::call::{
+    ATTR_KEY_MOJITO_CAPTURES, CallMethodOp, OptionalConvention, captures, name_of,
+};
 use crate::mojito::lifecycle::{
     DestroyOp, DropRegOp, PointerDestroyOp, ValueCopyOp, ValueMoveOp, destructor, lowered_generator,
 };
-use crate::mojito::memory::PointerConvertOp;
+use crate::mojito::memory::{PointerConvertOp, passes_address_at};
 use crate::mojito::slot::{
-    ATTR_KEY_MOJITO_SLOTS, PlaceAttr, RefMakeOp, SlotsAttr, VarDeclareOp, VarUseAttr,
+    ATTR_KEY_MOJITO_SLOTS, PayloadVar, PlaceAttr, RefMakeOp, SlotsAttr, VarDeclareOp, VarUseAttr,
     carried_place, is_place_step,
 };
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, PayloadErrorSlot,
     TryErrorSlotsAttr,
 };
+use crate::pop::atomic::is_atomic_access;
 use crate::pop::memory::{
     LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
     StackAllocationOp, StoreOp,
@@ -123,8 +139,8 @@ pub type Bindings = HashMap<String, Vec<ParameterBinding>>;
 ///
 /// # Errors
 ///
-/// A body holding a form the phase does not lower yet, or a type that
-/// does not import or export.
+/// An access MIR's phase cannot address, or a type that does not import
+/// or export.
 pub fn lower_lit_types(
     ctx: &mut Context,
     module: ModuleOp,
@@ -288,9 +304,51 @@ struct Slot {
     /// Whether its storage is an allocation of the body, which marks the
     /// lifetimes of the values it holds.
     marked: bool,
-    /// Whether it holds an address by declaration: a parameter slot typed
-    /// as a reference to the value it declares (MIR's `binds_address`).
-    binds_address: bool,
+    /// What it holds: a value, or an address by declaration.
+    holds: Holds,
+    /// Whether it is a parameter bound by address typed as a reference to
+    /// the value it binds, whose storage is that value's (MIR's
+    /// `aliases_reference`).
+    aliases: bool,
+}
+
+impl Slot {
+    /// Whether it binds a reference: a `ref` parameter or local (MIR's
+    /// `binds_reference`).
+    fn binds_reference(&self) -> bool {
+        self.holds == Holds::Reference
+    }
+
+    /// Whether it holds an address by declaration (MIR's `binds_address`).
+    fn binds_address(&self) -> bool {
+        self.holds != Holds::Value
+    }
+
+    /// The type of the storage its address addresses, and its handle: the
+    /// referent of a by-address parameter typed as a reference to it, else
+    /// its own (MIR's `storage_ty`).
+    fn storage_ty(&self, ctx: &Context) -> Result<(Ty, TypeHandle)> {
+        match self.storage.0.kind() {
+            TyKind::Ref(reference) if self.aliases => {
+                let referent = reference.referent.clone();
+                let handle = import_type(ctx, &referent)?;
+                Ok((referent, handle))
+            }
+            _ => Ok(self.storage.clone()),
+        }
+    }
+}
+
+/// What a slot holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// The value it declares.
+    Value,
+    /// A reference it binds: it is a `ref` parameter or local.
+    Reference,
+    /// The address of the value it declares: it is a parameter slot typed
+    /// as a reference to that value.
+    Address,
 }
 
 /// A region a slot may be allocated at the start of: a `comptime for`
@@ -331,18 +389,31 @@ fn lower_memory(
     let signature = declarations.signature(&symbol);
     for (var, slot) in slots.iter_mut().enumerate().filter(|(_, slot)| slot.param) {
         let storage = slot.storage.0.clone();
-        slot.binds_address = signature
-            .param_ty_with(var, |_| Some(storage.clone()))
-            .is_some_and(|value| addressed_operand(&storage, &value).is_some());
+        if slot.holds == Holds::Value
+            && signature
+                .param_ty_with(var, |_| Some(storage.clone()))
+                .is_some_and(|value| addressed_operand(&storage, &value).is_some())
+        {
+            slot.holds = Holds::Address;
+        }
+        slot.aliases = own.get(var) == Some(&ParameterBinding::Address)
+            && matches!(storage.kind(), TyKind::Ref(_));
     }
-    refuse_unported(ctx, function, &slots, &own)?;
-    let placement = place_slots(ctx, function, &slots);
+    let error_slot = body_error_slot(ctx, function);
+    let placement = place_slots(ctx, function, &slots, error_slot);
     let old_arguments = arguments(ctx, block);
-    bind_slots(ctx, rewriter, block, &mut slots, (&placement, &own))?;
+    bind_slots(
+        ctx,
+        rewriter,
+        block,
+        &mut slots,
+        (&placement, &own, error_slot),
+    )?;
     let mut walk = Walk {
         rewriter,
         types,
         declarations,
+        symbol: &symbol,
         slots: &slots,
         by_value: slots
             .iter()
@@ -350,13 +421,26 @@ fn lower_memory(
             .map(|(var, slot)| (slot.value, var))
             .collect(),
         placement: &placement,
+        own: &own,
+        made: HashMap::new(),
+        bound: HashMap::new(),
+        ends: HashMap::new(),
     };
+    walk.ends = walk.consumed_receivers(ctx, function)?;
     let ordered: Vec<Ptr<Operation>> = mir_ordered_ops(ctx, function)
         .into_iter()
         .filter(|op| !is_place_step(ctx, *op))
         .collect();
     for op in ordered {
         walk.lower(ctx, op)?;
+    }
+    if let Some(var) = error_slot {
+        let address = walk.address(ctx, function, var)?;
+        set_body_error_slot(
+            ctx,
+            function,
+            PayloadErrorSlot::Some(value_register(ctx, address)?),
+        );
     }
     place_scope_allocations(ctx, rewriter, function, &slots, &placement);
     place_prologue(ctx, rewriter, function, block, &slots, &placement);
@@ -382,16 +466,21 @@ fn collect_slots(
         let referent = reference.referent.clone();
         Ok((referent.clone(), import_type(ctx, &referent)?))
     };
-    let slot = |value: Value, name: String, param: bool| -> Result<Slot> {
+    let slot = |value: Value, var: PayloadVar, param: bool| -> Result<Slot> {
         Ok(Slot {
             value,
-            name,
+            name: var.name,
             storage: storage(value)?,
             param,
             address: None,
             allocation: None,
             marked: false,
-            binds_address: false,
+            holds: if var.ref_binding {
+                Holds::Reference
+            } else {
+                Holds::Value
+            },
+            aliases: false,
         })
     };
     let params = function
@@ -400,14 +489,8 @@ fn collect_slots(
         .get::<SlotsAttr>(&ATTR_KEY_MOJITO_SLOTS)
         .map_or_else(Vec::new, |slots| slots.0.clone());
     let mut slots = Vec::new();
-    for (var, argument) in params.iter().zip(arguments(ctx, block)) {
-        if var.ref_binding {
-            return input_err_noloc!(
-                "`lower-lit`'s memory phase does not lower the reference binding `{}` yet (R3269)",
-                var.name
-            );
-        }
-        slots.push(slot(argument, var.name.clone(), true)?);
+    for (var, argument) in params.into_iter().zip(arguments(ctx, block)) {
+        slots.push(slot(argument, var, true)?);
     }
     for op in block.deref(ctx).iter(ctx).collect::<Vec<_>>() {
         let Some(decl) = Operation::get_op::<VarDeclOp>(op, ctx) else {
@@ -419,108 +502,26 @@ fn collect_slots(
                 "a `lit.var_decl` carries its `mojito.var`"
             );
         };
-        if var.0.ref_binding {
-            return input_err!(
-                op.deref(ctx).loc(),
-                "`lower-lit`'s memory phase does not lower the reference binding `{}` yet (R3269)",
-                var.0.name
-            );
-        }
-        slots.push(slot(decl.get_result(ctx), var.0.name, false)?);
+        slots.push(slot(decl.get_result(ctx), var.0, false)?);
     }
     Ok(slots)
 }
 
-/// Refuse a body holding a form the memory phase does not lower yet, by
-/// name and by the entry that ports it (R3269): a reference made of a
-/// place, a read or write through a reference, a
-/// place reached through one, a parameter bound by address typed as a
-/// reference, or an error slot that is a variable (R3269).
-fn refuse_unported(
+/// Where each slot of `function` is allocated, as MIR's `declared_here`
+/// counts its uses ([`slot_uses`]), the body's own error slot,
+/// `error_slot`, once more, enclosed by no scope.
+fn place_slots(
     ctx: &Context,
     function: Ptr<Operation>,
     slots: &[Slot],
-    own: &[ParameterBinding],
-) -> Result<()> {
-    let refusal = |form: &str, entry: &str| {
-        format!("`lower-lit`'s memory phase does not lower {form} yet ({entry})")
-    };
-    for (var, slot) in slots.iter().enumerate() {
-        if slot.param
-            && own.get(var) == Some(&ParameterBinding::Address)
-            && matches!(slot.storage.0.kind(), TyKind::Ref(_))
-        {
-            let form = format!(
-                "the by-address parameter `{}` typed as a reference",
-                slot.name
-            );
-            return input_err_noloc!("{}", refusal(&form, "R3269"));
-        }
-    }
-    let error_slot = function
-        .deref(ctx)
-        .attributes
-        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-        .map(|body| body.error_slot);
-    if matches!(error_slot, Some(PayloadErrorSlot::Var(_))) {
-        return input_err_noloc!("{}", refusal("an error slot that is a variable", "R3269"));
-    }
-    for op in nested_ops(ctx, function) {
-        let place = carried_place(ctx, op);
-        let refused = if Operation::is_op::<RefMakeOp>(op, ctx) {
-            Some(("a reference made of a place", "R3269"))
-        } else if place
-            .as_ref()
-            .is_some_and(|place| matches!(place.through, OptionalNumber::Some(_)))
-        {
-            Some(("a place reached through a reference", "R3269"))
-        } else if is_access(ctx, op) && Access::carried(ctx, op).is_empty() {
-            Some(("an access through a reference", "R3269"))
-        } else if Operation::is_op::<TryOp>(op, ctx)
-            && op
-                .deref(ctx)
-                .attributes
-                .get::<TryErrorSlotsAttr>(&ATTR_KEY_MOJITO_TRY_ERROR_SLOTS)
-                .is_some_and(|slots| {
-                    slots
-                        .0
-                        .iter()
-                        .any(|slot| matches!(slot, PayloadErrorSlot::Var(_)))
-                })
-        {
-            Some(("a handler's error slot that is a variable", "R3269"))
-        } else {
-            None
-        };
-        if let Some((form, entry)) = refused {
-            return input_err!(op.deref(ctx).loc(), "{}", refusal(form, entry));
-        }
-    }
-    Ok(())
-}
-
-/// Whether `op` is a `lit` access op: a `lit.ref_load`, a
-/// `lit.load_consume`, or a `lit.ref_store`.
-fn is_access(ctx: &Context, op: Ptr<Operation>) -> bool {
-    Operation::is_op::<RefLoadOp>(op, ctx)
-        || Operation::is_op::<LoadConsumeOp>(op, ctx)
-        || Operation::is_op::<RefStoreOp>(op, ctx)
-}
-
-/// Where each slot of `function` is allocated, as MIR's `declared_here`
-/// counts its uses: one per operand naming the slot.
-fn place_slots(ctx: &Context, function: Ptr<Operation>, slots: &[Slot]) -> Placement {
+    error_slot: Option<usize>,
+) -> Placement {
     let var_of: HashMap<Value, usize> = slots
         .iter()
         .enumerate()
         .map(|(var, slot)| (slot.value, var))
         .collect();
-    let uses = |op: Ptr<Operation>| -> Vec<usize> {
-        operands(ctx, op)
-            .iter()
-            .filter_map(|operand| var_of.get(operand).copied())
-            .collect()
-    };
+    let uses = |op: Ptr<Operation>| slot_uses(ctx, op, &var_of);
     let mut total: HashMap<usize, usize> = HashMap::new();
     let mut enclosing: HashMap<usize, Vec<Scope>> = HashMap::new();
     let mut declares: HashMap<usize, Vec<Ptr<Operation>>> = HashMap::new();
@@ -549,6 +550,10 @@ fn place_slots(ctx: &Context, function: Ptr<Operation>, slots: &[Slot]) -> Place
                 declares.entry(var).or_default().push(op);
             }
         }
+    }
+    if let Some(var) = error_slot {
+        *total.entry(var).or_default() += 1;
+        enclosing.insert(var, Vec::new());
     }
     let params = slots.iter().filter(|slot| slot.param).count();
     let mut declared = vec![false; slots.len()];
@@ -590,6 +595,95 @@ fn place_slots(ctx: &Context, function: Ptr<Operation>, slots: &[Slot]) -> Place
     }
 }
 
+/// The slots `op` uses, as MIR's census counts an instruction's
+/// (`instruction_slots`, then its raise edge's and handlers' error slots
+/// again): one per operand naming a slot, the slot a place is reached
+/// through, the error slot a raise edge writes once more, and each
+/// variable error slot of a `try`'s handlers twice.
+fn slot_uses(ctx: &Context, op: Ptr<Operation>, var_of: &HashMap<Value, usize>) -> Vec<usize> {
+    let mut used: Vec<usize> = operands(ctx, op)
+        .iter()
+        .filter_map(|operand| var_of.get(operand).copied())
+        .collect();
+    if let Some(PlaceAttr {
+        through: OptionalNumber::Some(through),
+        ..
+    }) = carried_place(ctx, op)
+    {
+        used.push(through as usize);
+    }
+    if let Some(var) = raised_slot(ctx, op).and_then(|(slot, _)| var_of.get(&slot)) {
+        used.push(*var);
+    }
+    for var in handler_slots(ctx, op) {
+        used.extend([var, var]);
+    }
+    used
+}
+
+/// The error slot the raise edge of `op` writes, beside its operand
+/// index; `None` for an op that raises nothing.
+fn raised_slot(ctx: &Context, op: Ptr<Operation>) -> Option<(Value, usize)> {
+    let dynamic = Operation::get_op_dyn(op, ctx);
+    let operands = op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())?.call_operands(ctx)?;
+    let index = usize::from(operands.leading.is_some()) + operands.arguments.len();
+    operands.error_slot.map(|slot| (slot, index))
+}
+
+/// The variable error slots of the handlers of `op`, when it is a `try`.
+fn handler_slots(ctx: &Context, op: Ptr<Operation>) -> Vec<usize> {
+    try_error_slots(ctx, op)
+        .into_iter()
+        .filter_map(|slot| match slot {
+            PayloadErrorSlot::Var(var) => Some(var as usize),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The error slots of the handlers of `op`, when it is a `try`.
+fn try_error_slots(ctx: &Context, op: Ptr<Operation>) -> Vec<PayloadErrorSlot> {
+    if !Operation::is_op::<TryOp>(op, ctx) {
+        return Vec::new();
+    }
+    op.deref(ctx)
+        .attributes
+        .get::<TryErrorSlotsAttr>(&ATTR_KEY_MOJITO_TRY_ERROR_SLOTS)
+        .map_or_else(Vec::new, |slots| slots.0.clone())
+}
+
+/// The body's own error slot, when `function`'s `mojito.body` names a
+/// variable one.
+fn body_error_slot(ctx: &Context, function: Ptr<Operation>) -> Option<usize> {
+    match function
+        .deref(ctx)
+        .attributes
+        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+        .map(|body| body.error_slot)
+    {
+        Some(PayloadErrorSlot::Var(var)) => Some(var as usize),
+        _ => None,
+    }
+}
+
+/// Make `slot` the error slot `function`'s `mojito.body` names.
+fn set_body_error_slot(ctx: &Context, function: Ptr<Operation>, slot: PayloadErrorSlot) {
+    let body = function
+        .deref(ctx)
+        .attributes
+        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+        .cloned();
+    if let Some(body) = body {
+        function.deref_mut(ctx).attributes.set(
+            ATTR_KEY_MOJITO_BODY.clone(),
+            BodyAttr {
+                error_slot: slot,
+                ..body
+            },
+        );
+    }
+}
+
 /// The scopes enclosing `op` in `function`, outermost first: each
 /// `comptime for` body and `comptime if` arm it sits in.
 fn scopes_of(ctx: &Context, function: Ptr<Operation>, op: Ptr<Operation>) -> Vec<Scope> {
@@ -625,16 +719,18 @@ fn scopes_of(ctx: &Context, function: Ptr<Operation>, op: Ptr<Operation>) -> Vec
 /// Give each slot its address, as MIR's `bind_slots` does, naming what it
 /// makes in slot order: a parameter's new entry argument, appended to
 /// `block`, then for one bound by value the allocation it is stored into;
-/// any other slot's allocation, unless the body names it nowhere.
+/// any other slot's allocation, unless the body names it nowhere. Every
+/// allocation but the body's own error slot's, `error_slot`, upstream's
+/// `ByRefError` argument, marks the lifetimes of the values it holds.
 fn bind_slots(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     block: Ptr<BasicBlock>,
     slots: &mut [Slot],
-    (placement, own): (&Placement, &[ParameterBinding]),
+    (placement, own, error_slot): (&Placement, &[ParameterBinding], Option<usize>),
 ) -> Result<()> {
     for (var, slot) in slots.iter_mut().enumerate() {
-        let pointer = import_type(ctx, &kgen_pointer(slot.storage.0.clone()))?;
+        let pointer = import_type(ctx, &kgen_pointer(slot.storage_ty(ctx)?.0))?;
         if slot.param {
             let binding = own.get(var).copied().unwrap_or(ParameterBinding::Value);
             let addresses = matches!(binding, ParameterBinding::Address | ParameterBinding::Out);
@@ -651,7 +747,7 @@ fn bind_slots(
         } else if !placement.named.contains(&var) {
             continue;
         } else {
-            slot.marked = true;
+            slot.marked = error_slot != Some(var);
         }
         let allocation = StackAllocationOp::new(ctx, pointer).get_operation();
         let address = allocation.deref(ctx).get_result(0);
@@ -667,9 +763,22 @@ struct Walk<'w, 'a> {
     rewriter: &'w mut PatternRewriter<'a>,
     types: &'w TrivialTypes,
     declarations: &'w MirDeclarations,
+    /// The body's symbol.
+    symbol: &'w str,
     slots: &'w [Slot],
     by_value: HashMap<Value, usize>,
     placement: &'w Placement,
+    /// How a call binds each of the body's parameters.
+    own: &'w [ParameterBinding],
+    /// The place each `mojito.ref_make` made, by the address standing for
+    /// its reference, and the type it designates.
+    made: HashMap<Value, (MirPlace, Ty)>,
+    /// The place each reference binding binds, by its slot, when it binds
+    /// a made reference.
+    bound: HashMap<usize, (MirPlace, Ty)>,
+    /// The slot each call consuming a whole slot as its `deinit` receiver
+    /// ends ([`Self::consumed_receivers`]).
+    ends: HashMap<Ptr<Operation>, usize>,
 }
 
 impl Walk<'_, '_> {
@@ -690,9 +799,13 @@ impl Walk<'_, '_> {
             Operation::erase(op, ctx);
             return Ok(());
         }
+        self.lower_error_slots(ctx, op)?;
         let before = op.deref(ctx).get_prev();
         if !self.lower_access(ctx, op)? {
             clear_captures(ctx, op);
+            if let Some(&var) = self.ends.get(&op) {
+                self.end_lifetime_after(ctx, op, var)?;
+            }
             return Ok(());
         }
         self.typed_accesses(ctx, op, before)?;
@@ -703,15 +816,21 @@ impl Walk<'_, '_> {
     }
 
     /// Put the lowering of `op` before it, when it is an access or a
-    /// destroy of a slot or a place: whether it was one.
+    /// destroy of a slot or a place, a reference made of a place, or an
+    /// access through an address: whether it was one.
     fn lower_access(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<bool> {
         let access = Access::carried(ctx, op);
+        if Operation::is_op::<RefMakeOp>(op, ctx) {
+            self.lower_ref_make(ctx, op)?;
+            return Ok(true);
+        }
         if Operation::is_op::<RefStoreOp>(op, ctx)
             && matches!(access[..], [Access::Store(_) | Access::Place(_)])
         {
             let value = op.deref(ctx).get_operand(0);
             let address = if matches!(access[..], [Access::Store(_)]) {
                 let var = self.slot_operand(ctx, op, 1)?;
+                self.record_binding(var, value);
                 let address = self.address(ctx, op, var)?;
                 if self.slots[var].marked {
                     let start = StackAllocLifetimeStartOp::new(ctx, vec![address]).get_operation();
@@ -721,7 +840,8 @@ impl Walk<'_, '_> {
                 address
             } else {
                 let reference = op.deref(ctx).get_operand(1);
-                self.place_address(ctx, op, reference)?.0
+                let place = self.mir_place(ctx, op, reference)?;
+                self.place_address(ctx, op, reference, &place)?.0
             };
             let store = StoreOp::new(ctx, value, address).get_operation();
             self.rewriter.locate_at(ctx, op, store);
@@ -740,28 +860,213 @@ impl Walk<'_, '_> {
         }
         if Operation::is_op::<DestroyOp>(op, ctx) {
             let reference = op.deref(ctx).get_operand(0);
-            let whole = self.by_value.get(&reference).copied();
-            let (address, ty) = match whole {
+            let (address, ty, ended) = match self.by_value.get(&reference).copied() {
                 Some(var) if carried_place(ctx, op).is_none() => (
                     self.address(ctx, op, var)?,
-                    self.slots[var].storage.0.clone(),
+                    self.slots[var].storage_ty(ctx)?.0,
+                    Some(var),
                 ),
-                _ => self.place_address(ctx, op, reference)?,
+                _ => {
+                    let place = self.mir_place(ctx, op, reference)?;
+                    let (address, ty) = self.place_address(ctx, op, reference, &place)?;
+                    (address, ty, whole(&place))
+                }
             };
             self.lower_drop(ctx, op, address, &ty, destructor(ctx, op))?;
-            if let Some(var) = whole {
+            if let Some(var) = ended {
                 self.end_lifetime(ctx, op, var)?;
             }
             return Ok(true);
         }
-        if let [Access::Place(place)] = &access[..] {
-            let whole = self.lower_place_load(ctx, op, place)?;
+        if let [Access::Place(_)] = &access[..] {
+            let whole = self.lower_place_load(ctx, op)?;
             if let Some(var) = whole.filter(|_| Operation::is_op::<LoadConsumeOp>(op, ctx)) {
                 self.end_lifetime(ctx, op, var)?;
             }
             return Ok(true);
         }
+        // An atomic access is MIR's `atomic`, which reads its address as
+        // it is.
+        let plain = !is_atomic_access(ctx, op);
+        let load = Operation::is_op::<RefLoadOp>(op, ctx)
+            || (plain && Operation::is_op::<LoadOp>(op, ctx));
+        let store = Operation::is_op::<RefStoreOp>(op, ctx)
+            || (plain && Operation::is_op::<StoreOp>(op, ctx));
+        if access.is_empty() && load {
+            let address = op.deref(ctx).get_operand(0);
+            let pointer = self.accessible(ctx, op, address)?;
+            let result = op.deref(ctx).get_result(0);
+            let made = LoadOp::new(ctx, pointer, result.get_type(ctx)).get_operation();
+            self.replace(ctx, op, result, made);
+            return Ok(true);
+        }
+        if access.is_empty() && store {
+            let value = op.deref(ctx).get_operand(0);
+            let address = op.deref(ctx).get_operand(1);
+            let pointer = self.accessible(ctx, op, address)?;
+            let made = StoreOp::new(ctx, value, pointer).get_operation();
+            self.rewriter.locate_at(ctx, op, made);
+            made.insert_before(ctx, op);
+            return Ok(true);
+        }
         Ok(false)
+    }
+
+    /// A `mojito.ref_make`, MIR's `ref.make`: its place's address retyped
+    /// as the reference, or, for a whole slot holding an address, the
+    /// address it holds, which re-borrows. The place made is recorded by
+    /// the address standing for the reference.
+    fn lower_ref_make(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
+        let reference = op.deref(ctx).get_operand(0);
+        let place = self.mir_place(ctx, op, reference)?;
+        let (address, ty) = self.place_address(ctx, op, reference, &place)?;
+        let (address, designated) = match ty.kind() {
+            TyKind::Ref(held) if self.holds_reference(&place) => {
+                let referent = held.referent.clone();
+                let stored = import_type(ctx, &ty)?;
+                let load = LoadOp::new(ctx, address, stored).get_operation();
+                (self.define(ctx, op, load), referent)
+            }
+            _ => (address, ty),
+        };
+        let result = op.deref(ctx).get_result(0);
+        let dest = self.types.export(ctx, result.get_type(ctx))?;
+        let made = self.retype(ctx, op, address, result, &dest)?;
+        self.made.insert(made, (place, designated));
+        Ok(())
+    }
+
+    /// Record the place the reference binding `var` binds, when `value`,
+    /// stored into it, stands for a made reference (MIR's
+    /// `record_binding`).
+    fn record_binding(&mut self, var: usize, value: Value) {
+        if !self.slots[var].binds_reference() {
+            return;
+        }
+        if let Some(place) = self.made.get(&value).cloned() {
+            self.bound.insert(var, place);
+        }
+    }
+
+    /// Before `op`, a raising call writing an error slot that is a
+    /// variable, start the slot's lifetime when it marks one, and have the
+    /// call write the slot's address; a `try` names each handler's
+    /// variable slot by its address's register.
+    fn lower_error_slots(&self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
+        let handlers = try_error_slots(ctx, op);
+        if handlers
+            .iter()
+            .any(|slot| matches!(slot, PayloadErrorSlot::Var(_)))
+        {
+            let slots = handlers
+                .into_iter()
+                .map(|slot| match slot {
+                    PayloadErrorSlot::Var(var) => {
+                        let address = self.address(ctx, op, var as usize)?;
+                        Ok(PayloadErrorSlot::Some(value_register(ctx, address)?))
+                    }
+                    other => Ok(other),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            op.deref_mut(ctx).attributes.set(
+                ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(),
+                TryErrorSlotsAttr(slots),
+            );
+        }
+        let Some((var, index)) = raised_slot(ctx, op)
+            .and_then(|(slot, index)| Some((*self.by_value.get(&slot)?, index)))
+        else {
+            return Ok(());
+        };
+        let address = self.address(ctx, op, var)?;
+        if self.slots[var].marked {
+            let start = StackAllocLifetimeStartOp::new(ctx, vec![address]).get_operation();
+            self.rewriter.locate_at(ctx, op, start);
+            start.insert_before(ctx, op);
+        }
+        Operation::replace_operand(op, ctx, index, address);
+        Ok(())
+    }
+
+    /// Each call of `function` that consumes a whole slot as its `deinit`
+    /// receiver, MIR's `consumed_receiver`, with that slot: a receiver a
+    /// `mojito.ref_make` makes of the slot, passed by address.
+    fn consumed_receivers(
+        &self,
+        ctx: &Context,
+        function: Ptr<Operation>,
+    ) -> Result<HashMap<Ptr<Operation>, usize>> {
+        let mut ends = HashMap::new();
+        for op in nested_ops(ctx, function) {
+            let Some(receiver) = self.deinit_receiver(ctx, op) else {
+                continue;
+            };
+            let Some(make) = receiver
+                .defining_op()
+                .filter(|make| Operation::is_op::<RefMakeOp>(*make, ctx))
+            else {
+                continue;
+            };
+            if !self.passed_by_address(ctx, receiver)? {
+                continue;
+            }
+            let place = self.mir_place(ctx, make, make.deref(ctx).get_operand(0))?;
+            if let Some(var) = whole(&place) {
+                ends.insert(op, var);
+            }
+        }
+        Ok(ends)
+    }
+
+    /// The `deinit` receiver `op` passes, upstream's `DeinitMem` operand:
+    /// a `mojito.call_method`'s or `kgen.call_param`'s receiver when its
+    /// callee's receiver convention is `deinit`, or the first argument of
+    /// a `kgen.call` of a function its declaration says takes a `deinit`
+    /// receiver.
+    fn deinit_receiver(&self, ctx: &Context, op: Ptr<Operation>) -> Option<Value> {
+        let deinit = |convention: &OptionalConvention| {
+            matches!(convention.export(), Ok(Some(ArgConvention::Deinit)))
+        };
+        let receiver = || op.deref(ctx).operands().next();
+        if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
+            return call
+                .gap(ctx)
+                .filter(|gap| deinit(&gap.receiver_convention))
+                .and_then(|_| receiver());
+        }
+        if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
+            return call
+                .gap(ctx)
+                .filter(|gap| gap.receiver && deinit(&gap.receiver_convention))
+                .and_then(|_| receiver());
+        }
+        let call = Operation::get_op::<CallOp>(op, ctx)?;
+        let declaration = self.declarations.function(&call.callee(ctx)?.symbol)?;
+        (passes_receiver(declaration)
+            && declaration.receiver_convention == Some(ArgConvention::Deinit))
+        .then(|| call.arguments(ctx).first().copied())
+        .flatten()
+    }
+
+    /// Whether the calls reading `value` pass it by address, as MIR's
+    /// `addressed_registers_in` reads its register: some call reads it,
+    /// and each passes the address of the value its parameter takes.
+    fn passed_by_address(&self, ctx: &Context, value: Value) -> Result<bool> {
+        let ty = self.types.export(ctx, value.get_type(ctx))?;
+        let mut called = false;
+        for using in value.uses(ctx) {
+            let op = using.user_op();
+            let dynamic = Operation::get_op_dyn(op, ctx);
+            if op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()).is_none() {
+                continue;
+            }
+            called = true;
+            let index = using.find_index(ctx);
+            if !passes_address_at(ctx, op, index, &ty, &self.rewriter.adaptor) {
+                return Ok(false);
+            }
+        }
+        Ok(called)
     }
 
     /// Bitcast the address of each `pop.load` and `pop.store` made for
@@ -813,7 +1118,8 @@ impl Walk<'_, '_> {
     /// `mojito.value_move` of the value loaded; such a copy a
     /// `mojito.value_copy` of the value loaded through an untracked
     /// reference; any other use a load, or the address for a borrow held as
-    /// a reference (MIR's `lower_use_var`).
+    /// a reference or for a by-address parameter typed as a reference to
+    /// its value, read as an address (MIR's `lower_use_var`).
     fn lower_use(
         &mut self,
         ctx: &mut Context,
@@ -824,7 +1130,7 @@ impl Walk<'_, '_> {
     ) -> Result<()> {
         use mojito_mir::mir::UseMode;
         let address = self.address(ctx, op, var)?;
-        let (storage, storage_type) = self.slots[var].storage.clone();
+        let (storage, storage_type) = self.slots[var].storage_ty(ctx)?;
         let result = op.deref(ctx).get_result(0);
         let symbolic = is_symbolic(&storage);
         let member = constructor
@@ -850,8 +1156,9 @@ impl Walk<'_, '_> {
                 let dest = self.types.export(ctx, result.get_type(ctx))?;
                 let borrow = matches!(mode, UseMode::BorrowShared | UseMode::BorrowMut)
                     && matches!(dest.kind(), TyKind::Ref(_));
-                if borrow {
-                    return self.retype(ctx, op, address, result, &dest);
+                let aliased = self.slots[var].aliases && dest.kind().address_parts().is_some();
+                if borrow || aliased {
+                    return self.retype(ctx, op, address, result, &dest).map(drop);
                 }
                 let load = LoadOp::new(ctx, address, result.get_type(ctx)).get_operation();
                 self.replace(ctx, op, result, load);
@@ -862,38 +1169,30 @@ impl Walk<'_, '_> {
 
     /// A `place.load` or `place.move`, MIR's: a `pop.load` of the place's
     /// address ([`Self::place_address`]); the slot, when the place is a
-    /// whole one. A load of a slot holding an address by declaration into
-    /// a register typed as its referent reads through it, which is refused
-    /// (R3269).
-    fn lower_place_load(
-        &mut self,
-        ctx: &mut Context,
-        op: Ptr<Operation>,
-        place: &PlaceAttr,
-    ) -> Result<Option<usize>> {
+    /// whole one. A load of a whole slot holding an address into a
+    /// register that is no reference reads through it.
+    fn lower_place_load(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<Option<usize>> {
         let reference = op.deref(ctx).get_operand(0);
-        let whole = self.by_value.get(&reference).copied();
+        let place = self.mir_place(ctx, op, reference)?;
         let result = op.deref(ctx).get_result(0);
-        let ty = match place.ty {
-            OptionalType::Some(ty) => Some(self.types.export(ctx, ty)?),
-            OptionalType::Absent => None,
-        };
-        let dest = self.types.export(ctx, result.get_type(ctx))?;
+        let (mut address, ty) = self.place_address(ctx, op, reference, &place)?;
         if Operation::is_op::<RefLoadOp>(op, ctx)
-            && whole.is_some_and(|var| self.slots[var].binds_address)
-            && ty.is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-            && !matches!(dest.kind(), TyKind::Ref(_))
+            && let TyKind::Ref(held) = ty.kind()
+            && self.holds_reference(&place)
+            && !matches!(
+                self.types.export(ctx, result.get_type(ctx))?.kind(),
+                TyKind::Ref(_)
+            )
         {
-            return input_err!(
-                op.deref(ctx).loc(),
-                "`lower-lit`'s memory phase does not lower a read through a slot holding an \
-                 address yet (R3269)"
-            );
+            let referent = held.referent.clone();
+            let stored = import_type(ctx, &ty)?;
+            let load = LoadOp::new(ctx, address, stored).get_operation();
+            let handle = self.define(ctx, op, load);
+            address = self.pointer_in(ctx, op, handle, &referent, None)?;
         }
-        let (address, _) = self.place_address(ctx, op, reference)?;
         let load = LoadOp::new(ctx, address, result.get_type(ctx)).get_operation();
         self.replace(ctx, op, result, load);
-        Ok(whole)
+        Ok(whole(&place))
     }
 
     /// The destroy of the value of type `ty` at `address`, naming
@@ -938,6 +1237,19 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
+    /// End the lifetime of `var`'s value just after `op`, an op the walk
+    /// keeps, when its storage is an allocation of the body.
+    fn end_lifetime_after(&self, ctx: &mut Context, op: Ptr<Operation>, var: usize) -> Result<()> {
+        if !self.slots[var].marked {
+            return Ok(());
+        }
+        let address = self.address(ctx, op, var)?;
+        let end = StackAllocLifetimeEndOp::new(ctx, vec![address]).get_operation();
+        self.rewriter.locate_at(ctx, op, end);
+        end.insert_after(ctx, op);
+        Ok(())
+    }
+
     /// End the lifetime of `var`'s value after `op`, when its storage is an
     /// allocation of the body.
     fn end_lifetime(&self, ctx: &mut Context, op: Ptr<Operation>, var: usize) -> Result<()> {
@@ -953,7 +1265,8 @@ impl Walk<'_, '_> {
 
     /// Define `result`, an address, as `address` retyped to its type
     /// `dest`, MIR's `retype`: a `pop.pointer_bitcast` to a
-    /// `!kgen.pointer`, else a `mojito.pointer_convert`.
+    /// `!kgen.pointer`, else a `mojito.pointer_convert`. Returns the value
+    /// standing for `result`.
     fn retype(
         &mut self,
         ctx: &mut Context,
@@ -961,7 +1274,7 @@ impl Walk<'_, '_> {
         address: Value,
         result: Value,
         dest: &Ty,
-    ) -> Result<()> {
+    ) -> Result<Value> {
         let Some((element, space)) = dest.kind().address_parts() else {
             return input_err!(
                 op.deref(ctx).loc(),
@@ -977,7 +1290,73 @@ impl Walk<'_, '_> {
             PointerConvertOp::new(ctx, source, ty).get_operation()
         };
         self.replace(ctx, op, result, made);
-        Ok(())
+        Ok(made.deref(ctx).get_result(0))
+    }
+
+    /// The address operand of a `pop.load` or a `pop.store` reading
+    /// through `address`, MIR's `accessible`: a `!kgen.pointer` or a
+    /// `!lit.ref` as it is, any other address a `!kgen.pointer` to its
+    /// element.
+    fn accessible(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        address: Value,
+    ) -> Result<Value> {
+        let ty = self.types.export(ctx, address.get_type(ctx))?;
+        match ty.kind() {
+            TyKind::KgenPointer { .. } | TyKind::Ref(_) => Ok(address),
+            kind => {
+                let Some((element, _)) = kind.address_parts() else {
+                    return Err(places::refusal(
+                        ctx,
+                        op,
+                        &format!(" through `{ty}`, which is no address"),
+                    ));
+                };
+                let element = element.clone();
+                self.pointer_in(ctx, op, address, &element, None)
+            }
+        }
+    }
+
+    /// The place `op`, an access, a destroy, or a reference, reaches
+    /// through `reference`, as MIR's instruction names it.
+    fn mir_place(&self, ctx: &Context, op: Ptr<Operation>, reference: Value) -> Result<MirPlace> {
+        let Some(place) = carried_place(ctx, op) else {
+            return input_err!(
+                op.deref(ctx).loc(),
+                "a place's access carries its `mojito.place`"
+            );
+        };
+        let slot_of = |value: Value| {
+            self.by_value
+                .get(&value)
+                .and_then(|var| u32::try_from(*var).ok())
+        };
+        chain_place(
+            ctx,
+            self.types.params(),
+            slot_of,
+            self.symbol,
+            reference,
+            &place,
+        )
+    }
+
+    /// Whether `place` is a whole slot holding an address by declaration
+    /// (MIR's `holds_reference`).
+    fn holds_reference(&self, place: &MirPlace) -> bool {
+        let binds = self
+            .slots
+            .get(place.root as usize)
+            .is_some_and(Slot::binds_address);
+        place_holds_reference(place, binds)
+    }
+
+    /// Whether `var` is a parameter bound to its caller's storage.
+    fn binds_caller_storage(&self, var: usize) -> bool {
+        self.own.get(var) == Some(&ParameterBinding::Address)
     }
 
     /// `address` as a `!kgen.pointer` to `element` in the address space
@@ -1136,6 +1515,12 @@ fn var_use(ctx: &Context, op: Ptr<Operation>) -> Option<VarUseAttr> {
         })
 }
 
+/// The slot `place` names whole, not reached through a reference, whose
+/// value an access of it ends (MIR's `slot_ended`).
+fn whole(place: &MirPlace) -> Option<usize> {
+    (place.is_whole_root() && place.through.is_none()).then_some(place.root as usize)
+}
+
 /// Clear the captured-owner accesses a call `op` records, and the root
 /// slots trailing its operands, which execution never reads.
 fn clear_captures(ctx: &Context, op: Ptr<Operation>) {
@@ -1290,7 +1675,8 @@ fn place_prologue(
 /// Erase each `lit.var.decl` and old parameter slot of `function`, which
 /// nothing reads once the walk has lowered every access, give its
 /// generator its new entry arguments' types, and drop its
-/// `mojito.slots`. A slot something still reads is refused, naming the op.
+/// `mojito.slots`. A slot something still reads breaks the walk's
+/// invariant, an error naming the op.
 fn retire_slots(
     ctx: &mut Context,
     function: Ptr<Operation>,
@@ -1308,7 +1694,7 @@ fn retire_slots(
         return match reader {
             Some(op) => input_err!(
                 op.deref(ctx).loc(),
-                "`lower-lit`'s memory phase does not lower a `{}` reading a slot yet (R3269)",
+                "`lower-lit`'s memory phase left a `{}` reading a slot",
                 Operation::get_opid(op, ctx)
             ),
             None => input_err_noloc!("a slot is read outside its body"),
@@ -1433,13 +1819,19 @@ fn block_ordered_ops(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Ptr<Operation
 
 /// The own location of the first of `ordered` that has one and reads the
 /// first of `values` any of them reads, as MIR's `allocation_ops` locates
-/// an op it places; unknown when none does. A terminator reads nothing.
+/// an op it places; unknown when none does. A terminator reads nothing,
+/// and a `try` reads its handlers' error slots.
 fn first_use_location(
     ctx: &Context,
     rewriter: &PatternRewriter<'_>,
     ordered: &[Ptr<Operation>],
     values: &[Value],
 ) -> Location {
+    let reads = |op: Ptr<Operation>, value: Value| {
+        operands(ctx, op).contains(&value)
+            || value_register(ctx, value)
+                .is_ok_and(|reg| try_error_slots(ctx, op).contains(&PayloadErrorSlot::Some(reg)))
+    };
     values
         .iter()
         .find_map(|value| {
@@ -1447,7 +1839,7 @@ fn first_use_location(
                 .iter()
                 .filter(|op| {
                     !op_impls::<dyn IsTerminatorInterface>(&*Operation::get_op_dyn(**op, ctx))
-                        && operands(ctx, **op).contains(value)
+                        && reads(**op, *value)
                 })
                 .map(|op| rewriter.own_location(ctx, *op))
                 .find(|own| *own != Location::Unknown)
