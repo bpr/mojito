@@ -26,13 +26,29 @@
 //!   instance by name.
 //!
 //! The binding's reads then run over the instance's ops in MIR's
-//! `instantiated` order, each the shared per-instruction rule: a selecting
-//! bound recorded before the replacement, the closed parameter constants
-//! folded and a decided `comptime if`'s dead arm purged after it, then the
-//! bounds the substituted receivers spell forgotten and a generic callee's
-//! binders adopted. A witness fold or a bound type's construction, which
-//! MIR's binding makes in between, is not ported: an instance one of them
-//! would change is [`Instanced::Deferred`].
+//! `instantiated` order, each the shared rule, as upstream's substitution
+//! folds what it closes:
+//!
+//! 1. a selecting bound recorded, before the replacement;
+//! 2. each initializer witness call the binding closes made its type's
+//!    construction ([`construct_initializers`], MIR's
+//!    `construct_type_parameters`);
+//! 3. each destroy through `Deinitable`'s witness at a closed type given
+//!    the index constant MIR's `fold_destroy_witnesses` mints
+//!    ([`fold_destroy_witness`]): the call itself stands for MIR's
+//!    unnamed destroy, which the splice's lifecycle naming lowers;
+//! 4. the closed parameter constants folded and a decided `comptime if`'s
+//!    dead arm purged;
+//! 5. each witness lookup the binding closes folded, its op made again
+//!    from MIR's rule ([`fold_witness_at`]): a witness call through a
+//!    bound becomes the member's method call, an operator its dunder
+//!    call, a call on an inflated function type its callee's call;
+//! 6. the bounds the substituted receivers spell forgotten and a generic
+//!    callee's binders adopted.
+//!
+//! Steps 2 and 3 name what they make after the registers MIR counts past
+//! the generator's, constructions first, and the instance's count grows
+//! by them ([`Instanced::Bound`]).
 
 use std::collections::HashMap;
 
@@ -56,21 +72,22 @@ use pliron::value::Value;
 
 use mojito_mir::mir::instantiation::{
     Instantiation, adopt_callee_binders_of, closed_comptime_condition, fold_closed_value,
-    fold_witnesses, forget_spelled_bound, parameter_constant, record_selecting_bound,
+    fold_witness_at, forget_spelled_bound, parameter_constant, record_selecting_bound,
 };
 use mojito_mir::mir::visit::{MutTypeVisitor, ParamArgSite, TySite};
 use mojito_mir::mir::{
-    Const, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirParamArg,
-    RegisterTable, construct_type_parameters, fold_destroy_witnesses,
+    Const, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirOp, MirParamArg,
 };
 use mojito_types::param_expr::ParamError;
 use mojito_types::types::{IndexAttr, Ty, TyArg, is_symbolic, settle_symbolic_cast_pointers};
 
-use crate::export::{export_body, export_instruction, value_register};
+use crate::export::{export_body, export_instruction, mir_ordered_ops, value_register};
+use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeIfOp, UnreachableOp, new_op};
+use crate::import::import_instructions;
 use crate::index::CmpPredicateAttr;
 use crate::interp::UninitMemAttr;
-use crate::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
+use crate::kgen::call::{CallParamOp, FuncSymbolAttr, GetWitnessAttr};
 use crate::kgen::comptime::{ATTR_KEY_MESSAGE, ATTR_KEY_MOJITO_MESSAGE_FORM};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{
@@ -87,8 +104,8 @@ use crate::kgen::types::NoneType;
 use crate::lit::structs::TypeConventionAttr;
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
 use crate::mojito::call::{
-    CallAttr, CallIndirectAttr, CallParamAttr, MethodCallAttr, OptionalBound, OptionalParam,
-    PayloadParamArg, import_param_args,
+    CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
+    OptionalParam, PayloadParamArg, import_param_args,
 };
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ConstFormAttr, SourceSitesAttr,
@@ -97,7 +114,7 @@ use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
     ATTR_KEY_MOJITO_INTRIN_FORM, ATTR_KEY_MOJITO_ORDERING_FORM, ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
-use crate::mojito::scalar::{ATTR_KEY_MOJITO_FASTMATH_FORM, OperatorCallAttr};
+use crate::mojito::scalar::{ATTR_KEY_MOJITO_FASTMATH_FORM, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::{BodyAttr, SpanAttr, TryErrorSlotsAttr, UniquedLocAttr};
 use crate::pop::atomic::{
     ATTR_KEY_FAILURE_ORDERING, ATTR_KEY_ORDERING, ATTR_KEY_SUCCESS_ORDERING, ATTR_KEY_SYNCSCOPE,
@@ -105,7 +122,11 @@ use crate::pop::atomic::{
 };
 use crate::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN};
 use crate::pop::scalar::{ATTR_KEY_FASTMATH, CmpPredAttr};
-use crate::rewriter::{nested_ops, region_blocks};
+use crate::rewriter::{PatternRewriter, nested_ops, region_blocks};
+use crate::transforms::callees::Callees;
+use crate::transforms::initializers::construct_initializers;
+use crate::transforms::lifecycle_calls::{destroy_witness, fold_destroy_witness};
+use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{
     ExportContext, PayloadTyArg, export_ty_args, export_type, import_ty_args, import_type,
 };
@@ -113,24 +134,26 @@ use crate::types::{
 /// What [`instance`] made of a generator at a call.
 pub enum Instanced {
     /// The instance, a detached clone of the generator the caller erases
-    /// once spliced, beside its declaration and the clone's mapping of the
-    /// generator's values to the instance's.
+    /// once spliced, beside its declaration, the clone's mapping of the
+    /// generator's values to the instance's, and MIR's count of its
+    /// registers, past those its folds name.
     Bound {
         op: Ptr<Operation>,
         declaration: Box<MirFunctionDeclaration>,
         mapping: IrMapping,
+        registers: u32,
     },
     /// The binding keeps the call, as MIR's `instantiated` keeps it: a
-    /// site the substitution cannot close.
+    /// site the substitution cannot close, or a closed type no
+    /// construction builds.
     Kept,
-    /// MIR's binding folds a witness or constructs a bound type in the
-    /// instance, which this port does not.
-    Deferred,
 }
 
-/// The instance of the generator `callee`, declared `declaration`, at
-/// `instantiation`, the binding of a call made in `caller`, as MIR's
+/// The instance of the generator `callee` at `instantiation`, as MIR's
 /// `instantiated` builds it ([the module docs](self)).
+///
+/// MIR counts `registers` registers of `callee`, which is declared
+/// `declaration`, and the binding is of a call made in `caller`.
 ///
 /// # Errors
 ///
@@ -138,7 +161,7 @@ pub enum Instanced {
 /// attribute of a kind the replacer does not list.
 pub fn instance(
     ctx: &mut Context,
-    callee: Ptr<Operation>,
+    (callee, registers): (Ptr<Operation>, u32),
     (instantiation, declaration): (&mut Instantiation<'_>, &MirFunctionDeclaration),
     (declarations, caller): (&MirDeclarations, &str),
 ) -> Result<Instanced> {
@@ -152,19 +175,16 @@ pub fn instance(
         &mut IRRewriter::<DummyListener>::default(),
         &mut mapping,
     );
-    let made = bind(ctx, op, instantiation, (declarations, caller));
-    match made {
-        Ok(Binding::Bound) => Ok(Instanced::Bound {
+    match bind(ctx, (op, registers), instantiation, (declarations, caller)) {
+        Ok(Some(registers)) => Ok(Instanced::Bound {
             op,
             declaration: Box::new(instance_declaration),
             mapping,
+            registers,
         }),
-        Ok(outcome) => {
+        Ok(None) => {
             Operation::erase(op, ctx);
-            Ok(match outcome {
-                Binding::Deferred => Instanced::Deferred,
-                Binding::Kept | Binding::Bound => Instanced::Kept,
-            })
+            Ok(Instanced::Kept)
         }
         Err(error) => {
             Operation::erase(op, ctx);
@@ -173,20 +193,15 @@ pub fn instance(
     }
 }
 
-/// How [`bind`] left an instance.
-enum Binding {
-    Bound,
-    Kept,
-    Deferred,
-}
-
-/// Bind the clone `op` in MIR's `instantiated` order.
+/// Bind the clone `op`, whose registers MIR counts `registers`, in MIR's
+/// `instantiated` order; the count past the registers its folds name, or
+/// `None` when the binding keeps the call.
 fn bind(
     ctx: &mut Context,
-    op: Ptr<Operation>,
+    (op, registers): (Ptr<Operation>, u32),
     instantiation: &mut Instantiation<'_>,
     (declarations, caller): (&MirDeclarations, &str),
-) -> Result<Binding> {
+) -> Result<Option<u32>> {
     let params = ExportContext::default();
     let (_, template, _) = export_body(ctx, &params, op)?;
     rewrite_instructions(ctx, (op, caller), &params, |instruction| {
@@ -201,57 +216,36 @@ fn bind(
     };
     replacer.region_op(ctx, op)?;
     if replacer.refused.is_some() {
-        return Ok(Binding::Kept);
+        return Ok(None);
     }
     let instantiation = replacer.instantiation;
+    let mut next = registers;
+    if !construct_initializers(
+        ctx,
+        (caller, op),
+        &params,
+        (&*instantiation, declarations),
+        &mut next,
+    )? {
+        return Ok(None);
+    }
+    fold_destroy_witnesses(ctx, op, &params, &mut next)?;
     let (_, replaced, _) = export_body(ctx, &params, op)?;
-    let mut constructed = replaced.clone();
-    let mut n_regs = constructed.n_regs;
-    if construct_type_parameters(
-        &mut constructed.body,
-        &*instantiation,
-        declarations,
-        &mut RegisterTable {
-            n_regs: &mut n_regs,
-            reg_types: &mut constructed.reg_types,
-            lowered: true,
-        },
-    )
-    .is_err()
-    {
-        return Ok(Binding::Kept);
-    }
-    fold_destroy_witnesses(&mut constructed, &|ty| !is_symbolic(ty));
-    if differs(&constructed, &replaced) {
-        return Ok(Binding::Deferred);
-    }
     fold_parameter_constants(ctx, (op, caller), &params, &replaced)?;
     let (_, folded, _) = export_body(ctx, &params, op)?;
-    let mut witnessed = folded.clone();
-    let mut body = std::mem::take(&mut witnessed.body);
-    fold_witnesses(&mut body, &witnessed, declarations);
-    witnessed.body = body;
-    if differs(&witnessed, &folded) {
-        return Ok(Binding::Deferred);
-    }
+    fold_witnesses(ctx, (op, caller), &params, (&folded, declarations))?;
     let reg_types = folded.reg_types;
     rewrite_instructions(ctx, (op, caller), &params, |instruction| {
         forget_spelled_bound(instruction, &reg_types, declarations);
         adopt_callee_binders_of(instruction, &reg_types);
     })?;
-    Ok(Binding::Bound)
+    Ok(Some(next))
 }
 
 /// Whether `a` and `b` are one MIR value, which MIR's types compare by
 /// their spelling.
 fn same<T: std::fmt::Debug>(a: &T, b: &T) -> bool {
     format!("{a:?}") == format!("{b:?}")
-}
-
-/// Whether `a` and `b`, two exports of one body, differ.
-fn differs(a: &MirFunction, b: &MirFunction) -> bool {
-    format!("{:?}", a.body) != format!("{:?}", b.body)
-        || format!("{:?}", a.reg_types) != format!("{:?}", b.reg_types)
 }
 
 /// The replacer of a binding through a clone's types and attributes,
@@ -887,6 +881,114 @@ fn purge_closed_arm(
         let unreachable: UnreachableOp = new_op(ctx, Vec::new(), Vec::new(), 0);
         unreachable.get_operation().insert_at_back(entry, ctx);
     }
+    Ok(())
+}
+
+/// Mint the index constant of each destroy through `Deinitable`'s witness
+/// at a closed type the instance `op` holds, in MIR's order, named from
+/// `next` on, as MIR's `fold_destroy_witnesses` folds the call into the
+/// unnamed destroy of its element ([`fold_destroy_witness`]).
+fn fold_destroy_witnesses(
+    ctx: &mut Context,
+    op: Ptr<Operation>,
+    params: &ExportContext,
+    next: &mut u32,
+) -> Result<()> {
+    let mut calls = Vec::new();
+    for call in mir_ordered_ops(ctx, op)
+        .into_iter()
+        .filter_map(|inner| destroy_witness(ctx, inner))
+    {
+        let Some(witness) = call.callee(ctx) else {
+            continue;
+        };
+        if !is_symbolic(&export_type(ctx, params, witness.type_value)?) {
+            calls.push(call);
+        }
+    }
+    if calls.is_empty() {
+        return Ok(());
+    }
+    let types = TrivialTypes::new(MirDeclarations::default());
+    let callees = Callees::default();
+    let constants = |_: &Context, _: Value| None;
+    let mut rewriter =
+        PatternRewriter::numbered_from(FoldAdaptor::new(&types, &callees, &constants), Some(*next));
+    for call in calls {
+        fold_destroy_witness(ctx, &mut rewriter, call)?;
+    }
+    *next = rewriter.next_register().unwrap_or(*next);
+    Ok(())
+}
+
+/// Fold each witness lookup the binding closed in the instance `op`, of
+/// `caller`'s call, in MIR's order, as MIR's `fold_witnesses` folds each
+/// instruction ([`fold_witness_at`]); `folded` is the instance as it
+/// stands, whose register types the rule reads. An op the rule rewrites is
+/// made again from the instruction it writes, at the op's location.
+fn fold_witnesses(
+    ctx: &mut Context,
+    (op, caller): (Ptr<Operation>, &str),
+    params: &ExportContext,
+    (folded, declarations): (&MirFunction, &MirDeclarations),
+) -> Result<()> {
+    for inner in mir_ordered_ops(ctx, op) {
+        let candidate = inner.deref(ctx).num_regions() == 0
+            && (Operation::is_op::<CallParamOp>(inner, ctx)
+                || Operation::is_op::<CallMethodOp>(inner, ctx)
+                || Operation::is_op::<OperatorCallOp>(inner, ctx));
+        if !candidate {
+            continue;
+        }
+        let exported = export_instruction(ctx, params, caller, inner)?;
+        let mut rewritten = exported.clone();
+        fold_witness_at(&mut rewritten, folded, declarations);
+        if same(&rewritten, &exported) {
+            continue;
+        }
+        remake(ctx, (inner, caller), rewritten, (folded, declarations))?;
+    }
+    Ok(())
+}
+
+/// Make `op`, an op of `caller`'s instance, again as `instruction`, the
+/// instruction MIR's rule rewrote it to, reading its operands: the op made
+/// stands at `op`'s location and call site, its results replace `op`'s,
+/// and `op` is erased.
+fn remake(
+    ctx: &mut Context,
+    (op, caller): (Ptr<Operation>, &str),
+    instruction: MirInstr,
+    (folded, declarations): (&MirFunction, &MirDeclarations),
+) -> Result<()> {
+    let operands = op
+        .deref(ctx)
+        .operands()
+        .map(|value| Ok((value_register(ctx, value)?, value)))
+        .collect::<Result<HashMap<u32, Value>>>()?;
+    let mut fragment = MirFunction {
+        reg_types: folded.reg_types.clone(),
+        ..MirFunction::default()
+    };
+    fragment.body.instrs = vec![MirOp::new(instruction, None)];
+    let imported = import_instructions(ctx, declarations, (caller, &fragment), op, &operands)?;
+    let [made] = imported.ops[..] else {
+        return input_err_noloc!("a folded witness call is made of several ops");
+    };
+    let location = op.deref(ctx).loc().clone();
+    made.deref_mut(ctx).set_loc(location);
+    SourceSitesAttr::pass_call_site(ctx, op, made);
+    let (old, new): (Vec<Value>, Vec<Value>) = {
+        let (old, new) = (op.deref(ctx), made.deref(ctx));
+        (old.results().collect(), new.results().collect())
+    };
+    if old.len() != new.len() {
+        return input_err_noloc!("a folded witness call defines other results than its call");
+    }
+    for (old, new) in old.into_iter().zip(new) {
+        old.replace_all_uses_with(ctx, &new);
+    }
+    Operation::erase(op, ctx);
     Ok(())
 }
 

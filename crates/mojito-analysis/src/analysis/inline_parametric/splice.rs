@@ -43,8 +43,8 @@
 //! The callee's compile-time parameters, its own and its struct's, are
 //! bound first, as upstream's `inlineGeneratorCall` substitutes the call's
 //! parameter application: [`super::instantiated`] binds its own to the
-//! call's compile-time arguments, a callable one to the capture-free
-//! function its register holds ([`callable_targets`]), and its struct's to
+//! call's compile-time arguments, a callable one to the function symbol
+//! those arguments carry (`Instantiation::bind`), and its struct's to
 //! the type of the receiver the call passes, or of the value an
 //! initializer constructs. The entry
 //! registers bind as the generator's parameters do, since the call passes

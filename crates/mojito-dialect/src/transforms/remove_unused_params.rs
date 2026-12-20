@@ -81,7 +81,7 @@ use crate::mojito::{
 };
 use crate::rewriter::{arguments, nested_ops, remove_arguments, remove_operands};
 use crate::transforms::callees::{Callees, ProgramGraph};
-use crate::transforms::forward_view::{Body, View, apply_exits, erase_dead};
+use crate::transforms::forward_view::{Body, View, apply_exits, drop_results, erase_dead};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::unused_arguments::identify_unused_arguments;
 use crate::transforms::unused_parameters::{CalleeRemovals, identify_unused_parameters};
@@ -576,11 +576,12 @@ fn retarget_calls(
         types,
     };
     body.erase_forward_chains(&mut view)?;
-    apply_exits(ctx, &view);
+    let dropped = apply_exits(ctx, &view);
     for (op, rewrite) in rewrites {
         rewrite_call(ctx, op, rewrite, target)?;
     }
     erase_dead(ctx, &ops, &view.dead);
+    drop_results(ctx, dropped);
     Ok(true)
 }
 

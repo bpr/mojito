@@ -31,9 +31,11 @@ use std::cell::RefCell;
 
 use pliron::attribute::AttrObj;
 use pliron::combine::stream::position::SourcePosition;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::input_err_noloc;
+use pliron::linked_list::ContainsLinkedList;
 use pliron::location::{Location, Source};
+use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::uniqued_any::{self, Uniqued};
 use pliron::utils::table::HMap;
@@ -433,6 +435,91 @@ pub fn value_location(ctx: &Context, value: Value) -> Location {
             mut locations,
         } if position < locations.len() => locations.swap_remove(position),
         _ => Location::Unknown,
+    }
+}
+
+/// Locate each op of `imported`, the construction standing for `op`, at
+/// `op`'s location.
+///
+/// The value standing for `op`'s result, when `kept` pairs them, keeps
+/// that result's span, and every other value has none. An op the regions
+/// of an imported op hold takes its enclosing op's location.
+pub fn locate_imported(
+    ctx: &Context,
+    imported: &[Ptr<Operation>],
+    op: Ptr<Operation>,
+    kept: Option<(Value, Value)>,
+) {
+    let location = op.deref(ctx).loc().clone();
+    let kept = kept.map(|(result, value)| (value_location(ctx, result), value));
+    for &new in imported {
+        let spans = new
+            .deref(ctx)
+            .results()
+            .map(|defined| match &kept {
+                Some((span, value)) if defined == *value => span.clone(),
+                _ => Location::Unknown,
+            })
+            .collect();
+        let located = fused_location(&location, spans);
+        let own = match &located {
+            Location::Fused { locations, .. } => locations.first().cloned(),
+            _ => None,
+        };
+        new.deref_mut(ctx).set_loc(located);
+        locate_unlocated(ctx, new, own.as_ref());
+    }
+}
+
+/// Give each op the regions of `op` hold that has no location of its own
+/// its nearest located enclosing op's.
+///
+/// Those `op`'s regions hold take `own`, as an op built at a location
+/// locates the ops it nests (`MirOp::located`) and as every MLIR op has
+/// one. A named allocation's `NameLoc` keeps wrapping its location.
+pub fn locate_unlocated(ctx: &Context, op: Ptr<Operation>, own: Option<&Location>) {
+    let regions: Vec<_> = op.deref(ctx).regions().collect();
+    for region in regions {
+        let blocks: Vec<_> = region.deref(ctx).iter(ctx).collect();
+        for block in blocks {
+            let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
+            for inner in ops {
+                let (location, name) = match inner.deref(ctx).loc().clone() {
+                    Location::Named { name, child_loc } => (*child_loc, Some(name)),
+                    location => (location, None),
+                };
+                let (inner_own, spans) = match location {
+                    Location::Fused {
+                        metadata: None,
+                        mut locations,
+                    } if !locations.is_empty() => {
+                        let first = locations.remove(0);
+                        (Some(first), locations)
+                    }
+                    _ => (None, Vec::new()),
+                };
+                let inner_own = match (inner_own, own) {
+                    (Some(Location::Unknown) | None, Some(own)) => {
+                        let located = Location::Fused {
+                            metadata: None,
+                            locations: std::iter::once(own.clone()).chain(spans).collect(),
+                        };
+                        let located = match name {
+                            Some(name) => Location::Named {
+                                name,
+                                child_loc: Box::new(located),
+                            },
+                            None => located,
+                        };
+                        inner.deref_mut(ctx).set_loc(located);
+                        Some(own.clone())
+                    }
+                    (Some(Location::Unknown) | None, None) => None,
+                    (Some(inner_own), _) => Some(inner_own),
+                };
+                locate_unlocated(ctx, inner, inner_own.as_ref());
+            }
+        }
     }
 }
 

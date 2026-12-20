@@ -1243,42 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3351 The dialects' `inline-parametric` folds no witness or callable
-  binder the binding closes**
-
-  Slice W2.3e of `docs/pliron-backend-pivot-plan.md`, slice 6 of the plan
-  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
-  - Port, as op rewrites over the instance in `instantiated`'s order:
-    `construct_type_parameters`, `fold_destroy_witnesses`, and
-    `fold_witnesses` with `witness_instantiation`. The last already sits
-    in `mojito_mir::mir::instantiation`, beside the constant folds R3349
-    ported.
-  - The dialects' instance runs the three on its export and keeps the
-    call when one would change it (`Unported::WitnessFold`, in
-    `transforms::instantiation::bind`). Delete that check.
-  - Bind a callable value binder to the capture-free function its register
-    names (`callable_targets`).
-  - Reuse `transforms::lifecycle_calls` and `transforms::method_calls`, and
-    move the witness selection rule to `mojito-mir`.
-  - The destroy `fold_destroy_witnesses` folds lowers in
-    `spliced_lifecycles::name_spliced_lifecycles`, as MIR's
-    `name_teardown_destructors` and `lower_pointer_consumes`
-    (`instance: false`) lower it after a splice: after the drops and
-    before the copies, as MIR numbers its registers
-    (`lifecycle_calls::lower_destroy`, decided by
-    `mojito_mir::mir::destroy_lowering`).
-  - Census: MIR lowers 1,014 such destroys in 278 caller records at the
-    program seam.
-  - Probe: the corpus probe's five callers at index 5, such as
-    `always_inline_nodebug_type_construction`'s `main` and
-    `nested_def_inline_shapes`'s `binder`.
-  - Done when `bound_witness`, `construct_type_param`,
-    `lowered_generic_constructor`, `lowered_generic_destroy`,
-    `simd_witness`, and `lowered_function_value_arguments` match, and the
-    corpus probe records no `WitnessFold`.
-  - Depends on R3350.
-  - Model: Fable, Planned.
-
 - [ ] **R3354 The dialects' `inline-parametric` leaves a resolved method
   call MIR's copy calls**
 
@@ -1301,8 +1265,8 @@ track.
     compile-time arguments, 8 with compile-time arguments and a lent
     receiver; no call through a bound).
   - The dialects' pass reaches none of them yet: their splices keep a
-    call for a witness fold or an owner. The corpus probe records no
-    `MethodCalls` today.
+    call for an owner. The corpus probe at R3351 records no
+    `MethodCalls`.
   - Done when those 7 callers match MIR's in the corpus probe, and
     `Unported::MethodCalls` is gone.
   - Depends on R3351.
@@ -1320,6 +1284,11 @@ track.
     receiver of a `_REMOVED_ARG` clone that removed its receiver, or an
     initializer's result slot.
   - Delete the harness's `PARTIAL` list.
+  - Its corpus probe is the first corpus test of the closed destroys
+    `spliced_lifecycles::lower_destroys` lowers after a splice (R3353's
+    census: 1,014 destroys in 278 caller records): at R3351 every
+    instance folding one keeps its call for an owner, and only
+    `lowered_generic_destroy` covers them.
   - Done when all 33 importable `tests/mir_passes/inline-parametric` cases
     match, and the corpus probe at both indices finds every program
     generator of every `assets/ok` and `assets/ownership_ok` fixture that
@@ -14845,6 +14814,10 @@ follow-ups the landed producer stages filed come last.
     the elaborator's `lifecycle_calls::fold_destroy_witness`, which
     copies it. The second lever erases it from both, as upstream's
     `concretizeCallee` folds the witness straight into the call.
+  - Probe: the dialects' `inline-parametric` mints the same dead index
+    before each closed destroy witness call of an instance, and its sweep
+    keeps it as MIR's destroy does (`lifecycle_calls::is_destroy_index`);
+    the lever deletes both.
   - Lever: lower the discard as `pointer.take` into a discarded owned
     register, which drop elaboration ends with a `drop.reg`.
   - Lever: write the other producers as the destructor's call or the

@@ -38,13 +38,14 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::{Const, addressed_operand};
+use mojito_mir::mir::{Const, addressed_operand, is_destroy_requirement};
 use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
 
 use crate::effects::op_effects;
 use crate::fold::materialize_constant;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::kgen::constant::{ParamConstantOp, export_constant};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::types::RefType;
 use crate::mojito::call::CallAttr;
@@ -55,7 +56,7 @@ use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::rewriter::PatternRewriter;
-use crate::types::{import_type, read};
+use crate::types::{ExportContext, export_type, import_type, read};
 
 /// What a copy constructor's call passes for the value a
 /// `mojito.value_copy` copies ([`copy_source`]).
@@ -119,6 +120,15 @@ pub fn lower_drop(
     Ok(call)
 }
 
+/// The `kgen.call_param` of `Deinitable.__deinit__`'s witness `op` is,
+/// upstream's destructor call through a bound; `None` for any other op.
+pub fn destroy_witness(ctx: &Context, op: Ptr<Operation>) -> Option<CallParamOp> {
+    Operation::get_op::<CallParamOp>(op, ctx).filter(|call| {
+        call.callee(ctx)
+            .is_some_and(|witness| is_destroy_requirement(&witness.witness_name))
+    })
+}
+
 /// Mint, right before the destroy witness call `call`, the `Int` 0 that
 /// MIR's `fold_destroy_witnesses` gives the destroy it folds the call to as
 /// its index, its register's span the call result's.
@@ -144,6 +154,36 @@ pub fn fold_destroy_witness(
     rewriter.define_fresh(ctx, site, constant, result);
     constant.insert_before(ctx, site);
     Ok(())
+}
+
+/// Whether `op` is the index constant [`fold_destroy_witness`] minted for
+/// the destroy witness call at a closed type right after it.
+///
+/// It is the `Int` 0 MIR's folded `pointer.destroy` reads as its index,
+/// which keeps it as long as the destroy stands, and which stays once the
+/// destroy is lowered (R3142).
+///
+/// # Errors
+///
+/// When the constant or the witness's type does not export.
+pub fn is_destroy_index(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Result<bool> {
+    let Some(constant) =
+        Operation::get_op::<ParamConstantOp>(op, ctx).and_then(|constant| constant.constant(ctx))
+    else {
+        return Ok(false);
+    };
+    let Some(witness) = op
+        .deref(ctx)
+        .get_next()
+        .and_then(|next| destroy_witness(ctx, next))
+        .and_then(|call| call.callee(ctx))
+    else {
+        return Ok(false);
+    };
+    Ok(
+        matches!(export_constant(ctx, params, &constant)?, Const::Int(0))
+            && !is_symbolic(&export_type(ctx, params, witness.type_value)?),
+    )
 }
 
 /// The destroy `call` lowered as `destroy` says, in its place.

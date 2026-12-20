@@ -54,9 +54,8 @@
 //!   is recorded ([`Unported::MethodCalls`]).
 //!
 //! Every other call stays, and the pass records why for each call MIR's
-//! copy might splice ([`Unported`]): a witness fold or construction MIR's
-//! binding makes in the instance, an owner's binding, or a callee's removed
-//! arguments. A program's own generators alone are
+//! copy might splice ([`Unported`]): an owner's binding, or a callee's
+//! removed arguments. A program's own generators alone are
 //! walked: a package callee's body is MIR's package seam's until the
 //! call-graph passes read package bodies.
 
@@ -178,9 +177,6 @@ impl Pass for InlineParametricPass {
 /// `docs/pliron-backend-pivot-plan.md` (W2.3) that ports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unported {
-    /// A callee whose instance MIR's binding folds a witness lookup in, or
-    /// constructs a bound type in (W2.3e, R3351).
-    WitnessFold,
     /// A member whose parametric owner the call binds.
     Owner,
     /// A caller holding a resolved method call MIR's
@@ -532,8 +528,9 @@ impl Walk {
     /// parameters to `arguments`: the generator's instance at the binding
     /// ([`instance`]), spliced in its place and then erased, as upstream's
     /// `inlineGeneratorCall` splices the instance it builds. A binding the
-    /// substitution cannot close keeps the call, as MIR's does; one MIR
-    /// folds a witness in is recorded ([`Unported::WitnessFold`]).
+    /// substitution cannot close keeps the call, as MIR's does. The
+    /// splice numbers the instance's values past MIR's count of them,
+    /// which its folds grow.
     fn splice_instance(
         &mut self,
         ctx: &mut Context,
@@ -542,6 +539,7 @@ impl Walk {
         (declaration, arguments): (&MirFunctionDeclaration, &[TyArg]),
     ) -> Result<Option<Ptr<Operation>>> {
         let callee = self.graph.functions[callee_row].1;
+        let template_registers = self.registers(ctx, callee_row);
         let declarations = &self.graph.declarations;
         let Some(mut instantiation) = Instantiation::new(
             declaration,
@@ -553,9 +551,9 @@ impl Walk {
         ) else {
             return Ok(None);
         };
-        let (op, bound, mapping) = match instance(
+        let (op, bound, mapping, callee_registers) = match instance(
             ctx,
-            callee,
+            (callee, template_registers),
             (&mut instantiation, declaration),
             (declarations, caller.name),
         )? {
@@ -563,13 +561,9 @@ impl Walk {
                 op,
                 declaration,
                 mapping,
-            } => (op, declaration, mapping),
+                registers,
+            } => (op, declaration, mapping, registers),
             Instanced::Kept => return Ok(None),
-            Instanced::Deferred => {
-                self.unported
-                    .push((caller.name.to_string(), Unported::WitnessFold));
-                return Ok(None);
-            }
         };
         // The generator's records, read in the instance's values.
         let records: Vec<FreshSplice<Value>> = self
@@ -577,7 +571,6 @@ impl Walk {
             .iter()
             .map(|record| record.filter_map_registers(|value| mapping.lookup_value(value)))
             .collect();
-        let callee_registers = self.registers(ctx, callee_row);
         let splicing = Splicing::Generator {
             callee_registers,
             fresh: FreshContext {

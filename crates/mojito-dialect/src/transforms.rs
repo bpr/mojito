@@ -23,6 +23,7 @@ pub mod finish;
 pub mod fold_utils;
 pub(crate) mod forward_view;
 pub mod hoist_trivial_invariants;
+pub mod initializers;
 pub mod inline_cost;
 pub mod inline_parametric;
 pub mod inlining_utils;

@@ -17,22 +17,25 @@
 //!    the value it copies, as `name_constructors` names them;
 //! 2. each `mojito.drop_reg` whose type names a destructor is its call
 //!    ([`lower_drop`]), as `name_destructors` lowers it;
-//! 3. each `mojito.value_copy` and `mojito.value_move` whose type names its
+//! 3. each destroy through `Deinitable.__deinit__`'s witness at a closed
+//!    type is its destructor's call, on the reference or on the element
+//!    read through it, or `none`, as `lower_pointer_consumes` lowers the
+//!    destroy MIR's binding folds the call to ([`lower_destroy`], decided
+//!    by [`destroy_lowering`] outside an instance);
+//! 4. each `mojito.value_copy` and `mojito.value_move` whose type names its
 //!    `__copyinit__` or `__moveinit__` is that constructor's call, the
 //!    struct arguments it restates its compile-time arguments
 //!    ([`constructor_call_arguments`]), a copy passing the source MIR's
 //!    rule reads before any copy is lowered ([`copy_source`]), as
 //!    `lower_copies_and_moves` calls a generator's;
-//! 4. every `kgen.call` passes the result slot its callee takes
+//! 5. every `kgen.call` passes the result slot its callee takes
 //!    ([`pass_result_slot`]), as `pass_result_slots` gives one;
-//! 5. each copy or move left that runs no code in any instance is the
+//! 6. each copy or move left that runs no code in any instance is the
 //!    value itself ([`forwards_trivially`]).
 //!
-//! MIR's `lower_pointer_consumes`, between steps 2 and 3, lowers the
-//! destroys its binding folds out of `Deinitable.__deinit__`'s witness,
-//! which the dialects' binding does not fold yet (R3351). A call naming a
-//! struct over its own value, which MIR's naming makes the struct's copy,
-//! names a callee no declaration declares, which no generator holds.
+//! A call naming a struct over its own value, which MIR's naming makes the
+//! struct's copy, names a callee no declaration declares, which no
+//! generator holds.
 
 use pliron::context::{Context, Ptr};
 use pliron::input_err;
@@ -42,9 +45,10 @@ use pliron::result::Result;
 use pliron::value::Value;
 
 use mojito_mir::mir::{
-    LifecycleSite, MirDeclarations, constructor_call_arguments, forwards_trivially,
+    ConsumeJudge, DestroyLowering, LifecycleSite, MirDeclarations, constructor_call_arguments,
+    destroy_lowering, forwards_trivially,
 };
-use mojito_types::types::{Ty, TyArg};
+use mojito_types::types::{Ty, TyArg, is_symbolic};
 
 use crate::export::mir_ordered_ops;
 use crate::fold::FoldAdaptor;
@@ -59,7 +63,8 @@ use crate::mojito::variant::set_constructor;
 use crate::rewriter::PatternRewriter;
 use crate::transforms::callees::{Callees, declared_signature};
 use crate::transforms::lifecycle_calls::{
-    CopySource, copy_source, forward, lower_copy, lower_drop, lower_move,
+    CopySource, Destroy, copy_source, destroy_witness, forward, lower_copy, lower_destroy,
+    lower_drop, lower_move,
 };
 use crate::transforms::lower_arg_conventions::pass_result_slot;
 use crate::transforms::trivial_types::TrivialTypes;
@@ -88,6 +93,7 @@ pub fn name_spliced_lifecycles(
     let declarations = types.declarations();
     name_constructors(ctx, &rewriter, function, declarations)?;
     lower_drops(ctx, &mut rewriter, function, declarations)?;
+    lower_destroys(ctx, &mut rewriter, (function, types), declarations)?;
     lower_copies_and_moves(ctx, &mut rewriter, function, declarations)?;
     for call in sites::<CallOp>(ctx, function) {
         let Some(signature) = call.callee(ctx).map(|callee| callee.signature) else {
@@ -199,6 +205,64 @@ fn lower_drops(
         };
         let callee = member(ctx, declarations, &destructor, &[])?;
         lower_drop(ctx, rewriter, drop, callee)?;
+    }
+    Ok(())
+}
+
+/// Lower each destroy through `Deinitable.__deinit__`'s witness at a closed
+/// type, as MIR's `lower_pointer_consumes` lowers the destroy its binding
+/// folds the call to, outside an instance: the destructor's call, the
+/// element read through the reference when it is register-passable, or
+/// `none` when destroying it runs no code ([`destroy_lowering`]).
+///
+/// No mark tells a destroy the binding folded from another: a closed
+/// type's destroy witness call the binding did not fold was left by
+/// `lower-lit`, or by an earlier splice, under the same judge, which leaves
+/// exactly the destroys this one leaves.
+fn lower_destroys(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    (function, types): (Ptr<Operation>, &TrivialTypes),
+    declarations: &MirDeclarations,
+) -> Result<()> {
+    let judge = ConsumeJudge {
+        register_passable: &|ty| declarations.register_passable(ty),
+        runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
+        instance: false,
+        lowered: true,
+    };
+    for op in mir_ordered_ops(ctx, function) {
+        let Some(call) = destroy_witness(ctx, op) else {
+            continue;
+        };
+        let Some(witness) = call.callee(ctx) else {
+            continue;
+        };
+        let element = types.export(ctx, witness.type_value)?;
+        if is_symbolic(&element) {
+            continue;
+        }
+        let destructor = declarations.destructor(&element);
+        let reading = match destroy_lowering(&judge, &element, destructor) {
+            DestroyLowering::CallReading => Some(true),
+            DestroyLowering::CallThroughReference => Some(false),
+            DestroyLowering::Nothing => None,
+            DestroyLowering::WitnessCall => continue,
+            lowering @ (DestroyLowering::ReadAndDrop | DestroyLowering::Stays) => {
+                return input_err!(
+                    op.deref(ctx).loc(),
+                    "a destroy of `{element}` outside an instance lowers as {lowering:?}"
+                );
+            }
+        };
+        let destroy = match (reading, destructor) {
+            (Some(reading), Some(destructor)) => Destroy::Call {
+                destructor: member(ctx, declarations, destructor, &[])?,
+                reading,
+            },
+            _ => Destroy::Nothing,
+        };
+        lower_destroy(ctx, rewriter, call, destroy)?;
     }
     Ok(())
 }

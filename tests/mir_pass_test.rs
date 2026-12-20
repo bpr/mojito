@@ -192,23 +192,15 @@ mod dialect {
     /// pass refuses the case, and fails once they agree.
     const PARTIAL: &[(&str, &str)] = &[
         ("inline-parametric::bound_iteration", "R3352"),
-        ("inline-parametric::bound_witness", "R3351"),
-        ("inline-parametric::construct_type_param", "R3351"),
         (
             "inline-parametric::copy_bound_parameter_passes_place",
             "R3352",
         ),
         ("inline-parametric::destructor_arm_entry_inlined", "R3352"),
         ("inline-parametric::destructor_drop", "R3352"),
-        (
-            "inline-parametric::lowered_function_value_arguments",
-            "R3352",
-        ),
         ("inline-parametric::lowered_generic_constructor", "R3352"),
-        ("inline-parametric::lowered_generic_destroy", "R3351"),
         ("inline-parametric::owner_origin_argument", "R3352"),
         ("inline-parametric::param_arg_read", "R3352"),
-        ("inline-parametric::simd_witness", "R3351"),
     ];
 
     /// The directories whose cases' functions [`price_case`] prices on

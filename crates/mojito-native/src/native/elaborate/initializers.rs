@@ -17,21 +17,22 @@
 
 use std::collections::HashMap;
 
-use mojito_dialect::export::{mir_ordered_ops, value_register};
-use mojito_dialect::kgen::call::{CallOp, CallParamOp, RaiseEdgeInterface};
+use mojito_dialect::export::mir_ordered_ops;
+use mojito_dialect::kgen::call::{CallOp, CallParamOp};
+use mojito_dialect::location::locate_imported;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::named_register_bound;
-use mojito_dialect::pliron::context::{Context, Ptr};
+use mojito_dialect::pliron::context::Ptr;
 use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::operation::Operation;
 use mojito_dialect::pliron::printable::Printable;
-use mojito_dialect::pliron::r#type::Typed;
 use mojito_dialect::pliron::value::Value;
-use mojito_dialect::types::export_type;
-use mojito_mir::mir::{MirWitness, Reg, is_destroy_requirement};
-use mojito_types::types::Ty;
+use mojito_dialect::transforms::initializers::{
+    FoldSite, call_arguments, called_witness, fold_site, initializer_witness,
+};
+use mojito_mir::mir::MirWitness;
 
-use super::{Construct, Instantiation, PendingInitializer, locate_imported};
+use super::{Construct, Instantiation, PendingInitializer};
 use crate::native::mono::{Bindings, InitializerSite, MonoError, Specializer};
 
 impl Instantiation<'_, '_, '_, '_> {
@@ -119,9 +120,10 @@ impl Instantiation<'_, '_, '_, '_> {
             dest,
             args,
             result,
-        } = match self.fold_site(call) {
+        } = match fold_site(self.ctx, self.params, call) {
             Ok(site) => site,
-            Err(detail) => {
+            Err(error) => {
+                let detail = error.disp(self.ctx).to_string();
                 self.refuse(Construct::NotAGeneratorOp, detail);
                 return Ok(None);
             }
@@ -183,41 +185,11 @@ impl Instantiation<'_, '_, '_, '_> {
         }))
     }
 
-    /// What the fold reads of the initializer witness `call`, as its body
-    /// holds it; the detail of what does not export.
-    fn fold_site(&self, call: CallParamOp) -> Result<FoldSite, String> {
-        let ctx = &*self.ctx;
-        let shown = |error: mojito_dialect::pliron::result::Error| error.disp(ctx).to_string();
-        let witness = self.witness(call)?;
-        let typed = |value: Value| -> Result<(Reg, Ty), String> {
-            Ok((
-                Reg(value_register(ctx, value).map_err(shown)?),
-                export_type(ctx, self.params, value.get_type(ctx)).map_err(shown)?,
-            ))
-        };
-        let result = call
-            .value_result(ctx)
-            .ok_or_else(|| "an initializer witness call without its result".to_string())?;
-        let args = call_arguments(ctx, call)
-            .into_iter()
-            .map(typed)
-            .collect::<Result<_, _>>()?;
-        Ok(FoldSite {
-            witness,
-            dest: typed(result)?,
-            args,
-            result,
-        })
-    }
-
     /// The witness the initializer witness `call` calls, as MIR holds it;
     /// the detail of one that does not export.
     fn witness(&self, call: CallParamOp) -> Result<MirWitness, String> {
-        let ctx = &*self.ctx;
-        call.callee(ctx)
-            .ok_or_else(|| "an initializer witness call without its witness".to_string())?
-            .export(ctx, self.params)
-            .map_err(|error| error.disp(ctx).to_string())
+        called_witness(self.ctx, self.params, call)
+            .map_err(|error| error.disp(self.ctx).to_string())
     }
 }
 
@@ -226,32 +198,4 @@ impl Instantiation<'_, '_, '_, '_> {
 struct Folded {
     ops: Vec<Ptr<Operation>>,
     n_regs: u32,
-}
-
-/// An initializer witness call as the fold reads it, its registers and
-/// types as the body holds them.
-struct FoldSite {
-    witness: MirWitness,
-    /// The result's register and type.
-    dest: (Reg, Ty),
-    /// Each operand's register and type.
-    args: Vec<(Reg, Ty)>,
-    result: Value,
-}
-
-/// The `kgen.call_param` of an initializer's witness `op` is, which takes
-/// no receiver; `None` for any other op.
-fn initializer_witness(ctx: &Context, op: Ptr<Operation>) -> Option<CallParamOp> {
-    Operation::get_op::<CallParamOp>(op, ctx).filter(|call| {
-        call.gap(ctx).is_some_and(|gap| !gap.receiver)
-            && call
-                .callee(ctx)
-                .is_some_and(|witness| !is_destroy_requirement(&witness.witness_name))
-    })
-}
-
-/// The operands `call` passes its initializer.
-fn call_arguments(ctx: &Context, call: CallParamOp) -> Vec<Value> {
-    call.call_operands(ctx)
-        .map_or_else(Vec::new, |operands| operands.arguments)
 }

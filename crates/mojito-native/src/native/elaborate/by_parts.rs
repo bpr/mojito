@@ -33,7 +33,7 @@ use mojito_dialect::kgen::call::{
     CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface,
 };
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::location::{fused_location, value_location};
+use mojito_dialect::location::{fused_location, locate_imported, value_location};
 use mojito_dialect::mojito::call::CallAttr;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::variant::{VariantCopyOp, set_constructor};
@@ -48,7 +48,7 @@ use mojito_dialect::types::export_type;
 use mojito_mir::mir::Reg;
 use mojito_types::types::Ty;
 
-use super::{Construct, Instantiation, locate_imported, member_symbol, nested_ops};
+use super::{Construct, Instantiation, member_symbol, nested_ops};
 use crate::native::mono::{ByParts, MonoError, StorageCopy, StorageDestroy};
 
 impl Instantiation<'_, '_, '_, '_> {

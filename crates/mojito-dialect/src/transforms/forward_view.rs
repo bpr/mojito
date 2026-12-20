@@ -39,6 +39,7 @@ use crate::pop::memory::{
 };
 use crate::rewriter::{error_slots, nested_ops, remove_operands, remove_results};
 use crate::transforms::callees::Callees;
+use crate::transforms::lifecycle_calls::is_destroy_index;
 use crate::transforms::trivial_types::TrivialTypes;
 use mojito_mir::mir::{
     MirFunctionDeclaration, has_no_destructor, operator_method, passes_receiver,
@@ -78,16 +79,19 @@ pub fn erase_unread(
     if view.dead.is_empty() && view.dropped.is_empty() {
         return Ok(false);
     }
-    apply_exits(ctx, &view);
+    let dropped = apply_exits(ctx, &view);
     erase_dead(ctx, &ops, &view.dead);
+    drop_results(ctx, dropped);
     Ok(true)
 }
 
 /// Drop what `view` says each `hlcf.if` or `hlcf.loop` exit no longer
-/// carries, with the result it carried it for, and each allocation `view`
-/// erases from the lifetime markers naming it, a marker left naming none
-/// with it.
-pub fn apply_exits(ctx: &mut Context, view: &View) {
+/// carries, and each allocation `view` erases from the lifetime markers
+/// naming it, a marker left naming none with it. Returns the results the
+/// exits carried, which an op `view` erases may still read: drop them
+/// ([`drop_results`]) once [`erase_dead`] has erased those ops.
+#[must_use]
+pub fn apply_exits(ctx: &mut Context, view: &View) -> DroppedResults {
     let mut exits: HashMap<Ptr<Operation>, Vec<usize>> = HashMap::new();
     let mut nodes: HashMap<Ptr<Operation>, BTreeSet<usize>> = HashMap::new();
     let mut markers: HashMap<Ptr<Operation>, Vec<usize>> = HashMap::new();
@@ -111,10 +115,6 @@ pub fn apply_exits(ctx: &mut Context, view: &View) {
         positions.dedup();
         remove_operands(ctx, exit, &positions);
     }
-    for (node, positions) in nodes {
-        let positions: Vec<usize> = positions.into_iter().collect();
-        remove_results(ctx, node, &positions);
-    }
     for (marker, mut positions) in markers {
         positions.sort_unstable();
         positions.dedup();
@@ -123,25 +123,38 @@ pub fn apply_exits(ctx: &mut Context, view: &View) {
             Operation::erase(marker, ctx);
         }
     }
+    DroppedResults(
+        nodes
+            .into_iter()
+            .filter(|&(node, _)| !within_dead(ctx, node, &view.dead))
+            .map(|(node, positions)| (node, positions.into_iter().collect()))
+            .collect(),
+    )
+}
+
+/// The results of each `hlcf.if` or `hlcf.loop` its exits no longer carry
+/// ([`apply_exits`]).
+pub struct DroppedResults(Vec<(Ptr<Operation>, Vec<usize>)>);
+
+/// Drop the results `dropped` names, once no erased op reads them.
+pub fn drop_results(ctx: &Context, dropped: DroppedResults) {
+    for (node, positions) in dropped.0 {
+        remove_results(ctx, node, &positions);
+    }
 }
 
 /// Erase each op of `ops`, a body's ops each before those it nests, that
 /// `dead` holds, readers before what they read; one nested in an erased op
 /// goes with it.
 pub fn erase_dead(ctx: &mut Context, ops: &[Ptr<Operation>], dead: &HashSet<Ptr<Operation>>) {
-    let nested_in_dead = |op: Ptr<Operation>| {
-        let mut current = op;
-        while let Some(parent) = current.deref(ctx).get_parent_op(ctx) {
-            if dead.contains(&parent) {
-                return true;
-            }
-            current = parent;
-        }
-        false
-    };
     let mut erased = Vec::new();
     for &op in ops.iter().rev() {
-        if dead.contains(&op) && !nested_in_dead(op) {
+        if dead.contains(&op)
+            && !op
+                .deref(ctx)
+                .get_parent_op(ctx)
+                .is_some_and(|parent| within_dead(ctx, parent, dead))
+        {
             erased.push(op);
         }
     }
@@ -385,9 +398,13 @@ impl Body<'_> {
     /// trivially dead but a move or a variant's construction or copy, a
     /// built-in operator over values with no destructor, which a division's
     /// trap does not keep, and a copy that is its value's bits
-    /// ([`TrivialTypes::copy_is_identity`]).
+    /// ([`TrivialTypes::copy_is_identity`]). A destroy's index, which MIR's
+    /// destroy reads, is not ([`is_destroy_index`]).
     fn erasable(&self, op: Ptr<Operation>) -> Result<bool> {
         let ctx = self.ctx;
+        if is_destroy_index(ctx, self.types.params(), op)? {
+            return Ok(false);
+        }
         // A copy runs the `__copyinit__` its instance's type decides, which
         // only a copy of the value's bits does not.
         if Operation::is_op::<ValueCopyOp>(op, ctx) {
@@ -624,4 +641,16 @@ impl SelfCall {
 fn is_lifetime_marker(ctx: &Context, op: Ptr<Operation>) -> bool {
     Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
         || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx)
+}
+
+/// Whether `op` or an op enclosing it is one `dead` holds.
+fn within_dead(ctx: &Context, op: Ptr<Operation>, dead: &HashSet<Ptr<Operation>>) -> bool {
+    let mut current = Some(op);
+    while let Some(op) = current {
+        if dead.contains(&op) {
+            return true;
+        }
+        current = op.deref(ctx).get_parent_op(ctx);
+    }
+    false
 }

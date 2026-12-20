@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' `inline-parametric` now folds what a binding opens in a
+  generator's instance, as MIR's binding does: an initializer witness
+  call at a closed type becomes the type's construction, a destroy
+  through `Deinitable`'s witness at a closed type is lowered after the
+  splice as its destructor's call or `none`, and a call through a bound
+  is respelled to the member the receiver's type records. Calls it used
+  to keep for a witness fold are now spliced as MIR splices them. The
+  pass's sweep no longer fails on a dropped scope result an erased op
+  still read. No program compiles differently (R3351).
+
 - The dialects' `inline-parametric` now prices a generator it has just
   spliced into as MIR's does, with a record of each splice kept over
   values for the run, so a plain `@always_inline` callee its own splices

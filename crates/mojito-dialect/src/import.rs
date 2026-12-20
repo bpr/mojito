@@ -130,6 +130,7 @@ use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, InlineLevel, StructDeclaration};
+use mojito_common::token::SourceSpan;
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
@@ -490,25 +491,13 @@ impl<'a> GeneratorModule<'a> {
         before: Ptr<Operation>,
         operands: &HashMap<u32, Value>,
     ) -> Result<ImportedOps> {
-        refuse_unlowered(name, fragment)?;
-        let mut body = BodyImport {
-            name,
-            function: fragment,
-            crossing: self.crossing,
-            callees: &mut self.callees,
-            values: operands.clone(),
-        };
-        let mut ops = Vec::with_capacity(fragment.body.instrs.len());
-        for instruction in &fragment.body.instrs {
-            let op = import_instruction(ctx, &mut body, instruction)?;
-            locate_op(ctx, &body, op, instruction.loc.as_ref());
-            op.insert_before(ctx, before);
-            ops.push(op);
-        }
-        Ok(ImportedOps {
-            ops,
-            values: body.values,
-        })
+        import_fragment(
+            ctx,
+            (self.crossing, &mut self.callees),
+            (name, fragment),
+            before,
+            operands.clone(),
+        )
     }
 
     /// The module standing for `program`, as `crossing` says: its traits,
@@ -613,7 +602,43 @@ pub fn fragment_module(ctx: &mut Context, declarations: &MirDeclarations) -> Res
     Ok(module)
 }
 
-/// The ops a fragment imported as ([`GeneratorModule::import_ops`]).
+/// Import the ops of `fragment`'s body as [`GeneratorModule::import_ops`]
+/// does, where no module is built.
+///
+/// The ops go before `before`, an op of the generator `name` of a module
+/// declaring `declarations`: a pass rewriting an instruction through
+/// MIR's rule imports what it makes.
+///
+/// # Errors
+///
+/// Every refusal of a body's import.
+pub fn import_instructions<S: std::hash::BuildHasher>(
+    ctx: &mut Context,
+    declarations: &MirDeclarations,
+    (name, fragment): (&str, &MirFunction),
+    before: Ptr<Operation>,
+    operands: &HashMap<u32, Value, S>,
+) -> Result<ImportedOps> {
+    let unlocated = |_: &SourceSpan| None;
+    let crossing = Crossing {
+        locate: &unlocated,
+        shadow: Shadow::Elaborated,
+    };
+    let mut callees = Callees {
+        declarations,
+        signatures: HashMap::new(),
+    };
+    import_fragment(
+        ctx,
+        (crossing, &mut callees),
+        (name, fragment),
+        before,
+        operands.iter().map(|(&reg, &value)| (reg, value)).collect(),
+    )
+}
+
+/// The ops a fragment imported as ([`GeneratorModule::import_ops`],
+/// [`import_instructions`]).
 pub struct ImportedOps {
     /// The ops, in the fragment's order.
     pub ops: Vec<Ptr<Operation>>,
@@ -721,6 +746,37 @@ fn import_concrete(
         shadow: Shadow::Concrete,
     };
     GeneratorModule::build(ctx, program, crossing, None).map(|built| built.module)
+}
+
+/// The ops of `fragment`'s body imported before `before`, each value named
+/// after the register it defines, the body's terminator left out; the
+/// fragment defines every register it reads, or `operands` gives its value.
+fn import_fragment(
+    ctx: &mut Context,
+    (crossing, callees): (Crossing<'_>, &mut Callees<'_>),
+    (name, fragment): (&str, &MirFunction),
+    before: Ptr<Operation>,
+    operands: HashMap<u32, Value>,
+) -> Result<ImportedOps> {
+    refuse_unlowered(name, fragment)?;
+    let mut body = BodyImport {
+        name,
+        function: fragment,
+        crossing,
+        callees,
+        values: operands,
+    };
+    let mut ops = Vec::with_capacity(fragment.body.instrs.len());
+    for instruction in &fragment.body.instrs {
+        let op = import_instruction(ctx, &mut body, instruction)?;
+        locate_op(ctx, &body, op, instruction.loc.as_ref());
+        op.insert_before(ctx, before);
+        ops.push(op);
+    }
+    Ok(ImportedOps {
+        ops,
+        values: body.values,
+    })
 }
 
 /// The function op standing for the body `function` named `name`,

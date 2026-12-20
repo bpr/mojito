@@ -228,7 +228,7 @@ use mojito_dialect::kgen::pog::{OptionalNumber, OptionalType};
 use mojito_dialect::kgen::types::DeferredType;
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::kgen::variant::VariantCreateOp;
-use mojito_dialect::location::{fused_location, value_location};
+use mojito_dialect::location::{locate_imported, locate_unlocated};
 use mojito_dialect::lowering_detail::PlacementFor;
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use mojito_dialect::mojito::call::{CallAttr, CallMethodOp, export_param_args};
@@ -258,7 +258,6 @@ use mojito_dialect::pliron::irbuild::cloning::{IrMapping, clone_region_into};
 use mojito_dialect::pliron::irbuild::listener::DummyListener;
 use mojito_dialect::pliron::irbuild::rewriter::IRRewriter;
 use mojito_dialect::pliron::linked_list::ContainsLinkedList;
-use mojito_dialect::pliron::location::Location;
 use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::operation::{Operation, verify_operation};
 use mojito_dialect::pliron::printable::Printable;
@@ -275,8 +274,8 @@ use mojito_dialect::pop::scalar::{ATTR_KEY_FASTMATH, set_fastmath};
 use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, export_mask, import_mask};
 use mojito_dialect::transforms::callees::Callees;
 use mojito_dialect::transforms::lifecycle_calls::{
-    Destroy, LoweredDestroy, copy_source, fold_destroy_witness, forward, lower_copy, lower_destroy,
-    lower_drop, lower_move, spill_copied_value,
+    Destroy, LoweredDestroy, copy_source, destroy_witness, fold_destroy_witness, forward,
+    lower_copy, lower_destroy, lower_drop, lower_move, spill_copied_value,
 };
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
@@ -2965,88 +2964,6 @@ fn refuse_callers_of_refused(
     }
 }
 
-/// Locate each op of `imported`, the construction standing for `op`, at `op`'s
-/// location: the value standing for `op`'s result, when `kept` pairs them,
-/// keeps that result's span, and every other value has none. An op the regions
-/// of an imported op hold takes its enclosing op's location.
-fn locate_imported(
-    ctx: &Context,
-    imported: &[Ptr<Operation>],
-    op: Ptr<Operation>,
-    kept: Option<(Value, Value)>,
-) {
-    let location = op.deref(ctx).loc().clone();
-    let kept = kept.map(|(result, value)| (value_location(ctx, result), value));
-    for &new in imported {
-        let spans = new
-            .deref(ctx)
-            .results()
-            .map(|defined| match &kept {
-                Some((span, value)) if defined == *value => span.clone(),
-                _ => Location::Unknown,
-            })
-            .collect();
-        let located = fused_location(&location, spans);
-        let own = match &located {
-            Location::Fused { locations, .. } => locations.first().cloned(),
-            _ => None,
-        };
-        new.deref_mut(ctx).set_loc(located);
-        locate_unlocated(ctx, new, own.as_ref());
-    }
-}
-
-/// Give each op the regions of `op` hold that has no location of its own
-/// its nearest located enclosing op's, `own` for those `op`'s regions
-/// hold, as an op built at a location locates the ops it nests
-/// (`MirOp::located`) and as every MLIR op has one. A named allocation's
-/// `NameLoc` keeps wrapping its location.
-fn locate_unlocated(ctx: &Context, op: Ptr<Operation>, own: Option<&Location>) {
-    let regions: Vec<_> = op.deref(ctx).regions().collect();
-    for region in regions {
-        let blocks: Vec<_> = region.deref(ctx).iter(ctx).collect();
-        for block in blocks {
-            let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
-            for inner in ops {
-                let (location, name) = match inner.deref(ctx).loc().clone() {
-                    Location::Named { name, child_loc } => (*child_loc, Some(name)),
-                    location => (location, None),
-                };
-                let (inner_own, spans) = match location {
-                    Location::Fused {
-                        metadata: None,
-                        mut locations,
-                    } if !locations.is_empty() => {
-                        let first = locations.remove(0);
-                        (Some(first), locations)
-                    }
-                    _ => (None, Vec::new()),
-                };
-                let inner_own = match (inner_own, own) {
-                    (Some(Location::Unknown) | None, Some(own)) => {
-                        let located = Location::Fused {
-                            metadata: None,
-                            locations: std::iter::once(own.clone()).chain(spans).collect(),
-                        };
-                        let located = match name {
-                            Some(name) => Location::Named {
-                                name,
-                                child_loc: Box::new(located),
-                            },
-                            None => located,
-                        };
-                        inner.deref_mut(ctx).set_loc(located);
-                        Some(own.clone())
-                    }
-                    (Some(Location::Unknown) | None, None) => None,
-                    (Some(inner_own), _) => Some(inner_own),
-                };
-                locate_unlocated(ctx, inner, inner_own.as_ref());
-            }
-        }
-    }
-}
-
 /// Whether an op the regions of `op` hold may leave the block `op` sits
 /// in: a return, a raise, a loop's break or continue, or an unreachable.
 fn may_leave(ctx: &Context, op: Ptr<Operation>) -> bool {
@@ -3271,15 +3188,6 @@ fn classify_witness_call(ctx: &Context, op: Ptr<Operation>) -> Site {
     } else {
         Site::MethodCall(op)
     }
-}
-
-/// The `kgen.call_param` of `Deinitable.__deinit__`'s witness `op` is;
-/// `None` for any other op.
-fn destroy_witness(ctx: &Context, op: Ptr<Operation>) -> Option<CallParamOp> {
-    Operation::get_op::<CallParamOp>(op, ctx).filter(|call| {
-        call.callee(ctx)
-            .is_some_and(|witness| is_destroy_requirement(&witness.witness_name))
-    })
 }
 
 /// Whether the witness or method call `op` passes a compile-time argument

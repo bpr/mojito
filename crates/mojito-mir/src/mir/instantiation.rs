@@ -23,7 +23,7 @@
 //! substitution ([`record_selecting_bound`]), the parameter constants it
 //! closed folded and a decided `comptime if` purged
 //! ([`fold_parameter_constant`], [`closed_comptime_condition`]), each
-//! witness lookup it closed folded ([`fold_witnesses`]), and the bounds a
+//! witness lookup it closed folded ([`fold_witness_at`]), and the bounds a
 //! substituted receiver spells forgotten and a generic callee's binders
 //! adopted ([`forget_spelled_bound`], [`adopt_callee_binders_of`]).
 
@@ -1024,46 +1024,61 @@ pub fn fold_witnesses(
         for region in instruction_regions_mut(instruction) {
             fold_witnesses(region, function, declarations);
         }
-        if let Some(recv) = instruction.method_receiver()
-            && function
-                .reg_types
-                .get(&recv.0)
-                .and_then(mojito_symbol::symbol::inflated_callee)
-                .and_then(|callee| declarations.function(&callee.symbol))
-                .is_some_and(|declaration| declaration.enclosing.is_some())
+        fold_witness_at(&mut instruction.instr, function, declarations);
+    }
+}
+
+/// Fold the witness lookup the substitution closed in `instruction`.
+///
+/// `instruction` is one of `function`'s, folded as [`fold_witnesses`]
+/// folds each, its regions left. It may change kind: a witness call
+/// through a bound becomes the method call of the member, an operator its
+/// dunder call, and a call on an inflated function type the call of its
+/// callee.
+pub fn fold_witness_at(
+    instruction: &mut MirInstr,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+) {
+    if let Some(recv) = instruction.method_receiver()
+        && function
+            .reg_types
+            .get(&recv.0)
+            .and_then(mojito_symbol::symbol::inflated_callee)
+            .and_then(|callee| declarations.function(&callee.symbol))
+            .is_some_and(|declaration| declaration.enclosing.is_some())
+    {
+        return;
+    }
+    // An inflated function type's witness is its callee.
+    if let Some(bound) = crate::mir::direct_from_inflated_bound_call(instruction, function) {
+        if let MirInstr::Call {
+            func,
+            param_arg_regs,
+            ..
+        } = instruction
+            && let Some(declaration) = declarations.function(&func.0)
         {
-            continue;
+            crate::mir::witness_arguments(&bound, &declaration.param_decls, param_arg_regs);
         }
-        // An inflated function type's witness is its callee.
-        if let Some(bound) = crate::mir::direct_from_inflated_bound_call(instruction, function) {
-            if let MirInstr::Call {
-                func,
-                param_arg_regs,
-                ..
-            } = &mut **instruction
-                && let Some(declaration) = declarations.function(&func.0)
-            {
-                crate::mir::witness_arguments(&bound, &declaration.param_decls, param_arg_regs);
-            }
-            continue;
-        }
-        let Some(member) = witness_of(instruction, function, declarations) else {
-            continue;
-        };
-        let Some(declaration) = declarations.function(&member) else {
-            continue;
-        };
-        // A witness call folds as the call of its requirement: one the
-        // fold leaves naming the requirement stays the witness call.
-        let witness_call = crate::mir::witness_method_call(instruction)
-            .map(|method_call| std::mem::replace(&mut instruction.instr, method_call));
-        fold_witness(instruction, &member, declaration);
-        if let Some(witness_call) = witness_call
-            && matches!(&mut **instruction, MirInstr::MethodCall { resolved: Some(target), .. }
-                if mojito_symbol::symbol::is_trait_dispatch_symbol(target))
-        {
-            **instruction = witness_call;
-        }
+        return;
+    }
+    let Some(member) = witness_of(instruction, function, declarations) else {
+        return;
+    };
+    let Some(declaration) = declarations.function(&member) else {
+        return;
+    };
+    // A witness call folds as the call of its requirement: one the
+    // fold leaves naming the requirement stays the witness call.
+    let witness_call = crate::mir::witness_method_call(instruction)
+        .map(|method_call| std::mem::replace(instruction, method_call));
+    fold_witness(instruction, &member, declaration);
+    if let Some(witness_call) = witness_call
+        && matches!(instruction, MirInstr::MethodCall { resolved: Some(target), .. }
+            if mojito_symbol::symbol::is_trait_dispatch_symbol(target))
+    {
+        *instruction = witness_call;
     }
 }
 
