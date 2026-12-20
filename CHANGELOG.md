@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- An imported package's bodies now finish through the dialects' copy of
+  the pre-elaboration pipeline, each the one generator of a context of its
+  own, as it is first materialized; MIR's copy has no production caller
+  left. Both call-graph passes gain a package-caller mode, as MIR's
+  package seam runs them: `remove-unused-params` reads std callees'
+  removals in its census and hands over the body's `_REMOVED_ARG` clone,
+  and each `inline-parametric` stage carries its splice records by
+  register. A `kgen.source_loc` now folds only once inlining added more
+  frames than its `inlineCount`, as upstream's inliner counts it down, so
+  `source_location()`'s own body keeps its op until a caller's `nodebug`
+  splice; a `pop.call_llvm_intrinsic` whose side-effect flag a splice
+  closed to false is dead when unread; and a package callee imported into
+  a program's module places its sites. No program compiles differently
+  (R3358).
+
 - The pre-elaboration pipeline now runs on a program's own
   `kgen.generator` ops, imported right after `lower-lit`, as upstream
   builds it after `LowerLIT`, and the elaborator reads its export. Its

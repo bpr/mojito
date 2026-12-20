@@ -3,13 +3,16 @@
 //! pre-elaboration pass pipeline on parametric IR after destructor
 //! insertion.
 //!
-//! It runs at two seams: over a program's own bodies
-//! ([`pre_elaborate_program`]), where a [`ProgramPass`] or a
-//! [`BodiesPass`] runs once over the whole program, a [`BodyPass`] over
-//! each body, and a [`CallGraphPass`]
-//! over each body callees first, and over each imported package body as it
-//! is finished ([`finish_package_drops`], then [`finish_package_body`]),
+//! It runs over a program's own bodies ([`pre_elaborate_program`]), where
+//! a [`ProgramPass`] or a [`BodiesPass`] runs once over the whole program,
+//! a [`BodyPass`] over each body, and a [`CallGraphPass`] over each body
+//! callees first, and over one imported package body ([`run_pipeline`]),
 //! where the body and call-graph passes run. Never per instance.
+//!
+//! Neither seam runs this copy in production: the dialects' copy runs over
+//! a program's `kgen.generator` ops and over each package body as it is
+//! first materialized, after [`finish_package_drops`]. `opt`, the pass
+//! tests, and the probes comparing the two copies run this one.
 
 use super::automatic_inline::{ALWAYS_INLINE, AUTOMATIC_INLINE};
 use super::canonicalize::CANONICALIZE;
@@ -655,22 +658,6 @@ pub fn pre_elaborate_program(
     for (_, function) in &mut program.functions {
         trim_registers(function);
     }
-}
-
-/// The package seam's finishing hook: [`run_pipeline`] over a body
-/// [`finish_package_drops`] made, with the stages it recorded.
-///
-/// The body keeps its structured control flow, which the elaborator
-/// instantiates as it is.
-pub fn finish_package_body(
-    name: &str,
-    function: MirFunction,
-    declarations: &MirDeclarations,
-    bodies: &PackageBodies,
-    from: usize,
-    findings: &mut Vec<String>,
-) -> FinishedPipeline {
-    run_pipeline(name, function, declarations, bodies, from, findings)
 }
 
 /// The package seam's drops hook: a lowered body's drops inserted, then

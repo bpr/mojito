@@ -236,18 +236,27 @@ impl CallLlvmIntrinsicOp {
         )
     }
 
-    /// The closed side-effect flag, if it is one.
+    /// The closed side-effect flag, if it is one: the `i1` attribute, or a
+    /// constant expression a binding closed, as a splice of std's
+    /// `llvm_intrinsic` binds its `has_side_effect` parameter.
     pub fn known_side_effect(&self, ctx: &Context) -> Option<bool> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<IntegerAttr>(&ATTR_KEY_HAS_SIDE_EFFECTS)
-            .map(|flag| flag.value().to_u64() != 0)
+        self.flag(ctx).or_else(|| {
+            let constant = constant_of(
+                ctx,
+                self.get_operation(),
+                &ATTR_KEY_HAS_SIDE_EFFECTS,
+                &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
+            )?;
+            match export_constant(ctx, &ExportContext::default(), &constant).ok()? {
+                Const::Value(CtValue::Bool(flag)) | Const::Bool(flag) => Some(flag),
+                _ => None,
+            }
+        })
     }
 
     /// The side-effect flag as the constant MIR spells.
     pub fn has_side_effect(&self, ctx: &Context, params: &ExportContext) -> Result<Const> {
-        if let Some(flag) = self.known_side_effect(ctx) {
+        if let Some(flag) = self.flag(ctx) {
             return Ok(Const::Value(CtValue::Bool(flag)));
         }
         let Some(constant) = constant_of(
@@ -296,6 +305,15 @@ impl CallLlvmIntrinsicOp {
         } else {
             Effects::ANY
         }
+    }
+
+    /// The flag, when it is the `i1` attribute.
+    fn flag(self, ctx: &Context) -> Option<bool> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<IntegerAttr>(&ATTR_KEY_HAS_SIDE_EFFECTS)
+            .map(|flag| flag.value().to_u64() != 0)
     }
 }
 

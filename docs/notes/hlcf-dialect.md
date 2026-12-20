@@ -449,6 +449,7 @@ MIR form.
 | `mojito.call_param` (`mojito_call_param`) | `kgen.call_param`'s witness and operands | every `call.param`: 1,449 in 476. `std`: 584 | `receiver` R3180; `refresult`, `recv_writes`, `receiver_convention` R3170; `result_adapter` R3156; `param_decls`, `instantiated_args`, `param_args` R3085; `spread` R3151 |
 | `mojito.const_form` (`mojito_const_form`) | the constant's attribute alone | a `Const` form the value does not say: 6,089 parameters of a constant node in 1,166, 14 function instances with a receiver in 3, 28 string lists read at an `Array` in 13 | R3093; the string lists R900 |
 | `mojito.source_sites` (`mojito_source_sites`), `mojito_inline_count_form` | the op's `callsite` location, each site with the point it reports (R3226); an `index` inline count | `kgen.source_loc`: 5 in 1, 3 with an `Int` count. `std`: 8 | R3092 |
+| `mojito_inlined_frames` | the frames inlining added to a `kgen.source_loc`, by which upstream's inliner counts its `inlineCount` down (R3358): each splice adds one, and the import takes the chain's length past its first site, a lower bound, as MIR's form carries no count | every `kgen.source_loc` | — |
 | `mojito_spliced` | the op's `callsite` location | a `kgen.param_assert` a call graph pass spliced in: 15,427 of 15,501 | R3166 |
 | `mojito_message_form` | a `!kgen.string` message | `kgen.param_assert`: 15,436 `Const::Str` messages, 28 parameters, 37 absent | R3098 |
 | `mojito_index_form`, `mojito_fastmath_form`, `mojito_ordering_form`, `mojito_failure_ordering_form`, `mojito_syncscope_form`, `mojito_intrin_form`, `mojito_has_side_effects_form` | the attribute alone | a `Const` form: 110 `kgen.struct_extract` indices and 11 array indices spelled as a parameter or value, 23 fast-math flags, the orderings and scope of 13,936 atomics in 1,023, the names of 69 and the effects of 73 intrinsic calls | R3093 |
@@ -1563,7 +1564,7 @@ R3053 landed MIR's constant family (`crates/mojito-dialect`:
 |---|---|---|---|
 | `kgen.param_constant` | `KGEN_ParamConstantOp` | `const` | `value`, a `kgen.param_expr` or `interp.uninitmem` typed as the result; `mojito_const_form` where needed |
 | `kgen.is_run_in_comptime_interpreter` | `KGEN_IsRunInComptimeInterpreterOp` | `is_run_in_comptime_interpreter` | — |
-| `kgen.source_loc` | `KGEN_SourceLocOp` | `kgen.source_loc` | `inlineCount`, a constant as `value` is (closed ones typed `index`); `mojito_source_sites`; `mojito_inline_count_form` where needed |
+| `kgen.source_loc` | `KGEN_SourceLocOp` | `kgen.source_loc` | `inlineCount`, a constant as `value` is (closed ones typed `index`); `mojito_source_sites`; `mojito_inlined_frames`; `mojito_inline_count_form` where needed |
 | `mojito.store_to_mem` | none: `#interp.store_to_mem` is an attribute | `store_to_mem` | — |
 | `mojito.literal_materialize` | none: upstream converts the literal type's parameter | `literal.materialize` | —; the target is the result's type |
 
@@ -1615,6 +1616,7 @@ Each op verifies upstream's rule where upstream has one, and MIR's
 | L2 | `kgen.source_loc` | the `inlineCount` is an `index`, or an `Int` expression |
 | L3 | `kgen.source_loc` | the op carries its call sites |
 | L4 | `kgen.source_loc` | the result is `Tuple[index, index, !kgen.string]`, by its template's name or a concrete instance's |
+| L5 | `kgen.source_loc` | the op counts the frames inlining added to it (`mojito_inlined_frames`) |
 | S1 | `mojito.store_to_mem` | the result is a `!lit.ref` |
 | S2 | `mojito.store_to_mem` | the reference's referent is the operand's type |
 | M1 | `mojito.literal_materialize` | the result is a `!kgen.simd` storage |

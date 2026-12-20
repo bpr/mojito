@@ -62,8 +62,8 @@ pub use opt::{OptError, opt};
 pub use post_elaboration::{ConcretePipeline, MANDATORY_PIPELINE, POST_ELABORATION_PIPELINE};
 pub use pre_elaboration::{
     BodiesPass, BodyPass, CallGraphPass, Callees, Cycles, ELABORATE_DROPS, PIPELINE, Pass,
-    ProgramPass, finish_package_body, finish_package_drops, package_successors, pass_named,
-    pass_names, pre_elaborate_program, run_pipeline,
+    ProgramPass, finish_package_drops, package_successors, pass_named, pass_names,
+    pre_elaborate_program, run_pipeline,
 };
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use receiver_drops::*;

@@ -69,6 +69,13 @@ pliron::dict_key!(
     "mojito_source_sites"
 );
 pliron::dict_key!(
+    /// The key of a `kgen.source_loc`'s count of the frames inlining added
+    /// to it, an `i64` `IntegerAttr`: upstream's inliner counts the op's
+    /// `inlineCount` down by each, which MIR's form does not carry.
+    ATTR_KEY_MOJITO_INLINED_FRAMES,
+    "mojito_inlined_frames"
+);
+pliron::dict_key!(
     /// The key of a `kgen.call`'s own site, a one-site [`SourceSitesAttr`],
     /// in a module placed for the lowering: the site a `kgen.source_loc`
     /// the call's splice brings gains, which upstream reads from the call's

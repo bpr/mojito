@@ -11,9 +11,9 @@
 //!   ([`IsRunInComptimeInterpreterOp`]) is the MIR instruction of its name.
 //! - `kgen.source_loc` ([`SourceLocOp`]) is MIR's `kgen.source_loc`, its
 //!   `inlineCount` a constant as `value` is. It folds once inlining has
-//!   built its chain out to the frame the count names, as upstream's
-//!   `SourceLocOp::fold` does; one that never folds reports the outermost
-//!   site ([`resolve_source_loc`]).
+//!   added more frames than the count names, as upstream's inliner counts
+//!   `inlineCount` down past zero before `SourceLocOp::fold` folds it; one
+//!   that never folds reports the outermost site ([`resolve_source_loc`]).
 //!
 //! An `hlcf.comptime_if` condition is upstream's `!kgen.scalar<bool>`
 //! typed attribute ([`import_const`]). A closed [`Const::Bool`] crosses as
@@ -23,9 +23,11 @@
 
 use crate::mojito::IndexType;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
+use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneResultInterface,
 };
+use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
@@ -38,6 +40,7 @@ use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
+use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron::verify_err;
 
@@ -62,8 +65,8 @@ use crate::interp::UninitMemAttr;
 use crate::lit::types::StructType;
 use crate::mojito::MetaTupleType;
 use crate::mojito::constant::{
-    ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_SOURCE_SITES,
-    ConstFormAttr, PayloadConstForm, SourceSitesAttr,
+    ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_INLINED_FRAMES,
+    ATTR_KEY_MOJITO_SOURCE_SITES, ConstFormAttr, PayloadConstForm, SourceSitesAttr,
 };
 use crate::types::{ExportContext, PayloadDtype, PayloadTyArg, export_type, import_type, read};
 
@@ -411,11 +414,11 @@ pub struct SourceLocOp;
 
 impl SourceLocOp {
     /// The location `inline_count` frames out along `sites`, typed
-    /// `result`.
+    /// `result`, once inlining has added `inlined_frames` frames to it.
     pub fn new(
         ctx: &mut Context,
         inline_count: Constant,
-        sites: SourceSitesAttr,
+        (sites, inlined_frames): (SourceSitesAttr, u64),
         result: TypeHandle,
     ) -> Self {
         let op: Self = new_op(ctx, vec![result], Vec::new(), 0);
@@ -430,7 +433,28 @@ impl SourceLocOp {
             .deref_mut(ctx)
             .attributes
             .set(ATTR_KEY_MOJITO_SOURCE_SITES.clone(), sites);
+        op.set_inlined_frames(ctx, inlined_frames);
         op
+    }
+
+    /// How many frames inlining has added to the op, by which upstream's
+    /// inliner has counted its `inlineCount` down; `None` in a malformed op.
+    pub fn inlined_frames(&self, ctx: &Context) -> Option<u64> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<IntegerAttr>(&ATTR_KEY_MOJITO_INLINED_FRAMES)
+            .map(|frames| frames.value().to_u64())
+    }
+
+    /// Count `frames` frames inlining added to the op.
+    pub fn set_inlined_frames(&self, ctx: &Context, frames: u64) {
+        let ty = IntegerType::get(ctx, 64, Signedness::Signless);
+        let frames = IntegerAttr::new(ty, APInt::from_u64(frames, bw(64)));
+        self.get_operation()
+            .deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_INLINED_FRAMES.clone(), frames);
     }
 
     /// The inline count and its form gap.
@@ -464,28 +488,41 @@ impl SourceLocOp {
             .cloned()
     }
 
-    /// The point of the site `inlineCount` frames out along the chain;
-    /// `None` while inlining has not built the chain that far, or while the
-    /// count is open.
+    /// The point the op reports, once inlining has added more frames than
+    /// its `inlineCount` names; `None` before that, or while the count is
+    /// open.
     ///
     /// Upstream's inliner counts `inlineCount` down by each frame it adds,
-    /// and the op folds once that is negative.
+    /// and the op folds once that is negative: before, a later round of
+    /// inlining may still move the site the count names, as a `nodebug`
+    /// splice puts its call's site in place of the chain.
     pub fn reached(&self, ctx: &Context) -> Option<SourcePoint> {
-        let count = self.inline_count(ctx)?;
-        let count = export_constant(ctx, &ExportContext::default(), &count).ok()?;
-        if matches!(count, Const::Param(_)) {
-            return None;
-        }
-        let sites = self.sites(ctx)?.0;
-        Some(sites.get(inline_frames(&count))?.point.reported())
+        let count = self.closed_count(ctx)?;
+        let frames = usize::try_from(self.inlined_frames(ctx)?).ok()?;
+        (frames > inline_frames(&count)).then(|| self.reported(ctx))
     }
 
     /// The point the op reports where nothing inlines its function further:
-    /// [`Self::reached`], or else the outermost site's.
+    /// the site `inlineCount` frames out along the chain, the walk stopping
+    /// at the outermost, as upstream's `ConvertKGENSourceLoc` reports a
+    /// survivor's.
     pub fn reported(&self, ctx: &Context) -> SourcePoint {
-        self.reached(ctx)
-            .or_else(|| Some(self.sites(ctx)?.0.last()?.point.reported()))
+        let frames = self
+            .closed_count(ctx)
+            .map_or(0, |count| inline_frames(&count));
+        self.sites(ctx)
+            .and_then(|sites| {
+                let site = sites.0.get(frames).or_else(|| sites.0.last())?;
+                Some(site.point.reported())
+            })
             .unwrap_or_else(SourcePoint::unknown)
+    }
+
+    /// The inline count, when it is closed.
+    fn closed_count(self, ctx: &Context) -> Option<Const> {
+        let count = self.inline_count(ctx)?;
+        let count = export_constant(ctx, &ExportContext::default(), &count).ok()?;
+        (!matches!(count, Const::Param(_))).then_some(count)
     }
 }
 
@@ -536,6 +573,12 @@ impl Verify for SourceLocOp {
             return verify_err!(
                 self.loc(ctx),
                 "`kgen.source_loc` carries its `mojito_source_sites`"
+            );
+        }
+        if self.inlined_frames(ctx).is_none() {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.source_loc` counts its `mojito_inlined_frames`"
             );
         }
         let result = self.result_type(ctx);

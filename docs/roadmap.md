@@ -1237,38 +1237,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3358 An imported package's bodies finish through MIR's copy of the
-  pre-elaboration pipeline**
-
-  Slice W2.5b of `docs/pliron-backend-pivot-plan.md`. The program seam
-  runs the dialects' pipeline on its generators (R3262); the package seam
-  (`finish_package_body`, `analysis::run_pipeline`) still runs MIR's.
-  - Run the dialects' pipeline on each package body in a private context
-    as it is first materialized, exporting each stage into the shared
-    `FinishedPipeline`. A Pliron `Context` is per compile and not `Sync`,
-    while the bundled package's bodies are process-wide, so the stages stay
-    MIR until W5.2 (R3289) loads a body from a `lit.package`.
-  - It needs package-caller modes of `remove-unused-params` and
-    `inline-parametric` (MIR's `cloned_caller`, `package_clone`, and the
-    clone as a seed) and an export of fresh-splice records
-    (`FreshSplice<Value>` to `FreshSplice`).
-  - Probe: MIR's `canonicalize` keeps
-    `select(field.get(c, _mlir_value), true, false)` with `c` a `Bool`,
-    which the dialects' copy reduces to `c`
-    (`assets/ok/is_run_in_comptime_interpreter.mojo`, `nested$inner`), and
-    canonicalizes a `loop` holding a `comptime.if` otherwise
-    (`assets/ok/llvm_intrinsic_shuffles.mojo`,
-    `__module$$$main$$$slice`). Only package bodies still go through MIR's
-    copy.
-  - Probe: MIR's `canonicalize` folds no `kgen.source_loc`, which carries
-    no point in MIR, so a package body's location reaches the elaborator
-    unfolded, where the dialects' copy folds a program body's as
-    upstream's `SourceLocOp::fold` does.
-  - Done when `finish_package_body` runs no MIR pass after `lower-lit`, with
-    the object files unchanged.
-  - Depends on R3262 (W2.5).
-  - Model: Fable, Not Planned.
-
 - [ ] **R3263 The MIR function passes have no user left**
 
   Slice W2.6 of `docs/pliron-backend-pivot-plan.md`.
@@ -14415,6 +14383,11 @@ follow-ups the landed producer stages filed come last.
     `kgen.source_loc`s into constants from the sites the op carries, and
     MIR's keeps them for the driver's resolution, so `main` differs (the
     inliner's corpus oracle, found while landing R3310, 2026-12-17).
+  - Probe: the dialects' op counts the frames inlining added in a third
+    stand-in, `mojito_inlined_frames`, where upstream's inliner counts the
+    op's own `inlineCount` down. MIR's form carries no count, so the import
+    takes the chain's length past its first site, a lower bound a `nodebug`
+    splice can hide (R3358, 2026-12-20). It goes with the chain.
   - Depends on R1074: the call-site chain is a location's.
   - Model: Opus, Not Planned.
 

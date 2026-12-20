@@ -554,7 +554,8 @@ does the elaborator's input: `lower-lit` lowers memory, as upstream's
 program body before the pre-elaboration pipeline imports it
 (`analysis::lower_lit_program`, `mir::lower_parametric_functions_memory`),
 and the package seam on each body it finishes
-(`analysis::finish_package_drops`, `analysis::lower_lit_function`). The
+(`analysis::finish_package_drops`, `analysis::lower_lit_function`), before
+the dialects' pipeline imports it (`package::finish_package_body`). The
 slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, the inliner's binding,
 and `imm-arguments` are gone: no body reaches a pass after `lower-lit` in
 slot form, and a body the lowering could not lower whole would keep its
@@ -10121,11 +10122,27 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `pre_elaboration.export`), as upstream runs it right after `LowerLIT`;
   each pass reads the linked package's struct declarations through the
   context that loaded it (`dialect::kgen::module::load_package`).
-  An imported package's bodies still finish through MIR's copy: its
-  finishing hook (`finish_package_body`, a
-  `mir::text::package::BodyFinish`) runs it after its drops hook
-  (`finish_package_drops`, a `BodyDrops`: `elaborate_drops_function`, then
-  `lower_lit`) as each body is first materialized. The pipeline runs once per generator,
+  An imported package's bodies finish through the same list: the root's
+  finishing hook (`package::finish_package_body`, a
+  `mir::text::package::BodyFinish`) runs
+  `dialect::transforms::pre_elaboration::finish_package_body` after its
+  drops hook (`finish_package_drops`, a `BodyDrops`:
+  `elaborate_drops_function`, then `lower_lit`) as each body is first
+  materialized. The body is the one generator of a module in a `Context`
+  of its own, since a context is per compile and not `Sync` while the
+  package's bodies are process-wide; its sites are placed against the
+  files on disk (`locations::package_locate`), as every import of a
+  package callee places them. Its call-graph passes run in package-caller
+  mode (`SeamCaller::PackageBody`, MIR's `Callees` without a program):
+  `remove-unused-params` reads its package callees' staged removals in its
+  census and hands over the `_REMOVED_ARG` clone the first
+  argument-removing run made, its declaration registered with the
+  package (`RemoveUnusedParamsRun::seed`), and `inline-parametric` records
+  the package callees' removed parameters after a splice. Each stage is
+  exported back to MIR's form, an `inline-parametric` stage with its
+  splices' records by register (`InlineParametricRun::fresh_registers`,
+  taken before the run erases any) and MIR's count of its registers, until
+  W5.2 holds them as ops. The pipeline runs once per generator,
   never per instance. At the program seam a call-graph pass runs over the
   program's generators in the bottom-up order of the strongly connected
   components of the calls it follows (`ProgramGraph`), each callee
@@ -10162,12 +10179,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   serialized artifact is already past the seam and is not run again.
   `__toplevel__` is skipped, as ASAP drops skip it, so its slots keep the
   values `bindings()` reports.
-- **Verification.** In debug builds each body is verified after every body
-  or call-graph pass that changed it (`run_pipeline`), its structured shape
-  included, each finding naming
-  the pass, into `invariant_errors` or
-  the package body's verdict (`PackageBodies::findings`), which the
-  elaborator refuses when it materializes the body. The post-drop verify
+- **Verification.** In debug builds the module is verified after every
+  pass (`run_pipeline`, `finish_package_body`), each finding naming the
+  pass, into `invariant_errors` or the package body's verdict
+  (`PackageBodies::findings`), which the elaborator refuses when it
+  materializes the body; a refusal of a package body's import, pass, or
+  export is a finding too, and leaves the body as it came. The post-drop verify
   after the seam runs in every build.
 - **Pass tests.** `pass_named` looks a pass up by name, as MLIR's pass
   registry does: every `PIPELINE` pass, plus `ELABORATE_DROPS`
@@ -10663,9 +10680,16 @@ concrete verifier rejects a reference slot read as its handle.
   (`lowering_detail::Placement`), and
   `lowering_detail::{place_for_interpreter, place_for_lowering}` place
   what elaboration made before the passes run, the lowering's also
-  unnaming the values. `canonicalize` folds the op once its chain reaches
-  the frame `inline_count` names, saturating at the outermost, as
-  upstream's does; the VM reads one left as its reported site
+  unnaming the values. The op counts the frames inlining added to it
+  (`mojito_inlined_frames`): each splice adds one, whatever its level,
+  and the import, which MIR's form gives no count, takes the chain's
+  length past its first site, a lower bound, since a `nodebug` splice put
+  one site in place of the chain. `canonicalize` folds the op once that
+  count exceeds `inline_count`, as upstream's inliner counts
+  `inlineCount` down past zero before its fold, to the site `inline_count`
+  frames out, saturating at the outermost; so `source_location()`'s own
+  body keeps its op until a `nodebug` splice puts its call's site in
+  place. The VM reads one left as its reported site
   (`SourceLocations::Reported`, `machine/dialect.rs`) and
   `lower-kgen-to-llvm` converts one
   (`mojito_dialect::kgen::constant::resolve_source_loc`). The placement

@@ -29,11 +29,13 @@ use mojito_mir::mir::{
     FreshSplice, MirDeclarations, MirFunction, MirFunctionDeclaration, MirProgram,
     removed_argument_generator,
 };
+use mojito_types::param_expr::ParamId;
 
 use crate::export::{export_function_declaration, export_program};
 use crate::import::import_package_callee;
 use crate::kgen::decl::import_declaration;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
+use crate::location::Locate;
 use crate::types::ExportContext;
 
 /// The analysis of a `builtin.module`, which reads a function's declaration
@@ -196,11 +198,14 @@ impl ProgramGraph {
 }
 
 /// The package seam a pre-elaboration call-graph pass reads a callee the
-/// module does not define across, as MIR's `Callees` reads it at the
-/// program seam: the package's bodies, staged by MIR's package seam.
+/// module does not define across, as MIR's `Callees` reads it: the
+/// package's bodies, each staged by its own finish.
 #[derive(Clone, Copy)]
 pub struct PackageSeam<'a> {
     pub bodies: &'a PackageBodies,
+    /// Whose bodies the module holds: a program's, or the one package body
+    /// a finish runs the pipeline over.
+    pub caller: SeamCaller,
     /// The running pass's `PIPELINE` index, whose own run over a package
     /// callee left the body read (`PackageBodies::staged`).
     pub stage: usize,
@@ -209,6 +214,23 @@ pub struct PackageSeam<'a> {
     /// `package_successors`, which keys the package's cycle memo alike
     /// whoever asks.
     pub successors: &'a dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
+    /// Where a package body's sites are placed, as the package's
+    /// `kgen.source_loc` ops report them wherever they are imported.
+    pub locate: Locate<'a>,
+}
+
+/// Whose bodies a module read across a [`PackageSeam`] holds, MIR's
+/// `Callees::program` and `cloned_caller`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeamCaller {
+    /// A program's own: a pass reads none of a package callee's removals
+    /// but those a direct call's rewrite to its clone reads.
+    Program,
+    /// The one package body being finished, which reads its package
+    /// callees' removals as their own runs of the pass left them, and
+    /// whose clone without its unused arguments its finish made when
+    /// `cloned`.
+    PackageBody { cloned: bool },
 }
 
 /// Which package callees on a cycle a pass reads no body of: MIR's
@@ -347,7 +369,13 @@ impl<'a> PackageCallees<'a> {
         }
         let read = match self.staged(declarations, name) {
             Some(staged) => {
-                let callee = import_package_callee(ctx, module, declarations, name, staged)?;
+                let callee = import_package_callee(
+                    ctx,
+                    module,
+                    declarations,
+                    (name, staged),
+                    seam_locate(self.seam),
+                )?;
                 self.imported.push(callee);
                 Some(self.imported.len() - 1)
             }
@@ -360,6 +388,32 @@ impl<'a> PackageCallees<'a> {
     /// Whether the run reads across a package seam at all.
     pub(crate) const fn crosses(&self) -> bool {
         self.seam.is_some()
+    }
+
+    /// Whose bodies the module holds; a program's without a seam.
+    pub(crate) fn caller(&self) -> SeamCaller {
+        self.seam.map_or(SeamCaller::Program, |seam| seam.caller)
+    }
+
+    /// The package the seam reads, if any.
+    pub(crate) fn bodies(&self) -> Option<&'a PackageBodies> {
+        self.seam.map(|seam| seam.bodies)
+    }
+
+    /// The removed arguments and parameters of the package callee `name`,
+    /// which the module does not define, as its own run of the pass at the
+    /// running pass's index left them, when the pass reads it
+    /// ([`Self::body`]'s rule): MIR's `Callees::unit_removals` at the
+    /// package seam.
+    pub(crate) fn staged_removals(
+        &self,
+        declarations: &MirDeclarations,
+        name: &str,
+    ) -> Option<(Vec<u32>, Vec<ParamId>)> {
+        let seam = self.readable(declarations, name)?;
+        seam.bodies
+            .staged_removals(name, seam.stage)
+            .map(|(args, params)| (args.to_vec(), params.to_vec()))
     }
 
     /// The import at `at` ([`Self::body`]).
@@ -410,6 +464,16 @@ impl<'a> PackageCallees<'a> {
     /// The body of the package callee `name` the pass reads, MIR's
     /// `package_callee` and `PackageBodies::staged`, in MIR's order.
     fn staged(&self, declarations: &MirDeclarations, name: &str) -> Option<&'a MirFunction> {
+        let seam = self.readable(declarations, name)?;
+        seam.bodies
+            .staged(name, seam.stage)
+            .filter(|staged| staged.is_lowered())
+    }
+
+    /// The seam, when the pass reads the package callee `name`: one this
+    /// thread is not finishing, the package holds, the pass follows, and
+    /// its cycle rule admits, MIR's `package_callee`.
+    fn readable(&self, declarations: &MirDeclarations, name: &str) -> Option<PackageSeam<'a>> {
         let seam = self.seam?;
         let package = seam.bodies;
         let follows = |callee: &str| {
@@ -426,12 +490,7 @@ impl<'a> PackageCallees<'a> {
             }
             PackageCycles::Refused => package.on_cycle(name, seam.successors),
         };
-        if refused {
-            return None;
-        }
-        package
-            .staged(name, seam.stage)
-            .filter(|staged| staged.is_lowered())
+        (!refused).then_some(seam)
     }
 }
 
@@ -476,4 +535,14 @@ fn function_ops(ctx: &Context, module: ModuleOp) -> Result<Vec<(String, Ptr<Oper
         }
     }
     Ok(ops)
+}
+
+/// Where `seam` places a package body's sites; nowhere without one.
+fn seam_locate(seam: Option<PackageSeam<'_>>) -> Locate<'_> {
+    seam.map_or(&unplaced, |seam| seam.locate)
+}
+
+/// No site is placed.
+const fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {
+    None
 }

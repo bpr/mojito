@@ -734,8 +734,8 @@ pub fn import_package_callee(
     ctx: &mut Context,
     module: ModuleOp,
     declarations: &MirDeclarations,
-    name: &str,
-    staged: &MirFunction,
+    (name, staged): (&str, &MirFunction),
+    locate: Locate<'_>,
 ) -> Result<PackageCallee> {
     let Some(declaration) = declarations.function(name) else {
         return input_err_noloc!("the linked package declares no `{name}`");
@@ -745,7 +745,7 @@ pub fn import_package_callee(
     let registers = function.n_regs;
     mojito_mir::mir::trim_registers(&mut function);
     let crossing = Crossing {
-        locate: &|_| None,
+        locate,
         shadow: Shadow::Elaborated,
     };
     let mut callees = Callees {
@@ -2525,10 +2525,14 @@ fn import_constant_instruction(
             let ty = register_type(ctx, body.name, body.function, *dest)?;
             let count = import_constant(ctx, inline_count, IndexType::get(ctx).into())?;
             // A site whose chain no inliner built is its register's span,
-            // which the round trip leaves to the op's location.
+            // which the round trip leaves to the op's location. MIR counts no
+            // frame inlining added: each beyond the first site is one, a
+            // lower bound, since a `nodebug` splice put one site in place
+            // of the chain, so the op folds no earlier than upstream's.
             let sites = SourceSitesAttr::import(location, body.crossing.locate);
+            let frames = location.len().saturating_sub(1) as u64;
             (
-                SourceLocOp::new(ctx, count, sites, ty).get_operation(),
+                SourceLocOp::new(ctx, count, (sites, frames), ty).get_operation(),
                 dest,
             )
         }

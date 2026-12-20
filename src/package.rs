@@ -24,8 +24,8 @@ use crate::compiler::{Compiler, CompilerError};
 use crate::lang_items::{LangItem, LangMethod};
 use crate::mir::MirProgram;
 use crate::mir::text::package::{
-    LibraryRoot, PackageBodies, PackageBytes, PackageDeclarations, PackageHeader, read_package,
-    same_body, write_package,
+    FinishedPipeline, LibraryRoot, PackageBodies, PackageBytes, PackageDeclarations, PackageHeader,
+    read_package, same_body, write_package,
 };
 use crate::module::{
     LinkOptions, ModuleError, bundled_root, installed_prefix, link_source_recording,
@@ -177,6 +177,36 @@ pub fn installed_package(prefix: &Path) -> PathBuf {
 /// installed package's failure as its file and the reason.
 type BundledPackage = Result<Option<Arc<ImportedPackage>>, (PathBuf, String)>;
 
+/// The package seam's finishing hook: the dialects' pre-elaboration
+/// pipeline over a body [`crate::analysis::finish_package_drops`] made, from
+/// the pass at index `from`, with the stages it recorded
+/// ([`crate::dialect::transforms::pre_elaboration::finish_package_body`]).
+///
+/// Its call-graph passes read the package's other bodies as their own
+/// finishes staged them, and the walks of the package's cycles follow the
+/// callees MIR's [`crate::analysis::package_successors`] names. Its sites
+/// are placed against the files on disk ([`crate::locations::package_locate`]).
+pub(crate) fn finish_package_body(
+    name: &str,
+    function: crate::mir::MirFunction,
+    declarations: &crate::mir::MirDeclarations,
+    bodies: &PackageBodies,
+    from: usize,
+    findings: &mut Vec<String>,
+) -> FinishedPipeline {
+    crate::dialect::transforms::pre_elaboration::finish_package_body(
+        (name, function),
+        declarations,
+        crate::dialect::transforms::pre_elaboration::PackageInputs {
+            bodies,
+            successors: &crate::analysis::package_successors,
+            locate: &crate::locations::package_locate,
+        },
+        from,
+        findings,
+    )
+}
+
 /// The header of this build's `std` package.
 fn std_header() -> PackageHeader {
     PackageHeader {
@@ -298,7 +328,7 @@ fn import(
         declarations: package.declarations,
         bodies: package.bodies.finishing(
             crate::analysis::finish_package_drops,
-            pre_elaboration.then_some(crate::analysis::finish_package_body as _),
+            pre_elaboration.then_some(finish_package_body as _),
         ),
     })
 }
@@ -875,9 +905,9 @@ mod tests {
         }
         let bodies = bundled_bodies().finishing(
             crate::analysis::finish_package_drops,
-            Some(crate::analysis::finish_package_body),
+            Some(super::finish_package_body),
         );
-        let stage = crate::analysis::PIPELINE
+        let stage = crate::dialect::transforms::pre_elaboration::PIPELINE
             .iter()
             .position(|pass| pass.name() == "inline-parametric")
             .expect("the pipeline runs `inline-parametric`");
@@ -894,6 +924,40 @@ mod tests {
         let finished = bodies.get(name).expect("the body finishes");
         assert!(finished.fresh_splices.is_empty(), "{name}");
         assert!(!reads_a_made_struct(&finished.body), "{name}");
+    }
+
+    /// `source_location()`'s `kgen.source_loc` counts `inlineCount = 0`, and
+    /// no inlining reached its own body, so upstream's fold leaves it to the
+    /// `nodebug` splice that puts a caller's site in its place: the body a
+    /// caller's `inline-parametric` reads still holds it, and so does the
+    /// finished body.
+    #[test]
+    fn a_package_body_keeps_a_source_location_no_inlining_reached() {
+        fn locates(block: &crate::mir::MirBlock) -> bool {
+            block.instrs.iter().any(|instruction| {
+                matches!(&**instruction, crate::mir::MirInstr::SourceLoc { .. })
+                    || crate::mir::instruction_regions(instruction)
+                        .into_iter()
+                        .any(locates)
+            })
+        }
+        let bodies = bundled_bodies().finishing(
+            crate::analysis::finish_package_drops,
+            Some(super::finish_package_body),
+        );
+        let stage = crate::dialect::transforms::pre_elaboration::PIPELINE
+            .iter()
+            .position(|pass| pass.name() == "inline-parametric")
+            .expect("the pipeline runs `inline-parametric`");
+        let (name, _) = bodies
+            .functions_prefixed("__module$std$reflection$location$source_location")
+            .next()
+            .expect("the package defines `source_location`");
+        assert!(bodies.findings(name).is_empty(), "{name}");
+        let staged = bodies.staged(name, stage).expect("the body finishes");
+        assert!(locates(&staged.body), "{name}");
+        let finished = bodies.get(name).expect("the body finishes");
+        assert!(locates(&finished.body), "{name}");
     }
 
     #[test]
@@ -930,7 +994,7 @@ mod tests {
         let (package, _) = undecodable_declaration("List");
         let bodies = package.bodies.finishing(
             crate::analysis::finish_package_drops,
-            Some(crate::analysis::finish_package_body),
+            Some(super::finish_package_body),
         );
         let undecodable = "package declaration `List` does not decode";
         // `List.__len__` verifies clean without its struct's parameters;
@@ -956,7 +1020,7 @@ mod tests {
         let (package, _) = undecodable_declaration("List");
         let bodies = package.bodies.finishing(
             crate::analysis::finish_package_drops,
-            Some(crate::analysis::finish_package_body),
+            Some(super::finish_package_body),
         );
         // The program's own view links the process's clean package, so only
         // a body's verdict names the record.
@@ -1025,14 +1089,8 @@ mod tests {
             from: usize,
             findings: &mut Vec<String>,
         ) -> crate::mir::text::package::FinishedPipeline {
-            let finished = crate::analysis::finish_package_body(
-                name,
-                function,
-                declarations,
-                bodies,
-                from,
-                findings,
-            );
+            let finished =
+                super::finish_package_body(name, function, declarations, bodies, from, findings);
             findings.push(format!("probe finding in `{name}`"));
             finished
         }

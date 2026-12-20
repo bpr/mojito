@@ -418,6 +418,7 @@ impl CompiledProgram {
             package: self.package.as_deref().map(|package| PackageInputs {
                 bodies: &package.bodies,
                 successors: &crate::analysis::package_successors,
+                locate: &crate::locations::package_locate,
             }),
         };
         let findings =

@@ -9,29 +9,44 @@
 //! [`run_pipeline`] is a loop over the list rather than a Pliron
 //! `PassManager`: a call-graph pass reads the package's finished bodies
 //! across a [`PackageSeam`] that borrows them, and a pass manager holds
-//! `'static` passes. A package body is finished by MIR's copy of the
-//! pipeline at the package seam, whose stages a call-graph pass here reads
-//! by the same index.
+//! `'static` passes.
+//!
+//! An imported package's body is finished by the same list as it is first
+//! materialized ([`finish_package_body`]), in a context of its own, since
+//! the package's bodies outlive any one compile's context: the body is a
+//! module's one generator, its call-graph passes read its package callees
+//! as their own finishes staged them, and each stage a caller's pass reads
+//! by the same index is exported back to MIR's form, which the package
+//! holds.
 
+use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::input_err_noloc;
+use pliron::irbuild::IRStatus;
+use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
+use pliron::operation::Operation;
 use pliron::operation::verify_operation;
 use pliron::pass::{AnalysisManager, Pass};
 use pliron::printable::Printable;
 use pliron::result::Result;
 
-use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{MirDeclarations, MirFunction};
+use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
+use mojito_mir::mir::{MirDeclarations, MirFunction, MirProgram, trim_registers};
 
-use super::callees::PackageSeam;
+use super::callees::{PackageSeam, SeamCaller};
 use super::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
 use super::inline_parametric::{self, inline_parametric};
 use super::pass_named;
 use super::remove_unused_params::{self, remove_unused_params};
+use crate::export::{body_removals, export_program};
+use crate::import;
 use crate::kgen::call::verify_symbol_uses;
 use crate::kgen::module::linked_package;
+use crate::kgen::ops::{GeneratorOp, Signature};
+use crate::location::Locate;
+use crate::types::ExportContext;
 
 /// One pass of [`PIPELINE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +116,53 @@ pub struct PipelineInputs<'a> {
 pub struct PackageInputs<'a> {
     pub bodies: &'a PackageBodies,
     pub successors: &'a dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
+    /// Where a package body's sites are placed ([`PackageSeam::locate`]).
+    pub locate: Locate<'a>,
+}
+
+/// Run [`PIPELINE`] over the package body `name`, `function`, as its drops
+/// and `lower-lit` left it, from the pass at index `from`.
+///
+/// `from` is zero for a body, and one past the run that made it for a
+/// `_REMOVED_ARG` clone. The body is the one generator of a module of its
+/// own, declared by the package's `declarations`.
+///
+/// It records the stages MIR's package seam records, by pass index: the
+/// body after each `inline-parametric` when a pass changed it since the
+/// last stage, with the records of the run's splices into it and MIR's
+/// count of its registers; its removals after each `remove-unused-params`;
+/// and the clone the first run removing one of its arguments made, which
+/// that run hands over ([`SeamCaller::PackageBody`]). A last stage no
+/// later pass changed is the finished body. `eliminate-dead-symbols` has
+/// nothing to do: a body is finished only when a caller reaches it.
+///
+/// In debug builds the module is verified after each pass. A refusal of the
+/// import, a pass, or the export, and a verifier finding, go to `findings`,
+/// naming the stage, and the body is left as it came.
+pub fn finish_package_body(
+    (name, function): (&str, MirFunction),
+    declarations: &MirDeclarations,
+    package: PackageInputs<'_>,
+    from: usize,
+    findings: &mut Vec<String>,
+) -> FinishedPipeline {
+    let ctx = &mut Context::new();
+    let finished = crate::register(ctx)
+        .and_then(|()| finish(ctx, (name, &function), declarations, (package, from)));
+    match finished {
+        Ok(Finish::Done(finished)) => *finished,
+        Ok(Finish::Found(finding)) => {
+            findings.push(finding);
+            unfinished(function)
+        }
+        Err(error) => {
+            findings.push(format!(
+                "the package body's pre-elaboration refused: {}",
+                error.disp(ctx)
+            ));
+            unfinished(function)
+        }
+    }
 }
 
 /// Run [`PIPELINE`] over the generators of `module`, each pass timed under
@@ -142,6 +204,159 @@ pub fn run_pipeline(
     Ok(findings)
 }
 
+/// How [`finish`] ended short of a refusal.
+enum Finish {
+    Done(Box<FinishedPipeline>),
+    /// The verifier's finding after a pass, naming it.
+    Found(String),
+}
+
+/// [`finish_package_body`]'s run, short of reporting a refusal.
+fn finish(
+    ctx: &mut Context,
+    (name, function): (&str, &MirFunction),
+    declarations: &MirDeclarations,
+    (package, from): (PackageInputs<'_>, usize),
+) -> Result<Finish> {
+    let (mut stages, mut removals) = (Vec::new(), Vec::new());
+    if let Some(made) = from.checked_sub(1) {
+        removals.push((
+            made,
+            Removals {
+                args: function.removed_args.clone(),
+                params: function.removed_params.clone(),
+            },
+        ));
+    }
+    let mut input = function.clone();
+    // A seed's records of its generator's splices are read by no pass before
+    // the next `mem-2-reg`, which drops them, as MIR's does.
+    input.fresh_splices.clear();
+    trim_registers(&mut input);
+    let program = MirProgram {
+        functions: vec![(name.to_string(), input)],
+        declarations: declarations.clone(),
+        invariant_errors: Vec::new(),
+    };
+    let module = import::import_program(ctx, &program, package.locate)?;
+    let mut clone = None;
+    // Whether a pass changed the body since the last stage recorded, and
+    // whether that stage holds records of its splices, which the next
+    // `mem-2-reg` drops, as MIR's does, changing the body a caller reads.
+    let (mut changed, mut recorded) = (true, false);
+    for (stage, pass) in PIPELINE.iter().enumerate().skip(from) {
+        let seam = PackageSeam {
+            bodies: package.bodies,
+            caller: SeamCaller::PackageBody {
+                cloned: clone.is_some(),
+            },
+            stage,
+            successors: package.successors,
+            locate: package.locate,
+        };
+        match pass {
+            PreElaborationPass::EliminateDeadSymbols => continue,
+            PreElaborationPass::Body(pass) => {
+                let Some(registered) = pass_named(pass) else {
+                    return input_err_noloc!("the dialects hold no pass `{pass}`");
+                };
+                let result = (registered.build)(&[]).run(
+                    module.get_operation(),
+                    ctx,
+                    &mut AnalysisManager::default(),
+                )?;
+                changed |= matches!(result.ir_changed, IRStatus::Changed);
+                if *pass == super::mem_2_reg::PASS_NAME {
+                    changed |= std::mem::take(&mut recorded);
+                }
+            }
+            PreElaborationPass::RemoveUnusedParams => {
+                let run = remove_unused_params(ctx, module, None, Some(seam))?;
+                changed |= run.changed;
+                if let Some(seed) = run.seed {
+                    clone = Some((stage, seed));
+                }
+                let (args, params) = body_removals(ctx, generator(ctx, module, name)?);
+                removals.push((stage, Removals { args, params }));
+            }
+            PreElaborationPass::InlineParametric => {
+                let mut run = inline_parametric(ctx, module, None, Some(seam))?;
+                changed |= run.changed;
+                if changed {
+                    let mut body = exported(ctx, module, (name, declarations))?;
+                    body.fresh_splices = run.fresh_registers.remove(name).unwrap_or_default();
+                    recorded = !body.fresh_splices.is_empty();
+                    if let Some(&count) = run.registers.get(name) {
+                        body.n_regs = body.n_regs.max(count);
+                    }
+                    stages.push((stage, Some(body)));
+                    changed = false;
+                }
+            }
+        }
+        if cfg!(debug_assertions) {
+            let verified = verify_operation(module.get_operation(), ctx)
+                .and_then(|()| verify_symbol_uses(ctx, module, &|_| None));
+            if let Err(error) = verified {
+                return Ok(Finish::Found(format!(
+                    "after pre-elaboration pass `{}`: {}",
+                    pass.name(),
+                    error.disp(ctx)
+                )));
+            }
+        }
+    }
+    if !changed && let Some((_, last)) = stages.last_mut() {
+        *last = None;
+    }
+    let mut function = exported(ctx, module, (name, declarations))?;
+    trim_registers(&mut function);
+    Ok(Finish::Done(Box::new(FinishedPipeline {
+        function,
+        bodies: stages,
+        removals,
+        clone,
+    })))
+}
+
+/// The body `name` of the package body's `module`, exported.
+fn exported(
+    ctx: &Context,
+    module: ModuleOp,
+    (name, declarations): (&str, &MirDeclarations),
+) -> Result<MirFunction> {
+    let imported = declarations.imported.clone();
+    let program = export_program(ctx, &ExportContext::default(), module, &|_| {
+        imported.clone()
+    })?;
+    match program
+        .functions
+        .into_iter()
+        .find(|(symbol, _)| symbol == name)
+    {
+        Some((_, function)) => Ok(function),
+        None => input_err_noloc!("the package body's module exports no `{name}`"),
+    }
+}
+
+/// The generator of the package body `name` in its `module`.
+fn generator(ctx: &Context, module: ModuleOp, name: &str) -> Result<Ptr<Operation>> {
+    for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
+        if Operation::is_op::<GeneratorOp>(op, ctx) && Signature::of(ctx, op)?.symbol == name {
+            return Ok(op);
+        }
+    }
+    input_err_noloc!("the package body's module holds no generator `{name}`")
+}
+
+/// The body a refused finish leaves: as it came, with no stage.
+fn unfinished(function: MirFunction) -> FinishedPipeline {
+    FinishedPipeline {
+        function,
+        ..FinishedPipeline::default()
+    }
+}
+
 /// Run `pass`, the pipeline's pass at `stage`, over `module`.
 fn run_pass(
     ctx: &mut Context,
@@ -152,8 +367,10 @@ fn run_pass(
 ) -> Result<()> {
     let seam = inputs.package.map(|package| PackageSeam {
         bodies: package.bodies,
+        caller: SeamCaller::Program,
         stage,
         successors: package.successors,
+        locate: package.locate,
     });
     match pass {
         PreElaborationPass::RemoveUnusedParams => {

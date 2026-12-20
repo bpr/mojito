@@ -1,7 +1,7 @@
 //! Folds no case of `tests/mir_passes/canonicalize` spells, as no pass of
 //! MIR's folds a `kgen.source_loc` before its resolution: each one reports
 //! the constants MIR's `resolve_source_locations` folds it to, and folds in
-//! `canonicalize` once its chain reaches the frame its count names.
+//! `canonicalize` once inlining added more frames than its count names.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -161,12 +161,12 @@ fn a_site_no_text_holds_folds_to_the_unknown_location() {
 }
 
 /// Upstream's op folds once inlining has counted its `inlineCount` down past
-/// its call site: before that, a later round of inlining may still build the
-/// chain out to the frame it names.
+/// zero: before that, a later round of inlining may still move the site it
+/// names. A chain of two sites counts one frame inlining added.
 #[test]
-fn canonicalize_folds_a_location_its_chain_reaches() {
+fn canonicalize_folds_a_location_inlining_counted_past_its_count() {
     let chain = [site("std/debug.mojo", 12), site("probe.mojo", 34)];
-    for (count, reached) in [(0, true), (1, true), (2, false)] {
+    for (count, reached) in [(0, true), (1, false), (2, false)] {
         let (ctx, module) = &mut located_module(read_location(count, &chain));
         let mut pass = (pass_named("canonicalize").unwrap().build)(&[]);
         pass.run(*module, ctx, &mut AnalysisManager::default())
@@ -188,7 +188,7 @@ fn canonicalize_folds_a_location_its_chain_reaches() {
 /// after a register of its own, so the program exports.
 #[test]
 fn a_folded_location_exports() {
-    let chain = [site("probe.mojo", 34)];
+    let chain = [site("std/debug.mojo", 12), site("probe.mojo", 34)];
     let ctx = &mut Context::new();
     crate::register(ctx).unwrap();
     let lowered = LoweredMir::verified(read_location(0, &chain)).unwrap();
@@ -214,6 +214,18 @@ fn a_folded_location_exports() {
         constants.collect::<Vec<_>>(),
         folded_by_mir(located(0, &chain))
     );
+}
+
+/// A location no inlining reached, such as `source_location()`'s own, is no
+/// constant yet: a `nodebug` splice puts its call's site in its place.
+#[test]
+fn canonicalize_keeps_a_location_no_inlining_reached() {
+    let chain = [site("std/reflection/location.mojo", 12)];
+    let (ctx, module) = &mut located_module(read_location(0, &chain));
+    let mut pass = (pass_named("canonicalize").unwrap().build)(&[]);
+    pass.run(*module, ctx, &mut AnalysisManager::default())
+        .unwrap();
+    assert!(first::<SourceLocOp>(ctx, *module).is_some());
 }
 
 /// [`located`], returning the location, so it is not dead.

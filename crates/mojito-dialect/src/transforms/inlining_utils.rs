@@ -131,7 +131,7 @@ use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CALL_SITE, PayloadPoint, PayloadSite, SourceSitesAttr,
 };
 use crate::mojito::{
-    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, CalleeParams,
+    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, CalleeParams, PayloadParamId,
     TryErrorSlotsAttr,
 };
 use crate::pop::memory::{
@@ -836,6 +836,10 @@ impl<'a> Splice<'a> {
                 crate::mojito::constant::ATTR_KEY_MOJITO_SOURCE_SITES.clone(),
                 sites,
             );
+            // Upstream's inliner counts the op's `inlineCount` down by the
+            // frame, whatever the level.
+            let frames = source.inlined_frames(ctx).unwrap_or(0);
+            source.set_inlined_frames(ctx, frames + 1);
         }
         if let (Some(names), Some(slots)) = (
             names,
@@ -1774,16 +1778,26 @@ fn merge_callee_removals(ctx: &Context, call: Ptr<Operation>, callee: Ptr<Operat
     record_callee_params(ctx, function, &from);
 }
 
+/// The compile-time parameters `remove-unused-params` recorded the
+/// function op `callee` removed, as its `mojito.body` names them.
+pub fn recorded_removed_params(ctx: &Context, callee: Ptr<Operation>) -> Vec<PayloadParamId> {
+    callee
+        .deref(ctx)
+        .attributes
+        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+        .map_or_else(Vec::new, |body| body.removed_params.clone())
+}
+
 /// Record in the `mojito.body` of `function` the removed parameters of
-/// each function it calls that it records none for and whose body
-/// `readable` gives.
+/// each function it calls that it records none for and whose removals
+/// `removals` gives.
 ///
 /// MIR's `record_lowered_callees` does so after a splice: the inlined
 /// bodies call their callees as the callees did.
 pub fn record_lowered_callees(
     ctx: &Context,
     function: Ptr<Operation>,
-    readable: &dyn Fn(&str) -> Option<Ptr<Operation>>,
+    removals: &dyn Fn(&str) -> Option<Vec<PayloadParamId>>,
 ) {
     let recorded: Vec<String> = function
         .deref(ctx)
@@ -1805,14 +1819,9 @@ pub fn record_lowered_callees(
         if recorded.contains(&symbol) || added.iter().any(|entry| entry.callee == symbol) {
             continue;
         }
-        let Some(callee) = readable(&symbol) else {
+        let Some(params) = removals(&symbol) else {
             continue;
         };
-        let params = callee
-            .deref(ctx)
-            .attributes
-            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-            .map_or_else(Vec::new, |body| body.removed_params.clone());
         added.push(CalleeParams {
             callee: symbol,
             params,

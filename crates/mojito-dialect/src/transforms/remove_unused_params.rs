@@ -29,13 +29,18 @@
 //! generator stands for ([`export_body`]), as the census reads each op as
 //! the MIR instruction it stands for.
 //!
-//! A program's own generators alone are walked, but before each one's
+//! The module's own generators alone are walked, but before each one's
 //! run, the module initializer's included, each direct call of a package
 //! callee whose own run of the pass removed an argument is rewritten to
 //! call the package's clone ([`PackageSeam`]), as upstream rewrites a
-//! program's call of a package's `ignores` to `ignores_REMOVED_ARG`. A
-//! package body is still finished by MIR's package seam, whose stage of
-//! each callee's removals the rewrite reads.
+//! program's call of a package's `ignores` to `ignores_REMOVED_ARG`, reading
+//! the callee's removals as its own finish staged them. A module holding
+//! the one package body a finish runs the pipeline over
+//! ([`SeamCaller::PackageBody`]) reads its package callees' removals in its
+//! census too, as MIR's package seam does, and its clone is handed over
+//! rather than kept ([`RemoveUnusedParamsRun::seed`]): the package
+//! registers its declaration, and the clone is finished from the next pass
+//! on first use.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -83,7 +88,8 @@ use crate::mojito::{
 };
 use crate::rewriter::{arguments, nested_ops, remove_arguments, remove_operands};
 use crate::transforms::callees::{
-    Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, unique_identifier,
+    Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, SeamCaller,
+    unique_identifier,
 };
 use crate::transforms::forward_view::{Body, View, apply_exits, drop_results, erase_dead};
 use crate::transforms::trivial_types::TrivialTypes;
@@ -133,16 +139,32 @@ impl Pass for RemoveUnusedParamsPass {
         };
         let mut result = PassResult::default();
         let declarations = self.declarations.clone();
-        result.ir_changed = IRStatus::from(remove_unused_params(ctx, module, declarations, None)?);
+        let run = remove_unused_params(ctx, module, declarations, None)?;
+        result.ir_changed = IRStatus::from(run.changed);
         Ok(result)
     }
 }
 
-/// Run the pass over the generators of `module`, callees first; returns
-/// whether it changed the module.
+/// What one run of the pass did ([`remove_unused_params`]).
+pub struct RemoveUnusedParamsRun {
+    /// Whether it changed the module.
+    pub changed: bool,
+    /// The clone without its unused arguments of the package body the
+    /// module holds, as the run that first removed one of its arguments
+    /// made it ([`SeamCaller::PackageBody`]), MIR's `package_clone`: its
+    /// declaration registered with the package, and its body, which the
+    /// rest of the pipeline finishes from the next index, not kept in the
+    /// module.
+    pub seed: Option<MirFunction>,
+}
+
+/// Run the pass over the generators of `module`, callees first.
 ///
 /// It reads `declarations` when given and the module's own otherwise, and
-/// the removals of each package callee across `package`, when given.
+/// the removals of each package callee across `package`, when given: at a
+/// program's seam only those a direct call's rewrite to the callee's clone
+/// reads, and in a package body's finish those its census reads too, as
+/// MIR's package seam reads them.
 ///
 /// # Errors
 ///
@@ -155,15 +177,23 @@ pub fn remove_unused_params(
     module: ModuleOp,
     declarations: Option<MirDeclarations>,
     package: Option<PackageSeam<'_>>,
-) -> Result<bool> {
+) -> Result<RemoveUnusedParamsRun> {
     let mut walk = Walk::new(ctx, module, declarations, package)?;
-    let mut changed = false;
+    let (mut changed, mut seed) = (false, None);
     for row in walk.order.clone() {
         changed |= walk.rewrite_package_calls(ctx, row)?;
         changed |= walk.run(ctx, row)?;
-        changed |= walk.clone_generator(ctx, row)?;
+        match walk.package.caller() {
+            SeamCaller::Program => changed |= walk.clone_generator(ctx, row)?,
+            SeamCaller::PackageBody { cloned } => {
+                if !cloned && seed.is_none() {
+                    seed = walk.package_clone(ctx, row)?;
+                    changed |= seed.is_some();
+                }
+            }
+        }
     }
-    Ok(changed)
+    Ok(RemoveUnusedParamsRun { changed, seed })
 }
 
 /// The walk over a module's function ops, callees first.
@@ -532,20 +562,87 @@ impl<'a> Walk<'a> {
         Ok(changed)
     }
 
-    /// Whether the module holds the clone of `name` without its unused
-    /// arguments, which every direct call of `name` names.
+    /// Add the clone of the package body at `row` without the arguments its
+    /// run removed, as MIR's `package_clone` does: register its declaration
+    /// with the package, rewrite the body's own direct calls of itself to
+    /// call the clone ([`retarget_calls`]), and give the clone's body, which
+    /// the module does not keep; `None` when the run removed no argument.
+    fn package_clone(&self, ctx: &mut Context, row: usize) -> Result<Option<MirFunction>> {
+        let (name, op) = self.functions[row].clone();
+        let (slots, _) = body_removals(ctx, op);
+        let Some(bodies) = self.package.bodies() else {
+            return Ok(None);
+        };
+        if slots.is_empty() || name == MODULE_INITIALIZER {
+            return Ok(None);
+        }
+        let Some(declaration) = self.declarations.function(&name).cloned() else {
+            return Ok(None);
+        };
+        let clone = removed_argument_symbol(&name);
+        let mut cloned = declaration_without_arguments(&declaration, &slots);
+        cloned.lowered_name.clone_from(&clone);
+        let (signature, extra) = import_declaration(ctx, &cloned)?;
+        bodies.register_clone(cloned.clone());
+        let target = Retarget {
+            name: &name,
+            clone: &clone,
+            slots: &slots,
+            declaration: &declaration,
+            cloned: &cloned,
+            signature: signature.func_type_generator,
+        };
+        if retarget_calls(ctx, &self.types, &self.callees, (&name, op), &target)? {
+            retarget_removals(ctx, op, &name, &clone);
+        }
+        let made = make_clone(ctx, self.module, op, &slots, &signature, extra)?;
+        retarget_removals(ctx, made, &name, &clone);
+        let exported = export_body(ctx, &self.params, made);
+        Operation::erase(made, ctx);
+        let (_, seed, _) = exported?;
+        Ok(Some(seed))
+    }
+
+    /// Whether every direct call of `name` names its clone without its
+    /// unused arguments, as MIR's `Callees::cloned` answers: at a program's
+    /// seam when the module holds the clone, and in a package body's finish
+    /// for the body once its finish made its clone, and for a package
+    /// callee whose calls [`Self::rewrite_package_calls`] rewrites.
     fn cloned(&self, name: &str) -> bool {
-        self.rows.contains_key(&removed_argument_symbol(name))
+        match self.package.caller() {
+            SeamCaller::Program => self.rows.contains_key(&removed_argument_symbol(name)),
+            SeamCaller::PackageBody { cloned } => match self.rows.get(name) {
+                Some(_) => cloned,
+                None => self.functions.iter().any(|(caller, _)| {
+                    self.package
+                        .clone_removals(&self.declarations, caller, name)
+                        .is_some()
+                }),
+            },
+        }
     }
 
     /// The removed arguments and parameters of the callee `name` as its
-    /// run left them, when the pass follows it and it lies on no cycle of
-    /// followed calls, as MIR's `Callees::unit_removals` answers at the
-    /// program seam.
+    /// run left them, as MIR's `Callees::unit_removals` answers: at a
+    /// program's seam a function the module holds, when the pass follows it
+    /// and it lies on no cycle of followed calls; in a package body's
+    /// finish a package callee as its own run of the pass at this index
+    /// left it ([`PackageCallees::staged_removals`]), never the body being
+    /// finished.
     fn unit_removals(&self, ctx: &Context, name: &str) -> Option<(Vec<u32>, Vec<ParamId>)> {
-        let &row = self.rows.get(name)?;
-        (self.followed.contains(&row) && !self.cyclic.contains(&row))
-            .then(|| body_removals(ctx, self.functions[row].1))
+        match self.package.caller() {
+            SeamCaller::Program => {
+                let &row = self.rows.get(name)?;
+                (self.followed.contains(&row) && !self.cyclic.contains(&row))
+                    .then(|| body_removals(ctx, self.functions[row].1))
+            }
+            SeamCaller::PackageBody { .. } => {
+                if self.rows.contains_key(name) {
+                    return None;
+                }
+                self.package.staged_removals(&self.declarations, name)
+            }
+        }
     }
 }
 

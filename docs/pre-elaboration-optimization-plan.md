@@ -120,8 +120,10 @@ in the finishing hook after `elaborate_drops_function`.
 The program seam now runs the dialects' copy of the pipeline on the
 program's `kgen.generator` ops, imported right after `lower-lit`
 (`CompiledProgram::lit_lowered_mir`), as upstream builds it after
-`LowerLIT` (R3262). The package seam still runs MIR's copy until W2.5b of
-`docs/pliron-backend-pivot-plan.md` moves it.
+`LowerLIT` (R3262), and the package seam runs the same copy on each
+package body as it is first materialized, in a context of its own (R3358,
+W2.5b of `docs/pliron-backend-pivot-plan.md`). MIR's copy has no production
+caller left.
 
 ## Measure first
 

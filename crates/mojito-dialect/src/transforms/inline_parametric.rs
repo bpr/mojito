@@ -63,13 +63,18 @@
 //! Every other call stays, and the pass records why for each call MIR's
 //! copy might splice ([`Unported`]): a callee's removed arguments.
 //!
-//! A program's own generators alone are walked. A callee the module does
-//! not define is read across the package seam ([`PackageSeam`]) as MIR's
-//! seam staged it at the running pass, under MIR's rule for a package
+//! The module's own generators alone are walked. A callee the module does
+//! not define is read across the package seam ([`PackageSeam`]) as its own
+//! finish staged it at the running pass, under MIR's rule for a package
 //! callee (`Callees::body`): imported into the module when the walk first
 //! reaches it, with MIR's count of its registers and the records of the
-//! splices its own run made, and erased when the run ends. A package body
-//! is still finished by MIR's package seam.
+//! splices its own run made, and erased when the run ends. A module holding
+//! one package body a finish runs the pipeline over
+//! ([`SeamCaller::PackageBody`]) records its package callees' removed
+//! parameters after a splice too, as MIR's package seam does, and the run
+//! gives the records and counts its stage carries
+//! ([`InlineParametricRun::fresh_registers`],
+//! [`InlineParametricRun::registers`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -93,7 +98,7 @@ use mojito_mir::mir::instantiation::{
 };
 use mojito_mir::mir::splice::scoped_declaration;
 use mojito_mir::mir::{
-    FreshSplice, MODULE_INITIALIZER, MirDeclarations, MirFunctionDeclaration, MirInstr,
+    FreshSplice, MODULE_INITIALIZER, MirDeclarations, MirFunctionDeclaration, MirInstr, Reg,
     as_witness_call, directly_called_method, entry_parameter_ty, is_initializer,
     method_call_witness, passes_receiver,
 };
@@ -103,19 +108,22 @@ use mojito_types::types::TyArg;
 use crate::export::{body_removals, export_body, export_instruction, mir_ordered_ops};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::ComptimeForOp;
+use crate::import::param_id as record_param;
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::mojito::call::{CallMethodOp, name_of};
 use crate::rewriter::{
-    PatternRewriter, arguments, named_register_bound, nested_ops, region_block, region_blocks,
-    replace_results, results,
+    PatternRewriter, arguments, named_register_bound, named_values, nested_ops, region_block,
+    region_blocks, replace_results, results,
 };
 use crate::transforms::callees::{
-    Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, declared_signature,
+    Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, SeamCaller,
+    declared_signature,
 };
 use crate::transforms::forward_view::erase_unread;
 use crate::transforms::inline_cost::{inline_cost, is_pointer_conversion};
 use crate::transforms::inlining_utils::{
     FreshContext, InlinedScope, Instance, Splicing, inline_region, record_lowered_callees,
+    recorded_removed_params,
 };
 use crate::transforms::instantiation::{Instanced, instance, remake};
 use crate::transforms::lifecycle_calls::is_destroy_index;
@@ -211,6 +219,14 @@ pub struct InlineParametricRun {
     /// `SROA`, `Mem2Reg`, and `Canonicalizer` clean, and a record lives as
     /// long, the run.
     pub fresh: HashMap<String, Vec<FreshSplice<Value>>>,
+    /// The same records by the registers their values are named after,
+    /// taken before the run erased any of them, as MIR's
+    /// `MirFunction::fresh_splices` keeps them: what a package body's
+    /// stage carries for a caller's splice of it to price.
+    pub fresh_registers: HashMap<String, Vec<FreshSplice<Reg>>>,
+    /// MIR's count of the registers of each generator the run spliced into,
+    /// by its symbol: a caller's splice of it numbers its values past it.
+    pub registers: HashMap<String, u32>,
 }
 
 /// Run the pass over the generators of `module`, callees first, reading
@@ -231,15 +247,28 @@ pub fn inline_parametric(
     let ran = walk.run_all(ctx);
     walk.package.erase(ctx);
     let changed = ran?;
+    let symbol = |row: usize| walk.graph.functions[row].0.clone();
     let fresh = walk
         .fresh
         .into_iter()
-        .map(|(row, records)| (walk.graph.functions[row].0.clone(), records))
+        .map(|(row, records)| (symbol(row), records))
+        .collect();
+    let fresh_registers = walk
+        .fresh_registers
+        .into_iter()
+        .map(|(row, records)| (symbol(row), records))
+        .collect();
+    let registers = walk
+        .registers
+        .into_iter()
+        .map(|(row, count)| (symbol(row), count))
         .collect();
     Ok(InlineParametricRun {
         changed,
         unported: walk.unported,
         fresh,
+        fresh_registers,
+        registers,
     })
 }
 
@@ -256,6 +285,8 @@ struct Walk<'a> {
     /// The records of the splices the run made into each row, in splice
     /// order.
     fresh: HashMap<usize, Vec<FreshSplice<Value>>>,
+    /// [`Self::fresh`] by register ([`InlineParametricRun::fresh_registers`]).
+    fresh_registers: HashMap<usize, Vec<FreshSplice<Reg>>>,
     unported: Vec<(String, Unported)>,
     /// The package callees the run reads.
     package: PackageCallees<'a>,
@@ -280,6 +311,7 @@ impl<'a> Walk<'a> {
             callees,
             registers: HashMap::new(),
             fresh: HashMap::new(),
+            fresh_registers: HashMap::new(),
             unported: Vec::new(),
             package: PackageCallees::new(package, PASS_NAME, follows, PackageCycles::Reached),
         })
@@ -325,6 +357,18 @@ impl<'a> Walk<'a> {
         if !caller.spliced {
             return Ok(false);
         }
+        // A record may name a value the walk erased since: no register
+        // stands for it, as none does in the body a caller imports.
+        let live: HashMap<Value, u32> = named_values(ctx, function)
+            .into_iter()
+            .map(|(reg, value)| (value, reg))
+            .collect();
+        let registers = caller
+            .records
+            .iter()
+            .map(|record| record.filter_map_registers(|value| live.get(&value).copied().map(Reg)))
+            .collect();
+        self.fresh_registers.insert(row, registers);
         self.fresh.insert(row, std::mem::take(&mut caller.records));
         let Some(declaration) = self.graph.declarations.function(&name) else {
             return input_err!(
@@ -350,10 +394,21 @@ impl<'a> Walk<'a> {
             &destroy_indexes,
         )?;
         // MIR's record reads the program's own callees alone at the
-        // program seam (`Callees::unit_removals`).
-        record_lowered_callees(ctx, function, &|symbol| {
-            self.program_readable(symbol)
-                .map(|callee| self.graph.functions[callee].1)
+        // program seam, and a package body's package callees as their own
+        // runs left them (`Callees::unit_removals`).
+        record_lowered_callees(ctx, function, &|symbol| match self.package.caller() {
+            SeamCaller::Program => self
+                .program_readable(symbol)
+                .map(|callee| recorded_removed_params(ctx, self.graph.functions[callee].1)),
+            SeamCaller::PackageBody { .. } => {
+                if self.graph.rows.contains_key(symbol) {
+                    return None;
+                }
+                let (_, params) = self
+                    .package
+                    .staged_removals(&self.graph.declarations, symbol)?;
+                Some(params.iter().map(record_param).collect())
+            }
         });
         self.call_resolved_methods(ctx, (&name, function), &mut next)?;
         name_spliced_lifecycles(ctx, function, (&self.types, &self.callees), &mut next)?;

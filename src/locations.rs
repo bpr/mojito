@@ -10,7 +10,7 @@ use crate::lexer::Lexer;
 use crate::mir::{MirFunction, SourcePoint, resolve_source_locations};
 use crate::token::{LineIndex, SourceSpan, Span, Token};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// The texts sites are placed against, by the source label a span carries.
 #[derive(Debug, Default)]
@@ -75,6 +75,17 @@ impl SourceTexts {
             })
             .clone()
     }
+}
+
+/// The point the site `site` of an imported package's body reports
+/// ([`SourceTexts::locate`]), against the files on disk.
+///
+/// A package's bodies are finished once a process, whichever compile first
+/// reaches them, and a package span never names a compile's in-memory
+/// entry, so its point is the same for every compile.
+pub fn package_locate(site: &SourceSpan) -> Option<SourcePoint> {
+    static PACKAGE_TEXTS: LazyLock<SourceTexts> = LazyLock::new(SourceTexts::default);
+    PACKAGE_TEXTS.locate(site)
 }
 
 /// One text sites are placed against, indexed by line so a site's line

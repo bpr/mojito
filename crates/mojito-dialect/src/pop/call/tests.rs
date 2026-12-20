@@ -208,6 +208,38 @@ fn an_intrinsic_calls_name_and_flag_are_set_back() {
     pliron::operation::verify_operation(module.get_operation(), &mut ctx).unwrap();
 }
 
+/// A flag closed as a constant expression, as a splice binding std's
+/// `llvm_intrinsic` leaves it, declares no side effect when false, so the
+/// call yielding nothing is dead, as MIR's `would_be_trivially_dead` finds
+/// it; MIR's spelling of the flag still crosses back.
+#[test]
+fn an_intrinsic_call_under_a_closed_false_expression_is_dead() {
+    let (ctx, module) = module(&every_form());
+    let root = module.get_operation();
+    let mut ops = Vec::new();
+    collect(&ctx, root, &mut ops);
+    let call = ops
+        .into_iter()
+        .filter_map(|op| Operation::get_op::<CallLlvmIntrinsicOp>(op, &ctx))
+        .last()
+        .unwrap();
+    assert!(!crate::effects::would_be_trivially_dead(
+        &ctx,
+        call.get_operation()
+    ));
+    call.set_side_effect(&ctx, &Const::Bool(false)).unwrap();
+    assert_eq!(call.known_side_effect(&ctx), Some(false));
+    assert!(crate::effects::would_be_trivially_dead(
+        &ctx,
+        call.get_operation()
+    ));
+    let params = crate::types::ExportContext::default();
+    assert_eq!(
+        call.has_side_effect(&ctx, &params).unwrap(),
+        Const::Bool(false)
+    );
+}
+
 /// LI1: upstream's `AttrOfType<KGEN_StringType>` name.
 #[test]
 fn an_intrinsic_call_without_its_name_is_refused() {

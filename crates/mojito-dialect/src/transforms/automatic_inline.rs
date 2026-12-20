@@ -66,7 +66,9 @@ use super::cse::CsePass;
 use super::eliminate_dead_symbols::erase_dead_functions;
 use super::hoist_trivial_invariants::HoistTrivialInvariantsPass;
 use super::inline_cost::inline_cost;
-use super::inlining_utils::{Splicing, fold_trivial_loop, inline_region, record_lowered_callees};
+use super::inlining_utils::{
+    Splicing, fold_trivial_loop, inline_region, record_lowered_callees, recorded_removed_params,
+};
 use super::mem_2_reg::Mem2RegPass;
 use super::simplify_cf::SimplifyCfPass;
 use super::sroa::SroaPass;
@@ -330,7 +332,7 @@ impl CallGraph {
         if spliced > 0 {
             record_lowered_callees(ctx, function, &|symbol| {
                 self.readable(row, symbol, walk)
-                    .map(|callee| self.nodes[callee].1)
+                    .map(|callee| recorded_removed_params(ctx, self.nodes[callee].1))
             });
         }
         Ok(spliced)
