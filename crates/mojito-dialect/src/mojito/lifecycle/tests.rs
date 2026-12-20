@@ -3,23 +3,30 @@
 //! effects, and each malformed op, a named one among them, is refused with
 //! its diagnostic.
 
-use pliron::builtin::attributes::StringAttr;
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 
 use mojito_mir::mir::core::Effects;
-use mojito_mir::mir::{MirInstr, MirProgram, MirTerm, Reg};
+use mojito_mir::mir::{MirInstr, MirProgram, MirTerm, Reg, UseMode};
 use mojito_types::origin::{Mutability, Origin};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind, ref_pack_pointers};
 
-use super::{DropRegOp, ValueCopyOp, ValueMoveOp};
-use crate::kgen::call::tests::{
-    body, crosses, declaration, effects_cross, first, invalid, module, program,
+use super::{
+    ATTR_KEY_MOJITO_ELEMENT, DestroyOp, DropRegOp, PointerDestroyOp, PointerTakeOp, ValueCopyOp,
+    ValueMoveOp, set_destructor,
 };
-use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
+use crate::kgen::call::FuncSymbolAttr;
+use crate::kgen::call::tests::{
+    body, crosses, declaration, effects_cross, first, invalid, module, program, unplaced,
+};
+use crate::lit::ownership::tests::{edited_ownership, every_ownership_form, pointer};
+use crate::lit::var::tests::{int, slotted, use_var};
+use crate::mojito::slot::ATTR_KEY_MOJITO_PLACE;
+use crate::mojito::variant::set_constructor;
+use crate::round_trip::round_trip_parametric;
 use crate::types::{PayloadTyArg, import_type};
 
 fn nominal() -> Ty {
@@ -164,32 +171,161 @@ fn each_op_declares_its_effects() {
     assert!(drops.has_side_effects(&ctx));
 }
 
-/// VC1, VM1, DR1: an op naming a member, which drop elaboration calls.
+/// VC1, VM1, DR1: an op naming a member in a lowered body, which drop
+/// elaboration calls.
 #[test]
-fn a_named_lifecycle_op_is_refused() {
+fn a_named_lifecycle_op_in_a_lowered_body_is_refused() {
     let edits = edited_each(&every_form(), |ctx, op| {
-        let member = member(ctx, "I.__deinit__", Vec::new());
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_CALLEE.clone(), member);
+        let named = Some(member(ctx, "I.__deinit__", Vec::new()));
+        if Operation::is_op::<DropRegOp>(op, ctx) {
+            set_destructor(ctx, op, named);
+        } else {
+            set_constructor(ctx, op, named);
+        }
     });
     for (name, ctx, module) in edits {
         invalid(
             &ctx,
             module,
-            &format!("`{name}` names a member, which drop elaboration calls"),
+            &format!(
+                "`{name}` in a lowered body names `I.__deinit__`, which drop elaboration calls"
+            ),
         );
     }
-    let edits = edited_each(&every_form(), |ctx, op| {
+}
+
+/// A copy, a move, and a death naming their members, as a body keeping
+/// its slots holds them before drop elaboration. MIR's verifier checks
+/// each name against its struct's member table, which this body's struct
+/// has not.
+#[test]
+fn named_lifecycle_sites_in_a_slot_body_round_trip() {
+    let mut program = slotted(
+        1,
+        &[("p", nominal())],
+        &[
+            (0, Ty::int()),
+            (1, nominal()),
+            (2, nominal()),
+            (3, nominal()),
+            (4, Ty::int()),
+        ],
+        vec![
+            use_var(1, 0, UseMode::Copy),
+            copy(2, 1, Some("S.__copyinit__")),
+            moved(3, 2, Some("S.__moveinit__")),
+            int(4, 2),
+            drop(4, Some("I.__deinit__")),
+            int(0, 1),
+        ],
+    );
+    program.declarations.functions.extend([
+        declaration("S.__copyinit__", &[nominal()], nominal()),
+        declaration("S.__moveinit__", &[nominal()], nominal()),
+        declaration("I.__deinit__", &[Ty::int()], Ty::none()),
+    ]);
+    round_trip_parametric(&program, &unplaced, &|_| None).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A death and a take and a destroy through a pointer, each naming its
+/// destructor, as drop elaboration names them.
+#[test]
+fn named_deaths_round_trip() {
+    let mut program = every_ownership_form();
+    let named = || Some(SymbolRef::new("S.__deinit__"));
+    for instruction in &mut program.functions[0].1.body.instrs {
+        match &mut **instruction {
+            MirInstr::DropVar { destructor, .. }
+            | MirInstr::DropPlace { destructor, .. }
+            | MirInstr::PointerStorageDestroy { destructor, .. } => *destructor = named(),
+            _ => {}
+        }
+    }
+    program
+        .declarations
+        .functions
+        .push(declaration("S.__deinit__", &[nominal()], Ty::none()));
+    round_trip_parametric(&program, &unplaced, &|_| None).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// DS1 and DS2: a death of a value that is no place's reference, and one
+/// carrying no place of a step, which ends no slot.
+#[test]
+fn a_malformed_destroy_is_refused() {
+    let (ctx, module) = edited_ownership::<DestroyOp>(|ctx, op, constant| {
+        Operation::replace_operand(op, ctx, 0, constant);
+    });
+    invalid(
+        &ctx,
+        module,
+        "`mojito.destroy` marks a place's reference, a slot or its step",
+    );
+    let (ctx, module) = edited_ownership::<DestroyOp>(|ctx, op, _| {
         op.deref_mut(ctx)
             .attributes
-            .set(ATTR_KEY_CALLEE.clone(), StringAttr::new("S".to_string()));
+            .0
+            .remove(&ATTR_KEY_MOJITO_PLACE);
     });
-    for (name, ctx, module) in edits {
+    invalid(
+        &ctx,
+        module,
+        "`mojito.destroy` carrying no `mojito.place` ends a slot",
+    );
+}
+
+/// PT1, PT2, PD1, and PD2: a pointer load carrying no element, and one in
+/// a lowered body, which `lower-lit` leaves none of.
+#[test]
+fn a_malformed_pointer_load_is_refused() {
+    let unelemented = |ctx: &Context, op: Ptr<Operation>, _| {
+        op.deref_mut(ctx)
+            .attributes
+            .0
+            .remove(&ATTR_KEY_MOJITO_ELEMENT);
+    };
+    let (ctx, edited) = edited_ownership::<PointerTakeOp>(unelemented);
+    invalid(
+        &ctx,
+        edited,
+        "`mojito.pointer_take` carries its `mojito_element`",
+    );
+    let (ctx, edited) = edited_ownership::<PointerDestroyOp>(unelemented);
+    invalid(
+        &ctx,
+        edited,
+        "`mojito.pointer_destroy` carries its `mojito_element`",
+    );
+    let take = MirInstr::PointerStorageTake {
+        dest: Reg(2),
+        pointer: Reg(0),
+        index: Reg(1),
+        element: nominal(),
+    };
+    let destroy = MirInstr::PointerStorageDestroy {
+        dest: Reg(2),
+        pointer: Reg(0),
+        index: Reg(1),
+        element: nominal(),
+        destructor: None,
+    };
+    for (name, instruction, result) in [
+        ("mojito.pointer_take", take, nominal()),
+        ("mojito.pointer_destroy", destroy, Ty::none()),
+    ] {
+        let lowered = program(
+            body(
+                &[(0, pointer()), (1, Ty::int())],
+                &[(2, result)],
+                vec![instruction],
+                MirTerm::Return(Some(Reg(1))),
+            ),
+            Vec::new(),
+        );
+        let (ctx, imported) = module(&lowered);
         invalid(
             &ctx,
-            module,
-            &format!("`{name}` names a member, which drop elaboration calls"),
+            imported,
+            &format!("`{name}` in a lowered body, which `lower-lit` lowers"),
         );
     }
 }

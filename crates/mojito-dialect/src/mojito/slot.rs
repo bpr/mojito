@@ -564,6 +564,22 @@ pub fn is_place_reference(ctx: &Context, value: Value) -> bool {
     is_slot(ctx, value) || value.defining_op().is_some_and(|op| is_place_step(ctx, op))
 }
 
+/// Give `op` the `mojito.place` `place`, what the place it accesses
+/// keeps beyond its steps.
+pub fn set_place(ctx: &Context, op: Ptr<Operation>, place: PlaceAttr) {
+    op.deref_mut(ctx)
+        .attributes
+        .set(ATTR_KEY_MOJITO_PLACE.clone(), place);
+}
+
+/// The `mojito.place` `op` carries; `None` without one.
+pub fn carried_place(ctx: &Context, op: Ptr<Operation>) -> Option<PlaceAttr> {
+    op.deref(ctx)
+        .attributes
+        .get::<PlaceAttr>(&ATTR_KEY_MOJITO_PLACE)
+        .cloned()
+}
+
 /// A step's operand and result are references.
 pub(crate) fn verify_reference_step(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
     let operation = op.deref(ctx);

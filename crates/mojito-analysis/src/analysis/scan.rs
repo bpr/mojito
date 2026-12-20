@@ -142,6 +142,12 @@ pub(super) fn vars_moved(i: &MirInstr, addresses: &OperandAddresses) -> Vec<VarI
         // A whole slot marked destroyed has handed its value on through a
         // pointer (an owned `VariadicList`'s element).
         MirInstr::MarkDestroyed { place } if place.is_whole_root() => vec![place.root],
+        // A move of a slot's whole value, through `Rebind` steps that
+        // name the same storage at another type (an argument of a
+        // conditional type moved as its arm's), moves the slot.
+        MirInstr::MovePlace { place, .. } if place.is_whole_root() && place.through.is_none() => {
+            vec![place.root]
+        }
         _ => Vec::new(),
     }
 }

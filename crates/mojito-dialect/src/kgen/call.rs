@@ -863,7 +863,8 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
 }
 
 /// The function symbol `op` calls or holds: a `kgen.call`'s callee, a
-/// `mojito.closure_make`'s, or the `mojito_constructor` a variant op names.
+/// `mojito.closure_make`'s, or the `mojito_constructor` a variant or
+/// lifecycle op names, or the `mojito_destructor` a death names.
 pub fn callee_symbol(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
     Operation::get_op::<CallOp>(op, ctx)
         .and_then(|call| call.callee(ctx))
@@ -871,6 +872,7 @@ pub fn callee_symbol(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr
             Operation::get_op::<ClosureMakeOp>(op, ctx).and_then(|closure| closure.callee(ctx))
         })
         .or_else(|| crate::mojito::variant::constructor(ctx, op))
+        .or_else(|| crate::mojito::lifecycle::destructor(ctx, op))
 }
 
 /// How many of `param_args` hold a run-time register.

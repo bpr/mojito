@@ -3231,16 +3231,16 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `mojito::scalar::{NotOp, OperatorCallOp, OperatorCallAttr,
   ScalarTruthOp}` gaps (`mojito.not`, `mojito.operator_call`, and
   `mojito.scalar_truth`, a scalar's truthiness test before `lower-lit`).
-  A body's copies, moves, and register drops whose member only an
-  instance decides are the
+  A body's copies, moves, and register drops are the
   `mojito::lifecycle::{ValueCopyOp, ValueMoveOp, DropRegOp}` gaps
-  (`mojito.value_copy`, `mojito.value_move`, `mojito.drop_reg`), which
-  name no member (`verify_unnamed`), as drop elaboration calls each named
-  site.
-  A body's storage destroys are the `mojito::subscript::PointerDestroyOp`
-  gap (`mojito.pointer_destroy`), whose member
-  (`pointer_destroy_member`) is a symbol use
-  `kgen::call::verify_symbol_uses` checks. A body holds no subscript: MIR
+  (`mojito.value_copy`, `mojito.value_move`, `mojito.drop_reg`). Before
+  `lower-lit` each names the member MIR's site names, a copy's or move's
+  as `mojito_constructor` and a death's as `mojito_destructor`
+  (`mojito::lifecycle::destructor`), each a symbol use
+  `kgen::call::verify_symbol_uses` checks (`kgen::call::callee_symbol`);
+  one in a lowered body (`mojito::lifecycle::in_lowered_body`, MIR's
+  `MirFunction::is_lowered_only`) names none (`verify_unnamed`), as drop
+  elaboration calls each named site. A body holds no subscript: MIR
   lowering names each as its accessor's call
   (`mir::call_subscript_accessors`), and the import refuses one
   (`inventory::Family::Rewritten`).
@@ -3267,7 +3267,18 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `mojito::slot::is_place_reference`), and the
   `mojito::loan::{LoansEstablishOp, InteriorsInvalidateOp}` gaps
   (`mojito.loans_establish`, `mojito.interiors_invalidate`, carrying
-  `LoansAttr` and `InvalidateAttr`, each slot they name an operand).
+  `LoansAttr` and `InvalidateAttr`, each slot they name an operand). Its
+  destructions and ownership markers, before and after drop elaboration
+  (`import::import_ownership_instruction`,
+  `BodyExport::ownership_instruction`), are
+  `lit::ownership::{MarkInitializedOp, MarkDestroyedOp}`
+  (`lit.ownership_mark_initialized`, `lit.ownership_mark_destroyed`, over
+  a place's reference carrying its `mojito::slot::PlaceAttr`
+  (`mojito::slot::carried_place`), the latter of a slot carrying none for
+  `consume.var`), and the `mojito::lifecycle::{DestroyOp, PointerTakeOp,
+  PointerDestroyOp}` gaps (`mojito.destroy` for `drop.var` and
+  `drop.place`, `mojito.pointer_take`, `mojito.pointer_destroy`, carrying
+  their element as `mojito_element`).
   The `mojito` module holds the body, declaration, struct, trait, and
   region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `TraitFnAttr`,

@@ -287,6 +287,10 @@ pub fn elaborate_drops_function(
     name_destructors(&mut elaborated, declarations);
     mojito_mir::mir::name_constructors(&mut elaborated, declarations);
     lower_copies_and_moves(&mut elaborated, &|name| declarations.function(name), true);
+    // Copy elision erases the loads and references it folds: their
+    // registers' types and spans go with them, as MLIR erases a value's
+    // with the op defining it.
+    mojito_mir::mir::retire_unnamed_registers(&mut elaborated);
     elaborated
 }
 

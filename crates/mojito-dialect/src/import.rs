@@ -70,11 +70,17 @@
 //! A `value.copy`, a `value.move`, and a `drop.reg` are the
 //! `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps
 //! ([`crate::mojito::lifecycle`]), the member each runs a
-//! `kgen.func_symbol` typed by its declaration, as a call's callee is.
+//! `kgen.func_symbol` typed by its declaration, as a call's callee is;
+//! one naming its member in a lowered body is refused.
 //!
-//! A `pointer.destroy` is refused: `lower-lit` makes each its
-//! destructor's call or the `kgen.call_param` of `Deinitable.__deinit__`'s
-//! witness. A subscript is refused:
+//! In a body keeping its slots, a `drop.var` and a `drop.place` are the
+//! `mojito.destroy` gap, an `ownership.mark_initialized` and an
+//! `ownership.mark_destroyed` upstream's `lit.ownership.mark_initialized`
+//! and `lit.ownership.mark_destroyed` of the place, and a `consume.var`
+//! the latter of the slot ([`crate::lit::ownership`]); a `pointer.take`
+//! and a `pointer.destroy` are the `mojito.pointer_take` and
+//! `mojito.pointer_destroy` gaps, which `lower-lit` lowers. A subscript is
+//! refused:
 //! MIR lowering names every one that names an accessor as that accessor's
 //! call (`mir::call_subscript_accessors`), as upstream's `a[i]` is a
 //! `kgen.call` of `__getitem__`, and no body holds a storage `index.get`.
@@ -178,7 +184,7 @@ use crate::lit::ops::{
     TryRaiseOp, TryYieldOp,
 };
 use crate::lit::origin::PayloadSeg;
-use crate::lit::ownership::OwnershipUseOp;
+use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::{StructDeclOp, import_struct};
@@ -195,7 +201,9 @@ use crate::mojito::call::{
     import_param_args, import_spread, optional_name, set_captures,
 };
 use crate::mojito::constant::{LiteralMaterializeOp, SourceSitesAttr, StoreToMemOp};
-use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
+use crate::mojito::lifecycle::{
+    DestroyOp, DropRegOp, PointerDestroyOp, PointerTakeOp, ValueCopyOp, ValueMoveOp,
+};
 use crate::mojito::loan::{
     InteriorsInvalidateOp, InvalidateAttr, LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan,
 };
@@ -1711,6 +1719,15 @@ fn import_instruction<'a>(
         MirInstr::CopyValue { .. } | MirInstr::MoveValue { .. } | MirInstr::Drop { .. } => {
             return import_lifecycle_instruction(ctx, body, instruction);
         }
+        MirInstr::DropVar { .. }
+        | MirInstr::DropPlace { .. }
+        | MirInstr::ConsumeVar { .. }
+        | MirInstr::MarkInitialized { .. }
+        | MirInstr::MarkDestroyed { .. }
+        | MirInstr::PointerStorageTake { .. }
+        | MirInstr::PointerStorageDestroy { .. } => {
+            return import_ownership_instruction(ctx, body, instruction);
+        }
         MirInstr::Rebind { .. } | MirInstr::ComptimeAssert { .. } => {
             return import_comptime_instruction(ctx, body, instruction);
         }
@@ -2036,9 +2053,10 @@ fn import_comptime_instruction(
 }
 
 /// The op standing for the lifecycle-family `instruction`: a copy's or a
-/// move's one result typed by its register ([`crate::mojito::lifecycle`]).
-/// A site naming its member is refused, as MIR's verifier refuses it in a
-/// lowered body: drop elaboration called it.
+/// move's one result typed by its register ([`crate::mojito::lifecycle`]),
+/// each naming the member MIR's site names. A site naming its member in a
+/// lowered body is refused, as MIR's verifier refuses it: drop
+/// elaboration called it.
 fn import_lifecycle_instruction(
     ctx: &mut Context,
     body: &mut BodyImport<'_, '_>,
@@ -2057,30 +2075,110 @@ fn import_lifecycle_instruction(
         | MirInstr::Drop {
             destructor: Some(member),
             ..
-        } => {
+        } if body.function.is_lowered_only() => {
             return input_err_noloc!(
                 "a lifecycle site of `{name}` names `{member}`, which drop elaboration calls"
             );
         }
-        MirInstr::CopyValue { dest, value, .. } => {
+        MirInstr::CopyValue {
+            dest,
+            value,
+            constructor,
+        } => {
             let ty = register_type(ctx, name, body.function, *dest)?;
             let value = body.operand(*value)?;
-            let op = ValueCopyOp::new(ctx, value, ty).get_operation();
+            let member = member_symbol(ctx, body, constructor.as_ref())?;
+            let op = ValueCopyOp::named(ctx, value, ty, member).get_operation();
             (op, std::slice::from_ref(dest))
         }
-        MirInstr::MoveValue { dest, value, .. } => {
+        MirInstr::MoveValue {
+            dest,
+            value,
+            constructor,
+        } => {
             let ty = register_type(ctx, name, body.function, *dest)?;
             let value = body.operand(*value)?;
-            let op = ValueMoveOp::new(ctx, value, ty).get_operation();
+            let member = member_symbol(ctx, body, constructor.as_ref())?;
+            let op = ValueMoveOp::named(ctx, value, ty, member).get_operation();
             (op, std::slice::from_ref(dest))
         }
-        MirInstr::Drop { reg, .. } => {
+        MirInstr::Drop { reg, destructor } => {
             let value = body.operand(*reg)?;
-            (DropRegOp::new(ctx, value).get_operation(), &[][..])
+            let member = member_symbol(ctx, body, destructor.as_ref())?;
+            (
+                DropRegOp::named(ctx, value, member).get_operation(),
+                &[][..],
+            )
         }
         other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, dest)
+}
+
+/// The op standing for the destruction or ownership-marker `instruction`
+/// of a body keeping its slots: a `mojito.destroy` of a slot or a place,
+/// naming the destructor MIR's names; a `lit.ownership.mark_initialized`
+/// or `lit.ownership.mark_destroyed` of a place, after its steps, or the
+/// latter of a slot for a `consume.var`; or a `mojito.pointer_take` or
+/// `mojito.pointer_destroy`, its result typed by its register and its
+/// element carried ([`crate::lit::ownership`], [`crate::mojito::lifecycle`]).
+fn import_ownership_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let (op, dest) = match instruction {
+        MirInstr::DropVar { var, destructor } => {
+            let slot = body.slot(*var)?;
+            let member = member_symbol(ctx, body, destructor.as_ref())?;
+            return Ok(DestroyOp::new(ctx, slot, None, member).get_operation());
+        }
+        MirInstr::DropPlace { place, destructor } => {
+            let member = member_symbol(ctx, body, destructor.as_ref())?;
+            let (reference, place) = body.place(ctx, place)?;
+            return Ok(DestroyOp::new(ctx, reference, Some(place), member).get_operation());
+        }
+        MirInstr::ConsumeVar { var } => {
+            let slot = body.slot(*var)?;
+            return Ok(MarkDestroyedOp::new(ctx, slot, None).get_operation());
+        }
+        MirInstr::MarkInitialized { place } => {
+            let (reference, place) = body.place(ctx, place)?;
+            return Ok(MarkInitializedOp::new(ctx, reference, place).get_operation());
+        }
+        MirInstr::MarkDestroyed { place } => {
+            let (reference, place) = body.place(ctx, place)?;
+            return Ok(MarkDestroyedOp::new(ctx, reference, Some(place)).get_operation());
+        }
+        MirInstr::PointerStorageTake {
+            dest,
+            pointer,
+            index,
+            element,
+        } => {
+            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            let (pointer, index) = (body.operand(*pointer)?, body.operand(*index)?);
+            let element = import_type(ctx, element)?;
+            let op = PointerTakeOp::new(ctx, pointer, index, element, ty);
+            (op.get_operation(), dest)
+        }
+        MirInstr::PointerStorageDestroy {
+            dest,
+            pointer,
+            index,
+            element,
+            destructor,
+        } => {
+            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            let (pointer, index) = (body.operand(*pointer)?, body.operand(*index)?);
+            let element = import_type(ctx, element)?;
+            let member = member_symbol(ctx, body, destructor.as_ref())?;
+            let op = PointerDestroyOp::new(ctx, pointer, index, element, ty, member);
+            (op.get_operation(), dest)
+        }
+        other => return input_err_noloc!("{}", body.refusal(other)),
+    };
+    define_results(ctx, body, op, std::slice::from_ref(dest))
 }
 
 /// The op standing for the aggregate-family `instruction`, its one result
@@ -2927,9 +3025,9 @@ fn import_variant_instruction(
     define_results(ctx, body, op, std::slice::from_ref(dest))
 }
 
-/// The `mojito_constructor` standing for the lifecycle `member` a variant
-/// op runs, typed by its declaration as a call's callee is; `None` when
-/// the op names none.
+/// The `mojito_constructor` or `mojito_destructor` standing for the
+/// lifecycle `member` a variant or lifecycle op runs, typed by its
+/// declaration as a call's callee is; `None` when the op names none.
 fn member_symbol(
     ctx: &Context,
     body: &mut BodyImport<'_, '_>,

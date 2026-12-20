@@ -138,8 +138,9 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Variant values | R3202 (landed 2026-12-16) | `kgen.variant.create`, `kgen.variant.is`, and `kgen.variant.get`, and the `mojito.variant_take` and `mojito.variant_copy` gaps and the `mojito_constructor` key, so a concrete body's tagged-union values cross (§Variant values). |
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
 | Scalars | R3056 (landed 2026-12-12), R3365 (landed 2026-12-20) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not`, `mojito.operator_call`, and `mojito.scalar_truth` gaps (§Scalars). |
-| Lifecycle | R3057 (landed 2026-12-12), R3115 (landed 2026-12-13) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each a site whose member only an instance decides, naming none (§Lifecycle). |
+| Lifecycle | R3057 (landed 2026-12-12), R3115 (landed 2026-12-13), R3266 (landed 2026-12-20) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each a site whose member only an instance decides, naming none once `lower-lit` has run (§Lifecycle). |
 | Slots and places | R3264 (landed 2026-12-20) | A body keeping its variable slots, before `lower-memory`: each parameter slot an entry argument (`mojito.slots`), each other slot a `lit.var.decl` at the head of the entry block, `lit.ref.load`, `lit.load.consume`, and `lit.ref.store` for the slot and place accesses, `lit.ref.struct.ger` and the `mojito.ref_project` gap for a place's steps, the `mojito.var_declare` and `mojito.storage_get` gaps, and `tuple.make` as a `kgen.struct.create` (`crates/mojito-dialect/src/lit/var.rs`, `mojito/slot.rs`). |
+| Destruction and ownership markers | R3266 (landed 2026-12-20) | Before and after drop elaboration: `lit.ownership.mark_initialized` and `lit.ownership.mark_destroyed` of a place, the latter of a slot for `consume.var`, the `mojito.destroy`, `mojito.pointer_take`, and `mojito.pointer_destroy` gaps, and the lifecycle gaps naming their members before `lower-lit` (`crates/mojito-dialect/src/lit/ownership.rs`, `mojito/lifecycle.rs`; §Lifecycle). |
 | References and loans | R3265 (landed 2026-12-20) | Before `lower-memory`: `lit.ref.load` and `lit.ref.store` carrying no access for `ref.read` and `ref.write`, `lit.ownership.use` for `lifetime.keep_alive`, `lit.ref.pack.create` and `lit.ref.pack.concat`, and the `mojito.ref_make`, `mojito.loans_establish`, and `mojito.interiors_invalidate` gaps (`crates/mojito-dialect/src/lit/pack.rs`, `lit/ownership.rs`, `mojito/slot.rs`, `mojito/loan.rs`). |
 | Subscripts | R3058 (landed 2026-12-12), R3116 (landed 2026-12-13), R3118 (landed 2026-12-14) | No op: a subscript is its accessor's `kgen.call`, since MIR lowering names it so, and an element's death its destructor's call or the `Deinitable` witness's `kgen.call_param` (§Subscripts). |
 | Arrays | R3059 (landed 2026-12-12) | `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and `pop.array.replace`, each declaring its core row's effects (§Arrays). |
@@ -422,8 +423,11 @@ MIR form.
 | `mojito.var_declare` | `lit.var.decl` where it sits, which MIR's function-wide slot table cannot place | `var.declare`: `lower_stmt.rs` (`var x: T`), `try_finally.rs`. Before `lower-memory` only, no census | R3268 places the allocation there; W4 emits `lit.var.decl` at the declaration |
 | `mojito.ref_project` | `pop.variadic.get` of a subscript, `pop.variant.bitcast` of a payload, `kgen.rebind` of a pointer, each on the lowered pointer | a place's `Proj::Index`, `Proj::Variant`, `Proj::Rebind` step. Before `lower-memory` only | R3268 |
 | `mojito.storage_get` | `kgen.struct.extract` or `pop.variadic.get` of the storage | `index.get` with an intrinsic: `lower_expr/expr_access.rs`, `lower_stmt.rs`. Before `lower-memory` only | R3268 |
-| `mojito_slots`, `mojito_var`, `mojito_var_use`, `mojito_var_store`, `mojito_place` (`SlotsAttr`, `VarAttr`, `VarUseAttr`, `VarStoreAttr`, `PlaceAttr`) | a `lit.var.decl`'s name; the conventions and ownership ops `CheckLifetimes` reads | every slot body before `lower-memory` | R3266, R3267 |
+| `mojito_slots`, `mojito_var`, `mojito_var_use`, `mojito_var_store`, `mojito_place` (`SlotsAttr`, `VarAttr`, `VarUseAttr`, `VarStoreAttr`, `PlaceAttr`) | a `lit.var.decl`'s name; the conventions and ownership ops `CheckLifetimes` reads | every slot body before `lower-memory` | R3267 |
 | `mojito_tuple_make` (`TupleMakeAttr`) on `kgen.struct.create` | `kgen.struct.create` | `tuple.make`: `lower_expr/expr_call.rs` (`__RuntimeTuple(a, b)`), which no fixture or library body spells | none |
+| `mojito.destroy`, and `mojito_destructor` on it, `mojito.drop_reg`, and `mojito.pointer_destroy` | a `kgen.call` of `__deinit__`, or its witness's `kgen.call_param`, on the slot's or place's `lit.load.consume` | `drop.var` and `drop.place`: drop elaboration (`drops.rs`, `store_drops.rs`), named by `name_destructors`. Between drop elaboration and `lower-lit` only | R3267, R3268 |
+| `mojito.pointer_take`, `mojito.pointer_destroy`, their `mojito_element` | `lit.load.consume` of `__get_address_as_owned_value`, and that load destroyed | `pointer.take` and `pointer.destroy`: `lower_stmt.rs` (`__get_address_as_owned_value`, an assignment through a handle), `by_type_drops.rs`, `teardown_calls.rs`. Before `lower-lit` only | R3267 |
+| `mojito_constructor` on `mojito.value_copy` and `mojito.value_move` | none: drop elaboration's call of the member | a `value.copy` or `value.move` naming its member: MIR lowering of a synthesized `__copyinit__` or `__moveinit__`. Before drop elaboration only | R3273, R3274 |
 | `mojito.ref_make` | the place's reference, its `lit.ref.immut`, or its `lit.ref.upcast`, typed from the variable's own origin | `ref.make`: `lower_stmt.rs`, `calls.rs`, `call_operands.rs`, and the rest of MIR lowering wherever a place is passed or bound by reference. Before `lower-memory` only; 16,172 in every 5th `assets/ok` fixture | R3364 |
 | `mojito.loans_establish`, its `mojito_loans` (`LoansAttr`) | none: `CheckLifetimes` derives a reference's loans from its origin | `loans.establish`: `lower_stmt.rs`, where a reference or a reference-bearing aggregate is bound. Before drop elaboration only | R3271 |
 | `mojito_captures` (`CapturesAttr`) on a call op | none: `CheckLifetimes` reads a closure's accesses from its `captureOrigins` | a call's `capture_accesses`: `facts.rs::call_capture_accesses`, from the checker's recorded accesses of a capturing closure's call. Before `lower-memory` only | R3271 |
@@ -1263,9 +1267,9 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   as `Family::Rewritten`: MIR lowering names it as its accessor's call
   before it verifies. Since R3265 the reference, reference-pack,
   keep-alive, and loan forms have ops too, and since R3365 `scalar.cast`
-  has the `mojito.scalar_truth` gap, leaving the destruction and
-  ownership markers, `pointer.take`, `pointer.destroy`,
-  `place.store_ref`, and `unsupported` refused as never in
+  has the `mojito.scalar_truth` gap, and since R3266 the destruction and
+  ownership markers, `pointer.take`, and `pointer.destroy` have ops,
+  leaving `place.store_ref` and `unsupported` refused as never in
   `lit_lowered_mir`'s own bodies. It found MIR's `INSTRUCTION_MNEMONICS` missing
   `builtin.cast`, `pointer.bitcast`, and `select`, which it now lists.
 - **Refusals before text.** Import refuses an invariant error, a
@@ -2078,30 +2082,47 @@ that runs no code in any instance the value
 (`forward_trivial_lifecycles`). What stays is a site of a type only an
 instance decides, naming no member, which the elaborator names and calls
 per instance, where upstream calls the witness (R3123). So all three are
-gaps, and none names a member: MIR's verifier refuses a named one in a
-lowered body (`verify_called_member`), and import refuses one too.
+gaps. Before `lower-lit`, a body keeping its slots holds them naming their
+members too, and since R3266 each op carries the member it names; MIR's
+verifier refuses a named one in a lowered body (`verify_called_member`),
+and so do import and the ops' verifiers.
+
+R3266 added the deaths of slots and places and the consuming loads
+through a pointer, which a body holds until `lower-lit`. Upstream's
+destructor insertion calls the destructor on the slot's or the place's
+`lit.load.consume`, and its `__get_address_as_owned_value` is a
+`lit.load.consume` of the pointer's reference, so these are gaps too.
 
 | Op | Upstream | MIR | Attributes |
 |---|---|---|---|
-| `mojito.value_copy` | none: a witness call of `__copyinit__` | `value.copy` | none |
-| `mojito.value_move` | none: a witness call of `__moveinit__`, or the value | `value.move` | none |
-| `mojito.drop_reg` | none: a witness call of `__deinit__` | `drop.reg` | none |
+| `mojito.value_copy` | none: a witness call of `__copyinit__` | `value.copy` | `mojito_constructor`, before `lower-lit` |
+| `mojito.value_move` | none: a witness call of `__moveinit__`, or the value | `value.move` | `mojito_constructor`, before `lower-lit` |
+| `mojito.drop_reg` | none: a witness call of `__deinit__` | `drop.reg` | `mojito_destructor`, before `lower-lit` |
+| `mojito.destroy` | a call of `__deinit__` on the slot's or place's `lit.load.consume` | `drop.var`; with `mojito_place`, `drop.place` | `mojito_place`, `mojito_destructor` |
+| `mojito.pointer_take` | `lit.load.consume` of `__get_address_as_owned_value` | `pointer.take` | `mojito_element` |
+| `mojito.pointer_destroy` | that load, destroyed | `pointer.destroy` | `mojito_element`, `mojito_destructor` |
 
-- **Members.** An op carrying a `callee` is refused
-  (`verify_unnamed`).
+- **Members.** A named member is a `kgen.func_symbol` typed by its
+  declaration, a symbol use `verify_symbol_uses` checks. A copy, a move,
+  or a `drop.reg` naming one in a lowered body is refused
+  (`verify_unnamed`, `in_lowered_body`, which reads a body as MIR's
+  `is_lowered_only` does). A named one does not fold.
 - **Effects.** `mojito.value_copy` follows the `value.copy` core row: it
-  reads, and is dead when nothing reads it. `value.move` and `drop.reg`
-  have no core row, as concrete MIR holds no move and a backend sees only
-  an unnamed drop, so their ops may do anything and are kept, as MIR's
-  `effects` answers for a form with no row.
+  reads, and is dead when nothing reads it, and a named one calls.
+  `value.move` and `drop.reg` have no core row, as concrete MIR holds no
+  move and a backend sees only an unnamed drop, so their ops may do
+  anything and are kept, as MIR's `effects` answers for a form with no
+  row. The deaths and pointer loads declare no effects, so they are kept.
 
 Each rule has a malformed-op test in `mojito/lifecycle/tests.rs`:
 
 | Rule | Op | Check |
 |---|---|---|
-| VC1, VM1, DR1 | every lifecycle op | it carries no `callee`: drop elaboration called each named member |
+| VC1, VM1, DR1 | `mojito.value_copy`, `mojito.value_move`, `mojito.drop_reg` | it names no member in a lowered body: drop elaboration called each named member |
 | VC2 | `mojito.value_copy` | the copy is of its result's type as `LowerLIT` lowers both, or a `!lit.ref_pack` copied at its `!kgen.struct` of pointers (`mem-2-reg`'s read of a pack slot) |
 | VM2 | `mojito.value_move` | the move is of its result's type as `LowerLIT` lowers both |
+| DS1, DS2 | `mojito.destroy` | its operand is a place's reference, and a slot when it carries no `mojito_place` |
+| PT1, PT2, PD1, PD2 | `mojito.pointer_take`, `mojito.pointer_destroy` | it carries its `mojito_element`, and sits in no lowered body |
 
 `dialect_census --calls`, its registered parts now holding the
 lifecycle ops, round-tripped every lifecycle op of the corpus: 1,013

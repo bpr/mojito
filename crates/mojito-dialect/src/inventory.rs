@@ -4,8 +4,9 @@
 //! [`instruction_family`] and [`terminator_family`] are exhaustive matches
 //! over `MirInstr` and `MirTerm`, so a new MIR form does not compile until
 //! the registry places it. Every form `lit_lowered_mir`'s own bodies hold
-//! has an op, and so does each variable slot, place, reference, and loan
-//! form a body keeps until `lower-memory`; a form `lit_lowered_mir` never
+//! has an op, and so does each variable slot, place, reference, loan,
+//! destruction, and ownership-marker form a body keeps until
+//! `lower-lit`; a form `lit_lowered_mir` never
 //! holds, or one no verified body holds, is refused by name as such
 //! ([`refusal`]). [`registered_part`] cuts a body down to the forms
 //! that have ops, the window a census and the tests round-trip.
@@ -859,7 +860,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`value.copy`",
         entry: "R3057",
         malformed_tests: &[
-            "mojito::lifecycle::tests::a_named_lifecycle_op_is_refused",
+            "mojito::lifecycle::tests::a_named_lifecycle_op_in_a_lowered_body_is_refused",
             "mojito::lifecycle::tests::a_copy_at_another_type_is_refused",
         ],
     },
@@ -868,7 +869,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`value.move`",
         entry: "R3057",
         malformed_tests: &[
-            "mojito::lifecycle::tests::a_named_lifecycle_op_is_refused",
+            "mojito::lifecycle::tests::a_named_lifecycle_op_in_a_lowered_body_is_refused",
             "mojito::lifecycle::tests::a_move_at_another_type_is_refused",
         ],
     },
@@ -876,7 +877,9 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         name: "mojito.drop_reg",
         form: "`drop.reg`",
         entry: "R3057",
-        malformed_tests: &["mojito::lifecycle::tests::a_named_lifecycle_op_is_refused"],
+        malformed_tests: &[
+            "mojito::lifecycle::tests::a_named_lifecycle_op_in_a_lowered_body_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.array_create",
@@ -1175,6 +1178,36 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         malformed_tests: &["lit::pack::tests::a_malformed_pack_concat_is_refused"],
     },
     DialectOp {
+        name: "lit.ownership_mark_initialized",
+        form: "`ownership.mark_initialized`",
+        entry: "R3266",
+        malformed_tests: &["lit::ownership::tests::a_malformed_mark_initialized_is_refused"],
+    },
+    DialectOp {
+        name: "lit.ownership_mark_destroyed",
+        form: "`ownership.mark_destroyed`, and `consume.var`",
+        entry: "R3266",
+        malformed_tests: &["lit::ownership::tests::a_malformed_mark_destroyed_is_refused"],
+    },
+    DialectOp {
+        name: "mojito.destroy",
+        form: "`drop.var` and `drop.place`",
+        entry: "R3266",
+        malformed_tests: &["mojito::lifecycle::tests::a_malformed_destroy_is_refused"],
+    },
+    DialectOp {
+        name: "mojito.pointer_take",
+        form: "`pointer.take`",
+        entry: "R3266",
+        malformed_tests: &["mojito::lifecycle::tests::a_malformed_pointer_load_is_refused"],
+    },
+    DialectOp {
+        name: "mojito.pointer_destroy",
+        form: "`pointer.destroy`",
+        entry: "R3266",
+        malformed_tests: &["mojito::lifecycle::tests::a_malformed_pointer_load_is_refused"],
+    },
+    DialectOp {
         name: "mojito.loans_establish",
         form: "`loans.establish`",
         entry: "R3265",
@@ -1324,19 +1357,18 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::MakeRefPack { .. }
         | MirInstr::ConcatRefPack { .. }
         | MirInstr::EstablishLoans { .. }
-        | MirInstr::InvalidateInteriors { .. } => Family::Registered,
-        MirInstr::Index { call: Some(_), .. }
-        | MirInstr::MultiIndex { .. }
-        | MirInstr::MultiSet { .. } => Family::Rewritten,
-        MirInstr::PointerStorageTake { .. }
+        | MirInstr::InvalidateInteriors { .. }
+        | MirInstr::PointerStorageTake { .. }
         | MirInstr::PointerStorageDestroy { .. }
-        | MirInstr::StoreRef { .. }
         | MirInstr::DropVar { .. }
         | MirInstr::ConsumeVar { .. }
         | MirInstr::DropPlace { .. }
         | MirInstr::MarkInitialized { .. }
-        | MirInstr::MarkDestroyed { .. }
-        | MirInstr::Unsupported(_) => Family::Absent,
+        | MirInstr::MarkDestroyed { .. } => Family::Registered,
+        MirInstr::Index { call: Some(_), .. }
+        | MirInstr::MultiIndex { .. }
+        | MirInstr::MultiSet { .. } => Family::Rewritten,
+        MirInstr::StoreRef { .. } | MirInstr::Unsupported(_) => Family::Absent,
     }
 }
 

@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A generator body's destructions and ownership markers now cross into
+  the dialects and back exactly, before and after drop elaboration. A
+  place marked initialized or destroyed is upstream's
+  `lit.ownership.mark_initialized` or `lit.ownership.mark_destroyed`, and
+  a slot's exit the latter of the slot. A slot's or a place's death and a
+  consuming load through a pointer are `mojito` gaps, where upstream calls
+  the destructor on a `lit.load.consume`. Before `lower-lit` a copy, a
+  move, or a death names its member. Each new op has a malformed-op test.
+  Drop elaboration no longer keeps the type and span of a register its
+  copy elision erased. An owned argument of a conditional type moved out
+  whole as its arm (`take(arg^)` under `comptime if c`) is now moved,
+  where drop elaboration destroyed it before the call and the callee
+  destroyed it again (R3266).
+
 - An error slot that is a variable, before `lower-memory`, now crosses
   into the dialects and back exactly as the slot itself, as upstream's
   `findNearestErrorSlot` returns a `lit.var.decl`: a raise edge writes the

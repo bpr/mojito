@@ -1244,23 +1244,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3266 A destruction and an ownership marker have no dialect op**
-
-  Slice W3.3 of `docs/pliron-backend-pivot-plan.md`.
-  - Forms: `DropVar`, `ConsumeVar`, `DropPlace`, `MarkInitialized`,
-    `MarkDestroyed`, `PointerStorageTake`, and `PointerStorageDestroy`,
-    upstream's `lit.ownership` ops. `lit.load.consume`, a move out of a slot
-    or a place, landed with R3264.
-  - `Unsupported` gets no op and stays a named refusal.
-  - Before drop elaboration a `value.copy`, `value.move`, or `drop.reg`
-    names its member, which the lifecycle ops refuse (VC1, VM1, DR1 in
-    `crates/mojito-dialect/src/mojito/lifecycle.rs`). Probe: 7 pre-drop
-    bodies of every 25th `assets/ok` fixture (`Compiler::mir`).
-  - Done when every body of the chosen fixtures round-trips before and after
-    drop elaboration.
-  - Depends on R3265 (W3.2), R3363, R3365, R3366.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3267 `lower-lit`'s first phase, which ends the ownership ops, runs
   on MIR alone**
 

@@ -44,6 +44,17 @@ fn del_runs_at_last_use_not_scope_end() {
 }
 
 #[test]
+fn a_conditional_type_argument_moved_as_its_arm_is_not_destroyed() {
+    // `arg^` under `comptime if c` moves the whole argument through a
+    // rebind to the arm's type: the callee destroys it once, after its
+    // body, and the caller destroys nothing, as the pin prints.
+    let src = format!(
+        "{RES}@fieldwise_init\nstruct Other:\n    var id: Int\n    def __deinit__(deinit self):\n        print(\"del other\", self.id)\n\ndef take(var r: Res):\n    print(\"took\", r.id)\n\ndef eliminate[c: Bool](var arg: Res if c else Other):\n    comptime if c:\n        take(arg^)\n\ndef main():\n    eliminate[True](Res(1))\n    eliminate[False](Other(2))\n"
+    );
+    assert_eq!(vm(&src), "took 1\ndel 1\ndel other 2\n");
+}
+
+#[test]
 fn struct_operator_operand_owner_dies_before_the_result_consumer() {
     // `r + 1` is `r.__add__(1)`: the operands' owners die when the dunder
     // returns, before `print` consumes its result, as the pin orders them.

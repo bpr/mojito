@@ -99,7 +99,8 @@ use crate::kgen::aggregate::{
     StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
 };
 use crate::kgen::call::{
-    CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, RaiseEdgeInterface,
+    CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, FuncSymbolAttr,
+    RaiseEdgeInterface,
 };
 use crate::kgen::comptime::{ParamAssertOp, RebindOp};
 use crate::kgen::constant::{
@@ -121,7 +122,7 @@ use crate::lit::ops::{
     TryRaiseOp, TryYieldOp, try_label,
 };
 use crate::lit::origin::PayloadSeg;
-use crate::lit::ownership::OwnershipUseOp;
+use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
 use crate::lit::pointer::RefToPointerOp;
 use crate::lit::structs::{StructDeclOp, export_struct, export_struct_type};
@@ -133,14 +134,16 @@ use crate::location::{RegSpan, argument_spans, op_spans};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, captures, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
-use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
+use crate::mojito::lifecycle::{
+    DestroyOp, DropRegOp, PointerDestroyOp, PointerTakeOp, ValueCopyOp, ValueMoveOp, destructor,
+};
 use crate::mojito::loan::{InteriorsInvalidateOp, LoanOperands, LoansEstablishOp, OptionalPath};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp, ScalarTruthOp};
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadProject, PlaceAttr, RefMakeOp,
     RefProjectOp, SlotsAttr, StorageGetOp, TupleMakeAttr, VarDeclareOp, VarStoreAttr, VarUseAttr,
-    is_place_step, referent,
+    carried_place, is_place_step, referent,
 };
 use crate::mojito::variant::{
     VariantCopyOp, VariantTagOp, VariantTakeOp, constructor as variant_constructor,
@@ -1318,9 +1321,10 @@ impl BodyExport<'_> {
     /// `results`: the one its family reads it as.
     fn family_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<MirInstr> {
         let ctx = self.ctx;
-        let families: [FamilyExport<'_>; 13] = [
+        let families: [FamilyExport<'_>; 14] = [
             Self::slot_instruction,
             Self::reference_instruction,
+            Self::ownership_instruction,
             Self::foreign_instruction,
             Self::call_instruction,
             Self::constant_instruction,
@@ -1688,7 +1692,7 @@ impl BodyExport<'_> {
             };
             index.export(ctx, self.params)
         };
-        let member = || variant_constructor(ctx, op).map(|member| SymbolRef::new(member.symbol));
+        let constructor = || variant_constructor(ctx, op).map(member);
         Ok(Some(match kind {
             VariantKind::Bitcast => MirInstr::VariantBitcast {
                 dest,
@@ -1717,7 +1721,7 @@ impl BodyExport<'_> {
                     alternatives: alternatives.clone(),
                     index: index()?,
                     value: operand,
-                    constructor: member(),
+                    constructor: constructor(),
                 }
             }
             VariantKind::Is => MirInstr::VariantIs {
@@ -1739,7 +1743,7 @@ impl BodyExport<'_> {
                 dest,
                 variant: operand,
                 index: index()?,
-                constructor: member(),
+                constructor: constructor(),
             },
         }))
     }
@@ -2154,8 +2158,8 @@ impl BodyExport<'_> {
         }))
     }
 
-    /// The lifecycle-family instruction `op` stands for, with `results`;
-    /// `None` when `op` is no lifecycle op.
+    /// The lifecycle-family instruction `op` stands for, with `results`,
+    /// naming the member the op names; `None` when `op` is no lifecycle op.
     fn lifecycle_instruction(
         &self,
         op: Ptr<Operation>,
@@ -2168,20 +2172,21 @@ impl BodyExport<'_> {
             return Ok(None);
         }
         let operands = self.operands(op)?;
+        let constructor = variant_constructor(ctx, op).map(member);
         Ok(Some(match (operands.as_slice(), results) {
             ([value], [dest]) if copy => MirInstr::CopyValue {
                 dest: *dest,
                 value: *value,
-                constructor: None,
+                constructor,
             },
             ([value], [dest]) if moved => MirInstr::MoveValue {
                 dest: *dest,
                 value: *value,
-                constructor: None,
+                constructor,
             },
             ([reg], []) if !copy && !moved => MirInstr::Drop {
                 reg: *reg,
-                destructor: None,
+                destructor: destructor(ctx, op).map(member),
             },
             _ => {
                 return input_err_noloc!(
@@ -2189,6 +2194,86 @@ impl BodyExport<'_> {
                     Operation::get_opid(op, ctx),
                     self.name
                 );
+            }
+        }))
+    }
+
+    /// The destruction or ownership marker `op` stands for, with
+    /// `results`; `None` when `op` is none of those.
+    fn ownership_instruction(
+        &self,
+        op: Ptr<Operation>,
+        results: &[Reg],
+    ) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let shape = || {
+            input_err_noloc!(
+                "a `{}` of `{}` holds the operands and results its op names",
+                Operation::get_opid(op, ctx),
+                self.name
+            )
+        };
+        if let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) {
+            let reference = destroy.get_operand(ctx);
+            let destructor = destructor(ctx, op).map(member);
+            return Ok(Some(match destroy.place(ctx) {
+                Some(place) => MirInstr::DropPlace {
+                    place: self.place(reference, &place)?,
+                    destructor,
+                },
+                None => MirInstr::DropVar {
+                    var: self.slot(reference)?,
+                    destructor,
+                },
+            }));
+        }
+        if let Some(mark) = Operation::get_op::<MarkInitializedOp>(op, ctx) {
+            let Some(place) = carried_place(ctx, op) else {
+                return shape();
+            };
+            return Ok(Some(MirInstr::MarkInitialized {
+                place: self.place(mark.get_operand(ctx), &place)?,
+            }));
+        }
+        if let Some(mark) = Operation::get_op::<MarkDestroyedOp>(op, ctx) {
+            let reference = mark.get_operand(ctx);
+            return Ok(Some(match mark.place(ctx) {
+                Some(place) => MirInstr::MarkDestroyed {
+                    place: self.place(reference, &place)?,
+                },
+                None => MirInstr::ConsumeVar {
+                    var: self.slot(reference)?,
+                },
+            }));
+        }
+        let take = Operation::get_op::<PointerTakeOp>(op, ctx);
+        let destroy = Operation::get_op::<PointerDestroyOp>(op, ctx);
+        let element = match (&take, &destroy) {
+            (Some(take), _) => take.element(ctx),
+            (_, Some(destroy)) => destroy.element(ctx),
+            (None, None) => return Ok(None),
+        };
+        let operands = self.operands(op)?;
+        let (Some(element), [pointer, index], [dest]) = (element, operands.as_slice(), results)
+        else {
+            return shape();
+        };
+        let (dest, pointer, index) = (*dest, *pointer, *index);
+        let element = export_type(ctx, self.params, element)?;
+        Ok(Some(if take.is_some() {
+            MirInstr::PointerStorageTake {
+                dest,
+                pointer,
+                index,
+                element,
+            }
+        } else {
+            MirInstr::PointerStorageDestroy {
+                dest,
+                pointer,
+                index,
+                element,
+                destructor: destructor(ctx, op).map(member),
             }
         }))
     }
@@ -2616,6 +2701,11 @@ fn mir_regions(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<pliron::region::Reg
     } else {
         regions
     }
+}
+
+/// The MIR symbol of the lifecycle member a variant or lifecycle op names.
+fn member(member: FuncSymbolAttr) -> SymbolRef {
+    SymbolRef::new(member.symbol)
 }
 
 /// The results of a generator's `functionType`.
