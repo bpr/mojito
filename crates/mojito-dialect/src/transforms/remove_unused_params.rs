@@ -624,7 +624,7 @@ enum Rewrite {
 /// ([`Body::erase_forward_chains`]): an op only a dropped operand read, an
 /// allocation only stored to, with its stores and its lifetime markers,
 /// and an `hlcf.if` or `hlcf.loop` result nothing reads, with what its
-/// exits carry for it.
+/// exits carry for it, if any.
 fn retarget_calls(
     ctx: &mut Context,
     types: &TrivialTypes,

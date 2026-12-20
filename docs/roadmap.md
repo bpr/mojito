@@ -1243,30 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3355 The dialects' `inline-parametric` gives a never-returning
-  splice a `Never` result**
-
-  Slice W2.4a of `docs/pliron-backend-pivot-plan.md`.
-  - When std's `abort` (typed `Never`) is spliced, the dialects'
-    `INLINED_CF_SCOPE` loop yields a value typed `Never`. MIR's loop has
-    no result, and the call's register is retired.
-  - Lever: compare `inlining_utils::inline_region` (`Returned`, the scope's
-    results) with MIR's `splice_region` and `fold_inlined_scopes` for a
-    body that never returns.
-  - Probe: with the package read (the W2.4 probe the pivot plan
-    describes), 8 generators in 7 fixtures differ at index 14, by this
-    alone:
-    - `abort_after_mut_parameter_move`'s `f`;
-    - `abort_ends_out_self_initializer`'s `S.__init__`;
-    - `abort_ends_a_returning_body`'s `f`;
-    - `never_call_ends_returning_path`'s `halve` and `named`;
-    - `origin_mutability_binder_body_read`'s `main`;
-    - `pack_element_rebind`'s `Bag.get`;
-    - `simd_length_struct`'s `main`.
-  - Done when that probe finds every index-14 generator matching MIR's.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3356 The dialects' rewrite of a call to a `_REMOVED_ARG` clone
   keeps a value MIR's rewrite erases**
 

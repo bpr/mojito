@@ -76,7 +76,7 @@ pub fn erase_unread(
         types,
     }
     .erase_forward_chains(&mut view)?;
-    if view.dead.is_empty() && view.dropped.is_empty() {
+    if view.dead.is_empty() && view.dropped.is_empty() && view.unread_results.is_empty() {
         return Ok(false);
     }
     let dropped = apply_exits(ctx, &view);
@@ -87,13 +87,13 @@ pub fn erase_unread(
 
 /// Drop what `view` says each `hlcf.if` or `hlcf.loop` exit no longer
 /// carries, and each allocation `view` erases from the lifetime markers
-/// naming it, a marker left naming none with it. Returns the results the
-/// exits carried, which an op `view` erases may still read: drop them
-/// ([`drop_results`]) once [`erase_dead`] has erased those ops.
+/// naming it, a marker left naming none with it. Returns the unread
+/// results `view` drops, whether or not an exit carried them, which an op
+/// `view` erases may still read: drop them ([`drop_results`]) once
+/// [`erase_dead`] has erased those ops.
 #[must_use]
 pub fn apply_exits(ctx: &mut Context, view: &View) -> DroppedResults {
     let mut exits: HashMap<Ptr<Operation>, Vec<usize>> = HashMap::new();
-    let mut nodes: HashMap<Ptr<Operation>, BTreeSet<usize>> = HashMap::new();
     let mut markers: HashMap<Ptr<Operation>, Vec<usize>> = HashMap::new();
     for &(op, index) in &view.dropped {
         if view.dead.contains(&op) {
@@ -101,13 +101,16 @@ pub fn apply_exits(ctx: &mut Context, view: &View) -> DroppedResults {
         }
         if Operation::is_op::<YieldOp>(op, ctx) || Operation::is_op::<BreakOp>(op, ctx) {
             exits.entry(op).or_default().push(index);
-            if let Some(node) = parent_node(ctx, op) {
-                nodes.entry(node).or_default().insert(index);
-            }
         } else if Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
             || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx)
         {
             markers.entry(op).or_default().push(index);
+        }
+    }
+    let mut nodes: HashMap<Ptr<Operation>, BTreeSet<usize>> = HashMap::new();
+    for &(node, index) in &view.unread_results {
+        if !within_dead(ctx, node, &view.dead) {
+            nodes.entry(node).or_default().insert(index);
         }
     }
     for (exit, mut positions) in exits {
@@ -126,14 +129,13 @@ pub fn apply_exits(ctx: &mut Context, view: &View) -> DroppedResults {
     DroppedResults(
         nodes
             .into_iter()
-            .filter(|&(node, _)| !within_dead(ctx, node, &view.dead))
             .map(|(node, positions)| (node, positions.into_iter().collect()))
             .collect(),
     )
 }
 
-/// The results of each `hlcf.if` or `hlcf.loop` its exits no longer carry
-/// ([`apply_exits`]).
+/// The results of each `hlcf.if` or `hlcf.loop` nothing reads, which its
+/// exits no longer carry ([`apply_exits`]).
 pub struct DroppedResults(Vec<(Ptr<Operation>, Vec<usize>)>);
 
 /// Drop the results `dropped` names, once no erased op reads them.
@@ -199,8 +201,11 @@ impl Body<'_> {
     /// An op goes when it only computes its results ([`Self::erasable`])
     /// and nothing reads them; an allocation goes with its stores when
     /// nothing but a store into it or a lifetime marker names it; and an
-    /// `hlcf.if` or `hlcf.loop` result nothing reads takes its arms'
-    /// yielded values or its breaks' carried ones with it. An error slot,
+    /// `hlcf.if` or `hlcf.loop` result nothing reads goes, taking its arms'
+    /// yielded values or its breaks' carried ones with it, and goes with
+    /// none when no exit carries it, as from a loop no `break` leaves: MIR's
+    /// `prune_unread_results` and upstream's `RemoveUnusedLoopResults` drop
+    /// an unread result whatever its exits are. An error slot,
     /// the function's own or a `lit.try`'s, reads its allocation, as MIR
     /// counts a function's error register and a `try`'s as read.
     pub fn erase_forward_chains(&self, view: &mut View) -> Result<()> {
@@ -237,9 +242,13 @@ impl Body<'_> {
                     continue;
                 }
                 let results: Vec<Value> = op.deref(ctx).results().collect();
-                for exit in exits.get(&op).into_iter().flatten() {
+                if Operation::is_op::<IfOp>(op, ctx) || Operation::is_op::<LoopOp>(op, ctx) {
                     for (index, result) in results.iter().enumerate() {
-                        if !view.read(ctx, *result) {
+                        if view.read(ctx, *result) {
+                            continue;
+                        }
+                        changed |= view.unread_results.insert((op, index));
+                        for exit in exits.get(&op).into_iter().flatten() {
                             changed |= view.dropped.insert((*exit, index));
                         }
                     }
@@ -510,6 +519,9 @@ pub struct View {
     /// Each use, as its op and operand index, the view no longer counts.
     pub dropped: HashSet<(Ptr<Operation>, usize)>,
     pub dead: HashSet<Ptr<Operation>>,
+    /// Each `hlcf.if` or `hlcf.loop` result, as its node and result index,
+    /// the view drops as unread, whether or not an exit carries it.
+    pub unread_results: HashSet<(Ptr<Operation>, usize)>,
 }
 
 impl View {

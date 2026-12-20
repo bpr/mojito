@@ -1,0 +1,44 @@
+  functions: [
+      fn {
+        name: fail,
+        registers: 1,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: Bool }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 46, end: 50, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              loop { results: [], label: present(loop0), operands: [], arguments: [], body: [bb0 { instructions: [const { dest: %r0, value: bool(true), loc: loc { file: file0, start: 46, end: 50 } }, if { results: [], condition: %r0, then: [bb0 { instructions: [], terminator: yield { values: [] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: break { label: present(loop0), values: [] } }], loc: loc { file: file0, start: 46, end: 50 } }], terminator: continue { label: present(loop0), values: [] } }], loc: loc { file: file0, start: 40, end: 64 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: pick,
+        registers: 6,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r3],
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: Bool }, reg_type { reg: %r1, type: Bool }, reg_type { reg: %r3, type: Bool }, reg_type { reg: %r4, type: kgen_pointer { element: Bool } }, reg_type { reg: %r5, type: Bool }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 101, end: 102, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 119, end: 120, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 125, end: 131, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r4, name: x, loc: loc { file: file0, start: 101, end: 102 } },
+              pop.stack_alloc.lifetime.start { values: [%r4], loc: loc { file: file0, start: 101, end: 102 } },
+              pop.store { value: %r3, pointer: %r4, loc: loc { file: file0, start: 101, end: 102 } },
+              pop.load { dest: %r0, pointer: %r4, loc: loc { file: file0, start: 101, end: 102 } },
+              if { results: [], condition: %r0, then: [bb0 { instructions: [pop.load { dest: %r1, pointer: %r4, loc: loc { file: file0, start: 119, end: 120 } }], terminator: return { value: present(%r1) } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }], loc: loc { file: file0, start: 101, end: 102 } },
+              loop { results: [], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [loop { results: [], label: present(loop0), operands: [], arguments: [], body: [bb0 { instructions: [const { dest: %r5, value: bool(true), loc: callsite { callee: "fail", loc: loc { file: file0, start: 46, end: 50 }, caller: loc { file: file0, start: 125, end: 131 } } }, if { results: [], condition: %r5, then: [bb0 { instructions: [], terminator: yield { values: [] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: break { label: present(loop0), values: [] } }], loc: callsite { callee: "fail", loc: loc { file: file0, start: 46, end: 50 }, caller: loc { file: file0, start: 125, end: 131 } } }], terminator: continue { label: present(loop0), values: [] } }], loc: callsite { callee: "fail", loc: loc { file: file0, start: 40, end: 64 }, caller: loc { file: file0, start: 125, end: 131 } } }], terminator: unreachable {} }], loc: loc { file: file0, start: 125, end: 131 } }
+            ],
+            terminator: unreachable {}
+          }
+        ]
+      }
+  ]

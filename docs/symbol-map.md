@@ -2910,8 +2910,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `adopt_callee_binders_of`; `Instanced::Bound` hands the splice MIR's
   register count past the folds, and `inlining_utils::Instance` the
   template and the instance's declaration), and then sweeps the caller
-  (`forward_view::erase_unread`, a dropped `hlcf` result removed after
-  the ops reading it, `forward_view::{apply_exits, erase_dead,
+  (`forward_view::erase_unread`, a dropped `hlcf` result, even one no
+  exit carries, removed after the ops reading it, `forward_view::{apply_exits, erase_dead,
   drop_results}`), records its callees
   (`inlining_utils::record_lowered_callees`), makes each resolved method
   call direct in MIR's order (a call through a bound its witness's

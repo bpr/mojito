@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' sweep of a caller after an `inline-parametric` splice now
+  drops an unread `hlcf.if` or `hlcf.loop` result even when no exit
+  carries it, as MIR's sweep and upstream's `RemoveUnusedLoopResults` do,
+  so splicing a never-returning callee such as std's `abort` no longer
+  leaves its scope a `Never` result MIR's pass removes. No program
+  compiles differently (R3355).
+
 - The dialects' `inline-parametric` and `remove-unused-params` now read a
   callee from the linked package as MIR's passes read it: the inliner
   splices std's bodies as MIR's package seam staged them, with their
