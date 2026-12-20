@@ -64,7 +64,12 @@ Write it from a real compile, keeping what the case pins:
    A body that keeps its slots is lowered by `lower-lit` first, as the
    pipeline lowers every body before the dialects read it. The import
    refuses a shape the pipeline never makes, such as a call of a function
-   the module does not declare.
+   the module does not declare. A case about a later run of the pass,
+   which reads bodies earlier passes changed, holds the module as that run
+   reads it: run the passes before it over the import
+   (`mojito opt --pass remove-unused-params …`) and keep their output as
+   the `.mlir`, naming them in a comment atop `<case>.mojo`
+   (`inline-parametric/transparent_wrapper_priced.mojo`).
 4. Bless the expectation: `mojito opt --pass <pass> <pass>/<case>.mlir >
    <pass>/<case>.expected`, or `UPDATE_EXPECT=1 cargo nextest run --test
    dialect_pass_test`, then read it and check it shows what the case is

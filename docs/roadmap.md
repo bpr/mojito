@@ -1244,56 +1244,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3361 The second half of the `inline-parametric` cases the import refused are not rewritten**
-
-  38 of the 75 `inline-parametric` pass cases whose MIR the import refused,
-  those from `nested_captures` to `tuple_reverse_closed`, pin nothing on
-  the pass over the dialects, the only copy left. R3360 rewrote the
-  first half.
-  - They are snippets the pipeline never makes, which the import into
-    the dialects refuses: `Int` arithmetic written as `pop` ops on the
-    `SIMD` struct rather than its `!kgen.simd` lanes, a call of a function
-    no declaration declares (`print`, `len`, `range`, `List.__init__`), a
-    `scalar.cast` or `unsupported` no finished body holds, a positional
-    collector declared before keyword-only parameters, or a register count
-    the body does not name.
-  - Each was deleted with MIR's copy of its pass (R3263). Its MIR input
-    and `.expected` are in the tree before that change:
-    `git log -1 --diff-filter=D -- tests/mir_passes/inline-parametric/<case>.mir`
-    names the deleting commit, and its parent holds them.
-  - Rewrite each from a real compile of a Mojo program that makes the
-    shape it pins, as `tests/dialect_passes/README.md` ("Adding a case")
-    says: `MOJITO_PRE_ELABORATION=0 mojito emit-mir`,
-    `scripts/trim-mir-artifact`, `mojito opt --emit-dialect`, and
-    `mojito opt --pass inline-parametric`, keeping the program as
-    `<case>.mojo`.
-  - Check that the new `.expected` shows what the old one pinned. A shape
-    the pass over the dialects handles otherwise is a bug in that pass, to
-    fix in the same task.
-  - R3360's rewrites show the procedure's traps: run each program at the
-    pin too, since Mojito accepts some programs the pin rejects (R673,
-    R792), and find a `_priced` case's bound by search, varying the
-    callee's length until one more statement keeps the call.
-  - Probe: the cases, absent from `tests/dialect_passes/inline-parametric`:
-    `nested_captures`, `nested_copy_capture`, `nested_enclosing_binder`,
-    `nested_in_comptime_for`, `nested_move_capture`, `owned_argument_priced`,
-    `owned_collector_dropped`, `raise_store_beside_dropped_operand`,
-    `raising_call`, `raising_call_priced`, `raising_call_two_raises`,
-    `read_collector_register`, `read_loaded_across_region`,
-    `read_owned_register_temporary`, `read_through_reference_register`,
-    `reassigned_variable_priced`, `receiverless_clone_call`,
-    `recursive_kept`, `region_comptime_for_callee`,
-    `region_generic_comptime_branch`, `region_in_try_region`,
-    `region_multi_return`, `region_nested_inline`, `region_raising_in_try`,
-    `region_return_in_comptime_for`, `region_return_in_loop`,
-    `region_try_callee_inlined`, `returned_if_merge`,
-    `returned_static_or_pointee`, `sibling_closure`, `small_always`,
-    `spread_owned_collector`, `spread_read_collector`, `struct_operator`,
-    `transparent_wrapper_priced`, `tuple_members`, `tuple_members_generic`,
-    `tuple_reverse_closed`.
-  - Depends on R3360.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3362 `mojito-mir` keeps helpers only the deleted MIR passes called**
 
   R3263 deleted every MIR pass after `lower-lit`, and these public
@@ -8909,6 +8859,10 @@ Track: `divergences`.
     `@always_inline` `f` now prints `3`: `always-inline` walks no spliced
     body again, as upstream's `inlineNode` does not, so the self-call stays
     a call rather than overflowing the compiler's stack (R3237).
+  - Probe: the `inline-parametric` case `reaches_cycle_kept` pins the kept
+    call of a self-recursive `nodebug` callee, a program the pin rejects;
+    it moves to an error fixture with the fix. `recursive_kept` (R3361) is
+    a cycle through a plain function instead, which the pin accepts.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

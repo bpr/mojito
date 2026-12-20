@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The other 38 `inline-parametric` pass cases deleted with MIR's pass are
+  rewritten from real compiles, each beside its Mojo program, which also
+  runs at the pin, so every case of the pass is pinned again. Each splices
+  or keeps the calls its MIR case did. `transparent_wrapper_priced` holds
+  its program after the pipeline's first round and cleanup, where the
+  second `inline-parametric` prices a `@__transparent_wrapper` error's
+  construction free, and `recursive_kept` is a cycle through a plain
+  function, since the pin rejects a self-recursive `@always_inline` one
+  (R925). No program compiles differently (R3361).
+
 - 37 of the 75 `inline-parametric` pass cases deleted with MIR's pass are
   rewritten from real compiles under `tests/dialect_passes/inline-parametric`,
   each beside its Mojo program, which also runs at the pin. Each splices
