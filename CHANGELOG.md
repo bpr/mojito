@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The 19 `remove-unused-params` pass cases deleted with MIR's pass are
+  rewritten from real compiles, as 17 cases under
+  `tests/dialect_passes/remove-unused-params`, each beside its Mojo
+  program: a lowered body and a method call import the same as their
+  twins. Each pins the rule its MIR case did. Where the dialects' pass
+  goes further, the new expectation follows upstream's walk: `dmid[x]`
+  calling `dleaf[x, 2]` drops `x` once `dleaf` drops the `a` it fills, an
+  operator calls its dunder's clone (R3102), and a value's destroy reads
+  only the parameters its destructor kept.
+  `scripts/trim-mir-artifact` now keeps the named functions' bodies alone.
+  No program compiles differently (R3359).
+
 - Every MIR pass after `lower-lit` is deleted: the passes run on the
   dialects alone. Their golden cases are now modules in dialect text under
   `tests/dialect_passes` (`tests/dialect_pass_test.rs`), which the

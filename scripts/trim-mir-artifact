@@ -2,19 +2,47 @@
 """Trim a textual MIR artifact to a pass case's own program.
 
 `mojito emit-mir` prints every trait, struct, and declaration the bundled
-library adds beside the program's own functions. A pass case under
-`tests/dialect_passes` needs only the program's functions, the `decls` rows
-of those functions and of every function they call, and the `structs` and
-`traits` rows those name, transitively, which this keeps, in their order.
-The result is MIR text `mojito opt --emit-dialect` imports
-(`tests/dialect_passes/README.md`, "Adding a case").
+library adds beside the program's functions, and the bodies of the library
+functions the program reaches. A pass case under `tests/dialect_passes`
+needs only the functions it is about, the `decls` rows of those functions
+and of every function they call, and the `structs` and `traits` rows those
+name, transitively, which this keeps, in their order. Given FUNCTION names,
+it keeps those functions' bodies alone and drops every other body. Each
+`files` path becomes its bare file name. The result is MIR text `mojito opt
+--emit-dialect` imports (`tests/dialect_passes/README.md`, "Adding a case").
 
-  scripts/trim-mir-artifact program.mir > case.mir
+  scripts/trim-mir-artifact program.mir [FUNCTION...] > case.mir
 """
 import re
 import sys
 
-lines = open(sys.argv[1]).read().split('\n')
+
+def keep_functions(lines, keep):
+    """`lines` with only the bodies of the functions named in `keep`."""
+    start = next(n for n, l in enumerate(lines) if l.startswith('  functions: ['))
+    kept, i = [], start + 1
+    while i < len(lines) and lines[i].startswith('      fn {'):
+        j = i
+        while not re.match(r'^      \},?$', lines[j]):
+            j += 1
+        body = lines[i:j + 1]
+        name = re.match(r'^        name: ("[^"]*"|[^,]+),', body[1]).group(1).strip('"')
+        if name in keep:
+            kept.append(body)
+        i = j + 1
+    missing = keep - {re.match(r'^        name: ("[^"]*"|[^,]+),', b[1]).group(1).strip('"') for b in kept}
+    if missing:
+        sys.exit('trim-mir-artifact: no function named ' + ', '.join(sorted(missing)))
+    out = lines[:start + 1]
+    for k, body in enumerate(kept):
+        out += body[:-1] + ['      }' + (',' if k < len(kept) - 1 else '')]
+    return out + lines[i:]
+
+
+text = re.sub(r'path: present\("[^"]*/([^"/]*)"\)', r'path: present("\1")', open(sys.argv[1]).read())
+lines = text.split('\n')
+if len(sys.argv) > 2:
+    lines = keep_functions(lines, set(sys.argv[2:]))
 out = []
 i = 0
 sec = None

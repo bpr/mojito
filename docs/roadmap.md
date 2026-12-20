@@ -1244,40 +1244,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3359 The `remove-unused-params` cases the import refused are not rewritten**
-
-  The 19 `remove-unused-params` pass cases whose MIR the import refused
-  pin nothing on the pass over the dialects, the only copy left.
-  - They are snippets the pipeline never makes, which the import into
-    the dialects refuses: `Int` arithmetic written as `pop` ops on the
-    `SIMD` struct rather than its `!kgen.simd` lanes, a call of a function
-    no declaration declares (`print`, `len`, `range`, `List.__init__`), a
-    `scalar.cast` or `unsupported` no finished body holds, a positional
-    collector declared before keyword-only parameters, or a register count
-    the body does not name.
-  - Each was deleted with MIR's copy of its pass (R3263). Its MIR input
-    and `.expected` are in the tree before that change:
-    `git log -1 --diff-filter=D -- tests/mir_passes/remove-unused-params/<case>.mir`
-    names the deleting commit, and its parent holds them.
-  - Rewrite each from a real compile of a Mojo program that makes the
-    shape it pins, as `tests/dialect_passes/README.md` ("Adding a case")
-    says: `MOJITO_PRE_ELABORATION=0 mojito emit-mir`,
-    `scripts/trim-mir-artifact`, `mojito opt --emit-dialect`, and
-    `mojito opt --pass remove-unused-params`, keeping the program as
-    `<case>.mojo`.
-  - Check that the new `.expected` shows what the old one pinned. A shape
-    the pass over the dialects handles otherwise is a bug in that pass, to
-    fix in the same task.
-  - Probe: the cases, absent from `tests/dialect_passes/remove-unused-params`:
-    `forwarded`, `forwarded_argument`, `lifecycle_member`, `lifted`,
-    `lowered_unused_argument`, `member_call`, `nested_argument`,
-    `nested_owner`, `operator_forward`, `read_kept`, `receiver_owner`,
-    `receiver_owner_call`, `recursive_argument`, `static_owner`,
-    `struct_member`, `subscript_forward`, `unused`, `unused_argument`,
-    `variadic_argument`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3360 The first half of the `inline-parametric` cases the import refused are not rewritten**
 
   37 of the 75 `inline-parametric` pass cases whose MIR the import refused,
@@ -13451,28 +13417,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on R3105.
   - Plan: `R3101-a-package-body-s-call-keeps-plan.md` §S6.
   - Model: Opus, Planned.
-
-- [ ] **R3102 A resolved operator whose dunder takes its kept operand by
-  address keeps calling the full generator**
-
-  `remove-unused-params`' `retarget_calls`
-  (`crates/mojito-dialect/src/transforms/remove_unused_params.rs`) turns a
-  resolved operator of a cloned dunder into the dunder's method call,
-  which passes a value where the dunder receives its receiver or operand
-  by address, so it leaves the operator naming the full generator. The
-  elaborator then drops the removed operand per instance
-  (`Specializer::drop_removed_arguments`).
-  - Probe: the `remove-unused-params` case `operator_forward`, deleted
-    until R3359 rewrites it: `fwd_add` keeps `a + b` over `Grid.__add__`,
-    whose clone `Grid.__add__$REMOVED$ARG` nothing calls, and so keeps its
-    own `a`.
-  - Upstream's operator is already the call, so the fix is a method call
-    that addresses its operands as the `BinOp` does
-    (`mir::by_address_receiver`, `mir::by_address_parameter`), not a new
-    case in the rewrite.
-  - Found while landing R1263 (2026-12-12).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3103 The elaborator keeps reducing a call per instance though
   every direct call names its callee's clone**

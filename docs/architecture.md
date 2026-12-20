@@ -9971,8 +9971,9 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   live function's enclosing one. The function stays the full generator,
   whose every argument a function value, a closure, an export, an entry,
   or a call no rewrite fits keeps (a store whose operands do not fill the
-  setter's slots; a resolved operator whose dunder takes its kept operand
-  by address, R3102), until `eliminate-dead-symbols` finds nothing names
+  setter's slots; a resolved `mojito.operator_call` passing a value where
+  its dunder takes the operand by address, which only dialect text spells,
+  since MIR lowering makes every resolved operator a call), until `eliminate-dead-symbols` finds nothing names
   it. A later round rewrites a direct call a pass made since (a function
   value a fold turned into a call), and the generator's record then keeps
   the arguments its clone removed. The package seam clones too, as
