@@ -1745,7 +1745,7 @@ pub enum MirIntrinsicSubscript {
 }
 
 /// A compile-time-known literal.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Const {
     Int(i64),
     Float(f64),

@@ -1243,31 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3352 The dialects' `inline-parametric` cannot bind a callee's owner**
-
-  Slice W2.3f of `docs/pliron-backend-pivot-plan.md`, slice 7 of the plan
-  `R3260-inline-parametric-runs-on-mir-alone-plan.md`.
-  - Move `read_members` to `mojito_mir::mir::instantiation`, where
-    `Instantiation::new` already binds an owner's binders
-    (`owner_binder_arguments`, `without_origins`), and pass the owner to
-    the dialects' `Instantiation::new` and `instance`.
-  - Bind the owner's binders from the receiver operand's type, the spelled
-    receiver of a `_REMOVED_ARG` clone that removed its receiver, or an
-    initializer's result slot.
-  - Delete the harness's `PARTIAL` list.
-  - Its corpus probe is the first corpus test of the closed destroys
-    `spliced_lifecycles::lower_destroys` lowers after a splice (R3353's
-    census: 1,014 destroys in 278 caller records): at R3351 every
-    instance folding one keeps its call for an owner, and only
-    `lowered_generic_destroy` covers them.
-  - Done when all 33 importable `tests/mir_passes/inline-parametric` cases
-    match, and the corpus probe at both indices finds every program
-    generator of every `assets/ok` and `assets/ownership_ok` fixture that
-    imports spliced as MIR's pass leaves it with no package read, with no
-    call kept for want of a port.
-  - Depends on R3351 and R3354.
-  - Model: Fable, Planned.
-
 - [ ] **R3261 The call-graph passes read a package callee's MIR body**
 
   Slice W2.4 of `docs/pliron-backend-pivot-plan.md`.
@@ -1311,7 +1286,7 @@ track.
     `repr_library_function`, and `std_iter_map` (4 adapter reads, 2 with
     compile-time arguments, 8 with compile-time arguments and a lent
     receiver).
-  - Depends on R3352 (W2.3f).
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 - [ ] **R3262 The pre-elaboration pipeline runs before the import, so

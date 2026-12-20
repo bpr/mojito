@@ -2853,7 +2853,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   InlineParametricRun, Unported}`
   is upstream's `InlineParametric` over a module of `kgen.generator`s for
   the calls that bind nothing or their callee's own compile-time
-  parameters: callees first along always-inline calls, it
+  parameters or its owner's: callees first along always-inline calls, it
   walks each caller as MIR's `inline_in_block` does (regions first, a
   `comptime for`'s binder in scope over its body, a splice resuming at its
   scope), admits a callee by the generator's price with the records of
@@ -2920,7 +2920,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `callees::declared_signature`), and folds each
   single-exit scope (`simplify_cf::fold_inlined_scopes`); each call it
   keeps that MIR's copy might splice is recorded as an `Unported` reason
-  (`Owner`, `RemovedArguments`),
+  (`RemovedArguments`),
   `dead_argument_elimination::DeadArgumentEliminationPass` is upstream's
   `DeadArgumentElimination`, reducing an op in place through
   `kgen::ops::FuncOp::drop_parameters` and

@@ -2,7 +2,7 @@
 //!
 //! It opens the second round of upstream's pre-elaboration pipeline, and
 //! splices the calls that bind nothing of their callee or bind its own
-//! compile-time parameters.
+//! compile-time parameters or its owner's.
 //!
 //! - **The walk** is the call graph's strongly connected components
 //!   bottom-up (`mojito_mir::mir::call_graph`), along the calls of
@@ -26,9 +26,12 @@
 //!   callee's registers, which this walk keeps for each function it
 //!   rewrites.
 //! - **A direct `kgen.call` binding its callee's own compile-time
-//!   parameters is spliced from the callee's instance**, as upstream's
-//!   `inlineGeneratorCall` splices one: the generator cloned, the call's
-//!   binding replaced through the clone and its reads run
+//!   parameters, or its owner's, is spliced from the callee's instance**,
+//!   as upstream's `inlineGeneratorCall` splices one: the generator
+//!   cloned, the call's binding (the owner's binders bound to the type
+//!   `call_owner` reads: the call's spelled receiver, its receiver
+//!   operand's type, or an initializer's result) replaced through the
+//!   clone and its reads run
 //!   ([`instance`]), the instance spliced in the call's place, typed by
 //!   its declaration and binding each operand as the generator takes it,
 //!   and then erased. A binding the substitution cannot close keeps the
@@ -58,8 +61,8 @@
 //!   lifecycle site the naming lowers.
 //!
 //! Every other call stays, and the pass records why for each call MIR's
-//! copy might splice ([`Unported`]): an owner's binding, or a callee's
-//! removed arguments. A program's own generators alone are
+//! copy might splice ([`Unported`]): a callee's removed arguments. A
+//! program's own generators alone are
 //! walked: a package callee's body is MIR's package seam's until the
 //! call-graph passes read package bodies.
 
@@ -81,7 +84,7 @@ use pliron::value::Value;
 use mojito_checked::declaration::InlineLevel;
 use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
 use mojito_mir::mir::instantiation::{
-    Arguments, Binding, Instantiation, Owner, binding_of, call_owner, owner_instance,
+    Arguments, Binding, Instantiation, Owner, OwnerInstance, binding_of, call_owner, owner_instance,
 };
 use mojito_mir::mir::splice::scoped_declaration;
 use mojito_mir::mir::{
@@ -179,10 +182,9 @@ impl Pass for InlineParametricPass {
 /// `docs/pliron-backend-pivot-plan.md` (W2.3) that ports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unported {
-    /// A member whose parametric owner the call binds.
-    Owner,
     /// A callee that removed arguments, which no program calls by its own
-    /// name.
+    /// name: a call naming a body with removals is the package seam's
+    /// (R3261).
     RemovedArguments,
 }
 
@@ -449,6 +451,7 @@ impl Walk {
             return Ok(None);
         };
         let callee = self.graph.functions[callee_row].1;
+        let callee_registers = self.registers(ctx, callee_row);
         let declarations = &self.graph.declarations;
         let Some(declaration) =
             scoped_declaration(declarations, caller.name, &caller.binders, &symbol)
@@ -480,15 +483,13 @@ impl Walk {
                     | InlineLevel::Automatic => {
                         match self.binding(ctx, caller.name, (op, callee), &symbol)? {
                             CallBinding::Kept => return Ok(None),
-                            CallBinding::Unported(reason) => Some(reason),
                             CallBinding::Nothing => None,
-                            CallBinding::Parameters(arguments) => {
-                                let declaration = declaration.clone();
+                            CallBinding::Parameters { arguments, owner } => {
                                 return self.splice_instance(
                                     ctx,
                                     caller,
-                                    (call, callee_row),
-                                    (&declaration, &arguments),
+                                    (call, callee_row, callee_registers),
+                                    (declaration, owner.as_ref(), &arguments),
                                 );
                             }
                         }
@@ -499,7 +500,6 @@ impl Walk {
             self.unported.push((caller.name.to_string(), reason));
             return Ok(None);
         }
-        let callee_registers = self.registers(ctx, callee_row);
         let splicing = Splicing::Generator {
             callee_registers,
             fresh: FreshContext {
@@ -518,26 +518,31 @@ impl Walk {
     }
 
     /// Splice the direct call `call` of the generator at `callee_row`,
-    /// declared `declaration`, which binds its callee's own compile-time
-    /// parameters to `arguments`: the generator's instance at the binding
+    /// declared `declaration` and holding `template_registers` registers,
+    /// which binds its callee's own compile-time parameters to `arguments`
+    /// and its owner's to the type `owner` applies: the generator's
+    /// instance at the binding
     /// ([`instance`]), spliced in its place and then erased, as upstream's
     /// `inlineGeneratorCall` splices the instance it builds. A binding the
     /// substitution cannot close keeps the call, as MIR's does. The
     /// splice numbers the instance's values past MIR's count of them,
     /// which its folds grow.
     fn splice_instance(
-        &mut self,
+        &self,
         ctx: &mut Context,
         caller: &mut Caller<'_>,
-        (call, callee_row): (CallOp, usize),
-        (declaration, arguments): (&MirFunctionDeclaration, &[TyArg]),
+        (call, callee_row, template_registers): (CallOp, usize, u32),
+        (declaration, owner, arguments): (
+            &MirFunctionDeclaration,
+            Option<&OwnerInstance<'_>>,
+            &[TyArg],
+        ),
     ) -> Result<Option<Ptr<Operation>>> {
         let callee = self.graph.functions[callee_row].1;
-        let template_registers = self.registers(ctx, callee_row);
         let declarations = &self.graph.declarations;
         let Some(mut instantiation) = Instantiation::new(
             declaration,
-            None,
+            owner,
             &Arguments {
                 compile_time: arguments,
             },
@@ -603,7 +608,7 @@ impl Walk {
         caller: &str,
         (op, callee): (Ptr<Operation>, Ptr<Operation>),
         symbol: &str,
-    ) -> Result<CallBinding> {
+    ) -> Result<CallBinding<'_>> {
         let declarations = &self.graph.declarations;
         let Some(declaration) = declarations.function(symbol) else {
             return Ok(CallBinding::Kept);
@@ -654,18 +659,21 @@ impl Walk {
         };
         let owner =
             owner_ty.map(|ty| owner_instance(caller, template, receiver_slot, ty, declarations));
-        let applied = match owner {
+        let owner = match owner {
             Some(None) => return Ok(CallBinding::Kept),
-            Some(Some(Owner::Applied(_))) => return Ok(CallBinding::Unported(Unported::Owner)),
+            Some(Some(Owner::Applied(owner))) => Some(owner),
             Some(Some(Owner::Unbound)) | None => None,
         };
         let arguments = Arguments {
             compile_time: &instantiated_args,
         };
-        Ok(match binding_of(declaration, applied, &arguments) {
+        Ok(match binding_of(declaration, owner.as_ref(), &arguments) {
             Binding::Nothing => CallBinding::Nothing,
             Binding::Kept => CallBinding::Kept,
-            Binding::Parameters => CallBinding::Parameters(instantiated_args),
+            Binding::Parameters => CallBinding::Parameters {
+                arguments: instantiated_args,
+                owner,
+            },
         })
     }
 
@@ -779,14 +787,16 @@ impl Caller<'_> {
 }
 
 /// What a call binds of its callee, as the walk decides it.
-enum CallBinding {
+enum CallBinding<'d> {
     /// Nothing: the call is spliced.
     Nothing,
     /// The call stays, as it does in MIR's copy.
     Kept,
-    /// MIR's copy binds what this port does not.
-    Unported(Unported),
-    /// The callee's own compile-time parameters, to the call's arguments:
-    /// the call is spliced from the generator's instance.
-    Parameters(Vec<TyArg>),
+    /// The callee's own compile-time parameters, to the call's
+    /// `arguments`, and its owner's, to the type `owner` applies: the call
+    /// is spliced from the generator's instance.
+    Parameters {
+        arguments: Vec<TyArg>,
+        owner: Option<OwnerInstance<'d>>,
+    },
 }

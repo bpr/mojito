@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' `inline-parametric` now splices a call binding its
+  callee's owner, a parametric struct whose method or initializer it
+  calls, binding the owner's binders to the type the call applies, as
+  MIR's copy does. A binder rebound to a same-named binder of the caller
+  is no longer dropped from the instance, since the replacer now compares
+  constants structurally rather than by spelling. MIR's member read
+  through the receiver, dead since every body is lowered first, is
+  deleted. No program compiles differently (R3352).
+
 - A program calling an `@always_inline` generic function that reads a
   reference-returning `__next__` over a non-trivial element, such as
   `next(iter(names))` over a `List[String]`, no longer fails a debug

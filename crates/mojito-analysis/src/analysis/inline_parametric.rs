@@ -80,18 +80,16 @@ pub use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
 use mojito_mir::mir::inline_cost::{COMPTIME_FOR_ITERATIONS, returns_value};
 use mojito_mir::mir::instantiation::{
     Arguments, Binding, Instantiation, OwnerInstance, adopt_callee_binders, binding_of,
-    fold_parameter_constants, fold_witnesses, forget_spelled_bounds, parameter_constant,
-    record_selecting_bounds,
+    fold_parameter_constants, fold_witnesses, forget_spelled_bounds, record_selecting_bounds,
 };
 use mojito_mir::mir::visit::walk_function_mut;
 use mojito_mir::mir::{
     Const, LoopLabel, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
-    MirLoc, MirOp, MirPlace, MirTerm, Proj, Raises, Reg, RegionFrame, RegisterTable, Signature,
+    MirLoc, MirOp, MirPlace, MirTerm, Raises, Reg, RegionFrame, RegisterTable, Signature,
     construct_type_parameters, defined_registers, for_each_register, fresh_register,
     instruction_regions, instruction_regions_mut, loop_breaks_mut, loop_continues_mut, region_exit,
     with_removed_argument_forwards_erased, without_removed_arguments,
 };
-use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::{Ty, TyKind};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -1037,13 +1035,6 @@ fn instantiated<'c, 'd>(
     mojito_mir::mir::fold_destroy_witnesses(&mut function, &|ty| {
         !mojito_types::types::is_symbolic(ty)
     });
-    if !instantiation.members().is_empty() {
-        read_members(
-            &mut function.body,
-            instantiation.members(),
-            &function.reg_types,
-        );
-    }
     fold_parameter_constants(&mut function.body, &function.reg_types);
     let mut blocks = std::mem::take(&mut function.body);
     fold_witnesses(&mut blocks, &function, declarations);
@@ -1051,46 +1042,6 @@ fn instantiated<'c, 'd>(
     adopt_callee_binders(&mut blocks, &function.reg_types);
     function.body = blocks;
     Some((Cow::Owned(function), Cow::Owned(instance)))
-}
-
-/// Rewrite each read of an owner value binder through the receiver, slot
-/// 0, in `blocks`, its regions included, into the binder's argument as a
-/// constant typed by the read's register, where the argument is closed
-/// enough to select what the read projects.
-fn read_members(
-    block: &mut MirBlock,
-    members: &[(String, ParamExpr)],
-    reg_types: &std::collections::HashMap<u32, Ty>,
-) {
-    for instruction in &mut block.instrs {
-        for region in instruction_regions_mut(instruction) {
-            read_members(region, members, reg_types);
-        }
-        let MirInstr::LoadPlace { dest, place } = &mut **instruction else {
-            continue;
-        };
-        if place.root != 0 || place.through.is_some() {
-            continue;
-        }
-        let storage = place.storage();
-        let Some((Proj::Field(field), projected)) = storage.proj.split_first() else {
-            continue;
-        };
-        let Some((_, value)) = members.iter().find(|(name, _)| name == field) else {
-            continue;
-        };
-        let ty = reg_types.get(&dest.0);
-        let k = if projected.is_empty() {
-            Some(parameter_constant(value, ty))
-        } else {
-            value
-                .as_constant()
-                .and_then(|value| Const::of_projected_parameter_value(value, projected, ty))
-        };
-        if let Some(k) = k {
-            **instruction = MirInstr::Const { dest: *dest, k };
-        }
-    }
 }
 
 #[cfg(test)]

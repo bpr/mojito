@@ -27,11 +27,7 @@ run over generators do, runs over no concrete module
 (`RegisteredPass::concrete`). A case `UNIMPORTABLE` names (below) passes
 its dialect trial when the import refuses it. A directory no such pass answers is
 named in `NOT_PORTED` (`tests/mir_pass_test.rs`). An unlisted one fails, as
-does a listed one whose pass has been ported. A case of a ported pass that
-spells a shape a later slice ports is named in `PARTIAL`, beside the roadmap
-entry that owns the shape: its trial over generators passes while the two
-passes' programs differ, or the dialects' pass refuses it, and fails once
-they agree, so its row goes with the slice that makes it match.
+does a listed one whose pass has been ported.
 
 A case must be one the dialects can import: a built-in operator takes
 `!kgen.simd` lanes (`kgen_simd { … }`), not the `Int` struct, and every
@@ -48,8 +44,7 @@ its `kgen.func`s, elaborated, and an `inline-parametric` case on its
 `kgen.generator`s, before elaboration. An `automatic-inline` case holding a
 generic body, which no concrete program does, is not priced, and an
 `inline-parametric` case `UNIMPORTABLE` lists passes while the import
-refuses it. Each importable `inline-parametric` case `PARTIAL` does not list
-is also run through the pass on both sides and each function it leaves
+refuses it. Each importable `inline-parametric` case is also run through the pass on both sides and each function it leaves
 priced as the next price reads it
 (`dialect_fresh_price::inline-parametric::<case>`): MIR's with the splices
 its run recorded in the body (`MirFunction::fresh_splices`), the dialects'

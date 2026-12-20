@@ -70,9 +70,6 @@ pub struct OwnerInstance<'c> {
     pub decls: Cow<'c, [ParamDecl]>,
     /// The struct's whole declared list, which `ty`'s arguments follow.
     pub declared: &'c [ParamDecl],
-    /// The struct's fields, which a member read of the same spelling names
-    /// rather than a binder.
-    pub fields: &'c [(String, Ty)],
 }
 
 /// A call's compile-time arguments, as the call's instantiated arguments
@@ -263,7 +260,6 @@ pub fn owner_instance<'d>(
                 ty: ty.clone(),
                 decls,
                 declared: &structure.param_decls,
-                fields: &structure.fields,
             }))
         }
         _ => None,
@@ -282,8 +278,8 @@ pub fn peel_refs(ty: &Ty) -> &Ty {
 /// What a binder was bound to.
 pub enum Bound {
     Type,
-    /// A value binder's argument.
-    Value(ParamExpr),
+    /// A value binder, to its argument.
+    Value,
     /// A callable value binder's argument: a function, which binds the
     /// binder's parameter constant.
     Callable,
@@ -300,9 +296,6 @@ pub struct Instantiation<'d> {
     /// The origin each of the owner's origin binders takes from the call's
     /// type, keyed by the binder's id: a member's `Self.o`.
     origins: HashMap<u32, Origin>,
-    /// Each owner value binder's spelling, which names the receiver's
-    /// member a read of it loads, and its argument.
-    members: Vec<(String, ParamExpr)>,
     /// The callee's type binders, which a site may name only to rename.
     types: Vec<ParamRef>,
     /// The owner's origin `mut=` binders the call leaves undecided, which a
@@ -357,7 +350,6 @@ impl<'d> Instantiation<'d> {
         let mut instantiation = Self {
             bindings: ParamBindings::new(),
             origins: HashMap::new(),
-            members: Vec::new(),
             types: Vec::new(),
             open_mutabilities: Vec::new(),
             context: ParamContext::detached(),
@@ -397,14 +389,8 @@ impl<'d> Instantiation<'d> {
                 if identity(decl, argument) {
                     continue;
                 }
-                match instantiation.bind(decl, argument)? {
-                    Bound::Value(value)
-                        if !owner.fields.iter().any(|(field, _)| field == decl.name()) =>
-                    {
-                        instantiation.members.push((decl.name().to_string(), value));
-                    }
-                    Bound::Callable => return None,
-                    Bound::Value(_) | Bound::Type => {}
+                if matches!(instantiation.bind(decl, argument)?, Bound::Callable) {
+                    return None;
                 }
             }
         }
@@ -519,8 +505,8 @@ impl<'d> Instantiation<'d> {
                 argument,
             ) if argument.is_value() && !decl.binds_callables() && !argument.leaves_open(decl) => {
                 let value = self.context.intern(&argument.value_expr()?);
-                self.bindings.bind(id.clone(), value.clone());
-                Some(Bound::Value(value))
+                self.bindings.bind(id.clone(), value);
+                Some(Bound::Value)
             }
             _ => None,
         }
@@ -548,12 +534,6 @@ impl<'d> Instantiation<'d> {
             )));
         }
         Ok(ty)
-    }
-
-    /// Each owner value binder's spelling, which names the receiver's
-    /// member a read of it loads, and its argument.
-    pub fn members(&self) -> &[(String, ParamExpr)] {
-        &self.members
     }
 
     /// `declaration`, the callee's, with its regular parameters, result,
@@ -841,7 +821,8 @@ pub fn record_selecting_bounds<S: BuildHasher>(
 }
 
 /// Record on `instruction`, when it calls through a bound its receiver's
-/// type parameter spells, the bound itself, as its `refined_bound`.
+/// type parameter spells, the bound itself, as its `refined_bound`;
+/// whether it recorded one.
 ///
 /// Upstream's call names `@Trait::method` whatever its receiver's type,
 /// and substitution rewrites only the witness's type: a receiver the
@@ -853,7 +834,7 @@ pub fn record_selecting_bound<S: BuildHasher>(
     instruction: &mut MirInstr,
     reg_types: &HashMap<u32, Ty, S>,
     declarations: &MirDeclarations,
-) {
+) -> bool {
     let (MirInstr::MethodCall {
         recv: receiver,
         resolved: Some(target),
@@ -867,20 +848,22 @@ pub fn record_selecting_bound<S: BuildHasher>(
         ..
     }) = instruction
     else {
-        return;
+        return false;
     };
     let receiver = reg_types.get(&receiver.0);
     if declarations
         .call_requirement(target, receiver, None)
         .is_none()
     {
-        return;
+        return false;
     }
-    if let Some(TyKind::Param { bounds, .. }) =
+    let Some(TyKind::Param { bounds, .. }) =
         receiver.map(|receiver| receiver_value_ty(receiver).kind())
-    {
-        *refined_bound = Some(MirRefinedBound::boxed(bounds.clone()));
-    }
+    else {
+        return false;
+    };
+    *refined_bound = Some(MirRefinedBound::boxed(bounds.clone()));
+    true
 }
 
 /// Drop each `refined_bound` in `block` that no longer selects anything
@@ -898,7 +881,8 @@ pub fn forget_spelled_bounds<S: BuildHasher>(
     }
 }
 
-/// Drop `instruction`'s `refined_bound` when it no longer selects anything.
+/// Drop `instruction`'s `refined_bound` when it no longer selects
+/// anything; whether it dropped one.
 ///
 /// That holds on a call [`fold_witnesses`] named its witness's member, and
 /// where its receiver's own type parameter bounds already answer it, as
@@ -908,7 +892,7 @@ pub fn forget_spelled_bound<S: BuildHasher>(
     instruction: &mut MirInstr,
     reg_types: &HashMap<u32, Ty, S>,
     declarations: &MirDeclarations,
-) {
+) -> bool {
     let (MirInstr::MethodCall {
         recv: receiver,
         resolved: Some(target),
@@ -922,15 +906,16 @@ pub fn forget_spelled_bound<S: BuildHasher>(
         ..
     }) = instruction
     else {
-        return;
+        return false;
     };
-    if !mojito_symbol::symbol::is_trait_dispatch_symbol(target)
+    let forgotten = !mojito_symbol::symbol::is_trait_dispatch_symbol(target)
         || declarations
             .call_requirement(target, reg_types.get(&receiver.0), None)
-            .is_some()
-    {
+            .is_some();
+    if forgotten {
         *refined_bound = None;
     }
+    forgotten
 }
 
 /// Give each call of `block` whose callee the substitution made a generic
@@ -954,11 +939,11 @@ pub fn adopt_callee_binders<S: BuildHasher>(block: &mut MirBlock, reg_types: &Ha
 /// which the call's arguments bind by position as they bind the callee's,
 /// so each argument takes the name of the callee's declaration at its
 /// position, as upstream's substitution of the binder's type respells the
-/// call's parameter list.
+/// call's parameter list. Whether it respelled the call.
 pub fn adopt_callee_binders_of<S: BuildHasher>(
     instruction: &mut MirInstr,
     reg_types: &HashMap<u32, Ty, S>,
-) {
+) -> bool {
     let callee = match &*instruction {
         MirInstr::CallIndirect { callee, .. } => reg_types
             .get(&callee.0)
@@ -973,7 +958,7 @@ pub fn adopt_callee_binders_of<S: BuildHasher>(
         _ => None,
     };
     let Some(TyKind::GenericFunc(generic)) = callee.map(Ty::kind) else {
-        return;
+        return false;
     };
     let (MirInstr::CallIndirect {
         param_decls,
@@ -991,12 +976,14 @@ pub fn adopt_callee_binders_of<S: BuildHasher>(
         ..
     }) = instruction
     else {
-        return;
+        return false;
     };
-    if generic.argument_view().len() == ParamDecl::argument_view(param_decls).len() {
+    let adopted = generic.argument_view().len() == ParamDecl::argument_view(param_decls).len();
+    if adopted {
         crate::mir::witness_arguments(param_decls, &generic.decls, param_arg_regs);
         param_decls.clone_from(&generic.decls);
     }
+    adopted
 }
 
 /// Fold each witness lookup the substitution closed in `blocks`.
@@ -1034,12 +1021,12 @@ pub fn fold_witnesses(
 /// folds each, its regions left. It may change kind: a witness call
 /// through a bound becomes the method call of the member, an operator its
 /// dunder call, and a call on an inflated function type the call of its
-/// callee.
+/// callee. Whether it folded the lookup.
 pub fn fold_witness_at(
     instruction: &mut MirInstr,
     function: &MirFunction,
     declarations: &MirDeclarations,
-) {
+) -> bool {
     if let Some(recv) = instruction.method_receiver()
         && function
             .reg_types
@@ -1048,7 +1035,7 @@ pub fn fold_witness_at(
             .and_then(|callee| declarations.function(&callee.symbol))
             .is_some_and(|declaration| declaration.enclosing.is_some())
     {
-        return;
+        return false;
     }
     // An inflated function type's witness is its callee.
     if let Some(bound) = crate::mir::direct_from_inflated_bound_call(instruction, function) {
@@ -1061,13 +1048,13 @@ pub fn fold_witness_at(
         {
             crate::mir::witness_arguments(&bound, &declaration.param_decls, param_arg_regs);
         }
-        return;
+        return true;
     }
     let Some(member) = witness_of(instruction, function, declarations) else {
-        return;
+        return false;
     };
     let Some(declaration) = declarations.function(&member) else {
-        return;
+        return false;
     };
     // A witness call folds as the call of its requirement: one the
     // fold leaves naming the requirement stays the witness call.
@@ -1079,7 +1066,9 @@ pub fn fold_witness_at(
             if mojito_symbol::symbol::is_trait_dispatch_symbol(target))
     {
         *instruction = witness_call;
+        return false;
     }
+    true
 }
 
 /// The rewrite of a dependent type the substitution selected from a pack

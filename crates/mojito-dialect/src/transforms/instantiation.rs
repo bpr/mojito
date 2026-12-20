@@ -250,7 +250,7 @@ fn bind(
     let params = ExportContext::default();
     let (_, template, _) = export_body(ctx, &params, op)?;
     rewrite_instructions(ctx, (op, caller), &params, |instruction| {
-        record_selecting_bound(instruction, &template.reg_types, declarations);
+        record_selecting_bound(instruction, &template.reg_types, declarations)
     })?;
     let mut replacer = Replacer {
         instantiation,
@@ -281,16 +281,10 @@ fn bind(
     fold_witnesses(ctx, (op, caller), &params, (&folded, declarations))?;
     let reg_types = folded.reg_types;
     rewrite_instructions(ctx, (op, caller), &params, |instruction| {
-        forget_spelled_bound(instruction, &reg_types, declarations);
-        adopt_callee_binders_of(instruction, &reg_types);
+        let forgotten = forget_spelled_bound(instruction, &reg_types, declarations);
+        adopt_callee_binders_of(instruction, &reg_types) || forgotten
     })?;
     Ok(Some(next))
-}
-
-/// Whether `a` and `b` are one MIR value, which MIR's types compare by
-/// their spelling.
-fn same<T: std::fmt::Debug>(a: &T, b: &T) -> bool {
-    format!("{a:?}") == format!("{b:?}")
 }
 
 /// The replacer of a binding through a clone's types and attributes,
@@ -456,7 +450,7 @@ impl Replacer<'_, '_> {
                 self.kept(visited_result)
             }
             .is_none()
-                || same(&replaced, &k)
+                || replaced == k
             {
                 continue;
             }
@@ -491,7 +485,7 @@ impl Replacer<'_, '_> {
                 self.kept(visited_result)
             }
             .is_none()
-                || same(&visited, &k)
+                || visited == k
             {
                 replaced.push(cond.clone().into());
                 continue;
@@ -875,7 +869,7 @@ fn fold_constants(
             fold_closed_value(&mut folded);
             constant.value.ty(ctx)
         };
-        if !same(&folded, &k) {
+        if folded != k {
             let constant: Constant = import_constant(ctx, &folded, ty)?;
             replace_constant(ctx, op, value_key, form_key, constant);
         }
@@ -985,25 +979,23 @@ fn fold_witnesses(
         if !candidate {
             continue;
         }
-        let exported = export_instruction(ctx, params, caller, inner)?;
-        let mut rewritten = exported.clone();
-        fold_witness_at(&mut rewritten, folded, declarations);
-        if same(&rewritten, &exported) {
-            continue;
+        let mut rewritten = export_instruction(ctx, params, caller, inner)?;
+        if fold_witness_at(&mut rewritten, folded, declarations) {
+            remake(ctx, (inner, caller), rewritten, (folded, declarations))?;
         }
-        remake(ctx, (inner, caller), rewritten, (folded, declarations))?;
     }
     Ok(())
 }
 
 /// Rewrite each lone instruction of the instance `op`, of `caller`'s
-/// call, by `rule`, writing back what a binding read changes: a selecting
-/// bound, and a call's parameter declarations and argument names.
+/// call, by `rule`, writing back what a binding read changes, where the
+/// rule says it rewrote the instruction: a selecting bound, and a call's
+/// parameter declarations and argument names.
 fn rewrite_instructions(
     ctx: &Context,
     (op, caller): (Ptr<Operation>, &str),
     params: &ExportContext,
-    mut rule: impl FnMut(&mut MirInstr),
+    mut rule: impl FnMut(&mut MirInstr) -> bool,
 ) -> Result<()> {
     for inner in nested_ops(ctx, op) {
         let read = {
@@ -1019,10 +1011,8 @@ fn rewrite_instructions(
         if !read {
             continue;
         }
-        let exported = export_instruction(ctx, params, caller, inner)?;
-        let mut rewritten = exported.clone();
-        rule(&mut rewritten);
-        if !same(&rewritten, &exported) {
+        let mut rewritten = export_instruction(ctx, params, caller, inner)?;
+        if rule(&mut rewritten) {
             write_back(ctx, inner, &rewritten)?;
         }
     }

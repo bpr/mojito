@@ -186,23 +186,6 @@ mod dialect {
     /// is ported leaves the list.
     const NOT_PORTED: &[&str] = &["elaborate-drops", "lower-lit"];
 
-    /// The cases, as `<pass>::<case>`, whose pass is ported but for a shape
-    /// the case spells, beside the roadmap entry that ports it: the dialect
-    /// trial passes while the two passes' programs differ, or the dialects'
-    /// pass refuses the case, and fails once they agree.
-    const PARTIAL: &[(&str, &str)] = &[
-        ("inline-parametric::bound_iteration", "R3352"),
-        (
-            "inline-parametric::copy_bound_parameter_passes_place",
-            "R3352",
-        ),
-        ("inline-parametric::destructor_arm_entry_inlined", "R3352"),
-        ("inline-parametric::destructor_drop", "R3352"),
-        ("inline-parametric::lowered_generic_constructor", "R3352"),
-        ("inline-parametric::owner_origin_argument", "R3352"),
-        ("inline-parametric::param_arg_read", "R3352"),
-    ];
-
     /// The directories whose cases' functions [`price_case`] prices on
     /// both sides: the inliners', which price each callee, elaborated for
     /// `automatic-inline` and before elaboration for `inline-parametric`.
@@ -427,19 +410,9 @@ mod dialect {
             })?;
         }
         if pass.generators {
-            let ran = run_over(pass, &expected, |ctx| {
+            return run_over(pass, &expected, |ctx| {
                 import_program(ctx, &lowered, &|_| None)
             });
-            let partial = PARTIAL
-                .iter()
-                .find(|(case, _)| *case == format!("{name}::{stem}"));
-            return match (ran, partial) {
-                (Ok(()), Some((_, entry))) => Err(Failed::from(format!(
-                    "the case matches; delete its `PARTIAL` row (`{entry}`)"
-                ))),
-                (Err(_), Some(_)) => Ok(()),
-                (ran, None) => ran,
-            };
         }
         Ok(())
     }
@@ -543,15 +516,12 @@ mod dialect {
     /// MIR's with the splices the run recorded in its body
     /// (`MirFunction::fresh_splices`), the dialects' with the records the
     /// run handed out (`InlineParametricRun::fresh`). A case
-    /// [`UNIMPORTABLE`] or [`PARTIAL`] lists, whose bodies differ, is not
-    /// priced.
+    /// [`UNIMPORTABLE`] lists is not priced.
     fn fresh_price_case(path: &Path) -> Result<(), Failed> {
         let name = "inline-parametric";
         let stem = path.file_stem().unwrap().to_string_lossy();
         let case = format!("{name}::{stem}");
-        if UNIMPORTABLE.contains(&case.as_str())
-            || PARTIAL.iter().any(|(listed, _)| *listed == case)
-        {
+        if UNIMPORTABLE.contains(&case.as_str()) {
             return Ok(());
         }
         let mir_pass = pass_named(name).ok_or("the MIR pass is registered")?;
