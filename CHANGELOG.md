@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The dialects' instance binding now retypes a `kgen.param_constant`'s
+  value by its bound result, as upstream's `AttrTypeReplacer` does, so an
+  uninitialized array field of a std constructor such as `StaticTuple`'s
+  no longer fails the verifier after `inline-parametric` binds it. No
+  program compiles differently (R3357).
+
 - The dialects' `remove-unused-params` and `inline-parametric` now erase a
   function's unread error-slot allocation, in a body with no error
   return, and a destroy's dead index constant, as MIR's passes do: only

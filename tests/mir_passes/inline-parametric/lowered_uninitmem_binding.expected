@@ -1,0 +1,79 @@
+  functions: [
+      fn {
+        name: make,
+        registers: 8,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r1, type: None }, reg_type { reg: %r3, type: struct_type { name: "__module$std$utils$static$tuple$StaticTuple", arguments: [type_arg(Int), value_arg(ct_expr(param_decl_ref { owner: "make", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r7, type: pop_array { size: ct_expr(param_expr { op: cast_to_builtin, type: meta_value(index), operands: [param_field { base: param_decl_ref { owner: "make", slot: 0, name: n, type: meta_value(Int) }, name: _mlir_value, type: meta_value(kgen_simd { dtype: int, width: 1 }) }] }), element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 90, end: 111, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 90, end: 111, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 90, end: 111, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              call { dest: %r1, func: "__module$std$utils$static$tuple$_static_tuple_construction_checks", raises: absent, args: [], capture_accesses: [], param_arg_regs: [param_arg { name: present(T), value: absent, expr: absent }, param_arg { name: present(size), value: absent, expr: absent }], receiver: absent, instantiated_args: [type_arg(Int), value_arg(ct_expr(param_decl_ref { owner: "make", slot: 0, name: n, type: meta_value(Int) }))], spread: absent, loc: callsite { callee: "__module$std$utils$static$tuple$StaticTuple.__init__$ov$", loc: loc { file: file1, start: 3235, end: 3297 }, caller: loc { file: file0, start: 90, end: 111 } } },
+              const { dest: %r7, value: uninitmem, loc: loc { file: file0, start: 90, end: 111 } },
+              struct.create { dest: %r3, fields: [%r7], loc: loc { file: file0, start: 90, end: 111 } }
+            ],
+            terminator: return { value: present(%r3) }
+          }
+        ]
+      },
+      fn {
+        name: main,
+        registers: 1,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: "__module$std$utils$static$tuple$StaticTuple", arguments: [type_arg(Int), value_arg(ct_int(3))] } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 138, end: 147, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              call { dest: %r0, func: make, raises: absent, args: [], capture_accesses: [], param_arg_regs: [param_arg { name: present(n), value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_int(3))], spread: absent, loc: loc { file: file0, start: 138, end: 147 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: "__module$std$utils$static$tuple$_static_tuple_construction_checks",
+        registers: 0,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [],
+        locations: [],
+        blocks: [
+          bb0 {
+            instructions: [
+              comptime.assert { value: param(param_expr { op: cond, type: meta_value(Bool), operands: [param_expr { op: cond, type: meta_value(Bool), operands: [param_trivial { lifecycle: movable, subject: param_type_shape(param { owner: "__module$std$utils$static$tuple$_static_tuple_construction_checks", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent }) }, param_trivial { lifecycle: copyable, subject: param_type_shape(param { owner: "__module$std$utils$static$tuple$_static_tuple_construction_checks", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent }) }, param_trivial { lifecycle: movable, subject: param_type_shape(param { owner: "__module$std$utils$static$tuple$_static_tuple_construction_checks", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent }) }] }, param_trivial { lifecycle: deinitable, subject: param_type_shape(param { owner: "__module$std$utils$static$tuple$_static_tuple_construction_checks", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent }) }, param_expr { op: cond, type: meta_value(Bool), operands: [param_trivial { lifecycle: movable, subject: param_type_shape(param { owner: "__module$std$utils$static$tuple$_static_tuple_construction_checks", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent }) }, param_trivial { lifecycle: copyable, subject: param_type_shape(param { owner: "__module$std$utils$static$tuple$_static_tuple_construction_checks", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent }) }, param_trivial { lifecycle: movable, subject: param_type_shape(param { owner: "__module$std$utils$static$tuple$_static_tuple_construction_checks", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent }) }] }] }), message: present(param(param_apply { function: "__module$std$string$String.__init__$ov$$u2A$Ts$Writable$StringSpan$Vfalse$StringSpan$Vfalse$kw$sep$end$ctv0", type: meta_value(struct_type { name: "__module$std$string$String", arguments: [] }), args: [param_constant(ct_tuple([ct_type(struct_type { name: "__module$std$string$String", arguments: [] }), ct_type(struct_type { name: StringSpan, arguments: [value_arg(ct_bool(false)), origin_arg(origin_static), origin_arg(origin_static)] })])), param_constant(ct_struct { name: TypeList, fields: [] }), param_apply { function: "__module$std$string$String.__init__$ov$StringLiteral$V$value$data", type: meta_value(struct_type { name: "__module$std$string$String", arguments: [] }), args: [param_constant(ct_kgen_string("`StaticTuple` element type must have a trivial move/copy constructor and destructor: ")), param_constant(ct_string("`StaticTuple` element type must have a trivial move/copy constructor and destructor: "))] }, param_apply { function: "StringSpan.__init__$ov$$$KgenString", type: meta_value(struct_type { name: StringSpan, arguments: [value_arg(ct_bool(false)), origin_arg(origin_static), origin_arg(origin_static)] }), args: [param_constant(ct_type(struct_type { name: StringSpan, arguments: [value_arg(ct_bool(false)), origin_arg(origin_static), origin_arg(origin_static)] })), param_reflect { subject: param_type_shape(param { owner: "__module$std$utils$static$tuple$_static_tuple_construction_checks", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent }), query: "name()" }] }, param_apply { function: "StringSpan.__init__$ov$StringLiteral$V$value$lit", type: meta_value(struct_type { name: StringSpan, arguments: [value_arg(ct_bool(false)), origin_arg(origin_static), origin_arg(origin_static)] }), args: [param_constant(ct_type(struct_type { name: StringSpan, arguments: [value_arg(ct_bool(false)), origin_arg(origin_static), origin_arg(origin_static)] })), param_constant(ct_kgen_string("")), param_constant(ct_string(""))] }, param_apply { function: "StringSpan.__init__$ov$StringLiteral$V$value$lit", type: meta_value(struct_type { name: StringSpan, arguments: [value_arg(ct_bool(false)), origin_arg(origin_static), origin_arg(origin_static)] }), args: [param_constant(ct_type(struct_type { name: StringSpan, arguments: [value_arg(ct_bool(false)), origin_arg(origin_static), origin_arg(origin_static)] })), param_constant(ct_kgen_string("")), param_constant(ct_string(""))] }] })), loc: loc { file: file1, start: 2078, end: 2385 } },
+              comptime.assert { value: param(param_expr { op: le, type: meta_value(Bool), operands: [param_constant(ct_int(0)), param_decl_ref { owner: "__module$std$utils$static$tuple$_static_tuple_construction_checks", slot: 1, name: size, type: meta_value(Int) }] }), message: present(string("number of elements in `StaticTuple` must be >= 0")), loc: loc { file: file1, start: 2386, end: 2483 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: "__module$std$utils$static$tuple$StaticTuple.__init__$ov$",
+        registers: 7,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        var_types: [],
+        register_types: [reg_type { reg: %r0, type: None }, reg_type { reg: %r2, type: struct_type { name: "__module$std$utils$static$tuple$StaticTuple", arguments: [type_arg(param { owner: "__module$std$utils$static$tuple$StaticTuple", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent }), value_arg(ct_expr(param_decl_ref { owner: "__module$std$utils$static$tuple$StaticTuple", slot: 1, name: size, type: meta_value(Int) }))] } }, reg_type { reg: %r6, type: pop_array { size: ct_expr(param_expr { op: cast_to_builtin, type: meta_value(index), operands: [param_field { base: param_decl_ref { owner: "__module$std$utils$static$tuple$StaticTuple", slot: 1, name: size, type: meta_value(Int) }, name: _mlir_value, type: meta_value(kgen_simd { dtype: int, width: 1 }) }] }), element: param { owner: "__module$std$utils$static$tuple$StaticTuple", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file1, start: 3235, end: 3297, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              call { dest: %r0, func: "__module$std$utils$static$tuple$_static_tuple_construction_checks", raises: absent, args: [], capture_accesses: [], param_arg_regs: [param_arg { name: present(T), value: absent, expr: absent }, param_arg { name: present(size), value: absent, expr: absent }], receiver: absent, instantiated_args: [type_arg(param { owner: "__module$std$utils$static$tuple$StaticTuple", slot: 0, name: T, bounds: [RegisterPassable, ImplicitlyCopyable, Deinitable], callable_bound: absent }), value_arg(ct_expr(param_decl_ref { owner: "__module$std$utils$static$tuple$StaticTuple", slot: 1, name: size, type: meta_value(Int) }))], spread: absent, loc: loc { file: file1, start: 3235, end: 3297 } },
+              const { dest: %r6, value: uninitmem },
+              struct.create { dest: %r2, fields: [%r6] }
+            ],
+            terminator: return { value: present(%r2) }
+          }
+        ]
+      }
+  ]

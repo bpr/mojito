@@ -2893,7 +2893,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`instantiation::{instance, Instanced}`: the generator cloned and the
   binding, `mojito_mir::mir::instantiation::Instantiation`, replaced
   through every value type and attribute of the clone, as upstream's
-  `AttrTypeReplacer`, a `kgen.struct_gep`'s index closed as MIR's field
+  `AttrTypeReplacer`, a `kgen.param_constant`'s value retyped by its
+  replaced result, a `kgen.struct_gep`'s index closed as MIR's field
   index visit closes it, each `mojito.pointer_convert` whose types closed
   to a reference and its own pointer picked again by
   `import::repick_pointer_conversion`, which the elaborator calls too,

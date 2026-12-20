@@ -1243,23 +1243,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3357 A bound `kgen.param_constant` typed by a symbolic array fails
-  the verifier**
-
-  Slice W2.4c of `docs/pliron-backend-pivot-plan.md`.
-  - After the dialects' `inline-parametric` binds a std callee, a
-    `kgen.param_constant`'s parameter type is a `pop.array` whose size is
-    still an expression, and the op's verifier refuses it. The exported
-    text matches MIR's.
-  - Lever: decide from MIR's verifier (`mir::verify`) whether the type
-    should close at the binding (the instance's `Replacer::ty`) or the op's
-    verifier is stricter than MIR's.
-  - Probe: the W2.4 probe the pivot plan describes fails the verify of
-    `main` at index 5 in `index_list` and `static_tuple`.
-  - Done when that probe verifies both.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3262 The pre-elaboration pipeline runs before the import, so
   generators are imported already optimized**
 

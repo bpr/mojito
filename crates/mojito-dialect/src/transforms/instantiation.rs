@@ -15,7 +15,8 @@
 //! - **a type attribute**, a call's receiver, and a witness's type are
 //!   instantiated;
 //! - **a parameter expression** is replaced: a constant with its form gap
-//!   as MIR's constant is, a variant op's index as MIR's variant index (an
+//!   as MIR's constant is, a `kgen.param_constant`'s value retyped by its
+//!   replaced result, a variant op's index as MIR's variant index (an
 //!   index into a bound pack keeps the call), a `comptime for`'s binder as
 //!   MIR's parameter reference;
 //! - **a function symbol's and a call's compile-time arguments** are
@@ -86,7 +87,6 @@ use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeIfOp, UnreachableOp, new_op};
 use crate::import::{import_instructions, repick_pointer_conversion};
 use crate::index::CmpPredicateAttr;
-use crate::interp::UninitMemAttr;
 use crate::kgen::call::{CallParamOp, FuncSymbolAttr, GetWitnessAttr};
 use crate::kgen::comptime::{ATTR_KEY_MESSAGE, ATTR_KEY_MOJITO_MESSAGE_FORM};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
@@ -439,9 +439,13 @@ impl Replacer<'_, '_> {
     }
 
     /// Replace each constant `op` holds with its form gap, as MIR's
-    /// constant visit does; the keys the constants take. A variant op's
-    /// index, or a `kgen.struct_gep`'s (`indexed`), is no constant but
-    /// MIR's variant or field index.
+    /// constant visit does; the keys the constants take. A
+    /// `kgen.param_constant`'s value is retyped by its replaced result
+    /// even when MIR's constant, which its register types, is unchanged,
+    /// as upstream's `AttrTypeReplacer` replaces a typed attribute's type
+    /// and the op's verifier requires. A variant op's index, or a
+    /// `kgen.struct_gep`'s (`indexed`), is no constant but MIR's variant
+    /// or field index.
     fn constants(
         &mut self,
         ctx: &Context,
@@ -465,11 +469,21 @@ impl Replacer<'_, '_> {
                 self.kept(visited_result)
             }
             .is_none()
-                || replaced == k
             {
                 continue;
             }
-            let ty = self.ty(ctx, constant.value.ty(ctx), TySite::Instruction)?;
+            let held = constant.value.ty(ctx);
+            let ty = if *value_key == ATTR_KEY_VALUE && Operation::is_op::<ParamConstantOp>(op, ctx)
+            {
+                op.deref(ctx).get_result(0).get_type(ctx)
+            } else if replaced == k {
+                continue;
+            } else {
+                self.ty(ctx, held, TySite::Instruction)?
+            };
+            if replaced == k && ty == held {
+                continue;
+            }
             let constant = import_constant(ctx, &replaced, ty)?;
             replace_constant(ctx, op, value_key, form_key, constant);
         }
@@ -816,11 +830,9 @@ fn constant_keys() -> [(&'static Identifier, &'static Identifier); 11] {
 
 /// Whether `attribute` holds no type or parameter a binding replaces, or
 /// one MIR's walk leaves: a contract's or callee's own declarations, a
-/// selecting bound, an `#interp.uninitmem`'s type, a constant's form gap
-/// (replaced with its constant).
+/// selecting bound, a constant's form gap (replaced with its constant).
 fn left(attribute: &dyn pliron::attribute::Attribute) -> bool {
     attribute.is::<OperatorCallAttr>()
-        || attribute.is::<UninitMemAttr>()
         || attribute.is::<ConstFormAttr>()
         || attribute.is::<SourceSitesAttr>()
         || attribute.is::<SpanAttr>()
