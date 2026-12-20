@@ -20,6 +20,11 @@
 //! - `mojito.place` ([`PlaceAttr`]): what MIR's place keeps beyond the
 //!   steps leading to it: its root's and its own checked types, and the
 //!   reference it is accessed through;
+//! - `mojito.ref_make` ([`RefMakeOp`]): MIR's `ref.make`, a place's
+//!   reference retyped as the reference the checker made of it. Upstream's
+//!   reference to a place is the place's own reference, or its
+//!   `lit.ref.immut` or `lit.ref.upcast`, typed from the variable's own
+//!   origin, where MIR's slot carries none;
 //! - `mojito.ref_project` ([`RefProjectOp`]): a place's subscript, variant
 //!   payload, or rebind step, where upstream addresses storage by a
 //!   `pop.variadic.get`, a `pop.variant.bitcast`, or a `kgen.rebind` of a
@@ -56,7 +61,7 @@ use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::ops::GeneratorOp;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::types::RefType;
-use crate::lit::var::VarDeclOp;
+use crate::lit::var::{RefStructGerOp, VarDeclOp};
 use crate::mojito::OptionalName;
 use crate::types::{import_type, read};
 
@@ -388,6 +393,72 @@ impl Verify for RefProjectOp {
     }
 }
 
+/// `mojito.ref_make`: MIR's `ref.make`, the reference its operand, a
+/// place's reference (its root slot or its last step), is, typed as the
+/// reference the checker made of the place.
+#[pliron_op(
+    name = "mojito.ref_make",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<1>,
+        OneOpdInterface,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct RefMakeOp;
+
+impl RefMakeOp {
+    /// The reference `reference`, a place's reference keeping `place`,
+    /// is, typed `result`.
+    pub fn new(ctx: &mut Context, reference: Value, place: PlaceAttr, result: TypeHandle) -> Self {
+        let op: Self = new_op(ctx, vec![result], vec![reference], 0);
+        op.get_operation()
+            .deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_PLACE.clone(), place);
+        op
+    }
+
+    /// What the place keeps beyond its steps.
+    pub fn place(&self, ctx: &Context) -> Option<PlaceAttr> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<PlaceAttr>(&ATTR_KEY_MOJITO_PLACE)
+            .cloned()
+    }
+}
+
+/// RM1 to RM3: the op carries its place, retypes a place's reference, and
+/// makes a reference.
+impl Verify for RefMakeOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        if self.place(ctx).is_none() {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.ref_make` carries its `mojito.place`"
+            );
+        }
+        if !is_place_reference(ctx, self.get_operand(ctx)) {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.ref_make` makes a reference of a place, a slot or its step"
+            );
+        }
+        let result = self.result_type(ctx);
+        if referent(ctx, result).is_none() {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.ref_make` makes a reference, not a {}",
+                result.disp(ctx)
+            );
+        }
+        Ok(())
+    }
+}
+
 /// `mojito.storage_get`: element `index`, its second operand, of the
 /// compiler-private storage its first operand holds.
 #[pliron_op(
@@ -480,6 +551,17 @@ pub fn is_slot(ctx: &Context, value: Value) -> bool {
                     .0
                     .contains_key(&ATTR_KEY_MOJITO_SLOTS)
         })
+}
+
+/// Whether `op` is a place's step, which only the access, reference, or
+/// loan it leads to reads.
+pub fn is_place_step(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<RefStructGerOp>(op, ctx) || Operation::is_op::<RefProjectOp>(op, ctx)
+}
+
+/// Whether `value` is a place's reference: a slot, or a step's result.
+pub fn is_place_reference(ctx: &Context, value: Value) -> bool {
+    is_slot(ctx, value) || value.defining_op().is_some_and(|op| is_place_step(ctx, op))
 }
 
 /// A step's operand and result are references.

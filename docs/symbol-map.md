@@ -3251,7 +3251,18 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `mojito.ref_project`, `mojito.storage_get`); its parameter slots are the
   generator's `mojito::slot::SlotsAttr`, a slot's type
   `mojito::slot::slot_type`, and `tuple.make` a `kgen.struct_create`
-  carrying `mojito::slot::TupleMakeAttr`.
+  carrying `mojito::slot::TupleMakeAttr`. Its references and loans
+  (`import::import_reference_instruction`, `BodyExport::reference_instruction`)
+  are `lit::var::{RefLoadOp, RefStoreOp}` carrying no access for
+  `ref.read` and `ref.write`, `lit::ownership::OwnershipUseOp`
+  (`lit.ownership_use`) for `lifetime.keep_alive`,
+  `lit::pack::{RefPackCreateOp, RefPackConcatOp}` (`lit.ref_pack_create`,
+  `lit.ref_pack_concat`), the `mojito::slot::RefMakeOp` gap
+  (`mojito.ref_make`, over a place's reference,
+  `mojito::slot::is_place_reference`), and the
+  `mojito::loan::{LoansEstablishOp, InteriorsInvalidateOp}` gaps
+  (`mojito.loans_establish`, `mojito.interiors_invalidate`, carrying
+  `LoansAttr` and `InvalidateAttr`, each slot they name an operand).
   The `mojito` module holds the body, declaration, struct, trait, and
   region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `TraitFnAttr`,

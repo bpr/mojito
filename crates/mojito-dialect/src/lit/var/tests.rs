@@ -49,7 +49,7 @@ pub fn module(program: &MirProgram) -> (Context, ModuleOp) {
 }
 
 /// The import refusal of `program`, which must hold `expected`.
-fn refused(program: &MirProgram, expected: &str) {
+pub fn refused(program: &MirProgram, expected: &str) {
     let error = round_trip_parametric(program, &unplaced, &|_| None).unwrap_err();
     let RoundTripError::Refused(message) = &error else {
         panic!("expected a refusal `{expected}`, got {error}");
@@ -59,23 +59,6 @@ fn refused(program: &MirProgram, expected: &str) {
 
 pub fn nominal() -> Ty {
     Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()))
-}
-
-fn reference() -> Ty {
-    Ty::new(TyKind::Ref(RefTy {
-        referent: Ty::int(),
-        origin: Origin::Untracked { mutable: false },
-        mutability: Mutability::Immutable,
-        address_space: AddressSpaceSlot::GENERIC,
-    }))
-}
-
-fn pair() -> Ty {
-    Ty::new(TyKind::Tuple(vec![Ty::int(), Ty::bool()]))
-}
-
-fn variant() -> Ty {
-    Ty::new(TyKind::Variant(vec![Ty::int(), Ty::bool()]))
 }
 
 /// `f` keeping the slots `slots`, each a name and a type, its first
@@ -95,7 +78,7 @@ pub fn slotted(
     program(function, Vec::new())
 }
 
-fn place(root: u32, root_ty: &Ty, steps: Vec<(Proj, Ty)>) -> MirPlace {
+pub fn place(root: u32, root_ty: &Ty, steps: Vec<(Proj, Ty)>) -> MirPlace {
     let mut place = MirPlace::root(root, Some(root_ty.clone()));
     for (step, ty) in steps {
         place.project(step, ty);
@@ -103,14 +86,14 @@ fn place(root: u32, root_ty: &Ty, steps: Vec<(Proj, Ty)>) -> MirPlace {
     place
 }
 
-fn int(dest: u32, value: i64) -> MirInstr {
+pub fn int(dest: u32, value: i64) -> MirInstr {
     MirInstr::Const {
         dest: Reg(dest),
         k: Const::Int(value),
     }
 }
 
-fn use_var(dest: u32, var: u32, mode: UseMode) -> MirInstr {
+pub fn use_var(dest: u32, var: u32, mode: UseMode) -> MirInstr {
     MirInstr::UseVar {
         dest: Reg(dest),
         var,
@@ -220,6 +203,23 @@ pub fn every_form() -> MirProgram {
             use_var(0, 4, UseMode::Move),
         ],
     )
+}
+
+fn reference() -> Ty {
+    Ty::new(TyKind::Ref(RefTy {
+        referent: Ty::int(),
+        origin: Origin::Untracked { mutable: false },
+        mutability: Mutability::Immutable,
+        address_space: AddressSpaceSlot::GENERIC,
+    }))
+}
+
+fn pair() -> Ty {
+    Ty::new(TyKind::Tuple(vec![Ty::int(), Ty::bool()]))
+}
+
+fn variant() -> Ty {
+    Ty::new(TyKind::Variant(vec![Ty::int(), Ty::bool()]))
 }
 
 /// `program` imported, with `edit` applied to the first op of `T`.

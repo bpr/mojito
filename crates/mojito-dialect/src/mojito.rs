@@ -13,7 +13,8 @@
 //! the constants' in [`constant`], the memory ops' in [`memory`], the
 //! aggregate ops' in [`aggregate`], the scalar ops' in [`scalar`], the
 //! lifecycle ops' in [`lifecycle`], the variant reads' in [`variant`], the
-//! variable slots' and places' in [`slot`], the atomic, external-call, and
+//! variable slots' and places' in [`slot`], the loan markers' in [`loan`],
+//! the atomic, external-call, and
 //! LLVM-intrinsic ops' in [`foreign`], and the
 //! lowering passes' conversion cast in [`cast`] and run-time check in
 //! [`trap`].
@@ -35,6 +36,7 @@ pub mod cast;
 pub mod constant;
 pub mod foreign;
 pub mod lifecycle;
+pub mod loan;
 pub mod memory;
 pub mod scalar;
 pub mod slot;

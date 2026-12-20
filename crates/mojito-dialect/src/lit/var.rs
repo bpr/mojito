@@ -21,7 +21,10 @@
 //! - MIR's `place.load` and `place.move`, with a [`PlaceAttr`]: a
 //!   `lit.ref.load` and a `lit.load.consume` of the place;
 //! - MIR's `var.store`, with a [`VarStoreAttr`], and `place.store`, with
-//!   a [`PlaceAttr`]: a `lit.ref.store` into the slot or the place.
+//!   a [`PlaceAttr`]: a `lit.ref.store` into the slot or the place;
+//! - MIR's `ref.read` and `ref.write`, carrying neither: a `lit.ref.load`
+//!   and a `lit.ref.store` through a reference that is no place's, as
+//!   upstream's are.
 //!
 //! The language's rules about these accesses stay in the ownership
 //! analyses; the verifiers check each op's shape.
@@ -48,8 +51,8 @@ use crate::kgen::ops::GeneratorOp;
 use crate::mojito::aggregate::ATTR_KEY_FIELD;
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_PLACE, ATTR_KEY_MOJITO_VAR, ATTR_KEY_MOJITO_VAR_STORE, ATTR_KEY_MOJITO_VAR_USE,
-    PayloadUseMode, PlaceAttr, VarAttr, VarStoreAttr, VarUseAttr, is_slot, referent,
-    verify_reference_step,
+    PayloadUseMode, PlaceAttr, VarAttr, VarStoreAttr, VarUseAttr, is_place_reference, is_slot,
+    referent, verify_reference_step,
 };
 
 /// What a `lit` access op stands for: a slot's `var.use` or `var.store`,
@@ -72,12 +75,12 @@ impl Access {
         }
     }
 
-    /// The one access `op` carries; `None` when it carries none or more
-    /// than one.
-    pub fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
+    /// Every access `op` carries: none for a read or write through a
+    /// reference.
+    pub fn carried(ctx: &Context, op: Ptr<Operation>) -> Vec<Self> {
         let operation = op.deref(ctx);
         let attributes = &operation.attributes;
-        let all = [
+        [
             attributes
                 .get::<VarUseAttr>(&ATTR_KEY_MOJITO_VAR_USE)
                 .cloned()
@@ -90,10 +93,17 @@ impl Access {
                 .get::<PlaceAttr>(&ATTR_KEY_MOJITO_PLACE)
                 .cloned()
                 .map(Self::Place),
-        ];
-        let mut present = all.into_iter().flatten();
-        let access = present.next()?;
-        present.next().is_none().then_some(access)
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Set `op`'s attribute standing for `access`, if any.
+    fn set_on(access: Option<Self>, ctx: &Context, op: Ptr<Operation>) {
+        if let Some(access) = access {
+            access.set(ctx, op);
+        }
     }
 }
 
@@ -164,7 +174,8 @@ impl Verify for VarDeclOp {
 }
 
 /// `lit.ref.load`: the value its operand, a reference, refers to, read
-/// without ending it: a slot's copy or borrow, or a place's read.
+/// without ending it: a slot's copy or borrow, a place's read, or a read
+/// through a reference register.
 #[pliron_op(
     name = "lit.ref_load",
     format,
@@ -179,16 +190,23 @@ impl Verify for VarDeclOp {
 pub struct RefLoadOp;
 
 impl RefLoadOp {
-    /// The value `reference` refers to, typed `result`, read as `access`.
-    pub fn new(ctx: &mut Context, reference: Value, access: Access, result: TypeHandle) -> Self {
+    /// The value `reference` refers to, typed `result`, read as `access`,
+    /// or, with none, read through the reference.
+    pub fn new(
+        ctx: &mut Context,
+        reference: Value,
+        access: Option<Access>,
+        result: TypeHandle,
+    ) -> Self {
         let op: Self = new_op(ctx, vec![result], vec![reference], 0);
-        access.set(ctx, op.get_operation());
+        Access::set_on(access, ctx, op.get_operation());
         op
     }
 }
 
 /// RL1 to RL3: the op loads through a reference, as a slot's use that
-/// ends nothing or as a place's read.
+/// ends nothing, as a place's read, or, carrying no access, through a
+/// reference that is no place's.
 impl Verify for RefLoadOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         verify_load(ctx, self.get_operation(), false)
@@ -229,7 +247,8 @@ impl Verify for LoadConsumeOp {
 }
 
 /// `lit.ref.store`: its first operand written through its second, a
-/// reference: a slot's definition, or a place's write.
+/// reference: a slot's definition, a place's write, or a write through a
+/// reference register.
 #[pliron_op(
     name = "lit.ref_store",
     format,
@@ -238,24 +257,27 @@ impl Verify for LoadConsumeOp {
 pub struct RefStoreOp;
 
 impl RefStoreOp {
-    /// `value` written through `reference`, as `access`.
-    pub fn new(ctx: &mut Context, value: Value, reference: Value, access: Access) -> Self {
+    /// `value` written through `reference`, as `access`, or, with none,
+    /// through the reference.
+    pub fn new(ctx: &mut Context, value: Value, reference: Value, access: Option<Access>) -> Self {
         let op: Self = new_op(ctx, Vec::new(), vec![value, reference], 0);
-        access.set(ctx, op.get_operation());
+        Access::set_on(access, ctx, op.get_operation());
         op
     }
 }
 
-/// RS1 to RS3: the op writes through a reference, as a slot's definition
-/// or a place's write.
+/// RS1 to RS3: the op writes through a reference, as a slot's definition,
+/// as a place's write, or, carrying no access, through a reference that
+/// is no place's.
 impl Verify for RefStoreOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let op = self.get_operation();
         let reference = op.deref(ctx).get_operand(1);
         verify_reference(ctx, op, reference)?;
-        match Access::of(ctx, op) {
-            Some(Access::Store(_)) => verify_slot(ctx, op, reference),
-            Some(Access::Place(_)) => Ok(()),
+        match Access::carried(ctx, op)[..] {
+            [Access::Store(_)] => verify_slot(ctx, op, reference),
+            [Access::Place(_)] => Ok(()),
+            [] if !is_place_reference(ctx, reference) => Ok(()),
             _ => verify_err!(
                 self.loc(ctx),
                 "`lit.ref_store` carries one `mojito.var_store` or `mojito.place`"
@@ -337,12 +359,14 @@ pub enum GerElement {
 }
 
 /// A load's operand is a reference, and it carries a slot's use, whose
-/// mode ends the slot exactly when `consumes`, of a slot, or a place.
+/// mode ends the slot exactly when `consumes`, of a slot, or a place, or,
+/// when it does not consume, nothing, through a reference that is no
+/// place's.
 fn verify_load(ctx: &Context, op: Ptr<Operation>, consumes: bool) -> Result<()> {
     let reference = op.deref(ctx).get_operand(0);
     verify_reference(ctx, op, reference)?;
-    match Access::of(ctx, op) {
-        Some(Access::Use(VarUseAttr { mode, .. })) => {
+    match Access::carried(ctx, op)[..] {
+        [Access::Use(VarUseAttr { mode, .. })] => {
             if PayloadUseMode::export(mode).moves() != consumes {
                 return verify_err!(
                     op.deref(ctx).loc(),
@@ -352,7 +376,8 @@ fn verify_load(ctx: &Context, op: Ptr<Operation>, consumes: bool) -> Result<()> 
             }
             verify_slot(ctx, op, reference)
         }
-        Some(Access::Place(_)) => Ok(()),
+        [Access::Place(_)] => Ok(()),
+        [] if !consumes && !is_place_reference(ctx, reference) => Ok(()),
         _ => verify_err!(
             op.deref(ctx).loc(),
             "`{}` carries one `mojito.var_use` or `mojito.place`",

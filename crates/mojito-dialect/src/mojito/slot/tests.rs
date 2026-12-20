@@ -7,6 +7,7 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 
 use super::{ATTR_KEY_MOJITO_INTRINSIC, ATTR_KEY_MOJITO_PROJECT, VarDeclareOp};
+use super::{ATTR_KEY_MOJITO_PLACE, RefMakeOp};
 use super::{PayloadProject, ProjectAttr, RefProjectOp, StorageGetOp};
 use crate::kgen::call::tests::{first, invalid};
 use crate::kgen::constant::ParamConstantOp;
@@ -82,4 +83,32 @@ fn a_storage_read_naming_no_storage_is_refused() {
         module,
         "`mojito.storage_get` names the storage it reads",
     );
+}
+
+/// RM1 to RM3: a reference made of no place, one without its place, and
+/// one that is no reference.
+#[test]
+fn a_malformed_ref_make_is_refused() {
+    use crate::lit::pack::tests::edited as reference_edited;
+    let (ctx, module) = reference_edited::<RefMakeOp>(|ctx, op, _| {
+        op.deref_mut(ctx)
+            .attributes
+            .0
+            .remove(&ATTR_KEY_MOJITO_PLACE);
+    });
+    invalid(&ctx, module, "`mojito.ref_make` carries its `mojito.place`");
+    let (ctx, module) = reference_edited::<RefMakeOp>(|ctx, op, constant| {
+        Operation::replace_operand(op, ctx, 0, constant);
+    });
+    invalid(
+        &ctx,
+        module,
+        "`mojito.ref_make` makes a reference of a place, a slot or its step",
+    );
+    let (ctx, module) = reference_edited::<RefMakeOp>(|ctx, op, constant| {
+        use pliron::r#type::Typed;
+        let result = op.deref(ctx).get_result(0);
+        result.set_type(ctx, constant.get_type(ctx));
+    });
+    invalid(&ctx, module, "`mojito.ref_make` makes a reference, not a");
 }

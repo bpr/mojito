@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3364**.
+Next free ID: **R3368**.
 
 ## Ordered Work
 
@@ -1244,20 +1244,54 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3265 A reference and a loan have no dialect op**
+- [ ] **R3365 A scalar's truthiness test has no dialect op**
 
-  Slice W3.2 of `docs/pliron-backend-pivot-plan.md`.
-  - Forms: `MakeRef`, `ReadRef`, `WriteRef`, `EstablishLoans`,
-    `InvalidateInteriors`, `KeepAlive`, `MakeRefPack`, and `ConcatRefPack`.
-    `StoreRef` has no producer, and R2677 deletes it.
-  - A place crosses as its root slot's `!lit.ref` and its steps since R3264
-    (`crates/mojito-dialect/src/lit/var.rs`), so a `MakeRef` of a place is
-    that reference, as upstream's `lit.ref` of a place is.
-  - Upstream has no op for a loan or an interior invalidation, whose state
-    lives inside `CheckLifetimes`. Those two are `mojito` gaps that R3271
-    (W3.8) and R3272 (W3.9) should remove.
-  - Done when each form round-trips and each op has a malformed-op test.
-  - Depends on R3264 (W3.1).
+  Before `lower-lit`, MIR keeps a `Bool` test of a numeric scalar as
+  `scalar.cast`, standing for the `@always_inline("builtin")` `__bool__`
+  upstream inlines, and the parametric import refuses it as never in
+  `lit_lowered_mir`'s own bodies.
+  - Probe: 8 pre-drop bodies of the whole `assets/ok` corpus, one of every
+    25th fixture (`comptime_condition_bool_conversion.mojo`'s
+    `$comptime$floats$c0`, `and_or_left_operand_converts.mojo`'s `main`).
+  - Lever: cross it as the `pop` op of `__bool__`'s builtin body
+    (`lower_scalar_truth` writes that body), or as a `mojito` gap if the
+    body's ops depend on the scalar's type, with a malformed-op test.
+  - Found while landing R3265 (2026-12-20).
+  - Depends on R3264.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3366 A call recording captured-owner accesses has no dialect
+  form**
+
+  A call of a closure records the accesses it makes to each owner the
+  closure captures (`MirCaptureAccess`: a root slot, an origin path, and
+  the access), which the loan analysis checks, and the import refuses
+  every such call (`BodyImport::refuse_captures`). Upstream's
+  `CheckLifetimes` reads them from the closure's `captureOrigins`.
+  - Probe: 68 pre-drop bodies of the whole `assets/ok` corpus, one of
+    every 25th fixture (`callable_bound_function_value_address.mojo`'s
+    `main`; `always_inline_nodebug_nested_calls.mojo`'s `counted`).
+  - Lever: carry the accesses as a `mojito` gap attribute on the call op,
+    each root slot an operand as `mojito.loans_establish` names its slots
+    (`crates/mojito-dialect/src/mojito/loan.rs`), with a malformed-op test.
+  - Found while landing R3265 (2026-12-20).
+  - Depends on R3264.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3367 A `_ =` discard of a reference result keeps a slot with no
+  type**
+
+  HIR binds every `_ =` to a fresh `$discard_s<N>` slot, and MIR's
+  `lower_bind` discards a reference result's reference alone without
+  storing it, so the slot is never typed and the parametric import refuses
+  the body (`import::keeps_slots`). Upstream binds no variable for it.
+  - Probe: `assets/ok/typed_raise_converts_to_context_error.mojo`'s
+    `second` (`_ = it.__next__()`), `sequence_starred_forms.mojo`'s
+    `main`, and `view_temporaries.mojo`'s `Stepwise.write_to`.
+  - Lever: declare no slot for such a discard (`hir.rs`'s
+    `DISCARD_SLOT` binding), or drop the unused slot in MIR lowering.
+  - Found while landing R3265 (2026-12-20).
+  - Depends on R3264.
   - Model: Opus, Not Planned.
 
 - [ ] **R3266 A destruction and an ownership marker have no dialect op**
@@ -1274,7 +1308,7 @@ track.
     bodies of every 25th `assets/ok` fixture (`Compiler::mir`).
   - Done when every body of the chosen fixtures round-trips before and after
     drop elaboration.
-  - Depends on R3265 (W3.2), R3363.
+  - Depends on R3265 (W3.2), R3363, R3365, R3366.
   - Model: Opus, Not Planned.
 
 - [ ] **R3363 An error slot that is a variable has no dialect form**
@@ -1285,12 +1319,14 @@ track.
   - Since R3264 a slot is a `!lit.ref` value, so each can name the slot's
     value where it names a register today.
   - Probe: the function's error slot (`mojito.body`'s `error_slot`), 12
-    pre-drop bodies of every 25th `assets/ok` fixture.
+    pre-drop bodies of every 25th `assets/ok` fixture, 410 of the whole
+    corpus.
   - Probe: a raise edge's error operand (`BodyImport::error_slot` in
     `crates/mojito-dialect/src/import.rs`).
-  - Probe: a `try` handler's slot (`mojito.try_error_slots`), 3 of those
-    bodies. Its attribute names registers, so a slot needs a form of its
-    own that prints no differently for a register.
+  - Probe: a `try` handler's slot (`mojito.try_error_slots`), 14 more
+    pre-drop bodies of every 25th fixture, 322 of the whole corpus. Its
+    attribute names registers, so a slot needs a form of its own that
+    prints no differently for a register.
   - Done when each round-trips with a malformed-op or refusal test.
   - Depends on R3264 (W3.1).
   - Model: Opus, Not Planned.
@@ -1408,7 +1444,7 @@ track.
     delete the crate.
   - Update the crate list in `AGENTS.md` and `docs/architecture.md`.
   - Done when nothing analyzes MIR and the whole ownership corpus agrees.
-  - Depends on R3269 (W3.6), R3272 (W3.9), R3274 (W3.11).
+  - Depends on R3269 (W3.6), R3272 (W3.9), R3274 (W3.11), R3367.
   - Model: Opus, Not Planned.
 
 - [ ] **R3276 The dialects depend on MIR, so the lowering of the checked
@@ -14428,6 +14464,29 @@ follow-ups the landed producer stages filed come last.
   - Found while landing R3054 (2026-12-11).
   - Depends on nothing.
   - Model: Fable, Not Planned.
+
+- [ ] **R3364 A reference made of a place crosses as the `mojito.ref_make`
+  gap, since MIR's slots carry no origin**
+
+  Upstream's `lit.var.decl` is typed by the variable's own origin
+  (`!lit.ref<T, mut *"x`">`), and a reference to a place is that
+  reference, its `lit.ref.immut`, or its `lit.ref.upcast` to a wider
+  origin. MIR's slot has no origin, so the dialects type every slot
+  `!lit.ref<T, untracked mut>` (`mojito::slot::slot_type`), and the
+  reference `ref.make` yields carries the checker's type instead, which
+  differs from it in mutability, origin, or both.
+  - Probe: the pre-drop MIR of every 5th `assets/ok` fixture holds 16,172
+    `ref.make`s: 13,325 make an immutable untracked reference (upstream's
+    `lit.ref.immut`), 2,071 a mutable untracked one (the slot's own
+    reference), and 776 one with a place, parameter, or binder origin or
+    mutability (`lit.ref.upcast`, or both).
+  - Lever: type each slot by its owner's origin and mutability, as
+    upstream's `lit.var.decl` is, then cross `ref.make` as the place's
+    reference, `lit.ref.immut`, or `lit.ref.upcast`, and delete
+    `mojito.ref_make` (`crates/mojito-dialect/src/mojito/slot.rs`).
+  - Found while landing R3265 (2026-12-20).
+  - Depends on R3275.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3097 MIR's `not` is a built-in unary over `Bool`, where upstream
   calls `Bool.__invert__`**

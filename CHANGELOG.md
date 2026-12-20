@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A generator body's references and loans, before `lower-memory`, now
+  cross into the dialects and back exactly. A read or write through a
+  reference is upstream's `lit.ref.load` or `lit.ref.store`, a keep-alive
+  `lit.ownership.use`, and a reference pack `lit.ref.pack.create` or
+  `lit.ref.pack.concat`. A reference made of a place, a loan generation,
+  and an interior invalidation are `mojito` gaps, since MIR's slots carry
+  no origin and upstream keeps loans inside `CheckLifetimes`. Each new op
+  has a malformed-op test. No program compiles differently (R3265).
+
 - A generator body that keeps its variable slots, before `lower-memory`,
   now crosses into the dialects and back exactly. Each slot is upstream's
   `lit.var.decl` (a parameter slot an entry argument), and its accesses

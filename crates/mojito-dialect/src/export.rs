@@ -76,8 +76,8 @@ use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirOp, MirPlace, MirProgram, MirTerm, Proj, Raises, Reg, SpanTable,
-    signature_findings,
+    MirInstr, MirInteriorOrigin, MirLoan, MirOp, MirPlace, MirProgram, MirTerm, Proj, Raises, Reg,
+    SpanTable, signature_findings,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::ParamId;
@@ -118,6 +118,9 @@ use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp, try_label,
 };
+use crate::lit::origin::PayloadSeg;
+use crate::lit::ownership::OwnershipUseOp;
+use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
 use crate::lit::pointer::RefToPointerOp;
 use crate::lit::structs::{StructDeclOp, export_struct, export_struct_type};
 use crate::lit::traits::{TraitDeclOp, export_trait};
@@ -129,11 +132,13 @@ use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
+use crate::mojito::loan::{InteriorsInvalidateOp, LoanOperands, LoansEstablishOp, OptionalPath};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
 use crate::mojito::slot::{
-    ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadProject, PlaceAttr, RefProjectOp,
-    SlotsAttr, StorageGetOp, TupleMakeAttr, VarDeclareOp, VarStoreAttr, VarUseAttr, referent,
+    ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadProject, PlaceAttr, RefMakeOp,
+    RefProjectOp, SlotsAttr, StorageGetOp, TupleMakeAttr, VarDeclareOp, VarStoreAttr, VarUseAttr,
+    is_place_step, referent,
 };
 use crate::mojito::variant::{
     VariantCopyOp, VariantTagOp, VariantTakeOp, constructor as variant_constructor,
@@ -934,13 +939,25 @@ impl BodyExport<'_> {
         )
     }
 
-    /// The slot or place access `op` stands for, with `results`; `None`
-    /// when `op` is no access op.
+    /// The slot, place, or reference access `op` stands for, with
+    /// `results`; `None` when `op` is no access op.
     fn slot_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
         let ctx = self.ctx;
         if let Some(declare) = Operation::get_op::<VarDeclareOp>(op, ctx) {
             let var = self.slot(declare.get_operand(ctx))?;
             return Ok(Some(MirInstr::DeclareVar { var }));
+        }
+        if let Some(make) = Operation::get_op::<RefMakeOp>(op, ctx) {
+            let ([dest], Some(place)) = (results, make.place(ctx)) else {
+                return input_err_noloc!(
+                    "a `mojito.ref_make` of `{}` makes one reference of its place",
+                    self.name
+                );
+            };
+            return Ok(Some(MirInstr::MakeRef {
+                dest: *dest,
+                place: self.place(make.get_operand(ctx), &place)?,
+            }));
         }
         let consumes = Operation::is_op::<LoadConsumeOp>(op, ctx);
         let load = consumes || Operation::is_op::<RefLoadOp>(op, ctx);
@@ -948,12 +965,16 @@ impl BodyExport<'_> {
         if !load && !store {
             return Ok(None);
         }
-        let Some(access) = Access::of(ctx, op) else {
-            return input_err_noloc!(
-                "a `{}` of `{}` carries the access it stands for",
-                Operation::get_opid(op, ctx),
-                self.name
-            );
+        let access = match &Access::carried(ctx, op)[..] {
+            [] if !consumes => None,
+            [access] => Some(access.clone()),
+            _ => {
+                return input_err_noloc!(
+                    "a `{}` of `{}` carries the access it stands for",
+                    Operation::get_opid(op, ctx),
+                    self.name
+                );
+            }
         };
         let operands: Vec<Value> = op.deref(ctx).operands().collect();
         if store {
@@ -962,20 +983,24 @@ impl BodyExport<'_> {
             };
             let src = Reg(value_register(ctx, value)?);
             return Ok(Some(match access {
-                Access::Store(VarStoreAttr {
+                None => MirInstr::WriteRef {
+                    reference: Reg(value_register(ctx, reference)?),
+                    value: src,
+                },
+                Some(Access::Store(VarStoreAttr {
                     binding_ty,
                     in_place,
-                }) => MirInstr::DefVar {
+                })) => MirInstr::DefVar {
                     var: self.slot(reference)?,
                     src,
                     binding_ty: self.optional_type(&binding_ty)?,
                     in_place,
                 },
-                Access::Place(place) => MirInstr::Store {
+                Some(Access::Place(place)) => MirInstr::Store {
                     place: self.place(reference, &place)?,
                     src,
                 },
-                Access::Use(_) => {
+                Some(Access::Use(_)) => {
                     return input_err_noloc!("a `lit.ref_store` of `{}` uses no slot", self.name);
                 }
             }));
@@ -989,21 +1014,25 @@ impl BodyExport<'_> {
         };
         let dest = *dest;
         Ok(Some(match access {
-            Access::Use(VarUseAttr { mode, constructor }) => MirInstr::UseVar {
+            None => MirInstr::ReadRef {
+                dest,
+                reference: Reg(value_register(ctx, *reference)?),
+            },
+            Some(Access::Use(VarUseAttr { mode, constructor })) => MirInstr::UseVar {
                 dest,
                 var: self.slot(*reference)?,
                 mode: mode.export(),
                 constructor: name_of(&constructor).map(SymbolRef::new),
             },
-            Access::Place(place) if consumes => MirInstr::MovePlace {
+            Some(Access::Place(place)) if consumes => MirInstr::MovePlace {
                 dest,
                 place: self.place(*reference, &place)?,
             },
-            Access::Place(place) => MirInstr::LoadPlace {
+            Some(Access::Place(place)) => MirInstr::LoadPlace {
                 dest,
                 place: self.place(*reference, &place)?,
             },
-            Access::Store(_) => {
+            Some(Access::Store(_)) => {
                 return input_err_noloc!(
                     "a `{}` of `{}` defines no slot",
                     Operation::get_opid(op, ctx),
@@ -1011,6 +1040,121 @@ impl BodyExport<'_> {
                 );
             }
         }))
+    }
+
+    /// The reference pack, keep-alive, or loan marker `op` stands for, with
+    /// `results`; `None` when `op` is none of those.
+    fn reference_instruction(
+        &self,
+        op: Ptr<Operation>,
+        results: &[Reg],
+    ) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        if let Some(keep) = Operation::get_op::<OwnershipUseOp>(op, ctx) {
+            let var = self.slot(keep.get_operand(ctx))?;
+            return Ok(Some(MirInstr::KeepAlive { var }));
+        }
+        let create = Operation::is_op::<RefPackCreateOp>(op, ctx);
+        let concat = Operation::is_op::<RefPackConcatOp>(op, ctx);
+        let loans = Operation::get_op::<LoansEstablishOp>(op, ctx);
+        let invalidate = Operation::get_op::<InteriorsInvalidateOp>(op, ctx);
+        if !create && !concat && loans.is_none() && invalidate.is_none() {
+            return Ok(None);
+        }
+        let [dest] = *results else {
+            return input_err_noloc!(
+                "a `{}` of `{}` yields one value",
+                Operation::get_opid(op, ctx),
+                self.name
+            );
+        };
+        if create || concat {
+            let operands = self.operands(op)?;
+            return Ok(Some(if create {
+                MirInstr::MakeRefPack {
+                    dest,
+                    elems: operands,
+                }
+            } else {
+                MirInstr::ConcatRefPack {
+                    dest,
+                    packs: operands,
+                }
+            }));
+        }
+        let shape = || {
+            pliron::input_error_noloc!(
+                "a `{}` of `{}` names its slots and places as its marker reads them",
+                Operation::get_opid(op, ctx),
+                self.name
+            )
+        };
+        if let Some(invalidate) = invalidate {
+            let attr = invalidate.invalidate(ctx).ok_or_else(shape)?;
+            let operands: Vec<Value> = op.deref(ctx).operands().collect();
+            let (root, except) = match operands[..] {
+                [root] => (root, None),
+                [root, except] => (root, Some(self.slot(except)?)),
+                _ => return Err(shape()),
+            };
+            return Ok(Some(MirInstr::InvalidateInteriors {
+                base: self.interior(root, &attr.path)?,
+                except,
+                include_base_generation: attr.include_base_generation,
+                marker: dest,
+            }));
+        }
+        let loans = loans.ok_or_else(shape)?.loans(ctx).ok_or_else(shape)?;
+        let operands = LoanOperands::of(ctx, op, loans.loans.len());
+        if operands.places.len() != loans.loans.len()
+            || operands.roots.len() != loans.interior_roots()
+        {
+            return Err(shape());
+        }
+        let mut roots = operands.roots.into_iter();
+        let mut interior = |path: &OptionalPath| match path {
+            OptionalPath::Some(path) => {
+                let root = roots.next().ok_or_else(shape)?;
+                self.interior(root, path).map(Some)
+            }
+            OptionalPath::Absent => Ok(None),
+        };
+        let lent = loans
+            .loans
+            .iter()
+            .zip(operands.places)
+            .map(|(loan, reference)| {
+                let place = PlaceAttr {
+                    root_ty: loan.root_ty.clone(),
+                    ty: loan.ty.clone(),
+                    through: loan.through.clone(),
+                };
+                Ok(MirLoan {
+                    place: self.place(reference, &place)?,
+                    mutable: loan.mutable,
+                    interior: interior(&loan.interior)?,
+                    shared: loan.shared,
+                    setup: loan.setup,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(MirInstr::EstablishLoans {
+            reference: self.slot(operands.reference.ok_or_else(shape)?)?,
+            loans: lent,
+            marker: dest,
+            dest_interior: interior(&loans.dest_interior)?,
+        }))
+    }
+
+    /// The interior origin at `path` below the slot `root`.
+    fn interior(&self, root: Value, path: &[PayloadSeg]) -> Result<MirInteriorOrigin> {
+        Ok(MirInteriorOrigin {
+            root: self.slot(root)?,
+            path: path
+                .iter()
+                .map(|segment| segment.export(self.ctx, self.params))
+                .collect::<Result<_>>()?,
+        })
     }
 
     /// The region instruction `op` stands for.
@@ -1142,8 +1286,9 @@ impl BodyExport<'_> {
     /// `results`: the one its family reads it as.
     fn family_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<MirInstr> {
         let ctx = self.ctx;
-        let families: [FamilyExport<'_>; 12] = [
+        let families: [FamilyExport<'_>; 13] = [
             Self::slot_instruction,
+            Self::reference_instruction,
             Self::foreign_instruction,
             Self::call_instruction,
             Self::constant_instruction,
@@ -2334,12 +2479,6 @@ struct Slots {
     names: Vec<String>,
     types: HashMap<u32, Ty>,
     ref_bindings: std::collections::BTreeSet<u32>,
-}
-
-/// Whether `op` is a place's step, which only the access it leads to
-/// reads.
-fn is_place_step(ctx: &Context, op: Ptr<Operation>) -> bool {
-    Operation::is_op::<RefStructGerOp>(op, ctx) || Operation::is_op::<RefProjectOp>(op, ctx)
 }
 
 /// Push the values [`defined_values`] lists of `block` onto `out`, named

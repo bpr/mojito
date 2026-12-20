@@ -4,9 +4,10 @@
 //! [`instruction_family`] and [`terminator_family`] are exhaustive matches
 //! over `MirInstr` and `MirTerm`, so a new MIR form does not compile until
 //! the registry places it. Every form `lit_lowered_mir`'s own bodies hold
-//! has an op, and so does each variable slot and place form a body keeps
-//! until `lower-memory`; a form `lit_lowered_mir` never holds, or one no
-//! verified body holds, is refused by name as such ([`refusal`]). [`registered_part`] cuts a body down to the forms
+//! has an op, and so does each variable slot, place, reference, and loan
+//! form a body keeps until `lower-memory`; a form `lit_lowered_mir` never
+//! holds, or one no verified body holds, is refused by name as such
+//! ([`refusal`]). [`registered_part`] cuts a body down to the forms
 //! that have ops, the window a census and the tests round-trip.
 
 use std::collections::{BTreeSet, HashSet};
@@ -1100,7 +1101,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.ref_load",
-        form: "`var.use` that copies or borrows, and `place.load`",
+        form: "`var.use` that copies or borrows, `place.load`, and `ref.read`",
         entry: "R3264",
         malformed_tests: &[
             "lit::var::tests::a_load_of_no_reference_is_refused",
@@ -1120,7 +1121,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
     },
     DialectOp {
         name: "lit.ref_store",
-        form: "`var.store` and `place.store`",
+        form: "`var.store`, `place.store`, and `ref.write`",
         entry: "R3264",
         malformed_tests: &["lit::var::tests::a_malformed_store_is_refused"],
     },
@@ -1141,6 +1142,42 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`index.get` of compiler-private storage",
         entry: "R3264",
         malformed_tests: &["mojito::slot::tests::a_storage_read_naming_no_storage_is_refused"],
+    },
+    DialectOp {
+        name: "mojito.ref_make",
+        form: "`ref.make`",
+        entry: "R3265",
+        malformed_tests: &["mojito::slot::tests::a_malformed_ref_make_is_refused"],
+    },
+    DialectOp {
+        name: "lit.ownership_use",
+        form: "`lifetime.keep_alive`",
+        entry: "R3265",
+        malformed_tests: &["lit::ownership::tests::a_use_of_no_slot_is_refused"],
+    },
+    DialectOp {
+        name: "lit.ref_pack_create",
+        form: "`lit.ref.pack.create`",
+        entry: "R3265",
+        malformed_tests: &["lit::pack::tests::a_malformed_pack_create_is_refused"],
+    },
+    DialectOp {
+        name: "lit.ref_pack_concat",
+        form: "`lit.ref.pack.concat`",
+        entry: "R3265",
+        malformed_tests: &["lit::pack::tests::a_malformed_pack_concat_is_refused"],
+    },
+    DialectOp {
+        name: "mojito.loans_establish",
+        form: "`loans.establish`",
+        entry: "R3265",
+        malformed_tests: &["mojito::loan::tests::a_malformed_loans_establish_is_refused"],
+    },
+    DialectOp {
+        name: "mojito.interiors_invalidate",
+        form: "`interiors.invalidate`",
+        entry: "R3265",
+        malformed_tests: &["mojito::loan::tests::a_malformed_invalidation_is_refused"],
     },
 ];
 
@@ -1195,7 +1232,8 @@ pub enum Shadow {
 /// aggregate ops, the scalar ops, the lifecycle ops, the storage
 /// destroy, the array ops, the compile-time ops, the SIMD ops, the atomics, the
 /// external calls, and the LLVM intrinsic calls. So are the variable
-/// slots, the places, and the storage reads a body keeps until
+/// slots, the places, the storage reads, the references, the reference
+/// packs, the keep-alives, and the loan markers a body keeps until
 /// `lower-memory`.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
@@ -1270,22 +1308,22 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::Store { .. }
         | MirInstr::MovePlace { .. }
         | MirInstr::MakeTuple { .. }
-        | MirInstr::Index { call: None, .. } => Family::Registered,
-        MirInstr::Index { call: Some(_), .. }
-        | MirInstr::MultiIndex { .. }
-        | MirInstr::MultiSet { .. } => Family::Rewritten,
-        MirInstr::EstablishLoans { .. }
-        | MirInstr::InvalidateInteriors { .. }
+        | MirInstr::Index { call: None, .. }
         | MirInstr::MakeRef { .. }
         | MirInstr::ReadRef { .. }
         | MirInstr::WriteRef { .. }
         | MirInstr::KeepAlive { .. }
-        | MirInstr::ScalarCast { .. }
+        | MirInstr::MakeRefPack { .. }
+        | MirInstr::ConcatRefPack { .. }
+        | MirInstr::EstablishLoans { .. }
+        | MirInstr::InvalidateInteriors { .. } => Family::Registered,
+        MirInstr::Index { call: Some(_), .. }
+        | MirInstr::MultiIndex { .. }
+        | MirInstr::MultiSet { .. } => Family::Rewritten,
+        MirInstr::ScalarCast { .. }
         | MirInstr::PointerStorageTake { .. }
         | MirInstr::PointerStorageDestroy { .. }
         | MirInstr::StoreRef { .. }
-        | MirInstr::MakeRefPack { .. }
-        | MirInstr::ConcatRefPack { .. }
         | MirInstr::DropVar { .. }
         | MirInstr::ConsumeVar { .. }
         | MirInstr::DropPlace { .. }

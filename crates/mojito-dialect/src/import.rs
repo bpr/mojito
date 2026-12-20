@@ -176,6 +176,9 @@ use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp,
 };
+use crate::lit::origin::PayloadSeg;
+use crate::lit::ownership::OwnershipUseOp;
+use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::{StructDeclOp, import_struct};
 use crate::lit::traits::{import_trait, requirement_declaration};
@@ -191,12 +194,15 @@ use crate::mojito::call::{
 };
 use crate::mojito::constant::{LiteralMaterializeOp, SourceSitesAttr, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
+use crate::mojito::loan::{
+    InteriorsInvalidateOp, InvalidateAttr, LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan,
+};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_TUPLE_MAKE, PayloadIntrinsic, PayloadProject,
-    PayloadUseMode, PayloadVar, PlaceAttr, RefProjectOp, SlotsAttr, StorageGetOp, TupleMakeAttr,
-    VarAttr, VarDeclareOp, VarStoreAttr, VarUseAttr, slot_type,
+    PayloadUseMode, PayloadVar, PlaceAttr, RefMakeOp, RefProjectOp, SlotsAttr, StorageGetOp,
+    TupleMakeAttr, VarAttr, VarDeclareOp, VarStoreAttr, VarUseAttr, slot_type,
 };
 use crate::mojito::variant::{VariantCopyOp, VariantTagOp, VariantTakeOp};
 use crate::mojito::{
@@ -1700,6 +1706,16 @@ fn import_instruction<'a>(
         | MirInstr::LoadPlace { .. }
         | MirInstr::MovePlace { .. }
         | MirInstr::Store { .. } => return import_slot_instruction(ctx, body, instruction),
+        MirInstr::MakeRef { .. }
+        | MirInstr::ReadRef { .. }
+        | MirInstr::WriteRef { .. }
+        | MirInstr::KeepAlive { .. }
+        | MirInstr::MakeRefPack { .. }
+        | MirInstr::ConcatRefPack { .. }
+        | MirInstr::EstablishLoans { .. }
+        | MirInstr::InvalidateInteriors { .. } => {
+            return import_reference_instruction(ctx, body, instruction);
+        }
         MirInstr::Atomic { .. } => return import_atomic(ctx, body, instruction),
         MirInstr::ExternalCall { .. } | MirInstr::CallLlvmIntrinsic { .. } => {
             return import_foreign_call(ctx, body, instruction);
@@ -2186,13 +2202,13 @@ fn import_slot_instruction(
                 binding_ty: optional_type(ctx, binding_ty.as_ref())?,
                 in_place: *in_place,
             });
-            return Ok(RefStoreOp::new(ctx, value, slot, access).get_operation());
+            return Ok(RefStoreOp::new(ctx, value, slot, Some(access)).get_operation());
         }
         MirInstr::Store { place, src } => {
             let value = body.operand(*src)?;
             let (reference, place) = body.place(ctx, place)?;
             let access = Access::Place(place);
-            return Ok(RefStoreOp::new(ctx, value, reference, access).get_operation());
+            return Ok(RefStoreOp::new(ctx, value, reference, Some(access)).get_operation());
         }
         MirInstr::UseVar {
             dest,
@@ -2208,7 +2224,7 @@ fn import_slot_instruction(
             let op = if mode.moves() {
                 LoadConsumeOp::new(ctx, slot, access, ty).get_operation()
             } else {
-                RefLoadOp::new(ctx, slot, access, ty).get_operation()
+                RefLoadOp::new(ctx, slot, Some(access), ty).get_operation()
             };
             (op, dest)
         }
@@ -2219,9 +2235,121 @@ fn import_slot_instruction(
             let op = if matches!(instruction, MirInstr::MovePlace { .. }) {
                 LoadConsumeOp::new(ctx, reference, access, ty).get_operation()
             } else {
-                RefLoadOp::new(ctx, reference, access, ty).get_operation()
+                RefLoadOp::new(ctx, reference, Some(access), ty).get_operation()
             };
             (op, dest)
+        }
+        other => return input_err_noloc!("{}", body.refusal(other)),
+    };
+    define_results(ctx, body, op, std::slice::from_ref(dest))
+}
+
+/// The op standing for the reference or loan `instruction`: a place's
+/// reference after its steps, retyped by a `mojito.ref_make`; a
+/// `lit.ref.load` or `lit.ref.store` through a reference register,
+/// carrying no access; a `lit.ownership.use` of a slot kept live; a
+/// `lit.ref.pack.create` or `lit.ref.pack.concat`; or a
+/// `mojito.loans_establish` or `mojito.interiors_invalidate`
+/// ([`crate::mojito::loan`]) after its loans' steps.
+fn import_reference_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let path = |ctx: &Context, path: &[mojito_types::origin::OriginSeg]| {
+        path.iter()
+            .map(|segment| PayloadSeg::import(ctx, segment))
+            .collect::<Result<Vec<_>>>()
+    };
+    let (op, dest) = match instruction {
+        MirInstr::MakeRef { dest, place } => {
+            let ty = typed(ctx, dest)?;
+            let (reference, place) = body.place(ctx, place)?;
+            (
+                RefMakeOp::new(ctx, reference, place, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::ReadRef { dest, reference } => {
+            let (ty, reference) = (typed(ctx, dest)?, body.operand(*reference)?);
+            (
+                RefLoadOp::new(ctx, reference, None, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::WriteRef { reference, value } => {
+            let (reference, value) = (body.operand(*reference)?, body.operand(*value)?);
+            return Ok(RefStoreOp::new(ctx, value, reference, None).get_operation());
+        }
+        MirInstr::KeepAlive { var } => {
+            let slot = body.slot(*var)?;
+            return Ok(OwnershipUseOp::new(ctx, slot).get_operation());
+        }
+        MirInstr::MakeRefPack { dest, elems } => {
+            let (ty, elems) = (typed(ctx, dest)?, body.operands(elems)?);
+            (RefPackCreateOp::new(ctx, elems, ty).get_operation(), dest)
+        }
+        MirInstr::ConcatRefPack { dest, packs } => {
+            let (ty, packs) = (typed(ctx, dest)?, body.operands(packs)?);
+            (RefPackConcatOp::new(ctx, packs, ty).get_operation(), dest)
+        }
+        MirInstr::EstablishLoans {
+            reference,
+            loans,
+            marker,
+            dest_interior,
+        } => {
+            let (ty, reference) = (typed(ctx, marker)?, body.slot(*reference)?);
+            let (mut places, mut roots, mut payloads) = (Vec::new(), Vec::new(), Vec::new());
+            for loan in loans {
+                let (place, kept) = body.place(ctx, &loan.place)?;
+                places.push(place);
+                let interior = match &loan.interior {
+                    Some(interior) => {
+                        roots.push(body.slot(interior.root)?);
+                        OptionalPath::Some(path(ctx, &interior.path)?)
+                    }
+                    None => OptionalPath::Absent,
+                };
+                payloads.push(PayloadLoan {
+                    mutable: loan.mutable,
+                    shared: loan.shared,
+                    setup: loan.setup,
+                    root_ty: kept.root_ty,
+                    ty: kept.ty,
+                    through: kept.through,
+                    interior,
+                });
+            }
+            let dest_interior = match dest_interior {
+                Some(interior) => {
+                    roots.push(body.slot(interior.root)?);
+                    OptionalPath::Some(path(ctx, &interior.path)?)
+                }
+                None => OptionalPath::Absent,
+            };
+            let loans = LoansAttr {
+                loans: payloads,
+                dest_interior,
+            };
+            let op = LoansEstablishOp::new(ctx, reference, places, roots, loans, ty);
+            (op.get_operation(), marker)
+        }
+        MirInstr::InvalidateInteriors {
+            base,
+            except,
+            include_base_generation,
+            marker,
+        } => {
+            let (ty, root) = (typed(ctx, marker)?, body.slot(base.root)?);
+            let except = except.map(|var| body.slot(var)).transpose()?;
+            let invalidate = InvalidateAttr {
+                path: path(ctx, &base.path)?,
+                include_base_generation: *include_base_generation,
+            };
+            let op = InteriorsInvalidateOp::new(ctx, root, except, invalidate, ty);
+            (op.get_operation(), marker)
         }
         other => return input_err_noloc!("{}", body.refusal(other)),
     };

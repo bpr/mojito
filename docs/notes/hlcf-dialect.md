@@ -140,6 +140,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
 | Lifecycle | R3057 (landed 2026-12-12), R3115 (landed 2026-12-13) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each a site whose member only an instance decides, naming none (§Lifecycle). |
 | Slots and places | R3264 (landed 2026-12-20) | A body keeping its variable slots, before `lower-memory`: each parameter slot an entry argument (`mojito.slots`), each other slot a `lit.var.decl` at the head of the entry block, `lit.ref.load`, `lit.load.consume`, and `lit.ref.store` for the slot and place accesses, `lit.ref.struct.ger` and the `mojito.ref_project` gap for a place's steps, the `mojito.var_declare` and `mojito.storage_get` gaps, and `tuple.make` as a `kgen.struct.create` (`crates/mojito-dialect/src/lit/var.rs`, `mojito/slot.rs`). |
+| References and loans | R3265 (landed 2026-12-20) | Before `lower-memory`: `lit.ref.load` and `lit.ref.store` carrying no access for `ref.read` and `ref.write`, `lit.ownership.use` for `lifetime.keep_alive`, `lit.ref.pack.create` and `lit.ref.pack.concat`, and the `mojito.ref_make`, `mojito.loans_establish`, and `mojito.interiors_invalidate` gaps (`crates/mojito-dialect/src/lit/pack.rs`, `lit/ownership.rs`, `mojito/slot.rs`, `mojito/loan.rs`). |
 | Subscripts | R3058 (landed 2026-12-12), R3116 (landed 2026-12-13), R3118 (landed 2026-12-14) | No op: a subscript is its accessor's `kgen.call`, since MIR lowering names it so, and an element's death its destructor's call or the `Deinitable` witness's `kgen.call_param` (§Subscripts). |
 | Arrays | R3059 (landed 2026-12-12) | `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and `pop.array.replace`, each declaring its core row's effects (§Arrays). |
 | Compile-time ops | R3060 (landed 2026-12-12), R3117 (landed 2026-12-14) | `kgen.rebind` and `kgen.param.assert`; a construction of a type parameter or type expression is the receiverless `kgen.call_param` of its initializer's witness since R3117 (§Compile-time ops). |
@@ -423,6 +424,9 @@ MIR form.
 | `mojito.storage_get` | `kgen.struct.extract` or `pop.variadic.get` of the storage | `index.get` with an intrinsic: `lower_expr/expr_access.rs`, `lower_stmt.rs`. Before `lower-memory` only | R3268 |
 | `mojito_slots`, `mojito_var`, `mojito_var_use`, `mojito_var_store`, `mojito_place` (`SlotsAttr`, `VarAttr`, `VarUseAttr`, `VarStoreAttr`, `PlaceAttr`) | a `lit.var.decl`'s name; the conventions and ownership ops `CheckLifetimes` reads | every slot body before `lower-memory` | R3266, R3267 |
 | `mojito_tuple_make` (`TupleMakeAttr`) on `kgen.struct.create` | `kgen.struct.create` | `tuple.make`: `lower_expr/expr_call.rs` (`__RuntimeTuple(a, b)`), which no fixture or library body spells | none |
+| `mojito.ref_make` | the place's reference, its `lit.ref.immut`, or its `lit.ref.upcast`, typed from the variable's own origin | `ref.make`: `lower_stmt.rs`, `calls.rs`, `call_operands.rs`, and the rest of MIR lowering wherever a place is passed or bound by reference. Before `lower-memory` only; 16,172 in every 5th `assets/ok` fixture | R3364 |
+| `mojito.loans_establish`, its `mojito_loans` (`LoansAttr`) | none: `CheckLifetimes` derives a reference's loans from its origin | `loans.establish`: `lower_stmt.rs`, where a reference or a reference-bearing aggregate is bound. Before drop elaboration only | R3271 |
+| `mojito.interiors_invalidate`, its `mojito_invalidate` (`InvalidateAttr`) | none: `CheckLifetimes` ends an interior origin's generation itself | `interiors.invalidate`: `calls.rs`, after a call that may mutate storage owning interior origins. Before drop elaboration only | R3272 |
 | `mojito.variant_tag` | `kgen.struct.gep` of the storage's `tag` field and `pop.load`: upstream's `enum` storage is `__UnionStorage` beside an explicit `__EnumTag[n]` | `variant.tag`, an `enum` storage's `get_discriminant()`: `lower_expr/variant_op.rs`. 0 in own bodies; in concrete bodies, 21 in 1 (`io_error_kind.mojo`, `std.io`'s `IOErrorKind`) | R1408 |
 | `mojito.variant_take` | a `pop.load` through `pop.variant.bitcast` of the storage's memory, `_DefaultVariantStorage`'s payload read | `variant.take`, `Variant.unwrap`'s storage take: `lower_expr/variant_op.rs`, `by_type_drops.rs`. In concrete bodies, 5 in 2 (`variant_owning_api.mojo`, `variant_deinit_with_linear_payload.mojo`) | R3206 |
 | `mojito.variant_copy` | the discriminant's store and the payload's `__copyinit__` in place through `pop.variant.bitcast` (`_DefaultVariantStorage.__init__(copy=)`) | `variant.copy`: the elaborator's `by_type_copies.rs`. In concrete bodies, 2 in 1 | R3206 |
@@ -1252,7 +1256,11 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   never hold as such. Since R3264 a subscript naming its accessor
   (`index.multi`, `index.multi_set`, `index.get` with a call) is refused
   as `Family::Rewritten`: MIR lowering names it as its accessor's call
-  before it verifies. It found MIR's `INSTRUCTION_MNEMONICS` missing
+  before it verifies. Since R3265 the reference, reference-pack,
+  keep-alive, and loan forms have ops too, leaving the destruction and
+  ownership markers, `scalar.cast`, `pointer.take`, `pointer.destroy`,
+  `place.store_ref`, and `unsupported` refused as never in
+  `lit_lowered_mir`'s own bodies. It found MIR's `INSTRUCTION_MNEMONICS` missing
   `builtin.cast`, `pointer.bitcast`, and `select`, which it now lists.
 - **Refusals before text.** Import refuses an invariant error, a
   slot-form body (`lower-memory`'s input) but through
