@@ -1244,41 +1244,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3362 `mojito-mir` keeps helpers only the deleted MIR passes called**
-
-  R3263 deleted every MIR pass after `lower-lit`, and these public
-  `mojito-mir` items lost their last caller outside their own file.
-  - Delete each, its `pub use` in `crates/mojito-mir/src/mir.rs`, its own
-    tests, and the `docs/symbol-map.md` and `docs/architecture.md`
-    mentions.
-  - Probe (`mir/ir.rs`): `MirInstr::folded_constant` (and
-    `fold::scalar_cast`, which only it calls), `resolve_replacements`,
-    `identity_conversion`, `settle_registers`, `loop_continues_mut`,
-    `match_nexts_mut`, `OpBuilder::at_loc`, `remove_lifetime_operands`.
-  - Probe: `text::package::{function_identity, FunctionIdentity}`,
-    `call_addresses::{store_owned_in_memory_operands,
-    load_register_passable_operands}`, `instantiation::{
-    record_selecting_bounds, forget_spelled_bounds, adopt_callee_binders}`
-    (the dialects use the singular forms), `param_uses::unread_parameters`,
-    `unused_args::{unused_arguments,
-    with_removed_argument_forwards_erased}`.
-  - Probe: `symbol_liveness::{dead_after_inlining, symbol_use_counts,
-    called_functions}`, the `Resolution::Concrete` variant, and the private
-    `count_calls`.
-  - Probe (from R3105): `SpliceFacts::removed` and its part of
-    `FreshSplice::dropped` in `mir/inline_cost.rs`, which the dialects'
-    record leaves empty, and `mir::removed_call_operands` if nothing else
-    reads it.
-  - Check before deleting: `rebind_entry_registers`,
-    `rewrite_removed_argument_calls`, `name_spliced_lifecycles`,
-    `fold_witnesses`, and `without_removed_arguments` may have lost their
-    callers too.
-  - Items only their own file reads keep working as private items: the
-    price constants of `mir/inline_cost.rs` but the bounds,
-    `PROMOTE_TO_GLOBAL_THRESHOLD`, and `instruction_regs_mut`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3264 A variable slot and a place have no dialect op**
 
   Slice W3.1 of `docs/pliron-backend-pivot-plan.md`.
@@ -10705,24 +10670,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2192 An inlined body keeps a slot for each callee slot the splice
-  binds to a caller's, where upstream's inliner maps the callee's value
-  to the caller's**
-
-  `inline-parametric`'s splice appends every callee slot to the caller
-  (`n_vars += callee.n_vars`), though `Inliner::inlined_blocks` renumbers
-  a `Binding::Slot` parameter, and the callee's error slot, to a caller
-  slot, so the appended slot is never named.
-  - Probe: `emit-mir` of `assets/ok/os_path_functions.mojo` lists
-    `$error$inline3` in `os.path.exists`'s `var_names` (and `isdir`'s,
-    `isfile`'s, `islink`'s, `lexists`'s siblings), though no instruction
-    names it.
-  - Fix: retire the bound slots after the splice (`mir::retire_slots`),
-    keeping the `CleanSplice` var ranges consistent.
-  - Found while landing R1438 (2026-11-14).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1335 The MIR verifier does not reject an owned register no path
   ends**
 
@@ -13018,7 +12965,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     return n * 2` lowers `outer$helper` with `enclosing: outer`; the pin's
     `helper` is a top-level function parameterized on `n`.
   - Probe: `inline-parametric` keeps a `def(...)` bound's `__call__` on
-    an inflated nested lambda (`fold_witnesses`), which the verifier
+    an inflated nested lambda (`fold_witness_at`), which the verifier
     binds against the callee's signature
     (`mir::inflated_bound_call_contract`), where upstream folds the
     `#__CALL__#` witness to the promoted function's direct call: `main`
@@ -13354,8 +13301,7 @@ follow-ups the landed producer stages filed come last.
   - Delete the unroller's `FrameTables::dangling` and
     `dangling_registers`, and `materialize_body`'s
     `shed_dropped_operand_types` and reduced view.
-  - Delete `mir::with_removed_argument_forwards_erased`, `Operands::Keep`,
-    `ArgumentForwards::undefined`, and `Receivers::fresh`.
+  - Delete `Receivers::fresh` (`mir/unused_args.rs`).
   - Delete `MirFunction::callee_removed_args` with its text field (a MIR
     schema bump), its `mojito.body` field, and the verifier's
     `arguments_view`.
@@ -13844,7 +13790,8 @@ follow-ups the landed producer stages filed come last.
     memory, as `owned_in_memory` already models for an owned argument.
   - Lever: `by_address` reads R3174's resolved convention.
   - Lever: after `native::mono`, a promotion beside
-    `store_owned_in_memory_operands` passes an `imm_mem` argument of a
+    `lower-arg-conventions`' caller half (`mir::spilled_call_operands`)
+    passes an `imm_mem` argument of a
     register-passable type within the limit as its value, at the callee's
     parameter and at each call.
   - Depends on R3174.
@@ -13866,7 +13813,8 @@ follow-ups the landed producer stages filed come last.
     `lower-arg-conventions` are `var` or `deinit` (R3333's census, every 8th
     `assets/ok` fixture with `runtime_error` and `ownership_ok`).
   - Lever: pass an owned operand as an `owned_in_mem` temporary at every
-    call, MIR and dialects alike, beside `store_owned_in_memory_operands`.
+    call, MIR and dialects alike, beside `lower-arg-conventions`' caller
+    half (`mir::spilled_call_operands`).
     The caller half then loads it back for a register-passable type within
     the limit, as upstream's `applyValueTransform` does at a call.
   - Depends on R3174 (the resolved conventions).
@@ -14545,14 +14493,14 @@ follow-ups the landed producer stages filed come last.
   `__copyinit__` and `Variant`'s through
   `_DefaultVariantStorage.__init__(copy=)`. MIR keeps an unnamed
   `value.copy` of the storage. The elaborator expands only a `Variant`
-  storage copy (`expand_by_type_copies`), so a tuple storage copy of
+  storage copy (`copy_storage_by_parts`), so a tuple storage copy of
   elements whose copy runs code reaches the VM as a bit copy.
   - Probe: 24 `value.copy`s in 20 fixtures' own bodies (3 of concrete
     tuple storage, 1 of concrete `Variant` storage, 19 of symbolic tuple
     storage, 1 of symbolic `Variant` storage), and 10 in the std
     package's bodies.
   - Lever: write a tuple storage copy as the element copies, as
-    `expand_by_type_copies` writes a `Variant`'s, or call the storage's
+    `copy_storage_by_parts` writes a `Variant`'s, or call the storage's
     copy initializer where the type has one.
   - Found landing R3115 (2026-12-13).
   - Depends on nothing.
@@ -14588,8 +14536,8 @@ follow-ups the landed producer stages filed come last.
     reader arm the compiler then names (about 90 in 30 files).
   - Among them: the elaborator's `rewrite_subscript_call`,
     `subscript_read_as_call`, and `shed_subscript_read`;
-    `RemoveUnusedParams`' `shed_subscript_operands`,
-    `receiverless_subscript_call`, and `shed_subscript_contract`; the
+    `RemoveUnusedParams`' `shed_subscript_operands` and
+    `shed_subscript_contract`; the
     inliner's subscript arms in `direct_call`; the analyses' subscript
     accesses; `verify/subscripts.rs`; and the dialect inventory's
     subscript rows.
@@ -14708,12 +14656,14 @@ follow-ups the landed producer stages filed come last.
   - Probe: `rg -n "spill_to_allocation" crates/mojito-native/src/native/mono/specializer.rs`
     finds `spill_operand`, the elaborator's spill of a `deinit` receiver,
     which starts a lifetime and never ends it.
-  - Probe: `rebind_entry_registers` in `crates/mojito-mir/src/mir/lower_memory.rs`
-    stores an entry register whose type lowers to its pointer's element
+  - Probe: the callee half of the dialects' `lower-arg-conventions`
+    (`EntryRebinding::Store` in
+    `crates/mojito-dialect/src/transforms/lower_arg_conventions.rs`)
+    stores an entry argument whose type lowers to its pointer's element
     into an allocation with no marker.
-  - Lever: end each spill after the call that consumes it, as
-    `call_addresses::store_in_blocks` ends an owned operand's temporary,
-    and start the entry rebind's.
+  - Lever: end each spill after the call that consumes it, as that pass's
+    caller half ends an owned operand's temporary, and start the entry
+    rebind's.
   - Found landing R3119 (2026-12-14).
   - Off the dialect path: landing it closes no `mojito.*` gap
     (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it

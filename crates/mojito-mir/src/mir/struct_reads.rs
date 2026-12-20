@@ -14,7 +14,7 @@
 //! read.
 //!
 //! Mojito's MIR keeps the nominal type, so this module answers both
-//! questions over the declarations, and `unread_parameters` walks a struct
+//! questions over the declarations, and `unread_parameters_of` walks a struct
 //! type's arguments through them. A struct declaration carries no
 //! parametric alignment or register-passability today; one that did would
 //! read what it names as well.
@@ -47,17 +47,6 @@ impl LayoutReads {
     }
 }
 
-/// The positions of struct `name`'s parameters that its lowered layout
-/// reads.
-///
-/// Those are the ones its field types spell, where a struct field reads
-/// only the arguments its own layout reads and a pointer field nothing of
-/// its pointee. A pointer elsewhere in a field, and a reference field, read
-/// their pointee in full.
-pub fn struct_layout_reads(name: &str, declarations: &MirDeclarations) -> LayoutReads {
-    StructReads::new(declarations).layout(name)
-}
-
 /// The lifecycle members a drop, a copy, and a move run, which a struct
 /// declaration's member table (`StructDeclaration::members`) records.
 pub const LIFECYCLE_MEMBERS: [&str; 3] = ["__deinit__", "__copyinit__", "__moveinit__"];
@@ -72,8 +61,8 @@ pub fn table_member(method: &str) -> Option<&'static str> {
     LIFECYCLE_MEMBERS.into_iter().find(|member| *member == base)
 }
 
-/// [`struct_layout_reads`] and the member reads of one walk's struct types,
-/// each struct answered once.
+/// The layout reads ([`StructReads::layout`]) and the member reads of one
+/// walk's struct types, each struct answered once.
 pub struct StructReads<'d, 'a> {
     declarations: &'d MirDeclarations,
     removals: Option<&'d Removals<'a>>,
@@ -132,7 +121,13 @@ impl<'d, 'a> StructReads<'d, 'a> {
         symbols
     }
 
-    /// [`struct_layout_reads`] of `name`.
+    /// The positions of struct `name`'s parameters that its lowered layout
+    /// reads.
+    ///
+    /// Those are the ones its field types spell, where a struct field reads
+    /// only the arguments its own layout reads and a pointer field nothing
+    /// of its pointee. A pointer elsewhere in a field, and a reference
+    /// field, read their pointee in full.
     pub fn layout(&self, name: &str) -> LayoutReads {
         self.layout_in(name, &mut Vec::new())
     }
@@ -699,7 +694,7 @@ mod tests {
     #[test]
     fn struct_layout_reads_follow_lowered_fields() {
         let declarations = declarations();
-        let reads = |name| struct_layout_reads(name, &declarations);
+        let reads = |name| StructReads::new(&declarations).layout(name);
         assert_eq!(reads("Box"), positions(&[]));
         assert_eq!(reads("Arr"), positions(&[0]));
         assert_eq!(reads("Holder"), positions(&[0]));

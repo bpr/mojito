@@ -3158,9 +3158,7 @@ sorted by callee. Upstream's `RemoveUnusedParams` rewrites such a call to
 the clone without them; Mojito keeps the call, so the verifier reads the
 body with their operands, and the instructions that only computed them,
 dropped (`mir::without_removed_argument_forwards`) before it checks
-`removed_args`, and the elaborator builds each instance through the same
-view with the operands kept for it to drop
-(`mir::with_removed_argument_forwards_erased`). The writer omits the field
+`removed_args`. The writer omits the field
 when it is empty, the reader takes an absent field as empty, and a package
 does not encode it.
 

@@ -7,11 +7,10 @@
 //! op it is, its effects, and its operand typing. Concrete verification
 //! refuses an op with no row ([`instruction_row`]), or an operand its row's
 //! typing refuses ([`lane_typing_violation`]), so a backend meeting an op
-//! with no row reports a verifier bypass ([`verifier_bypass`]). The passes
-//! that ask what an op does to memory read
-//! [`effects`]. A pure op's row names the [`Evaluator`] that computes its
-//! lanes, which the folder ([`MirInstr::folded_constant`]) and the VM both
-//! call.
+//! with no row reports a verifier bypass. The passes that ask what an op
+//! does to memory read [`effects`]. A pure op's row names the [`Evaluator`]
+//! that computes its lanes, which the dialects' folder (`crate::mir::fold`)
+//! and the VM both call.
 //!
 //! Terminators are not rows: every `MirTerm` is HLCF's or `lit.try`'s.
 
@@ -131,7 +130,7 @@ pub enum Typing {
 }
 
 /// The `mojito_types::mlir` evaluator that computes a pure op's lanes, the
-/// one the folder ([`MirInstr::folded_constant`]) and the VM both call, as
+/// one the dialects' folder ([`crate::mir::fold`]) and the VM both call, as
 /// upstream's folder is its interpreter's semantics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Evaluator {
@@ -512,16 +511,6 @@ pub static CORE_OPS: &[CoreOp] = &[
 /// not hold.
 pub fn instruction_row(instruction: &MirInstr) -> Option<&'static CoreOp> {
     core_op(instruction_mnemonic(instruction))
-}
-
-/// What a backend reports when it meets `instruction`, an op with no core
-/// row: concrete verification refuses every such op, so the program
-/// reached the backend without passing it.
-pub fn verifier_bypass(instruction: &MirInstr) -> String {
-    format!(
-        "`{}` is no core op, which concrete verification refuses: the program bypassed it",
-        instruction_mnemonic(instruction)
-    )
 }
 
 /// What of `instruction`'s operands its row's [`Typing::Lanes`] refuses.

@@ -836,18 +836,6 @@ impl fmt::Display for PackageError {
 
 impl std::error::Error for PackageError {}
 
-/// A function's body as [`same_body`] compares it, and its declaration.
-///
-/// Two functions that share one may stand for each other, once each
-/// spells its own name alike. It is hashable, so a pass can group
-/// functions by it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FunctionIdentity {
-    body: Vec<u8>,
-    locations: BodyLocations,
-    declaration: Option<Vec<u8>>,
-}
-
 /// Write a package of `program`, its verified, ownership-checked MIR, as
 /// the checked `units` it was lowered from, naming every file relative to
 /// the library `root`.
@@ -1004,25 +992,6 @@ pub fn write_package(
 /// register's source location as provenance.
 pub fn same_body(left: &MirFunction, right: &MirFunction) -> bool {
     body_key(left) == body_key(right)
-}
-
-/// The identity of `function`, declared by `declaration` when it has one,
-/// or `None` when either does not encode outside its compilation.
-pub fn function_identity(
-    function: &MirFunction,
-    declaration: Option<&MirFunctionDeclaration>,
-) -> Option<FunctionIdentity> {
-    let encode = || {
-        let body = bytecode(function)?;
-        let declaration = declaration.map(bytecode).transpose()?;
-        Ok::<_, PackageError>((body, declaration))
-    };
-    let (body, declaration) = mojito_types::origin::encoding_packaged_owners(encode).ok()?;
-    Some(FunctionIdentity {
-        body,
-        locations: body_locations(function),
-        declaration,
-    })
 }
 
 /// Read a package: its header now, and its directory of

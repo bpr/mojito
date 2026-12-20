@@ -256,7 +256,6 @@ pub fn fresh_splice(
     let own = SpliceFacts {
         touched: held(touched),
         dropped: held(dropped),
-        removed: Vec::new(),
         result_storage: result_storage.map(|(_, held, _)| *held),
         rebinds: pricing.binder_rebinds(template, out_self)?,
         computed_writes,

@@ -75,7 +75,7 @@ pub fn lower_memory(program: ConcreteMir) -> Result<LoweredMir, Vec<String>> {
 /// what those pipelines already lowered. One lowered before the elaborator
 /// instantiated it keeps its generator's entry registers, which
 /// `lower-arg-conventions` rebinds as the instance binds them
-/// ([`rebind_entry_registers`]).
+/// ([`entry_rebinding`]).
 pub fn lower_functions_memory(
     functions: &mut [(String, MirFunction)],
     declarations: &MirDeclarations,
@@ -144,87 +144,11 @@ pub fn lower_parametric_function_memory(
     lowered
 }
 
-/// The callee half of upstream's `LowerArgConventions` (`lowerFuncOp`)
-/// over `function`, named `name`; returns whether an entry register
-/// changed.
-///
-/// It rebinds each entry register of a lowered body that does not hold
-/// its parameter as the instance binds it ([`parameter_bindings`],
-/// [`entry_rebinding`]).
-///
-/// A body lowered before the elaborator instantiated it binds each
-/// parameter as its generator does, which an instance's concrete types may
-/// change. A parameter the generator took by address and the instance by
-/// value gets a value entry register, which the entry stores into storage
-/// the old entry register now allocates; one the generator took by value
-/// and the instance by address gets an address entry register, which the
-/// entry loads the old one from. Each prologue op sits at the location of
-/// the first op using a register it defines. A body in slot form binds no
-/// entry register and is left alone.
-pub fn rebind_entry_registers(
-    name: &str,
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-) -> bool {
-    if !function.is_lowered() {
-        return false;
-    }
-    let signature = declarations.signature(name);
-    let bindings = parameter_bindings(name, function, declarations);
-    let params: Vec<Option<Ty>> = (0..bindings.len())
-        .map(|parameter| signature.param_ty(parameter, function))
-        .collect();
-    let mut prologue = Vec::new();
-    for (parameter, &binding) in bindings.iter().enumerate() {
-        let (Some(&entry), Some(param)) = (
-            function.entry_regs.get(parameter),
-            params[parameter].as_ref(),
-        ) else {
-            continue;
-        };
-        let Some(rebinding) = function
-            .reg_types
-            .get(&entry.0)
-            .and_then(|entry_ty| entry_rebinding(entry_ty, param, binding))
-        else {
-            continue;
-        };
-        let fresh = Reg(function.n_regs);
-        match rebinding {
-            EntryRebinding::Store { value } => {
-                function.reg_types.insert(fresh.0, value);
-                prologue.push(MirInstr::StackAllocation {
-                    dest: entry,
-                    name: None,
-                });
-                prologue.push(MirInstr::PopStore {
-                    value: fresh,
-                    pointer: entry,
-                });
-            }
-            EntryRebinding::Load { pointer } => {
-                function.reg_types.insert(fresh.0, pointer);
-                prologue.push(MirInstr::PopLoad {
-                    dest: entry,
-                    pointer: fresh,
-                });
-            }
-        }
-        function.n_regs += 1;
-        function.entry_regs[parameter] = fresh;
-    }
-    let changed = !prologue.is_empty();
-    if changed {
-        let prologue = allocation_ops(prologue, &function.body);
-        function.body.instrs.splice(0..0, prologue);
-    }
-    changed
-}
-
 /// How an entry register of type `entry_ty`, for a parameter of type
-/// `param` an instance binds as `binding`, is rebound
-/// ([`rebind_entry_registers`]); `None` when it holds the parameter as the
-/// instance binds it.
+/// `param` an instance binds as `binding`, is rebound.
+///
+/// The dialects' `lower-arg-conventions` rebinds it so; `None` when it
+/// holds the parameter as the instance binds it.
 #[must_use]
 pub fn entry_rebinding(
     entry_ty: &Ty,
@@ -250,7 +174,7 @@ pub fn entry_rebinding(
     }
 }
 
-/// How [`rebind_entry_registers`] rebinds one entry register: upstream's
+/// How [`entry_rebinding`] rebinds one entry register: upstream's
 /// `FuncTransform::applyPointerTransform` and `applyValueTransform`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryRebinding {
@@ -262,30 +186,6 @@ pub enum EntryRebinding {
     /// the new entry register is that address, of type `pointer`, which the
     /// entry loads the old one from.
     Load { pointer: Ty },
-}
-
-/// How a call binds each parameter of `function`, named `name`, as its
-/// entry block takes it ([`entry_parameter_bindings_of`]). A body in slot
-/// form binds as the instance does ([`parameter_bindings`]).
-#[must_use]
-pub fn entry_parameter_bindings(
-    name: &str,
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-) -> Vec<ParameterBinding> {
-    if !function.is_lowered() {
-        return parameter_bindings(name, function, declarations);
-    }
-    let entry_tys: Vec<Option<Ty>> = (0..function.n_params)
-        .map(|slot| {
-            function
-                .entry_regs
-                .get(slot)
-                .and_then(|reg| function.reg_types.get(&reg.0))
-                .cloned()
-        })
-        .collect();
-    entry_parameter_bindings_of(declarations.signature(name), &entry_tys, declarations)
 }
 
 /// How a call binds each entry register, typed `entry_tys`, of a body of

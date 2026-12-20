@@ -98,7 +98,7 @@ accessed; the compact notation omits this analysis-only field.
 A non-moving `UseVar` of a slot holding a reference reads through it when
 the slot's declaration makes it an address: it binds a reference
 (`MirFunction::ref_bindings`), or it is a parameter its convention passes
-by address (`mir::address_parameters`: a `mut` or `ref` one, or a `read`
+by address (`mir::address_parameters_of`: a `mut` or `ref` one, or a `read`
 one of a memory-only type, not declared of reference type), which a call
 binds to its argument's address. Any other slot's reference, a `!lit.ref` parameter's
 or a `!kgen.pointer` value among them, is the slot's value. Every other
@@ -333,7 +333,7 @@ loaded register, as upstream's destructor insertion leaves a move a call of
 the type's `__moveinit__` (through its witness for a parameter type). The
 elaborator names each instance's constructor and calls it with the register
 (`lower_copies_and_moves`); a move naming none moves the register's bits,
-so it reads `dest` as `value` (`forward_unnamed_moves`). Concrete MIR, the VM,
+so it reads `dest` as `value`. Concrete MIR, the VM,
 and the native backend never see it: `verify_concrete` rejects one.
 
 ### `value.rebind` — Rebind a register to its target type

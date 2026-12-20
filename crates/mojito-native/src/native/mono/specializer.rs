@@ -3196,7 +3196,7 @@ impl<'a> Specializer<'a> {
 
     /// The ops destroying each of `sites` by its parts in an instance of
     /// `owner`, one fragment per site, each by the per-site step of
-    /// [`mojito_mir::mir::expand_by_type_drops`]: every site's expansion
+    /// [`mojito_mir::mir::destroy_storage_by_parts`]: every site's expansion
     /// first, then every fragment's destroys lowered
     /// ([`Self::lower_instance_consumes`]), the registers counting from
     /// `first_register` across them.
@@ -3247,7 +3247,7 @@ impl<'a> Specializer<'a> {
 
     /// The fragments [`Specializer::copy_storage_by_parts`] gives for
     /// `sites` of an instance of `owner`, by the per-site step of
-    /// [`mojito_mir::mir::expand_by_type_copies`].
+    /// [`mojito_mir::mir::copy_storage_by_parts`].
     pub(super) fn expand_storage_copies(
         &mut self,
         owner: &str,
@@ -3852,7 +3852,7 @@ impl InstanceDropParts<'_, '_> {
     }
 }
 
-/// The elaborator's answers to [`mojito_mir::mir::expand_by_type_copies`]
+/// The elaborator's answers to [`mojito_mir::mir::copy_storage_by_parts`]
 /// for one instance of `owner`, keeping the first error a demand raised.
 struct InstanceCopyParts<'s, 'a> {
     specializer: &'s mut Specializer<'a>,

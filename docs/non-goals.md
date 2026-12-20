@@ -223,7 +223,7 @@ Upstream's IR generation passes a concrete register-passable `read`
 argument by value, under its `imm` convention; only a memory-only one, or
 one whose type is still a parameter, goes by address (`imm_mem`) until
 `LowerArgConventions` loads it. Mojito does the same (R677, plus
-`load_register_passable_operands`), so it does not address an `Int` or
+`lower-arg-conventions` over `mir::loaded_call_operands`), so it does not address an `Int` or
 `Bool` `read` operand for a later pass to load (R2252).
 
 - The pin's compile-time interpreter runs the unlowered instance, and it

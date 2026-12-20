@@ -2,7 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::{SimdDtype, SimdWidth, held_alike};
 
 /// Whether the callee is responsible for running a parameter's `__deinit__` when
 /// it reaches its last use still initialized — i.e. a plain consuming `var`
@@ -254,54 +253,7 @@ pub fn loop_breaks_mut(
     label: Option<LoopLabel>,
     visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
 ) {
-    exits_in(
-        body,
-        label,
-        false,
-        &mut Vec::new(),
-        BreakSite::default(),
-        visit,
-    );
-}
-
-/// Visit the `values` of every `continue` that resumes the loop labeled
-/// `label` whose body is `body`, with what lies between them.
-///
-/// A continue resolves as [`loop_breaks_mut`]'s breaks do, as
-/// `RemoveUnusedLoopArgs`' `getParentLoop` resolves it.
-pub fn loop_continues_mut(
-    body: &mut MirBlock,
-    label: Option<LoopLabel>,
-    visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
-) {
-    exits_in(
-        body,
-        label,
-        true,
-        &mut Vec::new(),
-        BreakSite::default(),
-        visit,
-    );
-}
-
-/// Visit the `values` of every `match.next` that leaves the `match` case
-/// whose body is `case`, with what lies between them.
-///
-/// A `match.next` resolves as `MatchOp::getCaseRegionIndexContaining`
-/// resolves it: it names the nearest `match` whose case region holds it, so
-/// a nested match's cases capture their own and its `else` region does not.
-pub fn match_nexts_mut(case: &mut MirBlock, visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite)) {
-    case_exits_in(case, true, BreakSite::default(), visit);
-}
-
-/// Visit the `values` of every `match.complete` that leaves the `match`
-/// case whose body is `case`, with what lies between them.
-///
-/// A `match.complete` resolves as `MatchCompleteOp::isParentNode`
-/// (`containsInCaseRegion`) resolves it, as [`match_nexts_mut`]'s
-/// `match.next`s do.
-pub fn match_completes_mut(case: &mut MirBlock, visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite)) {
-    case_exits_in(case, false, BreakSite::default(), visit);
+    exits_in(body, label, &mut Vec::new(), BreakSite::default(), visit);
 }
 
 /// Visit the handler index and `values` of every `raise` that enters a
@@ -348,48 +300,6 @@ pub fn try_raises_mut(
     {
         visit(*handler, values);
     }
-}
-
-/// Visit the `values` of every `comptime.for.break` that leaves the
-/// `comptime for` whose body is `body`, with what lies between them.
-///
-/// A `comptime.for.break` resolves as `ComptimeForBreakOp::isParentNode`
-/// (`isa<ComptimeForOp>`) resolves it: it names the nearest enclosing
-/// `comptime for`.
-pub fn comptime_for_breaks_mut(
-    body: &mut MirBlock,
-    visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
-) {
-    comptime_exits_in(body, false, BreakSite::default(), visit);
-}
-
-/// Visit the `values` of every `comptime.for.continue` that resumes the
-/// `comptime for` whose body is `body`, with what lies between them,
-/// resolved as [`comptime_for_breaks_mut`]'s breaks are.
-pub fn comptime_for_continues_mut(
-    body: &mut MirBlock,
-    visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
-) {
-    comptime_exits_in(body, true, BreakSite::default(), visit);
-}
-
-/// Resolve each replaced register through chains of replacements.
-pub fn resolve_replacements<S: std::hash::BuildHasher>(
-    replaced: &HashMap<u32, Reg, S>,
-) -> HashMap<u32, Reg> {
-    replaced
-        .keys()
-        .map(|&reg| {
-            let mut root = replaced[&reg];
-            for _ in 0..replaced.len() {
-                match replaced.get(&root.0) {
-                    Some(next) => root = *next,
-                    None => break,
-                }
-            }
-            (reg, root)
-        })
-        .collect()
 }
 
 /// The registers `instruction` reads, its regions' aside.
@@ -652,67 +562,6 @@ pub fn subscript_read_call(
     true
 }
 
-/// Rewrite a subscript read `instruction` into the receiverless call of its
-/// accessor's generator; returns whether it was one.
-///
-/// The call names the instance the contract names, as upstream's rewritten
-/// call of an accessor that never reads `self` passes none. It passes the
-/// indexes the read passes, each with its place, the collector the read
-/// builds the operand it spreads, as the accessor, so `declared`, binds
-/// them, and takes the contract's application, error edge, and capture
-/// accesses. A read whose operands do not fill the accessor's slots is no
-/// call and stays as it is.
-pub fn receiverless_subscript_call(
-    instruction: &mut MirInstr,
-    declared: &MirFunctionDeclaration,
-) -> bool {
-    let (dest, args) = match &*instruction {
-        MirInstr::Index {
-            dest,
-            index,
-            call: Some(_),
-            ..
-        } => (*dest, vec![*index]),
-        MirInstr::MultiIndex {
-            dest,
-            args,
-            call: Some(_),
-            ..
-        } => (
-            *dest,
-            args.iter()
-                .map(|MirSubscriptArg::Index(reg)| *reg)
-                .collect(),
-        ),
-        _ => return false,
-    };
-    let Some((args, spread)) = placed_operands(&declared.call_layout(), args) else {
-        return false;
-    };
-    let (MirInstr::Index {
-        call: Some(call), ..
-    }
-    | MirInstr::MultiIndex {
-        call: Some(call), ..
-    }) = std::mem::replace(instruction, MirInstr::Unsupported(String::new()))
-    else {
-        return false;
-    };
-    *instruction = MirInstr::Call {
-        dest,
-        func: FuncRef::named(&call.target),
-        raises: call.raises,
-        args,
-        capture_accesses: call.capture_accesses,
-        param_arg_regs: call.param_arg_regs,
-        receiver: None,
-        instantiated_args: call.instantiated_args,
-        spread,
-        result: None,
-    };
-    true
-}
-
 /// The checker-selected `__getitem__`/`__setitem__` call a subscript
 /// instruction carries, if any.
 pub fn instruction_subscript_call(instruction: &MirInstr) -> Option<&MirSubscriptCall> {
@@ -792,21 +641,6 @@ pub fn function_register_reads(function: &mut MirFunction) -> Vec<u32> {
     register_reads(&mut function.body, function.error_slot, function.n_regs)
 }
 
-/// Whether a `pointer.convert` from `value` to `dest` keeps its operand's
-/// type, origins included: a cast MLIR folds to its operand.
-///
-/// A `!lit.ref` of another origin stays, since a region result or
-/// `pop.select` types its operands by their origins.
-pub fn identity_conversion<S: std::hash::BuildHasher>(
-    dest: Reg,
-    value: Reg,
-    reg_types: &HashMap<u32, Ty, S>,
-) -> bool {
-    reg_types
-        .get(&dest.0)
-        .is_some_and(|ty| reg_types.get(&value.0) == Some(ty))
-}
-
 /// Each supplied compile-time argument with a run-time register paired
 /// with the declaration it names, and that register.
 pub fn matched_parameter_arguments<'a>(
@@ -836,290 +670,6 @@ pub fn supplied_parameter_arguments<'a>(
         .iter()
         .filter_map(|argument| Some((&decls[argument.declaration_index(decls)?], argument)))
         .collect()
-}
-
-/// Every register an instruction defines or reads, mutably.
-///
-/// The registers of its places and subscript arguments are included, and
-/// none of a region's blocks, which the caller walks itself.
-/// Renumbering a copied block rewrites them all.
-pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
-    let mut out = Vec::new();
-    match instruction {
-        MirInstr::EstablishLoans { loans, marker, .. } => {
-            places_regs_mut(loans.iter_mut().map(|loan| &mut loan.place), &mut out);
-            out.push(marker);
-        }
-        MirInstr::InvalidateInteriors { marker, .. } => out.push(marker),
-        MirInstr::MakeRef { dest, place }
-        | MirInstr::MovePlace { dest, place }
-        | MirInstr::LoadPlace { dest, place } => {
-            out.push(dest);
-            place_regs_mut(place, &mut out);
-        }
-        MirInstr::ReadRef { dest, reference }
-        | MirInstr::LoadIndirect {
-            dest,
-            pack: reference,
-        } => out.extend([dest, reference]),
-        MirInstr::CopyValue { dest, value, .. }
-        | MirInstr::MoveValue { dest, value, .. }
-        | MirInstr::Rebind { dest, value } => {
-            out.extend([dest, value]);
-        }
-        MirInstr::WriteRef { reference, value } => out.extend([reference, value]),
-        MirInstr::StackAllocation { dest, .. } => out.push(dest),
-        MirInstr::StackAllocLifetimeStart { values }
-        | MirInstr::StackAllocLifetimeEnd { values } => out.extend(values),
-        MirInstr::StructGep {
-            dest,
-            container: pointer,
-            ..
-        }
-        | MirInstr::PopLoad { dest, pointer }
-        | MirInstr::VariantBitcast {
-            dest,
-            variant: pointer,
-            ..
-        }
-        | MirInstr::VariantDiscrGep {
-            dest,
-            variant: pointer,
-        } => out.extend([dest, pointer]),
-        MirInstr::PopStore { value, pointer } => out.extend([value, pointer]),
-        MirInstr::MakeClosure {
-            dest,
-            captures,
-            captured,
-            ..
-        } => {
-            out.push(dest);
-            places_regs_mut(
-                captures.iter_mut().map(|capture| &mut capture.place),
-                &mut out,
-            );
-            out.extend(captured.iter_mut());
-        }
-        MirInstr::KeepAlive { .. }
-        | MirInstr::DeclareVar { .. }
-        | MirInstr::DropVar { .. }
-        | MirInstr::ConsumeVar { .. }
-        | MirInstr::Unsupported(_)
-        | MirInstr::ComptimeAssert { .. } => {}
-        MirInstr::If { .. }
-        | MirInstr::Match { .. }
-        | MirInstr::Try { .. }
-        | MirInstr::ComptimeIf { .. }
-        | MirInstr::Loop { .. }
-        | MirInstr::ComptimeFor { .. } => out.extend(region_op_regs_mut(instruction)),
-        MirInstr::Const { dest, .. }
-        | MirInstr::GlobalConstant { dest, .. }
-        | MirInstr::IsRunInComptimeInterpreter { dest }
-        | MirInstr::SourceLoc { dest, .. } => out.push(dest),
-        MirInstr::MaterializeLiteral { dest, value, .. }
-        | MirInstr::ScalarCast { dest, value, .. }
-        | MirInstr::BuiltinCast { dest, value }
-        | MirInstr::PointerConvert { dest, value }
-        | MirInstr::PointerBitcast { dest, value } => out.extend([dest, value]),
-        MirInstr::StoreToMem { dest, src } => out.extend([dest, src]),
-        MirInstr::UseVar { dest, .. } => out.push(dest),
-        MirInstr::DefVar { src, .. } => out.push(src),
-        MirInstr::UnOp {
-            dest, a, raises, ..
-        } => {
-            out.extend([dest, a]);
-            raise_edge_regs_mut(raises, &mut out);
-        }
-        MirInstr::BinOp {
-            dest, a, b, raises, ..
-        } => {
-            out.extend([dest, a, b]);
-            raise_edge_regs_mut(raises, &mut out);
-        }
-        MirInstr::Call {
-            dest,
-            raises,
-            args,
-            param_arg_regs,
-            result,
-            ..
-        } => {
-            out.push(dest);
-            raise_edge_regs_mut(raises, &mut out);
-            out.extend(result.iter_mut());
-            out.extend(args.iter_mut());
-            param_arg_regs_mut(param_arg_regs, &mut out);
-        }
-        MirInstr::CallIndirect {
-            dest,
-            callee,
-            raises,
-            args,
-            param_arg_regs,
-            ..
-        } => {
-            out.extend([dest, callee]);
-            raise_edge_regs_mut(raises, &mut out);
-            out.extend(args.iter_mut());
-            param_arg_regs_mut(param_arg_regs, &mut out);
-        }
-        MirInstr::MethodCall {
-            dest,
-            recv,
-            raises,
-            args,
-            param_arg_regs,
-            ..
-        } => {
-            out.extend([dest, recv]);
-            raise_edge_regs_mut(raises, &mut out);
-            out.extend(args.iter_mut());
-            param_arg_regs_mut(param_arg_regs, &mut out);
-        }
-        MirInstr::CallParam {
-            dest,
-            recv,
-            raises,
-            args,
-            param_arg_regs,
-            ..
-        } => {
-            out.push(dest);
-            out.extend(recv.as_mut());
-            raise_edge_regs_mut(raises, &mut out);
-            out.extend(args.iter_mut());
-            param_arg_regs_mut(param_arg_regs, &mut out);
-        }
-        MirInstr::PointerStorageTake {
-            dest,
-            pointer,
-            index,
-            ..
-        }
-        | MirInstr::PointerStorageDestroy {
-            dest,
-            pointer,
-            index,
-            ..
-        } => out.extend([dest, pointer, index]),
-        MirInstr::GetField { dest, base, .. } => out.extend([dest, base]),
-        MirInstr::Index {
-            dest,
-            base,
-            index,
-            call,
-            ..
-        } => {
-            out.extend([dest, base, index]);
-            if let Some(call) = call {
-                subscript_call_regs_mut(call, &mut out);
-            }
-        }
-        MirInstr::MultiIndex {
-            dest,
-            object,
-            args,
-            call,
-        } => {
-            out.extend([dest, object]);
-            for arg in args {
-                subscript_arg_regs_mut(arg, &mut out);
-            }
-            if let Some(call) = call {
-                subscript_call_regs_mut(call, &mut out);
-            }
-        }
-        MirInstr::MultiSet {
-            receiver,
-            args,
-            value,
-            call,
-            ..
-        } => {
-            out.extend([receiver, value]);
-            for arg in args {
-                subscript_arg_regs_mut(arg, &mut out);
-            }
-            subscript_call_regs_mut(call, &mut out);
-        }
-        MirInstr::Store { place: target, src } => {
-            place_regs_mut(target, &mut out);
-            out.push(src);
-        }
-        MirInstr::StoreRef {
-            place: target,
-            reference,
-        } => {
-            place_regs_mut(target, &mut out);
-            out.push(reference);
-        }
-        MirInstr::MakeTuple { dest, elems, .. }
-        | MirInstr::MakeSimd { dest, elems, .. }
-        | MirInstr::Pop {
-            dest,
-            operands: elems,
-            ..
-        }
-        | MirInstr::MakeArray { dest, elems }
-        | MirInstr::MakeRefPack { dest, elems }
-        | MirInstr::ConcatRefPack { dest, packs: elems }
-        | MirInstr::StructConcat {
-            dest,
-            structs: elems,
-        }
-        | MirInstr::MakeStruct {
-            dest,
-            fields: elems,
-        } => {
-            out.push(dest);
-            out.extend(elems.iter_mut());
-        }
-        MirInstr::CallLlvmIntrinsic { dest, args, .. }
-        | MirInstr::ExternalCall { dest, args, .. } => {
-            out.extend(dest.iter_mut());
-            out.extend(args.iter_mut());
-        }
-        MirInstr::Atomic {
-            dest,
-            reference,
-            operands,
-            ..
-        } => {
-            out.extend(dest.iter_mut());
-            out.extend(reference.iter_mut());
-            out.extend(operands.iter_mut());
-        }
-        MirInstr::MakeVariant { dest, value, .. } => out.extend([dest, value]),
-        MirInstr::VariantIs { dest, variant, .. }
-        | MirInstr::VariantTag { dest, variant }
-        | MirInstr::VariantGet { dest, variant, .. }
-        | MirInstr::VariantTake { dest, variant, .. }
-        | MirInstr::VariantCopy { dest, variant, .. } => out.extend([dest, variant]),
-        MirInstr::SimdCast { dest, value, .. } | MirInstr::SimdBitcast { dest, value, .. } => {
-            out.extend([dest, value]);
-        }
-        MirInstr::ArrayRepeat { .. }
-        | MirInstr::ArrayGet { .. }
-        | MirInstr::ArrayReplace { .. }
-        | MirInstr::ArrayGep { .. }
-        | MirInstr::StructExtract { .. } => out.extend(array_op_regs_mut(instruction)),
-        MirInstr::SimdShuffle {
-            dest, value, other, ..
-        } => {
-            out.extend([dest, value]);
-            out.extend(other.iter_mut());
-        }
-        MirInstr::Select { .. }
-        | MirInstr::SimdSelect { .. }
-        | MirInstr::SimdExtract { .. }
-        | MirInstr::SimdInsert { .. }
-        | MirInstr::SimdReduce { .. } => out.extend(select_and_lane_regs_mut(instruction)),
-        MirInstr::Drop { reg, .. } => out.push(reg),
-        MirInstr::DropPlace { place: target, .. }
-        | MirInstr::MarkInitialized { place: target }
-        | MirInstr::MarkDestroyed { place: target } => place_regs_mut(target, &mut out),
-    }
-    out
 }
 
 /// Every slot an instruction names, none of its regions' among them.
@@ -1269,25 +819,6 @@ pub fn renumber_slots(function: &mut MirFunction, renumber: &dyn Fn(VarId) -> Va
     }
 }
 
-/// Remove the `retired` slots from `function`, none of them a parameter nor
-/// still addressed: every slot above one moves down past it, and its name
-/// and type leave the tables.
-///
-/// A span naming a retired slot names no slot.
-///
-/// # Panics
-///
-/// In debug builds, when a retired slot is a parameter or still addressed.
-pub fn retire_slots(function: &mut MirFunction, retired: &BTreeSet<VarId>) {
-    debug_assert!(
-        retired
-            .iter()
-            .all(|&slot| slot as usize >= function.n_params),
-        "a parameter slot is never retired"
-    );
-    retire(function, retired);
-}
-
 /// The registers whose span or type `function` keeps though no value of
 /// MLIR's would carry it, each list ascending: see [`stray_registers`].
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1364,27 +895,14 @@ pub fn trim_registers(function: &mut MirFunction) {
     function.body = body;
 }
 
-/// Count only the registers `function` names.
-///
-/// It drops the types and spans of the registers it no longer defines
-/// ([`retire_unnamed_registers`]), then trims its count
-/// ([`trim_registers`]), as a function op's values are the ones its ops
-/// define: the next register made is one past the highest it names.
-pub fn settle_registers(function: &mut MirFunction) {
-    retire_unnamed_registers(function);
-    trim_registers(function);
-}
-
 /// Remove the parameter slots `retired`, none still addressed, from
-/// `function`, as [`retire_slots`] removes a local.
+/// `function`.
 ///
-/// A span naming one names no slot, and every slot above one moves down past it. A lowered body
-/// ([`MirFunction::is_lowered_only`]) has no slots: it loses each retired
-/// parameter's entry register instead, and the dead spill of each
-/// ([`crate::mir::erase_retired_spills`]). An entry register a direct call
-/// still passes for its callee's removed argument keeps its type: the
-/// call keeps that operand, with its register's type, for the elaborator
-/// to drop ([`crate::mir::with_removed_argument_forwards_erased`]).
+/// A span naming one names no slot, and every slot above one moves down
+/// past it. A lowered body ([`MirFunction::is_lowered_only`]) has no slots:
+/// it loses each retired parameter's entry register instead, and the dead
+/// spill of each ([`crate::mir::erase_retired_spills`]). An entry register
+/// an instruction still reads keeps its type.
 ///
 /// # Panics
 ///
@@ -1414,13 +932,6 @@ pub fn retire_parameters(function: &mut MirFunction, retired: &BTreeSet<VarId>) 
     } else {
         retire(function, retired);
     }
-}
-
-/// The slots `block` addresses, the regions it holds included.
-pub fn addressed_slots(block: &MirBlock) -> BTreeSet<VarId> {
-    let mut addressed = BTreeSet::new();
-    collect_block_slots(block, &mut addressed);
-    addressed
 }
 
 /// [`register_bound`] of `function` with `body` standing for its body,
@@ -1460,7 +971,7 @@ fn placed_operands(
     })
 }
 
-/// The renumbering [`retire_slots`] and [`retire_parameters`] share. A
+/// The renumbering of [`retire_parameters`] over a body in slot form. A
 /// span naming a retired slot names no slot.
 fn retire(function: &mut MirFunction, retired: &BTreeSet<VarId>) {
     for (_, origin) in function.spans.0.values_mut() {
@@ -1491,16 +1002,6 @@ fn retire(function: &mut MirFunction, retired: &BTreeSet<VarId>) {
         .map(|var| renumber(*var))
         .collect();
     function.n_vars -= retired.len();
-}
-
-/// Every slot one block names: its instructions', and its regions'.
-fn collect_block_slots(block: &MirBlock, addressed: &mut BTreeSet<VarId>) {
-    for instruction in &block.instrs {
-        addressed.extend(instruction_slots(instruction));
-        for inner in instruction_regions(instruction) {
-            collect_block_slots(inner, addressed);
-        }
-    }
 }
 
 /// [`capture_accesses`], mutably.
@@ -1917,29 +1418,6 @@ impl Const {
             }
             _ => None,
         }
-    }
-
-    /// The constant a chain of field projections selects out of a
-    /// struct-typed parameter value, read at `ty`, `None` unless every step
-    /// names a field of a closed struct value.
-    pub fn of_projected_parameter_value(
-        value: &CtValue,
-        projections: &[Proj],
-        ty: Option<&Ty>,
-    ) -> Option<Self> {
-        let value =
-            projections
-                .iter()
-                .try_fold(value, |value, projection| match (projection, value) {
-                    (Proj::Field(field), CtValue::Struct { fields, .. }) => fields
-                        .iter()
-                        .find(|(name, _)| name == field)
-                        .map(|(_, value)| value),
-                    _ => None,
-                })?;
-        (!projections.is_empty())
-            .then(|| Self::of_parameter_value(value, ty))
-            .flatten()
     }
 }
 
@@ -3127,7 +2605,7 @@ pub enum MirInstr {
     /// a copy naming none copies the payload's bits, which concrete MIR
     /// allows only for a payload whose copy runs no code. The elaborator
     /// writes a copy of storage whose copy runs code as a `variant.is`
-    /// switch over these ([`crate::mir::expand_by_type_copies`]).
+    /// switch over these ([`crate::mir::copy_storage_by_parts`]).
     VariantCopy {
         dest: Reg,
         variant: Reg,
@@ -3460,16 +2938,6 @@ impl MirInstr {
         }
     }
 
-    /// [`Self::fastmath`], mutably.
-    pub const fn fastmath_mut(&mut self) -> Option<&mut Const> {
-        match self {
-            Self::BinOp { fastmath, .. }
-            | Self::Pop { fastmath, .. }
-            | Self::SimdCast { fastmath, .. } => fastmath.as_mut(),
-            _ => None,
-        }
-    }
-
     /// The place a `deinit`-receiver call consumes in place, as upstream's
     /// call consumes a `DeinitMem` operand (`memConsume`): the storage its
     /// receiver operand, a `ref.make`, addresses (`addresses`). A `call`'s
@@ -3652,7 +3120,8 @@ impl MirInstr {
     /// before any instance judges it. These stay:
     /// - a copy (`var.use` in copy mode, `value.copy`): it may run
     ///   `__copyinit__`, which only an instance decides; a `value.copy` that
-    ///   is the identity is folded instead ([`Self::forwarded_operand`]);
+    ///   is the identity is folded instead (the dialects' fold of
+    ///   `mojito.value_copy`);
     /// - a move, forward, or place move: each ends a slot, and a
     ///   `value.move` may run `__moveinit__`;
     /// - an operator but a built-in one ([`crate::mir::core::effects`]
@@ -3784,187 +3253,6 @@ impl MirInstr {
             | Self::Atomic { .. }
             | Self::IsRunInComptimeInterpreter { .. }
             | Self::ExternalCall { .. } => false,
-        }
-    }
-
-    /// The operand this instruction's result always equals, when it folds to
-    /// one: MLIR's `fold` returning an operand, after which upstream's
-    /// `Canonicalizer` replaces the result's uses with it. `constant` gives
-    /// an operand's folded constant.
-    ///
-    /// A `value.copy`, or a `value.move` naming no constructor, folds when
-    /// its source and destination are typed alike by a type whose copy is
-    /// the identity ([`MirDeclarations::copy_is_identity`]): a one-register
-    /// value, or a register-passable trivial one, which upstream's parser
-    /// loads into an SSA value its copies and moves are. A widening copy changes its readers'
-    /// operand type, and a `rebind` is an assertion the elaborator judges
-    /// per instance.
-    ///
-    /// Over SIMD values held alike, `pop.simd.reduce` of one lane is that
-    /// lane, and `pop.cmp ne m, False` (or `eq m, True`) over `bool` lanes
-    /// is `m`, as `arith.cmpi` folds over `i1`: the shape of upstream's
-    /// `__bool__` of a comparison's mask.
-    ///
-    /// A `pop.select` of two equal cases, or on a constant condition, is
-    /// the case it picks, as `arith.select` folds, when the case is held as
-    /// the result is ([`mojito_types::types::held_alike`]).
-    ///
-    /// A `pointer.convert` to its operand's own type
-    /// ([`identity_conversion`]) is its operand, as MLIR folds a cast to
-    /// its operand's type, and so are a `simd.cast` to it and a
-    /// `simd.make` splatting one value of it, as `pop.cast` and
-    /// `pop.simd.splat` fold. An integer `binary add` with a zero operand,
-    /// or `binary sub` of zero, is the other operand, as `pop.add` and
-    /// `pop.sub` fold.
-    pub fn forwarded_operand(
-        &self,
-        constant: &dyn Fn(Reg) -> Option<Const>,
-        reg_types: &HashMap<u32, Ty>,
-        declarations: &MirDeclarations,
-    ) -> Option<Reg> {
-        let ty = |reg: &Reg| reg_types.get(&reg.0);
-        let operand = |reg: &Reg| fold::Operand::of(*reg, constant, reg_types);
-        match self {
-            Self::CopyValue { dest, value, .. }
-            | Self::MoveValue {
-                dest,
-                value,
-                constructor: None,
-            } => fold::copy_forwards(ty(value)?, ty(dest)?, declarations).then_some(*value),
-            Self::PointerConvert { dest, value } => {
-                fold::conversion_forwards(ty(value)?, ty(dest)?).then_some(*value)
-            }
-            Self::SimdReduce { dest, value, .. } => {
-                fold::reduction_forwards(ty(value)?, ty(dest)?).then_some(*value)
-            }
-            Self::Select {
-                dest,
-                condition,
-                on_true,
-                on_false,
-            } => {
-                let picks_first =
-                    on_true == on_false || fold::select_condition(&constant(*condition)?)?;
-                let case = if picks_first { *on_true } else { *on_false };
-                held_alike(ty(dest)?, ty(&case)?).then_some(case)
-            }
-            Self::SimdCast { dest, value, .. } => (ty(dest)? == ty(value)?).then_some(*value),
-            Self::MakeSimd { dest, elems, .. } => match elems.as_slice() {
-                [element] => (ty(dest)? == ty(element)?).then_some(*element),
-                _ => None,
-            },
-            Self::BinOp {
-                op,
-                dest,
-                a,
-                b,
-                resolved: None,
-                raises: None,
-                ..
-            } => fold::binary_operand(*op, &operand(a)?, &operand(b)?, ty(dest)?).map(|side| {
-                match side {
-                    fold::Side::Left => *a,
-                    fold::Side::Right => *b,
-                }
-            }),
-            _ => None,
-        }
-    }
-
-    /// The constant this instruction's one result always equals when its
-    /// operands hold the constants `constant` gives: MLIR's `fold` returning
-    /// an attribute, which upstream's `SCCP` asks.
-    ///
-    /// Only a built-in operator, a literal materialization to `Int`, `UInt`,
-    /// `Float64`, or a one-lane SIMD type, a `simd.make` with one element
-    /// (upstream's `pop.simd.splat`) or one element per lane, each a lane
-    /// scalar of its dtype, a built-in scalar conversion
-    /// ([`Self::ScalarCast`], upstream's inlined `pop.cast`), a `SIMD`'s
-    /// `struct.create` from its storage and `field.get` of it (upstream's
-    /// `kgen.struct` folds), a constant `Bool`'s `_mlir_value`, its one
-    /// `bool` lane, and a forwarded copy fold, and only over values
-    /// whose constant kind is the one their register's type names. A
-    /// materialization folds to the lane the VM materializes (`CtValue::materialize_as`), a `UInt` or SIMD one to a
-    /// `Const::Value`.
-    /// A `binary`, `unary`, `simd.cast`, or `simd.make` over constant lanes
-    /// folds by the evaluator the core table names for it, which the VM
-    /// runs too ([`mojito_types::mlir::binary_lane`],
-    /// [`mojito_types::mlir::unary_lane`], [`mojito_types::mlir::cast_lane`],
-    /// [`mojito_types::mlir::splat_lane`]), so where the evaluator computes
-    /// no lane (a zero integer divisor, an operator the lanes do not take,
-    /// an element of another dtype) nothing folds and the run-time
-    /// operation stays. An operator over two
-    /// numeric literals is the literal parameter expression it stands for
-    /// (`#pop<int_literal_bin>`), which the parameter folder computes. A
-    /// scalar conversion folds by the VM's own rule
-    /// (`CtValue::folded_conversion`), but for a float converted to `Int` or
-    /// `UInt` out of range or not finite.
-    pub fn folded_constant(
-        &self,
-        constant: impl Fn(Reg) -> Option<Const>,
-        reg_types: &HashMap<u32, Ty>,
-        declarations: &MirDeclarations,
-    ) -> Option<Const> {
-        let ty = |reg: &Reg| reg_types.get(&reg.0);
-        let operand = |reg: &Reg| fold::Operand::of(*reg, &constant, reg_types);
-        match self {
-            Self::BinOp {
-                op,
-                dest,
-                a,
-                b,
-                resolved: None,
-                raises: None,
-                ..
-            } => (a == b)
-                .then(|| fold::self_comparison(*op, ty(a)?, ty(dest)?))
-                .flatten()
-                .or_else(|| fold::binary(*op, &operand(a)?, &operand(b)?, ty(dest)?)),
-            Self::UnOp {
-                op,
-                dest,
-                a,
-                raises: None,
-            } => fold::unary(*op, &operand(a)?, ty(dest)?),
-            Self::MaterializeLiteral {
-                dest,
-                value,
-                target,
-            } => fold::literal_materialize(&operand(value)?, target, ty(dest)?),
-            Self::MakeSimd {
-                dest,
-                dtype: SimdDtype::Known(dtype),
-                width: SimdWidth::Known(width),
-                elems,
-            } => fold::simd_make((*dtype, *width), elems.iter().map(operand), ty(dest)?),
-            Self::CopyValue { dest, value, .. } => {
-                fold::copy(&operand(value)?, ty(dest)?, declarations)
-            }
-            Self::ScalarCast {
-                dest,
-                value,
-                target,
-            } => fold::scalar_cast(&operand(value)?, *target, ty(dest)?),
-            Self::MakeStruct { dest, fields } => {
-                fold::struct_create(fields.iter().map(operand), ty(dest)?, declarations)
-            }
-            Self::GetField { dest, base, field } => {
-                fold::field_get(&operand(base)?, field, ty(dest)?, declarations)
-            }
-            Self::ArrayGet { dest, array, index } => {
-                fold::array_get(&operand(array)?, index, ty(dest)?, declarations)
-            }
-            Self::MakeArray { dest, elems } => {
-                fold::array_create(elems.iter().map(operand), ty(dest)?, declarations)
-            }
-            Self::SimdCast {
-                dest,
-                value,
-                dtype: SimdDtype::Known(dtype),
-                width: SimdWidth::Known(1),
-                fastmath: _,
-            } => fold::simd_cast(&operand(value)?, *dtype, ty(dest)?),
-            _ => None,
         }
     }
 }
@@ -4442,11 +3730,6 @@ impl OpBuilder {
         self.loc.clone_from(&op.loc);
     }
 
-    /// Build the next instructions at `loc`.
-    pub fn at_loc(&mut self, loc: Option<MirLoc>) {
-        self.loc = loc;
-    }
-
     /// Append `instr` at the builder's location.
     pub fn push(&mut self, instr: MirInstr) {
         self.ops.push(MirOp::located(instr, self.loc.as_ref()));
@@ -4798,13 +4081,11 @@ fn region_counts(block: &MirBlock) -> (usize, usize) {
 #[derive(Debug, Clone, Default)]
 pub struct SpanTable(pub HashMap<u32 /*reg*/, (SourceSpan, Option<VarId>)>);
 
-/// [`loop_breaks_mut`] (or, when `resume`, [`loop_continues_mut`]) over
-/// `blocks`, which sit inside the loops labeled `nested` (innermost last)
-/// between them and the loop labeled `label`.
+/// [`loop_breaks_mut`] over `block`, which sits inside the loops labeled
+/// `nested` (innermost last) between it and the loop labeled `label`.
 fn exits_in(
     block: &mut MirBlock,
     label: Option<LoopLabel>,
-    resume: bool,
     nested: &mut Vec<Option<LoopLabel>>,
     site: BreakSite,
     visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
@@ -4819,24 +4100,16 @@ fn exits_in(
         };
         nested.extend(inner);
         for region in instruction_regions_mut(instruction) {
-            exits_in(region, label, resume, nested, site, visit);
+            exits_in(region, label, nested, site, visit);
         }
         if inner.is_some() {
             nested.pop();
         }
     }
-    let exit = match &mut block.term {
-        MirTerm::Break {
-            label: named,
-            values,
-        } if !resume => Some((named, values)),
-        MirTerm::Continue {
-            label: named,
-            values,
-        } if resume => Some((named, values)),
-        _ => None,
-    };
-    if let Some((named, values)) = exit
+    if let MirTerm::Break {
+        label: named,
+        values,
+    } = &mut block.term
         && match named {
             None => nested.is_empty(),
             Some(_) => !nested.contains(named) && *named == label,
@@ -4957,61 +4230,6 @@ fn region_op_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
     }
 }
 
-/// [`match_nexts_mut`] (or, unless `resume`, [`match_completes_mut`]) over
-/// `blocks`, which sit at `site` in the case.
-fn case_exits_in(
-    block: &mut MirBlock,
-    resume: bool,
-    site: BreakSite,
-    visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
-) {
-    for instruction in &mut block.instrs {
-        let site = BreakSite {
-            in_try_part: site.in_try_part || matches!(&mut **instruction, MirInstr::Try { .. }),
-        };
-        match &mut **instruction {
-            MirInstr::Match { orelse, .. } => case_exits_in(orelse, resume, site, visit),
-            _ => {
-                for region in instruction_regions_mut(instruction) {
-                    case_exits_in(region, resume, site, visit);
-                }
-            }
-        }
-    }
-    match &mut block.term {
-        MirTerm::MatchNext(values) if resume => visit(values, site),
-        MirTerm::MatchComplete(values) if !resume => visit(values, site),
-        _ => {}
-    }
-}
-
-/// [`comptime_for_breaks_mut`] (or, when `resume`,
-/// [`comptime_for_continues_mut`]) over `blocks`, which sit at `site` in
-/// the body; a nested `comptime for` captures its own.
-fn comptime_exits_in(
-    block: &mut MirBlock,
-    resume: bool,
-    site: BreakSite,
-    visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
-) {
-    for instruction in &mut block.instrs {
-        if matches!(&mut **instruction, MirInstr::ComptimeFor { .. }) {
-            continue;
-        }
-        let site = BreakSite {
-            in_try_part: site.in_try_part || matches!(&mut **instruction, MirInstr::Try { .. }),
-        };
-        for region in instruction_regions_mut(instruction) {
-            comptime_exits_in(region, resume, site, visit);
-        }
-    }
-    match &mut block.term {
-        MirTerm::ComptimeContinue(values) if resume => visit(values, site),
-        MirTerm::ComptimeBreak(values) if !resume => visit(values, site),
-        _ => {}
-    }
-}
-
 /// Remove each operand `erased` holds of from the lifetime markers of
 /// `block` and its regions, and each marker the removal leaves naming none.
 ///
@@ -5019,13 +4237,6 @@ fn comptime_exits_in(
 /// marker that named none already stays for `canonicalize`.
 pub fn erase_lifetime_markers(block: &mut MirBlock, erased: &dyn Fn(Reg) -> bool) {
     edit_lifetime_markers(block, erased, true);
-}
-
-/// Remove each operand `erased` holds of from the lifetime markers of
-/// `block` and its regions, erasing no marker: upstream's `eraseOperands`,
-/// as its `Mem2Reg` leaves a marker naming none for `canonicalize`.
-pub fn remove_lifetime_operands(block: &mut MirBlock, erased: &dyn Fn(Reg) -> bool) {
-    edit_lifetime_markers(block, erased, false);
 }
 
 /// The allocations a lifetime marker names, upstream's
@@ -5046,6 +4257,290 @@ pub fn holds_allocation(block: &MirBlock) -> bool {
                 .into_iter()
                 .any(holds_allocation)
     })
+}
+
+/// Every register an instruction defines or reads, mutably.
+///
+/// The registers of its places and subscript arguments are included, and
+/// none of a region's blocks, which the caller walks itself.
+/// Renumbering a copied block rewrites them all.
+fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
+    let mut out = Vec::new();
+    match instruction {
+        MirInstr::EstablishLoans { loans, marker, .. } => {
+            places_regs_mut(loans.iter_mut().map(|loan| &mut loan.place), &mut out);
+            out.push(marker);
+        }
+        MirInstr::InvalidateInteriors { marker, .. } => out.push(marker),
+        MirInstr::MakeRef { dest, place }
+        | MirInstr::MovePlace { dest, place }
+        | MirInstr::LoadPlace { dest, place } => {
+            out.push(dest);
+            place_regs_mut(place, &mut out);
+        }
+        MirInstr::ReadRef { dest, reference }
+        | MirInstr::LoadIndirect {
+            dest,
+            pack: reference,
+        } => out.extend([dest, reference]),
+        MirInstr::CopyValue { dest, value, .. }
+        | MirInstr::MoveValue { dest, value, .. }
+        | MirInstr::Rebind { dest, value } => {
+            out.extend([dest, value]);
+        }
+        MirInstr::WriteRef { reference, value } => out.extend([reference, value]),
+        MirInstr::StackAllocation { dest, .. } => out.push(dest),
+        MirInstr::StackAllocLifetimeStart { values }
+        | MirInstr::StackAllocLifetimeEnd { values } => out.extend(values),
+        MirInstr::StructGep {
+            dest,
+            container: pointer,
+            ..
+        }
+        | MirInstr::PopLoad { dest, pointer }
+        | MirInstr::VariantBitcast {
+            dest,
+            variant: pointer,
+            ..
+        }
+        | MirInstr::VariantDiscrGep {
+            dest,
+            variant: pointer,
+        } => out.extend([dest, pointer]),
+        MirInstr::PopStore { value, pointer } => out.extend([value, pointer]),
+        MirInstr::MakeClosure {
+            dest,
+            captures,
+            captured,
+            ..
+        } => {
+            out.push(dest);
+            places_regs_mut(
+                captures.iter_mut().map(|capture| &mut capture.place),
+                &mut out,
+            );
+            out.extend(captured.iter_mut());
+        }
+        MirInstr::KeepAlive { .. }
+        | MirInstr::DeclareVar { .. }
+        | MirInstr::DropVar { .. }
+        | MirInstr::ConsumeVar { .. }
+        | MirInstr::Unsupported(_)
+        | MirInstr::ComptimeAssert { .. } => {}
+        MirInstr::If { .. }
+        | MirInstr::Match { .. }
+        | MirInstr::Try { .. }
+        | MirInstr::ComptimeIf { .. }
+        | MirInstr::Loop { .. }
+        | MirInstr::ComptimeFor { .. } => out.extend(region_op_regs_mut(instruction)),
+        MirInstr::Const { dest, .. }
+        | MirInstr::GlobalConstant { dest, .. }
+        | MirInstr::IsRunInComptimeInterpreter { dest }
+        | MirInstr::SourceLoc { dest, .. } => out.push(dest),
+        MirInstr::MaterializeLiteral { dest, value, .. }
+        | MirInstr::ScalarCast { dest, value, .. }
+        | MirInstr::BuiltinCast { dest, value }
+        | MirInstr::PointerConvert { dest, value }
+        | MirInstr::PointerBitcast { dest, value } => out.extend([dest, value]),
+        MirInstr::StoreToMem { dest, src } => out.extend([dest, src]),
+        MirInstr::UseVar { dest, .. } => out.push(dest),
+        MirInstr::DefVar { src, .. } => out.push(src),
+        MirInstr::UnOp {
+            dest, a, raises, ..
+        } => {
+            out.extend([dest, a]);
+            raise_edge_regs_mut(raises, &mut out);
+        }
+        MirInstr::BinOp {
+            dest, a, b, raises, ..
+        } => {
+            out.extend([dest, a, b]);
+            raise_edge_regs_mut(raises, &mut out);
+        }
+        MirInstr::Call {
+            dest,
+            raises,
+            args,
+            param_arg_regs,
+            result,
+            ..
+        } => {
+            out.push(dest);
+            raise_edge_regs_mut(raises, &mut out);
+            out.extend(result.iter_mut());
+            out.extend(args.iter_mut());
+            param_arg_regs_mut(param_arg_regs, &mut out);
+        }
+        MirInstr::CallIndirect {
+            dest,
+            callee,
+            raises,
+            args,
+            param_arg_regs,
+            ..
+        } => {
+            out.extend([dest, callee]);
+            raise_edge_regs_mut(raises, &mut out);
+            out.extend(args.iter_mut());
+            param_arg_regs_mut(param_arg_regs, &mut out);
+        }
+        MirInstr::MethodCall {
+            dest,
+            recv,
+            raises,
+            args,
+            param_arg_regs,
+            ..
+        } => {
+            out.extend([dest, recv]);
+            raise_edge_regs_mut(raises, &mut out);
+            out.extend(args.iter_mut());
+            param_arg_regs_mut(param_arg_regs, &mut out);
+        }
+        MirInstr::CallParam {
+            dest,
+            recv,
+            raises,
+            args,
+            param_arg_regs,
+            ..
+        } => {
+            out.push(dest);
+            out.extend(recv.as_mut());
+            raise_edge_regs_mut(raises, &mut out);
+            out.extend(args.iter_mut());
+            param_arg_regs_mut(param_arg_regs, &mut out);
+        }
+        MirInstr::PointerStorageTake {
+            dest,
+            pointer,
+            index,
+            ..
+        }
+        | MirInstr::PointerStorageDestroy {
+            dest,
+            pointer,
+            index,
+            ..
+        } => out.extend([dest, pointer, index]),
+        MirInstr::GetField { dest, base, .. } => out.extend([dest, base]),
+        MirInstr::Index {
+            dest,
+            base,
+            index,
+            call,
+            ..
+        } => {
+            out.extend([dest, base, index]);
+            if let Some(call) = call {
+                subscript_call_regs_mut(call, &mut out);
+            }
+        }
+        MirInstr::MultiIndex {
+            dest,
+            object,
+            args,
+            call,
+        } => {
+            out.extend([dest, object]);
+            for arg in args {
+                subscript_arg_regs_mut(arg, &mut out);
+            }
+            if let Some(call) = call {
+                subscript_call_regs_mut(call, &mut out);
+            }
+        }
+        MirInstr::MultiSet {
+            receiver,
+            args,
+            value,
+            call,
+            ..
+        } => {
+            out.extend([receiver, value]);
+            for arg in args {
+                subscript_arg_regs_mut(arg, &mut out);
+            }
+            subscript_call_regs_mut(call, &mut out);
+        }
+        MirInstr::Store { place: target, src } => {
+            place_regs_mut(target, &mut out);
+            out.push(src);
+        }
+        MirInstr::StoreRef {
+            place: target,
+            reference,
+        } => {
+            place_regs_mut(target, &mut out);
+            out.push(reference);
+        }
+        MirInstr::MakeTuple { dest, elems, .. }
+        | MirInstr::MakeSimd { dest, elems, .. }
+        | MirInstr::Pop {
+            dest,
+            operands: elems,
+            ..
+        }
+        | MirInstr::MakeArray { dest, elems }
+        | MirInstr::MakeRefPack { dest, elems }
+        | MirInstr::ConcatRefPack { dest, packs: elems }
+        | MirInstr::StructConcat {
+            dest,
+            structs: elems,
+        }
+        | MirInstr::MakeStruct {
+            dest,
+            fields: elems,
+        } => {
+            out.push(dest);
+            out.extend(elems.iter_mut());
+        }
+        MirInstr::CallLlvmIntrinsic { dest, args, .. }
+        | MirInstr::ExternalCall { dest, args, .. } => {
+            out.extend(dest.iter_mut());
+            out.extend(args.iter_mut());
+        }
+        MirInstr::Atomic {
+            dest,
+            reference,
+            operands,
+            ..
+        } => {
+            out.extend(dest.iter_mut());
+            out.extend(reference.iter_mut());
+            out.extend(operands.iter_mut());
+        }
+        MirInstr::MakeVariant { dest, value, .. } => out.extend([dest, value]),
+        MirInstr::VariantIs { dest, variant, .. }
+        | MirInstr::VariantTag { dest, variant }
+        | MirInstr::VariantGet { dest, variant, .. }
+        | MirInstr::VariantTake { dest, variant, .. }
+        | MirInstr::VariantCopy { dest, variant, .. } => out.extend([dest, variant]),
+        MirInstr::SimdCast { dest, value, .. } | MirInstr::SimdBitcast { dest, value, .. } => {
+            out.extend([dest, value]);
+        }
+        MirInstr::ArrayRepeat { .. }
+        | MirInstr::ArrayGet { .. }
+        | MirInstr::ArrayReplace { .. }
+        | MirInstr::ArrayGep { .. }
+        | MirInstr::StructExtract { .. } => out.extend(array_op_regs_mut(instruction)),
+        MirInstr::SimdShuffle {
+            dest, value, other, ..
+        } => {
+            out.extend([dest, value]);
+            out.extend(other.iter_mut());
+        }
+        MirInstr::Select { .. }
+        | MirInstr::SimdSelect { .. }
+        | MirInstr::SimdExtract { .. }
+        | MirInstr::SimdInsert { .. }
+        | MirInstr::SimdReduce { .. } => out.extend(select_and_lane_regs_mut(instruction)),
+        MirInstr::Drop { reg, .. } => out.push(reg),
+        MirInstr::DropPlace { place: target, .. }
+        | MirInstr::MarkInitialized { place: target }
+        | MirInstr::MarkDestroyed { place: target } => place_regs_mut(target, &mut out),
+    }
+    out
 }
 
 /// How many times a body reads each of its `n_regs` registers, as
@@ -5184,44 +4679,6 @@ mod tests {
         assert!(rebind.would_be_trivially_dead(&HashMap::new()));
     }
 
-    #[test]
-    fn forwarded_operand_folds_only_an_identity_copy() {
-        let lane = |width| mojito_types::types::canonical_simd_ty(Dtype::Int32, width);
-        let param = Ty::new(TyKind::Param {
-            binder: mojito_types::param_expr::ParamRef::unbound("T"),
-            bounds: Vec::new(),
-            callable_bound: None,
-            trait_param: None,
-        });
-        let folds = |source: Ty, dest: Ty| {
-            let reg_types = HashMap::from([(0, source), (1, dest)]);
-            MirInstr::CopyValue {
-                dest: Reg(1),
-                value: Reg(0),
-                constructor: None,
-            }
-            .forwarded_operand(&|_| None, &reg_types, &string_literal_declarations())
-        };
-        assert_eq!(folds(Ty::int(), Ty::int()), Some(Reg(0)));
-        assert_eq!(folds(lane(1), lane(1)), Some(Reg(0)));
-        assert_eq!(folds(param.clone(), param), None);
-        let string = Ty::new(TyKind::Struct(SymbolRef::new("String"), Vec::new()));
-        assert_eq!(folds(string.clone(), string), None);
-        assert_eq!(folds(lane(4), lane(4)), Some(Reg(0)));
-        let literal = Ty::string_literal_of("s");
-        assert_eq!(folds(literal.clone(), literal), Some(Reg(0)));
-        assert_eq!(folds(Ty::int_literal_of(&0.into()), Ty::int()), None);
-        let reg_types = HashMap::from([(0, Ty::int()), (1, Ty::int())]);
-        let rebind = MirInstr::Rebind {
-            dest: Reg(1),
-            value: Reg(0),
-        };
-        assert_eq!(
-            rebind.forwarded_operand(&|_| None, &reg_types, &MirDeclarations::default()),
-            None
-        );
-    }
-
     /// A `def(Int) -> Int` value in `environment`, its one parameter
     /// named `name`.
     fn int_function(environment: mojito_types::origin::CallableEnvironment, name: &str) -> Ty {
@@ -5255,35 +4712,6 @@ mod tests {
         ] {
             assert!(!declarations.copy_is_identity(&int_function(environment, "v")));
         }
-    }
-
-    #[test]
-    fn select_folds_a_function_value_named_apart_from_its_result() {
-        use mojito_types::origin::CallableEnvironment;
-        let fold = |case: Ty| {
-            let reg_types = HashMap::from([
-                (0, Ty::bool()),
-                (1, case.clone()),
-                (2, case),
-                (3, int_function(CallableEnvironment::Thin, "arg0")),
-            ]);
-            MirInstr::Select {
-                dest: Reg(3),
-                condition: Reg(0),
-                on_true: Reg(1),
-                on_false: Reg(2),
-            }
-            .forwarded_operand(
-                &|_| Some(Const::Bool(true)),
-                &reg_types,
-                &MirDeclarations::default(),
-            )
-        };
-        assert_eq!(
-            fold(int_function(CallableEnvironment::Thin, "v")),
-            Some(Reg(1))
-        );
-        assert_eq!(fold(int_function(CallableEnvironment::Default, "v")), None);
     }
 
     #[test]
@@ -5663,895 +5091,6 @@ mod tests {
         assert!(!declarations.register_passable(&applied("Tup", vec![Ty::int(), string()])));
         assert!(
             declarations.register_passable(&applied("Opt", vec![applied("Tup", vec![Ty::int()])]))
-        );
-    }
-
-    fn fold_binary(
-        op: InfixOp,
-        a: Const,
-        b: Const,
-        operand: TyKind,
-        dest: TyKind,
-    ) -> Option<Const> {
-        let reg_types = HashMap::from([
-            (0, Ty::new(operand.clone())),
-            (1, Ty::new(operand)),
-            (2, Ty::new(dest)),
-        ]);
-        let operands = [a, b];
-        MirInstr::BinOp {
-            op,
-            dest: Reg(2),
-            a: Reg(0),
-            b: Reg(1),
-            resolved: None,
-            raises: None,
-            refined_bound: None,
-            fastmath: None,
-        }
-        .folded_constant(
-            |reg| operands.get(reg.0 as usize).cloned(),
-            &reg_types,
-            &MirDeclarations::default(),
-        )
-    }
-
-    /// Declarations holding the library's `StringLiteral`, a field-less
-    /// `TrivialRegisterPassable` struct.
-    fn string_literal_declarations() -> MirDeclarations {
-        MirDeclarations {
-            structs: vec![MirStructDeclaration {
-                name: LangItem::StringLiteral.linked().into(),
-                module: String::new(),
-                fields: Vec::new(),
-                param_decls: Vec::new(),
-                explicit_destructors: HashMap::new(),
-                provided_defaults: Vec::new(),
-                explicit_destroy: None,
-                conformances: Vec::new(),
-                declared: vec![mojito_checked::checked::StructConformance {
-                    trait_name: "TrivialRegisterPassable".into(),
-                    conditions: vec![GenericConstraint::Bool(true)],
-                }],
-                register_passable: true,
-                transparent_wrapper: false,
-                associated_types: Vec::new(),
-                parameterized_associated_types: Vec::new(),
-                associated_values: Vec::new(),
-                parameterized_associated_values: Vec::new(),
-                witness_tables: Vec::new(),
-                members: Vec::new(),
-            }],
-            ..MirDeclarations::default()
-        }
-    }
-
-    fn int_literal(value: i64) -> Const {
-        Const::IntLiteral(mojito_common::literal::IntLiteral::from(value))
-    }
-
-    #[test]
-    fn folded_constant_folds_only_what_the_vm_computes_alike() {
-        use mojito_common::literal::IntLiteral;
-        let none = MirDeclarations::default();
-        let ty = |kind| Ty::new(kind);
-        let binary = fold_binary;
-        let literal = int_literal;
-        assert!(matches!(
-            binary(InfixOp::Add, literal(2), literal(3), mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(mojito_types::ct::CtValue::PopIntLiteral(0.into()))).kind().clone(), mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(mojito_types::ct::CtValue::PopIntLiteral(0.into()))).kind().clone()),
-            Some(Const::IntLiteral(value)) if value == IntLiteral::from(5i64)
-        ));
-        assert!(matches!(
-            binary(
-                InfixOp::Lt,
-                literal(1),
-                literal(2),
-                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
-                    mojito_types::ct::CtValue::PopIntLiteral(0.into())
-                ))
-                .kind()
-                .clone(),
-                Ty::bool().kind().clone()
-            ),
-            Some(Const::Bool(true))
-        ));
-        assert!(matches!(
-            binary(
-                InfixOp::Add,
-                Const::Int(i64::MAX),
-                Const::Int(1),
-                Ty::int().kind().clone(),
-                Ty::int().kind().clone()
-            ),
-            Some(Const::Int(i64::MIN))
-        ));
-        assert!(matches!(
-            binary(
-                InfixOp::Div,
-                Const::Int(-7),
-                Const::Int(2),
-                Ty::int().kind().clone(),
-                Ty::int().kind().clone()
-            ),
-            Some(Const::Int(-3))
-        ));
-        for (op, a, b) in [
-            (InfixOp::FloorDiv, Const::Int(7), Const::Int(0)),
-            (InfixOp::Mod, Const::Int(7), Const::Int(0)),
-            (InfixOp::Div, Const::Int(7), Const::Int(0)),
-            (InfixOp::Pow, Const::Int(2), Const::Int(3)),
-        ] {
-            assert!(binary(op, a, b, Ty::int().kind().clone(), Ty::int().kind().clone()).is_none());
-        }
-        // A shift masks its amount to the lane width, as the VM's does.
-        assert!(matches!(
-            binary(
-                InfixOp::Shl,
-                Const::Int(1),
-                Const::Int(64),
-                Ty::int().kind().clone(),
-                Ty::int().kind().clone()
-            ),
-            Some(Const::Int(1))
-        ));
-        assert!(
-            binary(
-                InfixOp::Add,
-                Const::Int(1),
-                Const::Int(2),
-                Ty::uint().kind().clone(),
-                Ty::uint().kind().clone()
-            )
-            .is_none()
-        );
-        assert!(matches!(
-            binary(
-                InfixOp::BitAnd,
-                Const::Bool(true),
-                Const::Bool(false),
-                Ty::bool().kind().clone(),
-                Ty::bool().kind().clone()
-            ),
-            Some(Const::Bool(false))
-        ));
-        // An ordered float comparison over NaN is `False`, as the VM's
-        // `pop.cmp` computes it.
-        let nan = Const::Float(f64::NAN);
-        assert!(matches!(
-            binary(
-                InfixOp::Lt,
-                nan.clone(),
-                nan,
-                Ty::float64().kind().clone(),
-                Ty::bool().kind().clone()
-            ),
-            Some(Const::Bool(false))
-        ));
-        let param = Const::Param(
-            ParamContext::new()
-                .constant(CtValue::Int(1))
-                .expect("a closed Int is a parameter expression"),
-        );
-        assert!(
-            binary(
-                InfixOp::Add,
-                param.clone(),
-                param,
-                Ty::int().kind().clone(),
-                Ty::int().kind().clone()
-            )
-            .is_none()
-        );
-
-        let reg_types = HashMap::from([
-            (0, ty(Ty::int().kind().clone())),
-            (1, ty(Ty::int().kind().clone())),
-            (2, ty(Ty::int().kind().clone())),
-        ]);
-        let ones = |_: Reg| Some(Const::Int(1));
-        let raising = MirInstr::BinOp {
-            op: InfixOp::Add,
-            dest: Reg(2),
-            a: Reg(0),
-            b: Reg(1),
-            resolved: None,
-            raises: Some(Raises {
-                ty: ty(Ty::int().kind().clone()),
-                flag: Reg(3),
-                error: ErrorSlot::Var(0),
-            }),
-            refined_bound: None,
-            fastmath: None,
-        };
-        assert!(raising.folded_constant(ones, &reg_types, &none).is_none());
-        let dunder = MirInstr::BinOp {
-            op: InfixOp::Add,
-            dest: Reg(2),
-            a: Reg(0),
-            b: Reg(1),
-            resolved: Some(SymbolRef::new("Int.__add__")),
-            raises: None,
-            refined_bound: None,
-            fastmath: None,
-        };
-        assert!(dunder.folded_constant(ones, &reg_types, &none).is_none());
-    }
-
-    #[test]
-    fn folded_constant_reads_a_storage_register_as_its_vector() {
-        use mojito_types::ct::CtLane;
-        let storage = |dtype| mojito_types::types::kgen_simd_ty(dtype, 1).kind().clone();
-        assert!(matches!(
-            fold_binary(
-                InfixOp::Add,
-                Const::Int(2),
-                Const::Int(3),
-                storage(Dtype::Int),
-                storage(Dtype::Int)
-            ),
-            Some(Const::Int(5))
-        ));
-        assert!(matches!(
-            fold_binary(
-                InfixOp::Lt,
-                Const::Int(2),
-                Const::Int(3),
-                storage(Dtype::Int),
-                storage(Dtype::Bool)
-            ),
-            Some(Const::Value(CtValue::Simd { dtype: Dtype::Bool, lanes }))
-                if lanes == [CtLane::Bool(true)]
-        ));
-        // A `SIMD` created from a constant storage is that constant, and a
-        // constant `SIMD`'s storage its value at the storage type.
-        let int32 = mojito_types::types::canonical_simd_ty(Dtype::Int32, 1);
-        let reg_types = HashMap::from([(0, mojito_types::types::storage_ty(&int32)), (1, int32)]);
-        let eleven = || {
-            Some(Const::Value(CtValue::Simd {
-                dtype: Dtype::Int32,
-                lanes: vec![CtLane::Int(11)],
-            }))
-        };
-        let none = MirDeclarations::default();
-        let is_eleven = |folded: Option<Const>| {
-            matches!(folded, Some(Const::Value(CtValue::Simd { dtype: Dtype::Int32, lanes }))
-                if lanes == [CtLane::Int(11)])
-        };
-        let create = MirInstr::MakeStruct {
-            dest: Reg(1),
-            fields: vec![Reg(0)],
-        };
-        assert!(is_eleven(create.folded_constant(
-            |_| eleven(),
-            &reg_types,
-            &none
-        )));
-        let extract = MirInstr::GetField {
-            dest: Reg(0),
-            base: Reg(1),
-            field: mojito_types::ct::MLIR_VALUE_FIELD.to_string(),
-        };
-        assert!(is_eleven(extract.folded_constant(
-            |_| eleven(),
-            &reg_types,
-            &none
-        )));
-    }
-
-    #[test]
-    fn folded_constant_materializes_only_what_the_vm_computes_alike() {
-        use mojito_common::literal::IntLiteral;
-        use mojito_types::ct::CtLane;
-        let none = MirDeclarations::default();
-        let ty = |kind| Ty::new(kind);
-        let literal = int_literal;
-        let materialize = |target: TyKind| {
-            let reg_types = HashMap::from([
-                (
-                    0,
-                    ty(
-                        mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
-                            mojito_types::ct::CtValue::PopIntLiteral(0.into()),
-                        ))
-                        .kind()
-                        .clone(),
-                    ),
-                ),
-                (1, ty(target.clone())),
-            ]);
-            MirInstr::MaterializeLiteral {
-                dest: Reg(1),
-                value: Reg(0),
-                target: ty(target),
-            }
-            .folded_constant(
-                |_| {
-                    Some(Const::IntLiteral(
-                        IntLiteral::from(1i64).shl(&IntLiteral::from(63i64))?,
-                    ))
-                },
-                &reg_types,
-                &none,
-            )
-        };
-        // A literal converts at a `!kgen.simd` storage only, as
-        // `#pop.int_literal_convert` is typed.
-        let storage = mojito_types::types::storage_ty;
-        assert!(matches!(
-            materialize(storage(&Ty::int()).kind().clone()),
-            Some(Const::Int(i64::MIN))
-        ));
-        assert!(matches!(
-            materialize(storage(&Ty::uint()).kind().clone()),
-            Some(Const::Value(CtValue::UInt(value))) if value == 1 << 63
-        ));
-        assert!(materialize(Ty::int().kind().clone()).is_none());
-
-        let lane = |dtype| mojito_types::types::kgen_simd_ty(dtype, 1);
-        let materialize_into = |literal: Const, source: TyKind, target: Ty| {
-            let reg_types = HashMap::from([(0, ty(source)), (1, target.clone())]);
-            MirInstr::MaterializeLiteral {
-                dest: Reg(1),
-                value: Reg(0),
-                target,
-            }
-            .folded_constant(|_| Some(literal.clone()), &reg_types, &none)
-        };
-        let simd = |dtype, lane| {
-            Const::Value(CtValue::Simd {
-                dtype,
-                lanes: vec![lane],
-            })
-        };
-        let into_lane = |value: i64, dtype| {
-            materialize_into(
-                literal(value),
-                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
-                    mojito_types::ct::CtValue::PopIntLiteral(0.into()),
-                ))
-                .kind()
-                .clone(),
-                lane(dtype),
-            )
-        };
-        assert!(matches!(
-            (into_lane(250, Dtype::UInt8), simd(Dtype::UInt8, CtLane::Int(250))),
-            (Some(Const::Value(a)), Const::Value(b)) if a == b
-        ));
-        assert!(matches!(
-            (into_lane(300, Dtype::UInt8), simd(Dtype::UInt8, CtLane::Int(44))),
-            (Some(Const::Value(a)), Const::Value(b)) if a == b
-        ));
-        assert!(matches!(
-            materialize_into(
-                literal(-1),
-                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
-                    mojito_types::ct::CtValue::PopIntLiteral(0.into())
-                ))
-                .kind()
-                .clone(),
-                storage(&Ty::uint())
-            ),
-            Some(Const::Value(CtValue::UInt(u64::MAX)))
-        ));
-        let tenth =
-            mojito_common::literal::FloatLiteral::parse_decimal("0.1").expect("decimal literal");
-        assert!(matches!(
-            materialize_into(
-                Const::FloatLiteral(tenth),
-                mojito_types::types::Ty::float_literal_at(mojito_types::types::TyArg::value(mojito_types::ct::CtValue::PopFloatLiteral(mojito_common::literal::FloatLiteral::from_int(&0.into())))).kind().clone(),
-                lane(Dtype::Float32)
-            ),
-            Some(Const::Value(CtValue::Simd { lanes, .. }))
-                if lanes == [CtLane::Float(f64::from(0.1f32).to_bits())]
-        ));
-        assert!(matches!(
-            (into_lane(2, Dtype::Bool), simd(Dtype::Bool, CtLane::Bool(true))),
-            (Some(Const::Value(a)), Const::Value(b)) if a == b
-        ));
-        assert!(into_lane(1, Dtype::Int32).is_some());
-        assert!(
-            materialize_into(
-                literal(1),
-                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
-                    mojito_types::ct::CtValue::PopIntLiteral(0.into())
-                ))
-                .kind()
-                .clone(),
-                mojito_types::types::canonical_simd_ty(Dtype::Int32, 4)
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn folded_arithmetic_computes_only_what_the_vm_computes_alike() {
-        use mojito_types::ct::CtLane;
-        let none = MirDeclarations::default();
-        let ty = |kind| Ty::new(kind);
-        let binary = fold_binary;
-        let literal = int_literal;
-        let lane = |dtype| mojito_types::types::canonical_simd_ty(dtype, 1);
-        let simd = |dtype, lane| {
-            Const::Value(CtValue::Simd {
-                dtype,
-                lanes: vec![lane],
-            })
-        };
-        let uint = Const::Value(CtValue::UInt(1));
-        assert!(matches!(
-            binary(
-                InfixOp::Add,
-                uint.clone(),
-                uint.clone(),
-                Ty::uint().kind().clone(),
-                Ty::uint().kind().clone()
-            ),
-            Some(Const::Value(CtValue::UInt(2)))
-        ));
-        assert!(
-            binary(
-                InfixOp::FloorDiv,
-                Const::Value(CtValue::UInt(7)),
-                Const::Value(CtValue::UInt(0)),
-                Ty::uint().kind().clone(),
-                Ty::uint().kind().clone()
-            )
-            .is_none()
-        );
-
-        let lanes = |op, a: Const, b: Const, operand: Ty, dest: Ty| {
-            let right = match &b {
-                Const::IntLiteral(_) => ty(mojito_types::types::Ty::int_literal_at(
-                    mojito_types::types::TyArg::value(mojito_types::ct::CtValue::PopIntLiteral(
-                        0.into(),
-                    )),
-                )
-                .kind()
-                .clone()),
-                Const::FloatLiteral(_) => ty(mojito_types::types::Ty::float_literal_at(
-                    mojito_types::types::TyArg::value(mojito_types::ct::CtValue::PopFloatLiteral(
-                        mojito_common::literal::FloatLiteral::from_int(&0.into()),
-                    )),
-                )
-                .kind()
-                .clone()),
-                _ => operand.clone(),
-            };
-            let reg_types = HashMap::from([(0, operand), (1, right), (2, dest)]);
-            MirInstr::BinOp {
-                op,
-                dest: Reg(2),
-                a: Reg(0),
-                b: Reg(1),
-                resolved: None,
-                raises: None,
-                refined_bound: None,
-                fastmath: None,
-            }
-            .folded_constant(
-                |reg| [a.clone(), b.clone()].get(reg.0 as usize).cloned(),
-                &reg_types,
-                &none,
-            )
-        };
-        let byte = |value| simd(Dtype::UInt8, CtLane::Int(value));
-        assert!(matches!(
-            lanes(InfixOp::Add, byte(250), byte(10), lane(Dtype::UInt8), lane(Dtype::UInt8)),
-            Some(Const::Value(CtValue::Simd { lanes, .. })) if lanes == [CtLane::Int(4)]
-        ));
-        // A lane beside a literal is no `binary` the VM runs.
-        assert!(
-            lanes(
-                InfixOp::Add,
-                byte(250),
-                literal(10),
-                lane(Dtype::UInt8),
-                lane(Dtype::UInt8)
-            )
-            .is_none()
-        );
-        // `pop.floordiv` by a zero lane is undefined: `SIMD.__floordiv__`
-        // masks it before the op.
-        assert!(
-            lanes(
-                InfixOp::FloorDiv,
-                byte(7),
-                byte(0),
-                lane(Dtype::UInt8),
-                lane(Dtype::UInt8)
-            )
-            .is_none()
-        );
-        assert!(matches!(
-            lanes(InfixOp::Lt, byte(3), byte(4), lane(Dtype::UInt8), lane(Dtype::Bool)),
-            Some(Const::Value(CtValue::Simd { dtype: Dtype::Bool, lanes }))
-                if lanes == [CtLane::Bool(true)]
-        ));
-        assert!(
-            lanes(
-                InfixOp::Lt,
-                byte(3),
-                byte(4),
-                lane(Dtype::UInt8),
-                ty(Ty::bool().kind().clone())
-            )
-            .is_none()
-        );
-        // A shift masks its amount to the lane width, as the VM's does.
-        assert!(matches!(
-            lanes(
-                InfixOp::Shl,
-                byte(1),
-                byte(9),
-                lane(Dtype::UInt8),
-                lane(Dtype::UInt8)
-            ),
-            Some(Const::Value(CtValue::Simd { lanes, .. })) if lanes == [CtLane::Int(2)]
-        ));
-        let single = |value: f64| simd(Dtype::Float32, CtLane::Float(value.to_bits()));
-        assert!(matches!(
-            lanes(
-                InfixOp::Mul,
-                single(1.5),
-                single(2.0),
-                lane(Dtype::Float32),
-                lane(Dtype::Float32)
-            ),
-            Some(Const::Value(CtValue::Simd { lanes, .. }))
-                if lanes == [CtLane::Float(3.0f64.to_bits())]
-        ));
-        // Float lanes take `//`, as the VM's `pop.floordiv` does.
-        assert!(matches!(
-            lanes(
-                InfixOp::FloorDiv,
-                single(7.5),
-                single(2.0),
-                lane(Dtype::Float32),
-                lane(Dtype::Float32)
-            ),
-            Some(Const::Value(CtValue::Simd { lanes, .. }))
-                if lanes == [CtLane::Float(3.0f64.to_bits())]
-        ));
-
-        let make = |width: i64| {
-            let target = mojito_types::types::canonical_simd_ty(Dtype::UInt8, width);
-            let reg_types = HashMap::from([
-                (0, mojito_types::types::kgen_simd_ty(Dtype::UInt8, 1)),
-                (1, target),
-            ]);
-            let byte = Const::Value(CtValue::Simd {
-                dtype: Dtype::UInt8,
-                lanes: vec![CtLane::Int(7)],
-            });
-            MirInstr::MakeSimd {
-                dest: Reg(1),
-                dtype: mojito_types::types::SimdDtype::Known(Dtype::UInt8),
-                width: mojito_types::types::SimdWidth::Known(width),
-                elems: vec![Reg(0); width as usize],
-            }
-            .folded_constant(|_| Some(byte.clone()), &reg_types, &none)
-            .and_then(|folded| match folded {
-                Const::Value(CtValue::Simd { lanes, .. }) => Some(lanes),
-                _ => None,
-            })
-        };
-        assert_eq!(make(1), Some(vec![CtLane::Int(7)]));
-        assert_eq!(make(4), Some(vec![CtLane::Int(7); 4]));
-        let reg_types = HashMap::from([
-            (0, ty(Ty::uint().kind().clone())),
-            (1, ty(Ty::uint().kind().clone())),
-        ]);
-        assert!(matches!(
-            MirInstr::CopyValue {
-                dest: Reg(1),
-                value: Reg(0),
-                constructor: None,
-            }
-            .folded_constant(|_| Some(uint.clone()), &reg_types, &none),
-            Some(Const::Value(CtValue::UInt(1)))
-        ));
-    }
-
-    #[test]
-    fn folded_constant_folds_a_self_comparison_of_int_like_values() {
-        use mojito_types::ct::CtLane;
-        use mojito_types::types::{SimdDtype, SimdWidth};
-        let simd = |dtype, width| Ty::simd(SimdDtype::Known(dtype), SimdWidth::Known(width));
-
-        let compare = |op, operand: Ty, dest: Ty| {
-            let reg_types = HashMap::from([(0, operand), (1, dest)]);
-            MirInstr::BinOp {
-                op,
-                dest: Reg(1),
-                a: Reg(0),
-                b: Reg(0),
-                resolved: None,
-                raises: None,
-                refined_bound: None,
-                fastmath: None,
-            }
-            .folded_constant(|_| None, &reg_types, &MirDeclarations::default())
-        };
-        for (op, holds) in [
-            (InfixOp::Lt, false),
-            (InfixOp::Gt, false),
-            (InfixOp::Ne, false),
-            (InfixOp::Le, true),
-            (InfixOp::Ge, true),
-            (InfixOp::Eq, true),
-        ] {
-            for operand in [Ty::int(), Ty::uint(), Ty::bool()] {
-                assert!(matches!(
-                    compare(op, operand, Ty::bool()),
-                    Some(Const::Bool(value)) if value == holds
-                ));
-            }
-            assert!(matches!(
-                compare(op, simd(Dtype::Int32, 4), simd(Dtype::Bool, 4)),
-                Some(Const::Value(CtValue::Simd { dtype: Dtype::Bool, lanes }))
-                    if lanes == vec![CtLane::Bool(holds); 4]
-            ));
-            assert!(compare(op, Ty::float64(), Ty::bool()).is_none());
-            assert!(compare(op, simd(Dtype::Float32, 4), simd(Dtype::Bool, 4)).is_none());
-        }
-        assert!(compare(InfixOp::Add, Ty::int(), Ty::int()).is_none());
-    }
-
-    #[test]
-    fn folded_constant_folds_lane_splats() {
-        use mojito_common::literal::IntLiteral;
-        use mojito_types::ct::CtLane;
-        use mojito_types::types::{canonical_simd_ty, kgen_simd_ty};
-        let none = MirDeclarations::default();
-        let byte = |value| {
-            Const::Value(CtValue::Simd {
-                dtype: Dtype::UInt8,
-                lanes: vec![CtLane::Int(value)],
-            })
-        };
-        let splat = |element: Const, source: Ty, dtype, width: i64| {
-            let reg_types = HashMap::from([(0, source), (1, kgen_simd_ty(dtype, width))]);
-            MirInstr::MakeSimd {
-                dest: Reg(1),
-                dtype: mojito_types::types::SimdDtype::Known(dtype),
-                width: mojito_types::types::SimdWidth::Known(width),
-                elems: vec![Reg(0)],
-            }
-            .folded_constant(|_| Some(element.clone()), &reg_types, &none)
-        };
-        let lanes_of = |folded: Option<Const>| match folded {
-            Some(Const::Value(CtValue::Simd { lanes, .. })) => Some(lanes),
-            _ => None,
-        };
-        let uint8 = kgen_simd_ty(Dtype::UInt8, 1);
-        assert_eq!(
-            lanes_of(splat(byte(7), uint8.clone(), Dtype::UInt8, 4)),
-            Some(vec![CtLane::Int(7); 4])
-        );
-        // The element is a lane scalar of the vector's dtype, as
-        // `pop.simd.splat` takes one: another dtype, a literal, or an
-        // `Int` folds nothing.
-        assert!(splat(byte(7), uint8, Dtype::Int8, 4).is_none());
-        assert!(
-            splat(
-                Const::IntLiteral(IntLiteral::from(300)),
-                Ty::int_literal_of(&0.into()),
-                Dtype::UInt8,
-                4
-            )
-            .is_none()
-        );
-        assert!(splat(Const::Int(300), Ty::int(), Dtype::UInt8, 1).is_none());
-        assert_eq!(
-            lanes_of(splat(Const::Bool(true), Ty::bool(), Dtype::Bool, 4)),
-            Some(vec![CtLane::Bool(true); 4])
-        );
-
-        let quad = canonical_simd_ty(Dtype::Int32, 4);
-        let ones = Const::Value(CtValue::Simd {
-            dtype: Dtype::Int32,
-            lanes: vec![CtLane::Int(1); 4],
-        });
-        let twos = Const::Value(CtValue::Simd {
-            dtype: Dtype::Int32,
-            lanes: vec![CtLane::Int(2); 4],
-        });
-        let reg_types = HashMap::from([(0, quad.clone()), (1, quad.clone()), (2, quad)]);
-        let sum = MirInstr::BinOp {
-            op: InfixOp::Add,
-            dest: Reg(2),
-            a: Reg(0),
-            b: Reg(1),
-            resolved: None,
-            raises: None,
-            refined_bound: None,
-            fastmath: None,
-        }
-        .folded_constant(
-            |reg| [ones.clone(), twos.clone()].get(reg.0 as usize).cloned(),
-            &reg_types,
-            &none,
-        );
-        assert_eq!(lanes_of(sum), Some(vec![CtLane::Int(3); 4]));
-        assert!(fold::const_ct_value(&ones, &canonical_simd_ty(Dtype::Int32, 2)).is_none());
-    }
-
-    #[test]
-    fn folded_constant_converts_a_literal_at_a_vector_storage() {
-        use mojito_common::literal::{FloatLiteral, IntLiteral};
-        use mojito_types::ct::CtLane;
-        use mojito_types::types::{canonical_simd_ty, storage_ty};
-        let none = MirDeclarations::default();
-        let convert = |literal: Const, source: Ty, dtype, width: i64| {
-            let target = storage_ty(&canonical_simd_ty(dtype, width));
-            let reg_types = HashMap::from([(0, source), (1, target.clone())]);
-            MirInstr::MaterializeLiteral {
-                dest: Reg(1),
-                value: Reg(0),
-                target,
-            }
-            .folded_constant(|_| Some(literal.clone()), &reg_types, &none)
-        };
-        let lanes_of = |folded: Option<Const>| match folded {
-            Some(Const::Value(CtValue::Simd { lanes, .. })) => Some(lanes),
-            _ => None,
-        };
-        let int = |value: i64| Const::IntLiteral(IntLiteral::from(value));
-        assert_eq!(
-            lanes_of(convert(
-                int(300),
-                Ty::int_literal_of(&0.into()),
-                Dtype::UInt8,
-                4
-            )),
-            Some(vec![CtLane::Int(44); 4])
-        );
-        let tenth = FloatLiteral::parse_decimal("0.1").expect("decimal literal");
-        assert_eq!(
-            lanes_of(convert(
-                Const::FloatLiteral(tenth),
-                Ty::float_literal_of(&mojito_common::literal::FloatLiteral::from_int(&0.into())),
-                Dtype::Float32,
-                8
-            )),
-            Some(vec![CtLane::Float(f64::from(0.1f32).to_bits()); 8])
-        );
-        assert_eq!(
-            lanes_of(convert(
-                int(-1),
-                Ty::int_literal_of(&0.into()),
-                Dtype::Bool,
-                4
-            )),
-            Some(vec![CtLane::Bool(true); 4])
-        );
-    }
-
-    #[test]
-    fn folded_constant_folds_per_lane_construction() {
-        use mojito_common::literal::IntLiteral;
-        use mojito_types::ct::CtLane;
-        use mojito_types::types::kgen_simd_ty;
-        let none = MirDeclarations::default();
-        let make = |elements: Vec<(Option<Const>, Ty)>, dtype, width: i64| {
-            let dest = elements.len() as u32;
-            let mut reg_types: HashMap<u32, Ty> = (0..dest)
-                .zip(elements.iter().map(|(_, ty)| ty.clone()))
-                .collect();
-            reg_types.insert(dest, kgen_simd_ty(dtype, width));
-            let folded = MirInstr::MakeSimd {
-                dest: Reg(dest),
-                dtype: mojito_types::types::SimdDtype::Known(dtype),
-                width: mojito_types::types::SimdWidth::Known(width),
-                elems: (0..dest).map(Reg).collect(),
-            }
-            .folded_constant(
-                |reg| elements.get(reg.0 as usize).and_then(|(c, _)| c.clone()),
-                &reg_types,
-                &none,
-            );
-            match folded {
-                Some(Const::Value(CtValue::Simd { lanes, .. })) => Some(lanes),
-                _ => None,
-            }
-        };
-        let lane = |dtype, lane: CtLane| {
-            (
-                Some(Const::Value(CtValue::Simd {
-                    dtype,
-                    lanes: vec![lane],
-                })),
-                kgen_simd_ty(dtype, 1),
-            )
-        };
-        let ints = |dtype, values: &[i128]| -> Vec<(Option<Const>, Ty)> {
-            values
-                .iter()
-                .map(|value| lane(dtype, CtLane::Int(*value)))
-                .collect()
-        };
-        assert_eq!(
-            make(ints(Dtype::Int32, &[1, 2, 3, 4]), Dtype::Int32, 4),
-            Some((1..=4).map(CtLane::Int).collect())
-        );
-        let floats = vec![
-            lane(Dtype::Float32, CtLane::Float(f64::from(0.1f32).to_bits())),
-            lane(Dtype::Float32, CtLane::Float(1f64.to_bits())),
-        ];
-        assert_eq!(
-            make(floats, Dtype::Float32, 2),
-            Some(vec![
-                CtLane::Float(f64::from(0.1f32).to_bits()),
-                CtLane::Float(1f64.to_bits())
-            ])
-        );
-        assert_eq!(
-            make(
-                vec![
-                    (Some(Const::Bool(true)), Ty::bool()),
-                    (Some(Const::Bool(false)), Ty::bool())
-                ],
-                Dtype::Bool,
-                2
-            ),
-            Some(vec![CtLane::Bool(true), CtLane::Bool(false)])
-        );
-        let mut mixed = ints(Dtype::Int32, &[7, 2]);
-        mixed[1] = lane(Dtype::UInt8, CtLane::Int(2));
-        assert!(make(mixed, Dtype::Int32, 2).is_none());
-        let mut literal = ints(Dtype::Int32, &[7, 2]);
-        literal[1] = (
-            Some(Const::IntLiteral(IntLiteral::from(2))),
-            Ty::int_literal_of(&0.into()),
-        );
-        assert!(make(literal, Dtype::Int32, 2).is_none());
-        assert!(make(ints(Dtype::Int32, &[1, 2, 3]), Dtype::Int32, 4).is_none());
-        let mut unknown = ints(Dtype::Int32, &[1, 2]);
-        unknown[1].0 = None;
-        assert!(make(unknown, Dtype::Int32, 2).is_none());
-    }
-
-    #[test]
-    fn folded_constant_folds_scalar_conversions() {
-        use mojito_common::literal::IntLiteral;
-        let none = MirDeclarations::default();
-        let conversion = |target: ScalarConversion, operand: Const, source| {
-            let reg_types = HashMap::from([(0, Ty::new(source)), (1, target.ty())]);
-            MirInstr::ScalarCast {
-                dest: Reg(1),
-                value: Reg(0),
-                target,
-            }
-            .folded_constant(|_| Some(operand.clone()), &reg_types, &none)
-        };
-        assert!(matches!(
-            conversion(
-                ScalarConversion::UInt,
-                Const::Int(7),
-                Ty::int().kind().clone()
-            ),
-            Some(Const::Value(CtValue::UInt(7)))
-        ));
-        assert!(matches!(
-            conversion(
-                ScalarConversion::Bool,
-                Const::IntLiteral(IntLiteral::from(1)),
-                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
-                    mojito_types::ct::CtValue::PopIntLiteral(0.into())
-                ))
-                .kind()
-                .clone()
-            ),
-            Some(Const::Bool(true))
-        ));
-        assert!(
-            conversion(
-                ScalarConversion::Int,
-                Const::Float(1e30),
-                Ty::float64().kind().clone()
-            )
-            .is_none()
         );
     }
 

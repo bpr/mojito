@@ -65,24 +65,6 @@ pub fn lower_copies_and_moves(
     function.body = blocks;
 }
 
-/// Erase every `value.move` of `function` naming no constructor, regions
-/// included, reading its result as its operand.
-///
-/// A value whose type names no `__moveinit__` moves by its bits, which
-/// the loaded register already holds, as upstream's elaborated trivial
-/// move is the value itself.
-pub fn forward_unnamed_moves(function: &mut MirFunction) {
-    _ = forward_where(function, &|instruction, _| {
-        matches!(
-            instruction,
-            MirInstr::MoveValue {
-                constructor: None,
-                ..
-            }
-        )
-    });
-}
-
 /// Erase every `value.copy` and `value.move` of `function` naming no
 /// constructor that runs no code in any instance of its type, regions
 /// included, reading its result as its operand.
@@ -175,29 +157,6 @@ pub enum LifecycleSite {
     Copy,
     /// A `value.move`.
     Move,
-}
-
-/// Erase each trivial `value.copy` of the instance `function`.
-///
-/// Each copy naming no constructor whose type's copy `copy_runs_no_code`
-/// judges to run no code, regions included, goes, its result read as its
-/// operand, as upstream's elaborated trivial copy is the value itself.
-/// Returns how many went.
-pub fn forward_trivial_copies(
-    function: &mut MirFunction,
-    copy_runs_no_code: &dyn Fn(&Ty) -> bool,
-) -> usize {
-    forward_where(function, &|instruction, reg_types| match instruction {
-        MirInstr::CopyValue {
-            dest,
-            value,
-            constructor: None,
-        } => reg_types
-            .get(&dest.0)
-            .filter(|ty| reg_types.get(&value.0) == Some(*ty))
-            .is_some_and(copy_runs_no_code),
-        _ => false,
-    })
 }
 
 /// Whether the constructor `symbol`, declared by `declaration`, takes the

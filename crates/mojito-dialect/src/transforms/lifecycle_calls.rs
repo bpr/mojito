@@ -447,9 +447,9 @@ pub fn spill_deinit_receiver(
     spill_first_argument(ctx, rewriter, call, ty, Mutability::Mutable)
 }
 
-/// Erase the copy or move `op`, its result read as its operand, as MIR's
-/// `forward_unnamed_moves` and `forward_trivial_copies` forward a site
-/// whose member runs no code.
+/// Erase the copy or move `op`, its result read as its operand: a site
+/// whose member runs no code, as upstream's elaborated trivial copy or move
+/// is the value itself.
 pub fn forward(ctx: &mut Context, op: Ptr<Operation>) {
     let (operand, result) = {
         let operation = op.deref(ctx);

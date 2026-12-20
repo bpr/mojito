@@ -562,7 +562,7 @@ slot form, and a body the lowering could not lower whole would keep its
 slots, untouched by those passes, until the concrete pipelines lower each
 instance. `lower-arg-conventions` rebinds an instance's entry
 registers its concrete types pass differently, as upstream's
-`LowerArgConventions` does in `lowerFuncOp` (`mir::rebind_entry_registers`),
+`LowerArgConventions` does in `lowerFuncOp` (`mir::entry_rebinding`),
 and what the elaborator adds to an instance of a lowered body is lowered ops, as
 upstream's elaborator only ever sees lowered memory: a value it spills to
 pass by address lies in a `pop.stack_allocation` of its own, stored and
@@ -2920,7 +2920,7 @@ same function included) are all filled; a default whose binders the call
 does not bind is an invariant error. The default of an argument the callee
 never uses is filled too, and the elaborator drops the operand as it drops a
 written one; the view of the caller it instantiates, with every call so
-rewritten (`mir::with_removed_argument_forwards_erased`), erases the
+rewritten (`mir::without_removed_argument_forwards`), erases the
 default's `$default$` application and the read temporary bound to it, its
 destruction included, so the call evaluates nothing for the argument, as on
 the pin; a temporary whose destruction runs code stays, evaluated at compile
@@ -3066,7 +3066,7 @@ operand never reaches a slot its lowered signature takes as a scalar, since
 unsupported. So do the analyses that place a
 call's accesses and the inliner: `mir::operand_addresses` maps each `ref.make` a call of a function
 passes as a by-address operand, read off the call's contract
-(`mir::addressed_registers`), to the place it addresses (a `!lit.ref`
+(`addressed_registers_in`), to the place it addresses (a `!lit.ref`
 value at a `!lit.ref` parameter is passed by value and names none),
 `mir::call_operands`
 lists a call-shaped instruction's operands, and
@@ -3082,8 +3082,7 @@ place holding a reference, whose stored handle the call loads). A
 receiver's or bound callee's value is never a reference, so its
 reference is the operand's own (`mir::addressed_receiver`;
 `mir::receiver_value_ty` peels it: `receiver_ty`, `member_receiver_ty`,
-`call_defaults`' `Site::of`). The call's by-address list, receiver and
-operands with each parameter's type, is `mir::call_by_address_operands`.
+`call_defaults`' `Site::of`).
 A pass takes an operand's owner and escape from its `ref.make`
 (`call_defaults`' `element_owners`, `callable_values`'
 `rebound_variables`); `verify::instruction_places`
@@ -3114,7 +3113,7 @@ calls included (a spread pack at the positional collector's slot), wherever
 upstream's `lit.call` takes a `!lit.ref` wherever the signature does; an
 elaborated instance's declaration names its substituted types, so a `read`
 its instance proves register-passable takes the value
-`load_register_passable_operands` reads. It compares every bound
+`lower-arg-conventions` reads (`mir::loaded_call_operands`). It compares every bound
 operand's type against its parameter's, a borrowed one by its referent,
 and rejects a call whose operands do not bind its declaration, as
 upstream's `lit.call` verifier checks every operand against its callee's
@@ -3198,7 +3197,7 @@ addresses. The
 elaborator infers from a by-address operand's referent, the move check
 reads the addressed storage at the `ref.make`, copy elision reads a
 `ref.make` copy operand as it reads the load, and `lower-arg-conventions`
-reads through the reference (`mir::load_register_passable_operands`)
+reads through the reference (`mir::loaded_call_operands`)
 where an instance's substitution makes the parameter or a `read`
 receiver register-passable (`read x: T` at `T = Int`), as upstream's pass
 loads such an argument at the call, a call that passes a variadic pack
@@ -3212,7 +3211,7 @@ check and the inliner's
 receiver binding read a method call's and a subscript's operands as a
 call's, and the verifier compares a subscript's by-address operand by its
 referent. The VM binds each parameter as the callee's entry block takes
-it (`mir::entry_parameter_bindings`, `entry_parameter_bindings_of`), as
+it (`mir::entry_parameter_bindings_of`), as
 upstream's interpreter binds a function's own block arguments: before
 `lower-arg-conventions` that is the generator's form, which the pass's
 callee half rebinds to the instance's, so an instance runs alike before
@@ -3228,7 +3227,7 @@ holding it, as `!kgen.pointer` is from `!lit.ref`: both are an
 address on the VM, so a reference to a pointer slot is the slot's address
 and the pointer is the address the slot holds; whether a slot's reference
 is read through is its declaration's question (`MirFunction::binds_address`, and
-`mir::address_parameters` for a parameter), never the runtime tag's. A memory-only `read` temporary (one
+`mir::address_parameters_of` for a parameter), never the runtime tag's. A memory-only `read` temporary (one
 its call binds to a `read` parameter, `Flatten::operand_reads`, that the
 checker did not prove register-passable, `RegisterPassableRead`, judged at its converted type
 when an implicit conversion made it) retains its storage as its place:
@@ -3246,8 +3245,8 @@ requirement reads the requirement's signature, and a memory-only
 temporary a `read` receiver takes retains its call-result slot as its
 place (`Flatten::lower_method_receiver`). Where an instance's receiver is
 a compiler-modeled type the elaborator answers itself, the elaborator
-reads each reference operand through ahead of the call
-(`mir::read_addressed_operands`): the receiver when it is passed as a
+reads each reference operand through ahead of the call: the receiver
+when it is passed as a
 reference, and each operand the check's recorded by-address verdict
 marks, as upstream's `LowerArgConventions` loads a `ref<P>` argument at a
 by-value `P` slot,
@@ -3995,7 +3994,7 @@ splices, renumbers, or retires a slot keeps the set (`retire`,
 `inline-parametric`'s splice, the `comptime for` unroll). Slot readers ask
 the fact (`binds_reference`, and `MirFunction::binds_address`, which the
 VM's `Loader::holds_reference` reads through; a parameter its convention
-binds by address, `mir::address_parameters`: a `mut` or `ref` one or a
+binds by address, `mir::address_parameters_of`: a `mut` or `ref` one or a
 `read` one of a memory-only type, a parameter declared of reference type
 excepted, is the caller's storage itself on the VM, `Binding::Address`); a
 place's designated type stays a type question, since a whole
@@ -4059,13 +4058,13 @@ a walk chases a handle mid-place only at a non-final pointer step
 (`place_crosses_pointer`), and a whole slot holds an address only when
 `MirFunction::binds_address` says so (a `ref` binding, or a parameter
 slot typed as a reference to the value it declares). A call passes an
-operand as its `!lit.ref` pointer only when `addressed_registers` names
+operand as its `!lit.ref` pointer only when `addressed_registers_in` names
 it, upstream's `LowerArgConventions` fact: a `ref<P>` against the `P` its
 parameter takes, so a `!lit.ref` value passed at a `!lit.ref` parameter is
 passed by value. The VM holds a reference of either tag as its referent's
 address, and reads a root slot's address through only where the
 slot's declaration makes it an address (a `ref` binding, or a parameter
-`mir::address_parameters` passes by address).
+`mir::address_parameters_of` passes by address).
 
 A call's result is a reference by the same rule: the callee's `ref`
 result convention, never its result type. The check records the
@@ -6245,7 +6244,7 @@ the pointer, not its pointee, unless the place reads through the slot
 verifier's `make_ref_target` and the dialect import share that rule, which
 the VM's loader keeps
 (a `!lit.ref` slot's address is its value, since the slot's declaration
-does not make it an address, `mir::address_parameters`), as upstream
+does not make it an address, `mir::address_parameters_of`), as upstream
 addresses a pointer local only through a `!lit.ref`. The verifier's loan check
 (`through_designations`, `verify/loans.rs`) takes a pointer root's designation
 from the same rule (`pointer_root_is_value`). Neither backend keeps a
@@ -7046,23 +7045,19 @@ terminators entering it: an `ElifCond { cond, values }`'s values by its
 arm's `then_args` and the next region's (the next elif's `cond_args`, or
 `else_args`), as `IfElifCondYieldOp::getBranchTargets` passes its carried
 values to both targets, and a `MatchNext`'s values by the next case's
-`args` (`else_args` after the last), every `match.next` leaving a case
-being visited by `mir::match_nexts_mut`, which resolves one as
-`MatchOp::getCaseRegionIndexContaining` does (a nested match's cases
-capture their own, its `else` region does not), and every `match.complete`
-by `mir::match_completes_mut`, which resolves one alike. Every
-`comptime.for.break` and `comptime.for.continue` names the nearest
-enclosing `comptime for`, as `isParentNode` (`isa<ComptimeForOp>`) does;
-`mir::comptime_for_breaks_mut` and `mir::comptime_for_continues_mut` visit
-them. Their regions are block
+`args` (`else_args` after the last), a `match.next` leaving the case
+`MatchOp::getCaseRegionIndexContaining` names (a nested match's cases
+capture their own, its `else` region does not), and a `match.complete`
+alike. Every `comptime.for.break` and `comptime.for.continue` names the
+nearest enclosing `comptime for`, as `isParentNode` (`isa<ComptimeForOp>`)
+does. Their regions are block
 lists like a `try` part's, and end in the region terminators `Yield`,
 `ElifCond`, `Break`/`Continue`
 (an optional `LoopLabel` naming the nearest enclosing loop carrying it, a
 `match` case between them being no loop; a `Break`'s `values` define that
 loop's `results` and a `Continue`'s `values` its `args` for the next
 iteration, and `mir::loop_breaks_mut` visits every break that leaves a
-given loop, `mir::loop_continues_mut` every continue that resumes it, with
-the `BreakSite` saying whether a `try` part or a `comptime for` body lies
+given loop, with the `BreakSite` saying whether a `try` part or a `comptime for` body lies
 between them; the verifier checks the values along each edge against what
 they define, as `ControlFlowVerifier`'s `verifyTypesAlongEdge` does), `ComptimeYield`, `ComptimeBreak`/
 `ComptimeContinue`, `MatchNext`/`MatchComplete`, and `Unreachable`;
@@ -7865,7 +7860,7 @@ destructor; the verifier refuses a named `drop.reg`, `value.copy`,
 from text still holds before its memory lowering. A drop still naming no
 destructor once the elaborator has named an instance's is the drop of a
 value whose type has no `__deinit__` of its own, and the elaborator writes
-it as the named drops of its parts (`mir::expand_by_type_drops`,
+it as the named drops of its parts (`mir::destroy_storage_by_parts`,
 `mir/by_type_drops.rs`, over the `DropParts` the elaborator answers from
 its laid-out instances), as upstream's synthesized `__del__` and
 `_DefaultVariantStorage.__deinit__` are: a struct's fields, tuple or pack
@@ -8059,7 +8054,7 @@ slot's `pop.load` and the move of the loaded register, for a move of a
 symbolic type or one naming its constructor), becomes the call alone
 over its register, which the `deinit` argument owns, and the elaborator
 reads a `value.move` an instance names no `__moveinit__` for as its
-register, a move by bits (`mir::forward_unnamed_moves`), so concrete MIR
+register, a move by bits, so concrete MIR
 holds none. A copy or move that runs no code in any instance is the value
 itself, as upstream's copy and move insertion leaves a trivially copyable
 or movable value (`mir::forward_trivial_lifecycles`, run at the end of
@@ -8070,7 +8065,7 @@ arguments), and a move of a type no instance of which names a
 `__moveinit__` (a type with no symbolic part, a struct whose member table
 records none, and compiler-private tuple, pack, `Variant`, or
 `!pop.array` storage). The elaborator forwards an instance's trivially
-copyable copy too (`mir::forward_trivial_copies`). What stays a
+copyable copy too. What stays a
 `value.copy`, `value.move`, or `drop.reg` naming no member is a site of a
 type only an instance decides, where upstream calls the bound's witness;
 a `value.copy` becomes
@@ -8998,7 +8993,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `crates/mojito-dialect/src/transforms/canonicalize.rs`, R779), upstream's `Canonicalizer` (MLIR's
   `canonicalize`), which upstream runs after `EliminateDeadSymbols`, `SROA`,
   and `Mem2Reg`. It first replaces each instruction
-  `MirInstr::folded_constant` folds over operands defined once by a folded
+  the op's fold (over `mir::fold`'s rules) folds over operands defined once by a folded
   `const` (`Const::is_folded`) by that `const`, repeating until nothing
   folds (R842), as MLIR's greedy driver applies a `fold` that returns an
   attribute; a result may have several definitions, but every operand has
@@ -9101,7 +9096,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `folded_comptime_ifs`).
   Every body is structured, so these patterns are the production path, as
   Mojo has no `cf` dialect. It then folds each `value.copy`, and each `value.move` naming no constructor (R2057), that is the identity to its operand (R780,
-  `MirInstr::forwarded_operand`, MLIR's `fold` returning an operand): when
+  the op's fold returning an operand, as MLIR's does): when
   source and destination are typed alike by a type
   `MirDeclarations::copy_is_identity` accepts, the copy is removed and every
   reader names the source, chains resolved to their root. That is a value
@@ -9132,7 +9127,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   struct constant is its field's constant (`StructExtractOp::fold`), and
   an `array.get` of an array constant at a closed index is its element's
   (`ArrayGetOp::fold`), each only of a value whose copy and destruction
-  run no code (`MirInstr::folded_constant`); such an aggregate constant
+  run no code (`mir::fold`); such an aggregate constant
   is a folded one (`Const::is_folded`), so `sccp` tracks it too, and a
   materialized comptime table reaches its slot as one constant
   (`tests/dialect_passes/canonicalize/aggregate_constants.mlir`).
@@ -9357,13 +9352,13 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `transforms::inline_cost::fresh_splice`), and its price reads it as
   MIR's does; the record's assembly, weights, and binder rule are shared
   (`mojito_mir::mir::inline_cost::{fresh_splice, fresh_surcharge,
-  splice_weight, SymbolicReads, CarriedBinders}`). A record carries what the splice costs uncleaned beyond its
+  SymbolicReads, CarriedBinders}`). A record carries what the splice costs uncleaned beyond its
   instructions here, and the caller's addresses the spliced code touched
   (loaded or stored through) or dropped, and the caller's allocations of
   a register-passable initializer result it built, whether the spliced
   code leaves an operation, whether that result stays a `!kgen.struct`
   (not a `@__transparent_wrapper`), and the constants the code holds.
-  `inline_cost` then charges each splice a weight (`splice::splice_weight`,
+  `inline_cost` then charges each splice a weight (`fresh_surcharge`,
   R3019), first rule matching: a `None`-returning callee's splice one; one
   with a surcharge one; one otherwise leaving an operation nothing (a
   concrete `Bool`'s `~b`, `a & b`); one building an opaque
@@ -9466,13 +9461,13 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   instantiated arguments carry, and a construction of a bound type binder is the bound type's own
   (`mir::construct_type_parameters`, whose `T(copy=x)` of an addressed
   source loads it with `pop.load`). What only computed a spliced call's
-  compile-time argument registers goes with the call
-  (`mir::erase_removed_operands`), as those arguments are attributes at
+  compile-time argument registers goes with the call, as those arguments
+  are attributes at
   the pin. After a splice each resolved method call is made direct
   (`mir::call_resolved_methods`), and then each copy, move, drop, and
   storage destroy the binding makes concrete, a reference result's copy
   among them, names its constructor or destructor and is lowered to its
-  call (`name_spliced_lifecycles`). A callee
+  call (the dialects' `name_spliced_lifecycles`). A callee
   `remove-unused-params` reduced is spliced as the generator without its
   removed arguments (`reduced_generator`). A call stays a call when its
   callee keeps its slots, when its compile-time binding keeps it (a value
@@ -9579,8 +9574,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   is its constant; a parameter read
   (`Const::Param`) and an aggregate `Const::Value` are overdefined, the
   first the elaborator's to fold per instance. An
-  instruction is the constant `MirInstr::folded_constant` (MLIR's `fold`
-  returning an attribute) gives over its operands' constants, unknown while
+  instruction is the constant its op's fold (over `mir::fold`'s rules,
+  MLIR's `fold` returning an attribute) gives over its operands' constants, unknown while
   an operand is, and overdefined otherwise. The fold covers built-in
   operators with no checker-selected dunder and no `raises`, `not`, `-`,
   and `~`, a literal materialized to `Int`, `UInt`, `Float64`, or a
@@ -9637,15 +9632,14 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `crates/mojito-dialect/src/transforms/remove_unused_params.rs`, R782), upstream's `RemoveUnusedParams`. It
   records on each body, as `MirFunction::removed_params`, the function's own
   compile-time parameters (`ParamId::owner` is its lowered name) that
-  nothing in its body or signature reads, `mir::unread_parameters`'s
+  nothing in its body or signature reads, `mir::unread_parameters_of`'s
   answer. A read is a binder identity anywhere in the serialized blocks,
   slot and register types, signature, runtime defaults, `where` clauses,
   and the other parameters' types and constraints, found by a serde walk
   as `SymbolTable` finds symbols (MLIR's walk of every attribute and type);
   a struct type, though, reads only the arguments its lowered layout reads
   (R977), as upstream's walk runs after `LowerLIT` made each struct the
-  structural type of its fields (`mir::StructReads`,
-  `mir::struct_layout_reads`): a field type reads what it spells, a struct
+  structural type of its fields (`mir::StructReads::layout`): a field type reads what it spells, a struct
   field only what that struct's layout reads, and a pointer field nothing
   of its pointee, so `fb[n](b: Box[n])` over `Box[n]{v: Int}` removes `n`
   while `Arr[n]{data: SIMD[int64, n]}` and `Holder[T]{x: T}` keep theirs.
@@ -9900,7 +9894,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `mir::table_member` (a lifecycle member, which a backend reaches from a
   value's type with every argument), none declared in a compile-time region nor tying
   an origin or a returned reference to a parameter, has candidates
-  (`mir::unused_arguments`), and never a `deinit` or a callable
+  (`mir::argument_candidates`), and never a `deinit` or a callable
   parameter. A protocol's member is a call like any other (R1109): `len`,
   `in`, `for`, `==`, and the builtins the elaborator rewrites into dunder
   calls name its reduced generator. A slot maps to its
@@ -9910,24 +9904,22 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `MethodCall` arm drops its argument as the `Call` arms do. An operator
   on a struct operand is a `MethodCall` of its dunder by then, so it drops
   the operand too (R1033), and a subscript names its accessor's reduced
-  generator (`mir::rewrite_removed_argument_calls`):
+  generator (`remove_unused_params::rewrite_call`):
   its contract loses the arguments the removed slots bound
   (`mir::shed_subscript_contract`), a multi-subscript sheds the operands
   they named, and an `index.get` or a slice whose one operand goes
   becomes a multi-subscript with none (`mir::shed_subscript_operands`),
   which both backends run as the same call over the contract. A read of an
-  accessor's generator without its receiver becomes the `Call` of it
-  (`mir::receiverless_subscript_call`), and a store naming a setter's
+  accessor's generator without its receiver becomes the `Call` of it, and
+  a store naming a setter's
   reduced generator becomes the `__setitem__` call it is
   (`mir::subscript_store_call`, the value at its own slot,
   `mir::store_operands`, the last unless a keyword-only index follows
   it, a built collector its spread operand), which then drops its
   operands and receiver as any method call does, becoming the `call` of
   the setter's instance (`Instantiation::process_method_call`, R1109). `inline-parametric`
-  reads an inlined callee's reduced generator through
-  `with_removed_argument_forwards_erased`: the callee's own forwards to its callees' removed
-  arguments are erased before its arguments go, and the operands stay for
-  the elaborator to drop at each call. A borrowed collector is a candidate too (R1014): the reduced
+  reads an inlined callee's reduced generator, the callee's own forwards
+  to its callees' removed arguments erased before its arguments go. A borrowed collector is a candidate too (R1014): the reduced
   declaration collects nothing, its call drops every overflow operand of
   that kind, and the call's record still binds the element type its
   parameters spell but keys no arity, while an owned `var *args` or `**kwargs` is
@@ -9951,13 +9943,13 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `symbol::removed_argument_symbol` (`f$REMOVED$ARG`), and rewrites every
   direct call of the function in the program, its self-calls and the
   module initializer's included, to call the clone and pass no operand for
-  the removed arguments (`mir::rewrite_removed_argument_calls`, R1263). A
+  the removed arguments (`remove_unused_params::rewrite_call`, R1263). A
   call drops those operands and the instructions that only computed one,
   a resolved operator becomes the dunder's method call, a subscript store
   the setter's, and a subscript read sheds its accessor's removed
   operands; a method call, operator, or subscript whose callee removed its
   receiver becomes a `call` of the clone spelling the receiver's type
-  (`Holder.tag$REMOVED$ARG`). The clone (`mir::removed_argument_clone`)
+  (`Holder.tag$REMOVED$ARG`). The clone (`mir::declaration_without_arguments`)
   declares no positional-only or keyword-only marker that no kept
   parameter stands behind, as a function type spells none, and takes the
   run's record of its removed parameters, and the rewritten
@@ -10051,7 +10043,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   its left operand, a reflected operator's swapped in already), and a
   subscript as its accessor's call shed of the operands and contract
   arguments the removed slots bound, by the helpers
-  `mir::rewrite_removed_argument_calls` uses (R1110); a self-recursive call through
+  `remove_unused_params::rewrite_call` uses (R1110); a self-recursive call through
   either is one too (`SelfCall::of`). The erased instructions are a
   whole-place or field load, a borrow, a copy of a slot whose type has no
   destructor, or a move of a parameter whose drop runs no code. A copy of any other value is a call of its own and
@@ -10060,13 +10052,10 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   struct arguments its member kept. The pass follows every callee with an
   argument (`has_parameters`), and records the callees it relied on as
   `MirFunction::callee_removed_args`, which the verifier reads through and
-  the elaborator builds every instance by
-  (`mir::with_removed_argument_forwards_erased`, which keeps the operands
-  for the call arms to drop and the types of those it left undefined,
-  shed once dropped). `inline-parametric` inlines a callee's generator
-  without its removed arguments, as upstream inlines the rewritten call,
-  passing no operand for them, and erases what only computed one
-  (`mir::erase_removed_operands`). At the package seam a body whose finish
+  the elaborator builds every instance by. `inline-parametric` inlines a
+  callee's generator without its removed arguments, as upstream inlines
+  the rewritten call, passing no operand for them, and erases what only
+  computed one. At the package seam a body whose finish
   reaches itself again lies on a cycle (`PackageBodies::finishing_body`):
   a call a pass's rewrite added (a folded witness, a spliced callee's own
   rewrite) is in no drop-elaborated body `PackageBodies::on_cycle` walks,
@@ -10232,7 +10221,7 @@ Upstream's first optimization pipeline after `ElaborateGenerators`
 (`crates/mojito-dialect/src/transforms/finish.rs`, R840):
 `lower-memory`, which the program's MIR runs before the elaborator
 imports it, then `lower-arg-conventions`, its callee half
-(`lowerFuncOp`, `mir::rebind_entry_registers`) before its caller half,
+(`lowerFuncOp`, over `mir::entry_rebinding`) before its caller half,
 `mem-2-reg`, `automatic-inline`, `sroa`,
 `mem-2-reg`, `canonicalize`, `sroa`, `mem-2-reg`, `sccp`, `canonicalize`,
 then `cse`. Upstream's `RaiseForLoops` and `LoopUnrolling` between the
@@ -10356,10 +10345,9 @@ not: what a splice leaves unread waits for the nested pipeline's
 does it walk a spliced body again: the callee's own calls were decided
 when it was processed, as upstream's `inlineNode` walks only the call
 sites it gathered before splicing. Only the splices before elaboration
-erase the caller's unread ops at once (`erase_removed_operands`). Each body
-counts only the registers it names before the splices and before each
-nested pass (`mir::settle_registers`), so the two copies number what they
-make alike. A function's error slot counts among them whether or not an op
+erase the caller's unread ops at once. Each body counts only the registers
+it names before the splices and before each nested pass, so the two
+copies number what they make alike. A function's error slot counts among them whether or not an op
 still defines it (`rewriter::named_register_bound` on the dialects), since
 it stands for upstream's `byref_error` argument, a value of the function.
 - **Erasing what the walk left dead.** Once the walk ends, both copies
@@ -10491,8 +10479,8 @@ upstream's register-passable `VariadicPack` passes as its value.
 the pointer argument; a generic body's parameter of a memory-only type
 parameter is bound so too, and `lower-arg-conventions`' callee half
 rebinds an instance that closes it register-passable
-(`mir::rebind_entry_registers`), as upstream's `lowerFuncOp` does. The pass's caller
-half (`mir::store_owned_in_memory_operands`) stores each such operand —
+(`mir::entry_rebinding`), as upstream's `lowerFuncOp` does. The pass's caller
+half (`mir::spilled_call_operands`) stores each such operand —
 one an owned regular parameter, receiver, or `var **kwargs` collector
 binds — into a temporary of its own and passes that temporary's
 reference, upstream's `owned_in_mem` operand; before elaboration a call
@@ -10569,12 +10557,12 @@ concrete verifier rejects a reference slot read as its handle.
   `EliminateDuplicateFunctions` keeps one of each set of identical
   functions, and so does
   `mojito_dialect::transforms::eliminate_duplicate_functions` (R990), the
-  first of the elaborator's symbol passes `finish_concrete` runs. Functions are identical when they
-  share a `mir::text::package::function_identity`: the body's encoding,
-  with each reference to the function itself spelled alike and its
-  registers numbered in the order it names them, as MLIR's region
-  equivalence compares values by where they are defined (R3313), its
-  registers' source locations, and its declaration's encoding. The first
+  first of the elaborator's symbol passes `finish_concrete` runs. Functions are identical when
+  their bodies are by Pliron's `region_eq`, MLIR's
+  `isRegionEquivalentTo`, locations included, with each reference to the
+  function itself spelled alike, as MLIR's region equivalence compares
+  values by where they are defined (R3313), and their ops carry the same
+  location and attributes but their symbol. The first
   of each set stays and every other's references are pointed at it with
   `mir::replace_symbol_uses`, MLIR's `replaceAllSymbolUses` over the
   references an instruction holds itself; that can make callers
@@ -10805,7 +10793,7 @@ the core `struct.extract` (upstream's `kgen.struct.extract`) and its
 construction `struct.create`, so `lit.ref.pack.create` and a storage
 `index.get` have no row.
 No drop has one either: the elaborator writes every drop as its parts'
-destructor calls (`mir::expand_by_type_drops`).
+destructor calls (`mir::destroy_storage_by_parts`).
 
 Concrete verification (`verify/concrete.rs::require_core`) refuses an op
 with no row (`mir::core::instruction_row`), so `ConcreteMir::verified`
@@ -10825,7 +10813,7 @@ a copy is a bit copy unless it names its `__copyinit__`, as upstream's
 `IsTriviallyCopyable` answers (`MirDeclarations::copy_runs_no_code`), so
 neither backend copies a value by its type. A copy of `Variant` storage
 whose copy runs code is the elaborator's tag switch
-(`mir::expand_by_type_copies`, `mir/by_type_copies.rs`, over the
+(`mir::copy_storage_by_parts`, `mir/by_type_copies.rs`, over the
 `CopyParts` the elaborator answers): as upstream's
 `_DefaultVariantStorage.__init__(copy=)`, a `variant.is` test per
 alternative whose arm is the `variant.copy` naming that alternative's

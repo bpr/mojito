@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `mojito-mir` drops the helpers only MIR's deleted passes called: the
+  instruction folds, the whole-body walks of the parameter, argument,
+  instantiation, and lifecycle passes, the by-type copy and drop
+  expansions (their per-site steps stay for the elaborator), and the
+  concrete liveness walk. Items only their own file reads are private.
+  No program compiles differently (R3362).
+
 - The other 38 `inline-parametric` pass cases deleted with MIR's pass are
   rewritten from real compiles, each beside its Mojo program, which also
   runs at the pin, so every case of the pass is pinned again. Each splices

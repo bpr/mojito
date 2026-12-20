@@ -21,7 +21,8 @@
 //! per-instruction rule the replacer reads: a selecting bound recorded
 //! before the substitution ([`record_selecting_bound`]), the parameter
 //! constants it closed folded and a decided `comptime if` purged
-//! ([`fold_parameter_constant`], [`closed_comptime_condition`]), each
+//! ([`parameter_constant`], [`fold_closed_value`],
+//! [`closed_comptime_condition`]), each
 //! witness lookup it closed folded ([`fold_witness_at`]), and the bounds a
 //! substituted receiver spells forgotten and a generic callee's binders
 //! adopted ([`forget_spelled_bound`], [`adopt_callee_binders_of`]).
@@ -46,11 +47,10 @@ use mojito_types::types::{
 use super::splice::caller_scope;
 use super::visit::{MutTypeVisitor, ParamArgSite, ParamDeclSite, TySite};
 use super::{
-    Const, ConstructionTypes, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration,
-    MirInstr, MirParamArg, MirRefinedBound, MirTerm, Proj, TypeConstructionError,
-    dunder_method_call, instruction_regions_mut, instruction_subscript_call,
-    instruction_subscript_call_mut, member_receiver_ty, operator_method, passes_receiver,
-    receiver_value_ty, returns_out_self,
+    Const, ConstructionTypes, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
+    MirParamArg, MirRefinedBound, Proj, TypeConstructionError, dunder_method_call,
+    instruction_subscript_call, instruction_subscript_call_mut, member_receiver_ty,
+    operator_method, passes_receiver, receiver_value_ty, returns_out_self,
 };
 
 /// What a call binds its callee's owner's compile-time parameters to.
@@ -698,59 +698,6 @@ pub fn parameter_constant(value: &ParamExpr, ty: Option<&Ty>) -> Const {
         .unwrap_or_else(|| Const::Param(value.clone()))
 }
 
-/// Fold each `Const::Param` of `blocks` the substitution closed, as
-/// [`fold_parameter_constant`] folds one instruction's, each `comptime if`
-/// whose one condition closed first purged ([`purge_closed_comptime_arm`]).
-pub fn fold_parameter_constants<S: BuildHasher>(
-    block: &mut MirBlock,
-    reg_types: &HashMap<u32, Ty, S>,
-) {
-    for instruction in &mut block.instrs {
-        purge_closed_comptime_arm(instruction);
-        for region in instruction_regions_mut(instruction) {
-            fold_parameter_constants(region, reg_types);
-        }
-        fold_parameter_constant(instruction, reg_types);
-    }
-}
-
-/// Fold the closed `Const::Param`s of `instruction` into values.
-///
-/// A constant becomes the value its register reads it as, by `reg_types`;
-/// an LLVM intrinsic call's name and side-effect flag, an atomic access's
-/// orderings and scope, and a `pop` op's fast-math flag become plain values.
-pub fn fold_parameter_constant<S: BuildHasher>(
-    instruction: &mut MirInstr,
-    reg_types: &HashMap<u32, Ty, S>,
-) {
-    if let MirInstr::Const { dest, k } = instruction
-        && let Const::Param(expr) = k
-        && expr.as_constant().is_some()
-    {
-        *k = parameter_constant(expr, reg_types.get(&dest.0));
-    }
-    let constants: Vec<&mut Const> = match instruction {
-        MirInstr::CallLlvmIntrinsic {
-            intrinsic,
-            has_side_effect,
-            ..
-        } => vec![intrinsic, has_side_effect],
-        MirInstr::Atomic {
-            ordering,
-            failure_ordering,
-            syncscope,
-            ..
-        } => std::iter::once(ordering)
-            .chain(failure_ordering.as_mut())
-            .chain(syncscope.as_mut())
-            .collect(),
-        other => other.fastmath_mut().into_iter().collect(),
-    };
-    for k in constants {
-        fold_closed_value(k);
-    }
-}
-
 /// `k` as the value it closed to, when it is a closed `Const::Param`: an
 /// LLVM intrinsic call's name and side-effect flag, an atomic ordering or
 /// scope, a fast-math flag.
@@ -760,32 +707,6 @@ pub fn fold_closed_value(k: &mut Const) {
     {
         *k = Const::Value(value.clone());
     }
-}
-
-/// Close a decided `comptime if` and make its dead arm `unreachable`.
-///
-/// The one condition the substitution decided closes
-/// ([`closed_comptime_condition`]), and the dead arm becomes one
-/// `unreachable` block, as its canonicalizer leaves it: the dead arm was
-/// written for other bindings, and its types need not hold at these.
-pub fn purge_closed_comptime_arm(instruction: &mut MirInstr) {
-    let MirInstr::ComptimeIf {
-        values,
-        arms,
-        orelse,
-        ..
-    } = instruction
-    else {
-        return;
-    };
-    let Some(closed) = closed_comptime_condition(values) else {
-        return;
-    };
-    let dead = if closed { &mut **orelse } else { &mut arms[0] };
-    *dead = MirBlock {
-        instrs: Vec::new(),
-        term: MirTerm::Unreachable,
-    };
 }
 
 /// The value of a `comptime if`'s one condition among `values`, when the
@@ -802,21 +723,6 @@ pub fn closed_comptime_condition(values: &mut [Const]) -> Option<bool> {
     };
     *value = Const::Bool(closed);
     Some(closed)
-}
-
-/// Record on each call in `block` through a bound its receiver's type
-/// parameter spells the bound itself ([`record_selecting_bound`]).
-pub fn record_selecting_bounds<S: BuildHasher>(
-    block: &mut MirBlock,
-    reg_types: &HashMap<u32, Ty, S>,
-    declarations: &MirDeclarations,
-) {
-    for instruction in &mut block.instrs {
-        for region in instruction_regions_mut(instruction) {
-            record_selecting_bounds(region, reg_types, declarations);
-        }
-        record_selecting_bound(instruction, reg_types, declarations);
-    }
 }
 
 /// Record on `instruction`, when it calls through a bound its receiver's
@@ -865,25 +771,10 @@ pub fn record_selecting_bound<S: BuildHasher>(
     true
 }
 
-/// Drop each `refined_bound` in `block` that no longer selects anything
-/// ([`forget_spelled_bound`]).
-pub fn forget_spelled_bounds<S: BuildHasher>(
-    block: &mut MirBlock,
-    reg_types: &HashMap<u32, Ty, S>,
-    declarations: &MirDeclarations,
-) {
-    for instruction in &mut block.instrs {
-        for region in instruction_regions_mut(instruction) {
-            forget_spelled_bounds(region, reg_types, declarations);
-        }
-        forget_spelled_bound(instruction, reg_types, declarations);
-    }
-}
-
 /// Drop `instruction`'s `refined_bound` when it no longer selects
 /// anything; whether it dropped one.
 ///
-/// That holds on a call [`fold_witnesses`] named its witness's member, and
+/// That holds on a call [`fold_witness_at`] named its witness's member, and
 /// where its receiver's own type parameter bounds already answer it, as
 /// the check records one only where it differs from what the receiver
 /// spells.
@@ -915,18 +806,6 @@ pub fn forget_spelled_bound<S: BuildHasher>(
         *refined_bound = None;
     }
     forgotten
-}
-
-/// Give each call of `block` whose callee the substitution made a generic
-/// callable its callee's own compile-time parameter declarations
-/// ([`adopt_callee_binders_of`]).
-pub fn adopt_callee_binders<S: BuildHasher>(block: &mut MirBlock, reg_types: &HashMap<u32, Ty, S>) {
-    for instruction in &mut block.instrs {
-        for region in instruction_regions_mut(instruction) {
-            adopt_callee_binders(region, reg_types);
-        }
-        adopt_callee_binders_of(instruction, reg_types);
-    }
 }
 
 /// Give a call through a substituted generic callable its callee's binders.
@@ -985,42 +864,26 @@ pub fn adopt_callee_binders_of<S: BuildHasher>(
     adopted
 }
 
-/// Fold each witness lookup the substitution closed in `blocks`.
+/// Fold the witness lookup the substitution closed in `instruction`, one
+/// of `function`'s, its regions left.
 ///
-/// `blocks` is the body of `function`, whose own blocks are taken. A call
-/// through a bound whose receiver the substitution made a struct, a `SIMD`
-/// application included, is respelled to the member that struct's witness
-/// table records for the call's requirement, as upstream's substitution
-/// folds the witness lookup:
-/// a method call takes the member's own compile-time parameter
-/// declarations, which its arguments bind by position as they bound the
-/// requirement's, the implicit pair of a `ref` argument by name
-/// ([`witness_instantiation`]). A call whose result the checker adapts, or
-/// whose result ABI or parameter count differs from the member's, keeps the
-/// dispatch,
-/// and so does a call on an inflated function type whose callee is a nested
-/// body: its leading arguments apply the body's generator to the instance
-/// it is declared in, which the elaborator names wherever the call lands.
-pub fn fold_witnesses(
-    block: &mut MirBlock,
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-) {
-    for instruction in &mut block.instrs {
-        for region in instruction_regions_mut(instruction) {
-            fold_witnesses(region, function, declarations);
-        }
-        fold_witness_at(&mut instruction.instr, function, declarations);
-    }
-}
-
-/// Fold the witness lookup the substitution closed in `instruction`.
+/// A call through a bound whose receiver the substitution made a struct, a
+/// `SIMD` application included, is respelled to the member that struct's
+/// witness table records for the call's requirement, as upstream's
+/// substitution folds the witness lookup: a method call takes the member's
+/// own compile-time parameter declarations, which its arguments bind by
+/// position as they bound the requirement's, the implicit pair of a `ref`
+/// argument by name ([`witness_instantiation`]). A call whose result the
+/// checker adapts, or whose result ABI or parameter count differs from the
+/// member's, keeps the dispatch, and so does a call on an inflated
+/// function type whose callee is a nested body: its leading arguments
+/// apply the body's generator to the instance it is declared in, which the
+/// elaborator names wherever the call lands.
 ///
-/// `instruction` is one of `function`'s, folded as [`fold_witnesses`]
-/// folds each, its regions left. It may change kind: a witness call
-/// through a bound becomes the method call of the member, an operator its
-/// dunder call, and a call on an inflated function type the call of its
-/// callee. Whether it folded the lookup.
+/// It may change kind: a witness call through a bound becomes the method
+/// call of the member, an operator its dunder call, and a call on an
+/// inflated function type the call of its callee. Whether it folded the
+/// lookup.
 pub fn fold_witness_at(
     instruction: &mut MirInstr,
     function: &MirFunction,
@@ -1224,7 +1087,7 @@ fn witness_of(
 
 /// Name `member`, declared by `declaration`, the witness of the
 /// requirement `instruction` calls through a bound, where the call's
-/// result and compile-time arguments bind it ([`fold_witnesses`]).
+/// result and compile-time arguments bind it ([`fold_witness_at`]).
 fn fold_witness(instruction: &mut MirInstr, member: &str, declaration: &MirFunctionDeclaration) {
     match instruction {
         // An iteration step copies its element out of a reference

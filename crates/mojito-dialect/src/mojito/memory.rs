@@ -140,7 +140,7 @@ pub(crate) fn fold_conversion(
 
 /// Whether `using`, of a value of type `operand`, is a call's operand that
 /// passes the address of the value its parameter takes, as
-/// `mir::addressed_registers` reads a MIR call. A receiver, a callee, and an
+/// `mir::call_addresses::addressed_registers_in` reads a MIR call. A receiver, a callee, and an
 /// operand whose parameter the call does not name are when they are
 /// references.
 fn passes_address(

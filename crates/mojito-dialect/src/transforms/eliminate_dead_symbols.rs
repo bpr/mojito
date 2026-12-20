@@ -32,7 +32,7 @@ use pliron::result::Result;
 use mojito_checked::declaration::StructDeclaration;
 use mojito_common::timing;
 use mojito_mir::mir::link::ImportedDeclarations;
-use mojito_mir::mir::symbol_liveness::{Resolution, live_symbols};
+use mojito_mir::mir::symbol_liveness::live_symbols;
 use mojito_mir::mir::{MODULE_INITIALIZER, relocated_types};
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
@@ -56,8 +56,8 @@ pub const PASS_NAME: &str = "eliminate-dead-symbols";
 /// values' types, and its declaration name, and the copy constructor of
 /// every struct it may copy with no call naming it, and a live struct makes
 /// live every symbol its declaration names but its own members. Over
-/// `kgen.generator`s, liveness is that of `symbol_liveness`'s generic walk
-/// ([`Resolution::Generic`]).
+/// `kgen.generator`s, liveness is that of `symbol_liveness`'s walk
+/// ([`live_symbols`]).
 #[derive(Debug, Default, Clone)]
 pub struct EliminateDeadSymbolsPass {
     exports: Vec<String>,
@@ -200,7 +200,7 @@ fn eliminate_dead_generators(
     let program = export_program(ctx, &ExportContext::default(), module, &|_| {
         imported.cloned()
     })?;
-    let (live, live_structs) = live_symbols(&program, exports, Resolution::Generic);
+    let (live, live_structs) = live_symbols(&program, exports);
     let dead: HashSet<&str> = program
         .functions
         .iter()

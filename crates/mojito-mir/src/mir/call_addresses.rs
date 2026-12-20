@@ -21,7 +21,8 @@
 //! instance's substitution makes register-passable (a `read x: T` at
 //! `T = Int`) is upstream's `imm_mem`: it stays an address until
 //! `LowerArgConventions`' caller half reads it through its reference once
-//! elaborated ([`load_register_passable_operands`]). That half also takes a
+//! elaborated ([`loaded_call_operands`], which the dialects'
+//! `lower-arg-conventions` reads). That half also takes a
 //! `deinit` receiver an instance makes register-passable (`Optional[T]` at
 //! `T = Int`) out of the storage its `ref.make` addresses, as upstream's
 //! pass passes a `DeinitMem` operand as an owned value there.
@@ -76,13 +77,6 @@ pub fn passes_receiver(declaration: &MirFunctionDeclaration) -> bool {
 #[must_use]
 pub const fn passes_result_slot(declaration: &MirFunctionDeclaration) -> bool {
     declaration.byref_result()
-}
-
-/// Whether `symbol` names an initializer, the only callee a call may pass
-/// a result slot ([`passes_result_slot`]).
-#[must_use]
-pub fn names_initializer(symbol: &str) -> bool {
-    mojito_symbol::symbol::is_initializer_symbol(symbol)
 }
 
 /// The regular parameter each operand of a direct call of `declaration`
@@ -236,7 +230,7 @@ pub fn is_initializer(name: &str, declarations: &MirDeclarations) -> bool {
 /// How a call binds each parameter of `function`, named `name`.
 ///
 /// See [`ParameterBinding`]: the `byref_result` slot is the call's result
-/// slot, a parameter [`address_parameters`] or its reference mask names is
+/// slot, a parameter [`address_parameters_of`] or its reference mask names is
 /// the caller's storage, and any other is the operand's value.
 #[must_use]
 pub fn parameter_bindings(
@@ -274,29 +268,18 @@ pub fn parameter_bindings_of(
         .collect()
 }
 
-/// Whether each parameter slot of `function` holds its caller's address.
+/// Whether each parameter slot of a function of `signature` whose slots
+/// `slot_tys` types holds its caller's address.
 ///
-/// The receiver counts as a parameter. This is the callee half of the rule
-/// [`by_address_parameter`] states for its callers, as upstream's parameter
-/// of a by-address convention is the caller's `!lit.ref`.
+/// That is the value [`by_address_parameter`] states for its callers, as
+/// upstream's parameter of a by-address convention is the caller's
+/// `!lit.ref`.
 ///
 /// A `mut` or `ref` parameter, a `read` one of a memory-only type, and an
 /// owned (`var`) one [`owned_in_memory`] keeps in memory are addresses;
 /// any other owned (`var`, `deinit`) or register-passable `read` one is the
 /// value. A parameter declared of reference type holds that reference as
-/// its value, not an address of it. `signature` is the function's.
-#[must_use]
-pub fn address_parameters(
-    function: &MirFunction,
-    signature: Signature,
-    declarations: &MirDeclarations,
-) -> Vec<bool> {
-    address_parameters_of(signature, &body_slot_tys(function, signature), declarations)
-}
-
-/// Whether each parameter slot of a function of `signature` whose slots
-/// `slot_tys` types holds its caller's address, as [`address_parameters`]
-/// gives it. A slot typed by nothing does not.
+/// its value, not an address of it. A slot typed by nothing is no address.
 #[must_use]
 pub fn address_parameters_of(
     signature: Signature,
@@ -369,53 +352,8 @@ pub fn owned_in_memory(ty: &Ty, declarations: &MirDeclarations) -> bool {
     .is_ok_and(|layout| layout.size > MEM_TO_REG_SIZE_LIMIT)
 }
 
-/// Pass each owned operand [`owned_in_memory`] keeps in memory as a
-/// reference to a temporary; returns whether any operand moved.
-///
-/// `function` is a lowered body. Upstream's caller passes such an operand
-/// `owned_in_mem`, and `LowerArgConventions` leaves that temporary for a
-/// memory-only type or one over [`MEM_TO_REG_SIZE_LIMIT`]. An owned
-/// operand is one an owned regular parameter, receiver, or keyword
-/// collector (`var **kwargs`) binds.
-///
-/// The temporary is a `pop.stack_allocation` the value is stored into,
-/// passed through a `pointer.convert` ([`crate::mir::spill_to_allocation`]),
-/// one per operand, so two operands holding one value never share it. The
-/// callee owns the temporary's value: it binds the parameter to the
-/// address ([`parameter_bindings`]) and destroys it there. A body not
-/// lowered yet keeps its operands, which its lowering passes so.
-pub fn store_owned_in_memory_operands(
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-) -> bool {
-    if !function.is_lowered() {
-        return false;
-    }
-    let callees = Callees::of(declarations);
-    let mut next = function.n_regs;
-    let mut types = Vec::new();
-    let changed = store_in_blocks(
-        &mut function.body,
-        &function.reg_types,
-        &mut StoreContext {
-            declarations,
-            callees: &callees,
-            next: &mut next,
-            types: &mut types,
-        },
-    );
-    function.n_regs = next;
-    for (register, ty, from) in types {
-        function.reg_types.insert(register, ty);
-        if let Some(span) = function.spans.0.get(&from).cloned() {
-            function.spans.0.insert(register, span);
-        }
-    }
-    changed
-}
-
-/// The positions of the operands [`load_register_passable_operands`]
-/// loads at a direct `call` in a lowered body, in its order.
+/// The positions of the operands `LowerArgConventions`' caller half loads
+/// at a direct `call` in a lowered body, in its order.
 ///
 /// The call is of `declaration`, its operands of types `operand_tys`, its
 /// spread operand at `spread`. They are a `deinit` receiver an instance
@@ -438,8 +376,8 @@ pub fn loaded_call_operands(
     })
 }
 
-/// The positions of the operands [`load_register_passable_operands`]
-/// loads at a `call.indirect` through a value of type `callee`, which
+/// The positions of the operands `LowerArgConventions`' caller half loads
+/// at a `call.indirect` through a value of type `callee`, which
 /// spreads no pack, in its order.
 ///
 /// Its operands, the callee's value aside, are of types `operand_tys`.
@@ -463,7 +401,7 @@ pub fn loaded_indirect_call_operands(
         })
 }
 
-/// The positions of the operands [`store_owned_in_memory_operands`]
+/// The positions of the operands `LowerArgConventions`' caller half
 /// stores into a temporary of their own at a direct `call`, in its order.
 ///
 /// The call is of `declaration`, its operands of types `operand_tys` once
@@ -483,7 +421,7 @@ pub fn spilled_call_operands(
     })
 }
 
-/// The positions of the operands [`store_owned_in_memory_operands`]
+/// The positions of the operands `LowerArgConventions`' caller half
 /// stores into a temporary of their own at a `call.indirect` through a
 /// value of type `callee`, which spreads no pack, in its order.
 ///
@@ -600,17 +538,6 @@ pub fn requirement_by_address_parameter(
     )
 }
 
-/// The operands of a checked subscript through a trait bound as a call of
-/// its accessor's `requirement` binds them, its receiver excluded
-/// ([`subscript_operand_parameters`]).
-#[must_use]
-pub fn subscript_requirement_operand_parameters(
-    instruction: &MirInstr,
-    requirement: &TraitRequirement,
-) -> Option<Vec<BoundOperand>> {
-    subscript_operands(instruction, &CallShape::required(requirement))
-}
-
 /// The value a receiver or callee operand of `ty` passes: the referent of
 /// the reference it is passed as ([`addressed_receiver`]).
 #[must_use]
@@ -648,214 +575,6 @@ pub fn addressed_receiver(operand: &Ty) -> Option<&RefTy> {
         TyKind::Ref(reference) => Some(reference),
         _ => None,
     }
-}
-
-/// Read a call's by-address operand through its reference where the
-/// callee takes the parameter by value.
-///
-/// `function` is an elaborated instance, and the read is a `ref.read`, as
-/// upstream's `LowerArgConventions` loads a register-passable argument at
-/// the call. A `deinit` receiver the instance makes register-passable is
-/// instead taken out of the storage its `ref.make` addresses
-/// ([`MirInstr::take_place`]) just before the call, as upstream's pass
-/// passes a `DeinitMem` operand as an owned value there, and a `ref.make`
-/// the call alone read is retired. Returns whether any operand was read.
-///
-/// In a body `lower-memory` lowered ([`MirFunction::is_lowered`]) the
-/// read is a `pop.load` through the operand, and the take of a `deinit`
-/// receiver a `pop.load` through the address the receiver passes, as a
-/// move is a load there.
-pub fn load_register_passable_operands(
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-) -> bool {
-    let callees = Callees::of(declarations);
-    let mut next = function.n_regs;
-    let mut types = Vec::new();
-    let mut made = HashMap::new();
-    collect_made_places(&function.body, &mut made);
-    let mut reads = vec![0; function.n_regs as usize];
-    count_register_reads(&mut function.body, &mut reads);
-    let mut retired = Vec::new();
-    let lowered = function.is_lowered();
-    let changed = load_in_blocks(
-        &mut function.body,
-        &function.reg_types,
-        &mut LoadContext {
-            lowered,
-            declarations,
-            callees: &callees,
-            next: &mut next,
-            types: &mut types,
-            made: &made,
-            reads: &reads,
-            retired: &mut retired,
-        },
-    );
-    function.n_regs = next;
-    for (register, ty, from) in types {
-        function.reg_types.insert(register, ty);
-        if let Some(span) = function.spans.0.get(&from).cloned() {
-            function.spans.0.insert(register, span);
-        }
-    }
-    if !retired.is_empty() {
-        retire_made_references(&mut function.body, &retired);
-        for register in retired {
-            function.reg_types.remove(&register);
-            function.spans.0.remove(&register);
-        }
-    }
-    changed
-}
-
-/// Read each operand an instance's call passes by address through its
-/// reference, where a builtin answers the call and takes its operands by
-/// value.
-///
-/// The elaborator answers a requirement call itself when an instance's
-/// receiver is a compiler-modeled type with no witness (`len` of a
-/// `Tuple` through `Sized`), and the template passed the receiver and
-/// each memory-only `read` operand as a `ref.make` of its place, as
-/// lowering forms it. Each becomes a `ref.read` of its reference, returned
-/// for the caller to splice ahead of the call, as upstream's
-/// `LowerArgConventions` loads a `ref<P>` argument at a by-value `P`
-/// slot: the receiver when it is passed as a reference
-/// ([`addressed_receiver`]), and each regular operand `operands` pairs
-/// with the requirement's by-address verdict
-/// ([`call_by_address_operands`]), which lowering addressed exactly.
-pub fn read_addressed_operands<'r>(
-    function: &mut MirFunction,
-    receiver: &'r mut Reg,
-    operands: impl IntoIterator<Item = (&'r mut Reg, bool)>,
-) -> Vec<MirInstr> {
-    let referent = |function: &MirFunction, register: &Reg| {
-        function
-            .reg_types
-            .get(&register.0)
-            .and_then(addressed_receiver)
-            .map(|reference| reference.referent.clone())
-    };
-    let mut reads = vec![(referent(function, receiver), receiver)];
-    for (register, by_address) in operands {
-        let read = by_address.then(|| referent(function, register)).flatten();
-        reads.push((read, register));
-    }
-    let mut loads = Vec::new();
-    for (referent, register) in reads {
-        let Some(referent) = referent else {
-            continue;
-        };
-        let loaded = Reg(function.n_regs);
-        function.n_regs += 1;
-        function.reg_types.insert(loaded.0, referent);
-        if let Some(span) = function.spans.0.get(&register.0).cloned() {
-            function.spans.0.insert(loaded.0, span);
-        }
-        loads.push(MirInstr::ReadRef {
-            dest: loaded,
-            reference: *register,
-        });
-        *register = loaded;
-    }
-    loads
-}
-
-/// How a call receives its receiver and each regular operand by address,
-/// as upstream's `lit.call` operand types encode it: a `!lit.ref<P>` at
-/// each parameter the callee receives by address, `P` elsewhere.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CallByAddress {
-    /// The receiver, with the mutability of the reference it is passed as
-    /// (`None` by value).
-    pub receiver: Option<(Reg, Option<Mutability>)>,
-    /// Each regular operand, positional then keyword.
-    pub operands: Vec<ByAddressOperand>,
-}
-
-/// One regular operand of a [`CallByAddress`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ByAddressOperand {
-    pub register: Reg,
-    /// The parameter it binds, `None` for a collector's.
-    pub parameter: Option<usize>,
-    /// The mutability of the reference it is passed as, `None` by value.
-    pub by_address: Option<Mutability>,
-    /// The parameter's type at the call, which a `ref<P>` operand
-    /// addresses ([`addressed_operand`]); `None` for a collector's operand
-    /// and the copy initializer's `copy: Self`.
-    pub parameter_ty: Option<Ty>,
-}
-
-/// The receiver and regular operands `instruction`, a call of `function`,
-/// passes by address.
-///
-/// It reads a direct `call`, a resolved or trait-bound `call.method`, a
-/// checked subscript, a `call.indirect` or `def(...)` bound's `__call__`,
-/// and a type parameter's copy construction, each bound by the contract
-/// [`upgrade_call_operands`] reads. `None` when the instruction binds no
-/// contract.
-#[must_use]
-pub fn call_by_address_operands(
-    function: &MirFunction,
-    instruction: &MirInstr,
-    declarations: &MirDeclarations,
-) -> Option<CallByAddress> {
-    let reg_types = &function.reg_types;
-    let callees = Callees::of(declarations);
-    let bound = bound_call(instruction, &callees, reg_types)?;
-    let receiver = bound.receiver.map(|register| {
-        let by_address = reg_types
-            .get(&register.0)
-            .and_then(|ty| bound.contract.receiver(receiver_value_ty(ty), declarations));
-        (register, by_address)
-    });
-    let operands = bound
-        .operands
-        .iter()
-        .map(|&(register, parameter)| {
-            let parameter_ty = parameter
-                .and_then(|parameter| bound.contract.parameter_ty(parameter))
-                .cloned();
-            let by_address =
-                parameter
-                    .zip(reg_types.get(&register.0))
-                    .and_then(|(parameter, operand)| {
-                        let value = parameter_ty.as_ref().map_or_else(
-                            || receiver_value_ty(operand),
-                            |parameter_ty| {
-                                addressed_operand(operand, parameter_ty)
-                                    .map_or(operand, |reference| &reference.referent)
-                            },
-                        );
-                        bound.contract.parameter(parameter, value, declarations)
-                    });
-            ByAddressOperand {
-                register,
-                parameter,
-                by_address,
-                parameter_ty,
-            }
-        })
-        .collect();
-    Some(CallByAddress { receiver, operands })
-}
-
-/// Every register a call of `function` passes as a reference to the value
-/// its receiver or parameter takes, as upstream's `LowerArgConventions`
-/// reads a `ref<P>` argument at a `P` slot.
-///
-/// A regular operand bound to a typed parameter is one when it is a
-/// `ref<P>` against that parameter's `P` ([`addressed_operand`]), so a
-/// `!lit.ref<Q>` value passed at a `!lit.ref<Q>` parameter is not. A
-/// receiver, a callee value, a collector's operand, and every operand of a
-/// call no contract binds (a builtin's) is one when it is of reference
-/// type ([`addressed_receiver`]): no type declares a method on a
-/// reference, and no builtin takes one. Registers are defined once, so a
-/// backend keys its by-address operand passing on the register's number.
-#[must_use]
-pub fn addressed_registers(function: &MirFunction, declarations: &MirDeclarations) -> HashSet<u32> {
-    addressed_registers_in(&function.body, &function.reg_types, declarations)
 }
 
 /// Whether two places name the same storage, whatever local reference
@@ -948,9 +667,20 @@ pub fn upgrade_stored_handles(
     address_call_operands(functions, declarations, legacy, Operands::StoredHandles);
 }
 
-/// [`addressed_registers`] over one body, its regions included, whose
-/// registers `reg_types` types: a function's, or a body a pass spliced
-/// into one.
+/// Every register a call in `body`, its regions included, passes as a
+/// reference to the value its receiver or parameter takes, as upstream's
+/// `LowerArgConventions` reads a `ref<P>` argument at a `P` slot; `body`'s
+/// registers `reg_types` types: a function's, or a body a pass spliced into
+/// one.
+///
+/// A regular operand bound to a typed parameter is one when it is a
+/// `ref<P>` against that parameter's `P` ([`addressed_operand`]), so a
+/// `!lit.ref<Q>` value passed at a `!lit.ref<Q>` parameter is not. A
+/// receiver, a callee value, a collector's operand, and every operand of a
+/// call no contract binds (a builtin's) is one when it is of reference
+/// type ([`addressed_receiver`]): no type declares a method on a
+/// reference, and no builtin takes one. Registers are defined once, so a
+/// backend keys its by-address operand passing on the register's number.
 pub fn addressed_registers_in(
     body: &MirBlock,
     reg_types: &HashMap<u32, Ty>,
@@ -2348,255 +2078,6 @@ fn forward_operands(block: &mut MirBlock, forwards: &HashMap<u32, Reg>) {
     }
 }
 
-struct LoadContext<'a, 'b> {
-    /// Whether the body is lowered, where a read or take is a `pop.load`.
-    lowered: bool,
-    declarations: &'a MirDeclarations,
-    callees: &'a Callees<'b>,
-    next: &'a mut u32,
-    types: &'a mut Vec<(u32, Ty, u32)>,
-    /// The place each `ref.make` of the body addresses, by its register.
-    made: &'a HashMap<u32, MirPlace>,
-    /// Each register's read count over the body.
-    reads: &'a [u32],
-    /// The `ref.make` registers whose one reader took their place instead.
-    retired: &'a mut Vec<u32>,
-}
-
-fn load_in_blocks(
-    block: &mut MirBlock,
-    reg_types: &HashMap<u32, Ty>,
-    context: &mut LoadContext<'_, '_>,
-) -> bool {
-    let mut changed = false;
-    let mut index = 0;
-    while index < block.instrs.len() {
-        for region in instruction_regions_mut(&mut block.instrs[index]) {
-            changed |= load_in_blocks(region, reg_types, context);
-        }
-        let mut loads = Vec::new();
-        let by_value =
-            bound_call(&block.instrs[index], context.callees, reg_types).and_then(|bound| {
-                if matches!(bound.contract, Contract::Required(_)) {
-                    return None;
-                }
-                let receiver = bound.receiver.is_some_and(|register| {
-                    let Contract::Declared(declaration) = bound.contract else {
-                        return false;
-                    };
-                    reg_types
-                        .get(&register.0)
-                        .is_some_and(|ty| by_value_receiver(declaration, ty, context.declarations))
-                });
-                let operands: Vec<Option<Ty>> = bound
-                    .operands
-                    .iter()
-                    .map(|(_, parameter)| {
-                        parameter.and_then(|parameter| {
-                            bound
-                                .contract
-                                .by_value_parameter(parameter, context.declarations)
-                                .cloned()
-                        })
-                    })
-                    .collect();
-                Some((
-                    receiver,
-                    bound.receiver_operand(&block.instrs[index]),
-                    operands,
-                ))
-            });
-        take_register_passable_receiver(&mut block.instrs[index], reg_types, context, &mut loads);
-        if let Some((receiver, receiver_operand, operands)) = by_value {
-            let instruction = &mut block.instrs[index];
-            let (receiver_register, registers) =
-                operand_registers_mut(instruction, receiver_operand);
-            if receiver
-                && let Some(register) = receiver_register
-                && let Some(reference) = reg_types.get(&register.0).and_then(addressed_receiver)
-            {
-                read_operand(register, reference, context, &mut loads);
-            }
-            for (register, parameter_ty) in registers.into_iter().zip(operands) {
-                if let Some(reference) = parameter_ty.and_then(|parameter_ty| {
-                    addressed_operand(reg_types.get(&register.0)?, &parameter_ty)
-                }) {
-                    read_operand(register, reference, context, &mut loads);
-                }
-            }
-        }
-        let inserted = loads.len();
-        changed |= inserted > 0;
-        block.splice_for(index..index, index, loads);
-        index += inserted + 1;
-    }
-    changed
-}
-
-/// [`store_owned_in_memory_operands`]' walk: the declarations it reads and
-/// the registers it mints, with each one's type and the register whose
-/// location it takes.
-struct StoreContext<'a, 'b> {
-    declarations: &'a MirDeclarations,
-    callees: &'a Callees<'b>,
-    next: &'a mut u32,
-    types: &'a mut Vec<(u32, Ty, u32)>,
-}
-
-fn store_in_blocks(
-    block: &mut MirBlock,
-    reg_types: &HashMap<u32, Ty>,
-    context: &mut StoreContext<'_, '_>,
-) -> bool {
-    let mut changed = false;
-    let mut index = 0;
-    while index < block.instrs.len() {
-        for region in instruction_regions_mut(&mut block.instrs[index]) {
-            changed |= store_in_blocks(region, reg_types, context);
-        }
-        let owned = bound_call(&block.instrs[index], context.callees, reg_types)
-            .filter(|bound| !matches!(bound.contract, Contract::Required(_)))
-            .map(|bound| {
-                (
-                    bound.receiver.is_some() && bound.contract.owned_receiver(),
-                    bound.receiver_operand(&block.instrs[index]),
-                    bound.owned_operands(),
-                )
-            });
-        let mut stores = Vec::new();
-        let mut temporaries = Vec::new();
-        if let Some((receiver, receiver_operand, operands)) = owned {
-            let (receiver_register, registers) =
-                operand_registers_mut(&mut block.instrs[index], receiver_operand);
-            let owned_registers = receiver_register.filter(|_| receiver).into_iter().chain(
-                registers
-                    .into_iter()
-                    .zip(operands)
-                    .filter_map(|(register, owned)| owned.then_some(register)),
-            );
-            for register in owned_registers {
-                temporaries.extend(store_owned_operand(
-                    register,
-                    reg_types,
-                    context,
-                    &mut stores,
-                ));
-            }
-        }
-        let inserted = stores.len();
-        changed |= inserted > 0;
-        block.splice_for(index..index, index, stores);
-        index += inserted + 1;
-        // The call consumes each temporary, whose value dies there, as the
-        // call's location says.
-        if !temporaries.is_empty() {
-            let end = MirInstr::StackAllocLifetimeEnd {
-                values: temporaries,
-            };
-            block.splice_for(index..index, index - 1, [end]);
-            index += 1;
-        }
-    }
-    changed
-}
-
-/// Store the owned operand `register` into a temporary of its own when
-/// [`owned_in_memory`] keeps its type in memory, the spill going to
-/// `stores` and the operand becoming a mutable reference to it. Returns
-/// the temporary's allocation, whose lifetime the call ends.
-fn store_owned_operand(
-    register: &mut Reg,
-    reg_types: &HashMap<u32, Ty>,
-    context: &mut StoreContext<'_, '_>,
-    stores: &mut Vec<MirInstr>,
-) -> Option<Reg> {
-    let ty = reg_types.get(&register.0)?;
-    if ty.kind().address_parts().is_some() || !owned_in_memory(ty, context.declarations) {
-        return None;
-    }
-    let from = register.0;
-    let mut fresh = |ty: Ty| {
-        let minted = Reg(*context.next);
-        *context.next += 1;
-        context.types.push((minted.0, ty, from));
-        minted
-    };
-    let reference = fresh(
-        TyKind::Ref(RefTy {
-            referent: ty.clone(),
-            origin: mojito_types::origin::Origin::Untracked { mutable: true },
-            mutability: Mutability::Mutable,
-            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-        })
-        .into(),
-    );
-    let (allocation, spill) = crate::mir::spill_to_allocation(*register, ty, reference, &mut fresh);
-    stores.extend(spill);
-    *register = reference;
-    Some(allocation)
-}
-
-/// Take a `deinit` receiver an instance makes register-passable out of
-/// the storage its `ref.make` addresses, the take going to `loads` and the
-/// receiver becoming the owned value, as upstream's `LowerArgConventions`
-/// passes a `DeinitMem` operand of a register-passable type by value.
-///
-/// The pass runs before `automatic-inline`, so a receiver is still the
-/// local `ref.make` lowering formed; any other reference is left as is.
-fn take_register_passable_receiver(
-    instruction: &mut MirInstr,
-    reg_types: &HashMap<u32, Ty>,
-    context: &mut LoadContext<'_, '_>,
-    loads: &mut Vec<MirInstr>,
-) {
-    let Some(bound) = bound_call(instruction, context.callees, reg_types) else {
-        return;
-    };
-    let declared = matches!(
-        bound.contract,
-        Contract::Declared(declaration)
-            if declaration.receiver_convention == Some(ArgConvention::Deinit)
-    );
-    let receiver_operand = bound.receiver_operand(instruction);
-    if !declared || bound.receiver.is_none() {
-        return;
-    }
-    let (Some(recv), _) = operand_registers_mut(instruction, receiver_operand) else {
-        return;
-    };
-    let Some(reference) = reg_types.get(&recv.0).and_then(addressed_receiver) else {
-        return;
-    };
-    let take = |taken: Reg| {
-        if context.lowered {
-            return Some(MirInstr::PopLoad {
-                dest: taken,
-                pointer: *recv,
-            });
-        }
-        context
-            .made
-            .get(&recv.0)
-            .map(|place| MirInstr::take_place(taken, place.clone()))
-    };
-    let taken = Reg(*context.next);
-    let Some(take) = take(taken) else {
-        return;
-    };
-    if !context.declarations.register_passable(&reference.referent) {
-        return;
-    }
-    *context.next += 1;
-    context
-        .types
-        .push((taken.0, reference.referent.clone(), recv.0));
-    loads.push(take);
-    if !context.lowered && context.reads.get(recv.0 as usize) == Some(&1) {
-        context.retired.push(recv.0);
-    }
-    *recv = taken;
-}
-
 /// The type of a callee's regular parameter `parameter` when it receives
 /// it by value where its operand may be a reference: an owned one, or a
 /// `read` one an instance's substitution made register-passable.
@@ -2629,59 +2110,6 @@ fn by_value_receiver(
             None | Some(ArgConvention::Imm)
         ) && by_address_receiver(declaration, &reference.referent, declarations).is_none()
     })
-}
-
-/// Read an operand through the `reference` it passes, the `ref.read` going
-/// to `loads` and the operand becoming the value it reads.
-fn read_operand(
-    register: &mut Reg,
-    reference: &RefTy,
-    context: &mut LoadContext<'_, '_>,
-    loads: &mut Vec<MirInstr>,
-) {
-    let loaded = Reg(*context.next);
-    *context.next += 1;
-    context
-        .types
-        .push((loaded.0, reference.referent.clone(), register.0));
-    loads.push(if context.lowered {
-        MirInstr::PopLoad {
-            dest: loaded,
-            pointer: *register,
-        }
-    } else {
-        MirInstr::ReadRef {
-            dest: loaded,
-            reference: *register,
-        }
-    });
-    *register = loaded;
-}
-
-/// Record the place each `ref.make` of `block`, its regions included,
-/// addresses.
-fn collect_made_places(block: &MirBlock, made: &mut HashMap<u32, MirPlace>) {
-    for instruction in &block.instrs {
-        if let MirInstr::MakeRef { dest, place } = &**instruction {
-            made.insert(dest.0, place.clone());
-        }
-        for region in instruction_regions(instruction) {
-            collect_made_places(region, made);
-        }
-    }
-}
-
-/// Remove the `ref.make` of each register in `retired` from `block`, its
-/// regions included.
-fn retire_made_references(block: &mut MirBlock, retired: &[u32]) {
-    block.instrs.retain(
-        |instruction| !matches!(&**instruction, MirInstr::MakeRef { dest, .. } if retired.contains(&dest.0)),
-    );
-    for instruction in &mut block.instrs {
-        for region in instruction_regions_mut(instruction) {
-            retire_made_references(region, retired);
-        }
-    }
 }
 
 /// The reference layers `ty` nests: each `!lit.ref` (`TyKind::Ref`)
@@ -2761,10 +2189,11 @@ mod tests {
         );
         declaration.param_conventions[0] = Some(ArgConvention::Mut);
         declaration.param_conventions[3] = Some(ArgConvention::Var);
+        let signature = Signature::of(Some(&declaration));
         assert_eq!(
-            address_parameters(
-                &function,
-                Signature::of(Some(&declaration)),
+            address_parameters_of(
+                signature,
+                &body_slot_tys(&function, signature),
                 &MirDeclarations::default()
             ),
             [true, true, false, true, false]

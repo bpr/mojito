@@ -68,7 +68,8 @@ use serde::ser;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-/// The parameters upstream's `RemoveUnusedParams` removes from `name`.
+/// The parameters upstream's `RemoveUnusedParams` removes from `name`, so
+/// declared.
 ///
 /// For a top-level function they are its own compile-time parameters and,
 /// for a method, its struct's, as upstream's method generator lists them
@@ -84,8 +85,7 @@ use std::fmt;
 ///
 /// A runtime default is not a read, since every call omitting it evaluates
 /// it at the call ([`crate::mir::fill_omitted_arguments`]), as upstream's
-/// callee names none. `__toplevel__` and a function without a declaration
-/// have no candidates. A callable value
+/// callee names none. `__toplevel__` has no candidates. A callable value
 /// parameter is a candidate like any other: a call through it reads it, and
 /// the elaborator binds no runtime closure or environment for one it
 /// removed.
@@ -94,19 +94,6 @@ use std::fmt;
 /// receiver's arguments at the struct parameters that member kept, as a
 /// drop, copy, or move running a declared lifecycle member it answers reads
 /// only the value's arguments at the parameters that member kept.
-pub fn unread_parameters<'a>(
-    name: &str,
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-    nested: &Removals<'a>,
-    callees: &Removals<'a>,
-) -> UnreadParameters {
-    declarations.function(name).map_or_default(|declaration| {
-        unread_parameters_of(name, function, declaration, declarations, nested, callees)
-    })
-}
-
-/// [`unread_parameters`] of `name` so declared.
 ///
 /// The signature read is `declaration`'s, as the generator with its unused
 /// arguments removed declares it ([`crate::mir::without_removed_arguments`]).
@@ -366,7 +353,7 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
     }
 }
 
-/// The parameters [`unread_parameters`] found unread, and the member
+/// The parameters [`unread_parameters_of`] found unread, and the member
 /// callees, called or run by a drop, copy, or move, whose removals the walk
 /// relied on.
 #[derive(Debug, Default)]
@@ -402,7 +389,7 @@ pub fn drop_removed_parameter_arguments<'a>(
     declarations: &MirDeclarations,
     removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
 ) -> Option<String> {
-    drop_instruction_arguments(instruction, declarations, removed, Spellings::Drop)
+    drop_instruction_arguments(instruction, declarations, removed)
 }
 
 /// A call of a function by itself: a direct call, a resolved method call,
@@ -600,7 +587,7 @@ pub fn lifecycle_callees(
 /// The lifted bodies `function`, the body of `name`, or its signature names.
 ///
 /// They are `$comptime$f$…` and `$default$f$…` bodies, of which
-/// [`unread_parameters`] reads the binders each kept.
+/// [`unread_parameters_of`] reads the binders each kept.
 pub fn named_lifted_bodies(
     name: &str,
     function: &MirFunction,
@@ -688,29 +675,7 @@ pub fn without_removed_forwards<'a>(
     declarations: &MirDeclarations,
     removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
 ) -> Option<(MirFunction, Vec<String>)> {
-    removed_forwards_view(name, function, declarations, removed, Spellings::Drop)
-}
-
-/// The body of `name` an instance runs, without the operands its calls
-/// pass for their callees' removed parameters.
-///
-/// `function` with every call passing no operand for the callee's removed
-/// parameters, `removed(callee)`, and the instructions that only computed
-/// one erased, as [`without_removed_forwards`] views it; `None` when no
-/// call drops one. It is the body an instance runs once upstream's `RemoveUnusedParams`
-/// has rewritten each call of a generator it removed a parameter from: no
-/// operation computes the argument, so none can trap (`10 // n` at
-/// `n == 0`). A call's `instantiated_args` and a static receiver's
-/// arguments keep their spellings, which the elaborator still binds the
-/// callee's removed parameters from where they have a value.
-pub fn with_removed_forwards_erased<'a>(
-    name: &str,
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-    removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
-) -> Option<MirFunction> {
-    removed_forwards_view(name, function, declarations, removed, Spellings::Keep)
-        .map(|(view, _)| view)
+    removed_forwards_view(name, function, declarations, removed)
 }
 
 /// Erase from `function` every instruction that only computes a value
@@ -832,26 +797,6 @@ pub fn erase_forward_chains(
     function.reg_types.retain(|reg, _| !erased.contains(reg));
     retire_unnamed_storage(function);
     erased
-}
-
-/// Retire the storage no instruction of `function` names any more, which an
-/// erasure left behind: its registers' spans and types go as
-/// [`retire_unnamed_registers`] drops them (an entry register's never, as
-/// the entry defines it), and a local slot takes the `Int` placeholder
-/// erased callable storage takes and binds no reference. None then names a
-/// parameter an instance removed.
-pub fn retire_unnamed_storage(function: &mut MirFunction) {
-    retire_unnamed_registers(function);
-    let mut named = HashSet::new();
-    named_slots(&function.body, &mut named);
-    let n_params = function.n_params;
-    let unnamed = |slot: &VarId| (*slot as usize) >= n_params && !named.contains(slot);
-    for (slot, ty) in &mut function.var_tys {
-        if unnamed(slot) {
-            *ty = Ty::int();
-        }
-    }
-    function.ref_bindings.retain(|slot| !unnamed(slot));
 }
 
 /// Erase the mentions of each typed local slot of `function` nothing reads:
@@ -1002,19 +947,6 @@ fn named_slots(block: &MirBlock, named: &mut HashSet<VarId>) {
     }
 }
 
-/// The slot `instruction` stores whole, declares, drops, or consumes in
-/// place, if it is one of those.
-pub const fn slot_marker(instruction: &MirInstr) -> Option<VarId> {
-    match instruction {
-        MirInstr::DefVar { var, .. }
-        | MirInstr::DeclareVar { var }
-        | MirInstr::DropVar { var, .. }
-        | MirInstr::ConsumeVar { var } => Some(*var),
-        MirInstr::DropPlace { place, .. } if place.through.is_none() => Some(place.root),
-        _ => None,
-    }
-}
-
 /// The type of the receiver a call of a struct member runs on.
 ///
 /// That is the value a method call's receiver operand passes (the
@@ -1071,6 +1003,39 @@ pub fn is_lifecycle_constructor_call(
         .any(|member| declarations.lifecycle_member(name, member) == Some(callee))
 }
 
+/// Retire the storage no instruction of `function` names any more, which an
+/// erasure left behind: its registers' spans and types go as
+/// [`retire_unnamed_registers`] drops them (an entry register's never, as
+/// the entry defines it), and a local slot takes the `Int` placeholder
+/// erased callable storage takes and binds no reference. None then names a
+/// parameter an instance removed.
+fn retire_unnamed_storage(function: &mut MirFunction) {
+    retire_unnamed_registers(function);
+    let mut named = HashSet::new();
+    named_slots(&function.body, &mut named);
+    let n_params = function.n_params;
+    let unnamed = |slot: &VarId| (*slot as usize) >= n_params && !named.contains(slot);
+    for (slot, ty) in &mut function.var_tys {
+        if unnamed(slot) {
+            *ty = Ty::int();
+        }
+    }
+    function.ref_bindings.retain(|slot| !unnamed(slot));
+}
+
+/// The slot `instruction` stores whole, declares, drops, or consumes in
+/// place, if it is one of those.
+const fn slot_marker(instruction: &MirInstr) -> Option<VarId> {
+    match instruction {
+        MirInstr::DefVar { var, .. }
+        | MirInstr::DeclareVar { var }
+        | MirInstr::DropVar { var, .. }
+        | MirInstr::ConsumeVar { var } => Some(*var),
+        MirInstr::DropPlace { place, .. } if place.through.is_none() => Some(place.root),
+        _ => None,
+    }
+}
+
 /// The parameters of the struct whose method `name` is that a call of
 /// `name` on a `receiver` of that type passes as themselves: each the
 /// receiver's argument at it names, every one when the receiver is `Self`.
@@ -1122,7 +1087,7 @@ fn names_parameter(argument: &TyArg, decl: &ParamDecl) -> bool {
     }
 }
 
-/// The parameters `unread_parameters` may remove from `name`: its own
+/// The parameters `unread_parameters_of` may remove from `name`: its own
 /// compile-time parameters and, for a method, its struct's, or for a nested
 /// function, whose own parameters' owner is its source name, those and its
 /// enclosing declarations' parameters, with the binders of the `comptime for`
@@ -1234,25 +1199,13 @@ fn callable_parameter_slots<'d>(
         .collect()
 }
 
-/// Whether a view of a body drops a removed parameter's argument from a
-/// call's `instantiated_args` and its static receiver, as
-/// [`without_removed_forwards`] does, or keeps them, as
-/// [`with_removed_forwards_erased`] does.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Spellings {
-    Drop,
-    Keep,
-}
-
-/// The view of `function` that [`without_removed_forwards`] or, by
-/// `spellings`, [`with_removed_forwards_erased`] describes, beside the
-/// callees whose calls dropped an argument.
+/// The view of `function` that [`without_removed_forwards`] describes,
+/// beside the callees whose calls dropped an argument.
 fn removed_forwards_view<'a>(
     name: &str,
     function: &MirFunction,
     declarations: &MirDeclarations,
     removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
-    spellings: Spellings,
 ) -> Option<(MirFunction, Vec<String>)> {
     if !calls_with_removed(&function.body, removed) {
         return None;
@@ -1260,13 +1213,7 @@ fn removed_forwards_view<'a>(
     let mut view = function.clone();
     let original = function_register_reads(&mut view);
     let mut discounted = BTreeSet::new();
-    drop_removed_arguments(
-        &mut view.body,
-        declarations,
-        removed,
-        spellings,
-        &mut discounted,
-    );
+    drop_removed_arguments(&mut view.body, declarations, removed, &mut discounted);
     if discounted.is_empty() {
         return None;
     }
@@ -1304,21 +1251,20 @@ fn calls_with_removed<'a>(
 
 /// Drop from each call in `block` and their regions the arguments of the
 /// callee's removed parameters, their `instantiated_args` entries and
-/// static receiver arguments as `spellings` says, adding each callee that
-/// lost one to `discounted`.
+/// static receiver arguments, adding each callee that lost one to
+/// `discounted`.
 fn drop_removed_arguments<'a>(
     block: &mut MirBlock,
     declarations: &MirDeclarations,
     removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
-    spellings: Spellings,
     discounted: &mut BTreeSet<String>,
 ) {
     for instruction in &mut block.instrs {
         for region in instruction_regions_mut(instruction) {
-            drop_removed_arguments(region, declarations, removed, spellings, discounted);
+            drop_removed_arguments(region, declarations, removed, discounted);
         }
         if let Some(target) =
-            drop_instruction_arguments(&mut instruction.instr, declarations, removed, spellings)
+            drop_instruction_arguments(&mut instruction.instr, declarations, removed)
         {
             discounted.insert(target);
         }
@@ -1331,12 +1277,10 @@ fn drop_instruction_arguments<'a>(
     instruction: &mut MirInstr,
     declarations: &MirDeclarations,
     removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
-    spellings: Spellings,
 ) -> Option<String> {
-    if let Some(target) = drop_subscript_arguments(instruction, removed, spellings) {
+    if let Some(target) = drop_subscript_arguments(instruction, removed) {
         return Some(target);
     }
-    let drop = spellings == Spellings::Drop;
     match instruction {
         MirInstr::Call {
             func,
@@ -1347,13 +1291,13 @@ fn drop_instruction_arguments<'a>(
         } => {
             let callee = declarations.function(&func.0)?;
             let ids = removed(&func.0)?;
-            let receiver = drop && drop_receiver_arguments(receiver, declarations, ids);
+            let receiver = drop_receiver_arguments(receiver, declarations, ids);
             let arguments = drop_arguments(
                 &func.0,
                 &callee.param_decls,
                 ids,
                 param_arg_regs,
-                drop.then_some(instantiated_args),
+                instantiated_args,
             );
             (receiver || arguments.is_some()).then(|| func.0.to_string())
         }
@@ -1365,20 +1309,13 @@ fn drop_instruction_arguments<'a>(
             ..
         } => {
             let ids = removed(target)?;
-            let dropped = drop_arguments(
-                target,
-                param_decls,
-                ids,
-                param_arg_regs,
-                drop.then_some(instantiated_args),
-            )?;
+            let dropped =
+                drop_arguments(target, param_decls, ids, param_arg_regs, instantiated_args)?;
             // The rewritten call declares no removed parameter either: a
             // self-recursive call's own declarations name the caller's
             // binders.
-            if drop {
-                for index in dropped.into_iter().rev() {
-                    param_decls.remove(index);
-                }
+            for index in dropped.into_iter().rev() {
+                param_decls.remove(index);
             }
             Some(target.to_string())
         }
@@ -1433,8 +1370,8 @@ fn drop_receiver_arguments(
 }
 
 /// Drop from a subscript call in `instruction` the arguments of its
-/// accessor's removed parameters, and with them, as `spellings` says, their
-/// entries in its application and parameter list, as a method call's;
+/// accessor's removed parameters, and with them their entries in its
+/// application and parameter list, as a method call's;
 /// returns the accessor when it dropped one.
 ///
 /// An accessor that takes no runtime index (`__getitem_param__[i: Int]`)
@@ -1445,7 +1382,6 @@ fn drop_receiver_arguments(
 fn drop_subscript_arguments<'a>(
     instruction: &mut MirInstr,
     removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
-    spellings: Spellings,
 ) -> Option<String> {
     let (receiver, indexes, call) = match instruction {
         MirInstr::Index {
@@ -1479,12 +1415,10 @@ fn drop_subscript_arguments<'a>(
         &call.param_decls,
         ids,
         &mut call.param_arg_regs,
-        (spellings == Spellings::Drop).then_some(&mut call.instantiated_args),
+        &mut call.instantiated_args,
     )?;
-    if spellings == Spellings::Drop {
-        for index in dropped.into_iter().rev() {
-            call.param_decls.remove(index);
-        }
+    for index in dropped.into_iter().rev() {
+        call.param_decls.remove(index);
     }
     if call.arguments.is_empty() {
         let kept: Vec<Reg> = call
@@ -1512,7 +1446,7 @@ fn index_operands(args: &mut [MirSubscriptArg]) -> Vec<&mut Reg> {
 
 /// Drop from one call of `target`, whose compile-time parameters are
 /// `decls`, the arguments of its removed parameters `ids`, and their
-/// entries in its `instantiated_args` when it has them; returns the indices
+/// entries in its `instantiated_args` when they align; returns the indices
 /// in `decls` of the parameters it dropped, when it dropped one. A removed
 /// parameter's argument stays when the call omits a kept parameter whose
 /// default reads it.
@@ -1521,7 +1455,7 @@ fn drop_arguments(
     decls: &[ParamDecl],
     ids: &[ParamId],
     param_arg_regs: &mut [MirParamArg],
-    instantiated_args: Option<&mut Vec<TyArg>>,
+    instantiated_args: &mut Vec<TyArg>,
 ) -> Option<Vec<usize>> {
     let supplied: Vec<&ParamId> = supplied_parameter_arguments(decls, param_arg_regs)
         .into_iter()
@@ -1570,9 +1504,7 @@ fn drop_arguments(
         changed |= argument.value.take().is_some() | argument.expr.take().is_some();
     }
     // The solved arguments hold a value for every parameter of `decls`.
-    if let Some(instantiated_args) = instantiated_args
-        && instantiated_args.len() == decls.len()
-    {
+    if instantiated_args.len() == decls.len() {
         for &index in dropped.iter().rev() {
             instantiated_args.remove(index);
             changed = true;
@@ -1875,7 +1807,7 @@ impl SlotReads<'_> {
     }
 }
 
-/// The serializer [`unread_parameters`] walks a value with, looking for the
+/// The serializer [`unread_parameters_of`] walks a value with, looking for the
 /// identities of the binders of `owners`.
 struct Walker<'o, 'a, 'n> {
     owners: Vec<&'o str>,

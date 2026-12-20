@@ -7,22 +7,18 @@
 //! discriminant and, under a test of it against each alternative, writes
 //! that alternative's copy in place (`unsafe_write(copy=)` through
 //! `pop.variant.bitcast`). The elaborator runs this on each instance once
-//! its lifecycle calls are named: a `value.copy` or `var.use copy` of
-//! `Variant` storage that names no constructor and whose copy runs code
-//! becomes a `variant.is` switch whose arm per alternative is the
+//! its lifecycle calls are named: a copy of `Variant` storage that names
+//! no constructor and whose copy runs code becomes a `variant.is` switch whose arm per alternative is the
 //! [`MirInstr::VariantCopy`] naming that alternative's `__copyinit__`. The
 //! last alternative takes the switch's fall-through, which upstream's loop
 //! leaves unreachable.
 
-use super::{
-    MirBlock, MirFunction, MirInstr, MirPlace, MirTerm, Reg, UseMode, VarId, fresh_register,
-    instruction_regions_mut, unlocated,
-};
+use super::{MirBlock, MirFunction, MirInstr, MirTerm, Reg, fresh_register, unlocated};
 use mojito_common::token::SourceSpan;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind, VariantIndex};
 
-/// What [`expand_by_type_copies`] asks of the elaborator about a type.
+/// What [`copy_storage_by_parts`] asks of the elaborator about a type.
 pub trait CopyParts {
     /// Whether copying a value of `ty` runs no code, so it is a bit copy,
     /// as upstream's `IsTriviallyCopyable` answers.
@@ -32,18 +28,6 @@ pub trait CopyParts {
     fn copy_constructor(&mut self, ty: &Ty) -> Option<SymbolRef>;
 }
 
-/// Replace every copy of `Variant` storage in `function`, its regions
-/// too, that names no constructor and whose copy runs code by a switch
-/// over its alternatives' named payload copies.
-///
-/// A copy one of whose alternatives runs code in its copy but names no
-/// constructor stays, and concrete verification refuses it.
-pub fn expand_by_type_copies(function: &mut MirFunction, parts: &mut dyn CopyParts) {
-    let mut body = std::mem::take(&mut function.body);
-    expand_block(&mut body, function, parts);
-    function.body = body;
-}
-
 /// The instructions copying the register `source` of type `ty` into
 /// `dest` by its parts.
 ///
@@ -51,68 +35,13 @@ pub fn expand_by_type_copies(function: &mut MirFunction, parts: &mut dyn CopyPar
 /// copy runs no code, or of storage an alternative of which runs code in
 /// its copy but names no constructor.
 ///
-/// It is how [`expand_by_type_copies`] writes one copy naming no
-/// constructor: the `variant.is` switch over the alternatives' payload
+/// The copy is the `variant.is` switch over the alternatives' payload
 /// copies, every register minted in `function`.
 pub fn copy_storage_by_parts(
     function: &mut MirFunction,
     dest: Reg,
     source: Reg,
     ty: &Ty,
-    parts: &mut dyn CopyParts,
-) -> Option<Vec<MirInstr>> {
-    expand_copy(dest, Source::Reg(source), ty, function, parts)
-}
-
-/// What a copy reads: an owned register or a whole slot.
-#[derive(Clone, Copy)]
-enum Source {
-    Reg(Reg),
-    Var(VarId),
-}
-
-/// Expand the copies of `block` and of its regions.
-fn expand_block(block: &mut MirBlock, function: &mut MirFunction, parts: &mut dyn CopyParts) {
-    let instructions = std::mem::take(&mut block.instrs);
-    block.instrs = Vec::with_capacity(instructions.len());
-    for mut instruction in instructions {
-        for region in instruction_regions_mut(&mut instruction) {
-            expand_block(region, function, parts);
-        }
-        let (dest, source, ty) = match &*instruction {
-            MirInstr::CopyValue {
-                dest,
-                value,
-                constructor: None,
-            } => (
-                *dest,
-                Source::Reg(*value),
-                function.reg_types.get(&value.0).cloned(),
-            ),
-            MirInstr::UseVar {
-                dest,
-                var,
-                mode: UseMode::Copy,
-                constructor: None,
-            } => (*dest, Source::Var(*var), function.var_tys.get(var).cloned()),
-            _ => {
-                block.instrs.push(instruction);
-                continue;
-            }
-        };
-        match ty.and_then(|ty| expand_copy(dest, source, &ty, function, parts)) {
-            Some(expansion) => block.instrs.extend(instruction.replacing(expansion)),
-            None => block.instrs.push(instruction),
-        }
-    }
-}
-
-/// [`copy_storage_by_parts`] of a register or a slot.
-fn expand_copy(
-    dest: Reg,
-    source: Source,
-    ty: &Ty,
-    function: &mut MirFunction,
     parts: &mut dyn CopyParts,
 ) -> Option<Vec<MirInstr>> {
     if !matches!(ty.kind(), TyKind::Variant(_)) || parts.copy_runs_no_code(ty) {
@@ -129,7 +58,7 @@ fn expand_copy(
 /// no constructor to name.
 fn copy_variant(
     dest: Reg,
-    source: Source,
+    storage: Reg,
     ty: &Ty,
     function: &mut MirFunction,
     parts: &mut dyn CopyParts,
@@ -148,26 +77,13 @@ fn copy_variant(
         return None;
     }
     let span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
-    let mut out = Vec::new();
-    let storage = match source {
-        Source::Reg(reg) => reg,
-        Source::Var(var) => {
-            let storage = fresh_register(function, ty.clone(), span.as_ref());
-            out.push(MirInstr::LoadPlace {
-                dest: storage,
-                place: MirPlace::root(var, Some(ty.clone())),
-            });
-            storage
-        }
-    };
     let switch = Switch {
         storage,
         ty,
         constructors: &constructors,
         span: span.as_ref(),
     };
-    out.extend(switch.from(0, dest, function));
-    Some(out)
+    Some(switch.from(0, dest, function))
 }
 
 /// The tag switch copying the payload of `storage`, `Variant` storage of
@@ -230,7 +146,6 @@ impl Switch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::MirOp;
     use std::collections::HashMap;
 
     /// `Noisy` names a copy constructor and `Bare` runs code in its copy
@@ -262,35 +177,25 @@ mod tests {
         Ty::new(TyKind::Struct(SymbolRef::new(name), Vec::new()))
     }
 
-    /// The body of a function copying its one register, of type `ty`, after
-    /// the expansion.
-    fn expanded(ty: Ty) -> Vec<MirOp> {
+    /// The instructions copying register 0, of type `ty`, into register 1
+    /// by its parts, or `None` when the copy stays.
+    fn expanded(ty: Ty) -> Option<Vec<MirInstr>> {
         let mut function = MirFunction {
-            body: MirBlock {
-                instrs: vec![
-                    MirInstr::CopyValue {
-                        dest: Reg(1),
-                        value: Reg(0),
-                        constructor: None,
-                    }
-                    .into(),
-                ],
-                term: MirTerm::Return(Some(Reg(1))),
-            },
             n_regs: 2,
-            reg_types: HashMap::from([(0, ty.clone()), (1, ty)]),
+            reg_types: HashMap::from([(0, ty.clone()), (1, ty.clone())]),
             ..MirFunction::default()
         };
-        expand_by_type_copies(&mut function, &mut Parts);
-        function.body.instrs
+        copy_storage_by_parts(&mut function, Reg(1), Reg(0), &ty, &mut Parts)
     }
 
     /// The payload copies of `instructions`, regions included, by index and
     /// the constructor each names.
-    fn payload_copies(instructions: &[MirOp]) -> Vec<(usize, Option<String>)> {
+    fn payload_copies<'i>(
+        instructions: impl IntoIterator<Item = &'i MirInstr>,
+    ) -> Vec<(usize, Option<String>)> {
         let mut copies = Vec::new();
         for instruction in instructions {
-            match &instruction.instr {
+            match instruction {
                 MirInstr::VariantCopy {
                     index, constructor, ..
                 } => copies.push((
@@ -298,8 +203,8 @@ mod tests {
                     constructor.as_ref().map(ToString::to_string),
                 )),
                 MirInstr::If { then, orelse, .. } => {
-                    copies.extend(payload_copies(&then.instrs));
-                    copies.extend(payload_copies(&orelse.instrs));
+                    copies.extend(payload_copies(then.instructions()));
+                    copies.extend(payload_copies(orelse.instructions()));
                 }
                 _ => {}
             }
@@ -311,9 +216,10 @@ mod tests {
     fn variant_storage_copies_its_payload_under_its_tag() {
         let instructions = expanded(
             TyKind::Variant(vec![Ty::int(), structure("Noisy"), structure("Plain")]).into(),
-        );
+        )
+        .expect("a copy running code expands");
         assert!(matches!(
-            instructions.iter().map(|op| &op.instr).collect::<Vec<_>>().as_slice(),
+            instructions.as_slice(),
             [MirInstr::VariantIs { .. }, MirInstr::If { results, .. }] if results == &[Reg(1)]
         ));
         assert_eq!(
@@ -333,25 +239,15 @@ mod tests {
             TyKind::Variant(vec![structure("Noisy"), structure("Bare")]).into(),
             structure("Noisy"),
         ] {
-            assert!(matches!(
-                expanded(ty)
-                    .iter()
-                    .map(|op| &op.instr)
-                    .collect::<Vec<_>>()
-                    .as_slice(),
-                [MirInstr::CopyValue {
-                    constructor: None,
-                    ..
-                }]
-            ));
+            assert!(expanded(ty).is_none());
         }
     }
 
     #[test]
     fn one_alternative_copies_without_a_test() {
         assert_eq!(
-            expanded(TyKind::Variant(vec![structure("Noisy")]).into()).len(),
-            1
+            expanded(TyKind::Variant(vec![structure("Noisy")]).into()).map(|copy| copy.len()),
+            Some(1)
         );
     }
 }

@@ -179,7 +179,7 @@ pub(in crate::native) struct ByParts {
 
 /// One copy of `Variant` storage naming no constructor whose copy runs
 /// code, written as the copies of its alternatives' payloads
-/// ([`mojito_mir::mir::expand_by_type_copies`]), as the elaborator holds
+/// ([`mojito_mir::mir::copy_storage_by_parts`]), as the elaborator holds
 /// it for [`Specializer::copy_storage_by_parts`].
 pub(in crate::native) struct StorageCopy {
     /// The register copied, and its type.

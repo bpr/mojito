@@ -64,12 +64,6 @@ pub const fn automatic_inline_threshold(optimization_level: u8) -> usize {
 /// suite five more, whatever the sequence and its length.
 pub const COMPTIME_FOR_ITERATIONS: usize = 5;
 
-/// What raising costs a body with no raise out of it at the pin.
-///
-/// `pass` in a raising body holds two operations more there than in a
-/// non-raising one.
-pub const RAISES_COST: usize = 2;
-
 /// What a raising call costs at the pin beyond the call and the `if` on
 /// its flag with its arms' terminators.
 ///
@@ -98,43 +92,6 @@ pub const LIFETIME_START_COST: usize = 1;
 /// ends its old value once, before the `if`, and reading it in one arm
 /// only ends it in each.
 pub const LIFETIME_END_COST: usize = 1;
-
-/// What the `VariadicPack` a call builds over its elements' references
-/// costs at the pin.
-///
-/// `s += g()` over a `@no_inline` `g[*Ts:
-/// Writable](*xs: *Ts)` that reads its pack holds three operations there
-/// beside the call and the add.
-pub const VARIADIC_PACK_COST: usize = 3;
-
-/// What a `VariadicPack` holding an element costs at the pin beyond an
-/// empty one, beside the elements' references.
-///
-/// `s += g(x)` holds six
-/// operations more there than `s += g()`, four of them `x`'s temporary,
-/// and each further element four more.
-pub const PACK_ELEMENTS_COST: usize = 2;
-
-/// What the `VariadicList` a call builds costs at the pin beyond the
-/// operations its constructor's body holds here.
-///
-/// `s += g()` over a
-/// `@no_inline` `g(*xs: Int)` that reads its list holds fourteen
-/// operations there beside the call and the add, a null reference
-/// constant and thirteen of the inlined `VariadicList.__init__`, where
-/// that body holds five here.
-pub const VARIADIC_LIST_COST: usize = 8;
-
-/// What the temporary upstream's caller passes an owned (`var`) argument
-/// in costs at the pin beside the argument's value.
-///
-/// The argument is `owned_in_mem` until `LowerArgConventions`, and the
-/// temporary is its allocation, the store
-/// of the value, and its lifetime start and end. `s += take(x)` over a
-/// `@no_inline` `take(var a: Int)` holds six operations there, the call,
-/// the add, and these four, copied or moved (`take(y^)`) alike, and
-/// `s += take2(x, x)` ten.
-pub const OWNED_TEMPORARY_COST: usize = 2 + LIFETIME_START_COST + LIFETIME_END_COST;
 
 /// What a `try` costs at the pin beyond its parts.
 ///
@@ -293,33 +250,6 @@ pub fn fresh_surcharge<R>(splices: &[FreshSplice<R>]) -> usize {
         + copies.values().map(|copies| copies - 1).sum::<usize>()
 }
 
-/// What the pin's uncleaned `splice` holds beyond its instructions here
-/// and its surcharge.
-///
-/// It depends on whether a `trigger` splice, one with a surcharge or a
-/// constant, shares the body, read off the pin's prices of the first
-/// `InlineParametric` round (first matching rule):
-///
-/// - a `None`-returning callee's one (`c11(x)` over a `pass` body);
-/// - one with a surcharge one (`x * x`, `ceq1(x, x)`);
-/// - one otherwise leaving an operation nothing (`~b`, `a & b`, `bcmp(a,
-///   b)` over a concrete `Bool`);
-/// - one building a register-passable initializer result that stays a
-///   `!kgen.struct` one (`V(x)`, not a `@__transparent_wrapper`);
-/// - a pure forward, which leaves nothing and returns a value it was
-///   handed (`W(x)`, `Bool(mlir_value=..)`, `b.__bool__()`), one, or
-///   nothing beside a `trigger` (`sinkf(W(x).v)` then `sinkf(x * x)` costs
-///   what `sinkf(x * x)` beside a further splice does).
-pub fn splice_weight<R>(splice: &FreshSplice<R>, trigger: bool) -> usize {
-    if splice.returns_none || splice.surcharge > 0 {
-        1
-    } else if splice.leaves_operation {
-        0
-    } else {
-        usize::from(splice.opaque_result || !trigger)
-    }
-}
-
 /// What one splice found of its own code, beside the records of the
 /// callee's own fresh splices, read into the body it is spliced into
 /// ([`fresh_splice`]).
@@ -330,9 +260,6 @@ pub struct SpliceFacts<R> {
     /// The addresses of the body the splice bound to a parameter that the
     /// spliced code neither loads nor stores through.
     pub dropped: Vec<R>,
-    /// Each address the call passed for an argument `remove-unused-params`
-    /// removed.
-    pub removed: Vec<R>,
     /// The body's storage for a register-passable initializer result the
     /// splice built.
     pub result_storage: Option<R>,
@@ -380,7 +307,7 @@ pub fn fresh_splice<R: Copy>(own: SpliceFacts<R>, nested: &[FreshSplice<R>]) -> 
         ]
         .concat(),
         touched: [own.touched, gathered(|splice| &splice.touched)].concat(),
-        dropped: [own.dropped, own.removed, gathered(|splice| &splice.dropped)].concat(),
+        dropped: [own.dropped, gathered(|splice| &splice.dropped)].concat(),
         returns_none: own.returns_none,
         leaves_operation: own.leaves_operation,
         opaque_result: own.opaque_result,
@@ -506,6 +433,76 @@ impl TypeVisitor for CarriedBinders<'_> {
     }
     fn visit_sequence(&mut self, _: &ComptimeSequence) -> Result<(), Infallible> {
         Ok(())
+    }
+}
+
+/// What raising costs a body with no raise out of it at the pin.
+///
+/// `pass` in a raising body holds two operations more there than in a
+/// non-raising one.
+const RAISES_COST: usize = 2;
+
+/// What the `VariadicPack` a call builds over its elements' references
+/// costs at the pin.
+///
+/// `s += g()` over a `@no_inline` `g[*Ts:
+/// Writable](*xs: *Ts)` that reads its pack holds three operations there
+/// beside the call and the add.
+const VARIADIC_PACK_COST: usize = 3;
+
+/// What a `VariadicPack` holding an element costs at the pin beyond an
+/// empty one, beside the elements' references.
+///
+/// `s += g(x)` holds six
+/// operations more there than `s += g()`, four of them `x`'s temporary,
+/// and each further element four more.
+const PACK_ELEMENTS_COST: usize = 2;
+
+/// What the `VariadicList` a call builds costs at the pin beyond the
+/// operations its constructor's body holds here.
+///
+/// `s += g()` over a
+/// `@no_inline` `g(*xs: Int)` that reads its list holds fourteen
+/// operations there beside the call and the add, a null reference
+/// constant and thirteen of the inlined `VariadicList.__init__`, where
+/// that body holds five here.
+const VARIADIC_LIST_COST: usize = 8;
+
+/// What the temporary upstream's caller passes an owned (`var`) argument
+/// in costs at the pin beside the argument's value.
+///
+/// The argument is `owned_in_mem` until `LowerArgConventions`, and the
+/// temporary is its allocation, the store
+/// of the value, and its lifetime start and end. `s += take(x)` over a
+/// `@no_inline` `take(var a: Int)` holds six operations there, the call,
+/// the add, and these four, copied or moved (`take(y^)`) alike, and
+/// `s += take2(x, x)` ten.
+const OWNED_TEMPORARY_COST: usize = 2 + LIFETIME_START_COST + LIFETIME_END_COST;
+
+/// What the pin's uncleaned `splice` holds beyond its instructions here
+/// and its surcharge.
+///
+/// It depends on whether a `trigger` splice, one with a surcharge or a
+/// constant, shares the body, read off the pin's prices of the first
+/// `InlineParametric` round (first matching rule):
+///
+/// - a `None`-returning callee's one (`c11(x)` over a `pass` body);
+/// - one with a surcharge one (`x * x`, `ceq1(x, x)`);
+/// - one otherwise leaving an operation nothing (`~b`, `a & b`, `bcmp(a,
+///   b)` over a concrete `Bool`);
+/// - one building a register-passable initializer result that stays a
+///   `!kgen.struct` one (`V(x)`, not a `@__transparent_wrapper`);
+/// - a pure forward, which leaves nothing and returns a value it was
+///   handed (`W(x)`, `Bool(mlir_value=..)`, `b.__bool__()`), one, or
+///   nothing beside a `trigger` (`sinkf(W(x).v)` then `sinkf(x * x)` costs
+///   what `sinkf(x * x)` beside a further splice does).
+fn splice_weight<R>(splice: &FreshSplice<R>, trigger: bool) -> usize {
+    if splice.returns_none || splice.surcharge > 0 {
+        1
+    } else if splice.leaves_operation {
+        0
+    } else {
+        usize::from(splice.opaque_result || !trigger)
     }
 }
 

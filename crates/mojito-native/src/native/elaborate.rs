@@ -1154,7 +1154,7 @@ impl Instantiation<'_, '_, '_, '_> {
     /// Lower each lifecycle op the walk met to the call of the member its type
     /// names in the instance, in turn: every destroy first, in MIR's order
     /// (`lower_instance_consumes`), then each one destroyed by its parts
-    /// (`expand_by_type_drops`, [`Self::destroy_by_parts`]), then every drop
+    /// (`destroy_storage_by_parts`, [`Self::destroy_by_parts`]), then every drop
     /// (`lower_drops`), then every copy and move (`lower_copies_and_moves`),
     /// then each copy constructor's call taking a memory-only value in a
     /// register spilled (`address_copied_values`), then each site whose member
@@ -1217,7 +1217,7 @@ impl Instantiation<'_, '_, '_, '_> {
         self.destroy_by_parts(&mut rewriter, by_parts)?;
         // A copy of `Variant` storage naming no constructor whose copy runs
         // code copies its payload by the constructor each alternative
-        // names, in MIR's order, as `expand_by_type_copies` does.
+        // names, in MIR's order (`copy_storage_by_parts`).
         let (mut copies, named): (Vec<_>, Vec<_>) =
             named.into_iter().partition(|(site, ty, member)| {
                 member.is_none()

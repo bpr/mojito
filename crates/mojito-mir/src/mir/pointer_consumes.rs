@@ -68,7 +68,8 @@ pub enum DestroyLowering {
     /// type, then `none`.
     ReadAndDrop,
     /// An instance's element naming no destructor whose destroy runs code,
-    /// left in place for `expand_by_type_drops` to destroy by its parts.
+    /// left in place for the elaborator to destroy by its parts
+    /// ([`crate::mir::destroy_storage_by_parts`]).
     Stays,
     /// The call of `Deinitable.__deinit__`'s witness, outside an instance
     /// ([`destroy_witness_call`]).
@@ -163,6 +164,13 @@ pub fn fold_destroy_witnesses(function: &mut MirFunction, folds: &dyn Fn(&Ty) ->
     let folded = fold_witness_list(&mut body, function, folds);
     function.body = body;
     folded
+}
+
+/// Every register of `block` and its regions a constant `Int` 0 defines.
+fn zero_constants(block: &MirBlock) -> HashSet<u32> {
+    let mut zero = HashSet::new();
+    collect_zero_constants(block, &mut zero);
+    zero
 }
 
 /// The span of `reg`'s definition, which a register lowered for it takes.
@@ -395,13 +403,6 @@ fn untracked_reference(
             value: pointer,
         }),
     ))
-}
-
-/// Every register of `block` and its regions a constant `Int` 0 defines.
-pub(super) fn zero_constants(block: &MirBlock) -> HashSet<u32> {
-    let mut zero = HashSet::new();
-    collect_zero_constants(block, &mut zero);
-    zero
 }
 
 fn collect_zero_constants(block: &MirBlock, zero: &mut HashSet<u32>) {

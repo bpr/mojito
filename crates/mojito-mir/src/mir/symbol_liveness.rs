@@ -2,113 +2,36 @@
 //! program's MIR.
 //!
 //! It answers which functions and structs the entry roots and the exported
-//! symbols reach, and which functions upstream's `AutomaticInline` leaves
-//! dead once its walk ends.
+//! symbols reach.
 //!
 //! The dialects' `eliminate-dead-symbols` over `kgen.generator`s reads its
 //! module as the MIR program it stands for through it.
 
 use crate::mir::{
-    LIFECYCLE_MEMBERS, MirBlock, MirFunction, MirFunctionDeclaration, MirInstr, MirProgram,
-    MirStructDeclaration, SymbolTable, destroyed_structs, entry_roots, instruction_regions,
-    relocated_structs,
+    LIFECYCLE_MEMBERS, MirFunction, MirFunctionDeclaration, MirProgram, MirStructDeclaration,
+    SymbolTable, destroyed_structs, entry_roots, relocated_structs,
 };
 use mojito_symbol::symbol::{OV_SEP, split_method_symbol};
 use std::collections::{HashMap, HashSet};
-use std::hash::BuildHasher;
 
 /// The functions and structs of `program` that its entry roots and
-/// `exports` reach, calls resolving as `resolution` says.
+/// `exports` reach, calls resolving as the elaborator resolves a generic
+/// body's, by overload family and by type.
 ///
 /// A live function makes live every symbol its body or declaration names,
-/// every member of its overload family when calls resolve by family, every
-/// function nested in it and the one it is nested in, and the lifecycle
-/// members its drops, copies, and moves run with no call naming them. A
-/// live struct makes live every symbol its declaration names, and its
-/// other methods when calls resolve by type.
+/// every member of its overload family, every function nested in it and
+/// the one it is nested in, and the lifecycle members its drops, copies,
+/// and moves run with no call naming them. A live struct makes live every
+/// symbol its declaration names, and its other methods.
 pub fn live_symbols(
     program: &MirProgram,
     exports: &[String],
-    resolution: Resolution,
 ) -> (HashSet<String>, HashSet<String>) {
-    let (functions, structs) = Symbols::of(program, resolution).live(exports);
+    let (functions, structs) = Symbols::of(program).live(exports);
     let owned = |names: HashSet<&str>| -> HashSet<String> {
         names.into_iter().map(str::to_string).collect()
     };
     (owned(functions), owned(structs))
-}
-
-/// The functions of the concrete `program` upstream's `AutomaticInline`
-/// erases once its walk ends (`isFunctionDead`), each of which a call of
-/// `called` named when the walk began, and none of `roots`.
-pub fn dead_after_inlining<S: BuildHasher>(
-    program: &MirProgram,
-    called: &HashSet<String, S>,
-    roots: &[String],
-) -> HashSet<String> {
-    Symbols::of(program, Resolution::Concrete)
-        .dead_after_inlining(called, roots)
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}
-
-/// The functions some `call` of `functions` names: those the walk of
-/// upstream's `AutomaticInline` may leave dead, which
-/// [`erase_dead_functions`] reads once it ends.
-pub fn called_functions(functions: &[(String, MirFunction)]) -> HashSet<String> {
-    let mut calls = HashMap::new();
-    for (_, function) in functions {
-        count_calls(&function.body, &mut calls);
-    }
-    calls.into_keys().map(str::to_string).collect()
-}
-
-/// How many times `program` names each symbol of `table`, and how many of
-/// those names are the callee of a direct call.
-///
-/// The names are those of its bodies and its function, struct, and trait
-/// declarations, and the calls those in a function other than `uncounted`:
-/// a symbol whose two counts differ is named otherwise than by a direct
-/// call.
-pub fn symbol_use_counts<'p>(
-    program: &'p MirProgram,
-    table: &mut SymbolTable<'p>,
-    uncounted: Option<&str>,
-) -> (HashMap<&'p str, usize>, HashMap<&'p str, usize>) {
-    let mut named = Vec::new();
-    for (_, function) in &program.functions {
-        named.extend(table.function_uses(function));
-    }
-    for declaration in &program.declarations.functions {
-        named.extend(table.uses(declaration));
-    }
-    for declaration in &program.declarations.structs {
-        named.extend(table.struct_uses(declaration));
-    }
-    named.extend(table.uses(&program.declarations.traits));
-    let mut uses: HashMap<&str, usize> = HashMap::new();
-    for name in named {
-        *uses.entry(name).or_default() += 1;
-    }
-    let mut calls: HashMap<&str, usize> = HashMap::new();
-    for (name, function) in &program.functions {
-        if uncounted != Some(name.as_str()) {
-            count_calls(&function.body, &mut calls);
-        }
-    }
-    (uses, calls)
-}
-
-/// How a program's calls reach their callees.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Resolution {
-    /// The elaborator resolves a generic body's calls by overload family
-    /// and by type, so a live function keeps its family and a live struct
-    /// its methods.
-    Generic,
-    /// Every call names its callee, so a live struct reaches no method.
-    Concrete,
 }
 
 /// A program's own symbols, indexed for the liveness walk.
@@ -129,11 +52,10 @@ struct Symbols<'p> {
     families: HashMap<&'p str, Vec<&'p str>>,
     /// The functions nested in each function.
     nested: HashMap<&'p str, Vec<&'p str>>,
-    resolution: Resolution,
 }
 
 impl<'p> Symbols<'p> {
-    fn of(program: &'p MirProgram, resolution: Resolution) -> Self {
+    fn of(program: &'p MirProgram) -> Self {
         let functions: HashMap<_, _> = program
             .functions
             .iter()
@@ -170,8 +92,7 @@ impl<'p> Symbols<'p> {
         let mut nested: HashMap<_, Vec<_>> = HashMap::new();
         for (name, _) in &program.functions {
             let name = name.as_str();
-            if resolution == Resolution::Generic
-                && let Some((owner, _)) = split_method_symbol(name)
+            if let Some((owner, _)) = split_method_symbol(name)
                 && structs.contains_key(owner)
                 && !members.contains(name)
             {
@@ -195,7 +116,6 @@ impl<'p> Symbols<'p> {
             lifecycle,
             families,
             nested,
-            resolution,
         }
     }
 
@@ -234,9 +154,7 @@ impl<'p> Symbols<'p> {
                     // without its unused arguments names in its place.
                     pending.extend(declaration.enclosing.as_deref());
                 }
-                if self.resolution == Resolution::Generic {
-                    pending.extend(self.families.get(family(name)).into_iter().flatten());
-                }
+                pending.extend(self.families.get(family(name)).into_iter().flatten());
                 pending.extend(self.nested.get(name).into_iter().flatten());
             }
             if let Some(declaration) = self.structs.get(name)
@@ -251,69 +169,14 @@ impl<'p> Symbols<'p> {
         }
         // A live method's template struct declares the binders its body is
         // scoped by, though no type the program spells may name it: a `SIMD`
-        // value is the compiler's vector type. A concrete instance's struct
-        // is reached by its type alone.
-        if self.resolution == Resolution::Generic {
-            let owners: Vec<&'p str> = live
-                .iter()
-                .filter_map(|name| split_method_symbol(name))
-                .filter_map(|(owner, _)| self.structs.get_key_value(owner).map(|(&owner, _)| owner))
-                .collect();
-            live_structs.extend(owners);
-        }
+        // value is the compiler's vector type.
+        let owners: Vec<&'p str> = live
+            .iter()
+            .filter_map(|name| split_method_symbol(name))
+            .filter_map(|(owner, _)| self.structs.get_key_value(owner).map(|(&owner, _)| owner))
+            .collect();
+        live_structs.extend(owners);
         (live, live_structs)
-    }
-
-    /// The functions upstream's `AutomaticInline` erases once its walk
-    /// ends ([`erase_dead_functions`]), each of which a call of `called`
-    /// named when the walk began.
-    fn dead_after_inlining<S: BuildHasher>(
-        mut self,
-        called: &HashSet<String, S>,
-        roots: &[String],
-    ) -> HashSet<&'p str> {
-        let (uses, calls) = symbol_use_counts(self.program, &mut self.table, None);
-        let mut named: HashSet<&'p str> = uses
-            .into_iter()
-            .filter(|(name, count)| calls.get(name) != Some(count))
-            .map(|(name, _)| name)
-            .collect();
-        let mut every_member = self.program.declarations.imported.is_some();
-        for function in self.functions.values() {
-            let run = self.run_members(function);
-            every_member |= run.symbolic;
-            named.extend(run.members);
-        }
-        if every_member {
-            named.extend(self.lifecycle.values().copied());
-        }
-        let entries = entry_roots(self.program);
-        let rooted: HashSet<&str> = entries.iter().chain(roots).map(String::as_str).collect();
-        let candidates: HashSet<&'p str> = self
-            .functions
-            .keys()
-            .copied()
-            .filter(|name| {
-                called.contains(*name) && !rooted.contains(name) && !named.contains(name)
-            })
-            .collect();
-        let mut pending: Vec<&'p str> = self
-            .functions
-            .keys()
-            .copied()
-            .filter(|name| !candidates.contains(name))
-            .collect();
-        let mut reached = HashSet::new();
-        while let Some(name) = pending.pop() {
-            let mut callees = HashMap::new();
-            count_calls(&self.functions[name].body, &mut callees);
-            pending.extend(
-                callees
-                    .into_keys()
-                    .filter(|callee| candidates.contains(callee) && reached.insert(*callee)),
-            );
-        }
-        candidates.difference(&reached).copied().collect()
     }
 
     /// The destructor and constructors `function`'s drops, copies, and
@@ -357,18 +220,6 @@ struct RunMembers<'p> {
     /// Whether it drops, copies, or moves a value of a type only an
     /// instantiation resolves, whose members no walk can name.
     symbolic: bool,
-}
-
-/// Count into `calls` each `call` in `block` and its regions, by callee.
-fn count_calls<'p>(block: &'p MirBlock, calls: &mut HashMap<&'p str, usize>) {
-    for instruction in &block.instrs {
-        if let MirInstr::Call { func, .. } = &**instruction {
-            *calls.entry(func.0.as_str()).or_default() += 1;
-        }
-        for region in instruction_regions(instruction) {
-            count_calls(region, calls);
-        }
-    }
 }
 
 /// The overload family `name` belongs to: its spelling before the overload

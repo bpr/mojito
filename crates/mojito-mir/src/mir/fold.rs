@@ -2,9 +2,8 @@
 //! alone.
 //!
 //! These are the folds of upstream's `kgen`, `pop`, and `index` ops
-//! (`KGENOpsFolders.cpp`, `POPOpsFolders.cpp`), which MIR's instructions
-//! ([`MirInstr::folded_constant`], [`MirInstr::forwarded_operand`]) and the
-//! dialects' ops (`mojito_dialect::fold`) both ask.
+//! (`KGENOpsFolders.cpp`, `POPOpsFolders.cpp`), which the dialects' ops
+//! (`mojito_dialect::fold`) ask.
 //!
 //! A fold is a constant, or the operand the result always equals. Constant
 //! lanes fold by the evaluator the core table names for an operator, which
@@ -16,7 +15,7 @@
 use std::collections::HashMap;
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
-use mojito_types::ct::{CtLane, CtValue, MLIR_VALUE_FIELD, ScalarConversion};
+use mojito_types::ct::{CtLane, CtValue, MLIR_VALUE_FIELD};
 use mojito_types::mlir::{binary_lane, cast_lane, splat_lane, unary_lane};
 use mojito_types::origin::RefTy;
 use mojito_types::param_expr::ParamOp;
@@ -253,12 +252,6 @@ pub fn simd_cast(value: &Operand, dtype: Dtype, dest: &Ty) -> Option<Const> {
         },
         dest,
     )
-}
-
-/// The constant a built-in scalar conversion to `target` of a constant is,
-/// by the VM's own rule (`CtValue::folded_conversion`).
-pub fn scalar_cast(value: &Operand, target: ScalarConversion, dest: &Ty) -> Option<Const> {
-    ct_const(value.value()?.folded_conversion(target)?, dest)
 }
 
 /// The constant a copy of a constant is, when the copy is its operand
@@ -502,37 +495,6 @@ pub fn calls_directly(declaration: &MirFunctionDeclaration, callee: &Ty, leading
     })
 }
 
-/// The scalar `constant` denotes in a register of type `ty`, when its kind
-/// is the one `ty` names. A `!kgen.simd` register holds its vector's
-/// constants.
-pub(super) fn const_ct_value(constant: &Const, ty: &Ty) -> Option<CtValue> {
-    let ty = &storage_value_ty(ty);
-    match (constant, ty.kind()) {
-        (Const::Int(value), kind) if kind.is_int() => Some(CtValue::Int(*value)),
-        (Const::Float(value), kind) if kind.is_float64() => Some(CtValue::Float(value.to_bits())),
-        (Const::Bool(value), kind) if kind.is_bool() || matches!(kind, TyKind::I1) => {
-            Some(CtValue::Bool(*value))
-        }
-        (Const::IntLiteral(value), kind) if kind.is_int_literal() => {
-            Some(CtValue::IntLiteral(value.clone()))
-        }
-        (Const::FloatLiteral(value), kind) if kind.is_float_literal() => {
-            Some(CtValue::FloatLiteral(value.clone()))
-        }
-        (Const::Value(value @ CtValue::UInt(_)), kind) if kind.is_uint() => Some(value.clone()),
-        (Const::Value(value @ CtValue::Index(_)), TyKind::Index) => Some(value.clone()),
-        (Const::Value(value @ CtValue::Simd { dtype, lanes }), kind)
-            if let Some((own, width)) = kind.known_simd()
-                && own == *dtype
-                && usize::try_from(width) == Ok(lanes.len()) =>
-        {
-            Some(value.clone())
-        }
-        (Const::Value(value), kind) if aggregate_value(value, kind) => Some(value.clone()),
-        _ => None,
-    }
-}
-
 /// The constant a register of type `ty` holding the scalar `value` is
 /// defined by, when `ty` names `value`'s kind. A `!kgen.simd` register
 /// holds its vector's constants, an `Int`, `UInt`, or `Float64` lane is its
@@ -568,6 +530,37 @@ pub(super) fn ct_const(value: CtValue, ty: &Ty) -> Option<Const> {
             const_ct_value(&constant, ty).is_some().then_some(constant)
         }
         (value, kind) if aggregate_value(&value, kind) => Some(Const::Value(value)),
+        _ => None,
+    }
+}
+
+/// The scalar `constant` denotes in a register of type `ty`, when its kind
+/// is the one `ty` names. A `!kgen.simd` register holds its vector's
+/// constants.
+fn const_ct_value(constant: &Const, ty: &Ty) -> Option<CtValue> {
+    let ty = &storage_value_ty(ty);
+    match (constant, ty.kind()) {
+        (Const::Int(value), kind) if kind.is_int() => Some(CtValue::Int(*value)),
+        (Const::Float(value), kind) if kind.is_float64() => Some(CtValue::Float(value.to_bits())),
+        (Const::Bool(value), kind) if kind.is_bool() || matches!(kind, TyKind::I1) => {
+            Some(CtValue::Bool(*value))
+        }
+        (Const::IntLiteral(value), kind) if kind.is_int_literal() => {
+            Some(CtValue::IntLiteral(value.clone()))
+        }
+        (Const::FloatLiteral(value), kind) if kind.is_float_literal() => {
+            Some(CtValue::FloatLiteral(value.clone()))
+        }
+        (Const::Value(value @ CtValue::UInt(_)), kind) if kind.is_uint() => Some(value.clone()),
+        (Const::Value(value @ CtValue::Index(_)), TyKind::Index) => Some(value.clone()),
+        (Const::Value(value @ CtValue::Simd { dtype, lanes }), kind)
+            if let Some((own, width)) = kind.known_simd()
+                && own == *dtype
+                && usize::try_from(width) == Ok(lanes.len()) =>
+        {
+            Some(value.clone())
+        }
+        (Const::Value(value), kind) if aggregate_value(value, kind) => Some(value.clone()),
         _ => None,
     }
 }

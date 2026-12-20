@@ -17,17 +17,12 @@
 //! instance's. A destructor available only under a `where` clause is
 //! called too, as upstream calls `__del__` whatever its clause; the
 //! elaborator checks the clause where it instantiates the callee.
-//!
-//! After an inliner's splice before elaboration, every lifecycle site of
-//! the caller is named again ([`name_spliced_lifecycles`]), as the binding
-//! may have made one concrete.
 
 use mojito_hir::hir::VarId;
 
 use super::{
-    ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, forward_trivial_lifecycles,
-    instruction_regions_mut, lower_copies_and_moves, lower_drops, lower_pointer_consumes,
-    name_constructors, name_teardown_destructors, pass_result_slots,
+    MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut, lower_drops,
+    name_teardown_destructors,
 };
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::Ty;
@@ -44,36 +39,6 @@ pub fn name_destructors(function: &mut MirFunction, declarations: &MirDeclaratio
     );
     name_teardown_destructors(function, declarations);
     lower_drops(function, &|ty| declarations.register_passable(ty));
-}
-
-/// Name the constructor of every copy and move, and the destructor of
-/// every drop and storage destroy, of `function` after a splice.
-///
-/// Each named one is lowered to its call, a storage destroy's as
-/// `lower-lit` lowers it ([`lower_pointer_consumes`]); then each copy and
-/// move that runs no code in any instance becomes the value itself
-/// ([`forward_trivial_lifecycles`]).
-///
-/// A splice binds a generic callee's parameters, so a lifecycle site of a
-/// symbolic type, which named none in the callee, has a concrete type in
-/// the caller, as upstream's `inlineGeneratorCall` substitutes the
-/// callee's parameter application into the destructor and constructor
-/// calls insertion left; naming is a function of the site's type alone.
-pub fn name_spliced_lifecycles(function: &mut MirFunction, declarations: &MirDeclarations) {
-    name_constructors(function, declarations);
-    name_destructors(function, declarations);
-    lower_pointer_consumes(
-        function,
-        &ConsumeJudge {
-            register_passable: &|ty| declarations.register_passable(ty),
-            runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
-            instance: false,
-            lowered: function.is_lowered(),
-        },
-    );
-    lower_copies_and_moves(function, &|name| declarations.function(name), true);
-    pass_result_slots(function, declarations);
-    _ = forward_trivial_lifecycles(function, declarations);
 }
 
 fn name_in_blocks(

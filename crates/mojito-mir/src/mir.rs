@@ -73,17 +73,15 @@ pub use bound_calls::{
 };
 mod call_addresses;
 pub use call_addresses::{
-    BoundOperand, ByAddressOperand, CallByAddress, MEM_TO_REG_SIZE_LIMIT, ParameterBinding,
-    address_parameters, address_parameters_of, addressed_operand, addressed_receiver,
-    addressed_registers, by_address_parameter, by_address_receiver, call_by_address_operands,
-    call_operand_parameters, is_initializer, load_register_passable_operands, loaded_call_operands,
-    loaded_indirect_call_operands, method_operand_parameters, names_initializer, owned_in_memory,
-    owned_operand_positions, owned_operands, owned_signature_operand_positions, parameter_bindings,
-    parameter_bindings_of, passes_receiver, passes_result_slot, read_addressed_operands,
-    receiver_value_ty, requirement_by_address_parameter, requirement_by_address_receiver,
-    requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
-    spilled_call_operands, spilled_indirect_call_operands, store_owned_in_memory_operands,
-    subscript_operand_parameters, subscript_requirement_operand_parameters, typed_owned_operands,
+    BoundOperand, MEM_TO_REG_SIZE_LIMIT, ParameterBinding, address_parameters_of,
+    addressed_operand, addressed_receiver, by_address_parameter, by_address_receiver,
+    call_operand_parameters, is_initializer, loaded_call_operands, loaded_indirect_call_operands,
+    method_operand_parameters, owned_in_memory, owned_operand_positions, owned_operands,
+    owned_signature_operand_positions, parameter_bindings, parameter_bindings_of, passes_receiver,
+    passes_result_slot, receiver_value_ty, requirement_by_address_parameter,
+    requirement_by_address_receiver, requirement_operand_parameters, signature_by_address_operands,
+    signature_operand_parameters, spilled_call_operands, spilled_indirect_call_operands,
+    subscript_operand_parameters, typed_owned_operands,
 };
 mod call_operands;
 pub use call_operands::{
@@ -103,19 +101,18 @@ pub use copies::{Relocated, StructDeclarations, relocated_structs, relocated_typ
 mod copy_calls;
 pub use copy_calls::{
     FunctionDeclarations, LifecycleSite, constructor_call_arguments, constructs_from_one_value,
-    forward_trivial_copies, forward_trivial_lifecycles, forward_unnamed_moves, forwards_trivially,
-    lower_copies_and_moves,
+    forward_trivial_lifecycles, forwards_trivially, lower_copies_and_moves,
 };
 mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;
 mod destructor_calls;
-pub use destructor_calls::{name_destructors, name_spliced_lifecycles};
+pub use destructor_calls::name_destructors;
 mod destroys;
 pub use destroys::{Destroyed, StructFields, close_over_fields, destroyed_structs};
 mod by_type_copies;
-pub use by_type_copies::{CopyParts, copy_storage_by_parts, expand_by_type_copies};
+pub use by_type_copies::{CopyParts, copy_storage_by_parts};
 mod by_type_drops;
-pub use by_type_drops::{DropParts, destroy_storage_by_parts, expand_by_type_drops};
+pub use by_type_drops::{DropParts, destroy_storage_by_parts};
 mod drop_calls;
 pub use drop_calls::lower_drops;
 mod pointer_consumes;
@@ -131,10 +128,9 @@ pub mod link;
 mod lower_expr;
 mod lower_memory;
 pub use lower_memory::{
-    EntryRebinding, entry_parameter_bindings, entry_parameter_bindings_of, entry_rebinding,
-    lower_functions_memory, lower_memory, lower_parametric_function_memory,
-    lower_parametric_functions_memory, pass_result_slots, rebind_entry_registers,
-    spill_to_allocation,
+    EntryRebinding, entry_parameter_bindings_of, entry_rebinding, lower_functions_memory,
+    lower_memory, lower_parametric_function_memory, lower_parametric_functions_memory,
+    pass_result_slots, spill_to_allocation,
 };
 mod lower_stmt;
 mod method_calls;
@@ -152,8 +148,8 @@ pub use param_uses::{
     ForwardedParameters, ParameterReads, RecursiveCall, RecursiveReceiver, Removals,
     UnreadParameters, drop_removed_parameter_arguments, has_no_destructor, has_parameters,
     is_lifecycle_constructor_call, is_view_cast, lifecycle_callees, member_receiver_ty,
-    method_owner_params, named_lifted_bodies, recursive_call, unread_parameters,
-    unread_parameters_of, with_removed_forwards_erased, without_removed_forwards,
+    method_owner_params, named_lifted_bodies, recursive_call, unread_parameters_of,
+    without_removed_forwards,
 };
 mod out_results;
 pub use out_results::{out_self_slot, returns_out_self, upgrade_initializer_results};
@@ -167,9 +163,7 @@ pub use register_ends::{
 mod signature;
 pub use signature::{Signature, body_slot_ty, entry_parameter_ty, signature_findings};
 mod struct_reads;
-pub use struct_reads::{
-    LIFECYCLE_MEMBERS, LayoutReads, StructReads, struct_layout_reads, table_member,
-};
+pub use struct_reads::{LIFECYCLE_MEMBERS, LayoutReads, StructReads, table_member};
 mod source_locations;
 pub use source_locations::{
     PARAMETER_CONTEXT_FILE, SourcePoint, UNKNOWN_LOCATION_FILE, inline_frames,
@@ -189,11 +183,10 @@ mod unused_args;
 mod write_back;
 pub use unused_args::{
     CallOperands, argument_candidates, declaration_without_arguments, direct_call_target,
-    drop_removed_argument_operands, erase_removed_operands, erase_retired_spills,
-    read_entry_registers, removed_argument_clone, removed_argument_operands, removed_call_operands,
-    rewrite_removed_argument_calls, shed_subscript_contract, shed_subscript_operands,
-    unused_arguments, used_parameters, with_removed_argument_forwards_erased,
-    without_removed_argument_forwards, without_removed_arguments,
+    drop_removed_argument_operands, erase_retired_spills, read_entry_registers,
+    removed_argument_operands, removed_call_operands, shed_subscript_contract,
+    shed_subscript_operands, used_parameters, without_removed_argument_forwards,
+    without_removed_arguments,
 };
 pub mod variadics;
 

@@ -8,8 +8,8 @@
 //! lowering asks [`OperandAddresses::address`] for the storage an operand
 //! addresses; the instruction keeps no other record of it. Which operands
 //! are by address is read off each call's contract, as `LowerArgConventions`
-//! reads it ([`crate::mir::addressed_registers`]): a `!lit.ref` value a
-//! callee takes at a `!lit.ref` parameter (`__get_mvalue_as_litref`, a
+//! reads it ([`addressed_registers_in`]): a `!lit.ref` value a callee takes
+//! at a `!lit.ref` parameter (`__get_mvalue_as_litref`, a
 //! parameter list's address) is passed by value and addresses no storage.
 //!
 //! Registers are function-wide unique and defined once, so one map over a
@@ -139,7 +139,7 @@ pub struct AddressedOperands<'a> {
 /// as a by-address operand, by the register it defines.
 ///
 /// A by-address operand is a `ref<P>` at a parameter taking `P`, read off
-/// the call's contract ([`crate::mir::addressed_registers`]).
+/// the call's contract ([`addressed_registers_in`]).
 #[must_use]
 pub fn operand_addresses(
     function: &MirFunction,

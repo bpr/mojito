@@ -10,7 +10,7 @@
 
 use crate::mir::call_defaults::erase_unpassed_defaults;
 use crate::mir::param_uses::erase_forward_chains;
-use crate::mir::verify::{instruction_operand_regs, instruction_result_regs};
+use crate::mir::verify::instruction_operand_regs;
 use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirSubscriptArg,
     MirSubscriptCall, Reg, Signature, SlotParameter, dunder_method_call, function_register_reads,
@@ -24,32 +24,6 @@ use mojito_hir::hir::VarId;
 use mojito_types::origin::Origin;
 use mojito_types::types::{Ty, TyArg, TyKind, mentions};
 use std::collections::{BTreeSet, HashMap, HashSet};
-
-/// The [`argument_candidates`] of `name`, the body `function`, that nothing
-/// in it uses ([`used_parameters`]), ascending.
-///
-/// They are the arguments upstream's `RemoveUnusedParams` removes from the
-/// generator a direct call names.
-pub fn unused_arguments(
-    name: &str,
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-) -> Vec<VarId> {
-    let Some(declaration) = declarations.function(name) else {
-        return Vec::new();
-    };
-    let candidates = argument_candidates(name, function.n_params, declaration, |slot| {
-        crate::mir::body_slot_ty(function, slot)
-    });
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-    let used = used_parameters(function, declarations);
-    candidates
-        .into_iter()
-        .filter(|slot| !used.contains(slot))
-        .collect()
-}
 
 /// The parameter slots of `name`, so declared, that the pass may remove if
 /// nothing uses them, ascending.
@@ -353,38 +327,7 @@ pub fn without_removed_argument_forwards<'a>(
     declarations: &MirDeclarations,
     removed: &dyn Fn(&str) -> Option<&'a [VarId]>,
 ) -> Option<(MirFunction, Vec<String>)> {
-    argument_forwards_view(function, declarations, removed, Operands::Drop, false)
-        .map(|view| (view.function, view.discounted))
-}
-
-/// The body an instance of `function` runs, as
-/// [`without_removed_argument_forwards`] views it but for the operands.
-///
-/// The instructions that only computed an operand its direct calls pass
-/// for their callees' removed arguments, `removed(callee)`, are erased,
-/// a left-out default's evaluation among them; `None` when no call drops
-/// one.
-///
-/// Each call keeps those operands, with their registers' types, a removed
-/// receiver taking a register no instruction defines as in that view, since the elaborator binds the call against the
-/// callee's full declaration before it drops them, as it names the
-/// generator without them. Returns the view beside the kept operands no
-/// instruction defines any more, ascending, whose types the instance
-/// sheds once its calls drop them.
-pub fn with_removed_argument_forwards_erased<'a>(
-    name: &str,
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-    removed: &dyn Fn(&str) -> Option<&'a [VarId]>,
-) -> Option<(MirFunction, Vec<Reg>)> {
-    argument_forwards_view(
-        function,
-        declarations,
-        removed,
-        Operands::Keep,
-        name == crate::mir::MODULE_INITIALIZER,
-    )
-    .map(|view| (view.function, view.undefined))
+    argument_forwards_view(function, declarations, removed, false)
 }
 
 /// Drop from the one `instruction` the operands it passes for its direct
@@ -415,7 +358,6 @@ pub fn drop_removed_argument_operands<'a>(
         },
         declarations,
         removed,
-        Operands::Drop,
         &mut discounted,
         &mut BTreeSet::new(),
     );
@@ -425,86 +367,6 @@ pub fn drop_removed_argument_operands<'a>(
         .filter(|(register, _)| !operands.contains(register))
         .collect();
     Some((callee, fresh))
-}
-
-/// Rewrite each direct call in `function` of a callee `removed` names
-/// arguments of to call the callee's clone without them, passing no
-/// operand for them; returns the callees rewritten, sorted.
-///
-/// The clone is [`mojito_symbol::symbol::removed_argument_symbol`]'s, as
-/// upstream's `RemoveUnusedParams` updates every caller of the generator
-/// it replaces.
-///
-/// Each call drops the operands [`without_removed_argument_forwards`]
-/// drops, and the instructions that only computed one go, as there. A
-/// resolved operator becomes the dunder's method call, a subscript store
-/// the setter's, and a subscript read sheds its accessor's removed
-/// operands and contract arguments. A method call, operator, or subscript
-/// whose callee removed its receiver becomes a `call` of the clone whose
-/// spelled receiver is the receiver's type, which still names the struct
-/// parameters the clone binds, as upstream's `k3(q::Holder)_REMOVED_ARG()`
-/// does, and any other the `call` of its method
-/// ([`crate::mir::call_resolved_methods`]). A call no such rewrite fits, a
-/// store whose operands do not fill the setter's slots, keeps calling the
-/// full generator. A `module_scope`
-/// body keeps its slots, which are the module's bindings.
-///
-/// Each clone must be declared in `declarations`.
-pub fn rewrite_removed_argument_calls<'a>(
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-    removed: &dyn Fn(&str) -> Option<&'a [VarId]>,
-    module_scope: bool,
-) -> Vec<String> {
-    match argument_forwards_view(
-        function,
-        declarations,
-        removed,
-        Operands::Retarget,
-        module_scope,
-    ) {
-        Some(view) => {
-            *function = view.function;
-            crate::mir::call_resolved_methods(function, declarations);
-            crate::mir::retire_unnamed_registers(function);
-            view.discounted
-        }
-        None => Vec::new(),
-    }
-}
-
-/// The clone of `function`, so `declaration`, without its `removed`
-/// arguments, named `clone`: upstream's `_REMOVED_ARG` generator, which
-/// every direct call names ([`rewrite_removed_argument_calls`]).
-///
-/// It is [`without_removed_arguments`] of the body, under its own name; a
-/// self-recursive call in the body must already name the clone.
-pub fn removed_argument_clone(
-    clone: &str,
-    function: &MirFunction,
-    declaration: &MirFunctionDeclaration,
-    removed: &[VarId],
-) -> (MirFunction, MirFunctionDeclaration) {
-    let (mut body, mut declaration) = without_removed_arguments(function, declaration, removed);
-    body.callee_removed_args.clear();
-    crate::mir::retire_unnamed_registers(&mut body);
-    declaration.lowered_name = clone.to_string();
-    (body, declaration)
-}
-
-/// Erase from `function` each instruction that only computed an operand a
-/// rewrite took from a call for a callee's removed argument.
-///
-/// `before` is how many times the body read each register before it: an
-/// inlined generator without the argument takes none, as upstream's
-/// rewritten call passes none. The erasures are
-/// [`without_removed_argument_forwards`]'s.
-pub fn erase_removed_operands(
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-    before: &[u32],
-) {
-    erase_forward_chains(function, declarations, &HashSet::new(), before, false);
 }
 
 /// The runtime operands of one call, with the position of
@@ -533,22 +395,14 @@ impl<T> CallOperands<'_, T> {
 
 impl CallOperands<'_> {
     /// Drop the operands at the `positional` indexes, those that bind a
-    /// callee's removed slots, or, by `operands`, keep them, adding their
-    /// registers to `dropped`; returns those indexes when there is one.
+    /// callee's removed slots, adding their registers to `dropped`; returns
+    /// those indexes when there is one.
     fn drop(
         mut self,
         positional: BTreeSet<usize>,
-        operands: Operands,
         dropped: &mut BTreeSet<u32>,
     ) -> Option<BTreeSet<usize>> {
-        match operands {
-            Operands::Drop | Operands::Retarget => {
-                dropped.extend(self.remove(&positional).into_iter().map(|reg| reg.0));
-            }
-            Operands::Keep => {
-                dropped.extend(positional.iter().map(|&index| self.args[index].0));
-            }
-        }
+        dropped.extend(self.remove(&positional).into_iter().map(|reg| reg.0));
         (!positional.is_empty()).then_some(positional)
     }
 }
@@ -643,7 +497,7 @@ pub fn count_operand_reads(block: &MirBlock, reads: &mut HashMap<u32, u32>) {
 }
 
 /// Whether `name`, so declared, is a function whose arguments the pass may
-/// remove ([`unused_arguments`]).
+/// remove ([`argument_candidates`]).
 fn reducible(name: &str, n_params: usize, declaration: &MirFunctionDeclaration) -> bool {
     name != "__toplevel__"
         && (declaration.enclosing.is_some()
@@ -727,37 +581,14 @@ fn remove_drops(block: &mut MirBlock, retired: &BTreeSet<VarId>) {
     }
 }
 
-/// Whether a view of a body drops the operands its calls pass for their
-/// callees' removed arguments, as [`without_removed_argument_forwards`]
-/// does, keeps them, as [`with_removed_argument_forwards_erased`] does, or
-/// drops them from calls it retargets to the callees' clones, as
-/// [`rewrite_removed_argument_calls`] does.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Operands {
-    Drop,
-    Keep,
-    Retarget,
-}
-
-/// A view [`argument_forwards_view`] builds.
-struct ArgumentForwards {
-    function: MirFunction,
-    /// The callees whose calls dropped an operand, sorted.
-    discounted: Vec<String>,
-    /// The operands a call keeps that no instruction defines any more,
-    /// ascending; empty when the calls drop them.
-    undefined: Vec<Reg>,
-}
-
-/// The view of `function` that [`without_removed_argument_forwards`] or,
-/// by `operands`, [`with_removed_argument_forwards_erased`] describes.
+/// The view of `function` that [`without_removed_argument_forwards`]
+/// describes, beside the callees whose calls dropped an operand, sorted.
 fn argument_forwards_view<'a>(
     function: &MirFunction,
     declarations: &MirDeclarations,
     removed: &dyn Fn(&str) -> Option<&'a [VarId]>,
-    operands: Operands,
     module_scope: bool,
-) -> Option<ArgumentForwards> {
+) -> Option<(MirFunction, Vec<String>)> {
     if !calls_removing(&function.body, removed) {
         return None;
     }
@@ -773,58 +604,22 @@ fn argument_forwards_view<'a>(
         },
         declarations,
         removed,
-        match operands {
-            Operands::Retarget => Operands::Retarget,
-            Operands::Drop | Operands::Keep => Operands::Drop,
-        },
         &mut discounted,
         &mut dropped,
     );
     if discounted.is_empty() {
         return None;
     }
-    let mut erased = erase_unpassed_defaults(&mut view, declarations, &dropped, &original);
+    let erased = erase_unpassed_defaults(&mut view, declarations, &dropped, &original);
     view.reg_types.retain(|reg, _| !erased.contains(reg));
-    erased.extend(erase_forward_chains(
+    erase_forward_chains(
         &mut view,
         declarations,
         &HashSet::new(),
         &original,
         module_scope,
-    ));
-    let mut undefined = Vec::new();
-    if operands == Operands::Keep {
-        view = function.clone();
-        let mut kept = BTreeSet::new();
-        drop_removed_operands(
-            &mut view.body,
-            &mut Receivers {
-                n_regs: &mut view.n_regs,
-                reg_types: &mut view.reg_types,
-            },
-            declarations,
-            removed,
-            Operands::Keep,
-            &mut BTreeSet::new(),
-            &mut kept,
-        );
-        erase_unpassed_defaults(&mut view, declarations, &kept, &original);
-        erase_results(&mut view.body, &erased);
-        erase_stored_slots(&mut view.body, &erased);
-        undefined = kept
-            .into_iter()
-            .filter(|&reg| erased.contains(&reg) || reg >= function.n_regs)
-            .map(Reg)
-            .collect();
-        view.reg_types
-            .retain(|reg, _| !erased.contains(reg) || undefined.contains(&Reg(*reg)));
-        crate::mir::param_uses::retire_unnamed_storage(&mut view);
-    }
-    Some(ArgumentForwards {
-        function: view,
-        discounted: discounted.into_iter().collect(),
-        undefined,
-    })
+    );
+    Some((view, discounted.into_iter().collect()))
 }
 
 /// Whether `block` or their regions hold a direct call, a resolved method
@@ -869,18 +664,17 @@ impl Receivers<'_> {
 }
 
 /// Drop from each direct call in `block` and their regions the operands
-/// of its callee's removed arguments or, by `operands`, keep them, adding each callee that lost one to `discounted` and each operand's
-/// register to `dropped`.
+/// of its callee's removed arguments, adding each callee that lost one to
+/// `discounted` and each operand's register to `dropped`.
 ///
 /// A resolved operator is the call of the dunder it names, the receiver
 /// its left operand, a subscript read the call of its accessor, and a
 /// subscript store the call of its setter, the value its last argument:
-/// the view that drops operands holds the call the elaborator rewrites
-/// each to, the operator as the dunder's method call, the read shed of the
-/// operands and contract arguments the accessor's removed arguments bound,
-/// and the store as the setter's method call
-/// ([`crate::mir::subscript_store_call`]), while the view that keeps them
-/// leaves each instruction for the elaborator to rewrite. A read or store
+/// the view holds the call the elaborator rewrites each to, the operator as
+/// the dunder's method call, the read shed of the operands and contract
+/// arguments the accessor's removed arguments bound, and the store as the
+/// setter's method call ([`crate::mir::subscript_store_call`]). A read or
+/// store
 /// whose callee removed its receiver takes a register no instruction
 /// defines in its stead, as a method call does.
 fn drop_removed_operands<'a>(
@@ -888,7 +682,6 @@ fn drop_removed_operands<'a>(
     receivers: &mut Receivers<'_>,
     declarations: &MirDeclarations,
     removed: &dyn Fn(&str) -> Option<&'a [VarId]>,
-    operands: Operands,
     discounted: &mut BTreeSet<String>,
     dropped: &mut BTreeSet<u32>,
 ) {
@@ -899,7 +692,6 @@ fn drop_removed_operands<'a>(
                 receivers,
                 declarations,
                 removed,
-                operands,
                 discounted,
                 dropped,
             );
@@ -909,7 +701,6 @@ fn drop_removed_operands<'a>(
             receivers,
             declarations,
             removed,
-            operands,
             discounted,
             dropped,
         );
@@ -922,7 +713,6 @@ fn drop_instruction_operands<'a>(
     receivers: &mut Receivers<'_>,
     declarations: &MirDeclarations,
     removed: &dyn Fn(&str) -> Option<&'a [VarId]>,
-    operands: Operands,
     discounted: &mut BTreeSet<String>,
     dropped: &mut BTreeSet<u32>,
 ) {
@@ -931,17 +721,6 @@ fn drop_instruction_operands<'a>(
             .filter(|slots| !slots.is_empty())
             .zip(declarations.function(target))
     };
-    if operands == Operands::Retarget {
-        retarget_call(
-            instruction,
-            receivers,
-            declarations,
-            removed,
-            discounted,
-            dropped,
-        );
-        return;
-    }
     if let MirInstr::BinOp {
         op,
         dest,
@@ -952,33 +731,16 @@ fn drop_instruction_operands<'a>(
         ..
     } = &mut *instruction
         && let Some(method) = operator_method(*op)
-        && let Some((slots, declaration)) = callee(target)
+        && callee(target).is_some()
     {
-        if operands == Operands::Drop {
-            *instruction = dunder_method_call(
-                *dest,
-                *a,
-                method,
-                Some(target.clone()),
-                raises.take(),
-                vec![*b],
-            );
-        } else {
-            let mut changed = removed_argument_operands(declaration, slots, 1).contains(&0);
-            if changed {
-                dropped.insert(b.0);
-            }
-            if declaration.has_receiver && slots.contains(&0) {
-                changed = true;
-                let fresh = receivers.fresh(*a);
-                *a = fresh;
-                dropped.insert(fresh.0);
-            }
-            if changed {
-                discounted.insert(target.to_string());
-            }
-            return;
-        }
+        *instruction = dunder_method_call(
+            *dest,
+            *a,
+            method,
+            Some(target.clone()),
+            raises.take(),
+            vec![*b],
+        );
     }
     if let MirInstr::MultiSet { call, .. } = &mut *instruction
         && let Some((slots, declaration)) = callee(&call.target)
@@ -986,8 +748,8 @@ fn drop_instruction_operands<'a>(
         let target = call.target.to_string();
         // A store whose operands do not fill the setter's slots is no
         // call, and keeps them as the elaborator's store does.
-        let rewritten = operands == Operands::Drop
-            && subscript_store_call(instruction, receivers.unit(), &declaration.call_layout());
+        let rewritten =
+            subscript_store_call(instruction, receivers.unit(), &declaration.call_layout());
         if !rewritten {
             if keep_store_operands(instruction, receivers, declaration, slots, dropped) {
                 discounted.insert(target);
@@ -1023,22 +785,11 @@ fn drop_instruction_operands<'a>(
             *object = fresh;
             dropped.insert(fresh.0);
         }
-        match operands {
-            Operands::Drop => {
-                if let Some(call) = instruction_subscript_call_mut(instruction) {
-                    shed_subscript_contract(call, declaration, slots, &positional);
-                }
-                let shed = shed_subscript_operands(instruction, &positional);
-                dropped.extend(shed.into_iter().map(|reg| reg.0));
-            }
-            // The elaborator sheds the operands and the contract's
-            // arguments as it names the accessor's generator.
-            Operands::Keep => {
-                let kept = subscript_operand_regs(instruction, &positional);
-                dropped.extend(kept.into_iter().map(|reg| reg.0));
-            }
-            Operands::Retarget => {}
+        if let Some(call) = instruction_subscript_call_mut(instruction) {
+            shed_subscript_contract(call, declaration, slots, &positional);
         }
+        let shed = shed_subscript_operands(instruction, &positional);
+        dropped.extend(shed.into_iter().map(|reg| reg.0));
         discounted.insert(target);
         return;
     }
@@ -1058,8 +809,7 @@ fn drop_instruction_operands<'a>(
             // still names its struct's parameters, which the
             // receiver's type spells, as a static call's spelled
             // receiver does.
-            if operands == Operands::Drop
-                && crate::mir::passes_receiver(declaration)
+            if crate::mir::passes_receiver(declaration)
                 && positional.contains(&0)
                 && receiver.is_none()
             {
@@ -1069,7 +819,7 @@ fn drop_instruction_operands<'a>(
                     .map(|ty| crate::mir::receiver_value_ty(ty).clone());
             }
             let call = CallOperands { args, spread };
-            if call.drop(positional, operands, dropped).is_some() {
+            if call.drop(positional, dropped).is_some() {
                 discounted.insert(func.0.to_string());
             }
         }
@@ -1088,7 +838,7 @@ fn drop_instruction_operands<'a>(
             // collector a call builds does.
             let call = CallOperands { args, spread };
             let positional = removed_argument_operands(declaration, slots, call.args.len());
-            let mut changed = call.drop(positional, operands, dropped).is_some();
+            let mut changed = call.drop(positional, dropped).is_some();
             if declaration.has_receiver && slots.contains(&0) {
                 changed = true;
                 // The rewritten call passes no receiver, but still
@@ -1103,237 +853,6 @@ fn drop_instruction_operands<'a>(
             }
         }
         _ => {}
-    }
-}
-
-/// Rewrite `instruction`, if it is a direct call of a callee `removed`
-/// names arguments of, to call that callee's clone without them
-/// ([`rewrite_removed_argument_calls`]), adding the callee to `discounted`
-/// and each operand the call no longer passes to `dropped`; a call no
-/// rewrite fits stays as it is.
-fn retarget_call<'a>(
-    instruction: &mut MirInstr,
-    receivers: &mut Receivers<'_>,
-    declarations: &MirDeclarations,
-    removed: &dyn Fn(&str) -> Option<&'a [VarId]>,
-    discounted: &mut BTreeSet<String>,
-    dropped: &mut BTreeSet<u32>,
-) {
-    let Some(target) = direct_call_target(instruction).map(str::to_string) else {
-        return;
-    };
-    let Some(slots) = removed(&target).filter(|slots| !slots.is_empty()) else {
-        return;
-    };
-    let clone = mojito_symbol::symbol::removed_argument_symbol(&target);
-    let (Some(declaration), Some(cloned)) = (
-        declarations.function(&target),
-        declarations.function(&clone),
-    ) else {
-        return;
-    };
-    let original = instruction.clone();
-    let n_regs = *receivers.n_regs;
-    let mut shed = BTreeSet::new();
-    let call = Retarget {
-        declaration,
-        cloned,
-        clone: &clone,
-        slots,
-        declarations,
-    };
-    if call.rewrite(instruction, receivers, &mut shed) {
-        discounted.insert(target);
-        dropped.extend(shed);
-    } else {
-        *instruction = original;
-        receivers.reg_types.retain(|reg, _| *reg < n_regs);
-        *receivers.n_regs = n_regs;
-    }
-}
-
-/// A direct call's callee, so `declaration`, and its clone without the
-/// `slots` it removed, so `cloned`, named `clone`, among `declarations`.
-struct Retarget<'d> {
-    declaration: &'d MirFunctionDeclaration,
-    cloned: &'d MirFunctionDeclaration,
-    clone: &'d str,
-    slots: &'d [VarId],
-    declarations: &'d MirDeclarations,
-}
-
-impl Retarget<'_> {
-    /// Rewrite `instruction` to call the clone, adding each operand it no
-    /// longer passes to `dropped`; returns whether it fit.
-    fn rewrite(
-        &self,
-        instruction: &mut MirInstr,
-        receivers: &mut Receivers<'_>,
-        dropped: &mut BTreeSet<u32>,
-    ) -> bool {
-        let receiver_removed = self.declaration.has_receiver && self.slots.contains(&0);
-        if let MirInstr::BinOp {
-            op,
-            dest,
-            a,
-            b,
-            resolved: Some(resolved),
-            raises,
-            ..
-        } = instruction
-            && let Some(method) = operator_method(*op)
-        {
-            if !self.operator_fits(*a, *b, receiver_removed, receivers) {
-                return false;
-            }
-            *instruction = dunder_method_call(
-                *dest,
-                *a,
-                method,
-                Some(resolved.clone()),
-                raises.take(),
-                vec![*b],
-            );
-        }
-        if matches!(instruction, MirInstr::MultiSet { .. }) {
-            let unit = receivers.unit();
-            if !subscript_store_call(instruction, unit, &self.declaration.call_layout()) {
-                return false;
-            }
-        }
-        let spelled = |reg: Reg, receivers: &Receivers<'_>| {
-            receivers
-                .reg_types
-                .get(&reg.0)
-                .map(|ty| crate::mir::receiver_value_ty(ty).clone())
-        };
-        match instruction {
-            MirInstr::Index { .. } | MirInstr::MultiIndex { .. } => {
-                let (count, object) = match &*instruction {
-                    MirInstr::MultiIndex { args, object, .. } => (args.len(), *object),
-                    MirInstr::Index { base, .. } => (1, *base),
-                    _ => return false,
-                };
-                let Some(call) = instruction_subscript_call_mut(instruction) else {
-                    return false;
-                };
-                let positional = if call.arguments.is_empty() {
-                    BTreeSet::new()
-                } else {
-                    removed_argument_operands(self.declaration, self.slots, count)
-                };
-                shed_subscript_contract(call, self.declaration, self.slots, &positional);
-                call.target = mojito_types::symbol_ref::SymbolRef::new(self.clone);
-                let shed = shed_subscript_operands(instruction, &positional);
-                dropped.extend(shed.into_iter().map(|reg| reg.0));
-                if !receiver_removed {
-                    return true;
-                }
-                let Some(ty) = spelled(object, receivers) else {
-                    return false;
-                };
-                if !crate::mir::receiverless_subscript_call(instruction, self.cloned) {
-                    return false;
-                }
-                if let MirInstr::Call { receiver, .. } = instruction {
-                    *receiver = Some(ty);
-                }
-                true
-            }
-            MirInstr::Call {
-                func,
-                args,
-                spread,
-                receiver,
-                ..
-            } => {
-                let positional = removed_call_operands(self.declaration, self.slots, args.len());
-                // A call of a method without its receiver passes none, but
-                // still names its struct's parameters, which the
-                // receiver's type spells, as a static call's spelled
-                // receiver does.
-                if crate::mir::passes_receiver(self.declaration)
-                    && positional.contains(&0)
-                    && receiver.is_none()
-                {
-                    let Some(ty) = spelled(args[0], receivers) else {
-                        return false;
-                    };
-                    *receiver = Some(ty);
-                }
-                let removed = CallOperands { args, spread }.remove(&positional);
-                dropped.extend(removed.into_iter().map(|reg| reg.0));
-                *func = crate::mir::FuncRef::named(self.clone);
-                true
-            }
-            MirInstr::MethodCall {
-                dest,
-                recv,
-                resolved: resolved @ Some(_),
-                raises,
-                args,
-                capture_accesses,
-                param_arg_regs,
-                instantiated_args,
-                spread,
-                ..
-            } => {
-                let positional =
-                    removed_argument_operands(self.declaration, self.slots, args.len());
-                let removed = CallOperands { args, spread }.remove(&positional);
-                dropped.extend(removed.into_iter().map(|reg| reg.0));
-                if !receiver_removed {
-                    *resolved = Some(mojito_types::symbol_ref::SymbolRef::new(self.clone));
-                    return true;
-                }
-                let Some(ty) = spelled(*recv, receivers) else {
-                    return false;
-                };
-                *instruction = MirInstr::Call {
-                    dest: *dest,
-                    func: crate::mir::FuncRef::named(self.clone),
-                    raises: raises.take(),
-                    args: std::mem::take(args),
-                    capture_accesses: std::mem::take(capture_accesses),
-                    param_arg_regs: std::mem::take(param_arg_regs),
-                    receiver: Some(ty),
-                    instantiated_args: std::mem::take(instantiated_args),
-                    spread: *spread,
-                    result: None,
-                };
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether a resolved operator over the values `a` and `b` is a call
-    /// of the clone: one that passes neither where the callee receives it
-    /// by address, which a value operand is not, as the call's receiver
-    /// and argument are, the reference to the place that holds each.
-    fn operator_fits(
-        &self,
-        a: Reg,
-        b: Reg,
-        receiver_removed: bool,
-        receivers: &Receivers<'_>,
-    ) -> bool {
-        let value = |reg: Reg| receivers.reg_types.get(&reg.0);
-        let receiver_fits = receiver_removed
-            || value(a).is_some_and(|ty| {
-                crate::mir::addressed_receiver(ty).is_some()
-                    || crate::mir::by_address_receiver(self.declaration, ty, self.declarations)
-                        .is_none()
-            });
-        let argument_fits = removed_argument_operands(self.declaration, self.slots, 1).contains(&0)
-            || value(b).is_some_and(|ty| {
-                crate::mir::by_address_parameter(self.declaration, self.declarations, 0).is_none()
-                    || self
-                        .declaration
-                        .value_ty(0)
-                        .is_some_and(|param| crate::mir::addressed_operand(ty, param).is_some())
-            });
-        receiver_fits && argument_fits
     }
 }
 
@@ -1407,55 +926,6 @@ fn shed_indexes<T>(operands: &mut Vec<T>, indexes: &BTreeSet<usize>) {
             operands.remove(index);
         }
     }
-}
-
-/// Erase from `block` and their regions each slot a store of an `erased`
-/// register defines, its stores, declarations, drops, and consumptions:
-/// a slot the view erased as only stored to, whose stored value it erased.
-fn erase_stored_slots(blocks: &mut MirBlock, erased: &HashSet<u32>) {
-    fn stored(block: &MirBlock, erased: &HashSet<u32>, slots: &mut BTreeSet<VarId>) {
-        for instruction in &block.instrs {
-            if let MirInstr::DefVar { var, src, .. } = &**instruction
-                && erased.contains(&src.0)
-            {
-                slots.insert(*var);
-            }
-            for region in instruction_regions(instruction) {
-                stored(region, erased, slots);
-            }
-        }
-    }
-    fn erase(block: &mut MirBlock, slots: &BTreeSet<VarId>) {
-        block.instrs.retain(|instruction| {
-            crate::mir::param_uses::slot_marker(instruction).is_none_or(|var| !slots.contains(&var))
-        });
-        for instruction in &mut block.instrs {
-            for region in instruction_regions_mut(instruction) {
-                erase(region, slots);
-            }
-        }
-    }
-    let mut slots = BTreeSet::new();
-    stored(blocks, erased, &mut slots);
-    if !slots.is_empty() {
-        erase(blocks, &slots);
-    }
-}
-
-/// Remove from `blocks` and their regions each instruction that defines
-/// only `erased` registers, and each store through an erased allocation.
-fn erase_results(block: &mut MirBlock, erased: &HashSet<u32>) {
-    block.instrs.retain_mut(|instruction| {
-        for region in instruction_regions_mut(instruction) {
-            erase_results(region, erased);
-        }
-        if let MirInstr::PopStore { pointer, .. } = &mut **instruction {
-            return !erased.contains(&pointer.0);
-        }
-        let mut results = Vec::new();
-        instruction_result_regs(instruction, &mut results);
-        results.is_empty() || !results.iter().all(|reg| erased.contains(&reg.0))
-    });
 }
 
 /// Each store, as its value and allocation, of an entry register of the

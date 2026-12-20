@@ -7,11 +7,6 @@
 use super::MirDeclarations;
 use mojito_types::types::{ArraySize, Ty, TyKind};
 
-/// The size in bytes from which a read-only array constant's allocation
-/// becomes a global constant: upstream's
-/// `kgen-stack-reuse-promote-to-global-threshold`, at its default.
-pub const PROMOTE_TO_GLOBAL_THRESHOLD: u64 = 1024;
-
 /// Whether an array constant of `ty` is promoted: a `!pop.array` of at
 /// least [`PROMOTE_TO_GLOBAL_THRESHOLD`] bytes whose element type
 /// upstream's `isSupportedType` admits.
@@ -27,6 +22,11 @@ pub fn promotable(ty: &Ty, declarations: &MirDeclarations) -> bool {
         size.next_multiple_of(align).saturating_mul(*count) >= PROMOTE_TO_GLOBAL_THRESHOLD
     })
 }
+
+/// The size in bytes from which a read-only array constant's allocation
+/// becomes a global constant: upstream's
+/// `kgen-stack-reuse-promote-to-global-threshold`, at its default.
+const PROMOTE_TO_GLOBAL_THRESHOLD: u64 = 1024;
 
 /// The size and alignment of `ty` when upstream's `isSupportedType`
 /// admits it into a `pop.global_constant`: a scalar (an integer, a float,
