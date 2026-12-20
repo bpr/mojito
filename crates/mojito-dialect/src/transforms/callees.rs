@@ -130,7 +130,8 @@ pub struct ProgramGraph {
 impl ProgramGraph {
     /// The graph of `module` for the pass `pass`, following each function
     /// `follows` accepts, read by `read` when given, and by the module's
-    /// own declarations otherwise.
+    /// own declarations otherwise, beside the package it links as the
+    /// context has loaded it ([`linked_package`](crate::kgen::module::linked_package)).
     ///
     /// # Errors
     ///

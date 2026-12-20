@@ -1,6 +1,10 @@
 //! A program's module: the `builtin.module` its generators live in, and
 //! upstream's `#kgen<link.dependencies[...]>`, which names the packages
 //! whose declarations the program imports by reference.
+//!
+//! A linked name resolves through the packages a context has loaded.
+
+use std::collections::HashMap;
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
@@ -35,8 +39,45 @@ pliron::dict_key!(
 )]
 pub struct LinkDependenciesAttr(pub Vec<String>);
 
+pliron::dict_key!(
+    /// The key of the context's [`LoadedPackages`] in `aux_data_map`.
+    AUX_KEY_LOADED_PACKAGES,
+    "mojito_loaded_packages"
+);
+
+/// Record `declarations` as the package `name` the context has loaded, as
+/// upstream's context holds each package a module links once it is loaded.
+///
+/// A module linking `name` resolves through it ([`linked_package`]), so a
+/// pass reads an imported struct as it reads the module's own.
+pub fn load_package(ctx: &mut Context, name: &str, declarations: ImportedDeclarations) {
+    let index = if let Some(&index) = ctx.aux_data_map.get(&AUX_KEY_LOADED_PACKAGES) {
+        index
+    } else {
+        let index = ctx.aux_data.insert(Box::new(LoadedPackages::default()));
+        ctx.aux_data_map
+            .insert(AUX_KEY_LOADED_PACKAGES.clone(), index);
+        index
+    };
+    if let Some(loaded) = ctx.aux_data[index].downcast_mut::<LoadedPackages>() {
+        loaded.0.insert(name.to_string(), declarations);
+    }
+}
+
+/// The declarations of the package `name` the context has loaded
+/// ([`load_package`]).
+pub fn loaded_package(ctx: &Context, name: &str) -> Option<ImportedDeclarations> {
+    let index = ctx.aux_data_map.get(&AUX_KEY_LOADED_PACKAGES)?;
+    ctx.aux_data[*index]
+        .downcast_ref::<LoadedPackages>()?
+        .0
+        .get(name)
+        .cloned()
+}
+
 /// The package `module`'s link dependencies name, resolved through
-/// `packages`; `None` when it names none.
+/// `packages`, else through the packages the context has loaded
+/// ([`loaded_package`]); `None` when it names none.
 pub fn linked_package(
     ctx: &Context,
     module: ModuleOp,
@@ -51,10 +92,16 @@ pub fn linked_package(
     };
     match dependencies.as_slice() {
         [] => Ok(None),
-        [package] => packages(package).map_or_else(
-            || input_err_noloc!("package `{package}` does not resolve"),
-            |imported| Ok(Some(imported)),
-        ),
+        [package] => packages(package)
+            .or_else(|| loaded_package(ctx, package))
+            .map_or_else(
+                || input_err_noloc!("package `{package}` does not resolve"),
+                |imported| Ok(Some(imported)),
+            ),
         _ => input_err_noloc!("a program imports one package"),
     }
 }
+
+/// The packages a context has loaded, by name.
+#[derive(Default)]
+struct LoadedPackages(HashMap<String, ImportedDeclarations>);

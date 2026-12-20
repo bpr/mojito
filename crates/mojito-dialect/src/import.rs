@@ -164,7 +164,7 @@ use crate::kgen::constant::{
 use crate::kgen::decl::import_declaration;
 use crate::kgen::func::{import_func, import_generator};
 use crate::kgen::memory::{GepIndex, StructGepOp};
-use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
+use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr, load_package};
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature};
 use crate::kgen::param::{ParamDeclAttr, import_param};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
@@ -519,11 +519,12 @@ impl<'a> GeneratorModule<'a> {
         }
         let declarations = &program.declarations;
         let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
-        if declarations.imported.is_some() {
+        if let Some(imported) = &declarations.imported {
             module.get_operation().deref_mut(ctx).attributes.set(
                 ATTR_KEY_DEPENDENCIES.clone(),
                 LinkDependenciesAttr(vec![STD_PACKAGE.to_string()]),
             );
+            load_package(ctx, STD_PACKAGE, imported.clone());
         }
         let block = module.get_body(ctx, 0);
         let mut legalizer = Legaliser::default();
@@ -877,7 +878,7 @@ fn import_fragment(
 
 /// The function op standing for the body `function` named `name`,
 /// carrying `declaration` when MIR declares it: a `kgen.generator` in
-/// `elaborated_mir`'s shadow, a `kgen.func` in the concrete one.
+/// `lit_lowered_mir`'s shadow, a `kgen.func` in the concrete one.
 fn import_function(
     ctx: &mut Context,
     crossing: Crossing<'_>,
@@ -1195,7 +1196,7 @@ impl BodyImport<'_, '_> {
     }
 
     /// Refuse a call recording captured-owner accesses, which neither
-    /// `elaborated_mir`'s own bodies nor the concrete program's hold.
+    /// `lit_lowered_mir`'s own bodies nor the concrete program's hold.
     fn refuse_captures(&self, accesses: &[MirCaptureAccess]) -> Result<()> {
         if accesses.is_empty() {
             return Ok(());

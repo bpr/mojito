@@ -565,6 +565,24 @@ pub fn run_pipeline(
     }
 }
 
+/// The callees of a package body's drop-elaborated body that a package
+/// cycle walk follows ([`PackageBodies::on_cycle`]): those some call-graph
+/// pass follows ([`followed_by_a_call_graph_pass`]).
+///
+/// The dialects' pipeline keys the package's cycle memo by it too, so
+/// either asks alike.
+pub fn package_successors(
+    caller: &str,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+) -> Vec<String> {
+    followed_callees(caller, function, declarations, |callee| {
+        declarations
+            .function(callee)
+            .is_some_and(|declaration| followed_by_a_call_graph_pass(declaration, declarations))
+    })
+}
+
 /// The program seam: [`PIPELINE`] over `program`, its findings folded into
 /// `invariant_errors`.
 ///
@@ -965,21 +983,6 @@ fn verify_after(
                 .map(|finding| pass_finding(pass, &finding)),
         );
     }
-}
-
-/// The callees of a package body's drop-elaborated body that a package
-/// cycle walk follows ([`PackageBodies::on_cycle`]): those some call-graph
-/// pass follows ([`followed_by_a_call_graph_pass`]).
-fn package_successors(
-    caller: &str,
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-) -> Vec<String> {
-    followed_callees(caller, function, declarations, |callee| {
-        declarations
-            .function(callee)
-            .is_some_and(|declaration| followed_by_a_call_graph_pass(declaration, declarations))
-    })
 }
 
 /// Whether some [`PIPELINE`] call-graph pass follows a callee so declared.

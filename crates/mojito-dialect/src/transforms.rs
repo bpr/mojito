@@ -34,6 +34,7 @@ pub mod mem_2_reg;
 pub mod method_calls;
 pub mod pack_spreads;
 pub mod pointer_uses;
+pub mod pre_elaboration;
 pub mod rebinds;
 pub mod remove_unused_params;
 pub mod sccp;

@@ -4,7 +4,8 @@
 //! dialects, verifies, exports, and disassembles to the same text, its hash
 //! kept across a clone into a fresh context.
 //!
-//! - The elaborated sweep round-trips the fixture's `elaborated_mir`. Only
+//! - The generator sweep round-trips the fixture's `lit_lowered_mir`, the
+//!   shadow point where the pre-elaboration pipeline imports it. Only
 //!   the fixtures [`NOT_ROUND_TRIPPED`] names may fail.
 //! - The concrete sweep takes the module of `kgen.func` ops the lowering
 //!   through the dialects reads, the elaborator's
@@ -33,26 +34,25 @@ use mojito::{CompiledProgram, Compiler};
 
 use crate::support::{fixture_sources, parallel_map};
 
-/// The `assets/ok` fixtures whose `elaborated_mir` does not round-trip, by
+/// The `assets/ok` fixtures whose `lit_lowered_mir` does not round-trip, by
 /// file stem, each with the open roadmap entry that owns its cause. A
 /// fixture that starts to round-trip fails the sweep until its row is
 /// deleted and the ratchet bumped.
 const NOT_ROUND_TRIPPED: &[(&str, &str)] = &[];
 
-/// The `assets/ok` fixtures whose `elaborated_mir` round-trips: the folder
+/// The `assets/ok` fixtures whose `lit_lowered_mir` round-trips: the folder
 /// less [`NOT_ROUND_TRIPPED`]. A new fixture bumps it.
 const ROUND_TRIPS: usize = 2090;
 
 /// The `assets/ok` fixtures whose lowered concrete program round-trips:
 /// the folder less [`NOT_CONCRETE_ROUND_TRIPPED`]. A new fixture bumps it,
 /// or lists itself there with its owner.
-const CONCRETE_ROUND_TRIPS: usize = 2086;
+const CONCRETE_ROUND_TRIPS: usize = 2087;
 
 /// The `assets/ok` fixtures whose lowered concrete program does not
 /// round-trip, or that do not elaborate, by file stem, each with the open
 /// roadmap entry that owns its cause, as [`NOT_ROUND_TRIPPED`] lists them.
 const NOT_CONCRETE_ROUND_TRIPPED: &[(&str, &str)] = &[
-    ("initializer_value", "R3180"),
     ("iterator_bounds", "R3204"),
     ("list_from_iterable", "R3204"),
     ("span_mutable_converts_to_immutable_view", "R3205"),
@@ -64,9 +64,9 @@ fn the_corpus_round_trips_through_the_dialects() {
         fixture_sources("assets/ok"),
         |(rel, src)| match Compiler::default().compile_source(&src, Path::new(&rel)) {
             Ok(compiled) => {
-                let elaborated = round_trip_elaborated(&compiled).err();
+                let generators = round_trip_shadow_point(&compiled).err();
                 let concrete = round_trip_lowered(&compiled).err();
-                (rel, elaborated, concrete)
+                (rel, generators, concrete)
             }
             Err(error) => {
                 let failure = Some(format!("does not compile: {error}"));
@@ -74,7 +74,7 @@ fn the_corpus_round_trips_through_the_dialects() {
             }
         },
     );
-    let elaborated: Vec<_> = outcomes
+    let generators: Vec<_> = outcomes
         .iter()
         .map(|(rel, failure, _)| (rel.as_str(), failure.as_deref()))
         .collect();
@@ -85,9 +85,9 @@ fn the_corpus_round_trips_through_the_dialects() {
 
     let mut problems = Vec::new();
     let round_trips = sweep(
-        "elaborated",
+        "generators",
         "NOT_ROUND_TRIPPED",
-        &elaborated,
+        &generators,
         NOT_ROUND_TRIPPED,
         &mut problems,
     );
@@ -163,10 +163,10 @@ fn sweep(
         .count()
 }
 
-/// The round trip of `compiled`'s `elaborated_mir`, its imported package
+/// The round trip of `compiled`'s `lit_lowered_mir`, its imported package
 /// resolved as the program links it.
-fn round_trip_elaborated(compiled: &CompiledProgram) -> Result<(), String> {
-    let program = compiled.elaborated_mir();
+fn round_trip_shadow_point(compiled: &CompiledProgram) -> Result<(), String> {
+    let program = compiled.lit_lowered_mir();
     let imported = program.declarations.imported.clone();
     round_trip(program, &|span| compiled.source_point(span), &|name| {
         imported.clone().filter(|_| name == STD_PACKAGE)

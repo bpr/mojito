@@ -52,14 +52,19 @@ migration stage lands (step 5 of `docs/pliron-future.md`, the roadmap's
      `tests/backend_isolation_test.rs` now keeps LLVM alone out.
    - `mojito-pliron` comes to depend on it in step 3
      ([`dialect-lowering.md`](dialect-lowering.md), decision 1).
-2. **The shadow point is `CompiledProgram::elaborated_mir()`.**
-   - That is generic, structured, drop-elaborated MIR after `lower-lit` and
-     the pre-elaboration pipeline: where upstream holds `hlcf`/`kgen`/`lit`/
-     `pop` IR before elaboration. A1 shadowed concrete MIR after `mono`.
-   - Package bodies join the module on demand
-     (`import::GeneratorModule::materialize`, W1.16 of
-     [`docs/pliron-backend-pivot-plan.md`](../pliron-backend-pivot-plan.md)),
-     and R3262 (W2.5) moves the shadow point itself.
+2. **The shadow point is `CompiledProgram::lit_lowered_mir()`.**
+   - That is generic, structured, drop-elaborated MIR after `lower-lit`:
+     where upstream builds its pre-elaboration pipeline on `hlcf`/`kgen`/
+     `lit`/`pop` IR. A1 shadowed concrete MIR after `mono`.
+   - The pre-elaboration pipeline imports it there as `kgen.generator`
+     ops and runs on them (R3262, W2.5 of
+     [`docs/pliron-backend-pivot-plan.md`](../pliron-backend-pivot-plan.md)).
+     `elaborated_mir()` is the pipeline's export, which the elaborator
+     imports a second time until W4 builds generators from the checked
+     program.
+   - Package bodies join the elaborator's module on demand
+     (`import::GeneratorModule::materialize`, W1.16), finished by MIR's
+     copy of the pipeline until W2.5b.
 3. **Dialect and op names follow upstream.**
    - Dialects: `hlcf`, `kgen`, `lit`, and `pop`, and `interp` for the
      interpreter attribute a constant can be (`#interp.uninitmem`, R3053).
@@ -157,9 +162,9 @@ are that rerun.
 ### What a compile and its shadow are
 
 - **Baseline:** `Compiler::default().compile_path` and
-  `CompiledProgram::elaborated_mir`, the shadow point (decision 2).
+  `CompiledProgram::lit_lowered_mir`, the shadow point (decision 2).
 - **Shadow:** the same compile, then `measure::shadow` over
-  `elaborated_mir`: import into a fresh context, Pliron's and the
+  `lit_lowered_mir`: import into a fresh context, Pliron's and the
   dialects' verifiers with the symbol-use check, one `operation_hash`
   (`IGNORE_LOC_NAMES`), and export. No text is made.
 - The export hands back one module item at a time

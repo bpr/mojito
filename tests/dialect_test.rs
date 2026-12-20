@@ -2581,3 +2581,99 @@ fn elaborating_fails_an_instance_as_its_fixture_expects() {
         assert_elaboration_fails_as_pinned(path);
     }
 }
+
+/// A generator module linking `std` reads the package's struct
+/// declarations through the context that loaded it, as upstream's passes
+/// resolve an imported symbol: a module declares none of its package's
+/// structs, and `sroa` and `canonicalize` shape a package value by them.
+#[test]
+fn a_generator_module_reads_its_linked_packages_structs() {
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::pass::{Analysis, AnalysisManager};
+    use mojito::dialect::transforms::trivial_types::TrivialTypes;
+
+    let compiled = Compiler::default()
+        .compile_path(Path::new("assets/ok/hello_world.mojo"))
+        .expect("hello_world compiles");
+    let program = compiled.lit_lowered_mir();
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut ctx).unwrap();
+    let module = mojito::dialect::import::import_program(&mut ctx, program, &|_| None)
+        .unwrap_or_else(|error| panic!("hello_world imports: {}", error.err));
+    assert!(
+        !program
+            .declarations
+            .structs
+            .iter()
+            .any(|s| s.name == "__module$std$string$String")
+    );
+    let types = TrivialTypes::compute(
+        module.get_operation(),
+        &ctx,
+        &mut AnalysisManager::default(),
+    )
+    .unwrap();
+    assert!(
+        types
+            .declarations()
+            .structure("__module$std$string$String")
+            .is_some()
+    );
+}
+
+/// A module linking no package reads only its own structs, though the
+/// context has loaded one.
+#[test]
+fn a_module_linking_no_package_reads_none_of_a_loaded_one() {
+    use mojito::dialect::pliron::op::Op;
+    use mojito::dialect::pliron::pass::{Analysis, AnalysisManager};
+    use mojito::dialect::transforms::trivial_types::TrivialTypes;
+
+    let compiled = Compiler::default()
+        .compile_path(Path::new("assets/ok/hello_world.mojo"))
+        .expect("hello_world compiles");
+    let imported = compiled
+        .lit_lowered_mir()
+        .declarations
+        .imported
+        .clone()
+        .expect("hello_world links std");
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    mojito::dialect::register(&mut ctx).unwrap();
+    mojito::dialect::kgen::module::load_package(&mut ctx, STD_PACKAGE, imported);
+    let program = mojito::mir::MirProgram {
+        functions: Vec::new(),
+        declarations: mojito::mir::MirDeclarations::default(),
+        invariant_errors: Vec::new(),
+    };
+    let module = mojito::dialect::import::import_program(&mut ctx, &program, &|_| None)
+        .unwrap_or_else(|error| panic!("the empty program imports: {}", error.err));
+    let types = TrivialTypes::compute(
+        module.get_operation(),
+        &ctx,
+        &mut AnalysisManager::default(),
+    )
+    .unwrap();
+    assert!(
+        types
+            .declarations()
+            .structure("__module$std$string$String")
+            .is_none()
+    );
+}
+
+/// The dialects' pre-elaboration pipeline lists MIR's passes in MIR's
+/// order: a call-graph pass reads a package callee's stage by its index in
+/// either list, and the package seam stages it by MIR's.
+#[test]
+fn the_dialects_pre_elaboration_pipeline_is_mirs_index_for_index() {
+    let dialects: Vec<&str> = mojito::dialect::transforms::pre_elaboration::PIPELINE
+        .iter()
+        .map(|pass| pass.name())
+        .collect();
+    let mir: Vec<&str> = mojito::analysis::PIPELINE
+        .iter()
+        .map(|pass| pass.name())
+        .collect();
+    assert_eq!(dialects, mir);
+}

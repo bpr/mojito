@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3358**.
+Next free ID: **R3359**.
 
 ## Ordered Work
 
@@ -174,12 +174,6 @@ the `pmir` track, staged in
   - Lever: find the pass (likely an inline or `canonicalize` fold that
     forwards the constructor's operand) that treats two `Span` instances
     differing in `mut` as one type, and keep the converted value.
-  - Sweep: 1 `NOT_CONCRETE_ROUND_TRIPPED` row of
-    `tests/heavy/round_trip.rs` name this entry. Delete them and
-    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
-  - Sweep: 1 `REFUSALS` row of `tests/heavy/dialect_path.rs` names this
-    entry. Delete it when its fixture elaborates, and file the op the
-    dialect path then refuses it for, if any.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1243,21 +1237,37 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3262 The pre-elaboration pipeline runs before the import, so
-  generators are imported already optimized**
+- [ ] **R3358 An imported package's bodies finish through MIR's copy of the
+  pre-elaboration pipeline**
 
-  Slice W2.5 of `docs/pliron-backend-pivot-plan.md`.
-  - Run `PIPELINE` on `kgen.generator`s, and hold a package body's
-    `FinishedPipeline` stages as ops
-    (`crates/mojito-analysis/src/analysis/pre_elaboration.rs`,
-    `run_pipeline`).
-  - Move the shadow point of `docs/notes/hlcf-dialect.md`, decision 2, with
-    it.
-  - Done when the import sits directly behind `lower-lit`, with the object
-    files unchanged.
-  - Depends on R3261 (W2.4), R3355 (W2.4a), R3356 (W2.4b), and R3357
-    (W2.4c).
-  - Model: Fable, Planned.
+  Slice W2.5b of `docs/pliron-backend-pivot-plan.md`. The program seam
+  runs the dialects' pipeline on its generators (R3262); the package seam
+  (`finish_package_body`, `analysis::run_pipeline`) still runs MIR's.
+  - Run the dialects' pipeline on each package body in a private context
+    as it is first materialized, exporting each stage into the shared
+    `FinishedPipeline`. A Pliron `Context` is per compile and not `Sync`,
+    while the bundled package's bodies are process-wide, so the stages stay
+    MIR until W5.2 (R3289) loads a body from a `lit.package`.
+  - It needs package-caller modes of `remove-unused-params` and
+    `inline-parametric` (MIR's `cloned_caller`, `package_clone`, and the
+    clone as a seed) and an export of fresh-splice records
+    (`FreshSplice<Value>` to `FreshSplice`).
+  - Probe: MIR's `canonicalize` keeps
+    `select(field.get(c, _mlir_value), true, false)` with `c` a `Bool`,
+    which the dialects' copy reduces to `c`
+    (`assets/ok/is_run_in_comptime_interpreter.mojo`, `nested$inner`), and
+    canonicalizes a `loop` holding a `comptime.if` otherwise
+    (`assets/ok/llvm_intrinsic_shuffles.mojo`,
+    `__module$$$main$$$slice`). Only package bodies still go through MIR's
+    copy.
+  - Probe: MIR's `canonicalize` folds no `kgen.source_loc`, which carries
+    no point in MIR, so a package body's location reaches the elaborator
+    unfolded, where the dialects' copy folds a program body's as
+    upstream's `SourceLocOp::fold` does.
+  - Done when `finish_package_body` runs no MIR pass after `lower-lit`, with
+    the object files unchanged.
+  - Depends on R3262 (W2.5).
+  - Model: Fable, Not Planned.
 
 - [ ] **R3263 The MIR function passes have no user left**
 
@@ -1285,7 +1295,7 @@ track.
     the import refuses it, and the corpus checked the run over generators
     instead (R3259).
   - Rewrite each from a real compile of its source, keeping what it pins.
-  - Depends on R3262 (W2.5).
+  - Depends on R3262 (W2.5) and R3358 (W2.5b).
   - Model: Opus, Not Planned.
 
 - [ ] **R3264 A variable slot and a place have no dialect op**
@@ -1611,6 +1621,8 @@ track.
     one, in place of the checked syntax units.
   - Done when `benchmarks/compile/hello.mojo` reads only the bodies it
     reaches, in no more time than today.
+  - The package's finished stages (`FinishedPipeline`) become ops then,
+    held in the context that loads the body (R3358).
   - Depends on R3288 (W5.1).
   - Model: Opus, Not Planned.
 
@@ -14203,10 +14215,6 @@ follow-ups the landed producer stages filed come last.
     saying whether operand 0 is the receiver
     (`docs/notes/hlcf-dialect.md` §Gaps).
   - Probe: `call.indirect` of an initializer value.
-  - Probe: `cargo run -- run assets/ok/initializer_value.mojo` fails in
-    a debug build. `canonicalize` turns its indirect calls of a
-    memory-only initializer into direct calls that pass no result slot,
-    which the per-pass verifier refuses.
   - Probe: `value.copy` and `variant.make` naming a constructor (the VM's
     `constructor_call`, `crates/mojito-vm/src/machine/load.rs`), and the
     native lowering's fresh storage for a call that passes no `result`
@@ -14217,12 +14225,6 @@ follow-ups the landed producer stages filed come last.
   - Lever: give `call.param` and `call.indirect` the `result` operand,
     and pass it from `mir::pass_result_slots` as a direct call's.
   - Found landing R3084 (2026-12-14).
-  - Sweep: 1 `NOT_CONCRETE_ROUND_TRIPPED` row of
-    `tests/heavy/round_trip.rs` name this entry. Delete them and
-    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
-  - Sweep: 1 `REFUSALS` row of `tests/heavy/dialect_path.rs` names this
-    entry. Delete it when its fixture elaborates, and file the op the
-    dialect path then refuses it for, if any.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

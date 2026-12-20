@@ -117,6 +117,12 @@ So the pipeline has two seams and they are both per generator: the
 program's own bodies after `elaborate_drops_program`, and each package body
 in the finishing hook after `elaborate_drops_function`.
 
+The program seam now runs the dialects' copy of the pipeline on the
+program's `kgen.generator` ops, imported right after `lower-lit`
+(`CompiledProgram::lit_lowered_mir`), as upstream builds it after
+`LowerLIT` (R3262). The package seam still runs MIR's copy until W2.5b of
+`docs/pliron-backend-pivot-plan.md` moves it.
+
 ## Measure first
 
 A pass is worth landing only if it shrinks what the elaborator produces, or

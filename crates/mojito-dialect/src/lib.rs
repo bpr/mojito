@@ -2,7 +2,8 @@
 //! and `interp`, with MLIR's `index`, plus a `mojito` dialect for the MIR
 //! forms no upstream op names.
 //! They are step 2 of `docs/pliron-future.md`: a shadow beside
-//! `CompiledProgram::elaborated_mir`, and beside the lowered concrete
+//! `CompiledProgram::lit_lowered_mir`, where the pre-elaboration pipeline
+//! imports a program's generators, and beside the lowered concrete
 //! program step 3 lowers, checked by round trip, and the one
 //! migration bridge `docs/architecture.md` admits as a second MIR operation
 //! set. Decisions and exit criteria: `docs/notes/hlcf-dialect.md`.

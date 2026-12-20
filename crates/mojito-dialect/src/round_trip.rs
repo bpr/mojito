@@ -3,7 +3,7 @@
 //! A MIR program goes into a fresh context, is verified (each op, then
 //! each call's callee against the module's symbols), exported, and
 //! compared by its canonical text, with the module's hash compared across
-//! a clone into a second fresh context. `elaborated_mir` crosses with each
+//! a clone into a second fresh context. `lit_lowered_mir` crosses with each
 //! body a `kgen.generator` ([`round_trip`]), and the lowered concrete
 //! program with each body a `kgen.func` ([`round_trip_concrete`]).
 

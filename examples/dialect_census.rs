@@ -7,7 +7,7 @@
 //!
 //! Each `.mojo` file under the given paths (by default `assets/ok` and
 //! `benchmarks/compile`) is compiled with `Compiler::default()`, and its
-//! `CompiledProgram::elaborated_mir` is counted: instruction and terminator
+//! `CompiledProgram::lit_lowered_mir` is counted: instruction and terminator
 //! mnemonics, `TyKind`s (nested ones included), `ParamKind`s and
 //! `ParamOp`s, `Const` and `Proj` kinds, and declaration kinds. The SSA
 //! precondition is checked per function: every register defined once, and
@@ -477,14 +477,14 @@ fn census_path(path: &Path) -> Outcome {
         Compiler::default()
             .compile_path(path)
             .map(|compiled| {
-                let mut census = census_program(compiled.elaborated_mir());
+                let mut census = census_program(compiled.lit_lowered_mir());
                 round_trip_params(&mut census);
                 round_trip_types(&mut census);
-                round_trip_decls(&mut census, compiled.elaborated_mir());
+                round_trip_decls(&mut census, compiled.lit_lowered_mir());
                 round_trip_headers(&mut census, &compiled);
                 round_trip_program(&mut census, &compiled);
                 round_trip_concrete_program(&mut census, &compiled);
-                census_regions(&mut census, path, compiled.elaborated_mir());
+                census_regions(&mut census, path, compiled.lit_lowered_mir());
                 round_trip_calls(&mut census, &compiled);
                 census
             })
@@ -1646,7 +1646,7 @@ fn round_trip_headers(census: &mut Census, compiled: &mojito::CompiledProgram) {
     if !PROBE_DECLS.load(Ordering::Relaxed) {
         return;
     }
-    let program = compiled.elaborated_mir();
+    let program = compiled.lit_lowered_mir();
     for (name, function) in &program.functions {
         let mut header = function.clone();
         header.body = MirBlock {
@@ -1733,7 +1733,7 @@ fn round_trip_program(census: &mut Census, compiled: &mojito::CompiledProgram) {
     if !PROBE_PROGRAMS.load(Ordering::Relaxed) {
         return;
     }
-    let program = compiled.elaborated_mir();
+    let program = compiled.lit_lowered_mir();
     let imported = program.declarations.imported.clone();
     let outcome = round_trip(program, &|span| compiled.source_point(span), &|name| {
         imported.clone().filter(|_| name == STD_PACKAGE)
@@ -2294,7 +2294,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     if !PROBE_CALLS.load(Ordering::Relaxed) {
         return;
     }
-    let program = compiled.elaborated_mir();
+    let program = compiled.lit_lowered_mir();
     count_call_facts(census, program);
     count_constant_facts(census, program);
     count_memory_facts(census, program);
@@ -3441,7 +3441,7 @@ fn count_constant_facts(census: &mut Census, program: &MirProgram) {
 /// shadow's wording, which names the form's mnemonic and no symbol.
 fn is_registry_refusal(message: &str) -> bool {
     message.starts_with('`')
-        && (message.contains("` is never in `elaborated_mir`'s own bodies")
+        && (message.contains("` is never in `lit_lowered_mir`'s own bodies")
             || message.contains("` has no dialect op in a concrete body"))
 }
 

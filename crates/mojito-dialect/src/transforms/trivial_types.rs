@@ -22,12 +22,14 @@ use mojito_mir::mir::MirDeclarations;
 use mojito_types::types::Ty;
 
 use crate::export::export_type_declarations;
+use crate::kgen::module::linked_package;
 use crate::types::{ExportContext, export_type};
 
 /// The analysis of a `builtin.module`, whose struct declarations it reads.
 ///
-/// A struct of the module's imported package, which only a generator's
-/// module has, is not among them, so its answer is no.
+/// It also reads those of the package the module links, as the context has
+/// loaded it ([`linked_package`]): a generator's module declares none of
+/// its package's structs.
 pub struct TrivialTypes {
     declarations: MirDeclarations,
     params: ExportContext,
@@ -85,8 +87,12 @@ impl Analysis for TrivialTypes {
             );
         };
         let params = ExportContext::default();
+        let declarations = MirDeclarations {
+            imported: linked_package(ctx, module, &|_| None)?,
+            ..export_type_declarations(ctx, &params, module)?
+        };
         Ok(Self {
-            declarations: export_type_declarations(ctx, &params, module)?,
+            declarations,
             params,
             answers: RefCell::default(),
         })

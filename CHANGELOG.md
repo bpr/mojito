@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The pre-elaboration pipeline now runs on a program's own
+  `kgen.generator` ops, imported right after `lower-lit`, as upstream
+  builds it after `LowerLIT`, and the elaborator reads its export. Its
+  passes read the linked package's struct declarations through the
+  context that loaded it. `assets/ok/initializer_value.mojo`, which MIR's
+  `canonicalize` left with calls the verifier refused, now runs on both
+  backends, and a `source_location()` whose chain is already closed folds
+  before elaboration. An imported package's bodies still finish through
+  MIR's copy (R3262).
+
 - The dialects' instance binding now retypes a `kgen.param_constant`'s
   value by its bound result, as upstream's `AttrTypeReplacer` does, so an
   uninitialized array field of a std constructor such as `StaticTuple`'s

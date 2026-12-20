@@ -3,8 +3,8 @@
 //!
 //! [`instruction_family`] and [`terminator_family`] are exhaustive matches
 //! over `MirInstr` and `MirTerm`, so a new MIR form does not compile until
-//! the registry places it. Every form `elaborated_mir`'s own bodies hold
-//! has an op; a form `elaborated_mir` never holds is refused by name as
+//! the registry places it. Every form `lit_lowered_mir`'s own bodies hold
+//! has an op; a form `lit_lowered_mir` never holds is refused by name as
 //! such ([`refusal`]). [`registered_part`] cuts a body down to the forms
 //! that have ops, the window a census and the tests round-trip.
 
@@ -1100,17 +1100,17 @@ pub struct DialectOp {
 }
 
 /// Whether an op stands for a MIR form, or the form is one
-/// `elaborated_mir` never holds.
+/// `lit_lowered_mir` never holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
     /// A form `lower-memory` or the pipeline before it removes, which
-    /// `elaborated_mir`'s own bodies never hold (the note's §Census).
+    /// `lit_lowered_mir`'s own bodies never hold (the note's §Census).
     Absent,
 }
 
-/// The program a module shadows: `elaborated_mir`, each body a
+/// The program a module shadows: `lit_lowered_mir`, each body a
 /// `kgen.generator`, or the lowered concrete program, each body a
 /// `kgen.func`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1121,7 +1121,7 @@ pub enum Shadow {
 
 /// The family of `instruction`.
 ///
-/// Every form `elaborated_mir`'s own bodies hold is registered: the
+/// Every form `lit_lowered_mir`'s own bodies hold is registered: the
 /// region instructions, the calls, the constants, the memory ops, the
 /// aggregate ops, the scalar ops, the lifecycle ops, the storage
 /// destroy, the array ops, the compile-time ops, the SIMD ops, the atomics, the
@@ -1243,7 +1243,7 @@ pub const fn terminator_family(terminator: &MirTerm) -> Family {
     }
 }
 
-/// Why `instruction` has no op: `elaborated_mir` never holds it.
+/// Why `instruction` has no op: `lit_lowered_mir` never holds it.
 pub fn instruction_refusal(instruction: &MirInstr) -> String {
     refusal(
         instruction_mnemonic(instruction),
@@ -1261,7 +1261,7 @@ pub fn terminator_refusal(terminator: &MirTerm) -> String {
 
 /// Why `instruction` has no op in a body of the program `shadow` names.
 ///
-/// It is [`instruction_refusal`] for `elaborated_mir`. The lowered concrete
+/// It is [`instruction_refusal`] for `lit_lowered_mir`. The lowered concrete
 /// program's bodies hold forms the elaborator and `lower-memory` leave, so
 /// there an absent form is one no op holds in a concrete body.
 pub fn shadow_refusal(instruction: &MirInstr, shadow: Shadow) -> String {
@@ -1277,7 +1277,7 @@ pub fn shadow_refusal(instruction: &MirInstr, shadow: Shadow) -> String {
 /// The named refusal of the MIR form `mnemonic` of `family`.
 pub fn refusal(mnemonic: &str, family: Family) -> String {
     match family {
-        Family::Absent => format!("`{mnemonic}` is never in `elaborated_mir`'s own bodies"),
+        Family::Absent => format!("`{mnemonic}` is never in `lit_lowered_mir`'s own bodies"),
         Family::Registered => format!("`{mnemonic}` has a dialect op"),
     }
 }
@@ -1530,7 +1530,7 @@ mod tests {
         );
         assert_eq!(
             refusal("var.use", Family::Absent),
-            "`var.use` is never in `elaborated_mir`'s own bodies"
+            "`var.use` is never in `lit_lowered_mir`'s own bodies"
         );
         let unsupported = MirInstr::Unsupported("probe".into());
         assert_eq!(instruction_family(&unsupported), Family::Absent);

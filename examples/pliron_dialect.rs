@@ -8,7 +8,7 @@
 //! ```
 //!
 //! `baseline` compiles the input with `Compiler::default()` to the shadow
-//! point, `CompiledProgram::elaborated_mir` (`docs/notes/hlcf-dialect.md`,
+//! point, `CompiledProgram::lit_lowered_mir` (`docs/notes/hlcf-dialect.md`,
 //! decision 2). `shadow` compiles it the same way and then runs what the
 //! shadow adds per compile (`mojito_dialect::measure::shadow`: import,
 //! verify, `operation_hash`, export), each phase timed on its own. The
@@ -118,7 +118,7 @@ fn measure_shadow(options: &Options) -> Result<Metrics, String> {
     let compiled = Compiler::default()
         .compile_path(&options.input)
         .map_err(|error| error.to_string())?;
-    let program = compiled.elaborated_mir();
+    let program = compiled.lit_lowered_mir();
     metrics
         .phases
         .push(("front_end".to_string(), started.elapsed().as_nanos()));
