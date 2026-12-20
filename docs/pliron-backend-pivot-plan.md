@@ -1078,7 +1078,7 @@ found one session at a time.
 | W3.9 | R3272 | Loans in registers, and interior origins. | The whole ownership corpus agrees. | W3.8 |
 | W3.10 | R3273 | Drop elaboration, upstream's `DestructorInsertion`. | The 26 goldens, less those W3.11 owns. | W3.7 |
 | W3.11 | R3274 | Copy elision, and the drops at stores and raises. | All 26 goldens. Same lifecycle order. | W3.10 |
-| W3.12 | R3275 | Move the import above ownership, and delete the MIR analyses. | Nothing analyzes MIR. | W3.6, W3.6b, W3.9, W3.11, R3372 (`exec` and `opt` lowering on the dialects) |
+| W3.12 | R3275 | Move the import above ownership, and delete the MIR analyses. | Nothing analyzes MIR. | W3.6, W3.6b, W3.9, W3.11, R3372 (`exec` and `opt` lowering on the dialects, landed 2026-12-20) |
 
 #### W4: the checked program lowers to `lit`, and MIR is retired
 

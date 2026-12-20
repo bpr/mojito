@@ -224,27 +224,6 @@ pub fn elaborate_drops_program(prog: MirProgram) -> MirProgram {
     }
 }
 
-/// Upstream's `LowerLIT` over every function of `program` ([`lower_lit`]).
-///
-/// It runs on `__toplevel__` too, once drop elaboration has read the
-/// bodies: the lifetime-only markers erased and memory lowered, so the pre-elaboration
-/// pipeline, the elaborator, and the backends read stack allocations,
-/// GEPs, loads, and stores. It is the oracle of the dialects' `lower-lit`,
-/// which the compiler's seams run, and `exec`'s and `opt`'s lowering of an
-/// artifact's unlowered bodies. Each body then counts the
-/// registers it names and no more ([`mojito_mir::mir::trim_registers`]).
-pub fn lower_lit_program(program: &mut MirProgram) {
-    let MirProgram {
-        functions,
-        declarations,
-        ..
-    } = program;
-    lower_lit(functions, declarations);
-    for (_, function) in functions.iter_mut() {
-        mojito_mir::mir::trim_registers(function);
-    }
-}
-
 /// [`elaborate_drops_program`] for the one function `name` of a program
 /// whose declarations are `declarations`: an imported package's body is
 /// drop-elaborated as it is materialized.

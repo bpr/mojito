@@ -24,10 +24,11 @@ use std::fmt;
 ///
 /// The loading gate (parse + canonical verify) is the artifact's semantic
 /// gate: the loaded program is not drop-elaborated or ownership-analyzed
-/// again, and only a body not yet lowered runs `lower-lit`. Its generators
-/// are elaborated from its entry roots as the
-/// elaborator's `kgen.func` ops, the rest of the optimizing pipeline runs
-/// over them, and the VM runs the module, as for a compiled source program.
+/// again, and only a body not yet lowered runs the dialects' `lower-lit`
+/// ([`crate::dialect::transforms::pre_elaboration::lower_lit_artifact`]).
+/// Its generators are elaborated from its entry roots as the elaborator's
+/// `kgen.func` ops, the rest of the optimizing pipeline runs over them,
+/// and the VM runs the module, as for a compiled source program.
 pub fn run_artifact(
     input: &[u8],
     source_name: impl Into<String>,
@@ -36,10 +37,9 @@ pub fn run_artifact(
     let mut program = load_artifact(input, source_name)
         .map_err(ArtifactRunError::Load)?
         .program;
-    // The elaborator imports bodies `lower-lit` has lowered; one the
-    // artifact holds unlowered is lowered as the compiler lowers its own
-    // after drop elaboration.
-    crate::analysis::lower_lit_program(&mut program);
+    let unplaced = |_: &crate::token::SourceSpan| None;
+    crate::dialect::transforms::pre_elaboration::lower_lit_artifact(&mut program, &unplaced)
+        .map_err(ArtifactRunError::LowerLit)?;
     let target = crate::native::target::NativeTarget::host();
     let mut backend = backend
         .instantiate(target.clone())
@@ -52,7 +52,6 @@ pub fn run_artifact(
             construct: error.disp(&ctx).to_string(),
         })
     })?;
-    let unplaced = |_: &crate::token::SourceSpan| None;
     let elaborated = elaborate(
         &mut ctx,
         &unplaced,
@@ -95,6 +94,9 @@ pub enum ArtifactRunError {
     /// artifact source spans. The caller holds the input bytes, so rich span
     /// rendering is its job; `Display` shows the report summary.
     Load(ArtifactReport),
+    /// `lower-lit` refused a body the artifact holds unlowered, or the
+    /// verifier found it ill-formed after.
+    LowerLit(String),
     /// The selected backend refused construction (only the VM executes
     /// artifacts today).
     Backend(String),
@@ -109,7 +111,7 @@ impl fmt::Display for ArtifactRunError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load(report) => write!(formatter, "{report}"),
-            Self::Backend(message) => write!(formatter, "{message}"),
+            Self::LowerLit(message) | Self::Backend(message) => write!(formatter, "{message}"),
             Self::Elaborate(error) => write!(formatter, "Elaboration error: {error}"),
             Self::Runtime(error) => write!(formatter, "{error}"),
         }

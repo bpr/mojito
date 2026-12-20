@@ -295,6 +295,59 @@ pub fn lower_lit_pipeline(
     Ok(Vec::new())
 }
 
+/// `program`, an artifact `exec` runs or `opt` reads, with the bodies
+/// `lower-lit` has not lowered ([`MirFunction::is_lowered`]) lowered by
+/// [`lower_lit_pipeline`], as a compile's seams lower theirs.
+///
+/// The whole program is imported keeping its slots, as upstream's
+/// `LowerLIT` runs on a whole module, and a body already lowered holds no
+/// `lit` op for it to lower. Each body counts the registers it names and
+/// no more ([`trim_registers`]) before the import, which numbers a
+/// function's values as an op's are, and again after the export. A program
+/// every body of which is lowered is left as it came, and so are its
+/// `invariant_errors`.
+///
+/// # Errors
+///
+/// A refusal of the import, `lower-lit`, or the export, or the verifier's
+/// finding after `lower-lit`, naming the stage; `program`'s bodies are
+/// left as they came but for their register counts.
+pub fn lower_lit_artifact(
+    program: &mut MirProgram,
+    locate: Locate<'_>,
+) -> std::result::Result<(), String> {
+    if program
+        .functions
+        .iter()
+        .all(|(_, function)| function.is_lowered())
+    {
+        return Ok(());
+    }
+    for (_, function) in &mut program.functions {
+        trim_registers(function);
+    }
+    let ctx = &mut Context::new();
+    crate::register(ctx).map_err(|error| error.disp(ctx).to_string())?;
+    let module = import::import_parametric_program(ctx, program, locate)
+        .map_err(|error| format!("the `lower-lit` import refused: {}", error.disp(ctx)))?;
+    let mut findings = lower_lit_pipeline(ctx, module, &program.declarations)
+        .map_err(|error| format!("`lower-lit` refused: {}", error.disp(ctx)))?;
+    if !findings.is_empty() {
+        return Err(findings.remove(0));
+    }
+    let imported = program.declarations.imported.clone();
+    let mut lowered = export_program(ctx, &ExportContext::default(), module, &|_| {
+        imported.clone()
+    })
+    .map_err(|error| format!("the `lower-lit` export refused: {}", error.disp(ctx)))?;
+    for (_, function) in &mut lowered.functions {
+        trim_registers(function);
+    }
+    lowered.invariant_errors = std::mem::take(&mut program.invariant_errors);
+    *program = lowered;
+    Ok(())
+}
+
 /// Run [`PIPELINE`] over the generators of `module`, each pass timed under
 /// its name, and return the findings of the verifier, which runs after
 /// each pass in debug builds, each naming the pass.

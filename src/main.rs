@@ -1025,8 +1025,9 @@ fn opt_dialect_text(text: &str, names: &[String]) -> Result<String, String> {
 }
 
 /// The MIR artifact `bytes` run through its leading MIR passes of
-/// `names`, then, when a dialect pass follows or `emit_dialect` asks,
-/// imported and run through the rest.
+/// `names`, then, when a dialect pass follows or `emit_dialect` asks, its
+/// unlowered bodies lowered by the dialects' `lower-lit`, imported, and run
+/// through the rest.
 fn opt_mir(
     bytes: &[u8],
     source_name: &str,
@@ -1048,13 +1049,7 @@ fn opt_mir(
         return mojito::mir::text::disassemble(&program).map_err(|e| e.to_string());
     }
     let passes = dialect_passes(rest)?;
-    if program
-        .functions
-        .iter()
-        .any(|(_, function)| !function.is_lowered())
-    {
-        mojito::analysis::lower_lit_program(&mut program);
-    }
+    mojito::dialect::transforms::pre_elaboration::lower_lit_artifact(&mut program, &|_| None)?;
     let lowered =
         mojito::mir::LoweredMir::verified(program).map_err(|findings| findings.join("\n"))?;
     let concrete = is_concrete(&lowered) && passes.iter().all(|pass| pass.concrete);

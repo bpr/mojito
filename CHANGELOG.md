@@ -8,13 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- `exec` and `opt` now lower an artifact's unlowered bodies with the
+  dialects' `lower-lit`, as a compile's seams do, importing the whole
+  artifact keeping its slots; MIR's copy is left only as the dialects'
+  oracle. An emitted artifact runs as before (R3372).
 - `lower-lit` now runs on the dialects in the production pipeline: each
   seam imports its drop-elaborated bodies keeping their slots, lowers them
   as upstream's `LowerLIT` does, and runs the pre-elaboration pipeline on
   the same module, with the pipeline off too. A package cycle walk reads a
   body's calls after `lower-lit`, so a lifecycle member it folds away is no
-  edge. Objects are unchanged; `exec` and `opt` still lower an artifact
-  with MIR's copy (R3371, R3372).
+  edge. Objects are unchanged (R3371).
 - `lower-lit`'s memory phase on the dialects now lowers references,
   reference bindings, places reached through a binding or a by-address
   parameter, and error slots that are variables, and ends a slot's

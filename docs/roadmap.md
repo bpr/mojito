@@ -1246,23 +1246,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3372 `exec` and `opt` lower an artifact's unlowered bodies with
-  MIR's `lower-lit`, though both seams of a compile run the dialects' copy**
-
-  Upstream runs `LowerLIT` on `lit` ops only, and since R3371 the compiler
-  does too (`pre_elaboration::lower_lit_pipeline`).
-  - Sites: `artifact::run_artifact` (`src/artifact.rs`, `exec`) and
-    `opt_mir` (`src/main.rs`, `opt`) call `analysis::lower_lit_program`.
-    Each should import the artifact with `import_parametric_program` and
-    run `lower_lit_pipeline`.
-  - Probe first: does the parametric import accept a body `lower-lit`
-    already lowered? An emitted artifact's bodies all are. If it refuses
-    them, lower only the bodies `MirFunction::is_lowered` rejects.
-  - Done when `exec` of an `emit-mir` artifact of `hello_world`, and of a
-    `tests/mir_passes/lower-lit` input, runs as before.
-  - Depends on R3371 (W3.6b).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3270 The check of initialization and moves walks MIR**
 
   Slice W3.7 of `docs/pliron-backend-pivot-plan.md`.
