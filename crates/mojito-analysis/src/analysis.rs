@@ -39,9 +39,8 @@ use mojito_mir::mir::loan_lattice::{
 use mojito_mir::mir::move_lattice::place_path;
 pub use mojito_mir::mir::name_destructors;
 use mojito_mir::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirInteriorOrigin,
-    MirIntrinsicSubscript, MirPlace, MirProgram, MirSubscriptArg, MirTerm, Proj, Reg, Signature,
-    lower_copies_and_moves,
+    MirBlock, MirDeclarations, MirFunction, MirInstr, MirInteriorOrigin, MirIntrinsicSubscript,
+    MirPlace, MirProgram, MirSubscriptArg, MirTerm, Proj, Reg, Signature, lower_copies_and_moves,
 };
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use moves::*;
@@ -249,8 +248,8 @@ mod store_drops;
 mod constant_tuple_place_tests {
     use super::*;
     use mojito_ast::ast::ArgConvention;
-    use mojito_mir::mir::SpanTable;
     use mojito_mir::mir::loan_lattice::places_overlap;
+    use mojito_mir::mir::{MirFunctionDeclaration, SpanTable};
     use mojito_types::types::Ty;
 
     fn place(projection: Proj) -> LoanPlace {
@@ -915,7 +914,7 @@ mod interior_origin_tests {
 #[cfg(test)]
 mod structured_move_tests {
     use super::*;
-    use mojito_mir::mir::{LoopLabel, MirHandler, TryLabel, UseMode};
+    use mojito_mir::mir::{LoopLabel, MirFunctionDeclaration, MirHandler, TryLabel, UseMode};
     use mojito_types::types::Ty;
 
     const X: VarId = 0;

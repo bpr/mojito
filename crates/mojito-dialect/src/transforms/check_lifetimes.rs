@@ -45,6 +45,7 @@ mod loans;
 mod moves;
 pub(crate) mod region_walk;
 pub mod register_ends;
+pub mod register_loans;
 pub mod values;
 
 /// The function whose body is a module's statements, which the
@@ -128,6 +129,41 @@ impl LifetimeCheck {
         let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
         let values = values::DropValues::of(ctx, function, &body, &ends)?;
         Ok((ends, values))
+    }
+
+    /// Drop elaboration's register-loan facts of the generator `function`
+    /// ([`register_loans::DropFacts`]), with its owned values and their
+    /// layout ([`Self::owned_values`]), its calls' places classified by
+    /// `callees`.
+    ///
+    /// # Errors
+    ///
+    /// A body whose slots, places, markers, or types the readers do not
+    /// read.
+    pub fn drop_facts(
+        &self,
+        ctx: &Context,
+        function: Ptr<Operation>,
+        callees: &CalleeRefParams<'_>,
+    ) -> Result<(
+        register_ends::RegisterEnds,
+        values::DropValues,
+        register_loans::DropFacts,
+    )> {
+        let constants = |_: &Context, _: Value| -> Option<Const> { None };
+        let adaptor =
+            FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
+        let reader = facts::Reader {
+            types: &self.types,
+            adaptor: &adaptor,
+        };
+        let slots = facts::Slots::of(ctx, function)?;
+        let body = facts::Body::new(ctx, &slots, &reader);
+        let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
+        let values = values::DropValues::of(ctx, function, &body, &ends)?;
+        let loans = loans::LoanFacts::of(ctx, function, &reader, callees)?;
+        let facts = register_loans::DropFacts::of(ctx, function, &body, &ends, &values, &loans)?;
+        Ok((ends, values, facts))
     }
 
     /// Check the loans of places of the generator `function`, its calls'

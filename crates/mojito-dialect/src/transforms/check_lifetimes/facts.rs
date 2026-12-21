@@ -385,6 +385,77 @@ impl<'a> Body<'a> {
         }
     }
 
+    /// The root slot of the place `reference` reaches and the owned steps
+    /// leading it from that slot, as MIR's `DropValues::access` reads its
+    /// place: its fields and closed elements up to its first other step,
+    /// a rebind included.
+    pub(super) fn leading_steps(&self, reference: Value) -> Result<(VarId, Vec<OwnedStep>)> {
+        let ctx = self.ctx;
+        let mut steps = Vec::new();
+        let mut at = reference;
+        loop {
+            if let Some(slot) = self.slots.values.get(&at) {
+                steps.reverse();
+                return Ok((*slot, steps.into_iter().map_while(|step| step).collect()));
+            }
+            let op = at.defining_op().map_or_else(|| self.shape(), Ok)?;
+            steps.push(
+                if let Some(ger) = Operation::get_op::<RefStructGerOp>(op, ctx) {
+                    match ger.element(ctx).map_or_else(|| self.shape(), Ok)? {
+                        GerElement::Field(name) => Some(OwnedStep::Field(name)),
+                        GerElement::Index(GepIndex::Known(index)) => Some(OwnedStep::Element(
+                            usize::try_from(index).map_or_else(|_| self.shape(), Ok)?,
+                        )),
+                        GerElement::Index(GepIndex::Expr(_)) => None,
+                    }
+                } else if Operation::is_op::<RefProjectOp>(op, ctx) {
+                    None
+                } else {
+                    return self.shape();
+                },
+            );
+            at = op.deref(ctx).get_operand(0);
+        }
+    }
+
+    /// The index operands of the steps leading to the place `reference`
+    /// reaches, from its root out, as MIR's `index_regs` lists a place's.
+    pub(super) fn index_operands(&self, reference: Value) -> Vec<Value> {
+        let ctx = self.ctx;
+        let mut indices = Vec::new();
+        let mut at = reference;
+        while let Some(op) = at.defining_op().filter(|op| place_step(ctx, *op)) {
+            if Operation::get_op::<RefProjectOp>(op, ctx)
+                .and_then(|project| project.step(ctx))
+                .is_some_and(|step| matches!(step, PayloadProject::Index))
+            {
+                indices.push(op.deref(ctx).get_operand(1));
+            }
+            at = op.deref(ctx).get_operand(0);
+        }
+        indices.reverse();
+        indices
+    }
+
+    /// The storage a `mojito.storage_get` operand `value` addresses: the
+    /// place of the `mojito.ref_make` it is, unless a call reads it by
+    /// value.
+    pub(super) fn subscripted(&self, value: Value) -> Result<Option<LoanPlace>> {
+        let ctx = self.ctx;
+        let called = value.uses(ctx).iter().any(|using| {
+            let dynamic = Operation::get_op_dyn(using.user_op(), ctx);
+            op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()).is_some()
+        });
+        if called {
+            return self.addressed(value);
+        }
+        value
+            .defining_op()
+            .and_then(|op| Operation::get_op::<RefMakeOp>(op, ctx))
+            .map(|make| self.made(make))
+            .transpose()
+    }
+
     /// The span MIR reports a use of the register `value` stands for at.
     pub(super) fn span(&self, value: Value) -> Result<SourceSpan> {
         value_span(self.ctx, value)
@@ -717,6 +788,12 @@ fn parent_of(path: &[Key]) -> (Vec<Key>, bool) {
         Some((Key::Field(_) | Key::ConstIndex(_), parent)) => (parent.to_vec(), true),
         _ => (path.to_vec(), false),
     }
+}
+
+/// Whether `op` is a step of a place, a `lit.ref.struct_ger` or a
+/// `mojito.ref_project`, which the op accessing the place stands beside.
+pub(super) fn place_step(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<RefStructGerOp>(op, ctx) || Operation::is_op::<RefProjectOp>(op, ctx)
 }
 
 /// The slot the place is accessed through, when it is.

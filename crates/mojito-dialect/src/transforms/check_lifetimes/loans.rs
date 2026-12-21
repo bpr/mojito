@@ -186,6 +186,32 @@ impl LoanFacts {
     }
 }
 
+impl LoanFacts {
+    /// Apply what `op` does to the generations reaching it, inside a
+    /// `lit.try` or not, as MIR's `transfer_loan_generation` does.
+    pub(super) fn apply(&self, state: &mut LoanGenerationState, op: Ptr<Operation>) {
+        let Some(transfer) = self.ops.get(&op).and_then(|op| op.transfer.as_ref()) else {
+            return;
+        };
+        let dests = &self.dests;
+        let domain_of = |marker: u32| dests.get(&marker).and_then(|dest| dest.as_deref());
+        match transfer {
+            Transfer::Establish {
+                reference,
+                marker,
+                dest,
+            } => state.establish(*reference, *marker, dest.as_deref(), domain_of),
+            Transfer::Release(root, path) => state.release_covered(*root, path, domain_of),
+            Transfer::End(var) => state.end(*var),
+        }
+    }
+
+    /// The slots `op` reads, MIR's `var_uses`.
+    pub(super) fn uses(&self, op: Ptr<Operation>) -> &[VarId] {
+        self.ops.get(&op).map_or(&[], |op| op.uses.as_slice())
+    }
+}
+
 /// Check the loans of the body `facts` reads: at each op outside every
 /// `lit.try`, a mutable reborrow of a shared reference, a write through a
 /// reference that holds no mutable loan, or the end of a value a live
@@ -313,22 +339,8 @@ impl ForwardScan for LoanScan<'_> {
     }
 
     fn transfer(&self, state: &mut LoanGenerationState, op: Ptr<Operation>) {
-        if !self.facts.outside.contains(&op) {
-            return;
-        }
-        let Some(transfer) = self.facts.ops.get(&op).and_then(|op| op.transfer.as_ref()) else {
-            return;
-        };
-        let dests = &self.facts.dests;
-        let domain_of = |marker: u32| dests.get(&marker).and_then(|dest| dest.as_deref());
-        match transfer {
-            Transfer::Establish {
-                reference,
-                marker,
-                dest,
-            } => state.establish(*reference, *marker, dest.as_deref(), domain_of),
-            Transfer::Release(root, path) => state.release_covered(*root, path, domain_of),
-            Transfer::End(var) => state.end(*var),
+        if self.facts.outside.contains(&op) {
+            self.facts.apply(state, op);
         }
     }
 }
@@ -448,7 +460,7 @@ impl OpReader<'_> {
             // address.
             let span = body.span(op.deref(ctx).get_result(0))?;
             for operand in operands(ctx, op) {
-                if let Some(place) = self.subscripted(operand)? {
+                if let Some(place) = self.body.subscripted(operand)? {
                     loans.uses.extend(place_uses(&place));
                     loans.accesses.push((place, LoanAccess::Read, span.clone()));
                 }
@@ -772,25 +784,6 @@ impl OpReader<'_> {
         }
         let dynamic = Operation::get_op_dyn(op, ctx);
         op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())?.call_operands(ctx)
-    }
-
-    /// The storage a `mojito.storage_get` operand `value` addresses: the
-    /// place of the `mojito.ref_make` it is, unless a call reads it by
-    /// value.
-    fn subscripted(&self, value: Value) -> Result<Option<LoanPlace>> {
-        let ctx = self.ctx;
-        let called = value.uses(ctx).iter().any(|using| {
-            let dynamic = Operation::get_op_dyn(using.user_op(), ctx);
-            op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()).is_some()
-        });
-        if called {
-            return self.body.addressed(value);
-        }
-        value
-            .defining_op()
-            .and_then(|op| Operation::get_op::<RefMakeOp>(op, ctx))
-            .map(|make| self.body.made(make))
-            .transpose()
     }
 
     /// The slot an indirect call's callee value was read from whole: the

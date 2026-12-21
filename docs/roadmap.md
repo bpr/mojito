@@ -1246,22 +1246,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3376 Drop elaboration's register-loan facts walk MIR**
-
-  Slice W3.10b of `docs/pliron-backend-pivot-plan.md`. The forward facts
-  drop elaboration reads (`DropFacts`) come from a MIR walk alone. They are
-  no check: their walk never refuses an op, and no ownership verdict comes
-  from them.
-  - Port `register_loans.rs` (`DropFacts`, `RegisterLoanState`,
-    `ArgumentPassing`) from `crates/mojito-analysis/src/analysis` over the
-    dialects' forward walk (`check_lifetimes/region_walk.rs`). Its
-    generation transfers already read `mojito_mir::mir::loan_lattice`.
-  - Done when a temporary trace of the generations before each op, each
-    op's `RegisterUses`, and each block's facts matches MIR's line for line
-    over the same set as R3375's.
-  - Depends on R3375 (W3.10a).
-  - Model: Fable, Not Planned.
-
 - [ ] **R3273 Drop elaboration writes its destructors into MIR**
 
   Slice W3.10 of `docs/pliron-backend-pivot-plan.md`.
@@ -1276,6 +1260,9 @@ track.
     there: a terminator's own reads, a part's entry, a loop's entry, a
     region op's defines and uses, a region's arguments, and the per-block
     `BlockLiveness` record.
+  - The dialects' facts (`LifetimeCheck::drop_facts`) are built before
+    store drops, where MIR's are built after them. The harness builds both
+    at the same point, or the cases R3274 owns differ for that alone.
   - Done when every `tests/mir_passes/elaborate-drops` case not on that list
     matches through the dialects.
   - Depends on R3376 (W3.10b).

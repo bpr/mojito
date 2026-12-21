@@ -3091,7 +3091,7 @@ A pass takes an operand's owner and escape from its `ref.make`
 `rebound_variables`); `verify::instruction_places`
 lists no call's places, since each operand's `ref.make` lists its own. The loan check (`loans.rs` `loan_accesses`), the drop
 facts' by-value loads and reference-result owners (`register_loans.rs`
-`ArgumentPassing::by_value`, `RegisterLoanStep::new`'s receiver seeds),
+`ArgumentPassing::by_value`, `DropFactsScan::step`'s receiver seeds),
 `RegisterEnds`' consumed operands (`CallArguments`,
 `SubscriptArguments`), the inliner's parameter bindings
 (`inline_parametric.rs`, whose `owner_ty` reads a reference receiver's
@@ -8851,7 +8851,9 @@ post-elaboration pipeline; the VM runs the body as it stands, and Pliron
 lowers its region ops to LLVM blocks. Two walks of `analysis/region_walk.rs` give its
 facts: one forward walk (`DropFacts`, in `register_loans.rs`) records the loan
 generations reaching each instruction and block and the roots each instruction
-consumes through its operand registers (`RegisterUses`), and one backward walk
+consumes through its operand registers (`RegisterUses`), its rules
+`mojito_mir::mir::register_loan_lattice`'s, which the dialects' copy
+(`check_lifetimes/register_loans.rs`) shares over the generator's ops, and one backward walk
 (`walk_backward` over `DropLiveness`) gives variable liveness, reporting each
 block's live-in, live-out, and raise channel, each region op's live-in, and
 each `try`'s channels to a `BackwardRecorder`. A splice pass then places each

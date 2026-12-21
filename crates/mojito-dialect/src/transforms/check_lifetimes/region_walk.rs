@@ -9,7 +9,11 @@
 //! it (`checkTryOp`). A terminator leaving a region op hands its state to
 //! the frame of the node it belongs to ([`parent_node`]), and a
 //! `lit.try_raise` to its matching `lit.try`'s. Every region is one block,
-//! its last op its terminator.
+//! its last op its terminator. An observer is also handed each region op
+//! the walk enters and each block it reaches, and a scan applies a region
+//! op's own effects where its regions' normal flow leaves it
+//! ([`ForwardScan::leave_op`]): the hooks drop elaboration's register-loan
+//! facts read ([`super::register_loans`]).
 //!
 //! The backward walk ([`walk_backward`]) is `DestructorInsertion`'s shape
 //! over the same regions: a terminator leaving a region op reads the set
@@ -52,6 +56,9 @@ pub trait ForwardScan {
     fn raise_seed(&self, state: &Self::State) -> Self::State {
         state.clone()
     }
+    /// Apply the effects of the region op `op` to the state its regions'
+    /// normal flow leaves it with.
+    fn leave_op(&self, _state: &mut Self::State, _op: Ptr<Operation>) {}
 }
 
 /// A region's states per exit channel: the normal fall-off, every raise
@@ -87,10 +94,16 @@ impl<T: Clone> Flow<T> {
 }
 
 /// What a forward walk reports as it replays a body: every op it
-/// transfers, with the state reaching it, exactly once.
+/// transfers, every region op it enters, and every block it reaches, each
+/// exactly once.
 pub trait ForwardObserver<T> {
     /// An op the walk transfers, with the state reaching it.
     fn op(&mut self, state: &T, op: Ptr<Operation>) -> Result<(), OwnershipError>;
+    /// A region op the walk enters, with the state reaching it.
+    fn region_op(&mut self, _state: &T, _op: Ptr<Operation>) {}
+    /// A block the walk reaches, with its entry state and the state at
+    /// its terminator (`None` when that is unreachable).
+    fn block(&mut self, _entry: &T, _end: Option<&T>, _block: Ptr<BasicBlock>) {}
 }
 
 impl<T, F> ForwardObserver<T> for F
@@ -238,7 +251,7 @@ impl<S: ForwardScan> Walk<'_, S> {
         &mut self,
         entry: Option<S::State>,
         block: Ptr<BasicBlock>,
-        observer: Option<&mut O>,
+        mut observer: Option<&mut O>,
     ) -> Result<Flow<S::State>, OwnershipError> {
         let Some(entry) = entry else {
             return Ok(Flow::unreachable());
@@ -249,7 +262,12 @@ impl<S: ForwardScan> Walk<'_, S> {
         let Some((&terminator, body)) = ops.split_last() else {
             return Ok(flow);
         };
-        let Some(state) = self.block(entry, body, &mut flow, observer)? else {
+        let observed_entry = observer.is_some().then(|| entry.clone());
+        let end = self.block(entry, body, &mut flow, observer.as_deref_mut())?;
+        if let (Some(observer), Some(entry)) = (observer, &observed_entry) {
+            observer.block(entry, end.as_ref(), block);
+        }
+        let Some(state) = end else {
             return Ok(flow);
         };
         let scan = self.scan;
@@ -291,9 +309,15 @@ impl<S: ForwardScan> Walk<'_, S> {
                 break;
             };
             if region_op(self.ctx, op) {
+                if let Some(observer) = observer.as_deref_mut() {
+                    observer.region_op(&state, op);
+                }
                 let nested = self.region_op(state, op, observer.as_deref_mut())?;
                 flow.absorb_abnormal(self.scan, &nested);
-                current = nested.normal;
+                current = nested.normal.map(|mut state| {
+                    self.scan.leave_op(&mut state, op);
+                    state
+                });
                 continue;
             }
             if let Some(observer) = observer.as_deref_mut() {

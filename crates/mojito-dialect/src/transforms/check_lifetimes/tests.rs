@@ -16,6 +16,7 @@ use mojito_types::types::Ty;
 use super::check_module;
 use crate::lit::var::tests::{int, module, nominal, place, slotted, use_var};
 
+mod drop_facts;
 mod owned_values;
 
 /// Slot 0, the parameter `x`.

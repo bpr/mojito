@@ -127,6 +127,7 @@ pub mod interior_lattice;
 mod lit_types;
 pub mod loan_lattice;
 pub mod move_lattice;
+pub mod register_loan_lattice;
 pub use lit_types::{forward_trivial_copies_and_moves, lower_lit_types};
 mod scalar_truth;
 pub use scalar_truth::{TruthLowering, lower_scalar_truth, truth_lowering, zero_literal};

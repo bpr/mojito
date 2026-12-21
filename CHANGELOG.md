@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Drop elaboration's register-loan facts, the loan generations reaching
+  each op and the roots each op's operands retain, load, define, and end,
+  have a port to the dialects (`check_lifetimes::register_loans`) that
+  reads them off a generator's ops and matches MIR's on std and the
+  ownership corpus. Their rules moved to
+  `mojito_mir::mir::register_loan_lattice`, shared by both copies; nothing
+  runs the port until drop elaboration moves to the dialects (R3376).
 - Drop elaboration's owned values and the layout of its tracked bits,
   upstream's `ValueSet`, have a port to the dialects
   (`check_lifetimes::{register_ends, values}`) that reads them off a

@@ -4,6 +4,9 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_mir::mir::MirLoc;
+pub(super) use mojito_mir::mir::register_loan_lattice::{
+    DropLoanGeneration, active_drop_loan_roots,
+};
 use mojito_mir::mir::{
     ErrorSlot, MirOp, OperandAddresses, instruction_regions, instruction_regions_mut,
     operand_addresses, unlocated,
@@ -172,63 +175,25 @@ pub(super) fn drop_registers_through_storage(
     function.body = blocks;
 }
 
-/// The owner parts carried by each `EstablishLoans` generation. A later
-/// establishment for the same aggregate replaces the old marker; keeping the
-/// marker as the key prevents historical owners from becoming one permanent
-/// dependency of the variable slot.
-pub(super) struct DropLoanGeneration {
-    /// The part each loan's place reaches ([`DropValues::access`]).
-    pub(super) roots: Vec<ValueRef>,
-    /// `ref` values, reference-bearing aggregates, and tracked pointers can
-    /// leave a handle in an SSA register (a pointer argument is read inside
-    /// its callee) and therefore participate in transient register
-    /// provenance.
-    pub(super) propagate_through_registers: bool,
-}
-
-/// Collected deep through `try` regions: region interiors get their own drop
-/// elaboration, so their generations participate in owner retention too.
-/// Markers are function-wide unique registers, so the extra entries are inert
-/// for any walk that never activates them.
+/// The owner parts each `EstablishLoans` generation lends, by its marker
+/// register, collected deep through `try` regions: region interiors get
+/// their own drop elaboration, so their generations participate in owner
+/// retention too. Markers are function-wide unique registers, so the extra
+/// entries are inert for any walk that never activates them.
 pub(super) fn drop_loan_generations(
     f: &MirFunction,
     values: &DropValues,
 ) -> BTreeMap<u32, DropLoanGeneration> {
-    let mut roots_by_generation: BTreeMap<u32, DropLoanGeneration> = BTreeMap::new();
+    let mut generations: BTreeMap<u32, DropLoanGeneration> = BTreeMap::new();
     for_each_instr_deep(&f.body, &mut |instr| {
         if let MirInstr::EstablishLoans { loans, marker, .. } = instr {
-            // Every generation propagates, pointer variables included: a
-            // pointer register handed to a call reads its pointee inside the
-            // callee, after the variable's own last use.
-            let generation =
-                roots_by_generation
-                    .entry(marker.0)
-                    .or_insert_with(|| DropLoanGeneration {
-                        roots: Vec::new(),
-                        propagate_through_registers: true,
-                    });
+            let generation = generations.entry(marker.0).or_default();
             for loan in loans {
-                let part = values.access(&loan.place);
-                if !generation.roots.contains(&part) {
-                    generation.roots.push(part);
-                }
+                generation.add(values.access(&loan.place));
             }
         }
     });
-    roots_by_generation
-}
-
-pub(super) fn active_drop_loan_roots(
-    state: &LoanGenerationState,
-    roots_by_generation: &BTreeMap<u32, DropLoanGeneration>,
-) -> BTreeSet<ValueRef> {
-    state
-        .active
-        .values()
-        .flatten()
-        .filter_map(|generation| roots_by_generation.get(generation))
-        .flat_map(|generation| generation.roots.iter().copied())
-        .collect()
+    generations
 }
 
 /// What the backward walk reports for the splice, keyed by node address

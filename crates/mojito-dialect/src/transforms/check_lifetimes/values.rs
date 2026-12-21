@@ -23,7 +23,7 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::value_set::{RootRules, StoredParts, ValueSet, holds_droppable};
+use mojito_mir::mir::value_set::{RootRules, StoredParts, ValueRef, ValueSet, holds_droppable};
 use mojito_types::types::Ty;
 
 use super::facts::{Body, VarId, through};
@@ -55,6 +55,23 @@ impl DropValues {
     /// The root of `value`, when it is an owned value.
     pub fn register_root(&self, value: Value) -> Option<VarId> {
         self.register_roots.get(&value).copied()
+    }
+
+    /// The whole of each owned value of `values`.
+    pub fn register_refs(&self, values: impl IntoIterator<Item = Value>) -> Vec<ValueRef> {
+        values
+            .into_iter()
+            .filter_map(|value| self.register_root(value))
+            .map(|root| self.set.whole(root))
+            .collect()
+    }
+
+    /// The part the place `reference` reaches ([`ValueSet::reach`]) along
+    /// its leading field and element steps, as MIR's `DropValues::access`
+    /// reads its place. A `through` reference is the caller's to add.
+    pub(super) fn access(&self, body: &Body<'_>, reference: Value) -> Result<ValueRef> {
+        let (root, steps) = body.leading_steps(reference)?;
+        Ok(self.set.reach(root, steps.into_iter()))
     }
 
     /// Whether `v` is a parameter a whole write through its own reference
