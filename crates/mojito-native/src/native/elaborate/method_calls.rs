@@ -248,7 +248,8 @@ impl Instantiation<'_, '_, '_, '_> {
                 return Err(malformed());
             };
             let receiver = operands.leading.ok_or_else(malformed)?;
-            let method = mojito_mir::mir::requirement_method(&witness.witness_name).to_string();
+            let method =
+                mojito_symbol::symbol::requirement_method(&witness.witness_name).to_string();
             return Ok(Some(MethodCall {
                 receiver,
                 arguments: operands.arguments,
@@ -337,7 +338,7 @@ impl Instantiation<'_, '_, '_, '_> {
         {
             resolved = None;
         }
-        let method = mojito_mir::mir::operator_method(infix).filter(|_| {
+        let method = infix.operator_method().filter(|_| {
             self.specializer
                 .operator_calls_method(lhs_ty, resolved.as_deref())
         });

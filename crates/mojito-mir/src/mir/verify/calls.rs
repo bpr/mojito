@@ -400,7 +400,10 @@ fn verify_witness_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Ve
         )),
         _ => {}
     }
-    match cx.declarations.witness_requirement(callee) {
+    match cx
+        .declarations
+        .witness_requirement(&callee.trait_name, &callee.requirement)
+    {
         None => errors.push(format!(
             "{prefix}: witness call names no requirement '{}' of trait '{}'",
             callee.requirement, callee.trait_name

@@ -752,7 +752,8 @@ impl Verify for CallParamOp {
                 "`kgen.call_param` carries its `mojito_call_param`"
             );
         };
-        if !gap.receiver && mojito_mir::mir::requirement_method(&callee.witness_name) != "__init__"
+        if !gap.receiver
+            && mojito_symbol::symbol::requirement_method(&callee.witness_name) != "__init__"
         {
             return verify_err!(
                 self.loc(ctx),
@@ -774,7 +775,7 @@ impl Verify for CallParamOp {
                 "witness-call reference ABI does not match its destination type: a `refresult` call returns a `!lit.ref`"
             );
         }
-        let next = mojito_mir::mir::requirement_method(&callee.witness_name) == "__next__";
+        let next = mojito_symbol::symbol::requirement_method(&callee.witness_name) == "__next__";
         if matches!(
             gap.result_adapter,
             PayloadResultAdapter::CopyIteratorReference(_)
@@ -800,7 +801,7 @@ impl Verify for CallParamOp {
 /// it does not define is looked up in the package its link dependencies
 /// name, resolved through `packages`, and has the generator type that
 /// package's declaration signs ([`crate::kgen::decl::import_declaration`]),
-/// as MIR's verifier reads it through `MirDeclarations::imported`. A
+/// as MIR's verifier reads it through `Declarations::imported`. A
 /// nominal struct creation is judged against its struct's declaration, the
 /// module's or the package's
 /// ([`crate::kgen::aggregate::verify_struct_creations`]).

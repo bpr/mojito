@@ -50,7 +50,7 @@ use super::{
     Const, ConstructionTypes, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
     MirParamArg, MirRefinedBound, Proj, TypeConstructionError, dunder_method_call,
     instruction_subscript_call, instruction_subscript_call_mut, member_receiver_ty,
-    operator_method, passes_receiver, receiver_value_ty, returns_out_self,
+    passes_receiver, receiver_value_ty, returns_out_self,
 };
 
 /// What a call binds its callee's owner's compile-time parameters to.
@@ -1149,7 +1149,7 @@ fn fold_witness(instruction: &mut MirInstr, member: &str, declaration: &MirFunct
             raises,
             ..
         } if declaration.argument_binders().next().is_none()
-            && let Some(method) = operator_method(*op) =>
+            && let Some(method) = op.operator_method() =>
         {
             let mut call = dunder_method_call(
                 *dest,

@@ -75,12 +75,13 @@ use crate::transforms::forward_view::{Body, View};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::export_type;
 use mojito_checked::checked::ComptimeSequence;
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_mir::mir::{
-    ForwardedParameters, MirDeclarations, MirFunctionDeclaration, MirInstr, MirParamArg,
-    ParameterReads, RecursiveReceiver, Removals, StructReads, UnreadParameters,
-    declaration_without_arguments, direct_call_target, drop_removed_argument_operands,
-    drop_removed_parameter_arguments, is_destroy_witness, is_view_cast, passes_receiver,
-    receiver_value_ty, recursive_call,
+    ForwardedParameters, MirInstr, MirParamArg, ParameterReads, RecursiveReceiver, Removals,
+    StructReads, UnreadParameters, declaration_without_arguments, direct_call_target,
+    drop_removed_argument_operands, drop_removed_parameter_arguments, is_destroy_witness,
+    is_view_cast, passes_receiver, recursive_call,
 };
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{ParamDecl, Ty};
@@ -460,7 +461,7 @@ impl Forwards {
 fn census<'a>(
     reduced: &Reduced<'_>,
     forwards: &Forwards,
-    declaration: &MirFunctionDeclaration,
+    declaration: &FunctionDeclaration,
     (nested, callees): (&Removals<'a>, &Removals<'a>),
     values: &mut ValueTypes<'_>,
 ) -> Result<UnreadParameters> {
@@ -609,7 +610,7 @@ struct Census<'c, 'd, 'a, 'v, 't> {
     ctx: &'c Context,
     types: &'c TrivialTypes,
     symbol: &'c str,
-    declarations: &'d MirDeclarations,
+    declarations: &'d Declarations,
     reads: ParameterReads<'d, 'a>,
     /// The candidates whose read takes a slot, by name.
     slot_binders: HashSet<&'d str>,

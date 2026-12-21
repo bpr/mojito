@@ -5,6 +5,7 @@
 use mojito::checked::{CheckedOp, ImplicitOp};
 use mojito::hir::Cfg;
 use mojito::lang_items::LangItem;
+use mojito::mir::BodySignature;
 use mojito::mir::{
     LoopLabel, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirProgram, MirTerm,
     Proj, Reg, SpanTable, UseMode, lower_cfg, lower_program, nested_instructions,

@@ -13,7 +13,7 @@ use pliron::input_err_noloc;
 use pliron::op::Op;
 use pliron::result::Result;
 
-use mojito_mir::mir::link::ImportedDeclarations;
+use mojito_checked::declarations::ImportedDeclarations;
 
 use crate::export::Packages;
 

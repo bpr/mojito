@@ -14,6 +14,7 @@
 //! nested bodies, and the one it is nested in, and a live struct its
 //! methods.
 
+use mojito_symbol::symbol::MODULE_INITIALIZER;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
@@ -30,10 +31,10 @@ use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 
 use mojito_checked::declaration::StructDeclaration;
+use mojito_checked::declarations::ImportedDeclarations;
 use mojito_common::timing;
-use mojito_mir::mir::link::ImportedDeclarations;
+use mojito_mir::mir::relocated_types;
 use mojito_mir::mir::symbol_liveness::live_symbols;
-use mojito_mir::mir::{MODULE_INITIALIZER, relocated_types};
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
 use crate::export::export_program;

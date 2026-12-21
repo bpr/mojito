@@ -11,7 +11,9 @@ publish = false
 # the slice that first uses it (docs/notes/hlcf-dialect.md, decision 1): the
 # parameter attribute (R3046) adds `mojito-types`, `mojito-ast` (`Dtype`),
 # and `mojito-common` (the literals); the module round trip (R3048) adds
-# `mojito-checked` (declarations) and `mojito-mir` (programs and text).
+# `mojito-checked` (declarations) and `mojito-mir` (programs and text);
+# the move of the declarations below MIR (R3276) adds `mojito-symbol`, the
+# symbol vocabulary (`MODULE_INITIALIZER`, a requirement's method).
 # `postcard` only checks, in tests, that a round trip keeps a value's
 # encoding.
 [dependencies]
@@ -19,6 +21,7 @@ mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
 mojito-mir = { path = "../mojito-mir" }
+mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }
 pliron = "0.20.0"
 # The legality check's error, as Pliron's own (`dialect_legality`).

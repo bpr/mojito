@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A program's declarations now sit below both MIR and the dialects
+  (`mojito_checked::declarations`): `Declarations`, which MIR re-exports
+  as `MirDeclarations`, its package view and link, the body `Signature`,
+  and the collector declarations. The dialects read them, and the symbol
+  facts they need (`MODULE_INITIALIZER`, `requirement_method`,
+  `InfixOp::operator_method`), without MIR. What else the dialects take
+  from MIR is filed by cause as R3386, R3387, R3390, R3388, and R3389
+  (R3276).
+
 - MIR's copies of drop elaboration's steps and of `lower-lit`, uncalled
   since ownership moved to the dialects, are deleted: its destructor
   calls, pack refinement, copy and move lowering, both `lower-lit`

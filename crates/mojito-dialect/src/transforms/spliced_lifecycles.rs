@@ -46,9 +46,11 @@ use pliron::result::Result;
 use pliron::value::Value;
 
 use mojito_mir::mir::{
-    ConsumeJudge, DestroyLowering, LifecycleSite, MirDeclarations, constructor_call_arguments,
-    destroy_lowering, forwards_trivially,
+    ConsumeJudge, DestroyLowering, LifecycleSite, constructor_call_arguments, destroy_lowering,
+    forwards_trivially,
 };
+
+use mojito_checked::declarations::Declarations;
 use mojito_types::types::{Ty, is_symbolic};
 
 use crate::export::mir_ordered_ops;
@@ -116,7 +118,7 @@ pub(crate) fn forward_trivial_copies_and_moves(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<bool> {
     let called = lower_copies_and_moves(ctx, rewriter, function, declarations, Naming::Carried)?;
     let passed = pass_result_slots(ctx, rewriter, function)?;
@@ -151,7 +153,7 @@ pub(crate) fn name_constructors(
     ctx: &Context,
     rewriter: &PatternRewriter<'_>,
     function: Ptr<Operation>,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<()> {
     for create in sites::<VariantCreateOp>(ctx, function) {
         let op = create.get_operation();
@@ -211,7 +213,7 @@ fn lower_drops(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<()> {
     for drop in sites::<DropRegOp>(ctx, function) {
         let value = drop.get_operation().deref(ctx).get_operand(0);
@@ -242,7 +244,7 @@ fn lower_destroys(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     (function, types): (Ptr<Operation>, &TrivialTypes),
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<()> {
     let judge = ConsumeJudge {
         register_passable: &|ty| declarations.register_passable(ty),
@@ -310,7 +312,7 @@ fn lower_copies_and_moves(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     naming: Naming,
 ) -> Result<bool> {
     let mut named = Vec::new();
@@ -382,7 +384,7 @@ fn forward_trivial_lifecycles(
     ctx: &mut Context,
     rewriter: &PatternRewriter<'_>,
     function: Ptr<Operation>,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> bool {
     let forwarded: Vec<Ptr<Operation>> = mir_ordered_ops(ctx, function)
         .into_iter()

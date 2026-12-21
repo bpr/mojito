@@ -22,6 +22,7 @@
 //! call to its callee's. Upstream builds each call anew; here the call is
 //! edited in place, so it keeps its location and its results' names.
 
+use mojito_symbol::symbol::MODULE_INITIALIZER;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pliron::builtin::ops::ModuleOp;
@@ -38,7 +39,7 @@ use pliron::utils::table::HSet;
 use pliron::value::{Use, Value};
 
 use mojito_common::timing;
-use mojito_mir::mir::{MODULE_INITIALIZER, declaration_without_arguments};
+use mojito_mir::mir::declaration_without_arguments;
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
 use crate::effects::op_effects;

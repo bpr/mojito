@@ -76,6 +76,7 @@
 //! ([`InlineParametricRun::fresh_registers`],
 //! [`InlineParametricRun::registers`]).
 
+use mojito_symbol::symbol::MODULE_INITIALIZER;
 use std::collections::{HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
@@ -91,15 +92,16 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
+use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
+use mojito_checked::declarations::{Declarations, entry_parameter_ty};
 use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
 use mojito_mir::mir::instantiation::{
     Arguments, Binding, Instantiation, Owner, OwnerInstance, binding_of, call_owner, owner_instance,
 };
 use mojito_mir::mir::splice::scoped_declaration;
 use mojito_mir::mir::{
-    FreshSplice, MODULE_INITIALIZER, MirDeclarations, MirFunctionDeclaration, MirInstr, Reg,
-    as_witness_call, directly_called_method, entry_parameter_ty, is_initializer,
+    FreshSplice, MirInstr, Reg, as_witness_call, directly_called_method, is_initializer,
     method_call_witness, passes_receiver,
 };
 use mojito_types::param_expr::ParamId;
@@ -139,7 +141,7 @@ pub const PASS_NAME: &str = "inline-parametric";
 /// `inline-parametric` over a `builtin.module` of `kgen.generator`s.
 #[derive(Debug, Default, Clone)]
 pub struct InlineParametricPass {
-    declarations: Option<MirDeclarations>,
+    declarations: Option<Declarations>,
     unported: Vec<(String, Unported)>,
     fresh: HashMap<String, Vec<FreshSplice<Value>>>,
 }
@@ -148,7 +150,7 @@ impl InlineParametricPass {
     /// The pass reading `declarations`, the program's and its imported
     /// package's, as `remove-unused-params` reads them. The default reads
     /// the module's alone, and refuses a module that links a package.
-    pub fn reading(declarations: MirDeclarations) -> Self {
+    pub fn reading(declarations: Declarations) -> Self {
         Self {
             declarations: Some(declarations),
             unported: Vec::new(),
@@ -239,7 +241,7 @@ pub struct InlineParametricRun {
 pub fn inline_parametric(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: Option<MirDeclarations>,
+    declarations: Option<Declarations>,
     package: Option<PackageSeam<'_>>,
 ) -> Result<InlineParametricRun> {
     let mut walk = Walk::new(ctx, module, declarations, package)?;
@@ -295,7 +297,7 @@ impl<'a> Walk<'a> {
     fn new(
         ctx: &Context,
         module: ModuleOp,
-        read: Option<MirDeclarations>,
+        read: Option<Declarations>,
         package: Option<PackageSeam<'a>>,
     ) -> Result<Self> {
         let params = ExportContext::default();
@@ -628,7 +630,7 @@ impl<'a> Walk<'a> {
         caller: &mut Caller<'_>,
         (call, read, template_registers): (CallOp, Readable, u32),
         (declaration, owner, arguments): (
-            &MirFunctionDeclaration,
+            &FunctionDeclaration,
             Option<&OwnerInstance<'_>>,
             &[TyArg],
         ),
@@ -947,6 +949,6 @@ enum CallBinding<'d> {
 
 /// Whether the pass reads the body of a callee so declared: an
 /// always-inline callee.
-pub(crate) const fn follows(declaration: &MirFunctionDeclaration, _: &MirDeclarations) -> bool {
+pub(crate) const fn follows(declaration: &FunctionDeclaration, _: &Declarations) -> bool {
     declaration.inline.is_always_inline()
 }

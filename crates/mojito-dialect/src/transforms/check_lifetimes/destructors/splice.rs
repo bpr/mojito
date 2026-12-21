@@ -23,11 +23,6 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_mir::mir::loan_lattice::LoanGenerationState;
-use mojito_mir::mir::register_loan_lattice::{RegisterUses, active_drop_loan_roots};
-use mojito_mir::mir::value_set::{DenseSet, ValueRef, droppable_root, overlap};
-use mojito_mir::mir::{MirPlace, OwnedStep, Proj, Signature};
-
 use super::super::facts::{VarId, place_step};
 use super::super::region_walk::region_op;
 use super::super::register_loans::accesses::OpAccesses;
@@ -42,6 +37,11 @@ use crate::location::fused_location;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp};
 use crate::mojito::slot::{PlaceAttr, RefMakeOp};
 use crate::rewriter::{nested_ops, region_block, region_blocks};
+use mojito_checked::declarations::Signature;
+use mojito_mir::mir::loan_lattice::LoanGenerationState;
+use mojito_mir::mir::register_loan_lattice::{RegisterUses, active_drop_loan_roots};
+use mojito_mir::mir::value_set::{DenseSet, ValueRef, droppable_root, overlap};
+use mojito_mir::mir::{MirPlace, OwnedStep, Proj};
 
 /// The edits drop elaboration makes to one body: where its deaths go, and
 /// which of its slots are `deinit` parameters, whose whole death ends them

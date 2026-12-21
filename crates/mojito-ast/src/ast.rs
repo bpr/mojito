@@ -2907,6 +2907,14 @@ impl InfixOp {
         })
     }
 
+    /// The method this operator calls on a nominal left operand, its left
+    /// operand the receiver ([`Self::dunder`]); `in` and `not in`, which
+    /// dispatch on the right operand, call none.
+    pub fn operator_method(self) -> Option<&'static str> {
+        self.dunder()
+            .filter(|_| !matches!(self, Self::In | Self::NotIn))
+    }
+
     /// The reflected dunder the *right* operand answers when the left
     /// operand has no operator method for the pair (`1 + m` →
     /// `m.__radd__(1)`), or `None` for operators without a separately named

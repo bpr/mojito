@@ -5,8 +5,9 @@ use mojito_checked::declaration::{
     AssociatedParameter, ExplicitDestroyObligation, ParameterizedAssociatedType,
     ParameterizedAssociatedValue, StructDeclaration, StructMember, Witness, WitnessTable,
 };
+use mojito_checked::declarations::Declarations;
+use mojito_mir::mir::MirProgram;
 use mojito_mir::mir::text::disassemble;
-use mojito_mir::mir::{MirDeclarations, MirProgram};
 use mojito_types::origin::OriginParamId;
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
 use mojito_types::types::{GenericConstraint, ParamDecl, Ty};
@@ -147,9 +148,9 @@ fn declaration() -> StructDeclaration {
 fn program(structs: Vec<StructDeclaration>) -> MirProgram {
     MirProgram {
         functions: Vec::new(),
-        declarations: MirDeclarations {
+        declarations: Declarations {
             structs,
-            ..MirDeclarations::default()
+            ..Declarations::default()
         },
         invariant_errors: Vec::new(),
     }

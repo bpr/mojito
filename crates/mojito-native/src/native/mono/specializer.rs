@@ -1743,7 +1743,7 @@ impl<'a> Specializer<'a> {
                 .collect(),
             traits: self.source.declarations.traits.clone(),
             imported: None,
-            collectors: mojito_mir::mir::variadics::CollectorParams::default(),
+            collectors: mojito_checked::declarations::CollectorParams::default(),
         }
     }
 

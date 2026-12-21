@@ -8,6 +8,7 @@
 //! reaches it, as upstream materializes a package's generator on its first
 //! use.
 
+use mojito_symbol::symbol::removed_argument_generator;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
@@ -25,12 +26,11 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::Declarations;
 use mojito_mir::mir::call_graph::{BottomUp, bottom_up, followed_callees};
 use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{
-    FreshSplice, MirDeclarations, MirFunction, MirFunctionDeclaration, MirProgram, MirWitness,
-    passes_receiver, removed_argument_generator,
-};
+use mojito_mir::mir::{FreshSplice, MirFunction, MirProgram, MirWitness, passes_receiver};
 use mojito_types::param_expr::ParamId;
 
 use crate::export::{export_function_declaration, export_program};
@@ -62,7 +62,7 @@ pub struct Callees {
 pub struct Callee {
     /// The `!kgen.generator` a call of it types its callee by.
     pub signature: TypeHandle,
-    pub declaration: MirFunctionDeclaration,
+    pub declaration: FunctionDeclaration,
 }
 
 impl Callees {
@@ -134,7 +134,7 @@ pub struct ProgramGraph {
     pub followed: HashSet<usize>,
     pub walk: BottomUp,
     /// The declarations read, or the module's own.
-    pub declarations: MirDeclarations,
+    pub declarations: Declarations,
 }
 
 impl ProgramGraph {
@@ -151,8 +151,8 @@ impl ProgramGraph {
         ctx: &Context,
         (module, pass): (ModuleOp, &str),
         params: &ExportContext,
-        read: Option<MirDeclarations>,
-        follows: impl Fn(&MirFunctionDeclaration, &MirDeclarations) -> bool,
+        read: Option<Declarations>,
+        follows: impl Fn(&FunctionDeclaration, &Declarations) -> bool,
     ) -> Result<Self> {
         let imported = read
             .as_ref()
@@ -221,7 +221,7 @@ pub struct PackageSeam<'a> {
     /// `lower-lit`, a package cycle walk follows: those some pipeline
     /// call-graph pass follows (`package_successors`), which keys the package's cycle memo alike
     /// whoever asks.
-    pub successors: &'a dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
+    pub successors: &'a dyn Fn(&str, &MirFunction, &Declarations) -> Vec<String>,
     /// Where a package body's sites are placed, as the package's
     /// `kgen.source_loc` ops report them wherever they are imported.
     pub locate: Locate<'a>,
@@ -275,7 +275,7 @@ pub struct PackageCallee {
 /// A declaration whose signature does not import.
 pub fn declared_signature(
     ctx: &Context,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     symbol: &str,
 ) -> Result<Option<TypeHandle>> {
     declarations
@@ -294,7 +294,7 @@ pub fn declared_signature(
 pub(crate) fn deinit_receiver(
     ctx: &Context,
     op: Ptr<Operation>,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Option<Value> {
     let deinit = |convention: &OptionalConvention| {
         matches!(convention.export(), Ok(Some(ArgConvention::Deinit)))
@@ -358,11 +358,11 @@ pub(crate) fn passed_by_address(
 /// A requirement whose declaration does not import.
 pub fn witness_signature(
     ctx: &Context,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     witness: &MirWitness,
 ) -> Result<Option<TypeHandle>> {
     declarations
-        .witness_requirement(witness)
+        .witness_requirement(&witness.trait_name, &witness.requirement)
         .map(|requirement| {
             import_declaration(ctx, &requirement_declaration(requirement))
                 .map(|(signature, _)| signature.func_type_generator)
@@ -409,7 +409,7 @@ pub(crate) struct PackageCallees<'a> {
     /// The pass's name, which keys the package's memo of the bodies that
     /// reach a cycle along the pass's own calls.
     pass: &'static str,
-    follows: fn(&MirFunctionDeclaration, &MirDeclarations) -> bool,
+    follows: fn(&FunctionDeclaration, &Declarations) -> bool,
     cycles: PackageCycles,
     /// Each callee asked for, by MIR symbol, with its import's index when
     /// the pass reads its body.
@@ -424,7 +424,7 @@ impl<'a> PackageCallees<'a> {
     pub(crate) fn new(
         seam: Option<PackageSeam<'a>>,
         pass: &'static str,
-        follows: fn(&MirFunctionDeclaration, &MirDeclarations) -> bool,
+        follows: fn(&FunctionDeclaration, &Declarations) -> bool,
         cycles: PackageCycles,
     ) -> Self {
         Self {
@@ -451,7 +451,7 @@ impl<'a> PackageCallees<'a> {
         &mut self,
         ctx: &mut Context,
         module: ModuleOp,
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
         name: &str,
     ) -> Result<Option<usize>> {
         if let Some(&read) = self.read.get(name) {
@@ -496,7 +496,7 @@ impl<'a> PackageCallees<'a> {
     /// ([`Self::body`]'s rule).
     pub(crate) fn staged_removals(
         &self,
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
         name: &str,
     ) -> Option<(Vec<u32>, Vec<ParamId>)> {
         let seam = self.readable(declarations, name)?;
@@ -520,7 +520,7 @@ impl<'a> PackageCallees<'a> {
     /// follow, and one on a cycle through another body.
     pub(crate) fn clone_removals(
         &self,
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
         caller: &str,
         name: &str,
     ) -> Option<Vec<u32>> {
@@ -551,7 +551,7 @@ impl<'a> PackageCallees<'a> {
 
     /// The body of the package callee `name` the pass reads, as
     /// `PackageBodies::staged` holds it, lowered.
-    fn staged(&self, declarations: &MirDeclarations, name: &str) -> Option<&'a MirFunction> {
+    fn staged(&self, declarations: &Declarations, name: &str) -> Option<&'a MirFunction> {
         let seam = self.readable(declarations, name)?;
         seam.bodies
             .staged(name, seam.stage)
@@ -561,7 +561,7 @@ impl<'a> PackageCallees<'a> {
     /// The seam, when the pass reads the package callee `name`: one this
     /// thread is not finishing, the package holds, the pass follows, and
     /// its cycle rule admits.
-    fn readable(&self, declarations: &MirDeclarations, name: &str) -> Option<PackageSeam<'a>> {
+    fn readable(&self, declarations: &Declarations, name: &str) -> Option<PackageSeam<'a>> {
         let seam = self.seam?;
         let package = seam.bodies;
         let follows = |callee: &str| {

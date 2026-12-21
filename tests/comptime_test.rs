@@ -4,6 +4,7 @@
 //! the declaration's parameters symbolic before elaboration selects one, and
 //! `comptime for` unrolls with the loop variable substituted as a literal.
 
+use mojito::mir::BodySignature;
 use mojito::types::{Ty, TyKind};
 use mojito::{Compiler, CtValue, elaborate};
 

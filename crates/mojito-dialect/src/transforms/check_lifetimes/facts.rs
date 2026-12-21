@@ -21,10 +21,11 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::value::Value;
 
+use mojito_checked::declarations::Signature;
 use mojito_common::token::SourceSpan;
+use mojito_mir::mir::OwnedStep;
 use mojito_mir::mir::loan_lattice::LoanPlace;
 use mojito_mir::mir::move_lattice::{Key, field_needs_drop};
-use mojito_mir::mir::{OwnedStep, Signature};
 use mojito_types::types::TyKind;
 
 use super::interior::InteriorFacts;

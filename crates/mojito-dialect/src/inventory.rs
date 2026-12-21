@@ -13,11 +13,13 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::Declarations;
 use mojito_mir::mir::text::{instruction_mnemonic, terminator_mnemonic};
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirTerm, Reg,
-    instruction_regions, instruction_regions_mut, terminator_regs,
+    MirBlock, MirFunction, MirInstr, MirTerm, Reg, instruction_regions, instruction_regions_mut,
+    terminator_regs,
 };
 use mojito_types::types::Ty;
 
@@ -1443,11 +1445,11 @@ pub fn refusal(mnemonic: &str, family: Family) -> String {
 /// trailing entry register, typed from `reg_types` and passed by value.
 /// Its declaration among `declarations` widens to match, a trailing
 /// required by-value parameter per added entry register, as the body's
-/// signature is its declaration's ([`mojito_mir::mir::Signature`]).
+/// signature is its declaration's ([`mojito_checked::declarations::Signature`]).
 pub fn registered_part(
     name: &str,
     function: &MirFunction,
-    declarations: &mut MirDeclarations,
+    declarations: &mut Declarations,
 ) -> Option<MirFunction> {
     let mut part = function.clone();
     retain_registered(&mut part.body);
@@ -1521,15 +1523,15 @@ fn registers_of(block: &MirBlock, defined: &mut HashSet<u32>, read: &mut Vec<Reg
 
 /// The declaration of the undeclared body `name`, the module
 /// initializer's signature: no parameters, a `None` result, and no raise.
-fn undeclared(name: &str) -> MirFunctionDeclaration {
-    MirFunctionDeclaration::positional(name, [], Ty::none())
+fn undeclared(name: &str) -> FunctionDeclaration {
+    FunctionDeclaration::positional(name, [], Ty::none())
 }
 
 /// Widen `declaration` by a trailing required by-value parameter per
 /// register of `added`, named `%r{n}` and typed as it is: each binds the
 /// slot past every one it declared but the keyword collector, which
 /// trails every argument, its positional collector pinned where it was.
-fn widen(declaration: &mut MirFunctionDeclaration, added: &[(u32, Ty)]) {
+fn widen(declaration: &mut FunctionDeclaration, added: &[(u32, Ty)]) {
     let layout = declaration.call_layout();
     declaration.variadic_index = declaration.variadic.as_ref().and(layout.variadic);
     for (reg, ty) in added {

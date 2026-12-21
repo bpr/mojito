@@ -30,6 +30,7 @@
 //! references has its calls addressed by that contract as it loads
 //! ([`upgrade_call_operands`]).
 
+use crate::mir::BodySignature;
 use crate::mir::bound_calls::callable_bound_requirement;
 use crate::mir::legacy_places::{LegacyCallPlaces, LegacyCursor, LegacyOperandTables};
 use crate::mir::{
@@ -38,6 +39,7 @@ use crate::mir::{
     instruction_regions, instruction_regions_mut, mir_place_handle_ty, place_holds_reference,
     place_value_ty,
 };
+use crate::mir::{addressed_receiver, receiver_value_ty};
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_hir::hir::VarId;
@@ -538,13 +540,6 @@ pub fn requirement_by_address_parameter(
     )
 }
 
-/// The value a receiver or callee operand of `ty` passes: the referent of
-/// the reference it is passed as ([`addressed_receiver`]).
-#[must_use]
-pub fn receiver_value_ty(ty: &Ty) -> &Ty {
-    addressed_receiver(ty).map_or(ty, |reference| &reference.referent)
-}
-
 /// The reference an operand of type `operand` passes for a value of type
 /// `value`, as upstream's `ref<P>` argument at a `P` parameter.
 ///
@@ -559,20 +554,6 @@ pub fn addressed_operand<'t>(operand: &'t Ty, value: &Ty) -> Option<&'t RefTy> {
         {
             Some(reference)
         }
-        _ => None,
-    }
-}
-
-/// The reference a receiver, or a bound's callee, operand of type
-/// `operand` passes.
-///
-/// A receiver's value is always a nominal type (a struct, a type
-/// parameter, a trait), since no type declares a method on a reference, so
-/// `ref<Self>` against `Self` is exactly an operand of reference type.
-#[must_use]
-pub fn addressed_receiver(operand: &Ty) -> Option<&RefTy> {
-    match operand.kind() {
-        TyKind::Ref(reference) => Some(reference),
         _ => None,
     }
 }
@@ -1199,7 +1180,11 @@ fn bound_call<'i, S: BuildHasher>(
             spread: None,
             ..
         } => {
-            let contract = Contract::Required(callees.declarations.witness_requirement(callee)?);
+            let contract = Contract::Required(
+                callees
+                    .declarations
+                    .witness_requirement(&callee.trait_name, &callee.requirement)?,
+            );
             let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
             Some(BoundCall {
                 contract,

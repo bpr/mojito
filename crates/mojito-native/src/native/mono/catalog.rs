@@ -5,7 +5,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_mir::mir::link::ImportedDeclarations;
+use mojito_checked::declarations::ImportedDeclarations;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 

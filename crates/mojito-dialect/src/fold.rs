@@ -22,8 +22,10 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::Declarations;
+use mojito_mir::mir::Const;
 use mojito_mir::mir::fold::Operand;
-use mojito_mir::mir::{Const, MirDeclarations, MirFunctionDeclaration};
 use mojito_types::ct::CtValue;
 use mojito_types::types::Ty;
 
@@ -111,7 +113,7 @@ impl<'a> FoldAdaptor<'a> {
     }
 
     /// The module's struct declarations.
-    pub const fn declarations(&self) -> &'a MirDeclarations {
+    pub const fn declarations(&self) -> &'a Declarations {
         self.types.declarations()
     }
 
@@ -168,7 +170,7 @@ impl<'a> FoldAdaptor<'a> {
         &self,
         ctx: &Context,
         symbol: &str,
-    ) -> Option<&'a MirFunctionDeclaration> {
+    ) -> Option<&'a FunctionDeclaration> {
         match self.callee(ctx, symbol).ok().flatten() {
             Some(callee) => Some(&callee.declaration),
             None if self.declared => self.declarations().function(symbol),

@@ -425,7 +425,7 @@ fn holds_type(ctx: &Context, reader: Ptr<Operation>, value: Value, given: Value)
 /// where the value is defined; returns how many moved or went.
 ///
 /// Upstream's `LowerLIT` replaces such a value by its one field
-/// (`MirDeclarations::flattened_singleton`), so a read of the field is the
+/// (`Declarations::flattened_singleton`), so a read of the field is the
 /// value itself: two are one value, and one in a region is no op of that
 /// region. Only a read of a register-passable trivial field is one, and not
 /// a read of a constant, which folds, nor of a raising call's result, which

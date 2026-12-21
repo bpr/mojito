@@ -53,6 +53,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_checked::declarations::Signature as DeclaredSignature;
 use mojito_mir::mir::inline_cost::{
     COMPTIME_FOR_ITERATIONS, CarriedBinders, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST,
     NULL_REFERENCE, RAISING_CALL_COST, SpliceFacts, SymbolicReads, TRY_COST, closed_condition,
@@ -61,8 +62,8 @@ use mojito_mir::mir::inline_cost::{
 };
 use mojito_mir::mir::visit::{TypeVisitor, walk_instruction};
 use mojito_mir::mir::{
-    FreshSplice, MirInstr, Signature as MirSignature, owned_operand_positions,
-    owned_signature_operand_positions, typed_owned_operands,
+    FreshSplice, MirInstr, owned_operand_positions, owned_signature_operand_positions,
+    typed_owned_operands,
 };
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{Ty, is_symbolic, referenced_binders};
@@ -128,7 +129,7 @@ pub fn inline_cost(
     let Some(callee) = callees.callee(ctx, &symbol)? else {
         return input_err_noloc!("`{symbol}` has no declaration to price it by");
     };
-    let signature = MirSignature::of(Some(&callee.declaration));
+    let signature = DeclaredSignature::of(Some(&callee.declaration));
     let body = region_block(ctx, function, 0);
     let pricing = Pricing::new(ctx, (types, callees), &symbol, elaborated);
     let fresh = if elaborated { &[][..] } else { fresh };

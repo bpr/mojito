@@ -32,16 +32,16 @@ use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_common::error::OwnershipError;
-use mojito_mir::mir::loan_lattice::CalleeRefParams;
-use mojito_mir::mir::{Const, MirDeclarations, MirProgram, Signature};
-
 use crate::fold::FoldAdaptor;
 use crate::kgen::ops::{GeneratorOp, Signature as GeneratorSignature};
 use crate::rewriter::PatternRewriter;
 use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
+use mojito_checked::declarations::{Declarations, Signature};
+use mojito_common::error::OwnershipError;
+use mojito_mir::mir::loan_lattice::CalleeRefParams;
+use mojito_mir::mir::{Const, MirProgram};
 
 mod constructor_calls;
 mod copy_destroys;
@@ -69,7 +69,7 @@ pub struct LifetimeCheck {
 
 impl LifetimeCheck {
     /// The check of the bodies `declarations` declares.
-    pub fn new(declarations: &MirDeclarations) -> Self {
+    pub fn new(declarations: &Declarations) -> Self {
         Self {
             types: TrivialTypes::new(declarations.clone()),
             callees: Callees::default(),
@@ -439,7 +439,7 @@ pub fn check_program(program: &MirProgram) -> std::result::Result<(), OwnershipE
 pub fn check_module(
     ctx: &Context,
     module: ModuleOp,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<std::result::Result<(), OwnershipError>> {
     let check = LifetimeCheck::new(declarations);
     let generators = generators(ctx, module)?;
@@ -473,7 +473,7 @@ pub fn check_module(
 pub fn elaborate_drops(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<()> {
     let check = LifetimeCheck::new(declarations);
     let generators = generators(ctx, module)?;
@@ -505,7 +505,7 @@ fn generators(ctx: &Context, module: ModuleOp) -> Result<Vec<(String, Ptr<Operat
 /// declares no parameter of.
 fn reference_masks(
     generators: &[(String, Ptr<Operation>)],
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Vec<(String, Vec<bool>)> {
     generators
         .iter()

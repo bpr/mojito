@@ -12,6 +12,7 @@
 //! a set rewrites its callers, which may make them match in turn, so the
 //! pass repeats until no set merges.
 
+use mojito_symbol::symbol::MODULE_INITIALIZER;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -31,7 +32,6 @@ use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 
 use mojito_common::timing;
-use mojito_mir::mir::MODULE_INITIALIZER;
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses, replace_symbol_uses};
 use crate::kgen::ops::FuncOp;

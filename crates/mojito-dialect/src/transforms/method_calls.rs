@@ -43,7 +43,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
-use mojito_mir::mir::MirFunctionDeclaration;
+use mojito_checked::declaration::FunctionDeclaration;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind};
 
@@ -147,7 +147,7 @@ pub fn call_resolved_method(
     rewriter: &mut PatternRewriter<'_>,
     params: &ExportContext,
     (call, signature): (CallMethodOp, TypeHandle),
-    declaration: &MirFunctionDeclaration,
+    declaration: &FunctionDeclaration,
 ) -> Result<Option<CallOp>> {
     let Some(gap) = call.gap(ctx) else {
         return Ok(None);

@@ -569,7 +569,7 @@ struct Applications {
     /// The program's own lowered functions.
     declared: HashSet<String>,
     /// The package whose functions are lowered too.
-    imported: Option<mojito_mir::mir::link::ImportedDeclarations>,
+    imported: Option<mojito_checked::declarations::ImportedDeclarations>,
     answered: RefCell<HashMap<(String, Vec<ParamExpr>), CtValue>>,
     pending: RefCell<Vec<(String, Vec<ParamExpr>)>>,
 }

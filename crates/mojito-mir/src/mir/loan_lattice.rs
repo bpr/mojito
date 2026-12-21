@@ -23,9 +23,9 @@ use mojito_common::token::SourceSpan;
 use mojito_types::origin::{Mutability, OriginSeg};
 use mojito_types::types::{Ty, TyKind};
 
-use crate::mir::link::ImportedDeclarations;
 use crate::mir::move_lattice::{Key, keys_overlap, place_display, place_path};
 use crate::mir::{MirDeclarations, MirFunctionDeclaration, MirPlace, VarId, addressed_receiver};
+use mojito_checked::declarations::ImportedDeclarations;
 
 /// How an access touches the place it names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

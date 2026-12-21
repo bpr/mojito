@@ -43,8 +43,9 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
+use mojito_checked::declarations::Declarations;
 use mojito_mir::mir::destructor_rules::{copy_elidable, is_call_result_slot, is_copy_initializer};
-use mojito_mir::mir::{MirDeclarations, UseMode, passes_receiver};
+use mojito_mir::mir::{UseMode, passes_receiver};
 use mojito_types::types::Ty;
 
 use super::destructors::stores::slot_type;
@@ -365,7 +366,7 @@ struct Reading<'a> {
     ctx: &'a Context,
     body: &'a Body<'a>,
     loans: &'a LoanFacts,
-    declarations: &'a MirDeclarations,
+    declarations: &'a Declarations,
 }
 
 impl Reading<'_> {
@@ -586,7 +587,7 @@ struct Elision<'a> {
     ctx: &'a Context,
     /// Each slot's name.
     names: &'a [String],
-    declarations: &'a MirDeclarations,
+    declarations: &'a Declarations,
     /// Each slot's type.
     slot_tys: Vec<Option<Ty>>,
     /// Mentions of each slot outside its whole deaths.

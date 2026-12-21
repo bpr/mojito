@@ -433,7 +433,7 @@ impl<'a> Callee<'a> {
     /// The requirement a `call.param` of `witness` binds.
     pub fn witness(declarations: &'a MirDeclarations, witness: &MirWitness) -> Option<Self> {
         declarations
-            .witness_requirement(witness)
+            .witness_requirement(&witness.trait_name, &witness.requirement)
             .map(Self::Required)
     }
 

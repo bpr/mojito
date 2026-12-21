@@ -44,7 +44,7 @@ pub(in crate::mir) fn struct_operator_method(
     op: InfixOp,
     receiver: Node<'_>,
 ) -> Option<&'static str> {
-    crate::mir::operator_method(op).filter(|_| {
+    op.operator_method().filter(|_| {
         receiver.ty().is_some_and(|ty| {
             ty.is_simd() || ty.kind().is_non_simd_struct() || ty.kind().is_numeric_literal()
         })
@@ -348,7 +348,7 @@ impl<'a> Flatten<'a> {
         // A struct operator is its dunder's method call, as upstream's
         // `emitBinOpCall` makes `a + b` the call `a.__add__(b)`.
         if node.call_contract().is_some()
-            && let Some(method) = crate::mir::operator_method(op)
+            && let Some(method) = op.operator_method()
         {
             return match op.right_operand_dunder().filter(|_| reflected) {
                 Some(method) => self.reflected_operator_call(node, method, a, b),

@@ -32,10 +32,11 @@
 
 use crate::mir::{FuncRef, MirInstr, MirPlace, Reg};
 use mojito_ast::lang_items::LangMethod;
+pub use mojito_checked::declarations::ListDecls;
 use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{CollectorDecls, ParamDecl, Ty, TyArg, TyKind, variadic_list_type};
+use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, variadic_list_type};
 
 /// One element of the list a call builds.
 pub enum ListElement {
@@ -46,46 +47,6 @@ pub enum ListElement {
     Borrowed { pointer: Reg, roots: Vec<VarId> },
     /// A value the call holds, bound to a fresh slot of the caller's.
     Value(Reg),
-}
-
-/// The declared lists a list's construction is spelled over:
-/// `VariadicList`'s, its instance's, and its `@implicit` constructor's
-/// whole list, the constructor's application's.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ListDecls<'a> {
-    pub list: &'a [ParamDecl],
-    pub constructor: &'a [ParamDecl],
-}
-
-/// The declared lists of the collectors a body binds, `VariadicList`'s and
-/// `VariadicPack`'s, which a body's lowering holds while the package
-/// declaring them is not yet linked.
-#[derive(Debug, Clone, Default)]
-pub struct CollectorParams {
-    list: Vec<ParamDecl>,
-    pack: Vec<ParamDecl>,
-}
-
-impl CollectorParams {
-    /// The lists `structure` gives the two structs, none for one it does
-    /// not declare.
-    pub fn of<'a>(structure: impl Fn(&str) -> Option<&'a [ParamDecl]>) -> Self {
-        let params = |item: mojito_ast::lang_items::LangItem| {
-            structure(item.linked()).map_or_default(<[ParamDecl]>::to_vec)
-        };
-        Self {
-            list: params(mojito_ast::lang_items::LangItem::VariadicList),
-            pack: params(mojito_ast::lang_items::LangItem::VariadicPack),
-        }
-    }
-
-    /// The lists, borrowed.
-    pub fn decls(&self) -> CollectorDecls<'_> {
-        CollectorDecls {
-            list: &self.list,
-            pack: &self.pack,
-        }
-    }
 }
 
 /// The register and slot tables a list's construction extends.

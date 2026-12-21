@@ -103,7 +103,7 @@ impl Decoder {
             functions: function_declarations,
             traits,
             imported: None,
-            collectors: crate::mir::variadics::CollectorParams::default(),
+            collectors: mojito_checked::declarations::CollectorParams::default(),
         };
         if self.minor < 175 {
             declarations.decide_register_passability();

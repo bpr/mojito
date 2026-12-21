@@ -53,10 +53,11 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_mir::mir::{
-    EntryRebinding, entry_parameter_ty, entry_rebinding, loaded_call_operands,
-    loaded_indirect_call_operands, parameter_bindings_of, spilled_call_operands,
-    spilled_indirect_call_operands,
+    EntryRebinding, entry_rebinding, loaded_call_operands, loaded_indirect_call_operands,
+    parameter_bindings_of, spilled_call_operands, spilled_indirect_call_operands,
 };
+
+use mojito_checked::declarations::entry_parameter_ty;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
@@ -218,7 +219,7 @@ fn rebind_arguments(
     let Some(callee) = rewriter.adaptor.callee(ctx, &symbol)? else {
         return Ok(false);
     };
-    let signature = mojito_mir::mir::Signature::of(Some(&callee.declaration));
+    let signature = mojito_checked::declarations::Signature::of(Some(&callee.declaration));
     let block = func.body(ctx);
     let old = arguments(ctx, block);
     let entry_tys: Vec<Option<Ty>> = old

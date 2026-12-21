@@ -22,9 +22,11 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_mir::mir::{
-    ConstructionTypes, MirDeclarations, MirFunction, MirOp, MirWitness, Reg, RegisterTable,
-    construct_initializer, is_destroy_requirement,
+    ConstructionTypes, MirFunction, MirOp, MirWitness, Reg, RegisterTable, construct_initializer,
+    is_destroy_requirement,
 };
+
+use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
 use crate::export::{mir_ordered_ops, value_register};
@@ -126,7 +128,7 @@ pub fn construct_initializers<C: ConstructionTypes>(
     ctx: &mut Context,
     (name, instance): (&str, Ptr<Operation>),
     params: &ExportContext,
-    (types, declarations): (&C, &MirDeclarations),
+    (types, declarations): (&C, &Declarations),
     next: &mut u32,
 ) -> Result<bool> {
     let calls: Vec<CallParamOp> = mir_ordered_ops(ctx, instance)

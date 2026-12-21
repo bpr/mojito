@@ -15,6 +15,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use crate::mir::BodySignature;
 use crate::mir::Const;
 use crate::mir::MirParamArg;
 use crate::mir::visit::{
@@ -1208,7 +1209,7 @@ pub(super) mod tests {
             }],
             traits: Vec::new(),
             imported: None,
-            collectors: crate::mir::variadics::CollectorParams::default(),
+            collectors: mojito_checked::declarations::CollectorParams::default(),
         }
     }
 

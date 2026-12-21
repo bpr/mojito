@@ -135,7 +135,7 @@ pub fn program(function: MirFunction, mut callees: Vec<FunctionDeclaration>) -> 
     }
     let mut program = MirProgram {
         functions: vec![("f".into(), function)],
-        declarations: mojito_mir::mir::MirDeclarations::default(),
+        declarations: mojito_checked::declarations::Declarations::default(),
         invariant_errors: Vec::new(),
     };
     program.declarations.functions = callees;

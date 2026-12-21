@@ -1,5 +1,6 @@
 use mojito::Ty;
 use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
+use mojito::mir::BodySignature;
 use mojito::{Compiler, CompilerError, ValueCategory};
 
 /// The callable the check resolved each node of `checked` to, by the

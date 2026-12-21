@@ -98,15 +98,14 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::uniqued_any;
 use pliron::value::Value;
 
+use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
+use mojito_checked::declarations::{Signature as DeclaredSignature, entry_parameter_ty};
 use mojito_mir::mir::inline_cost::is_address;
 use mojito_mir::mir::splice::{
     CallerInstances, EntryBinding, caller_instances, entry_bindings, stored_ty,
 };
-use mojito_mir::mir::{
-    Const, FreshSplice, MirFunctionDeclaration, ParameterBinding, Signature as MirSignature,
-    SourcePoint, entry_parameter_ty, parameter_bindings_of,
-};
+use mojito_mir::mir::{Const, FreshSplice, ParameterBinding, SourcePoint, parameter_bindings_of};
 use mojito_types::types::{Ty, TyKind, erase_origins};
 use std::collections::HashMap;
 
@@ -209,7 +208,7 @@ pub fn inline_region(
 #[derive(Clone, Copy)]
 pub struct Instance<'d> {
     pub template: Ptr<Operation>,
-    pub declaration: &'d MirFunctionDeclaration,
+    pub declaration: &'d FunctionDeclaration,
 }
 
 /// Which inliner splices, and so what the splice binds
@@ -336,7 +335,7 @@ impl<'a> Splice<'a> {
             .iter()
             .map(|entry| export(*entry))
             .collect::<Result<Vec<Ty>>>()?;
-        let signature = MirSignature::of(Some(declaration));
+        let signature = DeclaredSignature::of(Some(declaration));
         let error = match error_slot {
             None => None,
             Some(slot) => {
@@ -364,7 +363,7 @@ impl<'a> Splice<'a> {
         // address).
         let (template_signature, template_tys) = match instance {
             Some(instance) => (
-                MirSignature::of(Some(&declared.declaration)),
+                DeclaredSignature::of(Some(&declared.declaration)),
                 arguments(ctx, region_block(ctx, instance.template, 0))
                     .into_iter()
                     .map(export)

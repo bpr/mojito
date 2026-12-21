@@ -24,8 +24,10 @@ use pliron::value::Value;
 
 use mojito_mir::mir::{
     ArgumentBinding, Callee, Const, ParameterContract, callable_contract, owned_convention,
-    owned_register, passes_receiver, receiver_value_ty,
+    owned_register, passes_receiver,
 };
+
+use mojito_checked::declarations::receiver_value_ty;
 use mojito_types::types::{Ty, TyKind};
 
 use super::facts::{Body, Reader};

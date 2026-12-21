@@ -42,11 +42,15 @@ CLI prints before a run's output or at compile time and an executable never
 prints), and `mojito-comptime` sits above the
 checker because it elaborates the program the check consumes. `mojito-dialect`
 sits directly above `mojito-mir` and may depend
-on `mojito-common`, `mojito-ast`, `mojito-types`, `mojito-checked`, and
-`mojito-mir` alone: it holds the Pliron
+on `mojito-common`, `mojito-ast`, `mojito-types`, `mojito-symbol`,
+`mojito-checked`, and `mojito-mir` alone: it holds the Pliron
 dialects shaped like upstream's `hlcf`, `kgen`, `lit`, and `pop`, and
 needs `pliron` but never LLVM, so the default build holds it
-([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). The root,
+([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). A program's
+declarations (`mojito_checked::declarations::Declarations`, MIR's
+`MirDeclarations`) sit in `mojito-checked`, below both, so the dialects
+read them without MIR; what the dialects still take from `mojito-mir`
+beyond the import and export is filed on the roadmap's `waist-w4a` track. The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
 `llvm` dialect, the one native lowering; `lower/` keeps only the pieces
@@ -273,8 +277,9 @@ import (every compilation that links the bundled library):
   byte, with its MIR declaration: a difference refuses the package, so no
   two copies diverge. A compilation's check decodes a residue and joins
   it with the lowered part (`DeclarationInterface::join`).
-- **The MIR declarations** are attached, never copied
-  (`mir::link::link_declarations`): the importer's `MirDeclarations` holds
+- **The declarations** are attached, never copied
+  (`mojito_checked::declarations::link_declarations`): the importer's
+  `Declarations` (MIR's `MirDeclarations`) holds
   its own declarations and an `ImportedDeclarations`, the shared
   `PackageDeclarations` (the declaration records' lowered parts), to
   which the importer adds nothing. `MirDeclarations::{function, structure,
@@ -424,7 +429,7 @@ import (every compilation that links the bundled library):
   (`CheckedProgram::overloads`: a shared `package::ProgramOverloads`, which
   asks the program's own sets and then the reached package declaration
   owning the name, `package::PackageScope`), and links the
-  package's MIR declarations (`mir::link`) before closing and verifying the
+  package's declarations (`declarations::link_declarations`) before closing and verifying the
   program's own functions. The check states conformance facts for the
   program's own structs and traits alone (`Checker::conformance_facts`),
   and answers no struct for a trait ahead of use: a package struct's
@@ -7129,12 +7134,14 @@ the count is derivable, as upstream's values are unnumbered.
 A `MirFunction` keeps no signature: its parameter types and
 conventions, its result, `returns_reference`, and its raising effect are
 its declaration's, as upstream's body reads its signature from its
-generator. Every reader asks `MirDeclarations::signature(name)` for a
-`mir::Signature` (`mir/signature.rs`), which types a regular parameter by
-the declaration, and the receiver and collectors, whose types the
-declaration does not spell per body, by their entry registers (a
-`!kgen.pointer` entry's pointee) or, before `lower-memory`, their slots,
-as upstream types its entry block arguments. A body no declaration
+generator. Every reader asks `Declarations::signature(name)` for a
+`Signature` (`mojito_checked::declarations`, below MIR and the dialects),
+which types a regular parameter by the declaration, and the receiver and
+collectors, whose types the declaration does not spell per body, by the
+body's entry (`Signature::param_ty_with`): a MIR body's entry registers (a
+`!kgen.pointer` entry's pointee) or, before `lower-memory`, its slots
+(`mir::BodySignature`, `mir/signature.rs`), and a function op's
+entry-block arguments, as upstream types its entry block arguments. A body no declaration
 declares is the module initializer's: it takes no parameters, returns
 `None`, and never raises. `mir::verify` refuses a declared body whose slot
 count is not its declaration's or whose receiver or collector its entry

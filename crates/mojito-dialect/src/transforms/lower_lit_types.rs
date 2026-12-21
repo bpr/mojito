@@ -74,9 +74,11 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_mir::mir::{
-    Const, MirDeclarations, MirPlace, ParameterBinding, addressed_operand, entry_parameter_ty,
-    parameter_bindings_of, place_holds_reference,
+    Const, MirPlace, ParameterBinding, addressed_operand, parameter_bindings_of,
+    place_holds_reference,
 };
+
+use mojito_checked::declarations::{Declarations, entry_parameter_ty};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
 
@@ -134,7 +136,7 @@ pub type Bindings = HashMap<String, Vec<ParameterBinding>>;
 pub fn lower_lit_types(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<Vec<String>> {
     let types = TrivialTypes::new(declarations.clone());
     let callees = Callees::default();
@@ -742,7 +744,7 @@ fn bind_slots(
 struct Walk<'w, 'a> {
     rewriter: &'w mut PatternRewriter<'a>,
     types: &'w TrivialTypes,
-    declarations: &'w MirDeclarations,
+    declarations: &'w Declarations,
     /// The body's symbol.
     symbol: &'w str,
     slots: &'w [Slot],

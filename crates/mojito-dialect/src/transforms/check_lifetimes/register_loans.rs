@@ -31,6 +31,7 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
+use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_mir::mir::loan_lattice::LoanGenerationState;
 use mojito_mir::mir::register_loan_lattice::{
     DropFactsState, DropLoanGeneration, RegisterLoanStep, RegisterUses, aliases_owned_storage,
@@ -38,9 +39,7 @@ use mojito_mir::mir::register_loan_lattice::{
     receiver_loads, tracked_pointer,
 };
 use mojito_mir::mir::value_set::ValueRef;
-use mojito_mir::mir::{
-    ArgumentBinding, Callee, MirDeclarations, ParameterContract, passes_receiver, receiver_value_ty,
-};
+use mojito_mir::mir::{ArgumentBinding, Callee, ParameterContract, passes_receiver};
 use mojito_types::types::{Ty, TyKind};
 
 use super::facts::{Body, VarId, place_step, through};
@@ -333,7 +332,7 @@ struct StepReader<'a> {
     ends: &'a RegisterEnds,
     values: &'a DropValues,
     loans: &'a LoanFacts,
-    declarations: &'a MirDeclarations,
+    declarations: &'a Declarations,
 }
 
 impl StepReader<'_> {

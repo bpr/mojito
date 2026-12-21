@@ -201,6 +201,16 @@ pub fn split_method_symbol(symbol: &str) -> Option<(&str, &str)> {
     separator.map(|index| (&symbol[..index], &symbol[index + 1..]))
 }
 
+/// The source name of the requirement the dispatch symbol `requirement`
+/// names: its method part without the overload suffix.
+pub fn requirement_method(requirement: &str) -> &str {
+    split_method_symbol(requirement)
+        .map_or(requirement, |(_, method)| method)
+        .split(OV_SEP)
+        .next()
+        .unwrap_or_default()
+}
+
 /// Deterministic MIR identity for a concrete generic instance. Origins have
 /// already been erased from `arguments` and therefore cannot split ABI identity.
 ///

@@ -54,6 +54,7 @@ pub mod unused_parameters;
 
 mod symbol_uses;
 
+use mojito_symbol::symbol::MODULE_INITIALIZER;
 use pliron::context::{Context, Ptr};
 use pliron::input_err;
 use pliron::irbuild::IRStatus;
@@ -61,8 +62,6 @@ use pliron::op::op_impls;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Guard, GuardedPass, NestedOpsPass, Pass, PassResult};
 use pliron::result::Result;
-
-use mojito_mir::mir::MODULE_INITIALIZER;
 
 use crate::kgen::ops::{FunctionLikeInterface, Signature};
 

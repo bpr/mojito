@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_mir::mir::BodySignature;
 use mojito_types::param_expr::{ParamError, ReflectQuery};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::FuncTy;

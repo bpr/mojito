@@ -10,6 +10,7 @@
 //! [`erase_unread`] applies the same erasures to a whole function, a view
 //! dropping nothing, as an inliner sweeps a caller after a splice.
 
+use mojito_ast::ast::InfixOp;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use pliron::context::{Context, Ptr};
@@ -40,11 +41,9 @@ use crate::pop::memory::{
 use crate::rewriter::{error_slots, nested_ops, remove_operands, remove_results};
 use crate::transforms::callees::Callees;
 use crate::transforms::trivial_types::TrivialTypes;
-use mojito_mir::mir::{
-    MirFunctionDeclaration, has_no_destructor, operator_method, passes_receiver,
-    removed_argument_operands, removed_call_operands,
-};
-
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::has_no_destructor;
+use mojito_mir::mir::{passes_receiver, removed_argument_operands, removed_call_operands};
 /// Erase from `function`, the function op `symbol` so declared, each op
 /// nothing reads that only computes its results, each allocation only
 /// stored to, and each `hlcf.if` or `hlcf.loop` result nothing reads, until
@@ -61,7 +60,7 @@ use mojito_mir::mir::{
 pub fn erase_unread(
     ctx: &mut Context,
     (symbol, function): (&str, Ptr<Operation>),
-    declaration: &MirFunctionDeclaration,
+    declaration: &FunctionDeclaration,
     (callees, types): (&Callees, &TrivialTypes),
     destroy_indexes: &HashSet<Ptr<Operation>>,
 ) -> Result<bool> {
@@ -174,7 +173,7 @@ pub struct Body<'b> {
     /// Every op of the body, each before those in its regions.
     pub ops: Vec<Ptr<Operation>>,
     pub symbol: &'b str,
-    pub declaration: &'b MirFunctionDeclaration,
+    pub declaration: &'b FunctionDeclaration,
     pub callees: &'b Callees,
     pub types: &'b TrivialTypes,
     /// The index constants a destroy reads: those an inliner's run minted
@@ -370,7 +369,7 @@ impl Body<'_> {
         } else if let Some(gap) =
             Operation::get_op::<OperatorCallOp>(op, ctx).and_then(|call| call.gap(ctx))
         {
-            let dunder = binary_operator(ctx, op).and_then(operator_method);
+            let dunder = binary_operator(ctx, op).and_then(InfixOp::operator_method);
             (dunder.map(|_| gap.resolved), 1)
         } else {
             return Ok(Vec::new());
@@ -399,7 +398,7 @@ impl Body<'_> {
         &self,
         target: &str,
         removed: &dyn Fn(&str) -> Option<&'r [u32]>,
-    ) -> Result<Option<(&'r [u32], &MirFunctionDeclaration)>> {
+    ) -> Result<Option<(&'r [u32], &FunctionDeclaration)>> {
         let Some(slots) = removed(target).filter(|slots| !slots.is_empty()) else {
             return Ok(None);
         };
@@ -614,7 +613,7 @@ impl SelfCall {
         ctx: &Context,
         op: Ptr<Operation>,
         symbol: &str,
-        declaration: &MirFunctionDeclaration,
+        declaration: &FunctionDeclaration,
     ) -> Option<Self> {
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             if call.callee(ctx)?.symbol != symbol {
@@ -645,7 +644,11 @@ impl SelfCall {
             });
         }
         let gap = Operation::get_op::<OperatorCallOp>(op, ctx)?.gap(ctx)?;
-        if gap.resolved != symbol || binary_operator(ctx, op).and_then(operator_method).is_none() {
+        if gap.resolved != symbol
+            || binary_operator(ctx, op)
+                .and_then(InfixOp::operator_method)
+                .is_none()
+        {
             return None;
         }
         let operation = op.deref(ctx);

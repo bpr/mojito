@@ -38,6 +38,7 @@
 //! (`mojito.body`) gains a record for each function it calls once
 //! something is spliced into it.
 
+use mojito_symbol::symbol::MODULE_INITIALIZER;
 use std::collections::{HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
@@ -54,9 +55,9 @@ use pliron::result::Result;
 
 use mojito_checked::declaration::InlineLevel;
 use mojito_common::timing;
+use mojito_mir::mir::Const;
 use mojito_mir::mir::call_graph::{BottomUp, bottom_up};
 use mojito_mir::mir::inline_cost::{OPTIMIZING_LEVEL, automatic_inline_threshold};
-use mojito_mir::mir::{Const, MODULE_INITIALIZER};
 
 use super::callees::Callees;
 use super::canonicalize::CanonicalizePass;

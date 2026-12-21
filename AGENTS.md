@@ -69,7 +69,8 @@ mojito-common      token/literal/error vocabulary (no mojito deps)
 mojito-ast         AST + structural call binding (call.rs) + lang-item table
 mojito-types       Ty lattice + pure coercion/contract predicates, origins, ct
 mojito-symbol      callable identity / overload + specialization mangling
-mojito-checked     the CheckedProgram semantic handoff
+mojito-checked     the CheckedProgram semantic handoff + the program's
+                   declarations (below MIR and the dialects)
 mojito-lexer       tokenization
 mojito-parser      parsing
 mojito-module      linking + bundled stdlib root

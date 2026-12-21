@@ -48,6 +48,7 @@
 //! declaration enclosing it, reads the binders of its scope its own
 //! analysis kept, and all of them when that is not at hand.
 
+use crate::mir::has_no_destructor;
 use crate::mir::struct_reads::{LayoutReads, StructReads};
 use crate::mir::verify::{
     instruction_operand_regs, instruction_places_mut, instruction_result_regs,
@@ -512,7 +513,7 @@ pub fn recursive_call<'i>(
             a,
             resolved: Some(target),
             ..
-        } if target == name && crate::mir::operator_method(*op).is_some() => Some(RecursiveCall {
+        } if target == name && op.operator_method().is_some() => Some(RecursiveCall {
             decls: &[],
             arguments: &[],
             instantiated: &[],
@@ -632,29 +633,6 @@ pub fn has_parameters(
             mojito_symbol::symbol::owns_binder(&declaration.lowered_name, &decl.id().owner)
         })
         || !method_owner_params(&declaration.lowered_name, declarations).is_empty()
-}
-
-/// A compiler-known scalar or KGEN value, whose drop runs no code: a
-/// `!kgen.string` is a borrowed descriptor of static text, and a
-/// `!kgen.generator` holds nothing.
-pub fn has_no_destructor(ty: &Ty) -> bool {
-    ty.is_simd()
-        || ty.is_bool()
-        || ty.is_string_literal()
-        || ty.is_numeric_literal()
-        || matches!(
-            ty.kind(),
-            TyKind::None
-                | TyKind::Never
-                | TyKind::Index
-                | TyKind::I1
-                | TyKind::Ui8
-                | TyKind::KgenDtype
-                | TyKind::KgenString
-                | TyKind::KgenSimd { .. }
-                | TyKind::KgenAddressSimd { .. }
-                | TyKind::Generator(_)
-        )
 }
 
 /// `function`, the body of `name`, with every call dropping the arguments of the callee's

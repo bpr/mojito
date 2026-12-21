@@ -8,6 +8,7 @@
 use super::scope::Family;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use crate::mir::BodySignature;
 use crate::mir::text::instruction_mnemonic;
 use crate::mir::visit::{
     ParamArgSite, ParamDeclSite, TySite, TypeVisitor, walk_instruction, walk_place,

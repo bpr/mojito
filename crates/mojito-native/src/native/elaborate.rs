@@ -32,8 +32,8 @@
 //! A callee's receiver type is read from its MIR template's entry slot
 //! when its call holds none (the shared `receiver_pattern`): each generator
 //! is imported from that template, so the fact is the generator's
-//! entry-block argument, read where it was made until R3276 (W4.1) moves
-//! what the dialects need of MIR below both crates.
+//! entry-block argument, read where it was made while the shared
+//! specializer reads MIR bodies (R3389).
 //!
 //! An instance binding parameters is cloned like any other, then each
 //! parameter use on the cloned ops is closed under its bindings by the
@@ -3368,7 +3368,7 @@ fn undecodable_declarations(program: &MirProgram) -> Option<MonoError> {
         .declarations
         .imported
         .as_ref()
-        .map_or_default(mojito_mir::mir::link::ImportedDeclarations::failures);
+        .map_or_default(mojito_checked::declarations::ImportedDeclarations::failures);
     (!failures.is_empty()).then(|| MonoError {
         kind: MonoErrorKind::Decode,
         function: None,

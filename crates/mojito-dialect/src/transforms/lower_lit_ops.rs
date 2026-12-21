@@ -45,10 +45,11 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
+use mojito_checked::declarations::Declarations;
 use mojito_common::timing;
 use mojito_mir::mir::{
-    Const, ConsumeJudge, DestroyLowering, MirDeclarations, TruthLowering, destroy_lowering,
-    destroy_witness, truth_lowering, untracked_reference_ty, zero_literal,
+    Const, ConsumeJudge, DestroyLowering, TruthLowering, destroy_lowering, destroy_witness,
+    truth_lowering, untracked_reference_ty, zero_literal,
 };
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::{Ty, TyKind, kgen_simd_ty};
@@ -94,7 +95,7 @@ use crate::types::import_type;
 pub fn lower_lit_ops(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<Vec<String>> {
     let types = TrivialTypes::new(declarations.clone());
     let callees = Callees::default();
@@ -514,7 +515,7 @@ fn is_zero_index(ctx: &Context, types: &TrivialTypes, index: Value) -> Result<bo
 /// `destroy_witness_call`, upstream's destructor call through the bound.
 fn destroy_witness_call(
     ctx: &mut Context,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     reference: Value,
     element: &Ty,
     result: Value,

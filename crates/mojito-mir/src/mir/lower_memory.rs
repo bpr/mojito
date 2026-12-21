@@ -29,6 +29,7 @@
 //! cannot address becomes an `unsupported` op, which traps only when
 //! reached.
 
+use crate::mir::BodySignature;
 use crate::mir::{
     ConcreteMir, Const, ErrorSlot, FuncRef, LoweredMir, MirBlock, MirDeclarations, MirFunction,
     MirInstr, MirLoc, MirOp, MirPlace, MirProgram, OperandAddresses, ParameterBinding, Proj, Reg,

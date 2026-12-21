@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3386**.
+Next free ID: **R3391**.
 
 ## Ordered Work
 
@@ -1253,39 +1253,106 @@ track.
 Track: `waist-w4a`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, its first half: the
-dialects stop depending on MIR, and statements, control flow, assignments,
+dialects stop depending on MIR (R3386, R3387, R3390), and statements,
+control flow, assignments,
 expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3276 The dialects depend on MIR, so the lowering of the checked
-  program cannot build them without it**
+- [ ] **R3386 The dialects' ops carry MIR's value types, so the dialects
+  cannot be built without MIR**
 
-  Slice W4.1 of `docs/pliron-backend-pivot-plan.md`.
-  - `crates/mojito-dialect` depends on `crates/mojito-mir` for its
-    declarations, its lang items, and its verifier's facts. Move what it
-    needs below both, `MirDeclarations` first.
-  - `native::elaborate` reads a callee's receiver type from its MIR
-    template's entry slot, through `mono`'s `receiver_pattern`, though the
-    generator imported from that template holds it as its entry-block
-    argument. Read it from the generator once its facts sit below both
-    crates.
-  - This entry opens its stage. Check R3277 (W4.2) to R3287 (W4.12) against
-    the tree W3 left, and correct their entries first.
-  - Done when `mojito-dialect` needs `mojito-mir` for its import and export
-    alone.
-  - Depends on R3275 (W3.12).
+  The rest of slice W4.1 of `docs/pliron-backend-pivot-plan.md`. R3276
+  moved the program's declarations below both crates
+  (`mojito_checked::declarations`), but the ops' attributes still hold
+  MIR's IR values, and their effects come from MIR's table.
+  - Move each below `mojito-mir` and `mojito-dialect`, as the declarations
+    moved, MIR re-exporting it until R3286 (W4.11). A crate of its own
+    between `mojito-checked` and `mojito-mir` takes them if no existing
+    crate fits; it joins the crate list in `AGENTS.md`.
+  - Probe: constants and calls in `crates/mojito-mir/src/mir/ir.rs`:
+    `Const`, `FuncRef`, `MirParamArg`, `MirWitness`, `MirRefinedBound`,
+    `MirResultAdapter`, `MirIntrinsicSubscript`, `Raises`, `ErrorSlot`.
+  - Probe: places and ownership: `MirPlace`, `Proj`, `OwnedStep`,
+    `UseMode`, `MirLoan`, `MirInteriorOrigin`, `MirClosureCapture`,
+    `MirCaptureAccess`, `TryLabel`, `LoopLabel`.
+  - Probe: locations: `SourcePoint`, `MirLoc`, `InlinedAt`, `SpanTable`,
+    `unlocated`, `inline_frames`, `resolve_source_locations`.
+  - Probe: effects: `core::{Effects, EffectRule, core_op, effects,
+    var_use_effects}` (`mir/core.rs`), which the ops'
+    `MemoryEffectsInterface` answers from.
+  - Done when no file under `crates/mojito-dialect/src` but the import,
+    the export, and their tests names one of them through `mojito_mir`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3387 The ownership rules the dialects' passes share with MIR sit
+  in `mojito-mir`**
+
+  Each port of a lifetime pass to the dialects kept MIR's rule as the one
+  copy both read, so the rules stay in `mojito-mir`, where the dialects
+  must not reach.
+  - Move each module below both crates, beside R3386's vocabulary, MIR
+    re-exporting it until R3286 (W4.11).
+  - Probe: `destructor_rules`, `move_lattice`, `loan_lattice`,
+    `register_loan_lattice`, `interior_lattice`, `value_set`, and
+    `pack_deaths`.
+  - Probe: the drop and copy helpers of `pointer_consumes`
+    (`ConsumeJudge`, `destroy_lowering`, `destroy_witness`,
+    `is_destroy_requirement`, `is_destroy_witness`,
+    `untracked_reference_ty`), `constructor_calls`
+    (`use_constructor_member`), `lifecycle_rules`
+    (`constructor_call_arguments`, `forwards_trivially`, `LifecycleSite`),
+    `deinit_receivers` (`consumed_place_handle`), `register_ends`
+    (`callable_contract`, `Callee`, `ArgumentBinding`,
+    `ParameterContract`, `owned_convention`, `owned_register`), and
+    `copies` (`relocated_types`).
+  - A rule written over `MirFunction` or `MirInstr` is R3388's.
+  - Done when the dialects reach none of these through `mojito_mir`.
+  - Depends on R3386.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3390 The call, inlining, and folding rules the dialects' passes
+  share with MIR sit in `mojito-mir`**
+
+  As R3387, for the rules of calls, the inliners, instantiation, and the
+  folds.
+  - Move each below both crates, beside R3386's vocabulary, MIR
+    re-exporting it until R3286 (W4.11).
+  - Probe: `inline_cost`, `splice`, `aggregate_parts`, `instantiation`,
+    `fold`, `read_only_memory`, `struct_reads` (`StructReads`,
+    `LIFECYCLE_MEMBERS`), `type_construction`, `scalar_truth`,
+    `pack_spreads`, `variadics`, and `symbol_liveness`.
+  - Probe: the call helpers of `call_addresses`
+    (`parameter_bindings_of`, `call_operand_parameters`,
+    `owned_operand_positions`, `by_address_parameter`, `passes_receiver`,
+    and the rest the dialects name), `method_calls`, `bound_calls`,
+    `param_uses`, and `unused_args`, and `lower_memory`'s
+    (`entry_rebinding`, `field_index`, `index_constant`,
+    `projections_agree`, `spreads_open_pack`).
+  - Probe: the verifier's type facts the ops' verifiers ask:
+    `verify::{types_compatible, accessible_as, rebound_types,
+    atomic_holds, is_untranslatable, integer_constant,
+    llvm_index_finding}`.
+  - A rule written over `MirFunction` or `MirInstr` is R3388's.
+  - Done when the dialects reach none of these through `mojito_mir`.
+  - Depends on R3387.
   - Model: Opus, Not Planned.
 
 - [ ] **R3277 Statements and structured control flow lower to MIR, and their
   ops are imported from it**
 
   Slice W4.2 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `lower_stmt.rs`'s dispatchers, branches, loops, and
-    returns, and `try_finally.rs` in `crates/mojito-mir/src/mir`, built
-    straight from the checked nodes as `lit`, `hlcf`, `kgen`, and `pop` ops.
+  - Counterpart of `lower_stmt.rs`'s dispatchers, branches, loops, and returns,
+    and `try_finally.rs` in `crates/mojito-mir/src/mir`, built straight from
+    the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
+    `kgen`, `pop`, and the `mojito` gap ops).
   - A construct not lowered yet is refused by name, and the program takes
     the import.
+  - The lowering builds ops through the import's builders and the
+    declarations below both crates (`mojito_checked::declarations`, since
+    R3276), never through a MIR instruction, so it adds nothing to
+    R3386, R3387, R3390, and R3388.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3276 (W4.1).
   - Model: Fable, Planned.
@@ -1296,7 +1363,8 @@ into two tracks so each loop run lands in a day.
   Slice W4.3 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of the rest of `lower_stmt.rs`, `write_back.rs`, and
     `subscript_calls.rs` in `crates/mojito-mir/src/mir`, built straight from
-    the checked nodes as `lit`, `hlcf`, `kgen`, and `pop` ops.
+    the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
+    `kgen`, `pop`, and the `mojito` gap ops).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3277 (W4.2).
   - Model: Fable, Planned.
@@ -1307,7 +1375,8 @@ into two tracks so each loop run lands in a day.
   Slice W4.4 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `lower_expr/entry.rs`, `lower_expr/expr.rs`, and
     `lower_expr/ctrl.rs` in `crates/mojito-mir/src/mir`, built straight from
-    the checked nodes as `lit`, `hlcf`, `kgen`, and `pop` ops.
+    the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
+    `kgen`, `pop`, and the `mojito` gap ops).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3278 (W4.3).
   - Model: Fable, Planned.
@@ -1318,8 +1387,9 @@ into two tracks so each loop run lands in a day.
   Slice W4.5 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `expr_access.rs`, `mlir_op.rs`, `variant_op.rs`, and
     `address_op.rs` under `lower_expr/`, and `type_construction.rs` in
-    `crates/mojito-mir/src/mir`, built straight from the checked nodes as
-    `lit`, `hlcf`, `kgen`, and `pop` ops.
+    `crates/mojito-mir/src/mir`, built straight from the checked nodes as the
+    ops the import makes of it (`lit`, `hlcf`, `kgen`, `pop`, and the `mojito`
+    gap ops).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3279 (W4.4).
   - Model: Fable, Planned.
@@ -1328,10 +1398,10 @@ into two tracks so each loop run lands in a day.
   it**
 
   Slice W4.6 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `calls.rs`, `lower_expr/calls.rs`,
-    `lower_expr/expr_call.rs`, and `call_results.rs` in
-    `crates/mojito-mir/src/mir`, built straight from the checked nodes as
-    `lit`, `hlcf`, `kgen`, and `pop` ops.
+  - Counterpart of `calls.rs`, `lower_expr/calls.rs`, `lower_expr/expr_call.rs`,
+    and `call_results.rs` in `crates/mojito-mir/src/mir`, built straight from
+    the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
+    `kgen`, `pop`, and the `mojito` gap ops).
   - `crates/mojito-ast/src/call.rs` keeps owning how a call binds.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3280 (W4.5).
@@ -1351,8 +1421,9 @@ ops. The `waist` track's intro holds the stage's rules.
 
   Slice W4.7 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `method_calls.rs`, `bound_calls.rs`, `variadics.rs`, and
-    `lower_expr/expr_method.rs` in `crates/mojito-mir/src/mir`, built
-    straight from the checked nodes as `lit`, `hlcf`, `kgen`, and `pop` ops.
+    `lower_expr/expr_method.rs` in `crates/mojito-mir/src/mir`, built straight
+    from the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
+    `kgen`, `pop`, and the `mojito` gap ops).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3281 (W4.6).
   - Model: Fable, Planned.
@@ -1362,7 +1433,8 @@ ops. The `waist` track's intro holds the stage's rules.
 
   Slice W4.8 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `call_defaults.rs` in `crates/mojito-mir/src/mir`, built
-    straight from the checked nodes as `lit`, `hlcf`, `kgen`, and `pop` ops.
+    straight from the checked nodes as the ops the import makes of it (`lit`,
+    `hlcf`, `kgen`, `pop`, and the `mojito` gap ops).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3282 (W4.7).
   - Model: Fable, Planned.
@@ -1372,8 +1444,9 @@ ops. The `waist` track's intro holds the stage's rules.
 
   Slice W4.9 of `docs/pliron-backend-pivot-plan.md`.
   - Counterpart of `nested.rs` and `callable_values.rs` in
-    `crates/mojito-mir/src/mir`, built straight from the checked nodes as
-    `lit`, `hlcf`, `kgen`, and `pop` ops.
+    `crates/mojito-mir/src/mir`, built straight from the checked nodes as the
+    ops the import makes of it (`lit`, `hlcf`, `kgen`, `pop`, and the `mojito`
+    gap ops).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3283 (W4.8).
   - Model: Fable, Planned.
@@ -1391,6 +1464,55 @@ ops. The `waist` track's intro holds the stage's rules.
   - Depends on R3284 (W4.9).
   - Model: Fable, Planned.
 
+- [ ] **R3388 Passes on the dialects compute rules by exporting ops to MIR
+  instructions**
+
+  A pass that reads its own IR, as upstream's do, needs no MIR. Some ports
+  to the dialects instead rebuild an op as a MIR instruction or a body
+  fragment, run MIR's function over it, and import the answer.
+  - Probe: `transforms/instantiation.rs` (`remake` and
+    `fold_parameter_constants` build a `MirFunction` fragment for
+    `mojito_mir::mir::instantiation`'s folds).
+  - Probe: `transforms/initializers.rs` (`construct_initializer` over a
+    `MirFunction` fragment).
+  - Probe: `transforms/unused_parameters.rs` and
+    `transforms/remove_unused_params.rs` (`Rewritten`'s `MirInstr`,
+    `ParameterReads`, `without_removed_arguments`, and a package clone
+    seeded from a `MirFunction`).
+  - Probe: `transforms/inline_parametric.rs` (`MirInstr::Call` and
+    `MethodCall` read back), `transforms/inline_cost.rs`
+    (`MirInstr::ComptimeAssert`, `FreshSplice`), and
+    `transforms/callees.rs` (staged MIR bodies, `FreshSplice`).
+  - Rewrite each rule over the ops.
+  - The program seams that import and export (`pre_elaboration`,
+    `artifact_passes`, `check_lifetimes::check_program`, `print`,
+    `measure`, `inventory`) are not this entry's: R3286 deletes them.
+  - Done when no pass under `crates/mojito-dialect/src/transforms` builds
+    or reads a MIR instruction.
+  - Depends on R3390.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3389 The elaborator's specializer reads MIR bodies, where
+  upstream's elaborator reads the generators it clones**
+
+  `native::mono::Specializer` holds the `MirProgram` the generators were
+  imported from (`mono::bodies::Bodies`), so the elaborator needs MIR
+  though it clones `kgen.generator` ops.
+  - Probe: `Specializer::receiver_pattern` (`mono/infer.rs`) reads a
+    callee's receiver type from its MIR template's entry slot
+    (`body_slot_ty`), though the generator imported from that template
+    holds it as its entry-block argument. Read it through
+    `Signature::param_ty_with` over the generator's entry block, now that
+    `Signature` sits below both crates (R3276).
+  - Probe: the other body reads of `mono/specializer.rs`
+    (`demand_entry`, a callee's existence, a nested generator, a
+    `_REMOVED_ARG` clone, `family`), `mono/instances.rs`,
+    `mono/indirect.rs`, `mono/substitute.rs`, and `mono/seam.rs`.
+  - Done when `Specializer::new` takes the generator module and the
+    program's `Declarations`, and no MIR body.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3286 MIR has no user left but the import**
 
   Slice W4.11 of `docs/pliron-backend-pivot-plan.md`.
@@ -1405,8 +1527,10 @@ ops. The `waist` track's intro holds the stage's rules.
     each import the program, where upstream's `CheckLifetimes` checks and
     then inserts destructors in one pass over one module. With no import,
     run both on the one module the lowering builds.
+  - MIR's re-exports of what moved below it (`MirDeclarations`,
+    `Signature`, `BodySignature`) go with it.
   - Done when the compiler builds no MIR and no import of any kind remains.
-  - Depends on R3285 (W4.10).
+  - Depends on R3285 (W4.10), R3388, R3389.
   - Model: Opus, Not Planned.
 
 - [ ] **R3287 The checked program is tables of Rust values, where upstream's

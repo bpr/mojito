@@ -1085,7 +1085,7 @@ mod tests {
         package: &crate::mir::text::package::Package,
     ) -> Result<(), crate::native::mono::MonoError> {
         let mut mir = compiled.elaborated_mir().clone();
-        crate::mir::link::link_declarations(&mut mir.declarations, &package.declarations);
+        crate::declarations::link_declarations(&mut mir.declarations, &package.declarations);
         elaborate_importing(&mir, &package.bodies)
     }
 

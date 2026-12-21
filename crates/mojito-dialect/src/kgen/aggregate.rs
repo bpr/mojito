@@ -38,9 +38,9 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::InfixOp;
+use mojito_checked::declarations::ImportedDeclarations;
+use mojito_checked::declarations::struct_instance_in;
 use mojito_mir::mir::fold as rules;
-use mojito_mir::mir::link::ImportedDeclarations;
-use mojito_mir::mir::struct_instance_in;
 use mojito_mir::mir::verify::types_compatible;
 use mojito_types::types::{
     Ty, TyKind, has_host_scalar_value, list_spread, literal_struct_elements, pack_spread,
@@ -566,7 +566,7 @@ pub(crate) fn index_value(
 /// (`types_compatible`). The declaration is a closed instance's own or
 /// else its template's ([`struct_instance_in`]): a `lit.struct_decl` of
 /// the module, or else a struct of the `package` it links, read as MIR's
-/// verifier reads it through `MirDeclarations::imported`.
+/// verifier reads it through `Declarations::imported`.
 pub fn verify_struct_creations(
     ctx: &Context,
     module: ModuleOp,

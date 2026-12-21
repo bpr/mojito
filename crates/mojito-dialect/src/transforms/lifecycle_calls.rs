@@ -42,7 +42,9 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::{Const, MirDeclarations, addressed_operand, is_destroy_requirement};
+use mojito_mir::mir::{Const, addressed_operand, is_destroy_requirement};
+
+use mojito_checked::declarations::Declarations;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, TyKind, is_symbolic, lit_lowered_type};
 
@@ -502,7 +504,7 @@ pub fn forward(ctx: &mut Context, op: Ptr<Operation>) {
 /// When no declaration declares `symbol`, or an argument does not import.
 pub(crate) fn lifecycle_member(
     ctx: &Context,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     symbol: &str,
     arguments: &[TyArg],
 ) -> Result<FuncSymbolAttr> {

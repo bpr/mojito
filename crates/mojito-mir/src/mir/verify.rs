@@ -55,7 +55,7 @@ pub fn verify(program: &MirProgram) -> Vec<String> {
             .declarations
             .imported
             .iter()
-            .flat_map(super::link::ImportedDeclarations::failures),
+            .flat_map(mojito_checked::declarations::ImportedDeclarations::failures),
     );
     errors
 }

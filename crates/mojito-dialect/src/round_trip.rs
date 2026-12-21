@@ -22,7 +22,7 @@ use pliron::op::Op;
 use pliron::operation::{Operation, verify_operation};
 use pliron::printable::Printable;
 
-use mojito_mir::mir::link::ImportedDeclarations;
+use mojito_checked::declarations::ImportedDeclarations;
 use mojito_mir::mir::text::disassemble;
 use mojito_mir::mir::{LoweredMir, MirProgram};
 use mojito_types::param_expr::ParamContext;
@@ -350,7 +350,7 @@ mod tests {
         g.inline = InlineLevel::Always;
         let mut program = MirProgram {
             functions: vec![("f".into(), function)],
-            declarations: mojito_mir::mir::MirDeclarations::default(),
+            declarations: mojito_checked::declarations::Declarations::default(),
             invariant_errors: Vec::new(),
         };
         let mut h = declaration("h", &[]);

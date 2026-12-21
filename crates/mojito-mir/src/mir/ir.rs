@@ -22,21 +22,6 @@ pub(super) const fn is_owned(c: &Option<ArgConvention>) -> bool {
     matches!(c, Some(ArgConvention::Var))
 }
 
-/// Whether an argument convention is `deinit` — the destructor/move-source
-/// convention (`__deinit__(deinit self)`, `__moveinit__(out self, deinit other)`).
-/// The callee is responsible for tearing the value down, but as a *consume*:
-/// its fields die by their own drops while its whole-value `__deinit__` is
-/// skipped (its resources moved into the receiver), so drop elaboration ends
-/// such a parameter with `ConsumeVar` rather than `DropVar`.
-#[allow(
-    clippy::ref_option,
-    clippy::trivially_copy_pass_by_ref,
-    reason = "TODO: take Option<&T>; TODO: take by value and update the call sites"
-)]
-pub(super) const fn is_deinit(c: &Option<ArgConvention>) -> bool {
-    matches!(c, Some(ArgConvention::Deinit))
-}
-
 /// A fresh register of `function`, of type `ty`, located at `span` when it
 /// has a location.
 pub fn fresh_register(function: &mut MirFunction, ty: Ty, span: Option<&SourceSpan>) -> Reg {
@@ -371,14 +356,6 @@ pub fn instruction_param_args_mut(instruction: &mut MirInstr) -> Vec<&mut MirPar
         MirInstr::MultiSet { call, .. } => call.param_arg_regs.iter_mut().collect(),
         _ => Vec::new(),
     }
-}
-
-/// The method a binary operator `op` on a nominal left operand calls, its
-/// left operand the receiver; `in` and `not in`, which dispatch on the
-/// right operand, call none.
-pub fn operator_method(op: InfixOp) -> Option<&'static str> {
-    op.dunder()
-        .filter(|_| !matches!(op, InfixOp::In | InfixOp::NotIn))
 }
 
 /// The call of the operator method `method` on `recv` that a nominal
@@ -3293,20 +3270,10 @@ pub struct MirWitness {
 }
 
 impl MirWitness {
-    /// The requirement's source name ([`requirement_method`]).
+    /// The requirement's source name ([`mojito_symbol::symbol::requirement_method`]).
     pub fn method(&self) -> &str {
-        requirement_method(&self.requirement)
+        mojito_symbol::symbol::requirement_method(&self.requirement)
     }
-}
-
-/// The source name of the requirement the dispatch symbol `requirement`
-/// names: its method part without the overload suffix.
-pub fn requirement_method(requirement: &str) -> &str {
-    mojito_symbol::symbol::split_method_symbol(requirement)
-        .map_or(requirement, |(_, method)| method)
-        .split(mojito_symbol::symbol::OV_SEP)
-        .next()
-        .unwrap_or_default()
 }
 
 /// The adaptation a [`MirInstr::MethodCall`] applies to its concrete result.

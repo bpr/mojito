@@ -44,8 +44,8 @@ use crate::transforms::callees::Callees;
 use crate::transforms::forward_view::Body;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::export_type;
-use mojito_mir::mir::{argument_candidates, entry_parameter_ty};
-
+use mojito_checked::declarations::entry_parameter_ty;
+use mojito_mir::mir::argument_candidates;
 /// The parameter slots of the `kgen.generator` or `kgen.func` `op` that
 /// nothing in its body uses, ascending: the arguments upstream's
 /// `RemoveUnusedParams` removes from the generator a direct call names.

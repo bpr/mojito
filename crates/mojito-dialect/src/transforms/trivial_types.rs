@@ -5,7 +5,7 @@
 //! value and keeps any other in memory, so its passes merge, fold, and
 //! forward any result they meet. MIR holds a value of any type in a
 //! register, so a pass here asks whether a result's type is one of those
-//! (`MirDeclarations::copy_is_identity`).
+//! (`Declarations::copy_is_identity`).
 
 use std::cell::RefCell;
 
@@ -18,7 +18,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::utils::table::HMap;
 
-use mojito_mir::mir::MirDeclarations;
+use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
 use crate::export::export_type_declarations;
@@ -31,14 +31,14 @@ use crate::types::{ExportContext, export_type};
 /// loaded it ([`linked_package`]): a generator's module declares none of
 /// its package's structs.
 pub struct TrivialTypes {
-    declarations: MirDeclarations,
+    declarations: Declarations,
     params: ExportContext,
     answers: RefCell<HMap<TypeHandle, bool>>,
 }
 
 impl TrivialTypes {
     /// The answers `declarations` give, read outside a module's analysis.
-    pub fn new(declarations: MirDeclarations) -> Self {
+    pub fn new(declarations: Declarations) -> Self {
         Self {
             declarations,
             params: ExportContext::default(),
@@ -47,7 +47,7 @@ impl TrivialTypes {
     }
 
     /// The module's struct and trait declarations.
-    pub const fn declarations(&self) -> &MirDeclarations {
+    pub const fn declarations(&self) -> &Declarations {
         &self.declarations
     }
 
@@ -62,7 +62,7 @@ impl TrivialTypes {
     }
 
     /// Whether a copy of a value of `ty` is the value itself: a
-    /// register-passable trivial value ([`MirDeclarations::copy_is_identity`]).
+    /// register-passable trivial value ([`Declarations::copy_is_identity`]).
     pub fn copy_is_identity(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
         if let Some(answer) = self.answers.borrow().get(&ty) {
             return Ok(*answer);
@@ -87,7 +87,7 @@ impl Analysis for TrivialTypes {
             );
         };
         let params = ExportContext::default();
-        let declarations = MirDeclarations {
+        let declarations = Declarations {
             imported: linked_package(ctx, module, &|_| None)?,
             ..export_type_declarations(ctx, &params, module)?
         };

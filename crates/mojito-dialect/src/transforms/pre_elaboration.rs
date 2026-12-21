@@ -37,10 +37,6 @@ use pliron::pass::{AnalysisManager, Pass};
 use pliron::printable::Printable;
 use pliron::result::Result;
 
-use mojito_mir::mir::call_graph::followed_callees;
-use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
-use mojito_mir::mir::{MirDeclarations, MirFunction, MirProgram, has_parameters, trim_registers};
-
 use super::callees::{PackageSeam, SeamCaller};
 use super::eliminate_dead_symbols::{self, EliminateDeadSymbolsPass};
 use super::inline_parametric::{self, inline_parametric};
@@ -53,6 +49,10 @@ use crate::kgen::module::linked_package;
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::location::Locate;
 use crate::types::ExportContext;
+use mojito_checked::declarations::Declarations;
+use mojito_mir::mir::call_graph::followed_callees;
+use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
+use mojito_mir::mir::{MirFunction, MirProgram, has_parameters, trim_registers};
 
 /// One pass of [`PIPELINE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +130,7 @@ pub struct PipelineInputs<'a> {
 #[derive(Clone, Copy)]
 pub struct PackageInputs<'a> {
     pub bodies: &'a PackageBodies,
-    pub successors: &'a dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
+    pub successors: &'a dyn Fn(&str, &MirFunction, &Declarations) -> Vec<String>,
     /// Where a package body's sites are placed ([`PackageSeam::locate`]).
     pub locate: Locate<'a>,
 }
@@ -153,7 +153,7 @@ pub struct PackageInputs<'a> {
 pub fn package_successors(
     caller: &str,
     function: &MirFunction,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Vec<String> {
     let ctx = &mut Context::new();
     let lowered = crate::register(ctx)
@@ -194,7 +194,7 @@ pub fn package_successors(
 /// naming the stage, and the body is left as it came.
 pub fn finish_package_body(
     (name, function): (&str, MirFunction),
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     package: PackageInputs<'_>,
     from: usize,
     findings: &mut Vec<String>,
@@ -229,7 +229,7 @@ pub fn finish_package_body(
 /// as it came.
 pub fn lower_package_body(
     (name, function): (&str, MirFunction),
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     locate: Locate<'_>,
     findings: &mut Vec<String>,
 ) -> FinishedPipeline {
@@ -287,7 +287,7 @@ pub fn lower_package_body(
 pub fn lower_lit_pipeline(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<Vec<String>> {
     {
         let _drops = mojito_common::timing::span("drops.elaborate");
@@ -313,7 +313,7 @@ pub fn lower_lit_pipeline(
 pub fn lower_lit_module(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<Vec<String>> {
     {
         let _lower = mojito_common::timing::span("lower-lit");
@@ -424,7 +424,7 @@ pub fn run_pipeline(
 fn lit_lowered_body(
     ctx: &mut Context,
     (name, function): (&str, &MirFunction),
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     locate: Locate<'_>,
 ) -> Result<std::result::Result<ModuleOp, String>> {
     let mut input = function.clone();
@@ -454,7 +454,7 @@ enum Finish {
 fn finish(
     ctx: &mut Context,
     (name, function): (&str, &MirFunction),
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     (package, from): (PackageInputs<'_>, usize),
 ) -> Result<Finish> {
     let (mut stages, mut removals) = (Vec::new(), Vec::new());
@@ -571,7 +571,7 @@ fn finish(
 fn exported(
     ctx: &Context,
     module: ModuleOp,
-    (name, declarations): (&str, &MirDeclarations),
+    (name, declarations): (&str, &Declarations),
 ) -> Result<MirFunction> {
     let imported = declarations.imported.clone();
     let program = export_program(ctx, &ExportContext::default(), module, &|_| {

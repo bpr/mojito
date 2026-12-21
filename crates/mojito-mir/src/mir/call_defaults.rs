@@ -2294,9 +2294,7 @@ impl Site {
                             bound,
                             spread: *spread,
                             receiver: None,
-                            self_type: Some(
-                                crate::mir::call_addresses::receiver_value_ty(receiver).clone(),
-                            ),
+                            self_type: Some(crate::mir::receiver_value_ty(receiver).clone()),
                         },
                         resolved,
                     ));
@@ -2305,7 +2303,7 @@ impl Site {
                     callee,
                     // An addressed receiver is a reference to the
                     // value whose type binds the callee's parameters.
-                    Some(crate::mir::call_addresses::receiver_value_ty(receiver).clone()),
+                    Some(crate::mir::receiver_value_ty(receiver).clone()),
                     (instantiated_args, &param_arg_regs[..]),
                     args,
                     kwargs,
@@ -2737,7 +2735,7 @@ fn bindings_of(
         bound.extend(owner.param_decls.iter().map(|decl| {
             (
                 decl.clone(),
-                TyArg::Ty(crate::mir::call_addresses::receiver_value_ty(receiver).clone()),
+                TyArg::Ty(crate::mir::receiver_value_ty(receiver).clone()),
             )
         }));
     }
@@ -2753,7 +2751,7 @@ fn requirement_self_bindings(
     receiver: &Ty,
     declarations: &MirDeclarations,
 ) -> Vec<(ParamDecl, TyArg)> {
-    let receiver = crate::mir::call_addresses::receiver_value_ty(receiver);
+    let receiver = crate::mir::receiver_value_ty(receiver);
     declarations
         .trait_declarations()
         .find(|declaration| {

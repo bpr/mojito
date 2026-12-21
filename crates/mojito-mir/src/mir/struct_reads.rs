@@ -680,7 +680,7 @@ mod tests {
             functions: vec![destructor("NBox")],
             traits: Vec::new(),
             imported: None,
-            collectors: crate::mir::variadics::CollectorParams::default(),
+            collectors: mojito_checked::declarations::CollectorParams::default(),
         }
     }
 

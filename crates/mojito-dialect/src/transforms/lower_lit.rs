@@ -12,7 +12,7 @@ use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
 use pliron::result::Result;
 
-use mojito_mir::mir::MirDeclarations;
+use mojito_checked::declarations::Declarations;
 
 use crate::kgen::ops::Signature;
 use crate::transforms::callees::Callees;
@@ -36,7 +36,7 @@ use crate::transforms::trivial_types::TrivialTypes;
 pub fn lower_lit(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<Vec<String>> {
     let types = TrivialTypes::new(declarations.clone());
     let callees = Callees::default();

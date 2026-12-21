@@ -69,14 +69,14 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::Declarations;
 use mojito_mir::mir::instantiation::{
     Instantiation, adopt_callee_binders_of, closed_comptime_condition, fold_closed_value,
     fold_witness_at, forget_spelled_bound, parameter_constant, record_selecting_bound,
 };
 use mojito_mir::mir::visit::{MutTypeVisitor, ParamArgSite, TySite};
-use mojito_mir::mir::{
-    Const, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirOp, MirParamArg,
-};
+use mojito_mir::mir::{Const, MirFunction, MirInstr, MirOp, MirParamArg};
 use mojito_types::param_expr::ParamError;
 use mojito_types::types::{IndexAttr, Ty, TyArg, is_symbolic, settle_symbolic_cast_pointers};
 
@@ -139,7 +139,7 @@ pub enum Instanced {
     /// registers, past those its folds name.
     Bound {
         op: Ptr<Operation>,
-        declaration: Box<MirFunctionDeclaration>,
+        declaration: Box<FunctionDeclaration>,
         mapping: IrMapping,
         registers: u32,
     },
@@ -161,8 +161,8 @@ pub enum Instanced {
 pub fn instance(
     ctx: &mut Context,
     (callee, registers): (Ptr<Operation>, u32),
-    (instantiation, declaration): (&mut Instantiation<'_>, &MirFunctionDeclaration),
-    (declarations, caller): (&MirDeclarations, &str),
+    (instantiation, declaration): (&mut Instantiation<'_>, &FunctionDeclaration),
+    (declarations, caller): (&Declarations, &str),
 ) -> Result<Instanced> {
     let Some(instance_declaration) = instantiation.declaration(declaration) else {
         return Ok(Instanced::Kept);
@@ -204,7 +204,7 @@ pub(crate) fn remake(
     ctx: &mut Context,
     (op, caller): (Ptr<Operation>, &str),
     instruction: MirInstr,
-    (folded, declarations): (&MirFunction, &MirDeclarations),
+    (folded, declarations): (&MirFunction, &Declarations),
 ) -> Result<()> {
     let operands = op
         .deref(ctx)
@@ -244,7 +244,7 @@ fn bind(
     ctx: &mut Context,
     (op, registers): (Ptr<Operation>, u32),
     instantiation: &mut Instantiation<'_>,
-    (declarations, caller): (&MirDeclarations, &str),
+    (declarations, caller): (&Declarations, &str),
 ) -> Result<Option<u32>> {
     let params = ExportContext::default();
     let (_, template, _) = export_body(ctx, &params, op)?;
@@ -1000,7 +1000,7 @@ fn fold_destroy_witnesses(
     if calls.is_empty() {
         return Ok(());
     }
-    let types = TrivialTypes::new(MirDeclarations::default());
+    let types = TrivialTypes::new(Declarations::default());
     let callees = Callees::default();
     let constants = |_: &Context, _: Value| None;
     let mut rewriter =
@@ -1021,7 +1021,7 @@ fn fold_witnesses(
     ctx: &mut Context,
     (op, caller): (Ptr<Operation>, &str),
     params: &ExportContext,
-    (folded, declarations): (&MirFunction, &MirDeclarations),
+    (folded, declarations): (&MirFunction, &Declarations),
 ) -> Result<()> {
     for inner in mir_ordered_ops(ctx, op) {
         let candidate = inner.deref(ctx).num_regions() == 0

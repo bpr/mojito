@@ -1018,7 +1018,7 @@ fn imported_module(
 ) -> (
     mojito::dialect::pliron::context::Context,
     mojito::dialect::pliron::builtin::ops::ModuleOp,
-    Option<mojito::mir::link::ImportedDeclarations>,
+    Option<mojito::declarations::ImportedDeclarations>,
 ) {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
@@ -1055,7 +1055,7 @@ fn every_op(
 fn symbol_uses(
     ctx: &mojito::dialect::pliron::context::Context,
     module: mojito::dialect::pliron::builtin::ops::ModuleOp,
-    package: Option<&mojito::mir::link::ImportedDeclarations>,
+    package: Option<&mojito::declarations::ImportedDeclarations>,
 ) -> Result<(), String> {
     use mojito::dialect::pliron::printable::Printable;
 

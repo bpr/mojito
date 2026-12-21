@@ -39,6 +39,8 @@
 //! rather than kept ([`RemoveUnusedParamsRun::seed`]): the package registers
 //! its declaration, and the clone is finished from the next pass on first use.
 
+use mojito_ast::ast::InfixOp;
+use mojito_symbol::symbol::{MODULE_INITIALIZER, removed_argument_symbol};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
@@ -59,14 +61,14 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{Use, Value};
 
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::{Declarations, addressed_receiver, receiver_value_ty};
 use mojito_mir::mir::call_graph::{call_targets, direct_callers, nested_bodies};
 use mojito_mir::mir::{
-    ForwardedParameters, MODULE_INITIALIZER, MirDeclarations, MirFunction, MirFunctionDeclaration,
-    addressed_operand, addressed_receiver, by_address_parameter, by_address_receiver,
+    ForwardedParameters, MirFunction, addressed_operand, by_address_parameter, by_address_receiver,
     declaration_without_arguments, has_parameters, lifecycle_callees, named_lifted_bodies,
-    operator_method, passes_receiver, receiver_value_ty, removed_argument_operands,
-    removed_argument_symbol, removed_call_operands, without_removed_argument_forwards,
-    without_removed_arguments,
+    passes_receiver, removed_argument_operands, removed_call_operands,
+    without_removed_argument_forwards, without_removed_arguments,
 };
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::Ty;
@@ -101,7 +103,7 @@ pub const PASS_NAME: &str = "remove-unused-params";
 /// `remove-unused-params` over a `builtin.module` of `kgen.generator`s.
 #[derive(Debug, Default, Clone)]
 pub struct RemoveUnusedParamsPass {
-    declarations: Option<MirDeclarations>,
+    declarations: Option<Declarations>,
 }
 
 impl RemoveUnusedParamsPass {
@@ -111,7 +113,7 @@ impl RemoveUnusedParamsPass {
     /// package the module links resolves to the one
     /// `declarations` import. The default reads the module's alone, and
     /// refuses a module that links a package.
-    pub const fn reading(declarations: MirDeclarations) -> Self {
+    pub const fn reading(declarations: Declarations) -> Self {
         Self {
             declarations: Some(declarations),
         }
@@ -171,7 +173,7 @@ pub struct RemoveUnusedParamsRun {
 pub fn remove_unused_params(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: Option<MirDeclarations>,
+    declarations: Option<Declarations>,
     package: Option<PackageSeam<'_>>,
 ) -> Result<RemoveUnusedParamsRun> {
     let mut walk = Walk::new(ctx, module, declarations, package)?;
@@ -208,7 +210,7 @@ struct Walk<'a> {
     callers: HashMap<String, Vec<usize>>,
     /// The program's function, struct, and trait declarations, each
     /// clone's included as it is added.
-    declarations: MirDeclarations,
+    declarations: Declarations,
     params: ExportContext,
     types: TrivialTypes,
     callees: Callees,
@@ -220,7 +222,7 @@ impl<'a> Walk<'a> {
     fn new(
         ctx: &Context,
         module: ModuleOp,
-        read: Option<MirDeclarations>,
+        read: Option<Declarations>,
         package: Option<PackageSeam<'a>>,
     ) -> Result<Self> {
         let params = ExportContext::default();
@@ -654,7 +656,7 @@ struct BodyReads {
 }
 
 impl BodyReads {
-    fn of(name: &str, body: &MirFunction, declarations: &MirDeclarations) -> Self {
+    fn of(name: &str, body: &MirFunction, declarations: &Declarations) -> Self {
         let mut targets: BTreeSet<String> = lifecycle_callees(body, declarations);
         let mut called_targets = BTreeSet::new();
         call_targets(&body.body, &mut called_targets);
@@ -676,8 +678,8 @@ struct Retarget<'r> {
     name: &'r str,
     clone: &'r str,
     slots: &'r [u32],
-    declaration: &'r MirFunctionDeclaration,
-    cloned: &'r MirFunctionDeclaration,
+    declaration: &'r FunctionDeclaration,
+    cloned: &'r FunctionDeclaration,
     /// The clone's `!kgen.generator`.
     signature: TypeHandle,
 }
@@ -836,7 +838,11 @@ fn rewrite_of(
     else {
         return Ok(None);
     };
-    if gap.resolved != target.name || binary_operator(ctx, op).and_then(operator_method).is_none() {
+    if gap.resolved != target.name
+        || binary_operator(ctx, op)
+            .and_then(InfixOp::operator_method)
+            .is_none()
+    {
         return Ok(None);
     }
     let (a, b) = {

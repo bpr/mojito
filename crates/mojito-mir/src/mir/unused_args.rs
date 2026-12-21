@@ -15,8 +15,8 @@ use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirSubscriptArg,
     MirSubscriptCall, Reg, Signature, SlotParameter, dunder_method_call, function_register_reads,
     instruction_regions, instruction_regions_mut, instruction_slots, instruction_subscript_call,
-    instruction_subscript_call_mut, operator_method, retire_parameters, store_operands,
-    subscript_store_call, table_member, terminator_regs,
+    instruction_subscript_call_mut, retire_parameters, store_operands, subscript_store_call,
+    table_member, terminator_regs,
 };
 use mojito_ast::call::LayoutSlot;
 use mojito_checked::checked::CheckedCallArgumentSource;
@@ -295,7 +295,7 @@ pub fn direct_call_target(instruction: &MirInstr) -> Option<&str> {
     match instruction {
         MirInstr::Call { func, .. } => Some(func.0.as_str()),
         MirInstr::MethodCall { resolved, .. } => resolved.as_deref(),
-        MirInstr::BinOp { op, resolved, .. } if operator_method(*op).is_some() => {
+        MirInstr::BinOp { op, resolved, .. } if op.operator_method().is_some() => {
             resolved.as_deref()
         }
         _ => instruction_subscript_call(instruction).map(|call| call.target.as_str()),
@@ -730,7 +730,7 @@ fn drop_instruction_operands<'a>(
         raises,
         ..
     } = &mut *instruction
-        && let Some(method) = operator_method(*op)
+        && let Some(method) = op.operator_method()
         && callee(target).is_some()
     {
         *instruction = dunder_method_call(

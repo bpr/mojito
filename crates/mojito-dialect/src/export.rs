@@ -72,12 +72,13 @@ use pliron::value::Value;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
-use mojito_mir::mir::link::ImportedDeclarations;
-use mojito_mir::mir::variadics::CollectorParams;
+use mojito_checked::declarations::CollectorParams;
+use mojito_checked::declarations::Declarations;
+use mojito_checked::declarations::ImportedDeclarations;
 use mojito_mir::mir::{
-    ErrorSlot, FuncRef, MirBlock, MirCaptureAccess, MirCase, MirDeclarations, MirElif, MirFunction,
-    MirHandler, MirInstr, MirInteriorOrigin, MirLoan, MirOp, MirPlace, MirProgram, MirTerm, Proj,
-    Raises, Reg, SpanTable, signature_findings,
+    ErrorSlot, FuncRef, MirBlock, MirCaptureAccess, MirCase, MirElif, MirFunction, MirHandler,
+    MirInstr, MirInteriorOrigin, MirLoan, MirOp, MirPlace, MirProgram, MirTerm, Proj, Raises, Reg,
+    SpanTable, signature_findings,
 };
 use mojito_types::ct::ScalarConversion;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
@@ -186,9 +187,9 @@ pub fn export_program(
     module: ModuleOp,
     packages: Packages<'_>,
 ) -> Result<MirProgram> {
-    let mut declarations = MirDeclarations {
+    let mut declarations = Declarations {
         imported: linked_package(ctx, module, packages)?,
-        ..MirDeclarations::default()
+        ..Declarations::default()
     };
     let mut functions = Vec::new();
     export_items(ctx, params, module, |item| {
@@ -214,8 +215,8 @@ pub fn export_type_declarations(
     ctx: &Context,
     params: &ExportContext,
     module: ModuleOp,
-) -> Result<MirDeclarations> {
-    let mut declarations = MirDeclarations::default();
+) -> Result<Declarations> {
+    let mut declarations = Declarations::default();
     let block = module.get_body(ctx, 0);
     for op in block.deref(ctx).iter(ctx) {
         if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
@@ -640,7 +641,7 @@ fn export_item(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Res
 /// Add `item`'s declaration to `declarations`, and return its body, if it
 /// has one.
 fn declare_item(
-    declarations: &mut MirDeclarations,
+    declarations: &mut Declarations,
     item: ExportedItem,
 ) -> Option<(String, MirFunction)> {
     match item {
@@ -660,7 +661,7 @@ fn declare_item(
 }
 
 /// The collector lists `declarations` spell, as linking builds them.
-fn collector_params(declarations: &MirDeclarations) -> CollectorParams {
+fn collector_params(declarations: &Declarations) -> CollectorParams {
     CollectorParams::of(|name| {
         declarations
             .structure(name)
@@ -758,7 +759,7 @@ fn export_function(
     } = export;
     // The body's signature is its declaration's; an undeclared body's,
     // the module initializer's, returns `None` and never raises.
-    let body_signature = mojito_mir::mir::Signature::of(declaration.as_ref());
+    let body_signature = mojito_checked::declarations::Signature::of(declaration.as_ref());
     if declaration.is_none() && export_undeclared_contract(ctx, params, &signature)?.0 {
         return input_err_noloc!("generator `{name}` raises, which no declaration declares");
     }

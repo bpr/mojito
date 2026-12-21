@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_mir::mir::BodySignature;
 use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
 use mojito_types::types::{simd_storage, storage_simd};

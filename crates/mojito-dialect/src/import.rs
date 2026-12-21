@@ -139,12 +139,13 @@ use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, InlineLevel, StructDeclaration};
+use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
-    Const, ErrorSlot, LoweredMir, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
-    MirInstr, MirLoc, MirPlace, MirProgram, MirTerm, MirWitness, Proj, Raises, Reg,
+    Const, ErrorSlot, LoweredMir, MirBlock, MirCaptureAccess, MirFunction, MirInstr, MirLoc,
+    MirPlace, MirProgram, MirTerm, MirWitness, Proj, Raises, Reg,
 };
 use mojito_types::ct::ScalarConversion;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
@@ -316,7 +317,7 @@ pub fn import_concrete_program(
 /// declares it as the program's own.
 pub struct GeneratorModule<'a> {
     module: ModuleOp,
-    declarations: &'a MirDeclarations,
+    declarations: &'a Declarations,
     crossing: Crossing<'a>,
     legalizer: Legaliser,
     callees: Callees<'a>,
@@ -648,7 +649,7 @@ impl<'a> GeneratorModule<'a> {
 /// # Errors
 ///
 /// A declaration that does not import.
-pub fn fragment_module(ctx: &mut Context, declarations: &MirDeclarations) -> Result<ModuleOp> {
+pub fn fragment_module(ctx: &mut Context, declarations: &Declarations) -> Result<ModuleOp> {
     let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
     let block = module.get_body(ctx, 0);
     declare_types(ctx, block, &mut Legaliser::default(), declarations)?;
@@ -667,7 +668,7 @@ pub fn fragment_module(ctx: &mut Context, declarations: &MirDeclarations) -> Res
 /// Every refusal of a body's import.
 pub fn import_instructions<S: std::hash::BuildHasher>(
     ctx: &mut Context,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     (name, fragment): (&str, &MirFunction),
     before: Ptr<Operation>,
     operands: &HashMap<u32, Value, S>,
@@ -782,7 +783,7 @@ pub fn repick_pointer_conversion(ctx: &mut Context, op: Ptr<Operation>) {
 pub fn import_package_callee(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     (name, staged): (&str, &MirFunction),
     locate: Locate<'_>,
 ) -> Result<PackageCallee> {
@@ -856,7 +857,7 @@ fn declare_types(
     ctx: &mut Context,
     block: Ptr<BasicBlock>,
     legalizer: &mut Legaliser,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Result<()> {
     for declaration in &declarations.traits {
         let op = import_trait(ctx, legalizer, declaration)?;
@@ -964,7 +965,7 @@ fn import_function(
         refuse_unlowered(name, function)?;
     }
     refuse_miscounted_registers(name, function)?;
-    let body_signature = mojito_mir::mir::Signature::of(declaration);
+    let body_signature = mojito_checked::declarations::Signature::of(declaration);
     refuse_unsigned_slots(name, function, body_signature)?;
     let error_slot = PayloadErrorSlot::import(function.error_slot);
     if !keeps_slots && matches!(error_slot, PayloadErrorSlot::Var(_)) {
@@ -1182,7 +1183,7 @@ fn refuse_miscounted_registers(name: &str, function: &MirFunction) -> Result<()>
 fn refuse_unsigned_slots(
     name: &str,
     function: &MirFunction,
-    signature: mojito_mir::mir::Signature,
+    signature: mojito_checked::declarations::Signature,
 ) -> Result<()> {
     match mojito_mir::mir::signature_findings(name, function, signature).first() {
         Some(finding) => input_err_noloc!("`{name}`: {finding}"),
@@ -1192,7 +1193,7 @@ fn refuse_unsigned_slots(
 
 /// The signature of each callee a program's calls name, built once.
 struct Callees<'a> {
-    declarations: &'a MirDeclarations,
+    declarations: &'a Declarations,
     signatures: HashMap<String, TypeHandle>,
 }
 

@@ -1,8 +1,9 @@
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::CheckedConst;
 use mojito_checked::declaration::{TraitDeclaration, TraitRequirement};
+use mojito_checked::declarations::Declarations;
+use mojito_mir::mir::MirProgram;
 use mojito_mir::mir::text::disassemble;
-use mojito_mir::mir::{MirDeclarations, MirProgram};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{ParamDecl, Ty};
 use pliron::builtin::attributes::TypeAttr;
@@ -92,9 +93,9 @@ fn declaration() -> TraitDeclaration {
 fn program(traits: Vec<TraitDeclaration>) -> MirProgram {
     MirProgram {
         functions: Vec::new(),
-        declarations: MirDeclarations {
+        declarations: Declarations {
             traits,
-            ..MirDeclarations::default()
+            ..Declarations::default()
         },
         invariant_errors: Vec::new(),
     }
