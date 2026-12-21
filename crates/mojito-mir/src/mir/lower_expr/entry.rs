@@ -261,7 +261,7 @@ impl<'a> Flatten<'a> {
     fn index_of(&mut self, e: Node<'a>, method: &str, operand: Node<'a>) -> Reg {
         let recv = operand
             .ty()
-            .filter(super::super::calls::owns_droppable_storage)
+            .filter(mojito_ir::move_lattice::owns_droppable_storage)
             .and_then(|_| self.read_in_place(operand))
             .map_or_else(|| self.expr_with_adjustments(operand), |(value, _)| value);
         if let Some(source) = operand.ty() {

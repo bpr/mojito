@@ -47,7 +47,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirInstr, VarId};
 use mojito_ir::binders::{EnclosingBinders, value_and_type_binders};
 use mojito_ir::slots::BINDING_SLOT_TAG;
-use mojito_ir::{MirLoc, TryLabel};
+use mojito_ir::{MirLoan, MirLoc, TryLabel};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::OwnerId;
 use mojito_types::types::Ty;
@@ -237,6 +237,7 @@ pub fn emit_module_initializer(
         error: None,
         reference_params: HashSet::new(),
         named_result: None,
+        returns_reference: false,
     };
     frame.emit(ctx, input)
 }
@@ -281,6 +282,17 @@ pub struct Emitter<'a> {
     /// The slots holding a reference a read or a write goes through: the
     /// reference parameters.
     pub runtime_aliases: HashSet<VarId>,
+    /// The place each `ref` binding over a place aliases, as the loan its
+    /// declaration establishes: a read or a write of the binding goes to
+    /// that place through it.
+    pub aliases: HashMap<VarId, MirLoan>,
+    /// The loans each slot's value holds, which a copy of it carries.
+    pub aggregate_loans: HashMap<VarId, Vec<MirLoan>>,
+    /// The body's `ref` bindings: the slot of each `ref` declaration.
+    pub ref_bindings: HashSet<VarId>,
+    /// Whether the body returns a reference, so a `return` returns its
+    /// value's place's reference.
+    pub returns_reference: bool,
     /// The slot each checked binding names, as the walk binds it.
     pub owner_slots: HashMap<OwnerId, VarId>,
     /// The type of each value the lowering types as it builds it, a
@@ -416,13 +428,28 @@ impl Emitter<'_> {
             result.set_name(ctx, Some(register_name(*reg)));
             self.value_spans.insert(result, span.clone());
         }
-        let own = results
-            .first()
-            .map(|(_, (span, _))| span.clone())
-            .or_else(|| self.loc.clone())
-            .map(MirLoc::from);
+        let own = self.own_location(results);
         locate_op(ctx, self.locate, op, own.as_ref());
         op.insert_at_back(self.block, ctx);
+    }
+
+    /// Append `steps`, then `op`, whose results define `results`, as
+    /// [`Self::define`] appends it: each step at the op's own location,
+    /// as the import places the steps to an instruction's places before
+    /// it.
+    pub fn define_after_steps(
+        &mut self,
+        ctx: &Context,
+        steps: Vec<Ptr<Operation>>,
+        op: Ptr<Operation>,
+        results: &[(u32, RegSpan)],
+    ) {
+        let own = self.own_location(results);
+        for step in steps {
+            locate_op(ctx, self.locate, step, own.as_ref());
+            step.insert_at_back(self.block, ctx);
+        }
+        self.define(ctx, op, results);
     }
 
     /// Append `op` to the block at no location, unlike [`Self::define`]
@@ -474,6 +501,16 @@ impl Emitter<'_> {
         self.block = outer;
         value
     }
+
+    /// The location an op defining `results` takes as its own: its first
+    /// result's span, else the construct's.
+    fn own_location(&self, results: &[(u32, RegSpan)]) -> Option<MirLoc> {
+        results
+            .first()
+            .map(|(_, (span, _))| span.clone())
+            .or_else(|| self.loc.clone())
+            .map(MirLoc::from)
+    }
 }
 
 /// The `try` a raise enters: its label, its handlers' error slots, and
@@ -504,8 +541,8 @@ impl TryTarget {
 }
 
 /// The frame of one body: its symbol, its HIR, its entry slots' types,
-/// its binders, the error it raises, its `ref` parameters, and its named
-/// result.
+/// its binders, the error it raises, its `ref` parameters, its named
+/// result, and whether it returns a reference.
 struct Frame {
     name: String,
     cfg: Cfg,
@@ -514,6 +551,7 @@ struct Frame {
     error: Option<Ty>,
     reference_params: HashSet<VarId>,
     named_result: Option<NamedResult>,
+    returns_reference: bool,
 }
 
 /// A frame's named result: a declared `out` parameter or an initializer's
@@ -574,9 +612,6 @@ impl<P: DeclaredParam> Callable<'_, P> {
         let Some(effect) = signature.effect.as_ref() else {
             return refuse("frame.unchecked");
         };
-        if effect.returns_reference {
-            return refuse("frame.reference_result");
-        }
         let tables = input.checked.tables();
         if captures || !tables.nested_defs(statements).is_empty() {
             return refuse("frame.nested");
@@ -669,6 +704,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
                 .then(|| effect.error.clone().unwrap_or_else(Ty::error)),
             reference_params,
             named_result,
+            returns_reference: effect.returns_reference,
         };
         frame.emit(ctx, input)
     }
@@ -686,6 +722,7 @@ impl Frame {
             error,
             reference_params,
             named_result,
+            returns_reference,
         } = self;
         let failed = |error: pliron::result::Error| EmitError::Failed {
             body: name.clone(),
@@ -701,6 +738,7 @@ impl Frame {
             slot_tys.insert(result.slot, result.ty.clone());
         }
         declared_types(&cfg, &mut slot_tys);
+        let ref_bindings = ref_binding_slots(&cfg);
         let error_slot = error.map(|ty| {
             let slot = vars.len() as VarId;
             vars.push("$error".to_string());
@@ -722,7 +760,7 @@ impl Frame {
             .map(|(slot, var)| {
                 let payload = PayloadVar {
                     name: var.clone(),
-                    ref_binding: false,
+                    ref_binding: ref_bindings.contains(&(slot as VarId)),
                 };
                 let ty = slot_tys.get(&(slot as VarId)).cloned();
                 (payload, ty.unwrap_or_else(Ty::none))
@@ -765,6 +803,10 @@ impl Frame {
                 entry: block,
                 slot_tys,
                 runtime_aliases: reference_params,
+                aliases: HashMap::new(),
+                aggregate_loans: HashMap::new(),
+                ref_bindings,
+                returns_reference,
                 owner_slots: cfg.aliases.clone(),
                 value_tys: HashMap::new(),
                 value_spans: HashMap::new(),
@@ -879,6 +921,26 @@ fn unit_label(checked: &CheckedProgram, unit: &LoweringUnit<'_>) -> String {
     unit_symbol(checked, unit)
         .or(declared)
         .unwrap_or_else(|| format!("{unit:?}"))
+}
+
+/// The slot of each `ref` declaration of `cfg`, a `ref` binding wherever
+/// the walk reaches it, as the lowering records each one's.
+fn ref_binding_slots(cfg: &Cfg) -> HashSet<VarId> {
+    cfg.g
+        .node_weights()
+        .flat_map(|block| &block.instrs)
+        .filter_map(|instruction| match instruction {
+            HirInstr::Stmt(statement)
+                if cfg
+                    .checked
+                    .statement(statement.node)
+                    .is_some_and(|node| matches!(node.op, CheckedStmtOp::RefDecl { .. })) =>
+            {
+                statement.declared
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Type each slot a declaration without a value declares, as the MIR

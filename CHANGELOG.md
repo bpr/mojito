@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds places: `ref` declarations over a
+  name or a field place, with the loan each establishes, reads and writes
+  through a `ref` binding, stores into field places, reference results,
+  transfers out of a reference parameter or a field, and the loans a copy
+  of a `ref` binding carries. A `mut` `Pointer` parameter's read and write
+  now type their handle as the pointer, as the lowering does (R3396).
+
 - The emitter (`mojito-emit`) now builds bindings (a declaration, a write,
   a discard, and a write through a reference parameter, each after its
   interior invalidations), `try` regions with their handlers, `else`, and

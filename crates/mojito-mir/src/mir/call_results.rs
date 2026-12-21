@@ -4,11 +4,11 @@
 //! `__call_result_tmp__`, and each consumer uses that slot by its own
 //! convention. See `docs/symbol-map.md`.
 
-use super::calls::owns_droppable_storage;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract, CheckedOp};
+use mojito_ir::move_lattice::owns_droppable_storage;
 
 /// A lowered expression's value, as upstream's `CValue` is an rvalue or an
 /// lvalue: a register, or the call-result slot

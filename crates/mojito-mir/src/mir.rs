@@ -3227,7 +3227,10 @@ impl<'a> Flatten<'a> {
         ty: Ty,
         deinit: bool,
     ) -> (Reg, Option<MirPlace>) {
-        if !deinit || receiver.consumes_by_value() || !calls::owns_droppable_storage(&ty) {
+        if !deinit
+            || receiver.consumes_by_value()
+            || !mojito_ir::move_lattice::owns_droppable_storage(&ty)
+        {
             return (copied, None);
         }
         let slot = self.call_result_slot(copied, ty, true);

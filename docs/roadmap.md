@@ -1260,40 +1260,6 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3396 `ref` declarations, stores into places, and reference results
-  are not emitted**
-
-  The emitter (`crates/mojito-emit`) refuses `stmt.RefDecl`,
-  `stmt.SetPlace`, and `frame.reference_result`, which share the
-  lowering's place builder and its alias and loan tables.
-  - Slice W4.3b of `docs/pliron-backend-pivot-plan.md`: the places of
-    W4.3, whose bindings, `try` regions, and raises landed with R3278.
-  - Counterpart of `lower_stmt_dispatch`'s `RefDecl` arm (the place
-    branch, and the forwarded handle of a `ref` of a `ref` binding),
-    `lower_set_place`'s tail over a root or field place, and
-    `lower_return_value`'s reference arm, in
-    `crates/mojito-mir/src/mir/lower_stmt.rs`.
-  - Builds `Flatten::aliases`, a slot's `ref_binding` flag, reads through
-    a `ref` binding, and places with field steps through the shared
-    `place_reference`. `Index` and `Variant` steps, a reference-producing
-    call, and a materialized temporary stay refused until calls land.
-  - Also the rules `Emitter::bind` refuses for want of them:
-    `bind.aggregate_borrow` (`aggregate_borrows`' loans),
-    `bind.destroy_pointee`, `expr.reference_transfer`
-    (`owns_droppable_storage`), and a transfer out of a field place
-    (`p.a^`, refused as `expr.Transfer`).
-  - Probe: `def r(mut a: Bool): ref b = a; b = True`, and `var a = True;
-    ref b = a; var c = b; b = c`.
-  - Probe: `self.b = b; self.s = s^` in `__init__(out self, b: Bool, var
-    s: String)` of a struct with those fields, and `self.b = c` in a `mut
-    self` method.
-  - Probe: `def get(ref p: P) -> ref [p] Bool: return p.b`, and `def
-    getp(ref p: P) -> ref [p] P: return p`.
-  - Done when the probes' ops export to the MIR lowering's text
-    (`tests/emit_test.rs`).
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3279 Literals, operators, and conditional expressions lower to MIR,
   and their ops are imported from it**
 
@@ -1320,6 +1286,11 @@ into two tracks so each loop run lands in a day.
     `crates/mojito-mir/src/mir`, built straight from the checked nodes as the
     ops the import makes of it (`lit`, `hlcf`, `kgen`, `pop`, and the `mojito`
     gap ops).
+  - Also the places with a subscript or a variant's payload step, which
+    `Emitter::place` refuses as `place.Index` and `place.Variant`
+    (`try_place`'s tuple storage element, `variant_projection`), with the
+    interior-origin loans a `ref` of one establishes (`ref.interior_loans`,
+    `mir_interior_origin`, `direct_borrow_interior`).
   - Emit what `name_constructors`, `name_teardown_destructors`, and
     `retire_unnamed_registers` leave in MIR today: each copy and move
     naming its constructor, as the emitter's slot copy already does.
@@ -1343,6 +1314,17 @@ into two tracks so each loop run lands in a day.
     `$call_result_tmp_r` slot), a raising call's error region
     (`error_region`), and a converting raise (`converted_error`, refused
     as `try.reraise_conversion`).
+  - Also the `ref` declaration of a call's reference result
+    (`ref.reference_result`), the forwarded handle of a `ref` of such a
+    binding (`ref.forwarded_handle`), a write through one
+    (`bind.destroy_pointee`), and `ref x = make_list()`'s materialized
+    temporary (`ref.materialized`, beside R169's `ref b = True`), each
+    unreachable before a call's reference result exists.
+  - Probe: `ref e = t[0]` over `t: Tuple[Bool, Bool]`, a
+    `__getitem_param__` reference result (`ref.reference_result`).
+  - Probe: `self.b = False` in an initializer, whose constant
+    `lower_call_argument` holds in a `$call_result_tmp_r` slot
+    (`result_storage`), refused as `store.call_result_operand`.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3280 (W4.5).
   - Model: Fable, Planned.
@@ -1553,6 +1535,8 @@ and `waist-w4b`. The `waist` track's intro holds the stage's rules.
     as upstream's `emitForStmt`.
   - Probe: `for i in range(3): pass`.
   - Probe: `for ref x in l: var y = x` over a `List[Int]` parameter.
+  - A `for ref` target stores a handle, so `ref y = x` of one takes the
+    forwarded-handle branch (`ref.forwarded_handle`).
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on R3282 (method calls), R3396 (places).
@@ -11556,7 +11540,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   Once both halves read the declared `Pointer`, these arms give the
   struct rule's answer and should go.
   - `drop_runs_no_code_within` (`mir.rs`): `Pointer` declares no `__del__`.
-  - `carries_references` (`mir/facts.rs`): the struct arm sees the
+  - `carries_references` (`mojito_ir::type_facts`): the struct arm sees the
     `Origin` argument.
   - `member_parts` (`crates/mojito-ir/src/struct_reads.rs`).
   - `copy_is_identity`'s `|| ty.is_pointer()` (`types.rs`).

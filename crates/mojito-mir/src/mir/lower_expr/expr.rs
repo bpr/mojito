@@ -230,7 +230,7 @@ impl<'a> Flatten<'a> {
                     _ => slot_ty.clone(),
                 };
                 if !ty.as_ref().is_some_and(|ty| {
-                    crate::mir::calls::owns_droppable_storage(ty)
+                    mojito_ir::move_lattice::owns_droppable_storage(ty)
                         || matches!(ty.kind(), TyKind::VariadicPack(_))
                 }) {
                     return self.expr(inner);

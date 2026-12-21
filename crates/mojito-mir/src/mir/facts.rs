@@ -9,6 +9,7 @@ use mojito_checked::checked::{
     AddressOp, CheckedOp, ConversionSource, ImplicitConstruct, ImplicitOp, ResultConvention,
     VariantOp,
 };
+use mojito_ir::type_facts::carries_references;
 use mojito_types::types::TyKind;
 
 /// One lowered subscript operand, with the source occurrence it was
@@ -1954,40 +1955,6 @@ fn field_interior(place: &MirPlace, named: &[String]) -> Option<MirInteriorOrigi
             )
             .collect(),
     })
-}
-
-/// Whether a value of `ty` can hold a reference to storage outside itself,
-/// so that its copy carries its source's loans: a reference, a pointer, a
-/// callable (its captures), a type not yet bound, or an aggregate one of
-/// whose arguments names an origin or such a type.
-fn carries_references(ty: &Ty) -> bool {
-    match ty.kind() {
-        TyKind::Ref { .. }
-        | TyKind::LitRefPack { .. }
-        | TyKind::Func(_)
-        | TyKind::GenericFunc(_)
-        | TyKind::Overload(_)
-        | TyKind::Param { .. }
-        | TyKind::Assoc { .. }
-        | TyKind::Dependent(_)
-        | TyKind::SelfType
-        | TyKind::Infer => true,
-        pointer if pointer.is_pointer() => true,
-        struct_ty if let Some((_, args)) = struct_ty.as_non_simd_struct() => {
-            args.iter().any(|arg| match arg {
-                mojito_types::types::TyArg::Ty(ty) => carries_references(ty),
-                mojito_types::types::TyArg::Origin(..) => true,
-                mojito_types::types::TyArg::Val(_) => false,
-            })
-        }
-        TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
-            items.iter().any(carries_references)
-        }
-        TyKind::VariadicPack(item)
-        | TyKind::ComptimeList(item)
-        | TyKind::PopArray { element: item, .. } => carries_references(item),
-        _ => false,
-    }
 }
 
 /// The `ref [origin]` arguments the checker recorded call `node` lending,

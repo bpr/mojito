@@ -1,6 +1,8 @@
 //! Statements and structured control flow, the counterpart of upstream's
 //! `ParserStmts.cpp`: each HIR instruction its op, each region its block,
-//! and each terminator its op.
+//! and each terminator its op. A `ref` declaration over a place stores the
+//! place's reference in its slot and establishes its loan, and a store into
+//! a field place writes the place after its steps.
 //!
 //! An instruction's ops take the location of the expression it tests or
 //! evaluates, else its statement's, as the MIR lowering locates them, and
@@ -18,8 +20,8 @@ use pliron::operation::Operation;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
-    CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId, CheckedStmtOp,
-    ComptimeIteration, ComptimeSequence, ImplicitOp, InteriorInvalidation,
+    AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
+    CheckedStmtOp, ComptimeIteration, ComptimeSequence, InteriorInvalidation,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
@@ -47,7 +49,9 @@ use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator, VarId};
 use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::{Const, LoopLabel, MirPlace, TryLabel, UseMode, mir_place_handle_ty};
+use mojito_ir::type_facts::carries_references;
+use mojito_ir::{Const, LoopLabel, MirLoan, MirPlace, TryLabel, UseMode, mir_place_handle_ty};
+use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::{Ty, TyKind};
@@ -184,6 +188,18 @@ impl Emitter<'_> {
                     CheckedStmtOp::Pass
                     | CheckedStmtOp::Import { .. }
                     | CheckedStmtOp::FromImport { .. } => Ok(()),
+                    CheckedStmtOp::RefDecl { .. } => {
+                        match (statement.expressions.as_slice(), statement.declared) {
+                            ([value], Some(reference)) => {
+                                self.ref_declaration(ctx, node, value, reference)
+                            }
+                            _ => self.refuse("stmt.RefDecl"),
+                        }
+                    }
+                    CheckedStmtOp::SetPlace { .. } => match statement.expressions.as_slice() {
+                        [place, value] => self.store_place(ctx, place, value),
+                        _ => self.refuse("stmt.SetPlace"),
+                    },
                     CheckedStmtOp::Comptime {
                         name,
                         denotes,
@@ -332,7 +348,7 @@ impl Emitter<'_> {
             Terminator::Return(value) => {
                 let value = value
                     .as_ref()
-                    .map(|value| self.value(ctx, value))
+                    .map(|value| self.return_value(ctx, value))
                     .transpose()?;
                 self.exit(ctx, value)?
             }
@@ -342,7 +358,7 @@ impl Emitter<'_> {
             Terminator::ReturnWithCleanup { value, cleanup } => {
                 let value = value
                     .as_ref()
-                    .map(|value| self.value(ctx, value))
+                    .map(|value| self.return_value(ctx, value))
                     .transpose()?;
                 for var in cleanup {
                     self.keep_alive(ctx, *var)?;
@@ -562,6 +578,187 @@ impl Emitter<'_> {
         Ok(slot)
     }
 
+    /// The `ref` declaration of checked statement `node`, binding slot
+    /// `reference` to the place `value` designates, as the lowering's
+    /// place branch binds it: the interior invalidations of the value's
+    /// evaluation; the `mojito.ref_make` of the place, typed as the
+    /// declaration's reference, else as a reference to the place lending
+    /// the capability the value is borrowed with; its store into the slot;
+    /// and the setup loan on the whole place the binding holds, which a
+    /// copy of it carries. A temporary, a call's reference result, a
+    /// `rebind`, and a forwarded handle are refused.
+    fn ref_declaration(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedStmt,
+        value: &HirExpr,
+        reference: VarId,
+    ) -> Result<(), EmitError> {
+        if let Some(binding) = node.binding {
+            self.owner_slots.insert(binding, reference);
+        }
+        let (bound, borrow) = self.used(value, "ref")?;
+        let Some(core) = self.tables.expression(bound.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let callee = core.op.callee();
+        if !matches!(
+            core.op,
+            CheckedOp::Identifier(..)
+                | CheckedOp::Member { .. }
+                | CheckedOp::Index { .. }
+                | CheckedOp::Variant { .. }
+        ) || callee
+            .and_then(|callee| callee.contract.as_ref())
+            .is_some_and(|contract| contract.reference_result.is_some())
+        {
+            return self.refuse("ref.reference_result");
+        }
+        if callee.is_some_and(|callee| callee.interior_reference.is_some()) {
+            return self.refuse("ref.interior_loans");
+        }
+        if matches!(core.op, CheckedOp::Identifier(..)) {
+            let slot = self.local_slot(core)?;
+            if (slot as usize) >= self.cfg.n_params
+                && self.runtime_aliases.contains(&slot)
+                && self.ref_bindings.contains(&slot)
+            {
+                return self.refuse("ref.forwarded_handle");
+            }
+        }
+        let mutable = borrow.unwrap_or(true);
+        let place = self.place(value)?;
+        let invalidations = core.effects.invalidations.clone();
+        self.invalidate(ctx, &invalidations, &core.location(), None)?;
+        if let Some(ty) = node
+            .binding_ty
+            .as_ref()
+            .filter(|ty| node.binding.is_some() && matches!(ty.kind(), TyKind::Ref(_)))
+        {
+            self.slot_tys.insert(reference, ty.clone());
+        }
+        let mutability = if mutable {
+            Mutability::Mutable
+        } else {
+            Mutability::Immutable
+        };
+        let Some(handle_ty) = self
+            .slot_tys
+            .get(&reference)
+            .filter(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+            .cloned()
+            .or_else(|| {
+                mir_place_handle_ty(
+                    &place,
+                    self.ref_bindings.contains(&place.root),
+                    Some(mutability),
+                )
+            })
+        else {
+            return self.refuse("ref.untyped");
+        };
+        self.slot_tys
+            .entry(reference)
+            .or_insert_with(|| handle_ty.clone());
+        let location = node.location();
+        let handle = self.place_reference(ctx, &place, &handle_ty, (&location, place.root))?;
+        let binding_ty = import_type(ctx, &handle_ty).map_err(|error| self.failed(&error))?;
+        let access = Access::Store(VarStoreAttr {
+            binding_ty: OptionalType::Some(binding_ty),
+            in_place: false,
+        });
+        let slot = self.slot(reference)?;
+        let op = RefStoreOp::new(ctx, handle, slot, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        let loan = MirLoan {
+            place,
+            mutable,
+            interior: None,
+            shared: false,
+            setup: false,
+        };
+        self.aliases.insert(reference, loan.clone());
+        let setup = MirLoan {
+            setup: true,
+            ..loan.clone()
+        };
+        self.establish_loans(ctx, reference, &[setup], &location)?;
+        self.aggregate_loans.insert(reference, vec![loan]);
+        Ok(())
+    }
+
+    /// The store of `value` into the place `target` designates, as the
+    /// lowering's `lower_set_place` stores into a place that is no
+    /// subscript: the value's ops, the interior invalidations of the
+    /// target's evaluation, then a `lit.ref.store` into the place after
+    /// its steps. A store through a setter, into an uninitialized
+    /// address, into a pointer's value, or into a pointer's pointee, and
+    /// one of a constant, which the lowering passes as a call's operand,
+    /// are refused.
+    fn store_place(
+        &mut self,
+        ctx: &mut Context,
+        target: &HirExpr,
+        value: &HirExpr,
+    ) -> Result<(), EmitError> {
+        let (designated, _) = self.used(target, "store")?;
+        let Some(core) = self.tables.expression(designated.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if core.op.subscript_lvalue().is_some()
+            || core
+                .op
+                .callee()
+                .is_some_and(|callee| callee.contract.is_some())
+            || matches!(core.op, CheckedOp::MultiIndex { .. })
+        {
+            return self.refuse("store.setter");
+        }
+        if matches!(
+            core.op,
+            CheckedOp::Address {
+                op: AddressOp::UninitLvalue { .. },
+                ..
+            }
+        ) {
+            return self.refuse("store.uninit_lvalue");
+        }
+        if let CheckedOp::Member { field, .. } = &core.op
+            && field == MLIR_VALUE_FIELD
+            && designated.children.first().is_some_and(|object| {
+                self.tables
+                    .expression(self.tables.held(object.node))
+                    .and_then(|object| object.ty.as_ref())
+                    .is_some_and(Ty::is_pointer)
+            })
+        {
+            return self.refuse("store.pointer_field");
+        }
+        let stored = self.tables.expression(self.tables.held(value.node));
+        if stored
+            .and_then(|node| node.ty.as_ref())
+            .is_some_and(|ty| ty.kind().is_int_literal() || ty.kind().is_float_literal())
+        {
+            return self.refuse("store.materialize");
+        }
+        // The lowering passes a stored constant as a call argument, held in
+        // a call-result slot when its type owns droppable storage.
+        if stored.is_some_and(|node| matches!(node.op, CheckedOp::Bool(_))) {
+            return self.refuse("store.call_result_operand");
+        }
+        let src = self.value(ctx, value)?;
+        let invalidations = core.effects.invalidations.clone();
+        self.invalidate(ctx, &invalidations, &core.location(), None)?;
+        let place = self.place(target)?;
+        if !place.is_whole_root() && self.slot_tys.get(&place.root).is_some_and(Ty::is_pointer) {
+            return self.refuse("store.pointee");
+        }
+        let (reference, attr, steps) = self.place_operand(ctx, &place)?;
+        let op = RefStoreOp::new(ctx, src, reference, Some(Access::Place(attr))).get_operation();
+        self.define_after_steps(ctx, steps, op, &[]);
+        Ok(())
+    }
+
     /// Bind the value of `expression` to slot `dest`, as the lowering's
     /// `lower_bind` binds it: a declaration of checked binding `binding`
     /// at `binding_ty`, or a write to the slot's binding, whose store
@@ -598,7 +795,8 @@ impl Emitter<'_> {
             return self.refuse("bind.materialize");
         }
         let location = node.location();
-        let through_reference = self.runtime_aliases.contains(&dest);
+        let through_reference =
+            self.aliases.contains_key(&dest) || self.runtime_aliases.contains(&dest);
         let typed_argument =
             (dest as usize) < self.cfg.n_params && self.slot_tys.contains_key(&dest);
         if !through_reference
@@ -621,6 +819,15 @@ impl Emitter<'_> {
             .map_or_else(Vec::new, |core| core.effects.invalidations.clone());
         self.invalidate(ctx, &core, &location, None)?;
         self.invalidate(ctx, invalidations, &location, Some(dest))?;
+        if let Some(loan) = self.aliases.get(&dest).cloned() {
+            let mut place = loan.place;
+            place.through = Some(dest);
+            let (reference, attr, steps) = self.place_operand(ctx, &place)?;
+            let op =
+                RefStoreOp::new(ctx, value, reference, Some(Access::Place(attr))).get_operation();
+            self.define_after_steps(ctx, steps, op, &[]);
+            return Ok(());
+        }
         if through_reference {
             let slot_ty = self.slot_tys.get(&dest).cloned();
             if slot_ty
@@ -630,19 +837,20 @@ impl Emitter<'_> {
                 return self.refuse("bind.destroy_pointee");
             }
             let mut place = MirPlace::root(dest, slot_ty);
-            place.through = Some(dest);
-            let Some(handle_ty) = mir_place_handle_ty(&place, false, Some(Mutability::Mutable))
-            else {
+            let Some(handle_ty) = mir_place_handle_ty(
+                &place,
+                self.ref_bindings.contains(&dest),
+                Some(Mutability::Mutable),
+            ) else {
                 return self.refuse("bind.reference");
             };
+            place.through = Some(dest);
             let handle = self.place_reference(ctx, &place, &handle_ty, (&location, dest))?;
             let op = RefStoreOp::new(ctx, value, handle, None).get_operation();
             self.define(ctx, op, &[]);
             return Ok(());
         }
-        if !self.carries_no_loans(expression) {
-            return self.refuse("bind.aggregate_borrow");
-        }
+        let loans = self.aggregate_borrows(expression)?;
         let slot = self.slot(dest)?;
         let binding_ty = binding_ty
             .map(|ty| import_type(ctx, ty).map(OptionalType::Some))
@@ -655,28 +863,54 @@ impl Emitter<'_> {
         });
         let op = RefStoreOp::new(ctx, value, slot, Some(access)).get_operation();
         self.define(ctx, op, &[]);
+        if loans.is_empty() {
+            self.aggregate_loans.remove(&dest);
+        } else {
+            self.establish_loans(ctx, dest, &loans, &location)?;
+            self.aggregate_loans.insert(dest, loans);
+        }
         Ok(())
     }
 
-    /// Whether the value of `expression` carries no loan into the slot it
-    /// is stored in, as the lowering's `aggregate_borrows` finds of the
-    /// leaves the emitter builds: a literal, a copy or a transfer of a
-    /// slot no loan is established on, read with no borrow over it.
-    fn carries_no_loans(&self, expression: &HirExpr) -> bool {
-        match self.tables.expression(expression.node).map(|node| &node.op) {
-            Some(CheckedOp::Implicit {
-                op: ImplicitOp::Copy,
-                ..
-            }) => expression
-                .children
-                .first()
-                .is_some_and(|operand| self.carries_no_loans(operand)),
-            Some(CheckedOp::Bool(_) | CheckedOp::Identifier(..)) => true,
-            Some(CheckedOp::Transfer { .. }) => expression
-                .children
-                .first()
-                .is_some_and(|operand| self.carries_no_loans(operand)),
-            _ => false,
+    /// The loans the value of `expression` carries into the slot it is
+    /// stored in, as the lowering's `aggregate_borrows` finds them of the
+    /// leaves the emitter builds: a literal carries none; a slot's read,
+    /// the loans its value holds, unless it is the referent read through
+    /// a reference of a type holding no reference of its own; a
+    /// transfer, its operand's; a field read, its object's when its type
+    /// can hold a reference. A borrow is refused.
+    fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<MirLoan>, EmitError> {
+        let (used, borrow) = self.used(expression, "bind")?;
+        let Some(node) = self.tables.expression(used.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if borrow.is_some() {
+            return self.refuse("bind.aggregate_borrow");
+        }
+        let holds_references = node.ty.as_ref().is_some_and(carries_references);
+        match &node.op {
+            CheckedOp::Bool(_) => Ok(Vec::new()),
+            CheckedOp::Identifier(..) => {
+                let slot = self.local_slot(node)?;
+                let through =
+                    self.aliases.contains_key(&slot) || self.runtime_aliases.contains(&slot);
+                Ok(self
+                    .aggregate_loans
+                    .get(&slot)
+                    .filter(|_| !through || holds_references)
+                    .cloned()
+                    .unwrap_or_default())
+            }
+            CheckedOp::Transfer { .. } | CheckedOp::Member { .. } => match used.children.first() {
+                Some(operand)
+                    if holds_references || matches!(node.op, CheckedOp::Transfer { .. }) =>
+                {
+                    self.aggregate_borrows(operand)
+                }
+                Some(_) => Ok(Vec::new()),
+                None => self.refuse("bind.aggregate_borrow"),
+            },
+            _ => self.refuse("bind.aggregate_borrow"),
         }
     }
 
@@ -824,8 +1058,8 @@ impl Emitter<'_> {
     }
 
     /// Part `part` of a `try`, into region `index` of `op`: what its
-    /// statements record of the slots reached through references goes out
-    /// of scope with it.
+    /// statements record of the slots reached through references, and of
+    /// the loans the slots' values hold, goes out of scope with it.
     fn try_part(
         &mut self,
         ctx: &mut Context,
@@ -833,8 +1067,12 @@ impl Emitter<'_> {
         part: &HirRegion,
     ) -> Result<(), EmitError> {
         let runtime_aliases = self.runtime_aliases.clone();
+        let aliases = self.aliases.clone();
+        let aggregate_loans = self.aggregate_loans.clone();
         let built = self.in_region(ctx, region, |this, ctx| this.region(ctx, part));
         self.runtime_aliases = runtime_aliases;
+        self.aliases = aliases;
+        self.aggregate_loans = aggregate_loans;
         built
     }
 

@@ -1038,7 +1038,7 @@ impl<'a> Flatten<'a> {
             .get(&value.0)
             .cloned()
             .or_else(|| operand.checked.ty.clone());
-        let Some(ty) = ty.filter(crate::mir::calls::owns_droppable_storage) else {
+        let Some(ty) = ty.filter(mojito_ir::move_lattice::owns_droppable_storage) else {
             return ChainMiddle::Read(value, self.read_place(value));
         };
         let owned = if place {
@@ -1105,7 +1105,7 @@ impl<'a> Flatten<'a> {
             dest: reread,
             place: place.clone(),
         });
-        if !crate::mir::calls::owns_droppable_storage(&ty) {
+        if !mojito_ir::move_lattice::owns_droppable_storage(&ty) {
             return ChainMiddle::Read(reread, Some(place));
         }
         let copied = self.fresh_typed(operand.location(), None, ty.clone());

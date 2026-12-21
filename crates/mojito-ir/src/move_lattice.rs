@@ -403,6 +403,29 @@ pub fn may_alias_owned_storage(ty: &Ty) -> bool {
         )
 }
 
+/// Whether a value of this type owns storage that destruction must release.
+///
+/// That is an aggregate (a struct with a destructor or owning fields, the
+/// built-in tuple/pack storage, a variant, or a still-abstract parameter
+/// type). A struct whose copy is its operand (a numeric literal, upstream's
+/// `TrivialRegisterPassable` `IntLiteral[v]`/`FloatLiteral[v]`) owns none.
+/// Kept textually aligned with the drop analysis'
+/// `may_alias_owned_storage`, which drop elaboration refines by
+/// `MirDeclarations::copy_is_identity`.
+#[must_use]
+pub fn owns_droppable_storage(ty: &Ty) -> bool {
+    (ty.is_non_simd_struct() && !copy_is_identity(ty.kind()))
+        || matches!(
+            ty.kind(),
+            TyKind::Tuple(_)
+                | TyKind::RuntimePack(_)
+                | TyKind::Variant(_)
+                | TyKind::ComptimeList(_)
+                | TyKind::Param { .. }
+                | TyKind::Assoc { .. }
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

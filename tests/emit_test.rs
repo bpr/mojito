@@ -4,7 +4,10 @@
 //! frames are a top-level `def`'s, the module initializer's, a method's,
 //! an initializer's whose `out self` is passed in memory or returned, and
 //! a trait default's; the statements, bindings, `try` regions, and raises
-//! over its leaf expressions.
+//! over its leaf expressions; and the places: `ref` declarations, reads and
+//! writes through them, stores into field places, reference results,
+//! transfers out of a reference parameter or a field, and the loans a copy
+//! of a `ref` binding carries.
 
 use std::path::Path;
 
@@ -188,6 +191,9 @@ def references(mut a: Bool, ref b: String, s: String):
     a = x
     var z = s
 
+def pointer_write[o: Origin](mut p: Pointer[Int, o]):
+    p = p
+
 def comptime_value[n: Int]():
     comptime b = True
     var y = b
@@ -208,6 +214,9 @@ def main():
     var b = String(\"q\")
     var c = String(\"w\")
     references(a, b, c)
+    var i = 5
+    var q = Pointer(to=i)
+    pointer_write(q)
     comptime_value[3]()
     comptime_shadow()
 ";
@@ -304,6 +313,139 @@ def main() raises:
     _ = result_beside(True)
 ";
 
+/// Places: `ref` declarations over names, fields, and other `ref`
+/// bindings, reads and writes through them, stores into field places,
+/// reference results, transfers out of a reference parameter and out of a
+/// field, and the loans a copy of a `ref` binding carries.
+const PLACES: &str = "\
+struct I(Copyable):
+    var b: Bool
+
+    def __init__(out self, b: Bool):
+        self.b = b
+
+struct Init(Movable):
+    var b: Bool
+    var s: String
+
+    def __init__(out self, b: Bool, var s: String):
+        self.b = b
+        self.s = s^
+
+struct P(Copyable):
+    var b: Bool
+    var s: String
+    var i: I
+
+    def __init__(out self, b: Bool, var s: String):
+        self.b = b
+        self.s = s^
+        self.i = I(b)
+
+    def set(mut self, c: Bool):
+        self.b = c
+
+    def nest(mut self, c: Bool):
+        self.i.b = c
+
+    def b_ref(ref self) -> ref [self] Bool:
+        return self.b
+
+struct R(TrivialRegisterPassable):
+    var b: Bool
+
+    def __init__(out self, b: Bool):
+        self.b = b
+
+struct Q(Movable):
+    var s: String
+
+    def __init__(out self, var s: String):
+        self.s = s^
+
+def r(mut a: Bool):
+    ref b = a
+    b = True
+
+def sv():
+    var a = True
+    ref b = a
+    var c = b
+    b = c
+    ref d = b
+    d = False
+
+def rr():
+    var a = True
+    ref b = a
+    ref c = b
+    c = False
+    var d = c
+
+def fr(mut p: P):
+    ref f = p.b
+    f = True
+    var g = f
+
+def ro(a: Bool):
+    ref b = a
+    var c = b
+
+def qset(mut p: P, c: Bool):
+    ref q = p
+    q.b = c
+
+def get(ref p: P) -> ref [p] Bool:
+    return p.b
+
+def getn(ref p: P) -> ref [p] Bool:
+    return p.i.b
+
+def getp(ref p: P) -> ref [p] P:
+    return p
+
+def getb(ref p: P) -> ref [p] Bool:
+    ref b = p.b
+    return b
+
+def take(mut q: Q, var s: String):
+    var t = q.s^
+    q.s = s^
+
+def tr(mut a: String, var b: String):
+    var x = a^
+    a = b^
+
+def sl(s: StringSlice):
+    ref b = s
+    var c = b
+
+def main():
+    var a = False
+    r(a)
+    sv()
+    rr()
+    var p = P(False, String(\"x\"))
+    fr(p)
+    ro(True)
+    qset(p, True)
+    p.set(True)
+    p.nest(True)
+    _ = get(p)
+    _ = getn(p)
+    _ = getp(p).b
+    _ = getb(p)
+    _ = p.b_ref()
+    _ = Init(True, String(\"i\"))
+    _ = R(True)
+    var q = Q(String(\"q0\"))
+    take(q, String(\"q1\"))
+    var t = String(\"t0\")
+    tr(t, String(\"t1\"))
+    var u = String(\"u\")
+    sl(StringSlice(u))
+";
+
 #[test]
 fn emits_frames_and_bare_returns() {
     emits_as_lowered(STATEMENTS, &["empty", "early", "__toplevel__"]);
@@ -370,7 +512,7 @@ fn emits_moves_and_discards() {
 
 #[test]
 fn emits_reference_parameter_reads_and_writes() {
-    emits_as_lowered(BINDS, &["references"]);
+    emits_as_lowered(BINDS, &["references", "pointer_write"]);
 }
 
 #[test]
@@ -399,6 +541,41 @@ fn emits_named_results_beside_try() {
 }
 
 #[test]
+fn emits_ref_declarations() {
+    emits_as_lowered(PLACES, &["r", "sv", "rr", "fr", "ro"]);
+}
+
+#[test]
+fn emits_stores_into_places() {
+    emits_as_lowered(
+        PLACES,
+        &[
+            "I.__init__",
+            "Init.__init__",
+            "P.set",
+            "P.nest",
+            "R.__init__",
+            "qset",
+        ],
+    );
+}
+
+#[test]
+fn emits_reference_results() {
+    emits_as_lowered(PLACES, &["get", "getn", "getp", "getb", "P.b_ref"]);
+}
+
+#[test]
+fn emits_reference_and_field_transfers() {
+    emits_as_lowered(PLACES, &["tr", "take"]);
+}
+
+#[test]
+fn emits_loans_of_reference_copies() {
+    emits_as_lowered(PLACES, &["sl"]);
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(STATEMENTS, "main", "hir.eval");
     refuses(
@@ -418,15 +595,27 @@ fn refuses_what_it_does_not_build() {
 #[test]
 fn refuses_places_and_call_bound_statements() {
     refuses(
-        "def r(mut a: Bool):\n    ref b = a\n    b = True\n\ndef main():\n    var a = False\n    r(a)\n",
-        "r",
-        "stmt.RefDecl",
+        "def m():\n    ref b = True\n    var c = b\n\ndef main():\n    m()\n",
+        "m",
+        "ref.materialized",
     );
     refuses(
-        "struct P(Copyable):\n    var b: Bool\n    def __init__(out self):\n        self.b = False\n\n\
-         def main():\n    _ = P()\n",
-        "P.__init__",
-        "stmt.SetPlace",
+        "def st(mut l: List[Bool]):\n    l[0] = True\n\n\
+         def main():\n    var l = List[Bool]()\n    l.append(False)\n    st(l)\n",
+        "st",
+        "store.setter",
+    );
+    refuses(
+        "struct H(Movable):\n    var b: Bool\n\n    def __init__(out self):\n        self.b = False\n\n\
+         def main():\n    _ = H()\n",
+        "H.__init__",
+        "store.call_result_operand",
+    );
+    refuses(
+        "def te(t: Tuple[Bool, Bool]):\n    ref e = t[0]\n    var c = e\n\n\
+         def main():\n    te((True, False))\n",
+        "te",
+        "ref.reference_result",
     );
     refuses(
         "def aug():\n    var a = True\n    a ^= True\n\ndef main():\n    aug()\n",

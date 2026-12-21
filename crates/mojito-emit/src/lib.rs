@@ -15,17 +15,22 @@
 //! the module initializer's ([`emit_module_initializer`]).
 //!
 //! It builds the statements and the structured control flow
-//! ([`stmts`]): bindings, `try` regions and raises, `comptime` value
-//! bindings, and a `with`'s keep-alive; and the leaf expressions
-//! ([`exprs`]): a `Bool` literal, a read of a whole slot, through a
-//! reference parameter included, and a move or forward of one. Every
-//! other construct is refused by a stable label ([`EmitError::Refused`]),
+//! ([`stmts`]): bindings, `ref` declarations over a place, stores into a
+//! field place, `try` regions and raises, `comptime` value bindings, and a
+//! `with`'s keep-alive; the places ([`places`]): a name's slot, the place a
+//! `ref` binding aliases, and field steps, with the loans a `ref` binding
+//! or a copy of one holds; and the leaf expressions ([`exprs`]): a `Bool`
+//! literal, a read of a whole slot, through a reference parameter or a
+//! `ref` binding included, a move or forward of one, a transfer out of a
+//! reference parameter or a field, and a reference result. Every other
+//! construct is refused by a stable label ([`EmitError::Refused`]),
 //! and no production pipeline reads its ops yet: the MIR lowering stays
 //! the program's, imported, and the emitter's ops are checked against the
 //! import's by exporting both (`tests/emit_test.rs`).
 
 mod emitter;
 mod exprs;
+mod places;
 mod stmts;
 
 pub use emitter::{EmitError, EmitInput, emit_module_initializer, emit_unit, unit_bodies};

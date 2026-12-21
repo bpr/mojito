@@ -459,7 +459,7 @@ impl<'a> Flatten<'a> {
     /// makes of it, and one whose type owns nothing is its value.
     fn pop_array_operand(&mut self, operand: Node<'a>) -> Reg {
         let Some(ty) = operand.ty().filter(|ty| {
-            crate::mir::calls::owns_droppable_storage(ty)
+            mojito_ir::move_lattice::owns_droppable_storage(ty)
                 && !matches!(ty.kind(), TyKind::Param { .. } | TyKind::Assoc { .. })
         }) else {
             return self.expr(operand);
