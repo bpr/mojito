@@ -348,9 +348,9 @@ fn a_module_scope_store_refilling_a_maybe_moved_field_is_rejected() {
 /// state, and a raise into a handler.
 mod loans {
     use mojito_common::token::SourceSpan;
+    use mojito_ir::loan_lattice::CalleeRefParams;
     use mojito_ir::{MirInteriorOrigin, MirLoan};
     use mojito_mir::mir::MirElif;
-    use mojito_mir::mir::loan_lattice::CalleeRefParams;
     use mojito_types::origin::{OriginSeg, ProjectionOperand};
     use pliron::operation::Operation;
 

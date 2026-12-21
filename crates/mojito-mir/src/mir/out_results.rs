@@ -10,8 +10,8 @@
 //! when the result is passed in memory, the first local otherwise.
 
 use crate::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirTerm, Reg,
-    UseMode, instruction_regions_mut, renumber_slots,
+    MirBlock, MirDeclarations, MirFunction, MirInstr, MirTerm, Reg, UseMode,
+    instruction_regions_mut, out_self_slot_of, renumber_slots,
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::ResultConvention;
@@ -33,33 +33,6 @@ pub fn out_self_slot(
     declarations: &MirDeclarations,
 ) -> Option<VarId> {
     out_self_slot_of(name, function.n_params, &function.var_names, declarations)
-}
-
-/// [`out_self_slot`] of the body `name` whose first `params` slots of
-/// those named `names` are its parameters, whichever reader lists them.
-#[must_use]
-pub fn out_self_slot_of(
-    name: &str,
-    params: usize,
-    names: &[String],
-    declarations: &MirDeclarations,
-) -> Option<VarId> {
-    if !mojito_symbol::symbol::is_initializer_symbol(name) {
-        return None;
-    }
-    let slot = params.checked_sub(usize::from(declarations.signature(name).byref_result()))?;
-    (names.get(slot).map(String::as_str) == Some("self"))
-        .then(|| VarId::try_from(slot).ok())
-        .flatten()
-}
-
-/// Whether `declaration`, of the function `name`, is an initializer's,
-/// whose `out self` is its result: an initializer symbol
-/// ([`mojito_symbol::symbol::is_initializer_symbol`]) declaring no
-/// receiver.
-#[must_use]
-pub fn returns_out_self(name: &str, declaration: &MirFunctionDeclaration) -> bool {
-    mojito_symbol::symbol::is_initializer_symbol(name) && !declaration.has_receiver
 }
 
 /// Make each initializer's `out self` its result in an artifact before

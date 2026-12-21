@@ -1,7 +1,7 @@
 //! The values drop elaboration tracks, read off a body's ops.
 //!
 //! They are the layout of its slots and owned values
-//! ([`mojito_mir::mir::value_set`], upstream's `ValueSet`), keyed by the
+//! ([`mojito_ir::value_set`], upstream's `ValueSet`), keyed by the
 //! values and ops of one generator of the parametric import, as MIR's
 //! `DropValues` keys it by registers and instructions.
 //!
@@ -23,7 +23,7 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::value_set::{
+use mojito_ir::value_set::{
     DenseSet, Part, RootRules, StoredParts, ValueDeath, ValueRef, ValueSet, holds_droppable,
 };
 use mojito_types::types::Ty;

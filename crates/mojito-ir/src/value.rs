@@ -330,8 +330,8 @@ impl ErrorSlot {
 /// It is recorded where it differs from what the receiver's type spells: a
 /// call's record of upstream's downcast receiver (see
 /// [`mojito_checked::checked::CheckedCallContract::refined_bound`]), which
-/// MIR's `register_ends::Callee::resolve` finds the requirement
-/// through.
+/// [`Callee::resolve`](crate::call_contract::Callee::resolve) finds the
+/// requirement through.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MirRefinedBound {
     pub traits: Vec<String>,

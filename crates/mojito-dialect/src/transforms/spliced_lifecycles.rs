@@ -45,9 +45,9 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_mir::mir::{
-    ConsumeJudge, DestroyLowering, LifecycleSite, constructor_call_arguments, destroy_lowering,
-    forwards_trivially,
+use mojito_ir::{
+    consumes::{ConsumeJudge, DestroyLowering, destroy_lowering},
+    lifecycle_rules::{LifecycleSite, constructor_call_arguments, forwards_trivially},
 };
 
 use mojito_checked::declarations::Declarations;

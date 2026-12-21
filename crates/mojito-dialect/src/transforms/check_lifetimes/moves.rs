@@ -25,9 +25,9 @@ use pliron::operation::Operation;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
-use mojito_mir::mir::destructor_rules::{entry_states, refills_maybe_moved};
-use mojito_mir::mir::interior_lattice::InteriorState;
-use mojito_mir::mir::move_lattice::{Key, Node, Own, join_states, place_display};
+use mojito_ir::destructor_rules::{entry_states, refills_maybe_moved};
+use mojito_ir::interior_lattice::InteriorState;
+use mojito_ir::move_lattice::{Key, Node, Own, join_states, place_display};
 
 use super::facts::{Effect, MoveFacts, OpFacts, Touch, VarId};
 use super::region_walk::{ForwardScan, walk_forward};

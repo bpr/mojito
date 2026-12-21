@@ -27,55 +27,13 @@
 //! elaborator checks the clause where it instantiates the callee.
 
 use super::{
-    Const, FuncRef, MirBlock, MirFunction, MirInstr, MirOp, MirWitness, Reg, TraitDeclaration,
-    fresh_register,
+    Const, ConsumeJudge, DestroyLowering, FuncRef, MirBlock, MirFunction, MirInstr, MirOp, Reg,
+    destroy_lowering, destroy_witness, fresh_register, is_destroy_witness, untracked_reference_ty,
 };
 use mojito_ast::ast::ArgConvention;
-use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 use std::collections::HashSet;
-
-/// What [`lower_pointer_consumes`] judges a destroy's element and
-/// destructor by.
-pub struct ConsumeJudge<'p> {
-    /// Whether a value of the type is passed in registers.
-    pub register_passable: &'p dyn Fn(&Ty) -> bool,
-    /// Whether destroying a value of the type runs no code.
-    pub runs_no_code: &'p dyn Fn(&Ty) -> bool,
-    /// Whether the body is an instance, whose destroy naming no destructor
-    /// destroys a concrete element by its type rather than waiting to be
-    /// named.
-    pub instance: bool,
-    /// Whether the body is lowered MIR, an instance of a lowered body,
-    /// whose read through the reference is the `pop.load` `lower-memory`
-    /// makes of a `ref.read`.
-    pub lowered: bool,
-}
-
-/// What a destroy of an element naming a destructor, or none, lowers to
-/// under a [`ConsumeJudge`] ([`destroy_lowering`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DestroyLowering {
-    /// The destructor's call on the element read through the reference: a
-    /// register-passable element is passed as the owned value.
-    CallReading,
-    /// The destructor's call on the reference, which consumes a
-    /// memory-only element in place.
-    CallThroughReference,
-    /// `none`: destroying the element runs no code.
-    Nothing,
-    /// An instance's register-passable element read and dropped by its
-    /// type, then `none`.
-    ReadAndDrop,
-    /// An instance's element naming no destructor whose destroy runs code,
-    /// left in place for the elaborator to destroy by its parts
-    /// ([`crate::mir::destroy_storage_by_parts`]).
-    Stays,
-    /// The call of `Deinitable.__deinit__`'s witness, outside an instance
-    /// ([`destroy_witness_call`]).
-    WitnessCall,
-}
 
 /// Lower every `pointer.take` and decidable `pointer.destroy` of
 /// `function`, in its regions too, to a plain load, and each destroy's
@@ -89,24 +47,6 @@ pub fn lower_pointer_consumes(function: &mut MirFunction, judge: &ConsumeJudge<'
     let lowered = lower_list(&mut body, judge, function, &zero);
     function.body = body;
     lowered
-}
-
-/// What a destroy of `element` naming `destructor`, or none, lowers to
-/// under `judge`, as [`lower_pointer_consumes`] lowers it.
-pub fn destroy_lowering(
-    judge: &ConsumeJudge<'_>,
-    element: &Ty,
-    destructor: Option<&str>,
-) -> DestroyLowering {
-    let register_passable = (judge.register_passable)(element);
-    match destructor {
-        Some(_) if register_passable => DestroyLowering::CallReading,
-        Some(_) => DestroyLowering::CallThroughReference,
-        None if (judge.runs_no_code)(element) => DestroyLowering::Nothing,
-        None if judge.instance && register_passable => DestroyLowering::ReadAndDrop,
-        None if judge.instance => DestroyLowering::Stays,
-        None => DestroyLowering::WitnessCall,
-    }
 }
 
 /// The call of `Deinitable.__deinit__`'s witness at `element` on
@@ -134,44 +74,6 @@ pub fn destroy_witness_call(dest: Reg, reference: Reg, element: Ty) -> MirInstr 
         instantiated_args: Vec::new(),
         spread: None,
     }
-}
-
-/// `Deinitable.__deinit__`'s witness at `element`, the one a destroy
-/// calls ([`destroy_witness_call`]).
-pub fn destroy_witness(element: Ty) -> MirWitness {
-    MirWitness {
-        ty: element,
-        trait_name: DEINITABLE.to_string(),
-        requirement: SymbolRef::new(TraitDeclaration::deinitializer().dispatch.as_str()),
-    }
-}
-
-/// The untracked mutable `!lit.ref` to the `element` an address of type
-/// `pointer` addresses, which a consuming load reads through; `None`
-/// when `pointer` is no address.
-pub fn untracked_reference_ty(pointer: &Ty, element: &Ty) -> Option<Ty> {
-    let (_, address_space) = pointer.kind().address_parts()?;
-    Some(
-        TyKind::Ref(RefTy {
-            referent: element.clone(),
-            origin: Origin::Untracked { mutable: true },
-            mutability: Mutability::Mutable,
-            address_space,
-        })
-        .into(),
-    )
-}
-
-/// Whether `witness` names `Deinitable.__deinit__`, the destroy
-/// [`destroy_witness_call`] writes.
-pub fn is_destroy_witness(witness: &MirWitness) -> bool {
-    is_destroy_requirement(witness.requirement.as_str())
-}
-
-/// Whether a witness's `requirement` is `Deinitable.__deinit__`'s, the one
-/// a destroy calls ([`destroy_witness_call`]).
-pub fn is_destroy_requirement(requirement: &str) -> bool {
-    requirement == TraitDeclaration::deinitializer().dispatch
 }
 
 /// Fold each destroy witness call of `function` whose type `folds` admits
@@ -379,9 +281,6 @@ fn fold_witness_list(
     }
     folded
 }
-
-/// The trait whose requirement a destroy witness names.
-const DEINITABLE: &str = "Deinitable";
 
 /// The read of `reference` into `dest`: a `ref.read`, or in a lowered
 /// body ([`ConsumeJudge::lowered`]) a `pop.load`.

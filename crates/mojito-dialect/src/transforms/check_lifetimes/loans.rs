@@ -1,6 +1,6 @@
 //! The check of loans of places: MIR's `analyze_loans` over the ops the
 //! parametric import makes, by the rules of
-//! [`mojito_mir::mir::loan_lattice`].
+//! [`mojito_ir::loan_lattice`].
 //!
 //! A reference slot holds the loan generations its `mojito.loans_establish`
 //! markers install. The check walks each body twice, as MIR's does:
@@ -33,13 +33,14 @@ use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
-use mojito_mir::mir::loan_lattice::{
+use mojito_ir::call_contract::callable_bound_requirement;
+use mojito_ir::loan_lattice::{
     CalleeRefParams, Lends, Loan, LoanAccess, LoanGenerationState, LoanPlace, access_conflict,
     convention_access, is_closure_storage, join_loan_generation_states, loan_conflict,
     mutable_reference_ty, reborrow_conflict, receiver_access,
 };
-use mojito_mir::mir::move_lattice::Key;
-use mojito_mir::mir::{callable_bound_requirement, passes_receiver};
+use mojito_ir::move_lattice::Key;
+use mojito_mir::mir::passes_receiver;
 use mojito_types::origin::OriginSeg;
 use mojito_types::types::Ty;
 

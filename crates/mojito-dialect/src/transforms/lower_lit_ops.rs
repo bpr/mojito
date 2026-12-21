@@ -48,10 +48,10 @@ use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
 use mojito_checked::declarations::Declarations;
 use mojito_common::timing;
 use mojito_ir::Const;
-use mojito_mir::mir::{
-    ConsumeJudge, DestroyLowering, TruthLowering, destroy_lowering, destroy_witness,
-    truth_lowering, untracked_reference_ty, zero_literal,
+use mojito_ir::consumes::{
+    ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, untracked_reference_ty,
 };
+use mojito_mir::mir::{TruthLowering, truth_lowering, zero_literal};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::{Ty, TyKind, kgen_simd_ty};
 

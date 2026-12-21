@@ -10,14 +10,11 @@
 //! move of a struct without the member may reach.
 
 use crate::mir::{
-    MirBlock, MirFunction, MirInstr, MirStructDeclaration, Reg, UseMode, instruction_regions,
+    MirBlock, MirFunction, MirInstr, Reg, StructDeclarations, UseMode, instruction_regions,
+    relocated_types,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::types::{Ty, TyKind};
-use std::collections::HashSet;
-
-/// A struct's declaration, by the struct's name.
-pub type StructDeclarations<'d> = dyn Fn(&str) -> Option<&'d MirStructDeclaration> + 'd;
 
 /// What a body copies and moves without naming a constructor.
 pub struct Relocated {
@@ -60,54 +57,6 @@ pub fn relocated_structs(function: &MirFunction, structs: &StructDeclarations<'_
         symbolic: copied_symbolic || moved_symbolic,
         named: walk.named,
     }
-}
-
-/// The struct types copying or moving a value of each `pending` type
-/// reaches, by its `member`, and whether one is symbolic.
-///
-/// A struct's fields are reached through `structs` only where the struct
-/// records no `member`. Each element of a tuple, pack, or variant is
-/// reached.
-pub fn relocated_types(
-    mut pending: Vec<Ty>,
-    member: &str,
-    structs: &StructDeclarations<'_>,
-) -> (Vec<Ty>, bool) {
-    let mut seen = HashSet::new();
-    let mut reached = Vec::new();
-    let mut symbolic = false;
-    while let Some(ty) = pending.pop() {
-        if !seen.insert(ty.clone()) {
-            continue;
-        }
-        match ty.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
-                let declaration = structs(name);
-                if declaration.is_none_or(|declaration| declaration.member(member).is_none()) {
-                    pending.extend(
-                        declaration
-                            .into_iter()
-                            .flat_map(|declaration| &declaration.fields)
-                            .map(|(_, field)| field.clone()),
-                    );
-                }
-                reached.push(ty);
-            }
-            TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
-                pending.extend(items.iter().cloned());
-            }
-            TyKind::ComptimeList(item)
-            | TyKind::VariadicPack(item)
-            | TyKind::PopArray { element: item, .. } => pending.push(item.clone()),
-            TyKind::Infer
-            | TyKind::Param { .. }
-            | TyKind::Assoc { .. }
-            | TyKind::Dependent(_)
-            | TyKind::SelfType => symbolic = true,
-            _ => {}
-        }
-    }
-    (reached, symbolic)
 }
 
 /// The types a body's instructions copy and move.

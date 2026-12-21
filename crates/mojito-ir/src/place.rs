@@ -3,7 +3,8 @@
 
 use crate::value::Reg;
 use mojito_hir::hir::VarId;
-use mojito_types::types::Ty;
+use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 use std::collections::HashMap;
 
 /// How a variable is used at a given site (set from `^` and param conventions).
@@ -191,7 +192,7 @@ pub enum OwnedStep {
 )]
 pub struct MirInteriorOrigin {
     pub root: VarId,
-    pub path: Vec<mojito_types::origin::OriginSeg>,
+    pub path: Vec<OriginSeg>,
 }
 
 /// One owner dependency carried by a reference or reference-bearing value.
@@ -229,7 +230,7 @@ pub struct MirClosureCapture {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MirCaptureAccess {
     pub root: VarId,
-    pub path: Vec<mojito_types::origin::OriginSeg>,
+    pub path: Vec<OriginSeg>,
     pub access: mojito_types::origin::CaptureAccess,
 }
 
@@ -261,6 +262,104 @@ impl LoopLabel {
 /// enclosing `try` carrying it whose body holds the raise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TryLabel(pub u32);
+
+/// The executable capability a `MakeRef` of the complete typed `place`
+/// produces.
+///
+/// A projection through an existing capability preserves that
+/// capability's permission; borrowing ordinary storage creates a new handle
+/// with the requested permission (mutable for legacy unchecked HIR).
+/// `binds_root` says whether the root slot is a `ref` binding
+/// (MIR's `MirFunction::binds_reference`): only then is a reference-typed root
+/// an existing capability, as upstream decides from the declaration; any
+/// other root is ordinary storage, a reference value among them.
+pub fn mir_place_handle_ty(
+    place: &MirPlace,
+    binds_root: bool,
+    requested: Option<Mutability>,
+) -> Option<Ty> {
+    let storage = place.ty.clone()?;
+    let root = place.root_ty.as_ref()?;
+    let source_mutability = match root.kind() {
+        TyKind::Ref(reference) if binds_root => Some(reference.mutability.clone()),
+        // The whole of a pointer slot is the pointer itself unless the place
+        // is reached through it.
+        pointer
+            if (!place.is_whole_root() || place.through == Some(place.root))
+                && let Some(reference) = pointer.pointer_lit_ref() =>
+        {
+            reference
+                .origin
+                .pointer_loan_origin()
+                .map(|_| reference.mutability)
+        }
+        _ => None,
+    };
+    if source_mutability.is_some() && place.is_whole_root() {
+        return Some(root.clone());
+    }
+    let mutability = source_mutability
+        .or(requested)
+        .unwrap_or(Mutability::Mutable);
+    Some(
+        TyKind::Ref(RefTy {
+            referent: storage,
+            origin: Origin::Untracked {
+                mutable: mutability != Mutability::Immutable,
+            },
+            mutability,
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+        .into(),
+    )
+}
+
+/// Whether the storage `place` designates holds a reference that a read
+/// goes through and a borrow forwards.
+///
+/// It is MIR's form of the checker's `place_reference_storage`, decided
+/// from the binding as upstream decides it: a whole root holds one when it
+/// is a `ref` binding (`binds_root`, upstream's `!lit.ref` binding) and the
+/// place designates its slot, of reference type, rather than the referent
+/// read through it. No member or element holds one by declaration: a
+/// `!lit.ref` field holds a reference value.
+pub fn place_holds_reference(place: &MirPlace, binds_root: bool) -> bool {
+    binds_root
+        && place.proj.is_empty()
+        && place
+            .ty
+            .as_ref()
+            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+}
+
+/// The value an operand read or addressed at `place` passes.
+///
+/// It is the place's type, or the referent of the reference the place
+/// holds as a `ref` binding ([`place_holds_reference`]), which a call
+/// forwards rather than addresses again.
+#[must_use]
+pub fn place_value_ty(place: &MirPlace, binds_root: bool) -> Option<&Ty> {
+    let ty = place.ty.as_ref()?;
+    Some(match ty.kind() {
+        TyKind::Ref(reference) if place_holds_reference(place, binds_root) => &reference.referent,
+        _ => ty,
+    })
+}
+
+/// The type of the mutable reference a `deinit` call consumes `place`,
+/// of type `ty`, through; `binds_root` says whether its root is a `ref`
+/// binding.
+pub fn consumed_place_handle(place: &MirPlace, binds_root: bool, ty: Ty) -> Ty {
+    mir_place_handle_ty(place, binds_root, Some(Mutability::Mutable)).unwrap_or_else(|| {
+        TyKind::Ref(RefTy {
+            referent: ty,
+            origin: Origin::Untracked { mutable: true },
+            mutability: Mutability::Mutable,
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+        .into()
+    })
+}
 
 /// A place's types are shared handles, so a place is its two lists and a
 /// few words.

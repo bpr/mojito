@@ -1,7 +1,7 @@
 //! Drop elaboration's register-loan facts, read off a body's ops.
 //!
 //! They are MIR's `DropFacts` over one generator of the parametric
-//! import, by the rules of [`mojito_mir::mir::register_loan_lattice`]: one
+//! import, by the rules of [`mojito_ir::register_loan_lattice`]: one
 //! forward walk ([`walk_forward`], entering every region op) records the
 //! loan generations reaching each op and each block's ends, the parts each
 //! op uses through its operand values, and the owned values each op,
@@ -32,14 +32,15 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
-use mojito_mir::mir::loan_lattice::LoanGenerationState;
-use mojito_mir::mir::register_loan_lattice::{
+use mojito_ir::call_contract::{ArgumentBinding, Callee, ParameterContract};
+use mojito_ir::loan_lattice::LoanGenerationState;
+use mojito_ir::register_loan_lattice::{
     DropFactsState, DropLoanGeneration, RegisterLoanStep, RegisterUses, aliases_owned_storage,
     arguments_by_value, loads_bits, named_storage, names_operand_storage, owns_bits,
     receiver_loads, tracked_pointer,
 };
-use mojito_mir::mir::value_set::ValueRef;
-use mojito_mir::mir::{ArgumentBinding, Callee, ParameterContract, passes_receiver};
+use mojito_ir::value_set::ValueRef;
+use mojito_mir::mir::passes_receiver;
 use mojito_types::types::{Ty, TyKind};
 
 use super::facts::{Body, VarId, place_step, through};

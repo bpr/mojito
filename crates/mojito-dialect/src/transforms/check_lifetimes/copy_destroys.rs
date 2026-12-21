@@ -17,7 +17,7 @@
 //! goes with it. A register-passable copy read through a fresh
 //! `mojito.ref_make` of a whole slot reads the slot's place instead.
 //! The rules and their limits are MIR's, documented there; the two copies
-//! share [`mojito_mir::mir::destructor_rules`].
+//! share [`mojito_ir::destructor_rules`].
 //!
 //! The rewrite is a peephole over MIR's instruction positions: a block's
 //! ops other than a place's steps, a slot's `lit.var_decl`, and its
@@ -45,7 +45,7 @@ use pliron::value::Value;
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declarations::Declarations;
 use mojito_ir::UseMode;
-use mojito_mir::mir::destructor_rules::{copy_elidable, is_call_result_slot, is_copy_initializer};
+use mojito_ir::destructor_rules::{copy_elidable, is_call_result_slot, is_copy_initializer};
 use mojito_mir::mir::passes_receiver;
 use mojito_types::types::Ty;
 

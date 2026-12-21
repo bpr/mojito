@@ -8,34 +8,15 @@
 //! struct's to the member its `def(...)` conformance records, and a
 //! function's inflated type to its callee's direct call.
 
+use super::instantiation::peel_refs;
 use super::legacy_places::{LegacyCursor, LegacyOperandTables};
-use super::{MirFunction, MirInstr};
+use super::{MirFunction, MirInstr, callable_bound_requirement};
 use mojito_symbol::symbol::{callable_requirement_target, is_callable_contract_dispatch};
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, Ty, TyKind};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
-
-/// The signature a call of `target` on a receiver of type `receiver`
-/// binds when it calls a `def(...)` bound's `__call__` requirement, over
-/// a generic bound's own binders; `None` for any other call.
-pub fn callable_bound_requirement<'t>(receiver: &'t Ty, target: &str) -> Option<&'t FuncTy> {
-    if !is_callable_contract_dispatch(target) {
-        return None;
-    }
-    match peel_refs(receiver).kind() {
-        TyKind::Param {
-            callable_bound: Some(bound),
-            ..
-        } => match bound.kind() {
-            TyKind::Func(function) => Some(function),
-            TyKind::GenericFunc(generic) => Some(&generic.func),
-            _ => None,
-        },
-        _ => None,
-    }
-}
 
 /// The bound's signature when `instruction` calls a `def(...)` bound's
 /// `__call__` requirement on a receiver still a type parameter.
@@ -247,13 +228,6 @@ pub(super) fn bound_call_from_indirect(
             refined_bound: None,
         },
         instruction => instruction,
-    }
-}
-
-fn peel_refs(ty: &Ty) -> &Ty {
-    match ty.kind() {
-        TyKind::Ref(reference) => peel_refs(&reference.referent),
-        _ => ty,
     }
 }
 

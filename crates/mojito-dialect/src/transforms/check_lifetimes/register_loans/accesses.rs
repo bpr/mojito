@@ -14,7 +14,7 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_mir::mir::value_set::ValueRef;
+use mojito_ir::value_set::ValueRef;
 
 use super::super::facts::{VarId, through};
 use super::{StepReader, call_split};
@@ -66,7 +66,7 @@ pub enum Used {
 pub struct PlaceUse {
     /// The part its leading owned steps reach ([`ValueSet::reach`]).
     ///
-    /// [`ValueSet::reach`]: mojito_mir::mir::value_set::ValueSet::reach
+    /// [`ValueSet::reach`]: mojito_ir::value_set::ValueSet::reach
     pub access: ValueRef,
     /// The slot it is reached through.
     pub through: Option<VarId>,

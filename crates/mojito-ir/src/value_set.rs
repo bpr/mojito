@@ -24,8 +24,11 @@
 //! reads its bodies' stores, roots, and owned values ([`StoredParts`],
 //! [`RootRules`]) and lays them out through one [`ValueSet`].
 
-use super::move_lattice::field_needs_drop;
-use super::{MirDeclarations, OwnedStep, Signature, VarId};
+use crate::move_lattice::field_needs_drop;
+use crate::place::OwnedStep;
+use crate::slots::{out_self_slot_of, owned_pack_slot};
+use mojito_checked::declarations::{Declarations, Signature};
+use mojito_hir::hir::VarId;
 use mojito_types::types::{Ty, TyKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -56,7 +59,7 @@ impl ValueSet {
         parts: StoredParts,
         registers: usize,
         anchors: Vec<u32>,
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
     ) -> Self {
         let StoredParts { stored, unsplit } = parts;
         let mut starts = Vec::with_capacity(vars + registers + 1);
@@ -329,7 +332,7 @@ pub struct StoredParts {
 impl StoredParts {
     /// Split the `deinit` parameter `var`, of type `ty`, along each of its
     /// fields, when the declarations list them.
-    pub fn fielded(&mut self, var: VarId, ty: &Ty, declarations: &MirDeclarations) {
+    pub fn fielded(&mut self, var: VarId, ty: &Ty, declarations: &Declarations) {
         if let Some(fields) = level_fields(ty, declarations) {
             let paths = fields.into_iter().map(|(step, _)| vec![step]).collect();
             self.stored.insert(var, (ty.clone(), paths));
@@ -355,9 +358,9 @@ impl StoredParts {
 /// Which roots of one body [`ValueSet::new`] may split, as its signature
 /// and its slots' names say.
 pub struct RootRules<'a> {
-    /// An initializer's `out self` ([`super::out_self_slot_of`]).
+    /// An initializer's `out self` ([`out_self_slot_of`]).
     receiver: Option<VarId>,
-    /// The owned variadic pack ([`super::owned_pack_slot`]).
+    /// The owned variadic pack ([`owned_pack_slot`]).
     pack: Option<VarId>,
     params: usize,
     names: &'a [String],
@@ -371,12 +374,12 @@ impl<'a> RootRules<'a> {
         symbol: &str,
         params: usize,
         names: &'a [String],
-        declarations: &'a MirDeclarations,
+        declarations: &'a Declarations,
     ) -> Self {
         let signature = declarations.signature(symbol);
         Self {
-            receiver: super::out_self_slot_of(symbol, params, names, declarations),
-            pack: signature.declaration().and_then(super::owned_pack_slot),
+            receiver: out_self_slot_of(symbol, params, names, declarations),
+            pack: signature.declaration().and_then(owned_pack_slot),
             params,
             names,
             signature,
@@ -634,7 +637,7 @@ impl Level {
         part: &Part,
         paths: &[&[OwnedStep]],
         next: &mut u32,
-        declarations: &MirDeclarations,
+        declarations: &Declarations,
     ) -> Option<Self> {
         let fields = level_fields(ty, declarations)?;
         if paths
@@ -793,9 +796,9 @@ impl Level {
 
 /// The fields of a value of type `ty` in declaration order, each with its
 /// step and its type: a tuple's elements, or a struct's fields
-/// (`MirDeclarations::field_types`, or the declared ones of a struct's own
+/// (`Declarations::field_types`, or the declared ones of a struct's own
 /// `Self`), the public `Tuple`'s `storage` included.
-fn level_fields(ty: &Ty, declarations: &MirDeclarations) -> Option<Vec<(OwnedStep, Ty)>> {
+fn level_fields(ty: &Ty, declarations: &Declarations) -> Option<Vec<(OwnedStep, Ty)>> {
     if let TyKind::Tuple(items) = ty.kind() {
         return Some(
             items
@@ -856,7 +859,7 @@ mod tests {
         for path in paths.iter().filter(|path| !path.is_empty()) {
             parts.stored(0, Some(root), steps(path).collect());
         }
-        ValueSet::new(2, parts, 0, Vec::new(), &MirDeclarations::default())
+        ValueSet::new(2, parts, 0, Vec::new(), &Declarations::default())
     }
 
     #[test]
@@ -995,14 +998,14 @@ mod tests {
 
     #[test]
     fn consuming_receivers_are_droppable_roots_of_the_callee() {
-        use crate::mir::MirFunctionDeclaration;
         use mojito_ast::ast::ArgConvention;
+        use mojito_checked::declaration::FunctionDeclaration;
         let names: Vec<String> = vec!["self".into(), "other".into(), "local".into()];
         let mut declaration =
-            MirFunctionDeclaration::positional("f", [("other".to_string(), Ty::int())], Ty::none());
+            FunctionDeclaration::positional("f", [("other".to_string(), Ty::int())], Ty::none());
         declaration.has_receiver = true;
         declaration.receiver_convention = Some(ArgConvention::Deinit);
-        let droppable = |declaration: &MirFunctionDeclaration, slot| {
+        let droppable = |declaration: &FunctionDeclaration, slot| {
             droppable_root(2, &names, Signature::of(Some(declaration)), slot)
         };
         assert!(droppable(&declaration, 0));

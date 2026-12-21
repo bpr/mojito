@@ -59,12 +59,34 @@ pub mod inline_cost;
 pub mod instantiation;
 mod ir;
 pub use ir::*;
+pub use mojito_ir::call_contract::{
+    ArgumentBinding, Callee, ParameterContract, callable_bound_requirement, callable_contract,
+    owned_convention, owned_register, receiver_ty,
+};
+pub use mojito_ir::consumes::{
+    ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, is_destroy_requirement,
+    is_destroy_witness, untracked_reference_ty,
+};
+pub use mojito_ir::lifecycle_rules::{
+    FunctionDeclarations, LifecycleSite, StructDeclarations, constructor_call_arguments,
+    constructs_from_one_value, forwards_trivially, relocated_types, use_constructor_member,
+};
+pub use mojito_ir::pack_deaths::{PackDeath, pack_deaths};
+pub use mojito_ir::slots::{
+    BINDING_SLOT_TAG, CALL_RESULT_SLOT, binding_slot_spelling, out_self_slot_of, owned_pack_slot,
+    returns_out_self,
+};
 pub use mojito_ir::{
     Const, ErrorSlot, FuncRef, InlinedAt, LoopLabel, MirCaptureAccess, MirClosureCapture,
     MirInteriorOrigin, MirIntrinsicSubscript, MirLoan, MirLoc, MirParamArg, MirPlace,
     MirRefinedBound, MirResultAdapter, MirWitness, OwnedStep, PARAMETER_CONTEXT_FILE, Proj, Raises,
-    Reg, SourcePoint, SpanTable, TryLabel, UNKNOWN_LOCATION_FILE, UseMode, inline_frames,
+    Reg, SourcePoint, SpanTable, TryLabel, UNKNOWN_LOCATION_FILE, UseMode, consumed_place_handle,
+    inline_frames, mir_place_handle_ty, place_holds_reference, place_value_ty,
     unknown_source_location, witness_arguments,
+};
+pub use mojito_ir::{
+    destructor_rules, interior_lattice, loan_lattice, move_lattice, register_loan_lattice,
+    value_set,
 };
 pub mod read_only_memory;
 pub mod splice;
@@ -75,8 +97,7 @@ pub mod visit;
 
 mod bound_calls;
 pub use bound_calls::{
-    bound_call_contract, callable_bound_requirement, direct_from_inflated_bound_call,
-    inflated_bound_call_contract,
+    bound_call_contract, direct_from_inflated_bound_call, inflated_bound_call_contract,
 };
 mod call_addresses;
 pub use call_addresses::{
@@ -102,14 +123,9 @@ mod callable_values;
 pub use callable_values::{callable_targets, nested_instructions};
 mod calls;
 mod constructor_calls;
-pub use constructor_calls::{name_constructors, use_constructor_member, variant_payload_ty};
+pub use constructor_calls::{name_constructors, variant_payload_ty};
 mod copies;
-pub use copies::{Relocated, StructDeclarations, relocated_structs, relocated_types};
-mod lifecycle_rules;
-pub use lifecycle_rules::{
-    FunctionDeclarations, LifecycleSite, constructor_call_arguments, constructs_from_one_value,
-    forwards_trivially,
-};
+pub use copies::{Relocated, relocated_structs};
 mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;
 mod destroys;
@@ -119,18 +135,8 @@ pub use by_type_copies::{CopyParts, copy_storage_by_parts};
 mod by_type_drops;
 pub use by_type_drops::{DropParts, destroy_storage_by_parts};
 mod deinit_receivers;
-pub use deinit_receivers::consumed_place_handle;
 mod pointer_consumes;
-pub use pointer_consumes::{
-    ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, destroy_witness_call,
-    fold_destroy_witnesses, is_destroy_requirement, is_destroy_witness, lower_pointer_consumes,
-    untracked_reference_ty,
-};
-pub mod destructor_rules;
-pub mod interior_lattice;
-pub mod loan_lattice;
-pub mod move_lattice;
-pub mod register_loan_lattice;
+pub use pointer_consumes::{destroy_witness_call, fold_destroy_witnesses, lower_pointer_consumes};
 mod scalar_truth;
 pub use scalar_truth::{TruthLowering, truth_lowering, zero_literal};
 mod facts;
@@ -151,8 +157,6 @@ pub use method_calls::{
 mod subscript_calls;
 pub use subscript_calls::call_subscript_accessors;
 mod node;
-mod pack_deaths;
-pub use pack_deaths::{PackDeath, pack_deaths};
 mod param_uses;
 pub use param_uses::{
     ForwardedParameters, ParameterReads, RecursiveCall, RecursiveReceiver, Removals,
@@ -162,16 +166,13 @@ pub use param_uses::{
     without_removed_forwards,
 };
 mod out_results;
-pub use out_results::{
-    out_self_slot, out_self_slot_of, returns_out_self, upgrade_initializer_results,
-};
+pub use out_results::{out_self_slot, upgrade_initializer_results};
 mod pack_spreads;
 pub use pack_spreads::{SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion};
 mod register_ends;
 pub use register_ends::{
-    ArgumentBinding, BoundArgument, CallArguments, CallReceiver, Callee, ParameterContract,
-    RegisterEnds, callable_contract, owned_convention, owned_register, owned_result_regs,
-    receiver_ty, region_argument_regs,
+    BoundArgument, CallArguments, CallReceiver, RegisterEnds, owned_result_regs,
+    region_argument_regs,
 };
 mod signature;
 pub use signature::{BodySignature, body_slot_ty, signature_findings};
@@ -198,7 +199,6 @@ pub use unused_args::{
     shed_subscript_operands, used_parameters, without_removed_argument_forwards,
     without_removed_arguments,
 };
-pub mod value_set;
 pub mod variadics;
 
 /// Lower a whole HIR control-flow graph (one function body) into a
@@ -409,21 +409,6 @@ pub fn reached_struct_fields(
         }
     }
     reached
-}
-
-/// The variable slot holding `declaration`'s owning (`var`) positional
-/// collector. Its elements are destroyed last to first, unlike a `Tuple`'s
-/// storage.
-#[must_use]
-pub fn owned_pack_slot(declaration: &MirFunctionDeclaration) -> Option<VarId> {
-    if declaration.variadic.is_none() || declaration.variadic_convention != Some(ArgConvention::Var)
-    {
-        return None;
-    }
-    let index = declaration
-        .variadic_index
-        .unwrap_or(declaration.param_names.len());
-    VarId::try_from(usize::from(declaration.has_receiver) + index).ok()
 }
 
 /// The compile-time parameters in scope of the body `name`: those of each
@@ -852,75 +837,6 @@ fn unit_struct_name(unit: &LoweringUnit<'_>, checked: &CheckedProgram) -> Option
     }
 }
 
-/// The executable capability a `MakeRef` of the complete typed `place`
-/// produces.
-///
-/// A projection through an existing capability preserves that
-/// capability's permission; borrowing ordinary storage creates a new handle
-/// with the requested permission (mutable for legacy unchecked HIR).
-/// `binds_root` says whether the root slot is a `ref` binding
-/// ([`MirFunction::binds_reference`]): only then is a reference-typed root
-/// an existing capability, as upstream decides from the declaration; any
-/// other root is ordinary storage, a reference value among them.
-pub fn mir_place_handle_ty(
-    place: &MirPlace,
-    binds_root: bool,
-    requested: Option<mojito_types::origin::Mutability>,
-) -> Option<Ty> {
-    let storage = place.ty.clone()?;
-    let root = place.root_ty.as_ref()?;
-    let source_mutability = match root.kind() {
-        TyKind::Ref(reference) if binds_root => Some(reference.mutability.clone()),
-        // The whole of a pointer slot is the pointer itself unless the place
-        // is reached through it.
-        pointer
-            if (!place.is_whole_root() || place.through == Some(place.root))
-                && let Some(reference) = pointer.pointer_lit_ref() =>
-        {
-            reference
-                .origin
-                .pointer_loan_origin()
-                .map(|_| reference.mutability)
-        }
-        _ => None,
-    };
-    if source_mutability.is_some() && place.is_whole_root() {
-        return Some(root.clone());
-    }
-    let mutability = source_mutability
-        .or(requested)
-        .unwrap_or(mojito_types::origin::Mutability::Mutable);
-    Some(
-        TyKind::Ref(mojito_types::origin::RefTy {
-            referent: storage,
-            origin: mojito_types::origin::Origin::Untracked {
-                mutable: mutability != mojito_types::origin::Mutability::Immutable,
-            },
-            mutability,
-            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-        })
-        .into(),
-    )
-}
-
-/// Whether the storage `place` designates holds a reference that a read
-/// goes through and a borrow forwards.
-///
-/// It is MIR's form of the checker's `place_reference_storage`, decided
-/// from the binding as upstream decides it: a whole root holds one when it
-/// is a `ref` binding (`binds_root`, upstream's `!lit.ref` binding) and the
-/// place designates its slot, of reference type, rather than the referent
-/// read through it. No member or element holds one by declaration: a
-/// `!lit.ref` field holds a reference value.
-pub fn place_holds_reference(place: &MirPlace, binds_root: bool) -> bool {
-    binds_root
-        && place.proj.is_empty()
-        && place
-            .ty
-            .as_ref()
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-}
-
 /// Whether `place` reaches storage through a pointer stored below its
 /// root: a non-final step of its storage that lands on a pointer.
 ///
@@ -933,20 +849,6 @@ pub fn place_crosses_pointer(place: &MirPlace) -> bool {
     storage.projection_tys[..steps.saturating_sub(1)]
         .iter()
         .any(|ty| ty.is_pointer_layout())
-}
-
-/// The value an operand read or addressed at `place` passes.
-///
-/// It is the place's type, or the referent of the reference the place
-/// holds as a `ref` binding ([`place_holds_reference`]), which a call
-/// forwards rather than addresses again.
-#[must_use]
-pub fn place_value_ty(place: &MirPlace, binds_root: bool) -> Option<&Ty> {
-    let ty = place.ty.as_ref()?;
-    Some(match ty.kind() {
-        TyKind::Ref(reference) if place_holds_reference(place, binds_root) => &reference.referent,
-        _ => ty,
-    })
 }
 
 /// The binders in scope of the body `name` ([`binder_scope`]), each

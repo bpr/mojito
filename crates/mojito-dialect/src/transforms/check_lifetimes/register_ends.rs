@@ -23,10 +23,10 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_ir::Const;
-use mojito_mir::mir::{
-    ArgumentBinding, Callee, ParameterContract, callable_contract, owned_convention,
-    owned_register, passes_receiver,
+use mojito_ir::call_contract::{
+    ArgumentBinding, Callee, ParameterContract, callable_contract, owned_convention, owned_register,
 };
+use mojito_mir::mir::passes_receiver;
 
 use mojito_checked::declarations::receiver_value_ty;
 use mojito_types::types::{Ty, TyKind};

@@ -21,10 +21,10 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
+use mojito_ir::consumes::is_destroy_requirement;
 use mojito_ir::{MirWitness, Reg};
 use mojito_mir::mir::{
     ConstructionTypes, MirFunction, MirOp, RegisterTable, construct_initializer,
-    is_destroy_requirement,
 };
 
 use mojito_checked::declarations::Declarations;

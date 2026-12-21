@@ -1,7 +1,8 @@
-//! The rules of upstream's copy and move insertion that the dialects'
-//! drop elaboration reads: which constructor call a copy or move is, with
-//! the struct arguments it passes, and which copy or move is the value
-//! itself.
+//! The rules of upstream's copy and move insertion.
+//!
+//! The dialects' drop elaboration reads which constructor call a copy or
+//! move is, with the struct arguments it passes, and which copy or move
+//! is the value itself.
 //!
 //! A copy or move naming a constructor that takes the value as its one
 //! parameter after `out self` is that constructor's call
@@ -9,13 +10,20 @@
 //! as the constructor's compile-time arguments, which its declaration
 //! restates ([`constructor_call_arguments`]). One naming none that runs no
 //! code in any instance of its type is the value itself
-//! ([`forwards_trivially`]).
+//! ([`forwards_trivially`]). A `var.use` that copies or moves runs its
+//! type's `__copyinit__` or `__moveinit__` ([`use_constructor_member`]),
+//! and a type recording no such member copies or moves the struct types
+//! its fields reach ([`relocated_types`]).
 
-use super::{MirDeclarations, MirFunctionDeclaration};
+use crate::place::UseMode;
+use crate::slots::returns_out_self;
+use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
+use mojito_checked::declarations::Declarations;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
+use std::collections::HashSet;
 
 /// A function's declaration, by the function's name.
-pub type FunctionDeclarations<'d> = dyn Fn(&str) -> Option<&'d MirFunctionDeclaration> + 'd;
+pub type FunctionDeclarations<'d> = dyn Fn(&str) -> Option<&'d FunctionDeclaration> + 'd;
 
 /// Whether a copy or move naming no constructor is the value itself, as
 /// upstream's copy and move insertion leaves a trivially copyable or
@@ -27,7 +35,7 @@ pub type FunctionDeclarations<'d> = dyn Fn(&str) -> Option<&'d MirFunctionDeclar
 pub fn forwards_trivially(
     site: LifecycleSite,
     (dest, value): (&Ty, &Ty),
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> bool {
     dest == value
         && match site {
@@ -74,12 +82,73 @@ pub enum LifecycleSite {
 /// Whether the constructor `symbol`, declared by `declaration`, takes the
 /// value it copies or moves as its one parameter after `out self`,
 /// raising nothing, so a copy or move naming it is its call.
-pub fn constructs_from_one_value(symbol: &str, declaration: &MirFunctionDeclaration) -> bool {
-    super::returns_out_self(symbol, declaration)
+pub fn constructs_from_one_value(symbol: &str, declaration: &FunctionDeclaration) -> bool {
+    returns_out_self(symbol, declaration)
         && !declaration.raises
         && declaration.variadic.is_none()
         && declaration.kw_variadic.is_none()
         && declaration.param_names.len() == 1
+}
+
+/// The lifecycle member a `var.use` in `mode` runs: `__copyinit__` for a
+/// copy, `__moveinit__` for a move, none for a borrow or a forward.
+pub const fn use_constructor_member(mode: UseMode) -> Option<&'static str> {
+    match mode {
+        UseMode::Copy => Some("__copyinit__"),
+        UseMode::Move => Some("__moveinit__"),
+        UseMode::BorrowShared | UseMode::BorrowMut | UseMode::Forward => None,
+    }
+}
+
+/// A struct's declaration, by the struct's name.
+pub type StructDeclarations<'d> = dyn Fn(&str) -> Option<&'d StructDeclaration> + 'd;
+
+/// The struct types copying or moving a value of each `pending` type
+/// reaches, by its `member`, and whether one is symbolic.
+///
+/// A struct's fields are reached through `structs` only where the struct
+/// records no `member`. Each element of a tuple, pack, or variant is
+/// reached.
+pub fn relocated_types(
+    mut pending: Vec<Ty>,
+    member: &str,
+    structs: &StructDeclarations<'_>,
+) -> (Vec<Ty>, bool) {
+    let mut seen = HashSet::new();
+    let mut reached = Vec::new();
+    let mut symbolic = false;
+    while let Some(ty) = pending.pop() {
+        if !seen.insert(ty.clone()) {
+            continue;
+        }
+        match ty.kind() {
+            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
+                let declaration = structs(name);
+                if declaration.is_none_or(|declaration| declaration.member(member).is_none()) {
+                    pending.extend(
+                        declaration
+                            .into_iter()
+                            .flat_map(|declaration| &declaration.fields)
+                            .map(|(_, field)| field.clone()),
+                    );
+                }
+                reached.push(ty);
+            }
+            TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
+                pending.extend(items.iter().cloned());
+            }
+            TyKind::ComptimeList(item)
+            | TyKind::VariadicPack(item)
+            | TyKind::PopArray { element: item, .. } => pending.push(item.clone()),
+            TyKind::Infer
+            | TyKind::Param { .. }
+            | TyKind::Assoc { .. }
+            | TyKind::Dependent(_)
+            | TyKind::SelfType => symbolic = true,
+            _ => {}
+        }
+    }
+    (reached, symbolic)
 }
 
 /// The arguments of the value type `ty` for the struct parameters `decls`
@@ -127,7 +196,7 @@ fn restated_arguments(decls: &[ParamDecl], ty: &Ty) -> Option<Vec<TyArg>> {
 /// instance: a type with no symbolic part, a struct whose member table
 /// records none, and compiler-private tuple, pack, `Variant`, or
 /// `!pop.array` storage, which moves by its bits in every instance.
-fn moves_by_bits_in_every_instance(ty: &Ty, declarations: &MirDeclarations) -> bool {
+fn moves_by_bits_in_every_instance(ty: &Ty, declarations: &Declarations) -> bool {
     match ty.kind() {
         TyKind::Tuple(_)
         | TyKind::RuntimePack(_)

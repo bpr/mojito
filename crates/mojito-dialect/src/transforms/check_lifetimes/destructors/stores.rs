@@ -31,12 +31,12 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::destructor_rules::{
+use mojito_ir::destructor_rules::{
     INITIALIZER_OPERAND_DEPTH, droppable_store, entry_states, overwrites_initialized,
     overwrites_through_reference, owns_its_bits, receiver_entry, receiver_fields,
 };
-use mojito_mir::mir::move_lattice::{Key, Node};
-use mojito_mir::mir::out_self_slot_of;
+use mojito_ir::move_lattice::{Key, Node};
+use mojito_ir::slots::out_self_slot_of;
 use mojito_types::types::Ty;
 
 use super::super::facts::{Body, MoveFacts, VarId, place_step, through};

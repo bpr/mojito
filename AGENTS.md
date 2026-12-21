@@ -78,7 +78,8 @@ mojito-hir         checked-AST region-tree lowering
 mojito-native-core native target/layout/rt_abi (below the MIR waist)
 mojito-checker     semantic checking (+ explicit_destroy)
 mojito-ir          the values an op holds, below MIR and the dialects
-                   (registers, constants, places, locations, core rows)
+                   (registers, constants, places, locations, core rows),
+                   and the ownership rules both crates' passes read
 mojito-mir         MIR lowering, verifier, textual round-trip
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, and

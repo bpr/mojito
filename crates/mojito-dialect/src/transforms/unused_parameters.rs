@@ -78,11 +78,12 @@ use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_ir::MirParamArg;
+use mojito_ir::consumes::is_destroy_witness;
 use mojito_mir::mir::{
     ForwardedParameters, MirInstr, ParameterReads, RecursiveReceiver, Removals, StructReads,
     UnreadParameters, declaration_without_arguments, direct_call_target,
-    drop_removed_argument_operands, drop_removed_parameter_arguments, is_destroy_witness,
-    is_view_cast, passes_receiver, recursive_call,
+    drop_removed_argument_operands, drop_removed_parameter_arguments, is_view_cast,
+    passes_receiver, recursive_call,
 };
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{ParamDecl, Ty};

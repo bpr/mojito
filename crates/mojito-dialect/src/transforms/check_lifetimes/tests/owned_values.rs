@@ -4,8 +4,8 @@
 //! stored part splits its slot.
 
 use mojito_ast::ast::ArgConvention;
+use mojito_ir::value_set::DenseSet;
 use mojito_ir::{FuncRef, MirPlace, OwnedStep, Proj, Reg, UseMode};
-use mojito_mir::mir::value_set::DenseSet;
 use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};

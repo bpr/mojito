@@ -1082,34 +1082,6 @@ use std::collections::HashMap;
 /// canonical span type stamped by the parser onto every AST node.
 pub use mojito_common::token::Span;
 
-/// The name prefix of a call-result slot, upstream's synthesized
-/// `__call_result_tmp__`.
-///
-/// A result its callee returns through memory (the checker's
-/// `ResultConvention::Slot`) that no destination takes is bound to one such slot
-/// at its call, in place when the call cannot raise, and each consumer
-/// uses that storage by its own convention: a read parameter, receiver, or
-/// operand reads it once, an owned one takes it by a forward at the call's
-/// setup (so a raise in a later operand destroys it through the slot), a
-/// field read projects it, and a discarded result's slot is dead at its
-/// definition. When the result is a copy whose source dies there, copy
-/// elision forwards or lends the source's storage instead.
-pub const CALL_RESULT_SLOT: &str = "$call_result_tmp_r";
-
-/// The tag a slot's name carries after its binding's spelling when another
-/// binding of the function already holds that spelling (`x$binding12`).
-pub const BINDING_SLOT_TAG: &str = "$binding";
-
-/// The source spelling of the binding a slot named `slot` holds: the name
-/// without its [`BINDING_SLOT_TAG`] suffix.
-pub fn binding_slot_spelling(slot: &str) -> &str {
-    slot.rsplit_once(BINDING_SLOT_TAG)
-        .filter(|(spelling, owner)| {
-            !spelling.is_empty() && !owner.is_empty() && owner.bytes().all(|b| b.is_ascii_digit())
-        })
-        .map_or(slot, |(spelling, _)| spelling)
-}
-
 /// One already-evaluated argument to a multi-dimensional subscript.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum MirSubscriptArg {

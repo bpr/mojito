@@ -5,10 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-# The values the dialects' ops and MIR's instructions both hold, below
-# both crates: `mojito-hir` names a slot (`VarId`), `mojito-checked` a
-# call's checked result adaptation, and `mojito-symbol` a requirement's
-# method.
+# The values the dialects' ops and MIR's instructions both hold, and the
+# ownership rules both crates' passes read, below both crates:
+# `mojito-hir` names a slot (`VarId`), `mojito-checked` a call's checked
+# result adaptation and a program's declarations, and `mojito-symbol` a
+# requirement's method and an initializer's symbol.
 [dependencies]
 mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }

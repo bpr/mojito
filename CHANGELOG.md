@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The ownership rules MIR's lifetime passes and the dialects'
+  `check-lifetimes` and `lower-lit` share now sit in `mojito-ir`, beside
+  the ops' values: the move, loan, interior-origin, and register-loan
+  lattices, `ValueSet`, destructor insertion's and copy and move
+  insertion's rules, a call's parameter contract (`Callee`,
+  `ParameterContract`), a consuming load's lowering, and the slots a
+  lowering names by convention. MIR re-exports each at its `mir::` path,
+  and the dialects read them without MIR (R3387).
+
 - The values an op holds now sit in a new crate, `mojito-ir`, below both
   MIR and the dialects: registers, constants, a call's compile-time
   arguments, witness, and result adapter, raise edges, places, use modes,

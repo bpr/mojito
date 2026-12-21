@@ -1,0 +1,82 @@
+//! The slots a body's lowering names by convention: a call result's,
+//! a binding's spelling, an initializer's `out self`, and the owned
+//! variadic pack.
+
+use mojito_ast::ast::ArgConvention;
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::Declarations;
+use mojito_hir::hir::VarId;
+
+/// The name prefix of a call-result slot, upstream's synthesized
+/// `__call_result_tmp__`.
+///
+/// A result its callee returns through memory (the checker's
+/// `ResultConvention::Slot`) that no destination takes is bound to one such slot
+/// at its call, in place when the call cannot raise, and each consumer
+/// uses that storage by its own convention: a read parameter, receiver, or
+/// operand reads it once, an owned one takes it by a forward at the call's
+/// setup (so a raise in a later operand destroys it through the slot), a
+/// field read projects it, and a discarded result's slot is dead at its
+/// definition. When the result is a copy whose source dies there, copy
+/// elision forwards or lends the source's storage instead.
+pub const CALL_RESULT_SLOT: &str = "$call_result_tmp_r";
+
+/// The tag a slot's name carries after its binding's spelling when another
+/// binding of the function already holds that spelling (`x$binding12`).
+pub const BINDING_SLOT_TAG: &str = "$binding";
+
+/// The source spelling of the binding a slot named `slot` holds: the name
+/// without its [`BINDING_SLOT_TAG`] suffix.
+pub fn binding_slot_spelling(slot: &str) -> &str {
+    slot.rsplit_once(BINDING_SLOT_TAG)
+        .filter(|(spelling, owner)| {
+            !spelling.is_empty() && !owner.is_empty() && owner.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map_or(slot, |(spelling, _)| spelling)
+}
+
+/// The slot of the `out self` of the body `name`, whose first `params`
+/// slots of those named `names` are its parameters.
+///
+/// It is the `byref_result` parameter when its declaration passes the
+/// result in memory, else the first slot after the parameters, which every
+/// exit returns. `None` for any function but an initializer.
+#[must_use]
+pub fn out_self_slot_of(
+    name: &str,
+    params: usize,
+    names: &[String],
+    declarations: &Declarations,
+) -> Option<VarId> {
+    if !mojito_symbol::symbol::is_initializer_symbol(name) {
+        return None;
+    }
+    let slot = params.checked_sub(usize::from(declarations.signature(name).byref_result()))?;
+    (names.get(slot).map(String::as_str) == Some("self"))
+        .then(|| VarId::try_from(slot).ok())
+        .flatten()
+}
+
+/// Whether `declaration`, of the function `name`, is an initializer's,
+/// whose `out self` is its result: an initializer symbol
+/// ([`mojito_symbol::symbol::is_initializer_symbol`]) declaring no
+/// receiver.
+#[must_use]
+pub fn returns_out_self(name: &str, declaration: &FunctionDeclaration) -> bool {
+    mojito_symbol::symbol::is_initializer_symbol(name) && !declaration.has_receiver
+}
+
+/// The variable slot holding `declaration`'s owning (`var`) positional
+/// collector. Its elements are destroyed last to first, unlike a `Tuple`'s
+/// storage.
+#[must_use]
+pub fn owned_pack_slot(declaration: &FunctionDeclaration) -> Option<VarId> {
+    if declaration.variadic.is_none() || declaration.variadic_convention != Some(ArgConvention::Var)
+    {
+        return None;
+    }
+    let index = declaration
+        .variadic_index
+        .unwrap_or(declaration.param_names.len());
+    VarId::try_from(usize::from(declaration.has_receiver) + index).ok()
+}

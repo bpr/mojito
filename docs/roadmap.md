@@ -1259,37 +1259,12 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3387 The ownership rules the dialects' passes share with MIR sit
-  in `mojito-mir`**
-
-  Each port of a lifetime pass to the dialects kept MIR's rule as the one
-  copy both read, so the rules stay in `mojito-mir`, where the dialects
-  must not reach.
-  - Move each module into `mojito-ir`, beside the ops' values (R3386),
-    MIR re-exporting it until R3286 (W4.11).
-  - Probe: `destructor_rules`, `move_lattice`, `loan_lattice`,
-    `register_loan_lattice`, `interior_lattice`, `value_set`, and
-    `pack_deaths`.
-  - Probe: the drop and copy helpers of `pointer_consumes`
-    (`ConsumeJudge`, `destroy_lowering`, `destroy_witness`,
-    `is_destroy_requirement`, `is_destroy_witness`,
-    `untracked_reference_ty`), `constructor_calls`
-    (`use_constructor_member`), `lifecycle_rules`
-    (`constructor_call_arguments`, `forwards_trivially`, `LifecycleSite`),
-    `deinit_receivers` (`consumed_place_handle`), `register_ends`
-    (`callable_contract`, `Callee`, `ArgumentBinding`,
-    `ParameterContract`, `owned_convention`, `owned_register`), and
-    `copies` (`relocated_types`).
-  - A rule written over `MirFunction` or `MirInstr` is R3388's.
-  - Done when the dialects reach none of these through `mojito_mir`.
-  - Depends on R3386.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3390 The call, inlining, and folding rules the dialects' passes
   share with MIR sit in `mojito-mir`**
 
-  As R3387, for the rules of calls, the inliners, instantiation, and the
-  folds.
+  The rules of calls, the inliners, instantiation, and the folds that the
+  dialects' passes share with MIR sit in `mojito-mir`, where the dialects
+  must not reach; R3387 moved the ownership rules out the same way.
   - Move each into `mojito-ir`, beside the ops' values (R3386), MIR
     re-exporting it until R3286 (W4.11).
   - Probe: `inline_cost`, `splice`, `aggregate_parts`, `instantiation`,
@@ -1299,10 +1274,10 @@ into two tracks so each loop run lands in a day.
   - Probe: the call helpers of `call_addresses`
     (`parameter_bindings_of`, `call_operand_parameters`,
     `owned_operand_positions`, `by_address_parameter`, `passes_receiver`,
-    and the rest the dialects name), `method_calls`, `bound_calls`,
-    `param_uses`, and `unused_args`, and `lower_memory`'s
-    (`entry_rebinding`, `field_index`, `index_constant`,
-    `projections_agree`, `spreads_open_pack`).
+    and the rest the dialects name), `method_calls`, `param_uses`, and
+    `unused_args`, and `lower_memory`'s (`entry_rebinding`,
+    `field_index`, `index_constant`, `projections_agree`,
+    `spreads_open_pack`).
   - Probe: the verifier's type facts the ops' verifiers ask:
     `verify::{types_compatible, accessible_as, rebound_types,
     atomic_holds, is_untranslatable, integer_constant,

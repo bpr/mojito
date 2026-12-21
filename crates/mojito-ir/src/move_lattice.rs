@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 
 use mojito_types::types::{Ty, TyKind, copy_is_identity};
 
-use crate::mir::{MirPlace, Proj};
+use crate::place::{MirPlace, Proj};
+use crate::slots::{CALL_RESULT_SLOT, binding_slot_spelling};
 
 /// A place's move/init state. A three-point lattice ordered by how "moved" a
 /// place might be; the merge of disagreeing paths is `MaybeMoved`.
@@ -99,10 +100,10 @@ pub fn place_path(place: &MirPlace) -> Vec<Key> {
 /// an expression's temporary (a call result, a materialized register value)
 /// is named as upstream names it, `(expression temporary)`.
 pub fn place_display(root: &str, path: &[Key]) -> String {
-    let mut s = if root.starts_with(crate::mir::CALL_RESULT_SLOT) || root.starts_with("$mat_r") {
+    let mut s = if root.starts_with(CALL_RESULT_SLOT) || root.starts_with("$mat_r") {
         "(expression temporary)".to_string()
     } else {
-        crate::mir::binding_slot_spelling(root).to_string()
+        binding_slot_spelling(root).to_string()
     };
     for k in path {
         match k {

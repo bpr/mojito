@@ -33,7 +33,7 @@ use pliron::result::Result;
 use mojito_checked::declaration::StructDeclaration;
 use mojito_checked::declarations::ImportedDeclarations;
 use mojito_common::timing;
-use mojito_mir::mir::relocated_types;
+use mojito_ir::lifecycle_rules::relocated_types;
 use mojito_mir::mir::symbol_liveness::live_symbols;
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses};

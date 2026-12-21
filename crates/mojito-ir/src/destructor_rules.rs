@@ -9,8 +9,10 @@
 //! their bodies and decide by these rules, and so does their copy of
 //! upstream's `optimizeCopyDestroys`, `check_lifetimes::copy_destroys`.
 
-use crate::mir::move_lattice::{Key, Node, Own, field_needs_drop};
-use crate::mir::{CALL_RESULT_SLOT, MirDeclarations, VarId};
+use crate::move_lattice::{Key, Node, Own, field_needs_drop};
+use crate::slots::CALL_RESULT_SLOT;
+use mojito_checked::declarations::Declarations;
+use mojito_hir::hir::VarId;
 use mojito_types::types::{Ty, TyKind};
 
 /// How many definitions deep an in-place initializer's operands are
@@ -42,10 +44,7 @@ pub fn entry_states(n_vars: usize, params: usize, receiver: Option<(VarId, Node)
 /// The declared fields of an initializer's `out self` of type `ty`, when
 /// it is a struct `declarations` declares.
 #[must_use]
-pub fn receiver_fields(
-    ty: Option<&Ty>,
-    declarations: &MirDeclarations,
-) -> Option<Vec<(String, Ty)>> {
+pub fn receiver_fields(ty: Option<&Ty>, declarations: &Declarations) -> Option<Vec<(String, Ty)>> {
     let (name, _) = ty?.kind().as_non_simd_struct()?;
     declarations
         .structure(name)
@@ -152,7 +151,7 @@ pub fn overwrites_through_reference(node: &Node, reference_root: bool, droppable
 /// (`a < b < c` destroys `b` and its copy). A copy whose source's
 /// destruction runs no code either may go, as nothing observes it.
 #[must_use]
-pub fn copy_elidable(ty: Option<&Ty>, declarations: &MirDeclarations) -> bool {
+pub fn copy_elidable(ty: Option<&Ty>, declarations: &Declarations) -> bool {
     !ty.is_some_and(|ty| declarations.copy_runs_no_code(ty) && !declarations.drop_runs_no_code(ty))
 }
 

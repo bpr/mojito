@@ -22,12 +22,13 @@ use mojito_ast::ast::ArgConvention;
 use mojito_types::origin::{Origin, OriginParamId, OwnerId};
 use mojito_types::types::{Ty, TyKind, named_origins};
 
-use crate::mir::loan_lattice::{LoanGenerationState, join_loan_generation_states};
-use crate::mir::move_lattice::may_alias_owned_storage;
-use crate::mir::value_set::{ValueRef, ValueSet};
-use crate::mir::{
-    ArgumentBinding, MirDeclarations, MirFunctionDeclaration, ParameterContract, VarId,
-};
+use crate::call_contract::{ArgumentBinding, ParameterContract};
+use crate::loan_lattice::{LoanGenerationState, join_loan_generation_states};
+use crate::move_lattice::may_alias_owned_storage;
+use crate::value_set::{ValueRef, ValueSet};
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::Declarations;
+use mojito_hir::hir::VarId;
 
 /// The transient owner provenance registers carry at one program point.
 #[derive(Clone, Debug)]
@@ -189,9 +190,9 @@ pub fn active_drop_loan_roots(
 /// elaboration judges it.
 ///
 /// It is [`may_alias_owned_storage`] less the trivially
-/// register-passable types ([`MirDeclarations::copy_is_identity`]), which
+/// register-passable types ([`Declarations::copy_is_identity`]), which
 /// own no storage, so upstream loads a `read` of one at call setup.
-pub fn aliases_owned_storage(ty: &Ty, declarations: &MirDeclarations) -> bool {
+pub fn aliases_owned_storage(ty: &Ty, declarations: &Declarations) -> bool {
     may_alias_owned_storage(ty) && !declarations.copy_is_identity(ty)
 }
 
@@ -200,7 +201,7 @@ pub fn aliases_owned_storage(ty: &Ty, declarations: &MirDeclarations) -> bool {
 /// It aliases no owned storage and names no origin, so a read of it
 /// borrows what it reads for one hop only. A value whose type names an origin (`Pointer[Int, origin_of(x)]`)
 /// keeps the storage live while it is, as upstream does.
-pub fn owns_bits(ty: Option<&Ty>, declarations: &MirDeclarations) -> bool {
+pub fn owns_bits(ty: Option<&Ty>, declarations: &Declarations) -> bool {
     ty.is_some_and(|ty| {
         !aliases_owned_storage(ty, declarations) && named_storage(Some(ty)).is_empty()
     })
@@ -231,11 +232,7 @@ pub fn untracked_reference(ty: Option<&Ty>) -> bool {
 /// storage (an element's, a `ref` binding's) is no such address: a copy
 /// out of it takes the reference, as upstream's `__copyinit__` does, so
 /// the storage outlives the copy.
-pub fn loads_bits(
-    reference: Option<&Ty>,
-    dest: Option<&Ty>,
-    declarations: &MirDeclarations,
-) -> bool {
+pub fn loads_bits(reference: Option<&Ty>, dest: Option<&Ty>, declarations: &Declarations) -> bool {
     untracked_reference(reference)
         && dest.is_some_and(|ty| {
             declarations.register_passable(ty) && named_storage(Some(ty)).is_empty()
@@ -285,7 +282,7 @@ pub enum NamedStorage {
 /// Whether parameter `slot` of `contract` receives its argument by value: a
 /// `read` or `var` convention over a trivially register-passable type
 /// ([`aliases_owned_storage`]).
-pub fn loads(declarations: &MirDeclarations, contract: &ParameterContract, slot: usize) -> bool {
+pub fn loads(declarations: &Declarations, contract: &ParameterContract, slot: usize) -> bool {
     contract
         .types
         .get(slot)
@@ -300,8 +297,8 @@ pub fn loads(declarations: &MirDeclarations, contract: &ParameterContract, slot:
 /// `read` or `var` `self` of a trivially register-passable type
 /// ([`aliases_owned_storage`]).
 pub fn receiver_loads(
-    declarations: &MirDeclarations,
-    declaration: &MirFunctionDeclaration,
+    declarations: &Declarations,
+    declaration: &FunctionDeclaration,
     receiver: Option<&Ty>,
 ) -> bool {
     declaration.has_receiver
@@ -319,7 +316,7 @@ pub fn receiver_loads(
 /// receiver slots. A retained place, a spread pack, and a variadic element
 /// are addressed.
 pub fn arguments_by_value<K>(
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
     arguments: impl IntoIterator<Item = (K, bool, ArgumentBinding)>,
     contract: &ParameterContract,
     offset: usize,

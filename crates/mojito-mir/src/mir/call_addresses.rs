@@ -31,7 +31,7 @@
 //! ([`upgrade_call_operands`]).
 
 use crate::mir::BodySignature;
-use crate::mir::bound_calls::callable_bound_requirement;
+use crate::mir::callable_bound_requirement;
 use crate::mir::legacy_places::{LegacyCallPlaces, LegacyCursor, LegacyOperandTables};
 use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirPlace,

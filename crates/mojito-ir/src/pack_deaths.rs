@@ -17,7 +17,7 @@
 //! The dialects' drop elaboration refines each pack's death by this rule
 //! ([`pack_deaths`]).
 
-use crate::mir::{MirPlace, Proj};
+use crate::place::{MirPlace, Proj};
 use mojito_hir::hir::VarId;
 use mojito_types::types::{Ty, TyKind};
 

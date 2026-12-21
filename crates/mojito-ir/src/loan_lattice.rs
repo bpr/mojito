@@ -23,9 +23,12 @@ use mojito_common::token::SourceSpan;
 use mojito_types::origin::{Mutability, OriginSeg};
 use mojito_types::types::{Ty, TyKind};
 
-use crate::mir::move_lattice::{Key, keys_overlap, place_display, place_path};
-use crate::mir::{MirDeclarations, MirFunctionDeclaration, MirPlace, VarId, addressed_receiver};
+use crate::move_lattice::{Key, keys_overlap, place_display, place_path};
+use crate::place::MirPlace;
+use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::ImportedDeclarations;
+use mojito_checked::declarations::{Declarations, addressed_receiver};
+use mojito_hir::hir::VarId;
 
 /// How an access touches the place it names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,7 +77,7 @@ pub const fn writes_access(writes: Option<bool>) -> LoanAccess {
 /// It writes through a `mut`, `var`, or `deinit` receiver, or a `ref` one
 /// the operand lends mutably, as upstream reads a `ref self`'s access off
 /// the `!lit.ref` it passes; it reads through any other.
-pub fn receiver_access(declaration: &MirFunctionDeclaration, receiver: Option<&Ty>) -> LoanAccess {
+pub fn receiver_access(declaration: &FunctionDeclaration, receiver: Option<&Ty>) -> LoanAccess {
     let writes = match declaration.receiver_convention {
         Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit) => true,
         Some(ArgConvention::Ref) => receiver
@@ -119,7 +122,7 @@ pub fn is_closure_storage(ty: &Ty) -> bool {
 #[derive(Default)]
 pub struct CalleeRefParams<'a> {
     pub ref_params: HashMap<&'a str, &'a [bool]>,
-    pub declarations: HashMap<&'a str, &'a MirFunctionDeclaration>,
+    pub declarations: HashMap<&'a str, &'a FunctionDeclaration>,
     pub imported: Option<&'a ImportedDeclarations>,
 }
 
@@ -130,7 +133,7 @@ impl<'a> CalleeRefParams<'a> {
 
     /// The table of `declarations`, each function's `ref_params` mask
     /// among `masks`.
-    pub fn of(declarations: &'a MirDeclarations, masks: &'a [(String, Vec<bool>)]) -> Self {
+    pub fn of(declarations: &'a Declarations, masks: &'a [(String, Vec<bool>)]) -> Self {
         Self {
             ref_params: masks
                 .iter()
@@ -179,7 +182,7 @@ impl<'a> CalleeRefParams<'a> {
     }
 
     /// The declaration of `callee`, the program's own or its package's.
-    pub fn declaration(&self, callee: &str) -> Option<&MirFunctionDeclaration> {
+    pub fn declaration(&self, callee: &str) -> Option<&FunctionDeclaration> {
         self.declarations
             .get(callee)
             .copied()
@@ -502,7 +505,8 @@ pub fn mutable_reference_ty(ty: &Ty) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{MirPlace, Proj, Reg};
+    use crate::place::{MirPlace, Proj};
+    use crate::value::Reg;
 
     fn place(projection: Proj) -> LoanPlace {
         let mut place = MirPlace::root(0, None);

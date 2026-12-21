@@ -51,8 +51,12 @@ declarations (`mojito_checked::declarations::Declarations`, MIR's
 `MirDeclarations`) sit in `mojito-checked`, below both, and the values an
 op holds (registers, constants, a call's compile-time arguments and
 contracts, places, loans, labels, source locations, and the core rows'
-effects) sit in `mojito-ir`, directly below `mojito-mir`, which re-exports
-each at its `mir::` path, so the dialects read both without MIR; what the dialects still take from `mojito-mir`
+effects), with the ownership rules MIR's lifetime passes and the
+dialects' `check-lifetimes` and `lower-lit` share (the move, loan,
+interior, and register-loan lattices, `ValueSet`, destructor and copy
+insertion's rules, a call's parameter contract, a consuming load's
+lowering), sit in `mojito-ir`, directly below `mojito-mir`, which
+re-exports each at its `mir::` path, so the dialects read both without MIR; what the dialects still take from `mojito-mir`
 beyond the import and export is filed on the roadmap's `waist-w4a` track. The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
@@ -7278,7 +7282,7 @@ loans of places, and drop elaboration run on the dialects,
   reads (`LifetimeCheck::owned_values`): the owned values in register
   order, the operands each op and terminator take ownership of, bound
   through `ParameterContract::{bind_arguments, takes}`, and the layout of
-  the slots and owned values over `mojito_mir::mir::value_set`. A
+  the slots and owned values over `mojito_ir::value_set`. A
   temporary trace matched MIR's copies line for line over std and the
   ownership corpus (W3.10a).
 - `check_lifetimes/destructors.rs` and `check_lifetimes/destructors/splice.rs`
@@ -7306,7 +7310,7 @@ loans of places, and drop elaboration run on the dialects,
   none. Both read a replay of moves (`moves.rs`'s `observe_move_states`
   over `MoveFacts` read as `Reading::Replay`) from parameters initialized,
   other slots not, and an `out self` with every field uninitialized, and
-  both decide by `mojito_mir::mir::destructor_rules`. The module
+  both decide by `mojito_ir::destructor_rules`. The module
   initializer gets its store drops alone. A temporary oracle matched MIR's
   deleted copy byte for byte over std and the ownership corpus with every
   10th `assets/ok` fixture and every fixture holding a store or receiver
@@ -7335,7 +7339,7 @@ loans of places, and drop elaboration run on the dialects,
   (`LifetimeCheck::emit_destructor_calls`), over the body copy elision
   left. Three walks in instruction order: each death of a concrete
   pack aggregate naming no destructor becomes its elements' deaths and
-  its slot's end (`mojito_mir::mir::pack_deaths`), and each op a region holds without a
+  its slot's end (`mojito_ir::pack_deaths`), and each op a region holds without a
   location, a death at a region's entry, takes its enclosing op's
   (`location::locate_unlocated`); each `mojito.drop_reg` of a memory-only
   value becomes a fresh `$drop_r<N>` slot's definition by the value and
@@ -7345,7 +7349,7 @@ loans of places, and drop elaboration run on the dialects,
   (`lifecycle_calls::lower_drop` for a register, `lower_destroy_death`
   for a slot or a part): a register-passable value moved out
   (`lit.load_consume`), or a mutable `mojito.ref_make` of a memory-only
-  one's storage, typed by `mojito_mir::mir::consumed_place_handle`. Each
+  one's storage, typed by `mojito_ir::consumed_place_handle`. Each
   value made is named after a register numbered from the body's count
   before copy elision erased any, which the caller passes in, with the
   span of the latest register originating in the dying slot. Upstream
@@ -7380,16 +7384,17 @@ loans of places, and drop elaboration run on the dialects,
   moves as uses until drop elaboration's end instead (R3384).
   The module initializer gets the lowering alone.
 
-The rules, which MIR's deleted copies shared, are in `mojito-mir`: the
+The rules, which MIR's deleted copies shared, are in `mojito-ir`, below
+MIR and the dialects, which `mojito_mir::mir` re-exports: the
 move lattice
 (`Own`, `Key`, `Node`, `place_path`, `place_display`) is
-`mojito_mir::mir::move_lattice`, and the loan lattice (`LoanAccess`,
+`mojito_ir::move_lattice`, and the loan lattice (`LoanAccess`,
 `CalleeRefParams`, `LoanPlace`, `Loan`, `Lends`, `LoanGenerationState`,
 `reborrow_conflict`, `access_conflict`, `loan_conflict`) is
-`mojito_mir::mir::loan_lattice`, and the interior lattice
+`mojito_ir::loan_lattice`, and the interior lattice
 (`InteriorState`, `InteriorGeneration`, `interior_origin_invalidated_by`,
 `interior_origin_display`, `first_use_per_reference`) is
-`mojito_mir::mir::interior_lattice`.
+`mojito_ir::interior_lattice`.
 
 `check_program` imports the program and runs `check_module`, per function
 in module order, the program's: the lifetime scan, then the check of
@@ -8137,7 +8142,7 @@ that retypes one). A storage destroy, `pointer.destroy`, and a
 untracked `!lit.ref` and a `ref.read`, and a destroy to the `call` of the
 destructor it names, on the value read for a register-passable element
 and through the reference for a memory-only one
-(`lower_lit_ops`, deciding by `mir::destroy_lowering`; the elaborator's
+(`lower_lit_ops`, deciding by `mojito_ir::consumes::destroy_lowering`; the elaborator's
 `mir::lower_pointer_consumes`, `mir/pointer_consumes.rs`), and again
 over the destroys its memory lowering writes for a parametric slot's
 drop. A destroy of an element that runs no code reads nothing. One it
@@ -8167,8 +8172,7 @@ destructor of its own either, but owns its elements: a `drop.var` or
 `drop.place` of one becomes one `drop.place` per element whose drop runs
 code, then, for a whole slot and in drop elaboration alone, a
 `consume.var` of it, which `lower-lit` erases
-(`check_lifetimes/destructor_calls.rs`, reading `mir::pack_deaths` in
-`mir/pack_deaths.rs`),
+(`check_lifetimes/destructor_calls.rs`, reading `mojito_ir::pack_deaths`),
 as upstream's
 `VariadicPack.__deinit__` unrolls a `comptime for` of `unsafe_deinit_pointee`,
 the collector's last to first. Drop elaboration refines a concrete pack's before
@@ -8254,7 +8258,7 @@ A named copy or move is then the call upstream's copy/move insertion
 leaves (`LifetimeCheck::lower_copies_and_moves`, `spliced_lifecycles`
 after a splice, and the elaborator's `lower_copy` and `lower_move` per
 instance; a generator constructor's call carries the copied type's
-arguments, `mir::constructor_call_arguments` in `mir/lifecycle_rules.rs`,
+arguments, `constructor_call_arguments` in `mojito_ir::lifecycle_rules`,
 and an instance's none): a `var.use
 copy` becomes a `ref.make` of the slot and a `Call` of the named
 `__copyinit__` passing it as the constructor's borrowed argument, the
@@ -8270,7 +8274,7 @@ reads a `value.move` an instance names no `__moveinit__` for as its
 register, a move by bits, so concrete MIR
 holds none. A copy or move that runs no code in any instance is the value
 itself, as upstream's copy and move insertion leaves a trivially copyable
-or movable value (`mir::forwards_trivially`, judged at the end of
+or movable value (`mojito_ir::lifecycle_rules::forwards_trivially`, judged at the end of
 `lower-lit`, after it calls each copy or move its memory lowering made
 naming a constructor, and after an `inline-parametric` splice): a copy
 whose type's copy runs no code (`IsTriviallyCopyable` holding at its
@@ -8766,7 +8770,7 @@ the pinned Mojo destroys it at entry instead and reads the destroyed value
 (an upstream bug left unmatched, an `output-diff` row).
 
 Drop liveness is field-sensitive over the values it tracks, as upstream's
-`DestructorInsertion` is over its `ValueSet`: `mojito_mir::mir::value_set`
+`DestructorInsertion` is over its `ValueSet`: `mojito_ir::value_set`
 (`ValueSet`, read through MIR's `analysis/drop_values.rs` `DropValues`,
 which keys it by registers, places, and instructions) gives every variable
 one bit, except a root whose owned parts
@@ -8807,7 +8811,7 @@ by the passes after the walk.
 
 The layout reads no MIR instruction: its reader records the stored parts
 (`StoredParts`) and which roots split (`RootRules`, with `droppable_root`
-and `mir::out_self_slot_of`), and `ValueSet::new` lays them out; `reach`
+and `mojito_ir::slots::out_self_slot_of`), and `ValueSet::new` lays them out; `reach`
 is `getValueRefsForAccess` over owned steps, and a `ValueDeath` names a
 part by its typed steps, which MIR's `Death` turns into a `DropPlace`. The
 dialects' `check_lifetimes/values.rs` (`DropValues`) reads the same layout
@@ -8992,7 +8996,7 @@ lowers its region ops to LLVM blocks. Two walks of `analysis/region_walk.rs` giv
 facts: one forward walk (`DropFacts`, in `register_loans.rs`) records the loan
 generations reaching each instruction and block and the roots each instruction
 consumes through its operand registers (`RegisterUses`), its rules
-`mojito_mir::mir::register_loan_lattice`'s, which the dialects' copy
+`mojito_ir::register_loan_lattice`'s, which the dialects' copy
 (`check_lifetimes/register_loans.rs`) shares over the generator's ops, and one backward walk
 (`walk_backward` over `DropLiveness`) gives variable liveness, reporting each
 block's live-in, live-out, and raise channel, each region op's live-in, and
@@ -9078,7 +9082,7 @@ register; nor is a compile-time-only value (a parameter list, a trait, a
 type) or a thin function value. Whether a type's drop runs code reads the
 struct's `IsTriviallyDeinitable` row first, which an instance keeps after
 inlining its destructor everywhere eliminated the member. A call
-binds its arguments through the one `mir::Callee` resolver the
+binds its arguments through the one `mojito_ir::call_contract::Callee` resolver the
 register-loan analysis reads too: a direct call's declaration (a struct
 name's `__init__`), a method, operator, or subscript call's declaration
 or, through a bound, the requirement it selects, and a call through a

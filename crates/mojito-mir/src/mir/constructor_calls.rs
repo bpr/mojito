@@ -20,8 +20,8 @@
 //! rerunning this walk.
 
 use crate::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirInstr, RegisterTable, UseMode,
-    instruction_regions_mut,
+    MirBlock, MirDeclarations, MirFunction, MirInstr, RegisterTable, instruction_regions_mut,
+    use_constructor_member,
 };
 use mojito_ast::lang_items::LangItem;
 use mojito_hir::hir::VarId;
@@ -43,16 +43,6 @@ pub fn name_constructors(function: &mut MirFunction, declarations: &MirDeclarati
         },
         declarations,
     );
-}
-
-/// The lifecycle member a `var.use` in `mode` runs: `__copyinit__` for a
-/// copy, `__moveinit__` for a move, none for a borrow or a forward.
-pub const fn use_constructor_member(mode: UseMode) -> Option<&'static str> {
-    match mode {
-        UseMode::Copy => Some("__copyinit__"),
-        UseMode::Move => Some("__moveinit__"),
-        UseMode::BorrowShared | UseMode::BorrowMut | UseMode::Forward => None,
-    }
 }
 
 /// The type of the payload a variant construction selects by `index` among

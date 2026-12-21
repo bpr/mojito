@@ -40,7 +40,11 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_ir::{MirPlace, Reg, UseMode};
-use mojito_mir::mir::{PackDeath, consumed_place_handle, owned_pack_slot, pack_deaths};
+use mojito_ir::{
+    pack_deaths::{PackDeath, pack_deaths},
+    place::consumed_place_handle,
+    slots::owned_pack_slot,
+};
 use mojito_types::types::Ty;
 
 use super::MODULE_INITIALIZER;

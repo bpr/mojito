@@ -24,8 +24,8 @@ use pliron::value::Value;
 use mojito_checked::declarations::Signature;
 use mojito_common::token::SourceSpan;
 use mojito_ir::OwnedStep;
-use mojito_mir::mir::loan_lattice::LoanPlace;
-use mojito_mir::mir::move_lattice::{Key, field_needs_drop};
+use mojito_ir::loan_lattice::LoanPlace;
+use mojito_ir::move_lattice::{Key, field_needs_drop};
 use mojito_types::types::TyKind;
 
 use super::interior::InteriorFacts;

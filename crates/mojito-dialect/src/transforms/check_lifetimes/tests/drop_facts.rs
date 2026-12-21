@@ -24,7 +24,7 @@ use crate::kgen::ops::GeneratorOp;
 use crate::lit::var::RefStoreOp;
 use crate::lit::var::tests::{int, module, nominal, place, slotted};
 use crate::transforms::lower_lit_types::module_functions;
-use mojito_mir::mir::loan_lattice::CalleeRefParams;
+use mojito_ir::loan_lattice::CalleeRefParams;
 
 /// The facts of `program`'s one body, with its layout, its context, and
 /// its generator.

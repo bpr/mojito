@@ -7,7 +7,7 @@
 //! A place reads its root slot and the slot it is reached through, as a
 //! reference-bearing aggregate slot can carry a generation as well as a
 //! reference. The rules that stale and check the generations are
-//! [`mojito_mir::mir::interior_lattice`]'s.
+//! [`mojito_ir::interior_lattice`]'s.
 
 use std::collections::HashMap;
 
@@ -20,10 +20,10 @@ use pliron::value::Value;
 
 use mojito_common::token::SourceSpan;
 use mojito_ir::MirInteriorOrigin;
-use mojito_mir::mir::interior_lattice::{
+use mojito_ir::interior_lattice::{
     InteriorGeneration, InteriorGenerations, InteriorState, first_use_per_reference,
 };
-use mojito_mir::mir::loan_lattice::LoanPlace;
+use mojito_ir::loan_lattice::LoanPlace;
 
 use super::facts::{Body, VarId, through};
 use crate::export::value_register;

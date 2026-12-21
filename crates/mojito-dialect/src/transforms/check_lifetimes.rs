@@ -10,8 +10,8 @@
 //! output, and drop elaboration rewrites it before `lower-lit`.
 //! It walks each body forward through its regions ([`region_walk`]),
 //! carrying each slot's move/init place tree
-//! ([`mojito_mir::mir::move_lattice`]) and the interior-origin generations
-//! its references carry ([`mojito_mir::mir::interior_lattice`]) in one
+//! ([`mojito_ir::move_lattice`]) and the interior-origin generations
+//! its references carry ([`mojito_ir::interior_lattice`]) in one
 //! walk, as upstream's `TrackedAndInteriorLiveness` carries both. It
 //! reports the first use of a moved place or through a stale interior
 //! reference, the first hole a whole destruction or an exit would
@@ -23,7 +23,7 @@
 //! for the liveness of their reference slots ([`region_walk::walk_backward`])
 //! and forward for the loan generations reaching each op, and reports the
 //! first access a live reference's loans exclude, with MIR's words at
-//! MIR's span ([`mojito_mir::mir::loan_lattice`]).
+//! MIR's span ([`mojito_ir::loan_lattice`]).
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -41,8 +41,8 @@ use crate::transforms::trivial_types::TrivialTypes;
 use mojito_checked::declarations::{Declarations, Signature};
 use mojito_common::error::OwnershipError;
 use mojito_ir::Const;
+use mojito_ir::loan_lattice::CalleeRefParams;
 use mojito_mir::mir::MirProgram;
-use mojito_mir::mir::loan_lattice::CalleeRefParams;
 
 mod constructor_calls;
 mod copy_destroys;

@@ -8,8 +8,10 @@
 //! upgrades ([`upgrade_deinit_receivers`]).
 
 use super::legacy_places::{LegacyCursor, LegacyOperandTables};
-use super::{MirBlock, MirFunction, MirInstr, MirPlace, fresh_register, instruction_regions_mut};
-use mojito_types::types::{Ty, TyKind};
+use super::{
+    MirBlock, MirFunction, MirInstr, consumed_place_handle, fresh_register, instruction_regions_mut,
+};
+use mojito_types::types::Ty;
 
 /// Pass the receiver of every `deinit`-receiver call of `functions` that
 /// names its consumed storage by its receiver place, as MIR text before
@@ -30,26 +32,6 @@ pub fn upgrade_deinit_receivers(
         upgrade_deinit_receivers_in(&mut body, function, declarations, &mut legacy.cursor(index));
         function.body = body;
     }
-}
-
-/// The type of the mutable reference a `deinit` call consumes `place`,
-/// of type `ty`, through; `binds_root` says whether its root is a `ref`
-/// binding.
-pub fn consumed_place_handle(place: &MirPlace, binds_root: bool, ty: Ty) -> Ty {
-    super::mir_place_handle_ty(
-        place,
-        binds_root,
-        Some(mojito_types::origin::Mutability::Mutable),
-    )
-    .unwrap_or_else(|| {
-        TyKind::Ref(mojito_types::origin::RefTy {
-            referent: ty,
-            origin: mojito_types::origin::Origin::Untracked { mutable: true },
-            mutability: mojito_types::origin::Mutability::Mutable,
-            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-        })
-        .into()
-    })
 }
 
 /// [`upgrade_deinit_receivers`] over `block` and its regions.

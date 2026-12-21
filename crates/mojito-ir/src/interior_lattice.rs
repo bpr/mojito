@@ -19,7 +19,8 @@ use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
 use mojito_types::origin::OriginSeg;
 
-use crate::mir::{MirInteriorOrigin, VarId};
+use crate::place::MirInteriorOrigin;
+use mojito_hir::hir::VarId;
 
 /// One `loans.establish` generation holding a reference into
 /// container-owned storage.

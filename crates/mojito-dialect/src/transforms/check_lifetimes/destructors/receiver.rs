@@ -12,11 +12,11 @@ use pliron::context::{Context, Ptr};
 use pliron::operation::Operation;
 use pliron::result::Result;
 
-use mojito_ir::{MirPlace, Proj};
-use mojito_mir::mir::destructor_rules::{
+use mojito_ir::destructor_rules::{
     ReceiverEnd, entry_states, receiver_end, receiver_entry, receiver_fields,
 };
-use mojito_mir::mir::out_self_slot_of;
+use mojito_ir::slots::out_self_slot_of;
+use mojito_ir::{MirPlace, Proj};
 
 use super::super::facts::{Body, MoveFacts};
 use super::super::moves::observe_move_states;
