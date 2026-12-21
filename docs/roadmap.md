@@ -1246,28 +1246,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3377 Eight `elaborate-drops` goldens do not import, so their
-  dialect trials are ignored**
-
-  Slice W3.10c of `docs/pliron-backend-pivot-plan.md`.
-  - Each passes a memory-only value by value to `print` or `Error`, which
-    no declaration declares. The parametric import refuses an undeclared
-    callee, and declaring it makes the verifier refuse the by-value
-    operand, since a borrowing callee receives a memory-only value by
-    address.
-  - Respell each as production lowers it: the value passed by address,
-    or the type declared register-passable where the case is about a
-    register's death. `Error` has no struct row in the cases.
-  - Probes: the `dialect_drops` trials of `dead_copy_and_dying_slot_copy`,
-    `register_borrowed_dies_after_read`, `register_borrowed_pack_element`,
-    `register_if_arm_entry`, `register_keyword_collector_consumed`,
-    `register_raising_result_after_edge`, `register_shared_death_order`,
-    and `register_stored_or_returned_not_dropped`, ignored by
-    `UNIMPORTED_DROP_CASES` in `tests/mir_pass_test.rs`.
-  - Done when the list is empty and all 25 `dialect_drops` trials match.
-  - Depends on R3273 (W3.10, landed 2026-12-20).
-  - Model: Fable, Not Planned.
-
 - [ ] **R3274 Copy elision and the drops at stores and raises rewrite MIR**
 
   Slice W3.11 of `docs/pliron-backend-pivot-plan.md`.
@@ -1289,6 +1267,8 @@ track.
     `destructor_calls.rs`, and `teardown_calls.rs`
     (`crates/mojito-mir/src/mir`), with `drops.rs`'s
     `drop_registers_through_storage`.
+  - Only `register_region_values` among the goldens still spills a dying
+    register (`$drop_r`), so check that step on the corpus oracle too.
   - Done when the `dialect_drops` trials match with no drop elaboration
     step left on MIR.
   - Depends on R3274 (W3.11).

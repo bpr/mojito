@@ -1,20 +1,21 @@
   functions: [
       fn {
         name: "Noisy.__init__",
-        registers: 1,
+        registers: 2,
         vars: 2,
         var_names: [id, self],
-        params: 2,
+        params: 1,
         var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: struct_type { name: Noisy, arguments: [] } }],
-        register_types: [reg_type { reg: %r0, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 95, end: 97, origin: present($v0) }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: Noisy, arguments: [] } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 95, end: 97, origin: present($v0) }) }, reg_loc { reg: %r1, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               var.use { dest: %r0, var: $v0, mode: copy },
-              place.store { place: place { root: $v1, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent }, src: %r0 }
+              place.store { place: place { root: $v1, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent }, src: %r0 },
+              var.use { dest: %r1, var: $v1, mode: forward }
             ],
-            terminator: return { value: absent }
+            terminator: return { value: present(%r1) }
           }
         ]
       },
@@ -32,7 +33,7 @@
             instructions: [
               const { dest: %r0, value: string("del") },
               place.load { dest: %r1, place: place { root: $v0, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent } },
-              call { dest: %r2, func: print, raises: absent, args: [%r0, %r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r2, func: print1, raises: absent, args: [%r0, %r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               consume.var { var: $v0 }
             ],
             terminator: return { value: absent }
@@ -41,33 +42,32 @@
       },
       fn {
         name: main,
-        registers: 13,
-        vars: 3,
-        var_names: [a, b, "$drop_r3"],
+        registers: 14,
+        vars: 2,
+        var_names: [a, b],
         params: 0,
-        var_types: [var_type { var: $v0, type: struct_type { name: Noisy, arguments: [] } }, var_type { var: $v1, type: struct_type { name: Noisy, arguments: [] } }, var_type { var: $v2, type: struct_type { name: Error, arguments: [] } }],
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r2, type: struct_type { name: StringLiteral, arguments: [value_arg(ct_kgen_string("mid"))] } }, reg_type { reg: %r3, type: struct_type { name: Error, arguments: [] } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r6, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r7, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r8, type: None }, reg_type { reg: %r9, type: ref { referent: struct_type { name: Noisy, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r10, type: None }, reg_type { reg: %r11, type: ref { referent: struct_type { name: Noisy, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r12, type: None }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }],
+        var_types: [var_type { var: $v0, type: struct_type { name: Noisy, arguments: [] } }, var_type { var: $v1, type: struct_type { name: Noisy, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r6, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r7, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r8, type: None }, reg_type { reg: %r9, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r10, type: None }, reg_type { reg: %r11, type: None }, reg_type { reg: %r12, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r13, type: None }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               const { dest: %r0, value: int(1) },
               call { dest: %r1, func: "Noisy.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v0, src: %r1, binding_type: absent, in_place: false },
-              const { dest: %r2, value: string("mid") },
-              call { dest: %r3, func: Error, raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              const { dest: %r2, value: int(100) },
+              call { dest: %r3, func: "Noisy.__init__", raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               const { dest: %r4, value: int(2) },
               call { dest: %r5, func: "Noisy.__init__", raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v1, src: %r5, binding_type: absent, in_place: false },
               place.load { dest: %r6, place: place { root: $v0, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [], type: present(struct_type { name: Noisy, arguments: [] }), through: absent } },
               place.load { dest: %r7, place: place { root: $v1, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [], type: present(struct_type { name: Noisy, arguments: [] }), through: absent } },
-              call { dest: %r8, func: print, raises: absent, args: [%r6, %r3, %r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              ref.make { dest: %r9, place: place { root: $v1, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [], type: present(struct_type { name: Noisy, arguments: [] }), through: absent } },
+              call { dest: %r8, func: print2, raises: absent, args: [%r6, %r3, %r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              var.use { dest: %r9, var: $v1, mode: forward },
               call { dest: %r10, func: "Noisy.__deinit__", raises: absent, args: [%r9], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              var.store { var: $v2, src: %r3, binding_type: present(struct_type { name: Error, arguments: [] }), in_place: false },
-              drop.var { var: $v2 },
-              ref.make { dest: %r11, place: place { root: $v0, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [], type: present(struct_type { name: Noisy, arguments: [] }), through: absent } },
-              call { dest: %r12, func: "Noisy.__deinit__", raises: absent, args: [%r11], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r11, func: "Noisy.__deinit__", raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              var.use { dest: %r12, var: $v0, mode: forward },
+              call { dest: %r13, func: "Noisy.__deinit__", raises: absent, args: [%r12], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: absent }
           }

@@ -1,4 +1,4 @@
-mojito-mir 1.289
+mojito-mir 1.290
 artifact {
   features: [],
   files: [
@@ -6,31 +6,34 @@ artifact {
   ],
   traits: [],
   structs: [
-    struct { name: Noisy, fields: [field { name: id, type: Int }], param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [] }], declared: [conformance { trait: Movable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], transparent_wrapper: true, members: [member { name: __deinit__, symbol: "Noisy.__deinit__" }] }
+    struct { name: Noisy, fields: [field { name: id, type: Int }], param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [] }], declared: [conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: RegisterPassable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], register_passable: true, transparent_wrapper: true, members: [member { name: __deinit__, symbol: "Noisy.__deinit__" }] }
   ],
   decls: [
     decl { lowered_name: "Noisy.__deinit__", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(deinit), param_conventions: [], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
-    decl { lowered_name: "Noisy.__init__", param_names: [id], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: struct_type { name: Noisy, arguments: [] }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [], byref_result: true },
+    decl { lowered_name: "Noisy.__init__", param_names: [id], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: struct_type { name: Noisy, arguments: [] }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [] },
     decl { lowered_name: main, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
-    decl { lowered_name: mk, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: struct_type { name: Error, arguments: [] }, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] }
+    decl { lowered_name: mk, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: struct_type { name: Noisy, arguments: [] }, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: print1, param_names: [a0, a1], param_types: [struct_type { name: StringLiteral, arguments: [value_arg(ct_kgen_string("del"))] }, Int], defaults: [absent, absent], required: [true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent, absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false, false], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: print2, param_names: [a0], param_types: [struct_type { name: Noisy, arguments: [] }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [] }
   ],
   functions: [
       fn {
         name: "Noisy.__init__",
-        registers: 1,
+        registers: 2,
         vars: 2,
         var_names: [id, self],
-        params: 2,
+        params: 1,
         var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: struct_type { name: Noisy, arguments: [] } }],
-        register_types: [reg_type { reg: %r0, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 95, end: 97, origin: present($v0) }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: Noisy, arguments: [] } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 95, end: 97, origin: present($v0) }) }, reg_loc { reg: %r1, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               var.use { dest: %r0, var: $v0, mode: copy },
-              place.store { place: place { root: $v1, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent }, src: %r0 }
+              place.store { place: place { root: $v1, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent }, src: %r0 },
+              var.use { dest: %r1, var: $v1, mode: forward }
             ],
-            terminator: return { value: absent }
+            terminator: return { value: present(%r1) }
           }
         ]
       },
@@ -48,7 +51,7 @@ artifact {
             instructions: [
               const { dest: %r0, value: string("del") },
               place.load { dest: %r1, place: place { root: $v0, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent } },
-              call { dest: %r2, func: print, raises: absent, args: [%r0, %r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r2, func: print1, raises: absent, args: [%r0, %r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: absent }
           }
@@ -61,13 +64,13 @@ artifact {
         var_names: [],
         params: 0,
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: struct_type { name: StringLiteral, arguments: [value_arg(ct_kgen_string("made"))] } }, reg_type { reg: %r1, type: struct_type { name: Error, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: Noisy, arguments: [] } }],
         locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              const { dest: %r0, value: string("made") },
-              call { dest: %r1, func: Error, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              const { dest: %r0, value: int(100) },
+              call { dest: %r1, func: "Noisy.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
           }
@@ -79,17 +82,17 @@ artifact {
         vars: 1,
         var_names: [e],
         params: 0,
-        var_types: [var_type { var: $v0, type: struct_type { name: Error, arguments: [] } }],
-        register_types: [reg_type { reg: %r0, type: struct_type { name: StringLiteral, arguments: [value_arg(ct_kgen_string("kept"))] } }, reg_type { reg: %r1, type: struct_type { name: Error, arguments: [] } }, reg_type { reg: %r2, type: struct_type { name: Error, arguments: [] } }, reg_type { reg: %r3, type: None }],
+        var_types: [var_type { var: $v0, type: struct_type { name: Noisy, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r2, type: struct_type { name: Noisy, arguments: [] } }, reg_type { reg: %r3, type: None }],
         locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              const { dest: %r0, value: string("kept") },
-              call { dest: %r1, func: Error, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              const { dest: %r0, value: int(101) },
+              call { dest: %r1, func: "Noisy.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v0, src: %r1, binding_type: absent, in_place: false },
-              place.load { dest: %r2, place: place { root: $v0, root_type: present(struct_type { name: Error, arguments: [] }), projections: [], type: present(struct_type { name: Error, arguments: [] }), through: absent } },
-              call { dest: %r3, func: print, raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              place.load { dest: %r2, place: place { root: $v0, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [], type: present(struct_type { name: Noisy, arguments: [] }), through: absent } },
+              call { dest: %r3, func: print2, raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: absent }
           }

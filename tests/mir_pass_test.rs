@@ -11,7 +11,7 @@
 //! whole pass on the dialects. Each `elaborate-drops` case that expects
 //! output also runs as `<case>::dialect_drops`: its destructor insertion
 //! on the dialects, the steps after it on MIR, and the same
-//! `<case>.expected`, except the cases `UNIMPORTED_DROP_CASES` lists.
+//! `<case>.expected`.
 //!
 //! Only the passes that run on MIR are here: drop elaboration and
 //! `lower-lit`. Every pass after `lower-lit` runs on the dialects, and its
@@ -27,22 +27,6 @@ use mojito::dialect::pliron::operation::verify_operation;
 use mojito::dialect::pliron::printable::Printable;
 use mojito::mir::text::disassemble_functions;
 use std::path::{Path, PathBuf};
-
-/// The `elaborate-drops` cases whose `dialect_drops` trial is ignored: each
-/// passes a memory-only value, a `Noisy` or an undeclared `Error`, by value
-/// to a callee no declaration declares, which the parametric import refuses
-/// and which, declared, the verifier refuses as received by address
-/// (R3377).
-const UNIMPORTED_DROP_CASES: &[&str] = &[
-    "dead_copy_and_dying_slot_copy",
-    "register_borrowed_dies_after_read",
-    "register_borrowed_pack_element",
-    "register_if_arm_entry",
-    "register_keyword_collector_consumed",
-    "register_raising_result_after_edge",
-    "register_shared_death_order",
-    "register_stored_or_returned_not_dropped",
-];
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mir_passes");
@@ -70,13 +54,10 @@ fn main() {
         }
         if pass == "elaborate-drops" && !path.with_extension("error").exists() {
             let drops = path.clone();
-            trials.push(
-                Trial::test(
-                    format!("mir_pass::{pass}::{stem}::dialect_drops"),
-                    move || run_dialect_drops_case(&drops),
-                )
-                .with_ignored_flag(UNIMPORTED_DROP_CASES.contains(&stem.as_str())),
-            );
+            trials.push(Trial::test(
+                format!("mir_pass::{pass}::{stem}::dialect_drops"),
+                move || run_dialect_drops_case(&drops),
+            ));
         }
         trials.push(Trial::test(
             format!("mir_pass::{pass}::{stem}"),

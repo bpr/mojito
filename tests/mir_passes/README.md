@@ -43,9 +43,12 @@ declared, each register a body counts named, and each memory-only operand
 of a borrowing callee passed by address, as production bodies have them,
 so a case spells an `Int` operator as a call of a declared function
 (`int_add`) and declares each overload of `print` it calls (`print1`,
-`print2`). The cases `UNIMPORTED_DROP_CASES` lists still pass a
-memory-only value by value to an undeclared callee, and their
-`dialect_drops` trials are ignored (R3377).
+`print2`). A memory-only value a borrowing callee reads is the
+`ref.make` of its slot, and one an owning callee takes is passed by value
+(`take`); a case about a register's death borrows a register-passable
+struct (`register_drop_named.mir`'s `Noisy` row), which stays in its
+register and is passed by value. Each body's `registers` equals the
+registers it names.
 
 ## Error cases
 
@@ -85,7 +88,8 @@ path.
    `UPDATE_EXPECT=1 cargo nextest run --test mir_pass_test`, then read the
    new `<case>.expected` and check it shows what the case is about. An
    `elaborate-drops` or `lower-lit` case must also pass its dialect
-   trials, so it holds only forms the parametric import takes.
+   trials, none of which is ignored, so it holds only forms the
+   parametric import takes.
 
 `mojito opt --pass NAME [--pass NAME]… FILE` prints the whole artifact after
 the passes, for inspecting a case by hand.

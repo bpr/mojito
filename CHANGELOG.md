@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- All 25 `elaborate-drops` goldens now run their destructor insertion on
+  the dialects: the eight that passed a memory-only value by value to an
+  undeclared callee were respelled as production passes arguments, a
+  borrowed memory-only slot by reference and a register's death on a
+  register-passable struct, so no trial is ignored (R3377).
 - Drop elaboration's destructor insertion, upstream's
   `DestructorInsertion`, has a port to the dialects
   (`LifetimeCheck::insert_destructors`) that places each `mojito.destroy`
