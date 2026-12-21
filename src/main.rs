@@ -963,12 +963,13 @@ fn stage_exec(file: Option<&str>, cli: &CliArgs) -> ExitCode {
 ///
 /// Dialect text (`emit-dialect`'s form, `tests/dialect_passes`) runs the
 /// passes over the dialects (`dialect::transforms::pass_named`). A textual
-/// MIR artifact runs its leading MIR passes (`analysis::pass_named`: drop
-/// elaboration, `lower-lit`, `lower-memory`) and prints MIR; with a pass
-/// over the dialects after them, or `--emit-dialect`, it is imported, its
-/// bodies lowered by `lower-lit` first when one keeps its slots, as the
-/// pipeline lowers every body before the dialects read it, and the rest of
-/// the passes run over the module, which is printed.
+/// MIR artifact runs its leading artifact passes
+/// (`dialect::transforms::artifact_passes`: drop elaboration and
+/// `lower-lit`, on the dialects) and prints MIR; with a pass over the
+/// dialects after them, or `--emit-dialect`, it is imported, its bodies
+/// lowered by `lower-lit` first when one keeps its slots, as the pipeline
+/// lowers every body before the dialects read it, and the rest of the
+/// passes run over the module, which is printed.
 fn stage_opt(file: Option<&str>, names: &[String], emit_dialect: bool) -> ExitCode {
     let printed = read_bytes(file)
         .map_err(|e| format!("cannot read input: {e}"))
@@ -1024,7 +1025,7 @@ fn opt_dialect_text(text: &str, names: &[String]) -> Result<String, String> {
     run_dialect_passes(&mut ctx, module, &passes)
 }
 
-/// The MIR artifact `bytes` run through its leading MIR passes of
+/// The MIR artifact `bytes` run through its leading artifact passes of
 /// `names`, then, when a dialect pass follows or `emit_dialect` asks, its
 /// unlowered bodies lowered by the dialects' `lower-lit`, imported, and run
 /// through the rest.
@@ -1034,17 +1035,17 @@ fn opt_mir(
     names: &[String],
     emit_dialect: bool,
 ) -> Result<String, String> {
-    use mojito::analysis::{opt, pass_named};
+    use mojito::dialect::transforms::artifact_passes::{artifact_pass_named, opt};
     let split = names
         .iter()
-        .position(|name| pass_named(name).is_none())
+        .position(|name| artifact_pass_named(name).is_none())
         .unwrap_or(names.len());
-    let (mir_names, rest) = names.split_at(split);
-    let mir_passes: Vec<_> = mir_names
+    let (artifact_names, rest) = names.split_at(split);
+    let artifact_passes: Vec<_> = artifact_names
         .iter()
-        .filter_map(|name| pass_named(name))
+        .filter_map(|name| artifact_pass_named(name))
         .collect();
-    let mut program = opt(bytes, source_name, &mir_passes).map_err(|e| e.to_string())?;
+    let mut program = opt(bytes, source_name, &artifact_passes).map_err(|e| e.to_string())?;
     if rest.is_empty() && !emit_dialect {
         return mojito::mir::text::disassemble(&program).map_err(|e| e.to_string());
     }

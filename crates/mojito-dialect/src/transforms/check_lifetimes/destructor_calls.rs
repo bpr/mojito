@@ -1,7 +1,6 @@
 //! The destructor calls of drop elaboration, upstream's
 //! `DestructorInserter::emitDestructorCall` (`CheckLifetimes.cpp:4102`),
-//! which MIR's `analysis::emit_destructor_calls` is the oracle of, over the
-//! body copy elision left.
+//! over the body copy elision left.
 //!
 //! Three steps, each a walk of the body in MIR's instruction order
 //! ([`mir_ordered_ops`]):

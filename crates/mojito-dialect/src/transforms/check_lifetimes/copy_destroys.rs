@@ -1,6 +1,6 @@
 //! Copy elision at a dying source, upstream's `optimizeCopyDestroys`
-//! (`LowerLIT/CheckLifetimes.cpp`), which MIR's `analysis::copy_elision`
-//! is the oracle of, over the body the destructor insertion left.
+//! (`LowerLIT/CheckLifetimes.cpp`), over the body the destructor insertion
+//! left.
 //!
 //! A copy whose source dies right at it becomes the source's move: a copy
 //! construction (a `kgen.call` of a struct's `__copyinit__` or a

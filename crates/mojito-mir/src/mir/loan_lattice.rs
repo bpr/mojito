@@ -7,9 +7,8 @@
 //! ([`CalleeRefParams`]); and an access conflicts with a live reference by
 //! [`reborrow_conflict`] and [`access_conflict`]. Places are slot indices
 //! and key paths ([`LoanPlace`]), as the move lattice's are, with nothing
-//! of the IR they are read from beyond [`LoanPlace::of`]. MIR's check
-//! (`mojito-analysis`) and the dialects' port (`mojito-dialect`'s
-//! `check_lifetimes`) share them.
+//! of the IR they are read from beyond [`LoanPlace::of`]. The dialects'
+//! check (`mojito-dialect`'s `check_lifetimes`) reads them.
 //!
 //! Upstream has no persistent-loan check: a live reference keeps its
 //! origin alive inside `CheckLifetimes`, and argument exclusivity is
@@ -498,4 +497,26 @@ pub fn mutable_reference_ty(ty: &Ty) -> bool {
         ty.kind(),
         TyKind::Ref(reference) if reference.mutability == Mutability::Mutable
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::{MirPlace, Proj, Reg};
+
+    fn place(projection: Proj) -> LoanPlace {
+        let mut place = MirPlace::root(0, None);
+        place.proj.push(projection);
+        LoanPlace::of(&place)
+    }
+
+    #[test]
+    fn constant_tuple_indices_are_disjoint_but_dynamic_indices_overlap_them() {
+        let first = place(Proj::ConstIndex(0));
+        let second = place(Proj::ConstIndex(1));
+        let dynamic = place(Proj::Index(Reg(0)));
+        assert!(!places_overlap(&first, &second));
+        assert!(places_overlap(&first, &dynamic));
+        assert!(places_overlap(&dynamic, &second));
+    }
 }

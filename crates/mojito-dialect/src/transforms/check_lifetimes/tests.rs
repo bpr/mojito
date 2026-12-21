@@ -1,6 +1,6 @@
 //! The check of moves over hand-built bodies the parametric import makes,
-//! each giving the verdict MIR's check of the same shape gives
-//! (`mojito_analysis`'s `structured_move_tests`): the region walk through
+//! each giving the verdict MIR's deleted check of the same shape gave (its
+//! `structured_move_tests`): the region walk through
 //! an `if`, a loop iterated to its fixpoint, a `match` case's next state,
 //! a `try`'s handler and a `break` out of it, and each check a use, a
 //! redefinition, or an exit makes.
@@ -342,7 +342,7 @@ fn a_module_scope_store_refilling_a_maybe_moved_field_is_rejected() {
 }
 
 /// The check of loans of places over hand-built bodies, each giving the
-/// verdict MIR's check of the same shape gives (`mojito_analysis`'s
+/// verdict MIR's deleted check of the same shape gave (its
 /// `interior_origin_tests`), and the reference liveness the backward walk
 /// carries through a loop's back edge, an elif, a `match` case's next
 /// state, and a raise into a handler.

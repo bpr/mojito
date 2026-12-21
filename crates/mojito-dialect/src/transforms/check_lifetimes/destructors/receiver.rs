@@ -1,4 +1,4 @@
-//! A partly built `self` at a raise, MIR's `analysis::receiver_drops`:
+//! A partly built `self` at a raise:
 //! the destructor insertion ends an initializer's `out self` wherever a
 //! path leaves without returning it, and each such whole
 //! `mojito.destroy` becomes what the receiver holds there, as upstream's

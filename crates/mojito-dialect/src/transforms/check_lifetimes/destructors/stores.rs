@@ -1,5 +1,4 @@
-//! The deaths at the writes drop liveness does not follow, MIR's
-//! `analysis::store_drops`: a write into an initialized droppable place
+//! The deaths at the writes drop liveness does not follow: a write into an initialized droppable place
 //! destroys the value it replaces first, as upstream's indirect `checkDef`
 //! does inside `DestructorInsertion`.
 //!

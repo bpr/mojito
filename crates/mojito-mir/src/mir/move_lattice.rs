@@ -3,8 +3,8 @@
 //! Upstream's `CheckLifetimes` tracks each value's initialized and moved
 //! parts, and this is that state over slot indices and key paths (`Own`,
 //! `Key`, `Node`), with nothing of the IR it is read from beyond
-//! `place_path`. MIR's check (`mojito-analysis`) and the dialects' port
-//! (`mojito-dialect`'s `check_lifetimes`) share it.
+//! `place_path`. The dialects' check (`mojito-dialect`'s
+//! `check_lifetimes`) reads it.
 
 use std::collections::BTreeMap;
 
@@ -400,4 +400,18 @@ pub fn may_alias_owned_storage(ty: &Ty) -> bool {
                 | TyKind::Assoc { .. }
                 | TyKind::SelfType
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ownership_tracks_constant_tuple_elements_independently() {
+        let mut state = Node::owned();
+        state.do_move(&[Key::ConstIndex(0)]);
+        assert_eq!(state.read(&[Key::ConstIndex(0)]).0, Own::Moved);
+        assert_eq!(state.read(&[Key::ConstIndex(1)]).0, Own::Owned);
+        assert_eq!(state.read(&[Key::Index]).0, Own::Moved);
+    }
 }

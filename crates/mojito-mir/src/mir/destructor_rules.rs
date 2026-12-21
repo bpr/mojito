@@ -5,11 +5,9 @@
 //! `checkDef`, and a partly built `self` at a raise, destroyed field by
 //! field (`selfPartiallyInitializedAttrName`).
 //!
-//! MIR's `analysis::{store_drops, receiver_drops}` and the dialects'
-//! `check_lifetimes::destructors::{stores, receiver}` read their bodies
-//! each its own way and decide by these rules, so both copies agree; so do
-//! the two copies of upstream's `optimizeCopyDestroys`, MIR's
-//! `analysis::copy_elision` and the dialects' `check_lifetimes::copy_destroys`.
+//! The dialects' `check_lifetimes::destructors::{stores, receiver}` read
+//! their bodies and decide by these rules, and so does their copy of
+//! upstream's `optimizeCopyDestroys`, `check_lifetimes::copy_destroys`.
 
 use crate::mir::move_lattice::{Key, Node, Own, field_needs_drop};
 use crate::mir::{CALL_RESULT_SLOT, MirDeclarations, VarId};

@@ -20,10 +20,9 @@
 //! path reaches an exit, so a live set without it is unreached, which a
 //! join takes the other side over.
 //!
-//! The rules here read no MIR instruction: MIR's drop elaboration
-//! (`mojito_analysis`' `DropValues`) and the dialects' `CheckLifetimes`
-//! read their bodies' stores, roots, and owned values ([`StoredParts`],
-//! [`RootRules`]) and lay them out through one [`ValueSet`].
+//! The rules here read no MIR instruction: the dialects' `CheckLifetimes`
+//! reads its bodies' stores, roots, and owned values ([`StoredParts`],
+//! [`RootRules`]) and lays them out through one [`ValueSet`].
 
 use super::move_lattice::field_needs_drop;
 use super::{MirDeclarations, OwnedStep, Signature, VarId};
@@ -985,5 +984,33 @@ mod tests {
         let values = values(&pair, &[]);
         assert!(!values.is_split(0));
         assert_eq!(values.range(0), 0..1);
+    }
+
+    #[test]
+    fn self_is_never_droppable_even_when_its_stable_slot_is_not_leading() {
+        let names: Vec<String> = vec!["argument".into(), "self".into(), "local".into()];
+        assert!(!droppable_root(1, &names, Signature::undeclared(), 1));
+        assert!(droppable_root(1, &names, Signature::undeclared(), 2));
+    }
+
+    #[test]
+    fn consuming_receivers_are_droppable_roots_of_the_callee() {
+        use crate::mir::MirFunctionDeclaration;
+        use mojito_ast::ast::ArgConvention;
+        let names: Vec<String> = vec!["self".into(), "other".into(), "local".into()];
+        let mut declaration =
+            MirFunctionDeclaration::positional("f", [("other".to_string(), Ty::int())], Ty::none());
+        declaration.has_receiver = true;
+        declaration.receiver_convention = Some(ArgConvention::Deinit);
+        let droppable = |declaration: &MirFunctionDeclaration, slot| {
+            droppable_root(2, &names, Signature::of(Some(declaration)), slot)
+        };
+        assert!(droppable(&declaration, 0));
+        assert!(!droppable(&declaration, 1));
+
+        declaration.receiver_convention = None;
+        assert!(!droppable(&declaration, 0));
+        declaration.receiver_convention = Some(ArgConvention::Var);
+        assert!(droppable(&declaration, 0));
     }
 }

@@ -1,11 +1,13 @@
 //! `CheckLifetimes` over a module keeping its bodies' slots.
 //!
 //! It is upstream's `LowerLIT/CheckLifetimes.cpp`, its
-//! `UninitializedValueScan` over `hlcf` and `lit`, which MIR's
-//! `mojito_analysis` ownership check is the oracle of.
+//! `UninitializedValueScan` over `hlcf` and `lit` ([`check_module`]) and
+//! its `DestructorInsertion` ([`elaborate_drops`]), the only ownership
+//! check and drop elaboration the compiler runs.
 //!
 //! The check reads a `kgen.generator` module the parametric import made
-//! ([`crate::import::import_parametric_program`]) before drop elaboration.
+//! ([`crate::import::import_parametric_program`]) of the MIR lowering's
+//! output, and drop elaboration rewrites it before `lower-lit`.
 //! It walks each body forward through its regions ([`region_walk`]),
 //! carrying each slot's move/init place tree
 //! ([`mojito_mir::mir::move_lattice`]) and the interior-origin generations
@@ -26,12 +28,13 @@
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::operation::Operation;
+use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
 use mojito_mir::mir::loan_lattice::CalleeRefParams;
-use mojito_mir::mir::{Const, MirDeclarations, Signature};
+use mojito_mir::mir::{Const, MirDeclarations, MirProgram, Signature};
 
 use crate::fold::FoldAdaptor;
 use crate::kgen::ops::{GeneratorOp, Signature as GeneratorSignature};
@@ -338,8 +341,8 @@ impl LifetimeCheck {
 
     /// Name the constructors of the generator `function`'s copies and
     /// moves and lower each naming one to its call, over the body
-    /// [`Self::emit_destructor_calls`] left ([`constructor_calls`]), as
-    /// MIR's `analysis::finish_after_destructor_calls` does: a slot's copy
+    /// [`Self::emit_destructor_calls`] left ([`constructor_calls`]): a
+    /// slot's copy
     /// passes a reference to the slot and its move forwards it, a value's
     /// copy passes what it was read through or loaded from, and a value's
     /// move passes the value. The module initializer gets the lowering
@@ -400,6 +403,32 @@ impl LifetimeCheck {
     }
 }
 
+/// Check `program`'s ownership, upstream's `CheckLifetimes` check, over
+/// the module the parametric import makes of it: [`check_module`].
+///
+/// # Errors
+///
+/// The first violation, function by function in program order; a body
+/// the import or the check cannot read is an
+/// [`OwnershipError::InvalidInput`] naming the refusal.
+pub fn check_program(program: &MirProgram) -> std::result::Result<(), OwnershipError> {
+    let ctx = &mut Context::new();
+    let refused = |ctx: &Context, error: pliron::result::Error| {
+        OwnershipError::InvalidInput(format!(
+            "the check of lifetimes refused: {}",
+            error.disp(ctx)
+        ))
+    };
+    crate::register(ctx).map_err(|error| refused(ctx, error))?;
+    let module = {
+        let _import = mojito_common::timing::span("import");
+        crate::import::import_parametric_program(ctx, program, &|_| None)
+            .map_err(|error| refused(ctx, error))?
+    };
+    check_module(ctx, module, &program.declarations)
+        .unwrap_or_else(|error| Err(refused(ctx, error)))
+}
+
 /// Check every generator of `module`, in its order, against
 /// `declarations`: its moves and interior origins, then its loans of
 /// places; the first violation.
@@ -413,16 +442,8 @@ pub fn check_module(
     declarations: &MirDeclarations,
 ) -> Result<std::result::Result<(), OwnershipError>> {
     let check = LifetimeCheck::new(declarations);
-    let mut generators = Vec::new();
-    for function in module_functions(ctx, module) {
-        if Operation::is_op::<GeneratorOp>(function, ctx) {
-            generators.push((GeneratorSignature::of(ctx, function)?.symbol, function));
-        }
-    }
-    let masks: Vec<(String, Vec<bool>)> = generators
-        .iter()
-        .map(|(symbol, _)| (symbol.clone(), declarations.signature(symbol).ref_mask()))
-        .collect();
+    let generators = generators(ctx, module)?;
+    let masks = reference_masks(&generators, declarations);
     let callees = CalleeRefParams::of(declarations, &masks);
     for (_, function) in generators {
         if let Err(error) = check.check_function(ctx, function)? {
@@ -433,6 +454,63 @@ pub fn check_module(
         }
     }
     Ok(Ok(()))
+}
+
+/// Drop elaboration over every generator of `module`, declared by
+/// `declarations`, which [`check_module`] has checked: upstream's
+/// `DestructorInsertion`, the half of `CheckLifetimes` after its check.
+///
+/// Each body gets its deaths ([`LifetimeCheck::insert_destructors`]), its
+/// dying copies elided ([`LifetimeCheck::optimize_copy_destroys`]), its
+/// destructors called ([`LifetimeCheck::emit_destructor_calls`]), and its
+/// copies and moves lowered to their constructors' calls
+/// ([`LifetimeCheck::lower_copies_and_moves`]). A value those steps make
+/// is named past every register the body named before copy elision.
+///
+/// # Errors
+///
+/// A step's refusal.
+pub fn elaborate_drops(
+    ctx: &mut Context,
+    module: ModuleOp,
+    declarations: &MirDeclarations,
+) -> Result<()> {
+    let check = LifetimeCheck::new(declarations);
+    let generators = generators(ctx, module)?;
+    let masks = reference_masks(&generators, declarations);
+    let callees = CalleeRefParams::of(declarations, &masks);
+    for (_, function) in generators {
+        check.insert_destructors(ctx, function, &callees)?;
+        let mut next = crate::rewriter::named_register_bound(ctx, function);
+        check.optimize_copy_destroys(ctx, function, &callees)?;
+        check.emit_destructor_calls(ctx, function, &mut next)?;
+        check.lower_copies_and_moves(ctx, function, &mut next)?;
+    }
+    Ok(())
+}
+
+/// The generators of `module`, in its order, each with its symbol.
+fn generators(ctx: &Context, module: ModuleOp) -> Result<Vec<(String, Ptr<Operation>)>> {
+    let mut generators = Vec::new();
+    for function in module_functions(ctx, module) {
+        if Operation::is_op::<GeneratorOp>(function, ctx) {
+            generators.push((GeneratorSignature::of(ctx, function)?.symbol, function));
+        }
+    }
+    Ok(generators)
+}
+
+/// Each of `generators`' reference-parameter masks, by its declaration in
+/// `declarations`, which [`CalleeRefParams`] reads for a callee it
+/// declares no parameter of.
+fn reference_masks(
+    generators: &[(String, Ptr<Operation>)],
+    declarations: &MirDeclarations,
+) -> Vec<(String, Vec<bool>)> {
+    generators
+        .iter()
+        .map(|(symbol, _)| (symbol.clone(), declarations.signature(symbol).ref_mask()))
+        .collect()
 }
 
 #[cfg(test)]

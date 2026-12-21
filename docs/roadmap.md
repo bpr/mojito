@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3385**.
+Next free ID: **R3386**.
 
 ## Ordered Work
 
@@ -328,8 +328,10 @@ the `pmir` track, staged in
     at 100.
   - Probe: 800 scalar `a < b` sites take 128 ms, against 4 ms at 100.
   - Generator: as R2030's.
-  - Lever: find the per-instruction scan in `analysis::drops` that walks
-    the whole block, and make it incremental.
+  - Lever: find the per-instruction scan in drop elaboration
+    (`check_lifetimes/destructors.rs` and `destructors/splice.rs`) that
+    walks the whole block, and make it incremental. The probes' times
+    were MIR's deleted copy's.
   - Found while landing R1575 (2026-11-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -1246,20 +1248,25 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3275 The import sits behind the ownership analyses, and the MIR
-  ones have no user left**
+- [ ] **R3385 MIR's copies of drop elaboration's steps and of `lower-lit`
+  outlive their last caller**
 
-  Slice W3.12 of `docs/pliron-backend-pivot-plan.md`.
-  - Import the MIR lowering's own output, and run ownership, drop
-    elaboration, and `lower-lit` on it.
-  - Delete the MIR analyses. `crates/mojito-analysis` then holds nothing, so
-    delete the crate.
-  - Update the crate list in `AGENTS.md` and `docs/architecture.md`.
-  - Remove `Compiler::with_ownership_on_dialects` and
-    `MOJITO_OWNERSHIP_DIALECTS`: the dialects' check is the only one.
-  - Done when nothing analyzes MIR and the whole ownership corpus agrees.
-  - Depends on R3269 (W3.6), R3371 (W3.6b), R3272 (W3.9), R3378 (W3.11b),
-    R3380 (W3.11c), R3367, R3372.
+  Since R3275 every body's drops are elaborated and lowered on the
+  dialects, and no pipeline, driver, or `opt` runs MIR's copies, which
+  `crates/mojito-mir` still holds as the oracles of dialect unit tests.
+  - Delete MIR's destructor naming and calls (`destructor_calls.rs`,
+    `teardown_calls.rs`, `drop_calls.rs`, `pack_drops.rs`), its constructor
+    naming and copy and move lowering (`constructor_calls.rs`,
+    `copy_calls.rs`), and its `lower-lit` (`lit_ops.rs`, `lit_types.rs`,
+    `lower_memory.rs`'s parametric half), keeping what a dialect pass or
+    the MIR verifier still reads (`RegisterEnds` for `verify/drops.rs`, the
+    shared rules, `pack_deaths`).
+  - Re-pin the unit tests that compare against them on expected dialect
+    text: `transforms::lower_lit_ops::tests`,
+    `transforms::lower_lit_types::tests`, and
+    `check_lifetimes::tests::{owned_values, drop_facts}`.
+  - Probe: `rg -n "mojito_mir::mir::(lower_lit_ops|lower_lit_types|name_destructors|refine_pack_drops|RegisterEnds)" crates/mojito-dialect`.
+  - Depends on R3275.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 1
@@ -1414,6 +1421,11 @@ ops. The `waist` track's intro holds the stage's rules.
     holds yet first, as a list made before any is moved.
   - Update `docs/architecture.md`, `docs/symbol-map.md`, and the crate list
     in `AGENTS.md`.
+  - The check of lifetimes (`check_lifetimes::check_program`, at the
+    compile) and drop elaboration (`pre_elaboration::lower_lit_pipeline`)
+    each import the program, where upstream's `CheckLifetimes` checks and
+    then inserts destructors in one pass over one module. With no import,
+    run both on the one module the lowering builds.
   - Done when the compiler builds no MIR and no import of any kind remains.
   - Depends on R3285 (W4.10).
   - Model: Opus, Not Planned.
@@ -1751,9 +1763,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   prints `del 2` alone.
   - Copy elision already turns the copy into `t2`'s move.
   - No rule deletes a move into a slot that is destroyed before any read.
-    `delete_dead_copies` (`analysis/copy_elision.rs`, and its dialect
-    copy in `check_lifetimes/copy_destroys.rs`) deletes only a copy whose
-    one use is the `drop.reg` right after it.
+    `delete_dead_copies` (`check_lifetimes/copy_destroys.rs`) deletes only
+    a copy whose one use is the `drop.reg` right after it.
   - The fix is that rule's slot form: a `var.store` of a moved value whose
     slot's next use is its drop becomes the source's own drop.
   - Found while triaging R473 (2026-10-26).
@@ -2228,8 +2239,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `$match<id>.l` then counts as a write through it, since
     `mir::loan_lattice::convention_access` treats every `ref` receiver as
     a write, and `access_conflict` rejects a write through an immutable
-    reference. Both copies of the loan check (`analysis/loans.rs` and the
-    dialects' `check_lifetimes/loans.rs`) read that rule.
+    reference. The loan check (`check_lifetimes/loans.rs`) reads that
+    rule.
   - The anchor's loan itself excludes nothing since R1082, so this
     through-reference rule is the whole rejection.
   - With a `ref` binding in any case the anchor stays mutable and the same
@@ -8092,7 +8103,8 @@ Track: `divergences`.
     `peek(p)`.
   - Sites: the first-write rule is `interior_origin_invalidated_by` and
     the excepted-handle carve-out in
-    `crates/mojito-analysis/src/analysis/interior.rs`; a call argument
+    `crates/mojito-dialect/src/transforms/check_lifetimes/interior.rs`; a
+    call argument
     carrying a mutable subtree origin records no invalidation there.
   - Found while landing R2932 (2026-12-07).
   - Depends on nothing.
@@ -8591,8 +8603,7 @@ Track: `divergences`.
   `guard 1`.
   - The subject is bound to a hidden `$match` reference to `t`, and the
     case's `var b` copies from `t` inside the `match` region's case body.
-  - `analysis/copy_elision.rs` (and its dialect copy,
-    `check_lifetimes/copy_destroys.rs`) turns a copy into a move only when
+  - `check_lifetimes/copy_destroys.rs` turns a copy into a move only when
     the source's `DropVar` follows the construction directly, and no scan
     reaches past a region op other than `try`; `t` dies after the `match`.
   - Over a temporary subject and a plain `var u = t`, the last-use copy
@@ -10491,8 +10502,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   Upstream's `DestructorInserter::emitDestructors` calls
   `optimizeCopyDestroys` at each op, against the values that die there,
   before it emits their destructors (`CheckLifetimes.cpp:3901`). Mojito's
-  copies, MIR's `analysis/copy_elision.rs` and the dialects'
-  `check_lifetimes/copy_destroys.rs`, insert every death first and then
+  `check_lifetimes/copy_destroys.rs` inserts every death first and then
   remove the ones an elision subsumes, as a peephole over the run of
   deaths after each copy.
   - Fold the dialects' copy into `destructors::splice`, where the deaths
@@ -10501,9 +10511,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - A lend's renaming of the call-result slot's deaths, which reaches
     across the body, becomes the insertion placing the source's death
     there.
-  - It cannot land while MIR's elision is the oracle the dialects' copy
-    must match byte for byte; once R3275 deletes MIR's analyses, the
-    insertion's output may change.
+  - Since R3275 deleted MIR's copy, the insertion's output may change.
   - Probe: the 56 fixtures of `target/probes/r3274/sites-fixtures.txt`,
     which hold every elision kind, keep their output.
   - Depends on R3275.
@@ -10516,17 +10524,14 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   value's destructor, stores a value that is no reference to a
   `__dtor_tmp__` var, and emits the `__del__` call as it inserts that
   death (`CheckLifetimes.cpp:3985`, `emitDestructorCall` at `:4102`).
-  Mojito's copies, MIR's `analysis::emit_destructor_calls` and the
-  dialects' `check_lifetimes/destructor_calls.rs`, insert every death
-  first, then refine pack deaths, spill memory-only registers, name, and
-  lower the calls as a post-pass after copy elision.
+  Mojito's `check_lifetimes/destructor_calls.rs` inserts every death
+  first, then refines pack deaths, spills memory-only registers, and names
+  and lowers the calls as a post-pass after copy elision.
   - Fold `destructor_calls.rs` into `destructors::splice`, so a death is
     made as its call.
   - R3381 is its copy elision twin, and the two land together or in
     either order.
-  - It cannot land while MIR's steps are the oracle the dialects' copy
-    must match byte for byte; once R3275 deletes MIR's analyses, the
-    insertion's output may change.
+  - Since R3275 deleted MIR's copy, the insertion's output may change.
   - Probe: the `elaborate-drops` goldens and the fixtures of
     `target/probes/r3378/oracle/list.txt` keep their output.
   - Depends on R3275.
@@ -10539,8 +10544,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `!lit.ref` to a fresh `__dtor_tmp__` var and calls `__del__` on a
   mutable reference to it, refusing a `__del__` whose `self` is no
   reference (`CheckLifetimes.cpp:4179`, `:4192`). Mojito's drop lowering
-  (`mir/drop_calls.rs`, and its dialect copy in
-  `check_lifetimes/destructor_calls.rs`) hands a register-passable slot's
+  (`check_lifetimes/destructor_calls.rs`) hands a register-passable slot's
   or part's value to `__deinit__` by value, a forwarding `var.use` or a
   `place.move`, and spills only a memory-only register.
   - It reaches every `__deinit__` signature of a register-passable type
@@ -10560,12 +10564,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   retargets that call to `__moveinit__` (`CheckLifetimes.cpp:4771`).
   Mojito keeps a copy or move as a `var.use`, `value.copy`, or
   `value.move` until drop elaboration's end, then names and lowers it
-  (MIR's `constructor_calls.rs` and `copy_calls.rs`, and their dialect
-  copy `check_lifetimes/constructor_calls.rs`).
+  (`check_lifetimes/constructor_calls.rs`).
   - Fix: lower each copy to its constructor's call where W4 lowers the
     checked program to `lit`, and make copy elision retarget the call.
-  - It cannot land while MIR's steps are the oracle the dialects' copy
-    must match byte for byte.
   - Probe: the `elaborate-drops` goldens and the fixtures of
     `target/probes/r3378/oracle/list.txt` keep their output.
   - Depends on R3275, R3381.
@@ -10738,7 +10739,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     the elaborator closes to a symbol per instance), so no `GenericFunc`
     register exists.
   - Size: every `CallIndirect { callee, .. }` reader in `mojito-mir`,
-    `mojito-analysis`, and `mojito-native` (about 30 files). Split it by
+    `mojito-dialect`, and `mojito-native` (about 30 files). Split it by
     reader group on planning if one session cannot land it.
   - Probe: `func(a, a)` in `apply_value`
     (`assets/ok/callable_binder_parameter_inference.mojo`), `F[3]()` in
@@ -11779,7 +11780,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `MirTerm` carries no location, where every MLIR op, a terminator
   included, has one.
   - Probe: drop elaboration places a scope's or a function's final drops
-    before its terminator unlocated (`crates/mojito-analysis/src/analysis/drops.rs`).
+    before its terminator unlocated
+    (`crates/mojito-dialect/src/transforms/check_lifetimes/destructors/splice.rs`).
     A synthesized `__deinit__`'s field drops and the ops inlined from
     them are unlocated (`Box.__deinit__` in
     `assets/ok/type_param_copy_construction_addressed_source.mojo`).

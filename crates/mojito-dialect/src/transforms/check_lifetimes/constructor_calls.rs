@@ -1,5 +1,4 @@
 //! Constructor naming and the copies and moves at drop elaboration's end,
-//! which MIR's `analysis::finish_after_destructor_calls` is the oracle of,
 //! over the body the destructor calls left.
 //!
 //! Two steps, as MIR's `name_constructors` and `lower_copies_and_moves`

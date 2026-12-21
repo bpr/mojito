@@ -38,9 +38,8 @@ use std::sync::{Arc, OnceLock};
 pub struct CompiledProgram {
     checked: CheckedProgram,
     mir: MirProgram,
-    /// The program's own bodies with drops inserted ([`Self::dropped_mir`]).
-    dropped: OnceLock<MirProgram>,
-    /// [`Self::dropped`] after the dialects' `lower-lit`, exported.
+    /// [`Self::mir`] after the dialects' drop elaboration and `lower-lit`,
+    /// exported.
     lit_lowered: OnceLock<MirProgram>,
     elaborated: OnceLock<MirProgram>,
     /// With an imported package, the elaborated program with every package
@@ -104,26 +103,25 @@ impl CompiledProgram {
     }
 
     /// The program's own MIR as the pre-elaboration pipeline reads it:
-    /// [`Self::mir`] with drops inserted, imported keeping its slots, then
-    /// the dialects' `lower-lit`, which erases the lifetime-only markers and
-    /// lowers its memory, exported. Upstream builds that pipeline on the
-    /// module right after `LowerLIT`, which the pipeline-on path runs on
-    /// without crossing back to MIR ([`Self::elaborated_mir`]); with the
+    /// [`Self::mir`] imported keeping its slots, then the dialects' drop
+    /// elaboration and `lower-lit`, which erases the lifetime-only markers
+    /// and lowers its memory, exported. Upstream builds that pipeline on
+    /// the module right after `LowerLIT`, which the pipeline-on path runs
+    /// on without crossing back to MIR ([`Self::elaborated_mir`]); with the
     /// pipeline off, this program is the elaborator's input. Each body
     /// counts the registers it names and no more. A refusal of the import,
-    /// `lower-lit`, or the export, or a verifier finding after `lower-lit`,
-    /// leaves the drop-elaborated program with the finding in
+    /// the drop elaboration, `lower-lit`, or the export, or a verifier
+    /// finding after a step, leaves [`Self::mir`] with the finding in
     /// `invariant_errors`.
     pub fn lit_lowered_mir(&self) -> &MirProgram {
         self.lit_lowered.get_or_init(|| {
-            let dropped = self.dropped_mir();
-            if !dropped.invariant_errors.is_empty() {
-                return dropped.clone();
+            if !self.mir.invariant_errors.is_empty() {
+                return self.mir.clone();
             }
             let ctx = &mut crate::dialect::pliron::context::Context::new();
             let lowered = self.lit_lowered_module(ctx).and_then(|(module, findings)| {
                 let _export = timing::span("export");
-                let imported = dropped.declarations.imported.clone();
+                let imported = self.mir.declarations.imported.clone();
                 let mut program = crate::dialect::export::export_program(
                     ctx,
                     &crate::dialect::types::ExportContext::default(),
@@ -138,7 +136,7 @@ impl CompiledProgram {
                 Ok(program)
             });
             lowered.unwrap_or_else(|finding| {
-                let mut mir = dropped.clone();
+                let mut mir = self.mir.clone();
                 mir.invariant_errors.push(finding);
                 mir
             })
@@ -161,8 +159,7 @@ impl CompiledProgram {
     /// refuse a non-empty list.
     pub fn elaborated_mir(&self) -> &MirProgram {
         self.elaborated.get_or_init(|| {
-            let mut mir = if self.pre_elaboration && self.dropped_mir().invariant_errors.is_empty()
-            {
+            let mut mir = if self.pre_elaboration && self.mir.invariant_errors.is_empty() {
                 let _passes = timing::span("pre_elaboration");
                 self.pre_elaborate_generators().unwrap_or_else(|finding| {
                     // A refusal before the pipeline is the lowered
@@ -426,32 +423,23 @@ impl CompiledProgram {
         }
     }
 
-    /// The program's own bodies with drops inserted, which
-    /// [`Self::lit_lowered_module`] imports.
-    fn dropped_mir(&self) -> &MirProgram {
-        self.dropped.get_or_init(|| {
-            let _drops = timing::span("drops.elaborate");
-            crate::analysis::elaborate_drops_program(self.mir.clone())
-        })
-    }
-
-    /// [`Self::dropped_mir`]'s bodies as `kgen.generator`s keeping their
-    /// slots, lowered by the dialects' `lower-lit`
+    /// [`Self::mir`]'s bodies as `kgen.generator`s keeping their slots,
+    /// their drops elaborated and lowered by the dialects' `lower-lit`
     /// ([`crate::dialect::transforms::pre_elaboration::lower_lit_pipeline`]),
     /// in `ctx`, with the verifier's findings after it.
     ///
     /// # Errors
     ///
-    /// A refusal of the import or of `lower-lit`, naming it.
+    /// A refusal of the import, the drop elaboration, or `lower-lit`,
+    /// naming it.
     fn lit_lowered_module(
         &self,
         ctx: &mut crate::dialect::pliron::context::Context,
     ) -> Result<(crate::dialect::pliron::builtin::ops::ModuleOp, Vec<String>), String> {
         crate::dialect::register(ctx).map_err(|error| error.disp(ctx).to_string())?;
-        let dropped = self.dropped_mir();
         let module = {
             let _import = timing::span("import");
-            crate::dialect::import::import_parametric_program(ctx, dropped, &|span| {
+            crate::dialect::import::import_parametric_program(ctx, &self.mir, &|span| {
                 self.source_point(span)
             })
         }
@@ -459,7 +447,7 @@ impl CompiledProgram {
         let findings = crate::dialect::transforms::pre_elaboration::lower_lit_pipeline(
             ctx,
             module,
-            &dropped.declarations,
+            &self.mir.declarations,
         )
         .map_err(|error| format!("`lower-lit` refused: {}", error.disp(ctx)))?;
         Ok((module, findings))
@@ -495,7 +483,7 @@ impl CompiledProgram {
         let findings =
             run_pipeline(ctx, module, &inputs).map_err(|error| error.disp(ctx).to_string())?;
         let _export = timing::span("export");
-        let imported = self.dropped_mir().declarations.imported.clone();
+        let imported = self.mir.declarations.imported.clone();
         let mut program = crate::dialect::export::export_program(
             ctx,
             &crate::dialect::types::ExportContext::default(),
@@ -720,11 +708,6 @@ pub struct Compiler {
     /// elaborator. `None` defers to the `MOJITO_PRE_ELABORATION`
     /// environment variable (`0` disables).
     pre_elaboration: Option<bool>,
-    /// Check each function's initialization and moves on the dialects
-    /// (`dialect::transforms::check_lifetimes`) instead of on MIR. `None`
-    /// defers to the `MOJITO_OWNERSHIP_DIALECTS` environment variable (`1`
-    /// enables).
-    ownership_on_dialects: Option<bool>,
     /// The functions the compilation exports by name beside its entry
     /// roots, which `eliminate-dead-symbols` keeps, as upstream keeps its
     /// `export` symbols: a native entry a caller compiles from
@@ -786,7 +769,6 @@ impl Compiler {
             body_fact_reuse: None,
             std_package: None,
             pre_elaboration: None,
-            ownership_on_dialects: None,
             exports: Vec::new(),
             target: crate::native::target::NativeTarget::host(),
             defines: CompileTimeDefines::default(),
@@ -837,14 +819,6 @@ impl Compiler {
     #[must_use]
     pub const fn with_pre_elaboration(mut self, run: bool) -> Self {
         self.pre_elaboration = Some(run);
-        self
-    }
-    /// Check initialization and moves on the dialects, or on MIR, whatever
-    /// the environment says; the interior-origin and loan checks run on MIR
-    /// either way.
-    #[must_use]
-    pub const fn with_ownership_on_dialects(mut self, dialects: bool) -> Self {
-        self.ownership_on_dialects = Some(dialects);
         self
     }
     /// Export the functions `names` beside the entry roots, so the
@@ -970,13 +944,6 @@ impl Compiler {
         })
     }
 
-    /// Whether initialization and moves are checked on the dialects.
-    fn ownership_on_dialects(&self) -> bool {
-        self.ownership_on_dialects.unwrap_or_else(|| {
-            std::env::var_os("MOJITO_OWNERSHIP_DIALECTS").is_some_and(|value| value == "1")
-        })
-    }
-
     /// Link with `link` and compile the result, importing the bundled
     /// library's package when there is one, so the link reads each library
     /// module from its record, as upstream's importer reads `std.mojoc`: a
@@ -1051,16 +1018,12 @@ impl Compiler {
         }
         {
             let _ownership = timing::span("ownership");
-            if self.ownership_on_dialects() {
-                check_ownership_on_dialects(&mir)?;
-            } else {
-                crate::analysis::check_ownership_program(&mir).map_err(CompilerError::Ownership)?;
-            }
+            crate::dialect::transforms::check_lifetimes::check_program(&mir)
+                .map_err(CompilerError::Ownership)?;
         }
         Ok(CompiledProgram {
             checked,
             mir,
-            dropped: OnceLock::new(),
             lit_lowered: OnceLock::new(),
             elaborated: OnceLock::new(),
             complete: OnceLock::new(),
@@ -1309,59 +1272,6 @@ fn exported(
         compile_time_output: elaborated.compile_time_output,
         compile_time_stderr: elaborated.compile_time_stderr,
     })
-}
-
-/// Check `mir`'s ownership with each function's initialization, moves,
-/// interior origins, and loans of places checked on the dialects, over
-/// the module the parametric import makes of it
-/// ([`crate::dialect::transforms::check_lifetimes`]).
-fn check_ownership_on_dialects(mir: &crate::mir::MirProgram) -> Result<(), CompilerError> {
-    use crate::dialect::kgen::ops::Signature;
-    use crate::dialect::transforms::check_lifetimes::LifetimeCheck;
-    use crate::dialect::transforms::lower_lit_types::module_functions;
-    let ctx = &mut crate::dialect::pliron::context::Context::new();
-    let refused = |ctx: &crate::dialect::pliron::context::Context,
-                   error: crate::dialect::pliron::result::Error| {
-        format!("the check of lifetimes refused: {}", error.disp(ctx))
-    };
-    crate::dialect::register(ctx)
-        .map_err(|error| CompilerError::Verify(vec![refused(ctx, error)]))?;
-    let module = {
-        let _import = timing::span("import");
-        crate::dialect::import::import_parametric_program(ctx, mir, &|_| None)
-            .map_err(|error| CompilerError::Verify(vec![refused(ctx, error)]))?
-    };
-    let ctx = &*ctx;
-    let generators: std::collections::HashMap<String, _> = module_functions(ctx, module)
-        .into_iter()
-        .filter_map(|function| Some((Signature::of(ctx, function).ok()?.symbol, function)))
-        .collect();
-    let generator = |name: &str| {
-        generators.get(name).copied().ok_or_else(|| {
-            OwnershipError::InvalidInput(format!(
-                "the check of lifetimes found no generator for `{name}`"
-            ))
-        })
-    };
-    let check = LifetimeCheck::new(&mir.declarations);
-    let mut lifetimes = |name: &str| -> Result<(), OwnershipError> {
-        check
-            .check_function(ctx, generator(name)?)
-            .unwrap_or_else(|error| Err(OwnershipError::InvalidInput(refused(ctx, error))))
-    };
-    let mut loans = |name: &str,
-                     callees: &crate::mir::loan_lattice::CalleeRefParams<'_>|
-     -> Result<(), OwnershipError> {
-        check
-            .check_loans(ctx, generator(name)?, callees)
-            .unwrap_or_else(|error| Err(OwnershipError::InvalidInput(refused(ctx, error))))
-    };
-    let dialects = crate::analysis::DialectChecks {
-        lifetimes: &mut lifetimes,
-        loans: &mut loans,
-    };
-    crate::analysis::check_ownership_program_with(mir, Some(dialects))
-        .map_err(CompilerError::Ownership)
 }
 
 /// The refusal of `construct`, which no function names.

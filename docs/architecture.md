@@ -31,7 +31,7 @@ Dependency direction is enforced by Cargo. Bottom-up: `mojito-common`
 lang-item table) →
 `mojito-types` (Ty/origins/ct) → `mojito-symbol` → `mojito-checked` →
 {`mojito-lexer` → `mojito-parser` → `mojito-module`, `mojito-hir`,
-`mojito-native-core`} → `mojito-checker` → `mojito-mir` → `mojito-analysis` →
+`mojito-native-core`} → `mojito-checker` → `mojito-mir` → `mojito-dialect` →
 `mojito-vm` → {`mojito-native` → `mojito-pliron` (feature-gated),
 `mojito-comptime`} → the root facade. Note that the crate DAG is not the
 pipeline order: `mojito-native` sits **above** the VM because the elaborator
@@ -503,7 +503,7 @@ from them. A native caller that wants another root (a scalar entry under
 test) names it to `native::elaborate::elaborate`, through
 `pliron::compile_mir`.
 
-`lower-memory` (`analysis::LOWER_MEMORY`, `mir::lower_functions_memory`)
+`lower-memory` (`mir::lower_functions_memory`)
 opens both concrete pipelines, `POST_ELABORATION_PIPELINE` and
 `MANDATORY_PIPELINE`, so every pass after the elaborator reads lowered
 bodies, as upstream's passes after `LowerLIT` do, and so do the symbol
@@ -552,13 +552,14 @@ with `pop.load`. The concrete pipelines run these passes, and so
 does the elaborator's input: `lower-lit` lowers memory, as upstream's
 `LowerLIT` does, at both seams, on the dialects
 (`dialect::transforms::pre_elaboration::lower_lit_pipeline`, upstream's
-`buildLowerLITPipeline`). Each seam imports its drop-elaborated bodies
-keeping their slots (`import_parametric_program`) and lowers them on the
-module the pre-elaboration pipeline then runs on: the program seam in
+`buildLowerLITPipeline`). Each seam imports the MIR lowering's bodies
+keeping their slots (`import_parametric_program`), elaborates their drops
+(`check_lifetimes::elaborate_drops`), and lowers them on the module the
+pre-elaboration pipeline then runs on: the program seam in
 `CompiledProgram::pre_elaborate_generators`, the package seam at the start
 of each body's finish (`finish_package_body`, or `lower_package_body` with
-the pipeline off). MIR's copy (`analysis::lower_lit_program`) is its
-oracle, and lowers what `exec` and `opt` load. The
+the pipeline off). `lower_lit_artifact` lowers what `exec` and `opt` load,
+whose bodies come with their drops elaborated. The
 slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, the inliner's binding,
 and `imm-arguments` are gone: no body reaches a pass after `lower-lit` in
 slot form, and a body the lowering could not lower whole would keep its
@@ -820,9 +821,9 @@ calls, checked traps, explicit error propagation, target-independent
 aggregate constants, or lifecycle normalization. Do not reproduce the MIR
 schema as a second operation set, except as a migration bridge. The
 `hlcf`/`kgen`/`lit`/`pop` dialects of `crates/mojito-dialect` are that
-bridge: the program's drop-elaborated bodies are imported into them as
-`kgen.generator` ops keeping their slots, which `lower-lit` and the
-pre-elaboration pipeline run on, the elaborator imports the pipeline's exported output
+bridge: the MIR lowering's bodies are imported into them as
+`kgen.generator` ops keeping their slots, which `check-lifetimes`,
+`lower-lit`, and the pre-elaboration pipeline run on, the elaborator imports the pipeline's exported output
 (`elaborated_mir`) again until generators are built from the checked
 program, and its `kgen.func` ops are the concrete
 program the VM runs and the native lowering lowers; the shadow of
@@ -6189,7 +6190,9 @@ argument conventions/place requirements, result ABI, effects, generic
 arguments, and any result adapter) and verified as the abstract declaration of
 record. Concrete targets are additionally checked against `MirDeclarations`. The
 pipeline composes it with
-`analysis::check_ownership_program`, which owns the ownership dataflow:
+`dialect::transforms::check_lifetimes::check_program`, upstream's
+`CheckLifetimes` over the `kgen.generator` ops the parametric import makes
+of the MIR lowering's output, which owns the ownership dataflow:
 per function, the move and initialization scan, carrying interior origins
 as upstream's `TrackedAndInteriorLiveness`, walks the structured body as
 upstream's `CheckLifetimes` walks `hlcf`, and the loan check walks it backward
@@ -7150,19 +7153,25 @@ receiver by its declared type (`CheckedSignature::receiver`).
 Module:
 
 ```rust
-crates/mojito-analysis/src/analysis.rs
+crates/mojito-dialect/src/transforms/check_lifetimes.rs
 ```
 
-Production entry point:
+Production entry points:
 
 ```rust
-check_ownership_checked(program: &CheckedProgram) -> Result<(), OwnershipError>
+check_program(program: &MirProgram) -> Result<(), OwnershipError>
+elaborate_drops(ctx: &mut Context, module: ModuleOp, declarations: &MirDeclarations) -> Result<()>
 ```
 
 `check_ownership(&[Stmt])` is a compatibility wrapper for unchecked callers; it
 rechecks through compatibility lowering. Production compilation lowers the
-existing `CheckedProgram` and runs move/init and persistent-loan analysis on each
-function.
+existing `CheckedProgram` to MIR, imports it as `kgen.generator` ops keeping
+their slots (`import_parametric_program`), and runs move/init and
+persistent-loan analysis on each function (`check_program`, in
+`Compiler::compile_importing`). Drop elaboration runs on a module the same
+import makes, before `lower-lit`, at both seams
+(`pre_elaboration::lower_lit_pipeline`). No ownership analysis or drop
+elaboration runs on MIR.
 
 The core state is:
 
@@ -7172,7 +7181,7 @@ Moved
 MaybeMoved
 ```
 
-Analysis is forward over the MIR CFG.
+Analysis is forward over each generator's structured regions.
 
 Rules:
 
@@ -7210,11 +7219,11 @@ placed in the body.
 
 ### The check of lifetimes and loans on the dialects
 
-The lifetime scan, moves and interior origins in one walk, and the check
-of loans of places have a port to the dialects, `dialect::transforms::check_lifetimes`
-(`crates/mojito-dialect`), upstream's `LowerLIT/CheckLifetimes.cpp`. It
-reads the `kgen.generator` module `import_parametric_program` makes of the
-program before drop elaboration:
+The lifetime scan, moves and interior origins in one walk, the check of
+loans of places, and drop elaboration run on the dialects,
+`dialect::transforms::check_lifetimes` (`crates/mojito-dialect`), upstream's
+`LowerLIT/CheckLifetimes.cpp`. It reads the `kgen.generator` module
+`import_parametric_program` makes of the MIR lowering's output:
 
 - `check_lifetimes/region_walk.rs` is the forward walk (`walk_forward`,
   `ForwardScan`, `ForwardObserver`) over `hlcf.if`, `hlcf.loop`,
@@ -7227,9 +7236,8 @@ program before drop elaboration:
   enter, loop_entry, op_defines, op_uses, region_args}`: a terminator's own
   reads, a `lit.try` part's entry, a loop body's entry, a region op's
   defines and uses, a region's arguments) and a recorder each block's
-  live-in and live-out (`BackwardRecorder::block`, `BlockLiveness`), as
-  MIR's `analysis/region_walk.rs` does; a `lit.try`'s stub `else`, which
-  MIR has no block for, is not walked.
+  live-in and live-out (`BackwardRecorder::block`, `BlockLiveness`); a
+  `lit.try`'s stub `else`, which MIR has no block for, is not walked.
 - `check_lifetimes/facts.rs` reads each op once into the places it reads,
   writes, moves, and defines, its place a key path read straight off its
   `lit.ref.struct.ger` and `mojito.ref_project` steps, and each span off the
@@ -7244,8 +7252,7 @@ program before drop elaboration:
   module-scope refill check of `__toplevel__`, with MIR's words at MIR's
   spans. Its state, `LifetimeState { moves, interior }`, is upstream's
   `TrackedAndInteriorLiveness`: an op's moves, its redefinition, then its
-  interior reads are checked in walk order, as MIR's `analyze_lifetimes`
-  checks them.
+  interior reads are checked in walk order.
 - `check_lifetimes/loans.rs` is the loan check: `LoanFacts` reads each op's
   loan accesses, the generation a `mojito.loans_establish` installs, and
   the slots it uses and defines; `ReferenceLiveness` walks backward and
@@ -7257,8 +7264,8 @@ program before drop elaboration:
   call's parameters, so an operand passing a `!lit.ref` by value is no
   address.
 - `check_lifetimes/register_ends.rs` (`RegisterEnds`) and
-  `check_lifetimes/values.rs` (`DropValues`) are what drop elaboration will
-  read (`LifetimeCheck::owned_values`): the owned values in register
+  `check_lifetimes/values.rs` (`DropValues`) are what drop elaboration
+  reads (`LifetimeCheck::owned_values`): the owned values in register
   order, the operands each op and terminator take ownership of, bound
   through `ParameterContract::{bind_arguments, takes}`, and the layout of
   the slots and owned values over `mojito_mir::mir::value_set`. A
@@ -7266,8 +7273,7 @@ program before drop elaboration:
   ownership corpus (W3.10a).
 - `check_lifetimes/destructors.rs` and `check_lifetimes/destructors/splice.rs`
   are drop elaboration's destructor insertion, upstream's
-  `DestructorInsertion`, MIR's `analysis/drops.rs` its oracle
-  (`LifetimeCheck::insert_destructors`): `DropLiveness` is the backward
+  `DestructorInsertion` (`LifetimeCheck::insert_destructors`): `DropLiveness` is the backward
   scan over the bits of `DropValues`, reading each op's accesses
   (`register_loans/accesses.rs`'s `OpAccesses`, MIR's `instruction_uses`,
   read once beside the op's register-loan step) and `DropFacts`; `Splice`
@@ -7280,9 +7286,8 @@ program before drop elaboration:
   unlocated, the latter after the entry block's `lit.var_decl`s.
 - `check_lifetimes/destructors/stores.rs` and
   `check_lifetimes/destructors/receiver.rs` are the deaths upstream's
-  `DestructorInsertion` places beside the walk, MIR's
-  `analysis/store_drops.rs` and `analysis/receiver_drops.rs` their oracles,
-  and `insert_destructors` runs them around it: first the old value of
+  `DestructorInsertion` places beside the walk, and `insert_destructors`
+  runs them around it: first the old value of
   each write the walk does not follow, a `mojito.destroy` after a copy of
   the write's own steps (`Kill::Stored`), before the write or before the
   in-place initializer filling its value (`Stores::in_place_initializer`);
@@ -7291,43 +7296,36 @@ program before drop elaboration:
   none. Both read a replay of moves (`moves.rs`'s `observe_move_states`
   over `MoveFacts` read as `Reading::Replay`) from parameters initialized,
   other slots not, and an `out self` with every field uninitialized, and
-  both decide by `mojito_mir::mir::destructor_rules`, which MIR's copies
-  share. The module initializer gets its store drops alone. A temporary
-  oracle matched MIR's store drops, insertion, and receiver drops byte for
-  byte over std and the ownership corpus with every 10th `assets/ok`
-  fixture and every fixture holding a store or receiver drop (W3.11).
-  Nothing calls it in production until R3275 moves the import above
-  ownership; the `elaborate-drops` goldens run it as
-  `<case>::dialect_drops` (`tests/mir_passes/README.md`), with copy
-  elision, the destructor calls, and the copies and moves after it, so
-  the whole pass runs on the dialects there.
+  both decide by `mojito_mir::mir::destructor_rules`. The module
+  initializer gets its store drops alone. A temporary oracle matched MIR's
+  deleted copy byte for byte over std and the ownership corpus with every
+  10th `assets/ok` fixture and every fixture holding a store or receiver
+  drop (W3.11). `elaborate_drops` runs it in production, with copy
+  elision, the destructor calls, and the copies and moves after it; the
+  `elaborate-drops` goldens run the same pass
+  (`tests/mir_passes/README.md`).
 - `check_lifetimes/copy_destroys.rs` is copy elision, upstream's
-  `optimizeCopyDestroys`, MIR's `analysis/copy_elision.rs` its oracle
-  (`LifetimeCheck::optimize_copy_destroys`), over the body
+  `optimizeCopyDestroys` (`LifetimeCheck::optimize_copy_destroys`), over the body
   `insert_destructors` left. It reads a block's ops that stand for MIR
   instructions, skipping place steps, `lit.var_decl`s, and the
   terminator, into a view of units, each with every fact the rewrite
   asks (its operands, the slots it reads, defines, and moves, whether it
   raises, the receiver it consumes, the places it retains), all read
-  before the first edit, as MIR reads its facts of the function once. It
-  then runs MIR's rewrite over the view, function for function, and makes
-  the edits last: a copy becomes a `lit.load_consume` of its source, a
+  before the first edit. It then runs the rewrite over the view, function
+  for function, and makes the edits last: a copy becomes a `lit.load_consume` of its source, a
   `lit.ref_load` through a fresh `mojito.ref_make` reads the place, a
   forwarded or lent access re-roots at the source, whose span a lend
   makes the load's origin, and a lent slot's whole `mojito.destroy`s
   become the source's. Its rules are `destructor_rules::{copy_elidable,
-  is_copy_initializer, is_call_result_slot}`, shared with MIR. Upstream
-  decides elision at each op inside `emitDestructors`, before that op's
-  deaths go in; both copies run it after the whole insertion instead
-  (R3381). The module initializer gets none.
+  is_copy_initializer, is_call_result_slot}`. Upstream decides elision at
+  each op inside `emitDestructors`, before that op's deaths go in; this
+  runs after the whole insertion instead (R3381). The module initializer gets none.
 - `check_lifetimes/destructor_calls.rs` is the destructor calls, upstream's
-  `DestructorInserter::emitDestructorCall`, MIR's
-  `analysis::emit_destructor_calls` its oracle
+  `DestructorInserter::emitDestructorCall`
   (`LifetimeCheck::emit_destructor_calls`), over the body copy elision
-  left. Three walks in MIR's instruction order: each death of a concrete
+  left. Three walks in instruction order: each death of a concrete
   pack aggregate naming no destructor becomes its elements' deaths and
-  its slot's end (`mojito_mir::mir::pack_deaths`, which MIR's
-  `refine_pack_drops` reads too), and each op a region holds without a
+  its slot's end (`mojito_mir::mir::pack_deaths`), and each op a region holds without a
   location, a death at a region's entry, takes its enclosing op's
   (`location::locate_unlocated`); each `mojito.drop_reg` of a memory-only
   value becomes a fresh `$drop_r<N>` slot's definition by the value and
@@ -7338,19 +7336,16 @@ program before drop elaboration:
   for a slot or a part): a register-passable value moved out
   (`lit.load_consume`), or a mutable `mojito.ref_make` of a memory-only
   one's storage, typed by `mojito_mir::mir::consumed_place_handle`. Each
-  value made is named after a register numbered from MIR's count before
-  copy elision erased any, which the caller passes in, with the span of
-  the latest register originating in the dying slot, as MIR's
-  `lower_drops` numbers and spans them; MIR's tail retires the erased
-  registers' spans and types first, as the dialects erase them with their
-  ops. Upstream emits each call inside `emitDestructors`, at its death;
-  both copies run after the whole insertion (R3382), and both pass a
-  register-passable value to its destructor by value where upstream
-  stores it to a `__dtor_tmp__` var and passes a reference (R3383). The
+  value made is named after a register numbered from the body's count
+  before copy elision erased any, which the caller passes in, with the
+  span of the latest register originating in the dying slot. Upstream
+  emits each call inside `emitDestructors`, at its death; this runs after
+  the whole insertion (R3382), and passes a register-passable value to its
+  destructor by value where upstream stores it to a `__dtor_tmp__` var and
+  passes a reference (R3383). The
   module initializer gets the naming and the calls alone.
 - `check_lifetimes/constructor_calls.rs` is constructor naming and the
-  lowering of copies and moves to their constructors' calls, MIR's
-  `analysis::finish_after_destructor_calls` its oracle
+  lowering of copies and moves to their constructors' calls
   (`LifetimeCheck::lower_copies_and_moves`), over the body the destructor
   calls left. Every slot use copying or moving (a `lit.ref_load` or
   `lit.load_consume` carrying its `var.use`) names its slot type's
@@ -7359,7 +7354,7 @@ program before drop elaboration:
   method call's copied result as a splice names them, or none. Then each
   site naming a constructor that takes the one value it copies or moves
   is decided against the body as naming left it, a block's ops standing
-  for MIR instructions read in MIR's order with the reads through a
+  for MIR instructions read in order with the reads through a
   reference and the loads of a place kept until an op that may write
   (`effects::op_effects`, which the slot ops answer by their core rows),
   and lowered last: a slot's copy is a `mojito.ref_make` of the
@@ -7371,11 +7366,12 @@ program before drop elaboration:
   end of that place's slot between moving after the call. A spread
   collector's read stays a use. Upstream emits each copy as its
   `__copyinit__` call where it lowers the copy to `lit`, and its copy
-  elision retargets that call to the `__moveinit__`; both copies keep
-  copies and moves as uses until drop elaboration's end instead (R3384).
+  elision retargets that call to the `__moveinit__`; this keeps copies and
+  moves as uses until drop elaboration's end instead (R3384).
   The module initializer gets the lowering alone.
 
-The rules the two copies share are in `mojito-mir`: the move lattice
+The rules, which MIR's deleted copies shared, are in `mojito-mir`: the
+move lattice
 (`Own`, `Key`, `Node`, `place_path`, `place_display`) is
 `mojito_mir::mir::move_lattice`, and the loan lattice (`LoanAccess`,
 `CalleeRefParams`, `LoanPlace`, `Loan`, `Lends`, `LoanGenerationState`,
@@ -7383,16 +7379,16 @@ The rules the two copies share are in `mojito-mir`: the move lattice
 `mojito_mir::mir::loan_lattice`, and the interior lattice
 (`InteriorState`, `InteriorGeneration`, `interior_origin_invalidated_by`,
 `interior_origin_display`, `first_use_per_reference`) is
-`mojito_mir::mir::interior_lattice`. Only the op readers and the walks
-exist twice.
+`mojito_mir::mir::interior_lattice`.
 
-`Compiler::with_ownership_on_dialects(true)`, or
-`MOJITO_OWNERSHIP_DIALECTS=1`, runs it; it is off by default. With it on,
-`check_ownership_program_with` takes `DialectChecks { lifetimes, loans }`
-and runs, per function in program order, the dialects' lifetime scan,
-then their check of loans, which reads the callee table the function's
-program builds (`CalleeRefParams::of`); no MIR check runs. The import
-moves above ownership with the switch gone (R3275).
+`check_program` imports the program and runs `check_module`, per function
+in module order, the program's: the lifetime scan, then the check of
+loans, which reads the callee table the module's generators build
+(`CalleeRefParams::of`). `elaborate_drops` runs, per function, the
+destructor insertion, copy elision, the destructor calls, and the
+lowering of copies and moves. The check and drop elaboration import the
+program separately, where upstream's `CheckLifetimes` checks and then
+inserts destructors in one pass over one module (R3286).
 
 ### Persistent local loans
 
@@ -7989,24 +7985,30 @@ transfers report upstream's `use of uninitialized value 'x'`.
 Same module:
 
 ```rust
-crates/mojito-analysis/src/analysis.rs
+crates/mojito-dialect/src/transforms/check_lifetimes.rs
 ```
 
 Entry point:
 
 ```rust
-elaborate_drops_program(prog: MirProgram) -> MirProgram
+elaborate_drops(ctx: &mut Context, module: ModuleOp, declarations: &MirDeclarations) -> Result<()>
 ```
 
-ASAP destruction is implemented as a MIR rewrite. The analysis computes where
+ASAP destruction is a rewrite of the imported `kgen.generator` ops, the
+first step of `pre_elaboration::lower_lit_pipeline` at both seams. Its
+rules were first written as a MIR rewrite, deleted with
+`crates/mojito-analysis` (R3275), and this section names its sites by the
+MIR forms the dialects' ops stand for and the export prints: a `DropVar`
+or `DropPlace` is a `mojito.destroy`, a `DropReg` a `mojito.drop_reg`.
+The analysis computes where
 owned variables stop being live and conservatively splices explicit:
 
 ```rust
 MirInstr::DropVar { var, destructor }
 ```
 
-after each variable's last use. Its last step, `name_destructors`
-(`analysis/destructor_calls.rs`), sets each `DropVar` and `DropPlace`'s
+after each variable's last use. Its destructor naming
+(`check_lifetimes/destructor_calls.rs`) sets each `DropVar` and `DropPlace`'s
 `destructor` to the `__deinit__` the dropped value's struct records in its
 member table (`MirDeclarations::destructor`), as upstream's destructor
 insertion leaves a call naming the `__del__` at each death, so a symbol
@@ -8292,9 +8294,9 @@ a pack, `Tuple[*Ts.reverse()]`, is a list of types, and its owner's type
 binds them); a
 constructor taking anything else, or raising, or a value type applying
 fewer arguments than it restates, keeps the use. It runs where `lower_drops`
-runs: at the end of drop elaboration, after `name_constructors` (the
-dialects' copy, over the slot forms a drop-elaborated body keeps, is
-`LifetimeCheck::lower_copies_and_moves`); in
+runs: at the end of drop elaboration, after `name_constructors`
+(`LifetimeCheck::lower_copies_and_moves`, over the slot forms a
+drop-elaborated body keeps); in
 `inline-parametric` after a splice names the copies it substitutes; and
 in the elaborator once `lower_lifecycle` has named an instance's
 (the template's declaration, found through the instance's key, answers
@@ -8800,8 +8802,7 @@ part by its typed steps, which MIR's `Death` turns into a `DropPlace`. The
 dialects' `check_lifetimes/values.rs` (`DropValues`) reads the same layout
 off a `kgen.generator`'s ops, keyed by values, beside the dialects'
 `RegisterEnds` (`check_lifetimes/register_ends.rs`), which the dialects'
-destructor insertion (`check_lifetimes/destructors.rs`) reads; nothing
-runs it in production until R3275.
+destructor insertion (`check_lifetimes/destructors.rs`) reads.
 
 A store into a field of a root the walk does not lay out still destroys the
 value it replaces at the store, through a pass ahead of the walk
@@ -9097,8 +9098,8 @@ upstream's module passes do, and the call-graph passes
 (`remove-unused-params`, `inline-parametric`), which rewrite each
 generator after its callees, reading them as the callees' own run of the
 same pass left them, as MLIR's inliner walks the call graph. Since R3263
-no copy of these passes runs on MIR: `crates/mojito-analysis` keeps drop
-elaboration and `lower-lit` alone (`analysis::pass_named`). `docs/pre-elaboration-optimization-plan.md`
+no copy of these passes runs on MIR, and since R3275 neither does drop
+elaboration nor `lower-lit`. `docs/pre-elaboration-optimization-plan.md`
 stages the passes that fill it. The list follows upstream's rounds as the
 pinned compiler's `--mlir-timing` report shows them. Each of four rounds runs
 `RemoveUnusedParams` and `EliminateDeadSymbols`, the second after an
@@ -9125,15 +9126,15 @@ argument is that one value, and no pass of its own is needed. So
 `canonicalize` folds.
 
 Before the pipeline, at both seams and whether or not the pipeline is on,
-`lower-lit` (`analysis::LOWER_LIT`, `analysis/lower_lit.rs`, R837, R2874)
+`lower-lit` (`dialect::transforms::lower_lit`, R837, R2874)
 lowers each body as upstream's `LowerLIT` does, in its two phases: the
-op phase (`lowerLITOps`, `mir::lower_lit_ops` in `mir/lit_ops.rs`, whose
-copy over the dialects is `dialect::transforms::lower_lit_ops`), then the
-type phase (`lowerLITTypes`, `mir::lower_lit_types` in
-`mir/lit_types.rs`, whose copy over the dialects is
-`dialect::transforms::lower_lit_types`). `dialect::transforms::lower_lit`
-runs the two copies in order, numbering the type phase's registers after
-the op phase's, and no pipeline calls it yet: it lowers a body's slots
+op phase (`lowerLITOps`, `dialect::transforms::lower_lit_ops`, ported from
+MIR's `mir::lower_lit_ops` in `mir/lit_ops.rs`), then the type phase
+(`lowerLITTypes`, `dialect::transforms::lower_lit_types`, ported from
+`mir::lower_lit_types` in `mir/lit_types.rs`; MIR's copies run only as
+unit-test oracles, R3385). `dialect::transforms::lower_lit` runs the two
+in order, numbering the type phase's registers after the op phase's: it
+lowers a body's slots
 and places, each place's steps a chain of GEPs, offsets, variant
 bitcasts, and rebinds from its slot's address as MIR's `place_address`
 computes it, its references, reference bindings, and error slots as
@@ -9145,10 +9146,10 @@ ownership ops after `CheckLifetimes`: every `lifetime.keep_alive`
 `interiors.invalidate` (state upstream keeps inside `CheckLifetimes`, with
 no op) goes, with its marker register's type and span. Mojito's lifetime
 check is the ownership analysis plus drop elaboration, which both read the
-markers, so they end right after `elaborate_drops_function`: the
-dialects' `lower-lit` runs over every program body, `__toplevel__`
-included, and over each package body as its finish begins
-(`lower_lit_pipeline`), MIR's `lower_lit_program` its oracle. Below it concrete verification and both backends refuse any
+markers, so they end right after drop elaboration
+(`check_lifetimes::elaborate_drops`): the dialects' `lower-lit` runs over
+every program body, `__toplevel__` included, and over each package body
+as its finish begins (`lower_lit_pipeline`). Below it concrete verification and both backends refuse any
 of the three. It erases `consume.var` too: the exit `mark_destroyed` of a
 `deinit` parameter or pack whose parts drop elaboration destroyed, which
 told the slot-end verifier and the passes before it where the slot ended,
@@ -9719,8 +9720,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   the same rule (`extend_source_locations`). A callee on a cycle of followed calls is
   never inlined: at the program seam the cycles are the strongly connected
   components of the program's followed calls, and at the package seam
-  `PackageBodies::on_cycle` decides one from drop-elaborated bodies,
-  memoized by row. Nor is a callee whose followed calls reach such a cycle
+  `PackageBodies::on_cycle` decides one from each body's edges after its
+  drop elaboration and `lower-lit`, memoized by row. Nor is a callee whose followed calls reach such a cycle
   (`Cycles::Reached`), as the pin keeps a `nodebug` callee that calls one
   (R924): `bottom_up_order`'s reaching set marks each component that is
   cyclic or calls into a marked one as it pops, and at the package seam
@@ -10294,7 +10295,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   computed one. At the package seam a body whose finish
   reaches itself again lies on a cycle (`PackageBodies::finishing_body`):
   a call a pass's rewrite added (a folded witness, a spliced callee's own
-  rewrite) is in no drop-elaborated body `PackageBodies::on_cycle` walks,
+  rewrite) is in no body `PackageBodies::on_cycle` walks,
   and where MLIR's inliner refreshes its components for such a call, the
   lazy package seam answers the reentry as a cycle.
   An instance takes a struct type whose argument names a removed
@@ -10341,10 +10342,11 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   upstream's lifecycle calls are static; a value carries no instance name
   of its own.
 - **Two seams, once per body.** `CompiledProgram::elaborated_mir` imports
-  the program's own bodies, after `elaborate_drops_program`, as
+  the program's own bodies, as the MIR lowering left them, as
   `kgen.generator` ops keeping their slots (`import_parametric_program`),
-  lowers them with the dialects' `lower-lit` (`lower_lit_pipeline`, the
-  `lower-lit` span), and runs the dialects' copy of the pipeline over the
+  elaborates their drops and lowers them with the dialects' `lower-lit`
+  (`lower_lit_pipeline`, the `drops.elaborate` and `lower-lit` spans), and
+  runs the dialects' copy of the pipeline over the
   same module
   (`dialect::transforms::pre_elaboration::run_pipeline`, the
   `pre_elaboration` `--timings` span, with `pre_elaboration.import` and
@@ -10354,12 +10356,13 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   An imported package's bodies finish through the same list: the root's
   finishing hook (`package::finish_package_body`, a
   `mir::text::package::BodyFinish`) runs
-  `dialect::transforms::pre_elaboration::finish_package_body` after its
-  drops hook (`elaborate_drops_function`, a `BodyDrops`) as each body is
-  first materialized, importing the body keeping its slots and lowering it
-  with `lower_lit_pipeline` first; with the pipeline off,
-  `package::lower_package_body` runs `lower-lit` alone. A package cycle
-  walk reads each body's edges after `lower-lit` too
+  `dialect::transforms::pre_elaboration::finish_package_body` as each body
+  is first materialized, importing the body as the MIR lowering left it,
+  keeping its slots, and elaborating its drops and lowering it with
+  `lower_lit_pipeline` first; with the pipeline off,
+  `package::lower_package_body` runs drop elaboration and `lower-lit`
+  alone. A package cycle walk reads each body's edges after its drop
+  elaboration and `lower-lit` too
   (`package_successors`), as upstream's call graph is read on the module
   `LowerLIT` left. The body is the one generator of a module in a `Context`
   of its own, since a context is per compile and not `Sync` while the
@@ -10402,7 +10405,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   body (`PackageBodies::get`). Finishing
   a package body runs every call-graph pass, so a package callee's cycle
   check (`PackageBodies::on_cycle`, memoized by row) follows the calls any
-  `PIPELINE` call-graph pass follows in each body the drops hook made: a cycle mixing two passes' edges
+  `PIPELINE` call-graph pass follows in each body after its drop
+  elaboration and `lower-lit`: a cycle mixing two passes' edges
   would otherwise re-enter a body still being finished.
 - **Where it does not run.** A package build serializes pre-drop MIR, so it
   never reaches the program seam; its bodies get the body and call-graph
@@ -10426,13 +10430,14 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`print::named_text`); given a MIR artifact, it imports it first
   (`--emit-dialect` prints the import alone). `tests/dialect_pass_test.rs`
   pins each case under `tests/dialect_passes/<pass>/`, a module in dialect
-  text, by the whole module the pass leaves. The passes still on MIR,
-  drop elaboration (`elaborate-drops`, whose output is structured, as
-  `lower-lit` reads it), `lower-lit`, and `lower-memory`, are registered by
-  `analysis::pass_named` and run by `analysis::opt`, which loads a MIR
-  artifact, verifying it, so a body that is not structured fails at load,
-  runs them over every body but `__toplevel__`, and verifies the whole
-  program after each; `tests/mir_pass_test.rs` pins each of their cases
+  text, by the whole module the pass leaves. The passes `mojito opt` runs
+  over a MIR artifact, drop elaboration (`elaborate-drops`, whose output
+  is structured, as `lower-lit` reads it) and `lower-lit`, are registered
+  by `dialect::transforms::artifact_passes::artifact_pass_named` and run by
+  its `opt`, which loads a MIR artifact, verifying it, so a body that is
+  not structured fails at load, imports every body keeping its slots, runs
+  them on the dialects, verifying the module after each, and exports and
+  verifies the program; `tests/mir_pass_test.rs` pins each of their cases
   under `tests/mir_passes/<pass>/` by its `functions:` section
   (`mir::text::disassemble_functions`), so a format bump breaks no expected
   file.
@@ -10896,8 +10901,8 @@ concrete verifier rejects a reference slot read as its handle.
   elaborator returns (timing counters are thread-local, and the
   elaborator runs on its own deep-stack thread). It runs under the
   `post_elaboration` `--timings` span. `native::mono` and
-  `native::elaborate` do not depend on `mojito-analysis`: the driver runs
-  the pipeline, which the elaborator knows nothing of.
+  `native::elaborate` do not run it: the driver runs the pipeline, which
+  the elaborator knows nothing of.
 - **Source locations.** Upstream's `kgen.source_loc` (`MirInstr::SourceLoc`)
   carries its own call-site chain, innermost first: lowering starts it at
   the op's span, and each splice of `inline-parametric` or
@@ -11568,7 +11573,7 @@ serialize to long artifacts. It must support:
 - execution by the register VM without reconstructing source AST semantics
   (implemented: `artifact::run_artifact` composes `load_artifact` with
   the elaborator, `compiler::finish_elaborated`, and `Backend::run_module`. The serialized program is
-  already drop-elaborated — re-running `elaborate_drops_program` is unsound
+  already drop-elaborated — re-running drop elaboration is unsound
   because drop elaboration is not idempotent, and the pre-drop ownership
   analysis has no meaning post-drop; verify-at-load is the consumer gate)
 - consumption by future native backends (Pliron and Cranelift first)

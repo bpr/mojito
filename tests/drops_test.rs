@@ -1,7 +1,7 @@
 //! Phase 4 — ASAP destruction (`__deinit__`) tests.
 //!
-//! The VM elaborates drops (`analysis::elaborate_drops_program`) before executing,
-//! splicing a `DropVar` at each variable's last use. A struct's `__deinit__` runs
+//! The compiler elaborates drops (`check_lifetimes::elaborate_drops`, on the
+//! dialects) before executing, placing a death at each variable's last use. A struct's `__deinit__` runs
 //! there — *at last use*, not at scope end — and a value's struct fields are
 //! destroyed in reverse declaration order. The private heterogeneous pack
 //! storage behind nominal `Tuple` follows Mojo's distinct left-to-right element

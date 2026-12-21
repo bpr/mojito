@@ -1,5 +1,5 @@
 //! Drop elaboration's destructor insertion over one generator, upstream's
-//! `DestructorInsertion`, which MIR's `analysis::drops` is the oracle of.
+//! `DestructorInsertion`.
 //!
 //! One backward walk ([`walk_backward`]) of drop liveness
 //! ([`DropLiveness`]) over the bits of the body's slots and owned values

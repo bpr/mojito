@@ -10,7 +10,8 @@
 //! importer resolves a declaration from bytecode on first lookup), a
 //! module's link record when its link reaches the module, and a unit only
 //! when the elaborator first reaches one of its functions: it lowers the
-//! unit then (HIR region tree, MIR) and inserts the reached body's drops. Each
+//! unit then (HIR region tree, MIR), and the reached body's finish
+//! elaborates its drops. Each
 //! unit's lowering and each body's finish read the package's declarations
 //! through a view of their own, so a record one of them reaches that does
 //! not decode is that body's verdict, never another's. Upstream's
@@ -125,22 +126,17 @@ pub struct PackageBodies {
     /// [`Self::cycles`] answers over.
     reaching: Mutex<HashMap<(usize, &'static str), bool>>,
     /// Each row's callees [`Self::on_cycle`] follows, which `successors`
-    /// reads from its drop-elaborated body, once listed.
+    /// reads from its lowered body, once listed.
     edges: Mutex<HashMap<usize, Arc<[String]>>>,
-    drops: Option<BodyDrops>,
     finish: Option<BodyFinish>,
 }
 
-/// What an importer does to a lowered body first: insert its drops, as
-/// upstream's importer inserts destructors in every body it materializes.
+/// What an importer does to a lowered body before using it.
 ///
-/// It is given the body's name and the package's declarations. A plain
-/// function, since the phase it runs sits above MIR.
-pub type BodyDrops = fn(&str, MirFunction, &MirDeclarations) -> MirFunction;
-
-/// What an importer does to a body whose drops are inserted before using
-/// it: run `lower-lit`, which erases its lifetime-only markers and lowers
-/// its memory, then the pre-elaboration pipeline when it is on.
+/// It elaborates the body's drops, as upstream's importer runs its lifetime
+/// pass on every body it materializes, and runs `lower-lit`, which erases
+/// its lifetime-only markers and lowers its memory, then the
+/// pre-elaboration pipeline when it is on.
 ///
 /// It is given the body's name, the package's declarations, and the
 /// package's bodies, whose callees a pass may read, and pushes the
@@ -266,7 +262,7 @@ impl PackageBodies {
     /// it from inside that finish reached it again around a cycle that no
     /// unfinished body holds, closed by a call a pass's rewrite added (a
     /// folded witness, a spliced callee's own rewrite), which the
-    /// drop-elaborated bodies [`Self::on_cycle`] walks do not show. Where
+    /// bodies [`Self::on_cycle`] walks do not show. Where
     /// MLIR's inliner refreshes its components for such a call, the lazy
     /// package seam answers the reentry as a cycle.
     ///
@@ -308,12 +304,10 @@ impl PackageBodies {
         }
     }
 
-    /// Insert every body's drops with `drops` as it is lowered, then
-    /// finish it with `finish`, if any, and verify it.
+    /// Finish every body with `finish` as it is lowered, and verify it.
     #[must_use]
-    pub fn finishing(mut self, drops: BodyDrops, finish: Option<BodyFinish>) -> Self {
-        self.drops = Some(drops);
-        self.finish = finish;
+    pub fn finishing(mut self, finish: BodyFinish) -> Self {
+        self.finish = Some(finish);
         self
     }
 
@@ -322,9 +316,10 @@ impl PackageBodies {
     /// declarations, and so lies on a cycle of them; memoized by row, and
     /// each body's list too.
     ///
-    /// It hands `successors` drop-elaborated bodies, which the driver's
-    /// reads after `lower-lit`, as the program seam's components are read,
-    /// so a cycle a destructor call closes is one; and never finished
+    /// It hands `successors` bodies as the MIR lowering left them, which
+    /// the driver's reads after their drop elaboration and `lower-lit`, as
+    /// the program seam's components are read, so a cycle a destructor call
+    /// closes is one; and never finished
     /// ones, so the answer is the same whichever body finishes first, and a
     /// finishing hook may ask it of a callee before finishing that callee: a
     /// callee on no cycle never reaches the body being finished. A body's
@@ -567,9 +562,9 @@ impl PackageBodies {
         cyclic
     }
 
-    /// The callees `successors` lists of the drop-elaborated body of
-    /// `name` (the driver's read after `lower-lit`), memoized by row;
-    /// `None` when it does not lower.
+    /// The callees `successors` lists of the lowered body of `name` (the
+    /// driver's read after its drop elaboration and `lower-lit`), memoized
+    /// by row; `None` when it does not lower.
     fn callees(
         &self,
         name: &str,
@@ -586,10 +581,6 @@ impl PackageBodies {
         }
         let function = self.lowered(name).ok()?;
         let view = self.view();
-        let function = match self.drops {
-            Some(drops) => drops(name, function, &view.declarations),
-            None => function,
-        };
         let callees: Arc<[String]> = successors(name, &function, &view.declarations).into();
         edges().insert(row, Arc::clone(&callees));
         Some(callees)
@@ -627,28 +618,16 @@ impl PackageBodies {
             bodies,
             removals,
             clone,
-        } = match (self.drops, self.finish) {
-            (None, None) => FinishedPipeline {
+        } = match self.finish {
+            None => FinishedPipeline {
                 function,
                 ..FinishedPipeline::default()
             },
-            (drops, finish) => {
+            Some(finish) => {
                 let view = self.view();
                 let finished = {
                     let _finish = timing::span("package.body.finish");
-                    let function = match drops {
-                        Some(drops) => drops(name, function, &view.declarations),
-                        None => function,
-                    };
-                    match finish {
-                        Some(finish) => {
-                            finish(name, function, &view.declarations, self, 0, &mut findings)
-                        }
-                        None => FinishedPipeline {
-                            function,
-                            ..FinishedPipeline::default()
-                        },
-                    }
+                    finish(name, function, &view.declarations, self, 0, &mut findings)
                 };
                 let _verify = timing::span("package.body.verify");
                 findings.extend(crate::mir::verify::verify_function_in(
@@ -1046,7 +1025,6 @@ pub fn read_package(bytes: PackageBytes, root: &LibraryRoot) -> Result<Package, 
             reaching: Mutex::new(HashMap::new()),
             edges: Mutex::new(HashMap::new()),
             package: declarations,
-            drops: None,
             finish: None,
         },
     })

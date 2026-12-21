@@ -11,6 +11,7 @@
 //! A pass upstream nests on a function runs on each `kgen.generator` and
 //! `kgen.func` alike ([`on_each_function`]).
 
+pub mod artifact_passes;
 pub mod automatic_inline;
 pub mod callees;
 pub mod canonicalize;

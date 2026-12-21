@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The ownership check and drop elaboration now run only on the dialects,
+  as upstream's `CheckLifetimes` does: the MIR lowering's own output is
+  imported and checked at compile (`check_lifetimes::check_program`), and
+  drop elaboration (`check_lifetimes::elaborate_drops`) runs ahead of
+  `lower-lit` on the module the elaborator takes, a package body's finish
+  doing both. `mojito opt`'s `elaborate-drops` and `lower-lit` run on the
+  dialects too. The MIR analyses, the `mojito-analysis` crate,
+  `Compiler::with_ownership_on_dialects`, and `MOJITO_OWNERSHIP_DIALECTS`
+  are gone (R3275). MIR's copies of the drop steps and of `lower-lit`, now
+  uncalled, are filed as R3385.
+
 - Constructor naming and the lowering of copies and moves to their
   constructors' calls, the last steps of drop elaboration, now have a port
   to the dialects (`LifetimeCheck::lower_copies_and_moves`), run after the

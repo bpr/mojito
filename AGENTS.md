@@ -78,8 +78,8 @@ mojito-native-core native target/layout/rt_abi (below the MIR waist)
 mojito-checker     semantic checking (+ explicit_destroy)
 mojito-mir         MIR lowering, verifier, textual round-trip
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
-                   required; holds the concrete program the VM runs)
-mojito-analysis    ownership/liveness + drop elaboration
+                   required; holds the concrete program the VM runs, and
+                   check-lifetimes: ownership/liveness + drop elaboration)
 mojito-vm          register VM + Backend enum (seam contract)
 mojito-native      the elaborator (mono, for both backends) + mangling;
                    runs compile-time applications on mojito-vm (the one CTFE)
@@ -120,8 +120,8 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
 
    ```text
    source -> lex -> parse -> link -> prepare -> comptime elaboration
-          -> one check (CheckedProgram) -> HIR region tree -> MIR -> ownership/liveness
-          -> drop elaboration -> lower-memory -> kgen.generator ops
+          -> one check (CheckedProgram) -> HIR region tree -> MIR -> kgen.generator ops
+          -> check-lifetimes (ownership/liveness, drop elaboration) -> lower-lit
           -> pre-elaboration passes -> elaborator (native::elaborate): kgen.func ops
           -> placement for the VM -> post-elaboration passes (finish_concrete) -> VM
    ```
@@ -129,7 +129,8 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
 4. `CheckedProgram` is the semantic handoff. Later phases consume checked facts;
    they do not silently re-check or recover unchecked execution.
 5. MIR is the stable *pre-elaboration* waist. The elaborator consumes
-   register-typed MIR that has passed `mir::verify` plus ownership analysis,
+   register-typed MIR that has passed `mir::verify`, imported as
+   `kgen.generator` ops whose ownership `check-lifetimes` checked,
    with checked declaration metadata, rather than rediscovering language
    rules from AST syntax. The VM and the native backend both run the
    elaborator's verified `kgen.func` ops, which `mojito-dialect` holds, and
@@ -328,8 +329,9 @@ step, directly after `check-pliron`. Put a new whole-corpus sweep there, not in 
 dialects, dialect text in and the printed module out, run by
 `tests/dialect_pass_test.rs`; a new pass adds its cases there
 (`tests/dialect_passes/README.md`). `tests/mir_passes/<pass>/` holds those
-of the two passes still on MIR, drop elaboration and `lower-lit`, run by
-`tests/mir_pass_test.rs` (`tests/mir_passes/README.md`).
+of the two passes `mojito opt` runs over a MIR artifact, drop elaboration
+and `lower-lit`, each on the dialects, run by `tests/mir_pass_test.rs`
+(`tests/mir_passes/README.md`).
 
 Every executing test goes through `Compiler` (`compile_source`,
 `compile_path`, or `compile_unlinked`, with `with_snippet_module_scope` for

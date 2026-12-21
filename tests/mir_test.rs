@@ -524,13 +524,15 @@ fn conversion_temporary_argument_binds_a_read_temporary() {
     let drops = drop_elaborated(&compiled);
     let main = mir_function(&drops, "main");
     let drops_a_call_result = |function: &MirFunction| {
-        function.body.instrs.iter().any(|instr| {
-            matches!(&**instr, MirInstr::DropVar { var, .. }
-            if function.var_names[*var as usize].starts_with(mojito::mir::CALL_RESULT_SLOT)
-                && function.var_tys.get(var).is_some_and(|ty| matches!(
-                    ty.kind(),
-                    TyKind::Struct(name, _) if name == "Optional"
-                )))
+        let instrs = function.body.instrs.iter().collect::<Vec<_>>();
+        (0..function.n_vars as u32).any(|var| {
+            function.var_names[var as usize].starts_with(mojito::mir::CALL_RESULT_SLOT)
+                && function.var_tys.get(&var).is_some_and(
+                    |ty| matches!(ty.kind(), TyKind::Struct(name, _) if name == "Optional"),
+                )
+                && instrs
+                    .iter()
+                    .any(|instr| destroys_slot(&instrs, &***instr, var))
         })
     };
     assert!(drops_a_call_result(main), "{main:#?}");
@@ -1005,12 +1007,15 @@ fn driver_mir(source: &str) -> mojito::mir::MirProgram {
     mir
 }
 
-/// `compiled`'s own MIR with its drops elaborated, as `lower-lit` takes it:
-/// its slots, places, and value uses are still MIR's, which
+/// `compiled`'s own MIR with its drops elaborated on the dialects and
+/// exported, as `lower-lit` takes it: its slots, places, and value uses
+/// are still MIR's, which
 /// [`mojito::compiler::CompiledProgram::elaborated_mir`] has lowered to
 /// stack allocations, loads, and stores.
 fn drop_elaborated(compiled: &mojito::compiler::CompiledProgram) -> MirProgram {
-    mojito::analysis::elaborate_drops_program(compiled.mir().clone())
+    use mojito::dialect::transforms::artifact_passes::{ArtifactPass, run_artifact_passes};
+    run_artifact_passes(compiled.mir().clone(), &[ArtifactPass::ElaborateDrops])
+        .unwrap_or_else(|error| panic!("drop elaboration: {error}"))
 }
 
 /// The MIR function `mir` lowers for `name`.
@@ -1105,8 +1110,9 @@ fn bound_operator_calls<'m>(
 }
 
 /// Whether the call `operands` picks out, by returning its operands, takes
-/// one as a load of, or a reference to, a call-result slot that a `DropVar`
-/// destroys after the call.
+/// one as a load of, or a reference to, a call-result slot that dies after
+/// the call: by a `DropVar`, or by the call of its destructor on a reference
+/// to it, as drop elaboration lowers a named death.
 fn reads_a_read_temporary(
     function: &MirFunction,
     operands: impl Fn(&MirInstr) -> Option<Vec<Reg>>,
@@ -1120,22 +1126,35 @@ fn reads_a_read_temporary(
         return false;
     };
     operands.iter().any(|operand| {
-        instrs.iter().any(|instr| {
-            match &***instr {
+        instrs.iter().any(|instr| match &***instr {
             MirInstr::LoadPlace { dest, place } | MirInstr::MakeRef { dest, place }
                 if dest == operand =>
             {
-                function.var_names
-                [place.root as usize]
-                .starts_with(mojito::mir::CALL_RESULT_SLOT)
-                && instrs[call_at..].iter().any(
-                    |later| matches!(&***later, MirInstr::DropVar { var, .. } if *var == place.root),
-                )
+                function.var_names[place.root as usize].starts_with(mojito::mir::CALL_RESULT_SLOT)
+                    && instrs[call_at..]
+                        .iter()
+                        .any(|later| destroys_slot(&instrs, &***later, place.root))
             }
             _ => false,
-        }
         })
     })
+}
+
+/// Whether `instr`, among `instrs`, destroys the slot `root`: a `DropVar`
+/// of it, or a `__deinit__` call whose receiver is a reference to it.
+fn destroys_slot(instrs: &[&mojito::mir::MirOp], instr: &MirInstr, root: u32) -> bool {
+    match instr {
+        MirInstr::DropVar { var, .. } => *var == root,
+        MirInstr::Call { func, args, .. } if func.0.ends_with("__deinit__") => {
+            args.iter().any(|arg| {
+                instrs.iter().any(|def| {
+                    matches!(&***def, MirInstr::MakeRef { dest, place }
+                        if dest == arg && place.root == root)
+                })
+            })
+        }
+        _ => false,
+    }
 }
 
 /// The type of `function`'s slot named `name`.
@@ -2276,10 +2295,15 @@ fn transferred_temporary_receiver_is_its_call_result_slot() {
     let through = mir_function(&drops, "through");
     let receiver = nested_instructions(&through.body)
         .into_iter()
-        .find_map(|instruction| {
-            called_method(instruction)
+        .find_map(|instruction| match instruction {
+            MirInstr::CallParam {
+                callee,
+                recv: Some(recv),
+                ..
+            } if callee.requirement.contains(".release") => Some(*recv),
+            instruction => called_method(instruction)
                 .filter(|call| call.method == "release")
-                .map(|call| call.recv)
+                .map(|call| call.recv),
         })
         .expect("the release call");
     assert!(slot_backed(through, receiver), "{through:#?}");

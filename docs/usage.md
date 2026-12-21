@@ -131,7 +131,7 @@ Commands:
 | `emit-dialect` | compile as `emit-mir` does and print the program's Pliron dialect module, verified, its given names erased (no LLVM needed) |
 | `compile` | native-compile via the supported Pliron backend (requires the `backend-pliron` feature and LLVM 23.1) |
 | `exec` | execute a verified textual MIR artifact |
-| `opt` | run each `--pass NAME` in order, verifying after each, and print the result: over dialect text (`emit-dialect`'s form, `tests/dialect_passes`) the passes over the dialects; over a textual MIR artifact its leading MIR passes (`elaborate-drops`, `lower-lit`, `lower-memory`), printing MIR, then, with a pass over the dialects after them or `--emit-dialect`, the rest over the module it imports to, printing dialect text |
+| `opt` | run each `--pass NAME` in order, verifying after each, and print the result: over dialect text (`emit-dialect`'s form, `tests/dialect_passes`) the passes over the dialects; over a textual MIR artifact its leading artifact passes (`elaborate-drops`, `lower-lit`, each run on the dialects over the artifact's imported bodies), printing MIR, then, with a pass over the dialects after them or `--emit-dialect`, the rest over the module it imports to, printing dialect text |
 
 `run` and `exec` instantiate every reachable generic body before execution,
 as the native backend does: the VM runs the elaborator's `kgen.func` ops,

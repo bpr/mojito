@@ -39,16 +39,6 @@ pub mod locations;
 pub mod package;
 
 // Re-export commonly used types at the crate root for convenience
-pub use analysis::{check_ownership_checked, check_ownership_program};
-pub use mojito_analysis::analysis;
-
-/// Run the ownership analysis over a whole program (parse-level convenience:
-/// checks, lowers, then analyzes). Root-owned because it needs the checker.
-pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipError> {
-    let checked = checker::check_program(program)
-        .map_err(|error| error::OwnershipError::InvalidInput(error.to_string()))?;
-    check_ownership_program(&mir::lower_checked_program(&checked))
-}
 pub use artifact::{ArtifactRunError, run_artifact};
 pub use ast::{Dtype, Expr, ImportName, ImportNames, InfixOp, Param, PrefixOp, Stmt, TypeParam};
 pub use backend::{Backend, BackendKind};
@@ -97,4 +87,15 @@ pub fn parse(source: &str) -> Result<Vec<Stmt>, ParseError> {
 #[must_use]
 pub fn parse_diagnostics(source: &str, max_errors: usize) -> ParseReport {
     Parser::new(Lexer::new(source)).parse_program_diagnostic(max_errors.max(1))
+}
+
+/// Run the ownership check over a whole parsed program.
+///
+/// It checks and lowers the program, then checks its lifetimes on the
+/// dialects (`dialect::transforms::check_lifetimes::check_program`). It is
+/// root-owned because it needs the checker.
+pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipError> {
+    let checked = checker::check_program(program)
+        .map_err(|error| error::OwnershipError::InvalidInput(error.to_string()))?;
+    dialect::transforms::check_lifetimes::check_program(&mir::lower_checked_program(&checked))
 }

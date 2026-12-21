@@ -1433,8 +1433,9 @@ pub fn nested_application_scope<'a>(
 /// Lower `checked` to typed, verified MIR in upstream's structured `hlcf`
 /// form.
 ///
-/// That is the form the ownership check (`analysis::check_ownership_program`)
-/// and every later phase read.
+/// That is the form the ownership check, on the dialects' import of it
+/// (`mojito_dialect::transforms::check_lifetimes::check_program`), and
+/// every later phase read.
 ///
 /// # Panics
 ///

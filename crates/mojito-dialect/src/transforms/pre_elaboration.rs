@@ -18,11 +18,11 @@
 //! by the same index is exported back to MIR's form, which the package
 //! holds.
 //!
-//! Each seam imports its drop-elaborated bodies keeping their slots and
-//! lowers them with [`lower_lit_pipeline`], upstream's
-//! `buildLowerLITPipeline`, before the list runs on the same module: the
-//! program seam in `Compiler`'s driver, a package body at the start of its
-//! finish ([`lower_package_body`] when the pipeline is off).
+//! Each seam imports the MIR lowering's bodies keeping their slots and
+//! runs [`lower_lit_pipeline`], upstream's `buildLowerLITPipeline`, their
+//! drop elaboration then `lower-lit`, before the list runs on the same
+//! module: the program seam in `Compiler`'s driver, a package body at the
+//! start of its finish ([`lower_package_body`] when the pipeline is off).
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
@@ -138,16 +138,16 @@ pub struct PackageInputs<'a> {
 /// The callees of a package body that a package cycle walk follows
 /// (`PackageBodies::on_cycle`).
 ///
-/// They are read from `function`, its drop-elaborated body, after
-/// `lower-lit` ([`lower_lit_pipeline`]), as upstream's call graph is read
-/// on the module `LowerLIT` left: a lifecycle member `lower-lit` forwards
-/// or folds away is no edge.
+/// They are read from `function`, the body as the MIR lowering left it,
+/// after its drop elaboration and `lower-lit` ([`lower_lit_pipeline`]), as
+/// upstream's call graph is read on the module `LowerLIT` left: a
+/// destructor a death calls is an edge, and a lifecycle member `lower-lit`
+/// forwards or folds away is none.
 ///
 /// They are those a call-graph pass of [`PIPELINE`] follows, a callee with
 /// parameters for `remove-unused-params` and an always-inline one for
-/// `inline-parametric`. A body `lower-lit` refuses answers with the
-/// drop-elaborated body's callees, which hold the lowered one's; its finish
-/// reports the refusal.
+/// `inline-parametric`. A body the pipeline refuses answers with the
+/// callees `function` names; its finish reports the refusal.
 ///
 /// The package's cycle memo is keyed by it, so every seam asks alike.
 pub fn package_successors(
@@ -173,9 +173,10 @@ pub fn package_successors(
 /// Run [`PIPELINE`] over the package body `name`, `function`, from the
 /// pass at index `from`.
 ///
-/// `from` is zero for a body, as its drops left it, which
-/// [`lower_lit_pipeline`] lowers first; and one past the run that made it
-/// for a `_REMOVED_ARG` clone, whose seed that run's module had lowered.
+/// `from` is zero for a body, as the MIR lowering left it, which
+/// [`lower_lit_pipeline`] elaborates and lowers first; and one past the
+/// run that made it for a `_REMOVED_ARG` clone, whose seed that run's
+/// module had lowered.
 /// The body is the one generator of a module of its own, declared by the
 /// package's `declarations`.
 ///
@@ -217,12 +218,15 @@ pub fn finish_package_body(
     }
 }
 
-/// Lower the package body `name`, `function`, as its drops left it, with
-/// `lower-lit` ([`lower_lit_pipeline`]) and no pipeline pass: the package
-/// seam's finish when the pre-elaboration pipeline is off.
+/// The package seam's finish when the pre-elaboration pipeline is off.
 ///
-/// A refusal of the import, `lower-lit`, or the export, and a verifier
-/// finding, go to `findings`, and the body is left as it came.
+/// It elaborates the drops of the package body `name`, `function`, as the
+/// MIR lowering left it, and lowers it with `lower-lit`
+/// ([`lower_lit_pipeline`]), running no pipeline pass.
+///
+/// A refusal of the import, the drop elaboration, `lower-lit`, or the
+/// export, and a verifier finding, go to `findings`, and the body is left
+/// as it came.
 pub fn lower_package_body(
     (name, function): (&str, MirFunction),
     declarations: &MirDeclarations,
@@ -266,9 +270,39 @@ pub fn lower_package_body(
 /// Upstream's `buildLowerLITPipeline` over the generators of `module`.
 ///
 /// The parametric import ([`import::import_parametric_program`]) made them
-/// from drop-elaborated bodies, declared by `declarations`. So far the
-/// pipeline is its `LowerLIT` ([`crate::transforms::lower_lit::lower_lit`]),
-/// timed as `lower-lit`. [`PIPELINE`] then runs on the module it leaves.
+/// from the MIR lowering's bodies, declared by `declarations`, whose
+/// ownership the compile has checked. So far the pipeline is
+/// `CheckLifetimes`' drop elaboration
+/// ([`crate::transforms::check_lifetimes::elaborate_drops`]), timed as
+/// `drops.elaborate`, then its `LowerLIT` ([`lower_lit_module`]). Upstream's
+/// `LowerSemanticCF` has no work here, since the import builds `hlcf`
+/// regions. [`PIPELINE`] then runs on the module it leaves.
+///
+/// In debug builds the module is verified after each step, and the first
+/// finding, if any, is returned, naming the step.
+///
+/// # Errors
+///
+/// A step's refusal.
+pub fn lower_lit_pipeline(
+    ctx: &mut Context,
+    module: ModuleOp,
+    declarations: &MirDeclarations,
+) -> Result<Vec<String>> {
+    {
+        let _drops = mojito_common::timing::span("drops.elaborate");
+        crate::transforms::check_lifetimes::elaborate_drops(ctx, module, declarations)?;
+    }
+    let findings = verified(ctx, module, "check-lifetimes");
+    if !findings.is_empty() {
+        return Ok(findings);
+    }
+    lower_lit_module(ctx, module, declarations)
+}
+
+/// `LowerLIT` ([`crate::transforms::lower_lit::lower_lit`]) over the
+/// generators of `module`, whose drops are elaborated, declared by
+/// `declarations`, timed as `lower-lit`.
 ///
 /// In debug builds the module is verified after it, and the finding, if
 /// any, is returned, naming `lower-lit`.
@@ -276,7 +310,7 @@ pub fn lower_package_body(
 /// # Errors
 ///
 /// `lower-lit`'s refusal.
-pub fn lower_lit_pipeline(
+pub fn lower_lit_module(
     ctx: &mut Context,
     module: ModuleOp,
     declarations: &MirDeclarations,
@@ -285,19 +319,15 @@ pub fn lower_lit_pipeline(
         let _lower = mojito_common::timing::span("lower-lit");
         crate::transforms::lower_lit::lower_lit(ctx, module, declarations)?;
     }
-    if cfg!(debug_assertions) {
-        let verified = verify_operation(module.get_operation(), ctx)
-            .and_then(|()| verify_symbol_uses(ctx, module, &|_| None));
-        if let Err(error) = verified {
-            return Ok(vec![format!("after `lower-lit`: {}", error.disp(ctx))]);
-        }
-    }
-    Ok(Vec::new())
+    Ok(verified(ctx, module, "lower-lit"))
 }
 
-/// `program`, an artifact `exec` runs or `opt` reads, with the bodies
-/// `lower-lit` has not lowered ([`MirFunction::is_lowered`]) lowered by
-/// [`lower_lit_pipeline`], as a compile's seams lower theirs.
+/// `program`, an artifact `exec` runs or `opt` reads, with its unlowered
+/// bodies lowered by `lower-lit`.
+///
+/// A body not yet lowered ([`MirFunction::is_lowered`]) goes through
+/// [`lower_lit_module`], as a compile's seams lower theirs: an artifact's
+/// bodies come with their drops elaborated.
 ///
 /// The whole program is imported keeping its slots, as upstream's
 /// `LowerLIT` runs on a whole module, and a body already lowered holds no
@@ -330,7 +360,7 @@ pub fn lower_lit_artifact(
     crate::register(ctx).map_err(|error| error.disp(ctx).to_string())?;
     let module = import::import_parametric_program(ctx, program, locate)
         .map_err(|error| format!("the `lower-lit` import refused: {}", error.disp(ctx)))?;
-    let mut findings = lower_lit_pipeline(ctx, module, &program.declarations)
+    let mut findings = lower_lit_module(ctx, module, &program.declarations)
         .map_err(|error| format!("`lower-lit` refused: {}", error.disp(ctx)))?;
     if !findings.is_empty() {
         return Err(findings.remove(0));
@@ -387,10 +417,10 @@ pub fn run_pipeline(
     Ok(findings)
 }
 
-/// The package body `name`, `function`, as its drops left it, imported as
-/// the one generator of a module of its own keeping its slots, which
-/// [`lower_lit_pipeline`] then lowers; a verifier finding after it is
-/// returned as the inner error.
+/// The package body `name`, `function`, as the MIR lowering left it,
+/// imported as the one generator of a module of its own keeping its slots,
+/// whose drops [`lower_lit_pipeline`] then elaborates and which it lowers;
+/// a verifier finding after it is returned as the inner error.
 fn lit_lowered_body(
     ctx: &mut Context,
     (name, function): (&str, &MirFunction),
@@ -567,6 +597,20 @@ fn generator(ctx: &Context, module: ModuleOp, name: &str) -> Result<Ptr<Operatio
     input_err_noloc!("the package body's module holds no generator `{name}`")
 }
 
+/// The finding of the verifier over `module` after the step `step`, in
+/// debug builds; none in release builds.
+fn verified(ctx: &Context, module: ModuleOp, step: &str) -> Vec<String> {
+    if !cfg!(debug_assertions) {
+        return Vec::new();
+    }
+    verify_operation(module.get_operation(), ctx)
+        .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
+        .err()
+        .map(|error| format!("after `{step}`: {}", error.disp(ctx)))
+        .into_iter()
+        .collect()
+}
+
 /// The body a refused finish leaves: as it came, with no stage.
 fn unfinished(function: MirFunction) -> FinishedPipeline {
     FinishedPipeline {
@@ -614,5 +658,38 @@ fn run_pass(
                 .run(module.get_operation(), ctx, &mut AnalysisManager::default())
                 .map(|_| ())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_package_cycle_walk_follows_the_destructor_a_drop_runs() {
+        let input = include_bytes!(
+            "../../../../tests/mir_passes/elaborate-drops/destructor_closes_cycle.mir"
+        );
+        let program = mojito_mir::mir::text::load_artifact(input, "destructor_closes_cycle.mir")
+            .expect("the case loads")
+            .program;
+        let declarations = &program.declarations;
+        let lowered = |name: &str| {
+            program
+                .functions
+                .iter()
+                .find(|(function, _)| function == name)
+                .map(|(_, function)| function.clone())
+                .expect("the case holds the function")
+        };
+        let deinit = "S.__deinit__".to_string();
+        // `touch`'s lowered body names no destructor: its drop of `s` does.
+        let named = followed_callees("touch", &lowered("touch"), declarations, |_| true);
+        assert!(!named.contains(&deinit));
+        assert!(package_successors("touch", &lowered("touch"), declarations).contains(&deinit));
+        assert!(
+            package_successors(&deinit, &lowered(&deinit), declarations)
+                .contains(&"touch".to_string())
+        );
     }
 }

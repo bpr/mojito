@@ -177,10 +177,10 @@ pub fn installed_package(prefix: &Path) -> PathBuf {
 /// installed package's failure as its file and the reason.
 type BundledPackage = Result<Option<Arc<ImportedPackage>>, (PathBuf, String)>;
 
-/// The package seam's finishing hook: the dialects' `lower-lit` and
-/// pre-elaboration pipeline over a body
-/// [`crate::analysis::elaborate_drops_function`] made, from the pass at
-/// index `from`, with the stages it recorded
+/// The package seam's finishing hook: the dialects' drop elaboration,
+/// `lower-lit`, and pre-elaboration pipeline over a body as the MIR
+/// lowering left it, from the pass at index `from`, with the stages it
+/// recorded
 /// ([`crate::dialect::transforms::pre_elaboration::finish_package_body`]).
 ///
 /// Its call-graph passes read the package's other bodies as their own
@@ -209,8 +209,8 @@ pub(crate) fn finish_package_body(
 }
 
 /// The package seam's finishing hook with the pre-elaboration pipeline
-/// off: the dialects' `lower-lit` over a body
-/// [`crate::analysis::elaborate_drops_function`] made
+/// off: the dialects' drop elaboration and `lower-lit` over a body as the
+/// MIR lowering left it
 /// ([`crate::dialect::transforms::pre_elaboration::lower_package_body`]).
 /// A `_REMOVED_ARG` clone is made by the pipeline only, so `from` is zero.
 pub(crate) fn lower_package_body(
@@ -348,14 +348,11 @@ fn import(
             &package.declarations,
         ))),
         declarations: package.declarations,
-        bodies: package.bodies.finishing(
-            crate::analysis::elaborate_drops_function,
-            Some(if pre_elaboration {
-                finish_package_body
-            } else {
-                lower_package_body
-            }),
-        ),
+        bodies: package.bodies.finishing(if pre_elaboration {
+            finish_package_body
+        } else {
+            lower_package_body
+        }),
     })
 }
 
@@ -929,10 +926,7 @@ mod tests {
                 matches!(&**instruction, MirInstr::GetField { base, .. } if made.contains(base))
             })
         }
-        let bodies = bundled_bodies().finishing(
-            crate::analysis::elaborate_drops_function,
-            Some(super::finish_package_body),
-        );
+        let bodies = bundled_bodies().finishing(super::finish_package_body);
         let stage = crate::dialect::transforms::pre_elaboration::PIPELINE
             .iter()
             .position(|pass| pass.name() == "inline-parametric")
@@ -967,10 +961,7 @@ mod tests {
                         .any(locates)
             })
         }
-        let bodies = bundled_bodies().finishing(
-            crate::analysis::elaborate_drops_function,
-            Some(super::finish_package_body),
-        );
+        let bodies = bundled_bodies().finishing(super::finish_package_body);
         let stage = crate::dialect::transforms::pre_elaboration::PIPELINE
             .iter()
             .position(|pass| pass.name() == "inline-parametric")
@@ -1018,10 +1009,7 @@ mod tests {
     #[test]
     fn a_package_body_whose_lowering_reaches_an_undecodable_declaration_names_it() {
         let (package, _) = undecodable_declaration("List");
-        let bodies = package.bodies.finishing(
-            crate::analysis::elaborate_drops_function,
-            Some(super::finish_package_body),
-        );
+        let bodies = package.bodies.finishing(super::finish_package_body);
         let undecodable = "package declaration `List` does not decode";
         // `List.__len__` verifies clean without its struct's parameters;
         // `List.clear` carries the symptoms too.
@@ -1044,10 +1032,7 @@ mod tests {
     fn the_elaboration_refuses_a_package_body_whose_materialization_reached_an_undecodable_declaration()
      {
         let (package, _) = undecodable_declaration("List");
-        let bodies = package.bodies.finishing(
-            crate::analysis::elaborate_drops_function,
-            Some(super::finish_package_body),
-        );
+        let bodies = package.bodies.finishing(super::finish_package_body);
         // The program's own view links the process's clean package, so only
         // a body's verdict names the record.
         let compiled = Compiler::default()
@@ -1120,7 +1105,7 @@ mod tests {
             findings.push(format!("probe finding in `{name}`"));
             finished
         }
-        bundled_bodies().finishing(crate::analysis::elaborate_drops_function, Some(failing))
+        bundled_bodies().finishing(failing)
     }
 
     /// A private copy of the bundled package's bodies, which finish as

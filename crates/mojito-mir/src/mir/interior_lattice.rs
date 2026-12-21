@@ -10,8 +10,8 @@
 //! stales the generations it reaches, and a use through a stale one is
 //! rejected. References are slot indices, generations are marker
 //! registers, and spans are source spans, with nothing of the IR they are
-//! read from. MIR's check (`mojito-analysis`) and the dialects' port
-//! (`mojito-dialect`'s `check_lifetimes`) share them.
+//! read from. The dialects' check (`mojito-dialect`'s `check_lifetimes`)
+//! reads them.
 
 use std::collections::{BTreeMap, BTreeSet};
 

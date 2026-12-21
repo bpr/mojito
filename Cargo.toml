@@ -123,7 +123,6 @@ backend-pliron = [
 # Direct llvm-sys (same 231/LLVM-23.1 pin pliron-llvm resolves) powers the
 # target-data layout cross checks in tests/pliron_backend_test.rs.
 llvm-sys = { version = "231", optional = true }
-mojito-analysis = { path = "crates/mojito-analysis" }
 mojito-ast = { path = "crates/mojito-ast" }
 mojito-checked = { path = "crates/mojito-checked" }
 mojito-checker = { path = "crates/mojito-checker" }

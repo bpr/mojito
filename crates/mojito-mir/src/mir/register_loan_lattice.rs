@@ -12,9 +12,8 @@
 //!
 //! Registers are keys of any type, slots are indices, and parts are
 //! [`ValueRef`]s of the body's [`ValueSet`], with nothing of the IR they
-//! are read from. MIR's drop elaboration (`mojito-analysis`) keys them by
-//! register and the dialects' port (`mojito-dialect`'s
-//! `check_lifetimes::register_loans`) by SSA value.
+//! are read from. The dialects' drop elaboration (`mojito-dialect`'s
+//! `check_lifetimes::register_loans`) keys them by SSA value.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
