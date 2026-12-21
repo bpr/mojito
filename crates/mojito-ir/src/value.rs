@@ -133,6 +133,30 @@ pub enum Const {
 }
 
 impl Const {
+    /// The type of the value this constant is, as its `kgen.param_constant`
+    /// is typed: a literal's own literal type, a parameter constant's meta
+    /// type, and a callable constant's `function_ty`, its expression's
+    /// checked type. `None` for one typed by its register alone
+    /// ([`Self::UninitMem`]), or a callable with no `function_ty`.
+    pub fn value_ty(&self, function_ty: Option<Ty>) -> Option<Ty> {
+        match self {
+            Self::Int(_) => Some(Ty::int()),
+            Self::Float(_) => Some(Ty::float64()),
+            Self::IntLiteral(value) => Some(Ty::int_literal_of(value)),
+            Self::FloatLiteral(value) => Some(Ty::float_literal_of(value)),
+            Self::Bool(_) => Some(Ty::bool()),
+            Self::Str(text) => Some(Ty::string_literal_of(text)),
+            Self::None => Some(Ty::none()),
+            Self::Dtype(_) => Some(Ty::kgen_dtype()),
+            Self::Function(_) | Self::FunctionInstance { .. } => function_ty,
+            Self::Param(value) => value.meta().as_value().cloned(),
+            Self::Value(value) => mojito_types::param_expr::MetaTy::of_value(value)
+                .as_value()
+                .cloned(),
+            Self::UninitMem => None,
+        }
+    }
+
     /// The element a closed `index` attribute constant names (`array.get`'s,
     /// `array.replace`'s); `None` for a parameter constant.
     pub const fn index_attribute(&self) -> Option<i64> {

@@ -1,40 +1,56 @@
 //! Expressions, the counterpart of upstream's `ParserExprs.cpp`.
 //!
-//! The leaves are built: a `Bool` literal, a `kgen.param_constant`; a read
-//! of a whole local slot, a `lit.ref.load` reading it as a copy that names
-//! its type's `__copyinit__`, or, through a reference parameter, a
-//! `mojito.ref_make` of its referent read and then copied, or, through a
-//! `ref` binding, a `lit.ref.load` of the place it aliases, the check's
-//! implicit copy of a name folded onto it; a transfer of a whole local
-//! (`x^`), a `lit.load.consume` moving it out, or forwarding it to an owned
-//! consumer, and one out of a reference parameter or a field, a
-//! `lit.load.consume` of its place; and the value a `return` of a body
-//! returning a reference returns, a `mojito.ref_make` of its place. Any
-//! other implicit operation, and every other expression, is refused by its
-//! op.
+//! The leaves are built: a literal or a parameter constant, a
+//! `kgen.param_constant` typed as its value, a closed parameter value's
+//! constant, and a literal materialized at the type its use takes, a
+//! `mojito.literal_materialize` of a `SIMD`'s storage and the struct
+//! created over it; a read of a whole local slot, a `lit.ref.load` reading
+//! it as a copy that names its type's `__copyinit__`, or, through a
+//! reference parameter, a `mojito.ref_make` of its referent read and then
+//! copied, or, through a `ref` binding, a `lit.ref.load` of the place it
+//! aliases, the check's implicit copy of a name folded onto it; a transfer
+//! of a whole local (`x^`), a `lit.load.consume` moving it out, or
+//! forwarding it to an owned consumer, and one out of a reference
+//! parameter or a field, a `lit.load.consume` of its place; the value a
+//! `return` of a body returning a reference returns, a `mojito.ref_make`
+//! of its place; and a constant a consumer takes as a call operand, held
+//! in its call-result slot when its type owns droppable storage. The
+//! operators, truthiness tests, and conditional expressions are
+//! [`crate::operators`]'. Any other implicit operation, and every other
+//! expression, is refused by its op.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::value::Value;
+use pliron::value::{DefiningEntity, Value};
 
 use mojito_common::token::SourceSpan;
 
 use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, TransferVerdict};
+use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::FuncSymbolAttr;
-use mojito_dialect::kgen::constant::{ParamConstantOp, import_constant};
+use mojito_dialect::kgen::constant::{
+    IsRunInComptimeInterpreterOp, ParamConstantOp, import_constant,
+};
 use mojito_dialect::kgen::decl::import_declaration;
-use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
+use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
+use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
-use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr};
+use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::move_lattice::owns_droppable_storage;
+use mojito_ir::slots::CALL_RESULT_SLOT;
 use mojito_ir::{Const, MirLoan, MirPlace, UseMode, mir_place_handle_ty, place_holds_reference};
+use mojito_types::ct::CtValue;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::param_expr::{ParamExpr, ParamKind};
+use mojito_types::types::{
+    Ty, TyKind, is_nominal_string, literal_materializes_to, simd_storage, storage_simd,
+};
 
 use crate::emitter::{EmitError, Emitter};
 
@@ -64,8 +80,8 @@ pub fn op_label(op: &CheckedOp) -> String {
 }
 
 impl Emitter<'_> {
-    /// A branch's condition: its value, the check having made no
-    /// truthiness test of it.
+    /// A branch's condition: its value, a truthiness test the check made
+    /// of it included.
     pub fn condition(
         &mut self,
         ctx: &mut Context,
@@ -89,25 +105,19 @@ impl Emitter<'_> {
         let Some(node) = self.tables.expression(expression.node) else {
             return self.refuse("expr.unchecked");
         };
-        match &node.op {
-            // A copy of a slot's value is the slot's read, which copies.
-            CheckedOp::Implicit {
-                op: ImplicitOp::Copy,
-                ..
-            } => match expression.children.first() {
-                Some(operand) if self.reads_slot(operand) => {
-                    self.operand(ctx, operand, Uses { copy: true, ..uses })
-                }
-                _ => self.refuse("expr.implicit.Copy"),
+        let value = match &node.op {
+            CheckedOp::Implicit { op, .. } => match expression.children.first() {
+                Some(operand) => self.implicit_value(ctx, (node, op), operand, uses),
+                None => self.refuse(&format!("expr.{}", op_label(&node.op))),
             },
-            CheckedOp::Bool(value) => self.bool_literal(ctx, node, *value),
-            CheckedOp::Identifier(..) => self.name_read(ctx, node, uses),
-            CheckedOp::Transfer { verdict, .. } => match expression.children.first() {
-                Some(operand) => self.transfer(ctx, node, operand, *verdict, uses),
-                None => self.refuse("expr.Transfer"),
-            },
-            op => self.refuse(&format!("expr.{}", op_label(op))),
+            _ => self.at(Some(node.location()), |this| {
+                this.located_value(ctx, expression, node, uses)
+            }),
+        }?;
+        if let Some(ty) = &node.ty {
+            self.value_tys.entry(value).or_insert_with(|| ty.clone());
         }
+        Ok(value)
     }
 
     /// The value a `return` of `expression` returns, as the lowering's
@@ -288,6 +298,281 @@ impl Emitter<'_> {
         }
     }
 
+    /// `value`, a call operand at `location` taken by its consumer, as
+    /// the lowering's `result_storage` holds a constant: one whose type
+    /// owns droppable storage is stored into a call-result slot of its
+    /// own, `$call_result_tmp_r<N>`, and forwarded out of it, as upstream
+    /// materializes a memory-only parameter constant; any other value is
+    /// itself.
+    pub fn call_result_operand(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let constant = match value.defining_entity() {
+            DefiningEntity::Op(op) => Operation::is_op::<ParamConstantOp>(op, ctx),
+            DefiningEntity::Block(_) => false,
+        };
+        let (Some(ty), Some(reg)) = (
+            self.value_tys
+                .get(&value)
+                .filter(|ty| constant && owns_droppable_storage(ty))
+                .cloned(),
+            self.value_regs.get(&value).copied(),
+        ) else {
+            return Ok(value);
+        };
+        let slot = self.typed_slot(ctx, &format!("{CALL_RESULT_SLOT}{reg}"), &ty)?;
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let reference = self.slot(slot)?;
+        let access = Access::Store(VarStoreAttr {
+            binding_ty: OptionalType::Some(handle),
+            in_place: false,
+        });
+        let op = RefStoreOp::new(ctx, value, reference, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        let taken = self.fresh(location, Some(slot));
+        let access = Access::Use(VarUseAttr {
+            mode: PayloadUseMode::import(UseMode::Forward),
+            constructor: optional_name(None),
+        });
+        let op = LoadConsumeOp::new(ctx, reference, access, handle).get_operation();
+        self.define(ctx, op, &[taken]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty);
+        Ok(value)
+    }
+
+    /// `value` materialized at `target` at `location` when it is a literal
+    /// that materializes there, as the lowering's `materialize_register`
+    /// converts it; otherwise `value`.
+    pub fn materialize_at(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: &Ty,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        match self.value_tys.get(&value) {
+            Some(found) if literal_materializes_to(found, target) => {
+                self.materialize(ctx, value, target, location)
+            }
+            _ => Ok(value),
+        }
+    }
+
+    /// The value of implicit operation `op`, node `node`, over `operand`,
+    /// as the lowering's `implicit_value` builds it: a copy of a slot's
+    /// value is the slot's read, which copies, and one of a parameter
+    /// constant is the constant; a literal's materialization at its
+    /// target; and a scalar's truthiness test. Any other is refused.
+    fn implicit_value(
+        &mut self,
+        ctx: &mut Context,
+        (node, op): (&CheckedExpr, &ImplicitOp),
+        operand: &HirExpr,
+        uses: Uses,
+    ) -> Result<Value, EmitError> {
+        match op {
+            ImplicitOp::Copy if self.reads_slot(operand) => {
+                self.operand(ctx, operand, Uses { copy: true, ..uses })
+            }
+            ImplicitOp::Copy if self.is_constant_value(operand) => self.operand(ctx, operand, uses),
+            ImplicitOp::Materialize { target } => {
+                let value = self.value(ctx, operand)?;
+                self.materialize(ctx, value, target, &node.location())
+            }
+            ImplicitOp::Truthy(None) => self.truth(ctx, operand),
+            ImplicitOp::Truthy(Some(_)) => self.refuse("truthy.bool_call"),
+            _ => self.refuse(&format!("expr.{}", op_label(&node.op))),
+        }
+    }
+
+    /// The value of `node`, which `expression` evaluates and is no
+    /// implicit operation, its ops at its location, as the lowering's
+    /// `located_expr_op` builds it.
+    fn located_value(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        uses: Uses,
+    ) -> Result<Value, EmitError> {
+        match &node.op {
+            CheckedOp::Int(value) => self.constant(ctx, node, &Const::IntLiteral(value.clone())),
+            CheckedOp::Float(value) => {
+                self.constant(ctx, node, &Const::FloatLiteral(value.clone()))
+            }
+            CheckedOp::Bool(value) => self.constant(ctx, node, &Const::Bool(*value)),
+            CheckedOp::Str(text) => self.constant(ctx, node, &Const::Str(text.clone())),
+            CheckedOp::None => self.constant(ctx, node, &Const::None),
+            CheckedOp::EmptySubscript => self.constant(ctx, node, &Const::Int(0)),
+            CheckedOp::IsRunInComptimeInterpreter => {
+                let ty = import_type(ctx, &Ty::bool()).map_err(|error| self.failed(&error))?;
+                let op = IsRunInComptimeInterpreterOp::new(ctx, ty).get_operation();
+                let value = self.defined_value(ctx, op, node, None);
+                self.value_tys.insert(value, Ty::bool());
+                Ok(value)
+            }
+            CheckedOp::ParamConstant {
+                value,
+                literal_target,
+                ..
+            } => self.param_constant(ctx, node, value, literal_target.as_ref()),
+            CheckedOp::Identifier(..) => self.name_read(ctx, node, uses),
+            CheckedOp::Transfer { verdict, .. } => match expression.children.first() {
+                Some(operand) => self.transfer(ctx, node, operand, *verdict, uses),
+                None => self.refuse("expr.Transfer"),
+            },
+            CheckedOp::Prefix(op, ..) => match expression.children.first() {
+                Some(operand) => self.prefix(ctx, node, *op, operand),
+                None => self.refuse("expr.Prefix"),
+            },
+            CheckedOp::Infix(op, ..) => match expression.children.as_slice() {
+                [left, right] => self.infix(ctx, node, *op, (left, right)),
+                _ => self.refuse("expr.Infix"),
+            },
+            CheckedOp::Reflected(..) => self.refuse("operator.dunder"),
+            CheckedOp::Compare { .. } => self.refuse("operator.compare_chain"),
+            CheckedOp::IfExpr { comptime, .. } => match expression.children.as_slice() {
+                [cond, then, orelse] => {
+                    self.conditional(ctx, node, (cond, comptime.as_ref()), (then, orelse))
+                }
+                _ => self.refuse("expr.IfExpr"),
+            },
+            op => self.refuse(&format!("expr.{}", op_label(op))),
+        }
+    }
+
+    /// The `kgen.param_constant` of `constant`, node `node`'s value, as
+    /// the lowering's `constant_at` builds it: typed as the constant's
+    /// value ([`Const::value_ty`]), else as the node.
+    fn constant(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        constant: &Const,
+    ) -> Result<Value, EmitError> {
+        let typed = constant.value_ty(node.ty.clone());
+        let Some(ty) = typed.clone().or_else(|| node.ty.clone()) else {
+            return self.refuse("expr.untyped");
+        };
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let attribute =
+            import_constant(ctx, constant, handle).map_err(|error| self.failed(&error))?;
+        let op = ParamConstantOp::new(ctx, attribute, handle).get_operation();
+        let value = self.defined_value(ctx, op, node, None);
+        if let Some(ty) = typed {
+            self.value_tys.insert(value, ty);
+        }
+        Ok(value)
+    }
+
+    /// The run-time value of compile-time value `value`, parameter
+    /// constant node `node`, as the lowering's `param_value_register`
+    /// builds it: a closed scalar's or literal's constant, else the
+    /// parameter constant the elaborator folds per instance; then a
+    /// literal materialized at the node's type, and a numeric literal at
+    /// the type its use takes (`literal_target`).
+    fn param_constant(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        value: &ParamExpr,
+        literal_target: Option<&Ty>,
+    ) -> Result<Value, EmitError> {
+        let constant = match value.kind() {
+            ParamKind::Constant(CtValue::Int(n)) => Const::Int(*n),
+            ParamKind::Constant(CtValue::IntLiteral(n)) => Const::IntLiteral(n.clone()),
+            ParamKind::Constant(CtValue::Bool(b)) => Const::Bool(*b),
+            ParamKind::Constant(CtValue::Str(text))
+                if !value.meta().as_value().is_some_and(is_nominal_string) =>
+            {
+                Const::Str(text.clone())
+            }
+            ParamKind::Constant(CtValue::Float(bits)) => Const::Float(f64::from_bits(*bits)),
+            ParamKind::Constant(CtValue::FloatLiteral(literal)) => {
+                Const::FloatLiteral(literal.clone())
+            }
+            _ => Const::Param(value.clone()),
+        };
+        let location = node.location();
+        let mut value = self.constant(ctx, node, &constant)?;
+        if let Some(ty) = &node.ty {
+            value = self.materialize_at(ctx, value, ty, &location)?;
+        }
+        let literal = self
+            .value_tys
+            .get(&value)
+            .is_some_and(|ty| ty.kind().is_numeric_literal());
+        match literal_target.filter(|_| literal) {
+            Some(target) => self.materialize(ctx, value, target, &location),
+            None => Ok(value),
+        }
+    }
+
+    /// Literal `value` materialized at `target`, at `location`, as the
+    /// lowering's `materialize_literal` builds it: at a `SIMD`, its
+    /// `!kgen.simd` storage's `mojito.literal_materialize` and the
+    /// `kgen.struct_create` of the target over it, as upstream's
+    /// `SIMD.__init__(IntLiteral)` converts at `Self._mlir_type`; at a
+    /// `!kgen.simd`, the conversion alone. Any other target is refused.
+    fn materialize(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: &Ty,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let converted = |this: &mut Self, ctx: &mut Context, ty: &Ty| {
+            let storage = this.fresh(location, None);
+            let handle = import_type(ctx, ty).map_err(|error| this.failed(&error))?;
+            Ok::<_, EmitError>((storage, handle))
+        };
+        if let Some(storage_ty) = simd_storage(target) {
+            let (storage, storage_handle) = converted(self, ctx, &storage_ty)?;
+            let created = self.fresh(location, None);
+            let op = LiteralMaterializeOp::new(ctx, value, storage_handle).get_operation();
+            self.define(ctx, op, &[storage]);
+            let field = op.deref(ctx).get_result(0);
+            self.value_tys.insert(field, storage_ty);
+            let handle = import_type(ctx, target).map_err(|error| self.failed(&error))?;
+            let op = StructCreateOp::new(ctx, vec![field], handle).get_operation();
+            self.define(ctx, op, &[created]);
+            let value = op.deref(ctx).get_result(0);
+            self.value_tys.insert(value, target.clone());
+            return Ok(value);
+        }
+        if storage_simd(target).is_none() {
+            return self.refuse("materialize.non_simd");
+        }
+        let (result, handle) = converted(self, ctx, target)?;
+        let op = LiteralMaterializeOp::new(ctx, value, handle).get_operation();
+        self.define(ctx, op, &[result]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, target.clone());
+        Ok(value)
+    }
+
+    /// Whether `expression`, under the copies over it, is a parameter
+    /// constant or a literal's materialization, a fresh value a copy of
+    /// which is the value itself, as the lowering's `Node::new` folds it.
+    fn is_constant_value(&self, expression: &HirExpr) -> bool {
+        self.tables
+            .expression(self.held(expression).node)
+            .is_some_and(|node| {
+                matches!(
+                    node.op,
+                    CheckedOp::ParamConstant { .. }
+                        | CheckedOp::Implicit {
+                            op: ImplicitOp::Materialize { .. },
+                            ..
+                        }
+                )
+            })
+    }
+
     /// Whether `expression` is a name or a copy of one.
     fn reads_slot(&self, expression: &HirExpr) -> bool {
         match self.tables.expression(expression.node).map(|node| &node.op) {
@@ -301,22 +586,6 @@ impl Emitter<'_> {
                 .is_some_and(|operand| self.reads_slot(operand)),
             _ => false,
         }
-    }
-
-    /// The `Bool` literal `value`, node `node`.
-    fn bool_literal(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedExpr,
-        value: bool,
-    ) -> Result<Value, EmitError> {
-        let ty = import_type(ctx, &Ty::bool()).map_err(|error| self.failed(&error))?;
-        let constant =
-            import_constant(ctx, &Const::Bool(value), ty).map_err(|error| self.failed(&error))?;
-        let op = ParamConstantOp::new(ctx, constant, ty).get_operation();
-        let value = self.defined_value(ctx, op, node, None);
-        self.value_tys.insert(value, Ty::bool());
-        Ok(value)
     }
 
     /// A read of the whole local slot name node `node` names, as the

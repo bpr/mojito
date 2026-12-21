@@ -19,9 +19,10 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
+use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
     AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, ComptimeIteration, ComptimeSequence, InteriorInvalidation,
+    CheckedStmtOp, ComptimeIteration, ComptimeSequence, ImplicitOp, InteriorInvalidation,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
@@ -74,6 +75,85 @@ impl Emitter<'_> {
         };
         self.terminate(ctx, terminator);
         Ok(())
+    }
+
+    /// The loans the value of `expression` carries into the slot it is
+    /// stored in, as the lowering's `aggregate_borrows` finds them of the
+    /// leaves the emitter builds: a literal, a parameter constant, a
+    /// literal's materialization, a truthiness test, and a built-in
+    /// operator carry none; a slot's read, the loans its value holds,
+    /// unless it is the referent read through a reference of a type
+    /// holding no reference of its own; a transfer, its operand's; a field
+    /// read, its object's when its type can hold a reference; and a
+    /// conditional expression or a value-returning `and`/`or` whose type
+    /// can, both arms'. A borrow is refused.
+    pub fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<MirLoan>, EmitError> {
+        if self.tables.expression(expression.node).is_some_and(|node| {
+            matches!(
+                node.op,
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Materialize { .. } | ImplicitOp::Truthy(_),
+                    ..
+                }
+            )
+        }) {
+            return Ok(Vec::new());
+        }
+        let (used, borrow) = self.used(expression, "bind")?;
+        let Some(node) = self.tables.expression(used.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if borrow.is_some() {
+            return self.refuse("bind.aggregate_borrow");
+        }
+        let holds_references = node.ty.as_ref().is_some_and(carries_references);
+        match &node.op {
+            CheckedOp::Bool(_)
+            | CheckedOp::Int(_)
+            | CheckedOp::Float(_)
+            | CheckedOp::Str(_)
+            | CheckedOp::None
+            | CheckedOp::EmptySubscript
+            | CheckedOp::IsRunInComptimeInterpreter
+            | CheckedOp::ParamConstant { .. }
+            | CheckedOp::Prefix(..) => Ok(Vec::new()),
+            CheckedOp::Infix(..) | CheckedOp::IfExpr { .. } => {
+                let arms = match &node.op {
+                    CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) => &used.children[..],
+                    CheckedOp::IfExpr { .. } => used.children.get(1..).unwrap_or_default(),
+                    _ => &[],
+                };
+                if !holds_references {
+                    return Ok(Vec::new());
+                }
+                let mut loans = Vec::new();
+                for arm in arms {
+                    loans.extend(self.aggregate_borrows(arm)?);
+                }
+                Ok(loans)
+            }
+            CheckedOp::Identifier(..) => {
+                let slot = self.local_slot(node)?;
+                let through =
+                    self.aliases.contains_key(&slot) || self.runtime_aliases.contains(&slot);
+                Ok(self
+                    .aggregate_loans
+                    .get(&slot)
+                    .filter(|_| !through || holds_references)
+                    .cloned()
+                    .unwrap_or_default())
+            }
+            CheckedOp::Transfer { .. } | CheckedOp::Member { .. } => match used.children.first() {
+                Some(operand)
+                    if holds_references || matches!(node.op, CheckedOp::Transfer { .. }) =>
+                {
+                    self.aggregate_borrows(operand)
+                }
+                Some(_) => Ok(Vec::new()),
+                None => self.refuse("bind.aggregate_borrow"),
+            },
+            _ => self.refuse("bind.aggregate_borrow"),
+        }
     }
 
     /// The exit returning `value`, as the lowering's
@@ -689,12 +769,12 @@ impl Emitter<'_> {
 
     /// The store of `value` into the place `target` designates, as the
     /// lowering's `lower_set_place` stores into a place that is no
-    /// subscript: the value's ops, the interior invalidations of the
-    /// target's evaluation, then a `lit.ref.store` into the place after
-    /// its steps. A store through a setter, into an uninitialized
-    /// address, into a pointer's value, or into a pointer's pointee, and
-    /// one of a constant, which the lowering passes as a call's operand,
-    /// are refused.
+    /// subscript: the value's ops, taken as a call operand
+    /// ([`Emitter::call_result_operand`]) and a literal materialized at
+    /// the place's type; the interior invalidations of the target's
+    /// evaluation; then a `lit.ref.store` into the place after its steps.
+    /// A store through a setter, into an uninitialized address, into a
+    /// pointer's value, or into a pointer's pointee is refused.
     fn store_place(
         &mut self,
         ctx: &mut Context,
@@ -734,19 +814,15 @@ impl Emitter<'_> {
         {
             return self.refuse("store.pointer_field");
         }
-        let stored = self.tables.expression(self.tables.held(value.node));
-        if stored
-            .and_then(|node| node.ty.as_ref())
-            .is_some_and(|ty| ty.kind().is_int_literal() || ty.kind().is_float_literal())
-        {
-            return self.refuse("store.materialize");
-        }
-        // The lowering passes a stored constant as a call argument, held in
-        // a call-result slot when its type owns droppable storage.
-        if stored.is_some_and(|node| matches!(node.op, CheckedOp::Bool(_))) {
-            return self.refuse("store.call_result_operand");
-        }
+        let Some(stored) = self.tables.expression(self.tables.held(value.node)) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = stored.location();
         let src = self.value(ctx, value)?;
+        let mut src = self.call_result_operand(ctx, src, &location)?;
+        if let Some(ty) = &core.ty {
+            src = self.materialize_at(ctx, src, ty, &location)?;
+        }
         let invalidations = core.effects.invalidations.clone();
         self.invalidate(ctx, &invalidations, &core.location(), None)?;
         let place = self.place(target)?;
@@ -761,7 +837,8 @@ impl Emitter<'_> {
 
     /// Bind the value of `expression` to slot `dest`, as the lowering's
     /// `lower_bind` binds it: a declaration of checked binding `binding`
-    /// at `binding_ty`, or a write to the slot's binding, whose store
+    /// at `binding_ty`, a literal materialized there, or a write to the
+    /// slot's binding, whose store
     /// makes `invalidations` stale. The slot takes the value's type
     /// unless it is a typed parameter's or written through a reference;
     /// the invalidations of the value's evaluation and the statement's
@@ -782,19 +859,14 @@ impl Emitter<'_> {
             owned: discard,
             ..Uses::default()
         };
-        let value = self.operand(ctx, expression, uses)?;
+        let mut value = self.operand(ctx, expression, uses)?;
         let Some(node) = self.tables.expression(self.held(expression).node) else {
             return self.refuse("expr.unchecked");
         };
-        if binding_ty.is_some()
-            && node
-                .ty
-                .as_ref()
-                .is_some_and(|ty| ty.kind().is_int_literal() || ty.kind().is_float_literal())
-        {
-            return self.refuse("bind.materialize");
-        }
         let location = node.location();
+        if let Some(target) = binding_ty {
+            value = self.materialize_at(ctx, value, target, &location)?;
+        }
         let through_reference =
             self.aliases.contains_key(&dest) || self.runtime_aliases.contains(&dest);
         let typed_argument =
@@ -870,48 +942,6 @@ impl Emitter<'_> {
             self.aggregate_loans.insert(dest, loans);
         }
         Ok(())
-    }
-
-    /// The loans the value of `expression` carries into the slot it is
-    /// stored in, as the lowering's `aggregate_borrows` finds them of the
-    /// leaves the emitter builds: a literal carries none; a slot's read,
-    /// the loans its value holds, unless it is the referent read through
-    /// a reference of a type holding no reference of its own; a
-    /// transfer, its operand's; a field read, its object's when its type
-    /// can hold a reference. A borrow is refused.
-    fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<MirLoan>, EmitError> {
-        let (used, borrow) = self.used(expression, "bind")?;
-        let Some(node) = self.tables.expression(used.node) else {
-            return self.refuse("expr.unchecked");
-        };
-        if borrow.is_some() {
-            return self.refuse("bind.aggregate_borrow");
-        }
-        let holds_references = node.ty.as_ref().is_some_and(carries_references);
-        match &node.op {
-            CheckedOp::Bool(_) => Ok(Vec::new()),
-            CheckedOp::Identifier(..) => {
-                let slot = self.local_slot(node)?;
-                let through =
-                    self.aliases.contains_key(&slot) || self.runtime_aliases.contains(&slot);
-                Ok(self
-                    .aggregate_loans
-                    .get(&slot)
-                    .filter(|_| !through || holds_references)
-                    .cloned()
-                    .unwrap_or_default())
-            }
-            CheckedOp::Transfer { .. } | CheckedOp::Member { .. } => match used.children.first() {
-                Some(operand)
-                    if holds_references || matches!(node.op, CheckedOp::Transfer { .. }) =>
-                {
-                    self.aggregate_borrows(operand)
-                }
-                Some(_) => Ok(Vec::new()),
-                None => self.refuse("bind.aggregate_borrow"),
-            },
-            _ => self.refuse("bind.aggregate_borrow"),
-        }
     }
 
     /// The `mojito.interiors_invalidate` of each of `invalidations`, at

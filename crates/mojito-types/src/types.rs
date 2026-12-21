@@ -7527,6 +7527,27 @@ pub fn splats_to(ty: &TyKind, dtype: &SimdDtype) -> bool {
     }
 }
 
+/// Whether a literal of type `found` materializes at type `target` as a
+/// written literal argument does: a numeric literal at a scalar, or at a
+/// multi-lane vector it splats to.
+pub fn literal_materializes_to(found: &Ty, target: &Ty) -> bool {
+    let scalar = match found.kind() {
+        kind if kind.is_int_literal() => {
+            target.is_int() || target.is_uint() || target.is_float64() || is_scalar_simd(target)
+        }
+        kind if kind.is_float_literal() => {
+            target.is_float64() || scalar_simd_dtype(target).is_some_and(Dtype::is_float)
+        }
+        _ => false,
+    };
+    scalar
+        || simd_shape(target).is_some_and(|(dtype, width)| {
+            width > 1
+                && found.kind().is_numeric_literal()
+                && splats_to(found, &SimdDtype::Known(dtype))
+        })
+}
+
 /// The value-coercion policy for callable environments.
 ///
 /// An unqualified `def(...)` names a trait (upstream's

@@ -4733,29 +4733,12 @@ fn close_register_types(
         for instr in &block.instrs {
             let derived: Option<(&Reg, Option<Ty>)> = match &**instr {
                 MirInstr::Const { dest, k } => {
-                    let ty = match k {
-                        Const::Int(value) => {
-                            const_ints.insert(dest.0, *value);
-                            Some(Ty::int())
-                        }
-                        Const::Float(_) => Some(Ty::float64()),
-                        Const::IntLiteral(value) => Some(Ty::int_literal_of(value)),
-                        Const::FloatLiteral(value) => Some(Ty::float_literal_of(value)),
-                        Const::Bool(_) => Some(Ty::bool()),
-                        Const::Str(text) => Some(Ty::string_literal_of(text)),
-                        Const::None => Some(Ty::none()),
-                        Const::Dtype(_) => Some(Ty::kgen_dtype()),
-                        // A callable constant's type needs the checked
-                        // expression; report rather than reconstruct.
-                        Const::Function(_) | Const::FunctionInstance { .. } => None,
-                        Const::Param(value) => value.meta().as_value().cloned(),
-                        Const::Value(value) => mojito_types::param_expr::MetaTy::of_value(value)
-                            .as_value()
-                            .cloned(),
-                        // Typed by its register, as `UninitMemAttr` is.
-                        Const::UninitMem => None,
-                    };
-                    Some((dest, ty))
+                    if let Const::Int(value) = k {
+                        const_ints.insert(dest.0, *value);
+                    }
+                    // A callable constant's type needs the checked
+                    // expression; report rather than reconstruct.
+                    Some((dest, k.value_ty(None)))
                 }
                 MirInstr::MaterializeLiteral { dest, target, .. } => {
                     Some((dest, Some(target.clone())))

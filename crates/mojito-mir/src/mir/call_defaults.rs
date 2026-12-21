@@ -36,9 +36,9 @@ use crate::mir::verify::instruction_result_regs;
 use crate::mir::{
     CALL_RESULT_SLOT, Const, FuncRef, LoweredCall, MirBlock, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirSubscriptArg, Proj, Reg, UseMode,
-    by_address_parameter, callable_targets, calls::literal_materializes_to, fresh_register,
-    instruction_regions, instruction_regions_mut, instruction_slots, mir_place_handle_ty,
-    nested_instructions, terminator_regs_mut,
+    by_address_parameter, callable_targets, fresh_register, instruction_regions,
+    instruction_regions_mut, instruction_slots, mir_place_handle_ty, nested_instructions,
+    terminator_regs_mut,
 };
 use crate::mir::{MirOp, OpBuilder};
 use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
@@ -3142,7 +3142,7 @@ fn materialize(
     location: Option<&SourceSpan>,
     prelude: &mut OpBuilder,
 ) -> Reg {
-    if !literal_materializes_to(found, target) {
+    if !mojito_types::types::literal_materializes_to(found, target) {
         return value;
     }
     let Some(storage_ty) = mojito_types::types::simd_storage(target) else {

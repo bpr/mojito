@@ -4,10 +4,12 @@
 //! frames are a top-level `def`'s, the module initializer's, a method's,
 //! an initializer's whose `out self` is passed in memory or returned, and
 //! a trait default's; the statements, bindings, `try` regions, and raises
-//! over its leaf expressions; and the places: `ref` declarations, reads and
+//! over its leaf expressions; the places: `ref` declarations, reads and
 //! writes through them, stores into field places, reference results,
 //! transfers out of a reference parameter or a field, and the loans a copy
-//! of a `ref` binding carries.
+//! of a `ref` binding carries; and literals, parameter constants, literal
+//! materializations, built-in operators, `and`/`or`, scalar truthiness
+//! tests, and conditional expressions.
 
 use std::path::Path;
 
@@ -446,6 +448,152 @@ def main():
     sl(StringSlice(u))
 ";
 
+/// Literals and parameter constants: literal discards, closed and
+/// symbolic parameter values read at run time, a copy of a `String`
+/// parameter's, one bound to a `var`, and
+/// `__is_run_in_comptime_interpreter`.
+const LITERALS: &str = "\
+def lits():
+    _ = 1
+    _ = \"s\"
+    _ = None
+    _ = 2.5
+
+def pc_int[n: Int]() -> Int:
+    return n
+
+def pc_bool[b: Bool]() -> Bool:
+    return b
+
+def pc_dt[d: DType]() -> DType:
+    return d
+
+def cp[s: String]() -> String:
+    return s
+
+def cpi[n: Int]() -> Int:
+    var k = n
+    return k
+
+def rt() -> Bool:
+    return __is_run_in_comptime_interpreter
+
+def main():
+    lits()
+    _ = pc_int[3]()
+    _ = pc_bool[True]()
+    _ = pc_dt[DType.int8]()
+    _ = cp[\"a\"]()
+    _ = cpi[1]()
+    _ = rt()
+";
+
+/// Literal materializations: at a binding, a write, a `return`, a named
+/// result, and a field store, at `Int`, `Float64`, a one-lane `SIMD`, and
+/// a vector the literal splats to; and a constant stored into a field,
+/// held in its call-result slot.
+const MATERIALIZATIONS: &str = "\
+struct H(Movable):
+    var x: Int
+    var b: Bool
+
+    def __init__(out self):
+        self.x = 1
+        self.b = False
+
+def mat() -> Int:
+    var x: Int = 1
+    x = 2
+    return 3
+
+def out_int(out x: Int):
+    x = 1
+
+def fl() -> Float64:
+    var f: Float64 = 1
+    return f
+
+def i8():
+    var s: SIMD[DType.int8, 1] = 3
+
+def ones() -> SIMD[DType.float32, 4]:
+    return 1
+
+def main():
+    _ = H()
+    _ = mat()
+    _ = out_int()
+    _ = fl()
+    i8()
+    _ = ones()
+";
+
+/// Built-in operators, `and` and `or`, a scalar's truthiness test, and
+/// conditional expressions: a register-passable result, one moved into a
+/// result slot by each arm (a copy, or a transfer), and one a parameter
+/// value selects.
+const OPERATORS: &str = "\
+struct M(Copyable, Movable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __init__(out self, *, copy: Self):
+        self.v = copy.v
+
+    def __init__(out self, *, deinit move: Self):
+        self.v = move.v
+
+def ue(a: Bool, b: Bool) -> Bool:
+    return a == b
+
+def eqt(a: Bool) -> Bool:
+    return a == True
+
+def nb(c: Bool) -> Bool:
+    return not c
+
+def band(a: Bool, b: Bool) -> Bool:
+    return a and b
+
+def bor(a: Bool, b: Bool) -> Bool:
+    return a or b
+
+def truthy(x: Int) -> Bool:
+    if x:
+        return True
+    return False
+
+def not_truthy(x: Int) -> Bool:
+    return not x
+
+def tern(c: Bool, a: Int, b: Int) -> Int:
+    return a if c else b
+
+def tern_s(c: Bool, a: String, b: String) -> String:
+    return a if c else b
+
+def tern_ct[c: Bool](a: Int, b: Int) -> Int:
+    return a if c else b
+
+def pick(var a: M, var b: M, c: Bool) -> M:
+    return a^ if c else b^
+
+def main():
+    _ = ue(True, False)
+    _ = eqt(True)
+    _ = nb(True)
+    _ = band(True, False)
+    _ = bor(True, False)
+    _ = truthy(2)
+    _ = not_truthy(2)
+    _ = tern(True, 1, 2)
+    _ = tern_s(True, String(\"a\"), String(\"b\"))
+    _ = tern_ct[True](1, 2)
+    _ = pick(M(1), M(2), True)
+";
+
 #[test]
 fn emits_frames_and_bare_returns() {
     emits_as_lowered(STATEMENTS, &["empty", "early", "__toplevel__"]);
@@ -576,17 +724,64 @@ fn emits_loans_of_reference_copies() {
 }
 
 #[test]
+fn emits_literals_and_parameter_constants() {
+    emits_as_lowered(
+        LITERALS,
+        &["lits", "pc_int", "pc_bool", "pc_dt", "cp", "cpi", "rt"],
+    );
+}
+
+#[test]
+fn emits_literal_materializations() {
+    emits_as_lowered(
+        MATERIALIZATIONS,
+        &["H.__init__", "mat", "out_int", "fl", "i8", "ones"],
+    );
+}
+
+#[test]
+fn emits_builtin_operators() {
+    emits_as_lowered(OPERATORS, &["ue", "eqt", "nb"]);
+}
+
+#[test]
+fn emits_short_circuits() {
+    emits_as_lowered(OPERATORS, &["band", "bor"]);
+}
+
+#[test]
+fn emits_scalar_truthiness() {
+    emits_as_lowered(OPERATORS, &["truthy", "not_truthy"]);
+}
+
+#[test]
+fn emits_conditional_expressions() {
+    emits_as_lowered(OPERATORS, &["tern", "tern_s", "tern_ct", "pick"]);
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(STATEMENTS, "main", "hir.eval");
     refuses(
-        "def f() -> Int:\n    return 1\n\ndef main():\n    _ = f()\n",
+        "def f() -> Int:\n    return -1\n\ndef main():\n    _ = f()\n",
         "f",
-        "expr.implicit.Materialize",
+        "operator.dunder",
     );
     refuses(
-        "def f(out x: Int):\n    x = 1\n\ndef main():\n    _ = f()\n",
+        "def f(a: Int, b: Int) -> Int:\n    return a + b\n\ndef main():\n    _ = f(1, 2)\n",
         "f",
-        "expr.implicit.Materialize",
+        "operator.dunder",
+    );
+    refuses(
+        "def f(a: Int, b: Int) -> Bool:\n    return a < b < 3\n\ndef main():\n    _ = f(1, 2)\n",
+        "f",
+        "operator.compare_chain",
+    );
+    refuses(
+        "def f(s: String) -> Bool:\n    if s:\n        return True\n    return False\n\n\
+         def main():\n    _ = f(String(\"a\"))\n",
+        "f",
+        "truthy.bool_call",
     );
     refuses(MEMBERS, "U.name", "expr.MethodCall");
     refuses(MEMBERS, "R.__init__$ov$Bool$Bool", "expr.Call");
@@ -604,12 +799,6 @@ fn refuses_places_and_call_bound_statements() {
          def main():\n    var l = List[Bool]()\n    l.append(False)\n    st(l)\n",
         "st",
         "store.setter",
-    );
-    refuses(
-        "struct H(Movable):\n    var b: Bool\n\n    def __init__(out self):\n        self.b = False\n\n\
-         def main():\n    _ = H()\n",
-        "H.__init__",
-        "store.call_result_operand",
     );
     refuses(
         "def te(t: Tuple[Bool, Bool]):\n    ref e = t[0]\n    var c = e\n\n\

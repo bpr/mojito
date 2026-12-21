@@ -55,35 +55,6 @@ pub(super) struct SetupReference {
     read_start: Option<usize>,
 }
 
-/// Whether a literal register of type `found` materializes at the checked
-/// parameter type `target` as a written literal argument does: a numeric
-/// literal at a scalar, or at a multi-lane vector it splats to.
-pub(super) fn literal_materializes_to(found: &Ty, target: &Ty) -> bool {
-    let scalar = match found.kind() {
-        kind if kind.is_int_literal() => {
-            target.is_int()
-                || target.is_uint()
-                || target.is_float64()
-                || mojito_types::types::is_scalar_simd(target)
-        }
-        kind if kind.is_float_literal() => {
-            target.is_float64()
-                || mojito_types::types::scalar_simd_dtype(target)
-                    .is_some_and(mojito_ast::ast::Dtype::is_float)
-        }
-        _ => false,
-    };
-    scalar
-        || mojito_types::types::simd_shape(target).is_some_and(|(dtype, width)| {
-            width > 1
-                && found.kind().is_numeric_literal()
-                && mojito_types::types::splats_to(
-                    found,
-                    &mojito_types::types::SimdDtype::Known(dtype),
-                )
-        })
-}
-
 impl<'a> Flatten<'a> {
     /// Lower one ordinary call argument together with the caller storage that
     /// checking selected for a `mut`/`ref` parameter. Dynamic indexed places

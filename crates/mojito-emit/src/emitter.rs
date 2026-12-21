@@ -302,6 +302,9 @@ pub struct Emitter<'a> {
     /// The span of each value, which a re-raising handler's caught error
     /// takes from the first store into its `try`'s slot.
     pub value_spans: HashMap<Value, RegSpan>,
+    /// The register each value the walk defined is numbered, which names
+    /// the call-result slot holding it.
+    pub value_regs: HashMap<Value, u32>,
     /// The span of the value first stored into each error slot.
     pub first_stores: HashMap<VarId, RegSpan>,
     /// The frame's error slot, which a raise outside every `try` leaves
@@ -384,6 +387,35 @@ impl Emitter<'_> {
         Ok(slot)
     }
 
+    /// A fresh synthetic slot, `$sc<N>` after the body's slot count, as
+    /// the lowering's `fresh_var` names one holding a temporary or a
+    /// conditional expression's result: declared typed `ty`, as
+    /// upstream's `lit.var.decl` is.
+    pub fn synthetic_slot(&mut self, ctx: &mut Context, ty: &Ty) -> Result<VarId, EmitError> {
+        let name = format!("$sc{}", self.vars.len());
+        self.typed_slot(ctx, &name, ty)
+    }
+
+    /// The slot named `name`, interned as [`Self::intern_slot`] interns
+    /// it, declared typed `ty`.
+    pub fn typed_slot(
+        &mut self,
+        ctx: &mut Context,
+        name: &str,
+        ty: &Ty,
+    ) -> Result<VarId, EmitError> {
+        let slot = self.intern_slot(ctx, name)?;
+        let handle = slot_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        self.slot(slot)?.set_type(ctx, handle);
+        self.slot_tys.insert(slot, ty.clone());
+        Ok(slot)
+    }
+
+    /// The block ops are appended to.
+    pub const fn block(&self) -> Ptr<BasicBlock> {
+        self.block
+    }
+
     /// The slot of checked binding `binding`, spelled `name`, declared by
     /// the statement binding it, as the lowering's `declare_binding_var`
     /// interns it: its own spelling, else one tagged with the binding
@@ -427,6 +459,7 @@ impl Emitter<'_> {
             let result = op.deref(ctx).get_result(index);
             result.set_name(ctx, Some(register_name(*reg)));
             self.value_spans.insert(result, span.clone());
+            self.value_regs.insert(result, *reg);
         }
         let own = self.own_location(results);
         locate_op(ctx, self.locate, op, own.as_ref());
@@ -810,6 +843,7 @@ impl Frame {
                 owner_slots: cfg.aliases.clone(),
                 value_tys: HashMap::new(),
                 value_spans: HashMap::new(),
+                value_regs: HashMap::new(),
                 first_stores: HashMap::new(),
                 error_slot,
                 next_try: 0,

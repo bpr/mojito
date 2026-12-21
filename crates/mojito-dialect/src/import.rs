@@ -139,7 +139,9 @@ use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
-use mojito_ir::{Const, ErrorSlot, MirCaptureAccess, MirPlace, MirWitness, Proj, Raises, Reg};
+use mojito_ir::{
+    Const, ErrorSlot, MirCaptureAccess, MirPlace, MirRefinedBound, MirWitness, Proj, Raises, Reg,
+};
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{LoweredMir, MirBlock, MirFunction, MirInstr, MirProgram, MirTerm};
@@ -886,6 +888,81 @@ pub fn place_reference(
             .map_or(OptionalNumber::Absent, OptionalNumber::Some),
     };
     Ok((reference, attr))
+}
+
+/// The op computing built-in binary operator `op` of body `body`, as
+/// upstream's `emitBinOp` builds it.
+///
+/// Over `(lhs, rhs)`, typed `result`, it is the `mojito.operator_call`
+/// gap for an operator a bound's requirement answers (`resolved`, its
+/// `refined_bound`), else MLIR's `index` op over `index` operands
+/// (`over_index`), else the `pop` op under fast-math `flags`.
+///
+/// # Errors
+///
+/// An unresolved operator carrying a refined bound, a resolved one
+/// carrying flags, and an operator no op computes.
+pub fn binary_op(
+    ctx: &mut Context,
+    (op, body): (InfixOp, &str),
+    (lhs, rhs): (Value, Value),
+    result: TypeHandle,
+    (resolved, refined_bound): (Option<&SymbolRef>, Option<&MirRefinedBound>),
+    (over_index, flags): (bool, Option<crate::kgen::constant::Constant>),
+) -> Result<Ptr<Operation>> {
+    match (resolved, flags) {
+        (Some(resolved), None) => {
+            let gap = OperatorCallAttr {
+                operator: op.symbol().to_string(),
+                resolved: resolved.as_str().to_string(),
+                refined_bound: OptionalBound::import(refined_bound),
+            };
+            Ok(OperatorCallOp::new(ctx, gap, lhs, rhs, result).get_operation())
+        }
+        (None, _) if refined_bound.is_some() => input_err_noloc!(
+            "`{body}`'s unresolved `binary {}` carries a refined bound",
+            op.symbol()
+        ),
+        (None, None) if over_index => {
+            import_index_binary(ctx, op, lhs, rhs, result).ok_or_else(|| {
+                pliron::input_error_noloc!(
+                    "`{body}`'s `binary {}` over `index` has no `index` op",
+                    op.symbol()
+                )
+            })
+        }
+        (None, flags) => import_pop_binary(ctx, op, lhs, rhs, result, flags).ok_or_else(|| {
+            pliron::input_error_noloc!(
+                "`{body}`'s `binary {}` has no `pop` op taking its operands and flags",
+                op.symbol()
+            )
+        }),
+        (Some(_), Some(_)) => input_err_noloc!(
+            "`{body}`'s resolved `binary {}` carries fast-math flags",
+            op.symbol()
+        ),
+    }
+}
+
+/// The op computing built-in prefix operator `op` of body `body` over
+/// `operand`, typed `result`, as upstream's `emitUnOp` builds it:
+/// `pop.neg` over a value no `index` holds (`over_index`), or `pop.not`.
+///
+/// # Errors
+///
+/// An operator no `pop` op computes.
+pub fn unary_op(
+    ctx: &mut Context,
+    (op, body): (PrefixOp, &str),
+    operand: Value,
+    result: TypeHandle,
+    over_index: bool,
+) -> Result<Ptr<Operation>> {
+    match op {
+        PrefixOp::Neg if !over_index => Ok(NegOp::new(ctx, vec![operand], result).get_operation()),
+        PrefixOp::Not => Ok(NotOp::new(ctx, operand, result).get_operation()),
+        other => input_err_noloc!("`{body}`'s `unary {}` has no `pop` op", other.symbol()),
+    }
 }
 
 /// The `mojito.body` record of the compile-time parameter `id`.
@@ -2576,45 +2653,16 @@ fn import_scalar_instruction(
                 return refuse(format!("`binary {}` raises", op.symbol()));
             }
             let ty = typed(ctx, dest)?;
-            let (lhs, rhs) = (body.operand(*a)?, body.operand(*b)?);
-            let op = match (resolved, fastmath) {
-                (Some(resolved), None) => {
-                    let gap = OperatorCallAttr {
-                        operator: op.symbol().to_string(),
-                        resolved: resolved.as_str().to_string(),
-                        refined_bound: OptionalBound::import(refined_bound.as_deref()),
-                    };
-                    OperatorCallOp::new(ctx, gap, lhs, rhs, ty).get_operation()
-                }
-                (None, _) if refined_bound.is_some() => {
-                    return refuse(format!(
-                        "unresolved `binary {}` carries a refined bound",
-                        op.symbol()
-                    ));
-                }
-                (None, None) if over_index(a) => import_index_binary(ctx, *op, lhs, rhs, ty)
-                    .ok_or_else(|| {
-                        pliron::input_error_noloc!(
-                            "`{name}`'s `binary {}` over `index` has no `index` op",
-                            op.symbol()
-                        )
-                    })?,
-                (None, fastmath) => {
-                    let flags = flags(ctx, fastmath.as_ref())?;
-                    import_pop_binary(ctx, *op, lhs, rhs, ty, flags).ok_or_else(|| {
-                        pliron::input_error_noloc!(
-                            "`{name}`'s `binary {}` has no `pop` op taking its operands and flags",
-                            op.symbol()
-                        )
-                    })?
-                }
-                (Some(_), Some(_)) => {
-                    return refuse(format!(
-                        "resolved `binary {}` carries fast-math flags",
-                        op.symbol()
-                    ));
-                }
-            };
+            let operands = (body.operand(*a)?, body.operand(*b)?);
+            let flags = flags(ctx, fastmath.as_ref())?;
+            let op = binary_op(
+                ctx,
+                (*op, name),
+                operands,
+                ty,
+                (resolved.as_ref(), refined_bound.as_deref()),
+                (over_index(a), flags),
+            )?;
             (op, dest)
         }
         MirInstr::UnOp {
@@ -2628,16 +2676,10 @@ fn import_scalar_instruction(
             }
             let ty = typed(ctx, dest)?;
             let operand = body.operand(*a)?;
-            let op = match op {
-                PrefixOp::Neg if !over_index(a) => {
-                    NegOp::new(ctx, vec![operand], ty).get_operation()
-                }
-                PrefixOp::Not => NotOp::new(ctx, operand, ty).get_operation(),
-                other => {
-                    return refuse(format!("`unary {}` has no `pop` op", other.symbol()));
-                }
-            };
-            (op, dest)
+            (
+                unary_op(ctx, (*op, name), operand, ty, over_index(a))?,
+                dest,
+            )
         }
         MirInstr::Pop {
             dest,

@@ -724,23 +724,7 @@ impl<'a> Flatten<'a> {
         function_ty: Option<Ty>,
         k: Const,
     ) -> Reg {
-        let constant_ty = match &k {
-            Const::Int(_) => Some(Ty::int()),
-            Const::Float(_) => Some(Ty::float64()),
-            Const::IntLiteral(value) => Some(Ty::int_literal_of(value)),
-            Const::FloatLiteral(value) => Some(Ty::float_literal_of(value)),
-            Const::Bool(_) => Some(Ty::bool()),
-            Const::Str(text) => Some(Ty::string_literal_of(text)),
-            Const::None => Some(Ty::none()),
-            Const::Dtype(_) => Some(Ty::kgen_dtype()),
-            Const::Function(_) | Const::FunctionInstance { .. } => function_ty,
-            Const::Param(value) => value.meta().as_value().cloned(),
-            Const::Value(value) => mojito_types::param_expr::MetaTy::of_value(value)
-                .as_value()
-                .cloned(),
-            Const::UninitMem => None,
-        };
-        let d = match constant_ty {
+        let d = match k.value_ty(function_ty) {
             Some(ty) => self.fresh_typed(location, None, ty),
             None => self.fresh(location, None),
         };
@@ -765,7 +749,7 @@ impl<'a> Flatten<'a> {
         let Some(found) = self.f.reg_types.get(&value.0) else {
             return value;
         };
-        let compatible = crate::mir::calls::literal_materializes_to(found, target);
+        let compatible = mojito_types::types::literal_materializes_to(found, target);
         if !compatible {
             return value;
         }

@@ -19,17 +19,22 @@
 //! field place, `try` regions and raises, `comptime` value bindings, and a
 //! `with`'s keep-alive; the places ([`places`]): a name's slot, the place a
 //! `ref` binding aliases, and field steps, with the loans a `ref` binding
-//! or a copy of one holds; and the leaf expressions ([`exprs`]): a `Bool`
-//! literal, a read of a whole slot, through a reference parameter or a
-//! `ref` binding included, a move or forward of one, a transfer out of a
-//! reference parameter or a field, and a reference result. Every other
-//! construct is refused by a stable label ([`EmitError::Refused`]),
-//! and no production pipeline reads its ops yet: the MIR lowering stays
-//! the program's, imported, and the emitter's ops are checked against the
-//! import's by exporting both (`tests/emit_test.rs`).
+//! or a copy of one holds; the leaf expressions ([`exprs`]): literals,
+//! parameter constants, a literal's materialization, a read of a whole
+//! slot, through a reference parameter or a `ref` binding included, a move
+//! or forward of one, a transfer out of a reference parameter or a field,
+//! and a reference result; and the operators ([`operators`]): built-in
+//! prefix and infix operators, `and` and `or` of a `Bool` result, a
+//! scalar's truthiness test, and conditional expressions. Each value is
+//! typed where it is built. Every other construct is refused by a stable
+//! label ([`EmitError::Refused`]), and no production pipeline reads its
+//! ops yet: the MIR lowering stays the program's, imported, and the
+//! emitter's ops are checked against the import's by exporting both
+//! (`tests/emit_test.rs`).
 
 mod emitter;
 mod exprs;
+mod operators;
 mod places;
 mod stmts;
 

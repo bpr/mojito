@@ -1260,23 +1260,6 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3279 Literals, operators, and conditional expressions lower to MIR,
-  and their ops are imported from it**
-
-  Slice W4.4 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `lower_expr/entry.rs`, `lower_expr/expr.rs`, and
-    `lower_expr/ctrl.rs` in `crates/mojito-mir/src/mir`, built straight from
-    the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
-    `kgen`, `pop`, and the `mojito` gap ops).
-  - Generalize the emitter's `Bool` literal leaf (`crates/mojito-emit`,
-    `exprs.rs`), and emit `hir.eval`, `expr.Infix`, `expr.ParamConstant`,
-    `expr.implicit.Materialize`, `expr.IfExpr`, and `expr.implicit.Truthy`.
-  - Type each value where it is built, as upstream's `IREmitter` does,
-    which leaves `close_register_types` nothing to do for emitted bodies.
-  - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3278 (W4.3).
-  - Model: Fable, Planned.
-
 - [ ] **R3280 Accesses, inline MLIR ops, and constructions lower to MIR, and
   their ops are imported from it**
 
@@ -1294,6 +1277,13 @@ into two tracks so each loop run lands in a day.
   - Emit what `name_constructors`, `name_teardown_destructors`, and
     `retire_unnamed_registers` leave in MIR today: each copy and move
     naming its constructor, as the emitter's slot copy already does.
+  - Probe: a copy of a field read (`var c = p.x`), `member_expr`'s
+    `copies_place` copy, refused as `expr.implicit.Copy` (281 corpus
+    bodies, the R3279 census).
+  - Probe: a name or a static member read as a function value
+    (`var f = cpi[2]`), `callable_constant`'s `Const::Function` or
+    `Const::FunctionInstance`, refused as `expr.function_name` or
+    `expr.implicit.Copy`.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3279 (W4.4).
   - Model: Fable, Planned.
@@ -1310,10 +1300,21 @@ into two tracks so each loop run lands in a day.
   - Probe: an initializer's `return value`, which the emitter's frame
     stores into `out self` (`R.__init__(out self, c: Bool, d: Bool):
     return R()`, refused as `expr.Call`).
-  - Build a store's call-result operand (`lower_call_argument`, the
-    `$call_result_tmp_r` slot), a raising call's error region
+  - Build a call result's call-result operand (`lower_call_argument`,
+    the `$call_result_tmp_r` slot; a constant's is built,
+    `Emitter::call_result_operand`), a raising call's error region
     (`error_region`), and a converting raise (`converted_error`, refused
     as `try.reraise_conversion`).
+  - Probe: an expression statement, `discard_result` over `expr_c`,
+    refused as `hir.eval` (2,803 corpus bodies in the R3279 census, every
+    one a call; `bare(a: Bool): a` is the one non-call shape).
+  - Probe: an operator operand a call's setup reads in place or by
+    address, or a transfer (`lower_operator_operand`'s
+    `lower_borrowed_read_argument` and `temporary_operand`), refused as
+    `operator.setup_operand`.
+  - Probe: an `@implicit` conversion, `construct_value`'s constructor
+    call (`var s: String = "a"`), refused as `expr.implicit.Construct`
+    (126 corpus bodies).
   - Also the `ref` declaration of a call's reference result
     (`ref.reference_result`), the forwarded handle of a `ref` of such a
     binding (`ref.forwarded_handle`), a write through one
@@ -1322,9 +1323,6 @@ into two tracks so each loop run lands in a day.
     unreachable before a call's reference result exists.
   - Probe: `ref e = t[0]` over `t: Tuple[Bool, Bool]`, a
     `__getitem_param__` reference result (`ref.reference_result`).
-  - Probe: `self.b = False` in an initializer, whose constant
-    `lower_call_argument` holds in a `$call_result_tmp_r` slot
-    (`result_storage`), refused as `store.call_result_operand`.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3280 (W4.5).
   - Model: Fable, Planned.
@@ -1368,6 +1366,16 @@ ops. The `waist` track's intro holds the stage's rules.
   - Probe: the wrapper of a trait default a struct inherits, whose body
     forwards to the trait's member (`U.name` of `tests/emit_test.rs`'s
     `MEMBERS`, refused as `expr.MethodCall`).
+  - Probe: an operator a struct's dunder answers (`a + b` and `-1`,
+    `ordinary_method_call` and `reflected_operator_call`), refused as
+    `operator.dunder` (1,405 corpus bodies in the R3279 census); a
+    membership test (`contains_call`, `operator.contains`); and a chained
+    comparison (`compare_chain`, `operator.compare_chain`, 7).
+  - Probe: a truthiness test's `__bool__` call (`if s:` over a
+    `String`, `truthiness_test`), refused as `truthy.bool_call` (17), and
+    an `and`/`or` whose result is its left operand's own value, held for
+    its `__bool__` and converted in its arm (`hold_tested_operand`,
+    `convert_tested`), refused as `andor.value_result` (4).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3281 (W4.6).
   - Model: Fable, Planned.
@@ -1579,6 +1587,10 @@ and `waist-w4b`. The `waist` track's intro holds the stage's rules.
   - `emit_unit` refuses these units as `frame.synthesized` and
     `frame.thunk`, and `unit_bodies` (`crates/mojito-emit/src/emitter.rs`)
     must list them.
+  - Probe: a `comptime` value binding of anything but a `Bool` literal
+    (`comptime k = n`), whose later reads are the value
+    `ComptimeThunks::bind_value` records, refused as `comptime.value`
+    (117 corpus bodies in the R3279 census).
   - Done when the heavy sweep (`tests/heavy/emit.rs`) emits them as they
     lower.
   - Depends on R3284 (nested functions), R3391 (member frames).

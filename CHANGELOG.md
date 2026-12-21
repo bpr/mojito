@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds literals and parameter
+  constants, each typed where it is built, a literal's materialization at
+  the type its binding, write, `return`, or field store takes, built-in
+  prefix and infix operators, `and` and `or` of a `Bool` result, a
+  scalar's truthiness test, and conditional expressions, a result that is
+  not register-passable moved into a typed result slot. A constant a
+  store or an operator takes is held in its call-result slot, as the
+  lowering holds it. Over the corpus 4,285 bodies now emit as they lower,
+  none differing (R3279).
+
 - The emitter (`mojito-emit`) now builds places: `ref` declarations over a
   name or a field place, with the loan each establishes, reads and writes
   through a `ref` binding, stores into field places, reference results,
