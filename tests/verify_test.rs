@@ -3224,6 +3224,7 @@ fn try_region(body: MirBlock, handler: Option<MirBlock>) -> MirInstr {
         )],
         else_args: Vec::new(),
         orelse: None,
+        finally: None,
     }
 }
 

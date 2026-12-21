@@ -2084,6 +2084,7 @@ impl RegionWalk<'_> {
                 handlers,
                 else_args,
                 orelse,
+                finally,
             } => {
                 use mojito::mir::{ErrorSlot, MirTerm};
                 self.typed("try", results);
@@ -2128,6 +2129,10 @@ impl RegionWalk<'_> {
                     .chain(orelse.as_deref())
                 {
                     self.region(RegionScope::TryPart(results.clone()), region);
+                }
+                if let Some(finally) = finally {
+                    self.add("try: finally".to_string());
+                    self.region(RegionScope::TryPart(Vec::new()), finally);
                 }
             }
             _ => {}

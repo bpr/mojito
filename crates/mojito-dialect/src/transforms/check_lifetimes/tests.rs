@@ -148,6 +148,7 @@ fn try_op(body: MirBlock, handler: MirBlock) -> MirInstr {
         }],
         else_args: Vec::new(),
         orelse: None,
+        finally: None,
     }
 }
 

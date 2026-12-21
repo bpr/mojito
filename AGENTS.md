@@ -128,6 +128,7 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    ```text
    source -> lex -> parse -> link -> prepare -> comptime elaboration
           -> one check (CheckedProgram) -> HIR region tree -> MIR -> kgen.generator ops
+          -> lower-semantic-cf (each `finally` copied)
           -> check-lifetimes (ownership/liveness, drop elaboration) -> lower-lit
           -> pre-elaboration passes -> elaborator (native::elaborate): kgen.func ops
           -> placement for the VM -> post-elaboration passes (finish_concrete) -> VM

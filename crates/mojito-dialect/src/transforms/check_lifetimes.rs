@@ -404,8 +404,12 @@ impl LifetimeCheck {
     }
 }
 
-/// Check `program`'s ownership, upstream's `CheckLifetimes` check, over
-/// the module the parametric import makes of it: [`check_module`].
+/// Check `program`'s ownership, upstream's `CheckLifetimes` check
+/// ([`check_module`]), over the module the parametric import makes of it.
+///
+/// `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]) first
+/// copies each `finally`, as upstream's `buildCheckLITPipeline` runs
+/// `LowerSemanticCF` ahead of the check.
 ///
 /// # Errors
 ///
@@ -426,6 +430,10 @@ pub fn check_program(program: &MirProgram) -> std::result::Result<(), OwnershipE
         crate::import::import_parametric_program(ctx, program, &|_| None)
             .map_err(|error| refused(ctx, error))?
     };
+    {
+        let _lower = mojito_common::timing::span("lower-semantic-cf");
+        crate::transforms::lower_semantic_cf::lower_semantic_cf(ctx, module);
+    }
     check_module(ctx, module, &program.declarations)
         .unwrap_or_else(|error| Err(refused(ctx, error)))
 }

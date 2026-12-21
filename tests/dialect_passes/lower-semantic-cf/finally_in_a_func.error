@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+a `kgen.func`'s `lit.try`'s finally region is one `hlcf.unreachable` block

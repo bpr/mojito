@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A `try`'s `finally` is now copied by the dialects' `lower-semantic-cf`,
+  upstream's `LowerSemanticCF` `lowerTryFinally`, at the head of the
+  pipeline before `check-lifetimes`, instead of by MIR's lowering: MIR's
+  `try` keeps the `finally` as `lit.try`'s region (MIR text 1.291,
+  `finalbody`; package format 360), and a replaced `return`'s value is
+  left to `check-lifetimes`, as upstream leaves it. A `finally: pass`
+  beside no `else` no longer fails at the import (R3392).
+
 - The emitter (`mojito-emit`) now frames a struct's methods and
   initializers, trait defaults, and the wrappers of them a struct
   inherits, besides top-level `def`s: the receiver, the owner's

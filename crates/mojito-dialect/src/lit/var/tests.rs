@@ -261,6 +261,7 @@ pub fn catching_into_a_slot() -> MirProgram {
         }],
         else_args: Vec::new(),
         orelse: None,
+        finally: None,
     };
     with_raising_callee(Ty::error(), vec![int, try_op])
 }

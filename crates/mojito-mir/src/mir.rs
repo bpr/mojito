@@ -185,8 +185,7 @@ mod source_locations;
 pub use source_locations::resolve_source_locations;
 mod symbols;
 pub use symbols::{SymbolTable, function_uses, replace_symbol_uses};
-mod try_finally;
-use try_finally::TryParts;
+mod try_handlers;
 mod type_construction;
 pub use type_construction::{
     ConstructionTypes, RegisterTable, TypeConstructionError, construct_initializer,

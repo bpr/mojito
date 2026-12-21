@@ -1828,6 +1828,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
             handlers,
             else_args,
             orelse,
+            finally,
         } => {
             let first = handlers.first();
             let mut fields = vec![
@@ -1864,6 +1865,9 @@ fn instruction_value(instruction: &MirInstr) -> String {
             }
             fields.push(("else_arguments", regs(else_args)));
             fields.push(("orelse", option(orelse.as_deref().map(region_value))));
+            if let Some(finally) = finally {
+                fields.push(("finalbody", option(Some(region_value(finally)))));
+            }
             record(tag, &fields)
         }
         MirInstr::If {

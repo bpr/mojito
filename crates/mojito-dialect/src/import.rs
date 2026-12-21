@@ -1615,6 +1615,7 @@ fn import_instruction<'a>(
             handlers,
             else_args,
             orelse,
+            finally,
         } => {
             let slots: Vec<PayloadErrorSlot> = handlers
                 .iter()
@@ -1654,10 +1655,14 @@ fn import_instruction<'a>(
                     pass_on.insert_at_back(block, ctx);
                 }
             }
-            let finally = BasicBlock::new(ctx, None, Vec::new());
-            finally.insert_at_back(op.deref(ctx).get_region(FINALLY_REGION), ctx);
-            let unreachable = terminator_op::<UnreachableOp>(ctx, Vec::new());
-            unreachable.insert_at_back(finally, ctx);
+            if let Some(finally) = finally {
+                import_region(ctx, body, op, FINALLY_REGION, &[], finally)?;
+            } else {
+                let block = BasicBlock::new(ctx, None, Vec::new());
+                block.insert_at_back(op.deref(ctx).get_region(FINALLY_REGION), ctx);
+                let unreachable = terminator_op::<UnreachableOp>(ctx, Vec::new());
+                unreachable.insert_at_back(block, ctx);
+            }
             for (index, handler) in handlers.iter().enumerate() {
                 let region = FIRST_HANDLER_REGION + index;
                 import_region(ctx, body, op, region, &handler.args, &handler.block)?;

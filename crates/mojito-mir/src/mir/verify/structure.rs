@@ -1,5 +1,7 @@
 //! Structured control flow: the regions of `if`, `loop`, `comptime if`,
 //! `comptime for`, `match`, and `try`, and the terminators that end them.
+//! A `try`'s `finally` ends as its other parts do, in `try.yield`, an
+//! exit, or `unreachable`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -21,6 +23,7 @@ pub(super) fn verify_regions(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &
             handlers,
             else_args,
             orelse,
+            finally,
         } => {
             if handlers.is_empty() {
                 errors.push(format!("{}: `try` has no handler", cx.prefix));
@@ -54,6 +57,17 @@ pub(super) fn verify_regions(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &
             {
                 let kind = RegionKind::TryPart(results.clone());
                 verify_region(cx, kind, protected, region, errors);
+            }
+            if let Some(finally) = finally {
+                if cx.function.is_lowered() {
+                    errors.push(format!(
+                        "{}: `try` of a lowered body holds a `finally`, which \
+                         `lower-semantic-cf` copies before `lower-lit` runs",
+                        cx.prefix
+                    ));
+                }
+                let kind = RegionKind::TryPart(Vec::new());
+                verify_region(cx, kind, protected, finally, errors);
             }
         }
         MirInstr::If {
@@ -1547,6 +1561,7 @@ mod tests {
                 }],
                 else_args: Vec::new(),
                 orelse: None,
+                finally: None,
             }])
         };
         assert!(
@@ -1593,6 +1608,7 @@ mod tests {
             }],
             else_args: vec![Reg(3)],
             orelse: Some(Box::new(one(Vec::new(), MirTerm::TryYield(vec![Reg(3)])))),
+            finally: None,
         }]);
         function.n_regs = 7;
         function.reg_types.extend([

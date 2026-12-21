@@ -1845,6 +1845,7 @@ fn nested_try_regions_reprint_without_region_source_marks() {
         handlers: vec![MirHandler::unreachable(None)],
         else_args: Vec::new(),
         orelse: None,
+        finally: None,
     };
     let outer_try = MirInstr::Try {
         label: TryLabel(0),
@@ -1860,6 +1861,7 @@ fn nested_try_regions_reprint_without_region_source_marks() {
         }],
         else_args: Vec::new(),
         orelse: Some(Box::new(region_block(MirTerm::TryYield(Vec::new())))),
+        finally: None,
     };
     let program = program_with(vec![(
         "regions".into(),
@@ -1921,6 +1923,7 @@ fn a_try_with_two_handlers_round_trips() {
         ],
         else_args: Vec::new(),
         orelse: None,
+        finally: None,
     };
     let program = program_with(vec![(
         "handlers".into(),
@@ -1945,6 +1948,50 @@ fn a_try_with_two_handlers_round_trips() {
     assert_eq!(handlers[1].args, vec![Reg(1)]);
 }
 
+/// A `try`'s `finally`, `lit.try`'s region before `lower-semantic-cf`,
+/// writes as `finalbody` from MIR 1.291 and reads back as written.
+#[test]
+fn a_try_with_a_finally_round_trips() {
+    let try_op = MirInstr::Try {
+        label: TryLabel(0),
+        results: Vec::new(),
+        body: Box::new(MirBlock {
+            instrs: Vec::new(),
+            term: MirTerm::TryYield(Vec::new()),
+        }),
+        handlers: vec![MirHandler::unreachable(Some(ErrorSlot::Var(0)))],
+        else_args: Vec::new(),
+        orelse: None,
+        finally: Some(Box::new(MirBlock {
+            instrs: vec![
+                MirInstr::Const {
+                    dest: Reg(0),
+                    k: Const::Int(1),
+                }
+                .into(),
+            ],
+            term: MirTerm::TryYield(Vec::new()),
+        })),
+    };
+    let program = program_with(vec![(
+        "finally".into(),
+        function_with(vec![Ty::int()], vec![try_op]),
+    )]);
+    let text = write::program(&program);
+    assert!(text.contains("finalbody: present(["), "{text}");
+    let parsed =
+        artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse canonical artifact");
+    assert_eq!(write::program(&parsed.program), text);
+    let MirInstr::Try { finally, .. } = &*parsed.program.functions[0].1.body.instrs[0] else {
+        panic!("the try reads");
+    };
+    assert!(
+        finally
+            .as_ref()
+            .is_some_and(|finally| finally.instrs.len() == 1)
+    );
+}
+
 /// MIR before 1.267 writes `handler: absent` for a `try` nothing raises
 /// to; it reads as upstream's `UnreachableOp` stub, keeping its slot.
 #[test]
@@ -1959,6 +2006,7 @@ fn an_absent_handler_reads_as_an_unreachable_stub() {
         handlers: vec![MirHandler::unreachable(Some(ErrorSlot::Var(0)))],
         else_args: Vec::new(),
         orelse: None,
+        finally: None,
     };
     let program = program_with(vec![(
         "stub".into(),
@@ -2107,7 +2155,7 @@ fn a_finally_and_cleanup_lists_older_than_1_92_are_rejected() {
     assert!(
         diagnostics(&finally)
             .iter()
-            .any(|message| message.contains("holds no `finally` since MIR 1.92"))
+            .any(|message| message.contains("older than MIR 1.291 holds no `finally`"))
     );
     let cleanup = artifact_with_instruction(
         "try { body: [bb0 { instructions: [], terminator: try.yield {} }], handler: absent, \
@@ -6467,6 +6515,7 @@ fn older_call_places_pair_with_their_calls_in_every_region() {
             }],
             else_args: Vec::new(),
             orelse: Some(boxed(13, MirTerm::TryYield(Vec::new()))),
+            finally: None,
         },
     ];
     instrs.extend(call(14));

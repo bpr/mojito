@@ -1106,6 +1106,7 @@ fn a_try_lowers_its_raise_to_the_handler() {
         }],
         else_args: Vec::new(),
         orelse: None,
+        finally: None,
     };
     let program = structured(
         vec![i1(), index()],

@@ -914,6 +914,7 @@ mod tests {
                         handlers: vec![MirHandler::unreachable(None)],
                         else_args: Vec::new(),
                         orelse: None,
+                        finally: None,
                     }
                     .into(),
                     MirInstr::ComptimeIf {

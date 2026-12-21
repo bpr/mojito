@@ -415,6 +415,16 @@ nearest `try` with a handler whose body holds it, what the older raise
 reached; it accepts `finalbody: absent` and an empty `cleanup`, and
 rejects a `finally` region, a non-empty `cleanup`, and `return.cleanup`.
 
+Minor version 291 gives a `try` its `finally` back, as `lit.try`'s
+`finally` region before upstream's `lowerTryFinally`: a `try` holding one
+writes `finalbody: present(<region>)` after `orelse`, and one holding none
+writes no `finalbody`. The dialects' `lower-semantic-cf` copies it before
+each exit of the other parts, at the head of every seam that imports the
+MIR lowering's bodies, so a body `lower-lit` lowered holds none, which the
+verifier checks (R3392). The reader still accepts an older minor, whose
+`try` holds no `finally`: it rejects a `finally` region there as minor 92
+does.
+
 Minor version 93 gives a `try` `lit.try`'s region values, which
 `mem-2-reg` carries a slot stored inside a `try` part through, as
 upstream's `Mem2Reg` does (R1264): a `try` carries `results`,
@@ -1677,6 +1687,13 @@ accessor once the argument fill has placed its operands
 `kgen.call`s of `__getitem__` and `__setitem__`, its compile-time index an
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
+
+Schema 1.291 gives a `try` its `finally` region back, `finalbody:
+present(<region>)`, written only when the `try` holds one: MIR lowering
+keeps it as `lit.try`'s `finally`, and the dialects' `lower-semantic-cf`,
+upstream's `lowerTryFinally`, copies it (see *Compatibility*, minor 291).
+The package format moves to `mojito-package 360`, since a package body
+holds the MIR lowering's `try` (R3392).
 
 Schema 1.290 removes the instruction `param_list.address`: the bundled
 `ParameterList.get_span` is upstream's body, which addresses the list's
@@ -3758,7 +3775,7 @@ field (schema 1.282). This table is exhaustive and freezes the variant mapping:
 | `Atomic` | `atomic { dest: option<%rD>, op: load\|store\|rmw.<op>\|cmpxchg\|cmpxchg.weak\|fence, reference: option<%rR>, operands: [%rA, …], ordering: <const>, failure_ordering: option<const>, syncscope: option<const> }` (schema 1.236): `std.atomic`'s atomic `pop` ops through an untracked `ref` to the element; the orderings are `#pop.atomic_ordering<…>` constants and the scope a `!kgen.string`, each a `param(...)` in a template; `dest` is absent exactly for a store and a fence (schema 1.280) |
 | `ExternalCall` | `external_call { dest: option<%rD>, symbol, args: [%rA, …] }` (schema 1.252): upstream's `pop.external_call`; `symbol` names a callee of the closed libc table, and `args` are its loaded operand values, within the callee's arity; `dest` is absent exactly for a `void` callee (schema 1.280); concrete verification checks each operand's type against the callee's C parameter and `dest`'s against its C result; the op may read and write any memory its pointer operands reach |
 | `CallLlvmIntrinsic` | `llvm.intrinsic { dest: option<%rD>, intrinsic, has_side_effect, args: [%rA, …], spread: option<N> }` (schema 1.121): upstream's `pop.call_llvm_intrinsic`; `intrinsic` is a `!kgen.string` constant and `has_side_effect` a `Bool` constant, each a `value(...)` or, in a template, a `param(...)`; `spread` names a heterogeneous collector operand the elaborator replaces by its elements; the call is pure when `has_side_effect` is `false`; `dest` is absent for a call with `_type=None` and is never typed `None` (schema 1.280) |
-| `Try` | `try { label: tryN, error: option<$vN>, results: [%rN...], body, handler_arguments: [%rN...], handler, extra_handlers?: [handler { error, arguments, region }...], else_arguments: [%rN...], orelse }` — `lit.try` after `lowerTryFinally`: `label` names it for the raises in its body (schema 1.92; before, a `try` named nothing and held `finalbody` and `cleanup`, see *Compatibility*); `error`, `handler_arguments`, and `handler` are handler 0's, and each `extra_handlers` record one more handler's, `lit.try`'s `exceptRegions` (schema 1.267; before, one optional handler); a handler's `error` is its error slot, the `__try_error__` declaration, which each raise entering it stores into and it reads (schema 1.107; before, the handler record's `error_var` bound the error); `results` are the op's, a handler's arguments are defined by every raise entering it, and `else_arguments` are the `else`'s, which the body's `try.yield` defines (schema 1.93) |
+| `Try` | `try { label: tryN, error: option<$vN>, results: [%rN...], body, handler_arguments: [%rN...], handler, extra_handlers?: [handler { error, arguments, region }...], else_arguments: [%rN...], orelse, finalbody?: present(region) }` — `lit.try`: `finalbody`, written only when present, is its `finally` region, which the dialects' `lower-semantic-cf` copies before each exit of the other parts (schema 1.291); `label` names it for the raises in its body (schema 1.92; before, a `try` named nothing and held `finalbody` and `cleanup`, see *Compatibility*); `error`, `handler_arguments`, and `handler` are handler 0's, and each `extra_handlers` record one more handler's, `lit.try`'s `exceptRegions` (schema 1.267; before, one optional handler); a handler's `error` is its error slot, the `__try_error__` declaration, which each raise entering it stores into and it reads (schema 1.107; before, the handler record's `error_var` bound the error); `results` are the op's, a handler's arguments are defined by every raise entering it, and `else_arguments` are the `else`'s, which the body's `try.yield` defines (schema 1.93) |
 | `DeclareVar` | `var.declare` (schema 1.50: a `var x: T` slot's declaration point; no def, no use, a no-op on both backends, counted as a def site by region locality; unlike the lifetime markers it survives `lower-lit`, as upstream lowers `lit.var.decl` to an allocation) |
 | `Drop` / `DropVar` / `DropPlace` | `drop.reg { reg }` / `drop.var { var }` / `drop.place { place }` — each carries `destructor: "<symbol>"` after its operand when it names the `__deinit__` it runs on the whole value, as upstream's destructor insertion names the `__del__` at each death: the template member in a parametric body, its instance in concrete MIR; the writer omits the field when the drop names none, the reader takes an absent field as none, and the verifier reports a drop naming an undeclared function or other than the destructor its struct's member table records (schema 1.67) |
 | `ConsumeVar` | `consume.var` (a `deinit` parameter's or pack's end before the exit, upstream's exit `mark_destroyed`, which `lower-lit` erases with the lifetime markers, so drop-elaborated and concrete MIR hold none; schema 1.98 withdraws `consume.place`, as a `deinit`-receiver `call.method` consumes its receiver itself) |

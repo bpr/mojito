@@ -2076,9 +2076,11 @@ impl<'a> Flatten<'a> {
     /// `finally` lower in the enclosing context. A handler's slot has the
     /// type the check gave the clause (`error_ty`), as
     /// `finalizeErrorSlots` types it before each raise site converts into
-    /// it. A `finally` is copied before each exit of the parts
-    /// ([`Self::lower_try_finally`]), after a raising body without an
-    /// `except` gets the handler that re-raises its error, whose type the
+    /// it. The `finally` stays `lit.try`'s region, which the dialects'
+    /// `lower-semantic-cf` copies before each exit of the parts, as
+    /// upstream's `IREmitter` leaves it to `LowerSemanticCF`; a raising
+    /// body without an `except` gets the handler that re-raises its error,
+    /// so that copy runs before the raise, whose type the
     /// check unified to `error_ty` in a raising context, converting it by
     /// `reraise_conversion` when it recorded one, and otherwise the first
     /// raise gives; a `try` nothing raises to and without an
@@ -2122,7 +2124,7 @@ impl<'a> Flatten<'a> {
             slots: slots.clone(),
             routes: routes.to_vec(),
         });
-        let mut body = Box::new(self.try_part(body));
+        let body = Box::new(self.try_part(body));
         self.raise_target = enclosing;
         for slot in &slots {
             self.var_types.entry(*slot).or_insert_with(Ty::error);
@@ -2131,8 +2133,8 @@ impl<'a> Flatten<'a> {
             .iter()
             .map(|except| self.try_part(&except.body))
             .collect();
-        let mut orelse = orelse.map(|part| Box::new(self.try_part(part)));
-        let finalbody = finalbody.map(|finalbody| self.try_part(finalbody));
+        let orelse = orelse.map(|part| Box::new(self.try_part(part)));
+        let finally = finalbody.map(|finalbody| Box::new(self.try_part(finalbody)));
         let mut handlers: Vec<MirHandler> = slots
             .iter()
             .zip(blocks)
@@ -2144,7 +2146,7 @@ impl<'a> Flatten<'a> {
             .collect();
         if handlers.is_empty() {
             let slot = Some(ErrorSlot::Var(slots[0]));
-            handlers.push(if finalbody.is_some() && raises_to(&body, label) {
+            handlers.push(if finally.is_some() && raises_to(&body, label) {
                 MirHandler {
                     error: slot,
                     args: Vec::new(),
@@ -2154,23 +2156,6 @@ impl<'a> Flatten<'a> {
                 MirHandler::unreachable(slot)
             });
         }
-        if let Some(finalbody) = finalbody {
-            let orelse = orelse.get_or_insert_with(|| {
-                Box::new(MirBlock {
-                    instrs: Vec::new(),
-                    term: MirTerm::TryYield(Vec::new()),
-                })
-            });
-            self.lower_try_finally(
-                label,
-                &finalbody,
-                TryParts {
-                    body: &mut body,
-                    handlers: &mut handlers,
-                    orelse,
-                },
-            );
-        }
         self.emit(MirInstr::Try {
             label,
             results: Vec::new(),
@@ -2178,6 +2163,7 @@ impl<'a> Flatten<'a> {
             handlers,
             else_args: Vec::new(),
             orelse,
+            finally,
         });
     }
 

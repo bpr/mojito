@@ -172,6 +172,7 @@ fn try_op(label: u32, results: &[u32], body: MirBlock, handlers: Vec<MirHandler>
         handlers,
         else_args: Vec::new(),
         orelse: None,
+        finally: None,
     }
 }
 
@@ -931,8 +932,7 @@ fn malformed_region_shapes_are_refused() {
     );
 
     // An `hlcf.unreachable` ends a generator, an `error_return` takes no
-    // operand, and a `lit.try`'s finally region holds only
-    // `hlcf.unreachable`.
+    // operand, and a `lit.try`'s finally region is one block.
     let mut ctx = Context::new();
     let module = built(&mut ctx, MirTerm::Unreachable, false);
     verify_operation(module.get_operation(), &ctx).unwrap();
@@ -981,7 +981,19 @@ fn malformed_region_shapes_are_refused() {
     new_op::<crate::lit::ops::TryYieldOp>(&mut ctx, Vec::new(), Vec::new(), 0)
         .get_operation()
         .insert_at_back(finally, &ctx);
-    assert!(message(&ctx, module).contains("finally region is one `hlcf.unreachable` block"));
+    // A generator's `lit.try` holds its `finally` until
+    // `lower-semantic-cf`, in one block, as every region of the op is.
+    verify_operation(module.get_operation(), &ctx).unwrap();
+    let extra = BasicBlock::new(&mut ctx, None, Vec::new());
+    new_op::<crate::lit::ops::TryYieldOp>(&mut ctx, Vec::new(), Vec::new(), 0)
+        .get_operation()
+        .insert_at_back(extra, &ctx);
+    extra.insert_at_back(tried.deref(&ctx).get_region(FINALLY_REGION), &ctx);
+    let found = message(&ctx, module);
+    assert!(
+        found.contains("must only have regions with single block"),
+        "{found}"
+    );
 }
 
 /// An `hlcf.unreachable` ends a region of a control-flow op or a

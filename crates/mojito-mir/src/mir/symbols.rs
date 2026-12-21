@@ -298,6 +298,7 @@ mod tests {
             }],
             else_args: Vec::new(),
             orelse: None,
+            finally: None,
         }]);
         function.n_regs = 1;
         assert_eq!(function_uses(&mut table, &function), vec!["Box"]);

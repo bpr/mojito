@@ -1,6 +1,9 @@
-//! The passes over the concrete program's `kgen.func` ops, upstream's
-//! `Mojo/lib/Transforms` and the MLIR passes its pipelines name, as Pliron
-//! passes on its `builtin.module`.
+//! The passes over the dialects: upstream's `Mojo/lib/Transforms`, its
+//! `LowerSemanticCF`, and the MLIR passes its pipelines name.
+//!
+//! Each is a Pliron pass on its `builtin.module`, over the
+//! `kgen.generator` ops before elaboration, the concrete program's
+//! `kgen.func` ops after it, or both.
 //!
 //! Each is registered under its name ([`pass_named`]), which `mojito opt
 //! --pass` and the golden cases under `tests/dialect_passes`
@@ -35,6 +38,7 @@ pub mod lower_arg_conventions;
 pub mod lower_lit;
 pub mod lower_lit_ops;
 pub mod lower_lit_types;
+pub mod lower_semantic_cf;
 pub mod mem_2_reg;
 pub mod method_calls;
 pub mod pack_spreads;
@@ -75,6 +79,7 @@ use eliminate_duplicate_functions::EliminateDuplicateFunctionsPass;
 use hoist_trivial_invariants::HoistTrivialInvariantsPass;
 use inline_parametric::InlineParametricPass;
 use lower_arg_conventions::LowerArgConventionsPass;
+use lower_semantic_cf::LowerSemanticCfPass;
 use mem_2_reg::Mem2RegPass;
 use remove_unused_params::RemoveUnusedParamsPass;
 use sccp::SccpPass;
@@ -225,6 +230,12 @@ const REGISTERED: &[RegisteredPass] = &[
         build: |_| Box::new(on_each_function(LowerArgConventionsPass)),
         generators: false,
         concrete: true,
+    },
+    RegisteredPass {
+        name: lower_semantic_cf::PASS_NAME,
+        build: |_| Box::new(LowerSemanticCfPass),
+        generators: true,
+        concrete: false,
     },
     RegisteredPass {
         name: mem_2_reg::PASS_NAME,

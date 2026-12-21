@@ -996,6 +996,7 @@ impl<'a> Flatten<'a> {
             handlers: vec![handler],
             else_args: Vec::new(),
             orelse: None,
+            finally: None,
         });
     }
 

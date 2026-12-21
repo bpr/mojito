@@ -1231,7 +1231,14 @@ impl Decoder {
                         None => None,
                     }
                 };
-                self.no_finally(fields)?;
+                self.no_legacy_finally(fields)?;
+                let finally = match self.field(fields, "finalbody") {
+                    Ok(field) => match self.option_value(Some(field)) {
+                        Some(region) => Some(Box::new(self.region(region)?)),
+                        None => None,
+                    },
+                    Err(()) => None,
+                };
                 let label = if let Ok(label) = self.field(fields, "label") {
                     self.try_label(label)?
                 } else {
@@ -1245,6 +1252,7 @@ impl Decoder {
                     handlers,
                     else_args: self.added_regs(fields, "else_arguments"),
                     orelse,
+                    finally,
                 })
             }
             "if" => Some(MirInstr::If {
@@ -1663,20 +1671,13 @@ impl Decoder {
         u32::try_from(id).ok().map(TryLabel)
     }
 
-    /// Reject the `finally` region and raise-edge cleanup list a `try`
-    /// older than MIR 1.92 carries, unless absent and empty: MIR lowering
-    /// now copies each `finally` before the exits that cross it (R884).
-    fn no_finally(&mut self, fields: &[Field]) -> Option<()> {
-        if let Ok(finalbody) = self.field(fields, "finalbody")
-            && self.option_value(Some(finalbody)).is_some()
-        {
-            self.error(
-                finalbody.span,
-                "a `try` holds no `finally` since MIR 1.92: MIR lowering copies it before \
-                 each exit that crosses it (R884)",
-            );
-            return None;
-        }
+    /// Reject what a `try` may no longer carry: a non-empty raise-edge
+    /// `cleanup` list, and a `finally` region at a minor older than 1.291,
+    /// whose `try` holds none, MIR lowering having copied it (R884); such
+    /// a `try` may spell `finalbody: absent`. From 1.291 a `try` holding a
+    /// `finally` writes it as `finalbody: present(region)`: `lit.try`'s
+    /// region before the dialects' `lower-semantic-cf` copies it.
+    fn no_legacy_finally(&mut self, fields: &[Field]) -> Option<()> {
         if let Ok(cleanup) = self.field(fields, "cleanup")
             && !self.list(cleanup).is_ok_and(<[Value]>::is_empty)
         {
@@ -1684,6 +1685,17 @@ impl Decoder {
                 cleanup.span,
                 "a `try` lists no raise-edge cleanup since MIR 1.92: each raise destroys \
                  what it holds before it leaves (R884)",
+            );
+            return None;
+        }
+        if self.minor < 291
+            && let Ok(finalbody) = self.field(fields, "finalbody")
+            && self.option_value(Some(finalbody)).is_some()
+        {
+            self.error(
+                finalbody.span,
+                "a `try` older than MIR 1.291 holds no `finally`: MIR lowering copied it \
+                 before each exit that crosses it (R884)",
             );
             return None;
         }

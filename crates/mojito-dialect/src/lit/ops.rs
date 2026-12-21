@@ -4,11 +4,13 @@
 //! `lit.error_return`.
 //!
 //! `lit.try`'s regions are upstream's, in its storage order: 0 `try`, 1
-//! `else`, 2 `finally`, then one `except` region per handler. After
-//! `LowerSemanticCF` the `finally` region is one `hlcf.unreachable` block,
-//! and the parser always builds an `else`; a MIR `try` without one crosses
-//! with upstream's stub, which passes its arguments through
-//! ([`crate::import`]).
+//! `else`, 2 `finally`, then one `except` region per handler. A
+//! `kgen.generator`'s `lit.try` holds its `finally` until
+//! `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]) copies it
+//! before each exit of the other parts and leaves one `hlcf.unreachable`
+//! block, which is all a `kgen.func`'s holds. The parser always builds an
+//! `else`; a MIR `try` without one crosses with upstream's stub, which
+//! passes its arguments through ([`crate::import`]).
 
 use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::{
@@ -34,8 +36,10 @@ use crate::hlcf::interfaces::{
     ControlFlowNode, ControlFlowTarget, ControlFlowTerminator, ReturnLikeInterface,
     region_arguments, region_index_holding,
 };
-use crate::hlcf::ops::{enclosing_function, is_unreachable_block, label, new_op, set_label};
-use crate::kgen::ops::{FunctionLikeInterface, Signature, signature_func};
+use crate::hlcf::ops::{
+    UnreachableOp, enclosing_function, is_unreachable_block, label, new_op, set_label,
+};
+use crate::kgen::ops::{FuncOp, FunctionLikeInterface, Signature, signature_func};
 use crate::mojito::{ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, TryErrorSlotsAttr};
 
 pliron::dict_key!(
@@ -123,6 +127,32 @@ impl TryOp {
                 && only.deref(ctx).operands().collect::<Vec<_>>() == arguments)
     }
 
+    /// Whether the `finally` region holds a `finally`, upstream's
+    /// `hasFinally`: its block is not one opening with `hlcf.unreachable`,
+    /// which stands for none.
+    pub fn has_finally(&self, ctx: &Context) -> bool {
+        let region = self.get_operation().deref(ctx).get_region(FINALLY_REGION);
+        region.deref(ctx).get_head().is_some_and(|block| {
+            block
+                .deref(ctx)
+                .get_head()
+                .is_none_or(|first| !Operation::is_op::<UnreachableOp>(first, ctx))
+        })
+    }
+
+    /// Whether the `finally` is absent or one `lit.try_yield`, upstream's
+    /// `hasTrivialFinally`: nothing to copy before an exit.
+    pub fn has_trivial_finally(&self, ctx: &Context) -> bool {
+        if !self.has_finally(ctx) {
+            return true;
+        }
+        let region = self.get_operation().deref(ctx).get_region(FINALLY_REGION);
+        region.deref(ctx).get_head().is_some_and(|block| {
+            let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
+            matches!(ops.as_slice(), [only] if Operation::is_op::<TryYieldOp>(*only, ctx))
+        })
+    }
+
     /// Each handler's error slot.
     pub fn error_slots(&self, ctx: &Context) -> Option<TryErrorSlotsAttr> {
         self.get_operation()
@@ -149,10 +179,12 @@ impl Verify for TryOp {
                 "`lit.try` requires at least one except region"
             );
         }
-        if !is_unreachable_block(ctx, self.get_operation(), FINALLY_REGION) {
+        let in_func = enclosing_function(ctx, self.get_operation())
+            .is_some_and(|function| Operation::is_op::<FuncOp>(function, ctx));
+        if in_func && !is_unreachable_block(ctx, self.get_operation(), FINALLY_REGION) {
             return verify_err!(
                 self.loc(ctx),
-                "`lit.try`'s finally region is one `hlcf.unreachable` block"
+                "a `kgen.func`'s `lit.try`'s finally region is one `hlcf.unreachable` block"
             );
         }
         let label = label(ctx, self.get_operation());

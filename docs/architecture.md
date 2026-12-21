@@ -140,6 +140,7 @@ Vec<Stmt>
   -> check
   -> HIR region tree
   -> MIR
+  -> lower-semantic-cf (on the imported generators: each `finally` copied)
   -> ownership / borrow / liveness analysis
   -> drop elaboration
   -> lower-memory
@@ -5657,9 +5658,10 @@ for i in range(10):
 ```
 
 The `break` targets a loop outside the `try` region. A seeded try-region CFG
-lowers it to `Terminator::Break(label)` naming that loop, and MIR lowering
-copies the `finally` before it (`try_finally.rs`, as upstream's
-`lowerTryFinally` pastes it). The VM's region cursor resolves the `break`
+lowers it to `Terminator::Break(label)` naming that loop, and the dialects'
+`lower-semantic-cf` copies the `finally` before it
+(`transforms/lower_semantic_cf.rs`, as upstream's `lowerTryFinally` pastes
+it). The VM's region cursor resolves the `break`
 to that loop: a `try` part is a level of the same cursor, so the `break`
 unwinds every level inside the loop, `try` parts included, wherever the
 loop sits. Pliron resolves it by
@@ -5921,35 +5923,39 @@ edge slot, keeping a call with no edge, so the body's
 raises write it and break the wrapper loop with the flag, whose results
 carry it, a raise naming a `try` of the callee staying.
 
-A `try` holds no `finally`: at the end of `Flatten::emit_try`, MIR lowering
-copies the lowered `finally` before every terminator of the body, handler,
-and `else` that leaves the `try`, and at the handler's and the `else`'s own
-`try.yield` (`mir/try_finally.rs`, `Flatten::lower_try_finally`, after
-upstream's `lowerTryFinally`). A terminator leaves the `try` when it is a
-`return`, a raise naming no `try` entered on the way down (the `try`
-itself counts in its body), or a region exit naming no op entered on the
-way down. Nested `try`s are emitted while their parent's parts lower, so
-their copies stand first, as upstream's post-order walk pastes them. Each
-copy but the first renumbers the registers it defines
-(`mir::{defined_registers, for_each_register}`), as `IRMapping` clones and
-upstream mangles every clone's names but the first's; slots stay shared,
-copies lying on disjoint paths. A copy goes before a `return`'s trailing
-`lifetime.keep_alive` run, so a loop's element outlives it. A `finally`
-ending in its own exit replaces the exit it is copied before, the replaced
-`return`'s owned value bound to a hidden `$call_result_tmp_r` slot
-(`Flatten::discard_binding`) so it dies at its definition, as upstream's
-`CheckLifetimes` destroys it. A raising body without an `except` gets the
+MIR lowering emits a `try` with its `finally` region, as upstream's
+`IREmitter` builds `lit.try` (`Flatten::emit_try`), and the import carries
+it into `lit.try`'s `finally` region. The dialects' `lower-semantic-cf`
+(`transforms/lower_semantic_cf.rs`), upstream's `lowerTryFinally`, then
+copies it, at the head of upstream's `buildCheckLITPipeline`: wherever a
+compile imports the MIR lowering's bodies before `check-lifetimes`
+(`check_lifetimes::check_program`, `pre_elaboration::lower_lit_pipeline`,
+`lower_lit_artifact`, and `mojito opt`'s artifact passes). It lowers each
+`lit.try` after those it holds, so an inner `finally` stands first, and
+copies the `finally` before every terminator of the body, handlers, and
+`else` whose parent node is a proper ancestor of the op, then before the
+handlers' and the `else`'s own `lit.try_yield`; a `try` without an `else`
+has upstream's stub, so the copy lands there. Each copy but the first
+names its values after fresh registers past the function's last, as
+`IRMapping` clones; slots stay shared, copies lying on disjoint paths. A
+copy goes before a `return`'s trailing `lit.ownership_use` run, so a
+loop's element outlives it (R828). A `finally` ending in its own exit
+replaces the exit it is copied before; the replaced `return`'s value is
+left unbound, and `check-lifetimes` destroys it at its definition, as
+upstream's `CheckLifetimes` does. A trivial `finally` is copied nowhere,
+and every `finally` region ends as one `hlcf.unreachable` block, which is
+all a `kgen.func`'s may hold. A raising body without an `except` gets the
 handler upstream's parser synthesizes in a raising context
-(`Flatten::reraising_handler`): it moves the error out of the `try`'s
-slot into the nearest error slot outside it, the enclosing `try`'s
-handler's its type routes to or the function's, converted first when the
-check recorded a conversion, and raises it there, the `finally` copied before that raise,
-and a `finally` ending in its own exit leaves the error in that slot,
-where it dies as a variable; an absent `else` becomes one holding only `try.yield`, as the
-parser stubs it. So every exit is an ordinary terminator preceded by real
-instructions, and drop elaboration needs no side channel: each death has
-an instruction to follow or a region entry to lead. HIR keeps the
-`finally` region, as LIT does until `LowerSemanticCF`.
+(`Flatten::reraising_handler`, `mir/try_handlers.rs`): it moves the error
+out of the `try`'s slot into the nearest error slot outside it, the
+enclosing `try`'s handler's its type routes to or the function's,
+converted first when the check recorded a conversion, and raises it
+there, so the `finally` is copied before that raise, and a `finally`
+ending in its own exit leaves the error in that slot, where it dies as a
+variable. So once `lower-semantic-cf` has run every exit is an ordinary
+terminator preceded by real ops, and drop elaboration needs no side
+channel: each death has an op to follow or a region entry to lead. HIR
+keeps the `finally` region too.
 
 The VM binds a by-address parameter to its caller's storage's address
 (`Binding::Address`), so a callee's writes land in that storage whether it
@@ -7038,7 +7044,7 @@ Those regions share the enclosing function's register and variable spaces:
 each block's instructions address the same `regs` and `vars` vectors as the
 outer function frame.
 
-The structure is upstream's `lit.try` once `lowerTryFinally` has run:
+The structure is upstream's `lit.try`:
 
 - body runs first
 - `handlers` are `lit.try`'s variadic `exceptRegions`, of which the
@@ -7050,8 +7056,9 @@ The structure is upstream's `lit.try` once `lowerTryFinally` has run:
   region upstream's `parseTryStmt` gives a `try`/`finally`; MIR lowering
   emits one handler per `try` today
 - `else` runs only when the body completes normally
-- a source `finally` has no region: MIR lowering copied it before each
-  exit of the parts (*Stage 5*)
+- `finally` is `lit.try`'s `finally` region, which the dialects'
+  `lower-semantic-cf` copies before each exit of the other parts; a body
+  `lower-lit` lowered holds none
 - `return`, `break`, `continue`, and a raise naming an enclosing `try`
   leave the region as non-normal flows
 - its values (MIR text 1.93) are `lit.try`'s, which only `mem-2-reg`

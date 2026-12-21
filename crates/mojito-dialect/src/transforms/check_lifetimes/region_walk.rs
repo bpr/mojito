@@ -574,13 +574,22 @@ impl<S: ForwardScan> Walk<'_, S> {
     /// normal completion, and each handler from the states the raises
     /// entering it carry. The live-out is the join of the handlers' and the
     /// `else`'s fall-offs; a `try` without an `else` has upstream's stub,
-    /// which passes the body's on.
+    /// which passes the body's on. A `try` still holding its `finally` is
+    /// refused: `lower-semantic-cf` copies it first, as upstream's
+    /// `LowerSemanticCF` runs ahead of `CheckLifetimes`.
     fn try_op<O: ForwardObserver<S::State>>(
         &mut self,
         entry: S::State,
         op: Ptr<Operation>,
         mut observer: Option<&mut O>,
     ) -> Result<Flow<S::State>, OwnershipError> {
+        if Operation::get_op::<TryOp>(op, self.ctx).is_some_and(|op| op.has_finally(self.ctx)) {
+            return Err(OwnershipError::InvalidInput(
+                "a `lit.try` still holds its `finally`, which `lower-semantic-cf` copies \
+                 before `check-lifetimes` runs"
+                    .to_string(),
+            ));
+        }
         let scan = self.scan;
         let (body_flow, caught) = self.framed(entry, op, TRY_REGION, observer.as_deref_mut())?;
         let mut flow = Flow {

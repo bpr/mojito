@@ -420,7 +420,7 @@ MIR form.
 | `mojito.pointer_convert` | `kgen.struct.create` or `kgen.struct.extract` of `Pointer`'s one field; after `LowerLIT` a reference is its pointer | `pointer.convert` other than a reference to its own pointer: `lower_expr/expr_call.rs::pointer_convert`, `address_op.rs::address_expr`, `mlir_op.rs`, `lower_stmt.rs`, `lower-memory` (`spill_to_allocation`, `untracked_reference`, `pointer_in`, `retype`), and the elaborator's `mono/rebind.rs`. `Pointer` to `!kgen.pointer` 21,076 in 1,531, back 19,695 in 1,477, `Pointer` to `!lit.ref` 27 in 15; `!kgen.pointer` to `!lit.ref` 116,793 in 2,094, a reference to another pointer 45 in 25. `std`: 1,822, 1,404, 16; 7,984, 42 | R3095 (the `Pointer` forms), R3096 (the `!lit.ref` forms) |
 | `mojito.field_get` | `kgen.struct.extract` of the lowered `!kgen.struct` at the field's index | `field.get` by name: `lower_expr/expr_access.rs::member_expr`, `expr_call.rs::field_invocation`, `scalar_truth.rs`, `by_type_drops.rs`, `lower_memory.rs`, `canonicalize.rs::hoist_wrapper_fields`. 141,803 in 2,093. `std`: 13,058 | R3096 |
 | `mojito.closure_make` | `kgen.param_constant` of the function's symbol | `closure.make`: `lower_expr/calls.rs::emit_nested_closure`, the elaborator's `specializer.rs::instantiate_nested_bodies`. 19 in 8, none capturing. `std`: 0 | R1947, after R1946 |
-| `mojito.var_declare` | `lit.var.decl` where it sits, which MIR's function-wide slot table cannot place | `var.declare`: `lower_stmt.rs` (`var x: T`), `try_finally.rs`. Before `lower-memory` only, no census | `lower-lit`'s memory phase on the dialects (`transforms::lower_lit_types`) places the allocation there when MIR's census does; W4 emits `lit.var.decl` at the declaration |
+| `mojito.var_declare` | `lit.var.decl` where it sits, which MIR's function-wide slot table cannot place | `var.declare`: `lower_stmt.rs` (`var x: T`), `try_handlers.rs`. Before `lower-memory` only, no census | `lower-lit`'s memory phase on the dialects (`transforms::lower_lit_types`) places the allocation there when MIR's census does; W4 emits `lit.var.decl` at the declaration |
 | `mojito.ref_project` | `kgen.struct.gep` of a tuple or pack element at a known or parameter index (`lit.ref.pack.get`), `pop.offset` of the element pointer at a run-time index, `pop.variant.bitcast` of a payload, `kgen.rebind` of a pointer, each on the lowered pointer | a place's `Proj::Index`, `Proj::Variant`, `Proj::Rebind` step. Before `lower-memory` only | `lower-lit`'s memory phase on the dialects (`transforms::lower_lit_types`) lowers each step as MIR's `place_address` does |
 | `mojito.storage_get` | `kgen.struct.extract` or `pop.variadic.get` of the storage | `index.get` with an intrinsic: `lower_expr/expr_access.rs`, `lower_stmt.rs`. Before `lower-memory` only | none in `lower-lit`: MIR's memory phase keeps it, and so does the dialects' copy |
 | `mojito_slots`, `mojito_var`, `mojito_var_use`, `mojito_var_store`, `mojito_place` (`SlotsAttr`, `VarAttr`, `VarUseAttr`, `VarStoreAttr`, `PlaceAttr`) | a `lit.var.decl`'s name; the conventions and ownership ops `CheckLifetimes` reads | every slot body before `lower-memory` | `lower-lit`'s memory phase on the dialects (`transforms::lower_lit_types`) retires them with the slots; `lower-lit`'s op phase on the dialects (`transforms::lower_lit_ops`) erases each marker carrying a `mojito_place` |
@@ -1409,8 +1409,10 @@ tree analysis (`hlcf::control_flow_tree`).
   crosses with upstream's stub `else`, a `lit.try_yield` of its own
   arguments, typed as the results; export reads that stub back as no
   `else`, and import refuses a MIR `else` that only passes its arguments
-  on, which the corpus never spells. The `finally` region is one
-  `hlcf.unreachable`, as after `LowerSemanticCF`.
+  on, which the corpus never spells. A MIR `try`'s `finally` crosses
+  as the `finally` region, which `lower-semantic-cf` copies and leaves
+  one `hlcf.unreachable` block, as `LowerSemanticCF` does; a `try`
+  without one crosses with that block.
 - **Compile-time conditions.** A closed `Const::Bool` crosses as
   upstream's `#kgen.simd<b> : !kgen.scalar<bool>` (a constant node of that
   type), and a symbolic `Const::Param` as its own expression, typed `Bool`

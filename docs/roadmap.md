@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3395**.
+Next free ID: **R3396**.
 
 ## Ordered Work
 
@@ -1259,24 +1259,6 @@ control flow, assignments,
 expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
-
-- [ ] **R3392 A `try`'s `finally` is pasted by MIR's lowering, where
-  upstream's `LowerSemanticCF` pastes it**
-
-  `Flatten::lower_try_finally` (`crates/mojito-mir/src/mir/try_finally.rs`)
-  copies a lowered `try`'s `finally` before each exit and renumbers what it
-  copies, so an emitter building `lit.try` would have to rewrite ops it has
-  already built.
-  - Upstream builds `lit.try` with its `finally` region and pastes it in
-    `LowerSemanticCF` (`lowerTryFinally`).
-  - Port that as a pass over `lit.try` on the dialects, its goldens under
-    `tests/dialect_passes/lower-semantic-cf/`, run where MIR's lowering
-    pastes it today.
-  - `Flatten::lower_try_finally` is deleted when R3278 emits `try`.
-  - Done when the pass's goldens and the `try`/`finally` fixtures run as
-    before.
-  - Depends on nothing.
-  - Model: Fable, Planned.
 
 - [ ] **R3278 Assignments, subscript stores, and `try` regions lower to MIR,
   and their ops are imported from it**
@@ -10693,6 +10675,28 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `target/probes/r3378/oracle/list.txt` keep their output.
   - Depends on R3275, R3381.
   - Model: Fable, Not Planned.
+
+- [ ] **R3395 A `finally`'s copies keep the names of the compile-time
+  parameters it declares, where upstream renames each copy's but the
+  first's**
+
+  Upstream's `lowerTryFinally` renames every `ParamDeclAttr` a later copy
+  of the `finally` declares, and each reference to it, `<name>f<N>`
+  (`mangle`, `LowerSemanticCF.cpp:125-149`), so each copy's parameters
+  stay unique in their scope.
+  - Mojito's `lower-semantic-cf` (`transforms/lower_semantic_cf.rs`,
+    `paste_finally`) renames a copy's values and error slots alone; a
+    copied `comptime for`'s binder keeps its name, its references sitting
+    in `kgen.param_expr` attributes no pass rewrites.
+  - Fix: collect the binders the `finally` declares outside a nested
+    declaration scope, and rename them and their references in every copy
+    but the first, as `mangle` does.
+  - Probe: `conformance/probes/finally_copy_comptime_for.mojo` prints
+    `k 0`, `k 1` twice and `end` as before, its two copies' binders named
+    apart in the `lower-semantic-cf` output (the pin crashes on it).
+  - Found while landing R3392 (2026-12-21).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3304 `automatic-inline` refuses an always-inline callee in the
   caller's own cycle, which upstream inlines**

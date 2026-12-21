@@ -119,6 +119,9 @@ pub fn opt(
 
 /// Run `passes` over `program` in order on the dialects, and export it.
 ///
+/// The import is followed by `lower-semantic-cf`
+/// ([`crate::transforms::lower_semantic_cf`]), which heads upstream's
+/// `buildLowerLITPipeline`, so no pass reads a `try`'s `finally`.
 /// The module is verified after each pass, and the export as MIR. Each body
 /// counts the registers it names, before the import and after the export.
 /// With no pass, `program` is returned as it came.
@@ -146,6 +149,7 @@ pub fn run_artifact_passes(
     crate::register(ctx).map_err(|error| refused(*first, ctx, error))?;
     let module = import::import_parametric_program(ctx, &program, &|_| None)
         .map_err(|error| refused(*first, ctx, error))?;
+    crate::transforms::lower_semantic_cf::lower_semantic_cf(ctx, module);
     let declarations = &program.declarations;
     for &pass in passes {
         match pass {

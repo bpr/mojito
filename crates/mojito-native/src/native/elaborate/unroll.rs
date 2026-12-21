@@ -24,10 +24,6 @@ use mojito_dialect::hlcf::ops::{
 };
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::param::export_param;
-use mojito_dialect::lit::ops::TryOp;
-use mojito_dialect::mojito::{
-    ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, PayloadErrorSlot, TryErrorSlotsAttr,
-};
 use mojito_dialect::pliron::basic_block::BasicBlock;
 use mojito_dialect::pliron::common_traits::Named;
 use mojito_dialect::pliron::context::{Context, Ptr};
@@ -40,7 +36,7 @@ use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::operation::Operation;
 use mojito_dialect::pliron::r#type::{TypeHandle, Typed};
 use mojito_dialect::pliron::value::Value;
-use mojito_dialect::replace_with_region;
+use mojito_dialect::{rename_error_slots, replace_with_region};
 use mojito_mir::mir::Const;
 use mojito_types::param_expr::ParamExpr;
 
@@ -201,7 +197,8 @@ impl Instantiation<'_, '_, '_, '_> {
             value.set_name(ctx, Some(register_name(new)));
         }
         self.next_register = Some(next);
-        rename_error_slots(ctx, block, &renamed);
+        let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
+        rename_error_slots(ctx, &ops, &renamed);
         retarget_comptime_exits(ctx, block);
         let types = std::mem::take(&mut self.types);
         let pending = std::mem::take(&mut self.pending);
@@ -439,37 +436,6 @@ fn replace_arguments(
     }
     block.deref_mut(ctx).set_loc(Location::Unknown);
     renamed
-}
-
-/// Rename the error slot each `lit.try` of the clone's `block` names by its
-/// register through `renamed`, so a handler's error address follows the
-/// clone's registers.
-fn rename_error_slots(ctx: &Context, block: Ptr<BasicBlock>, renamed: &HashMap<u32, u32>) {
-    let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
-    for op in ops
-        .into_iter()
-        .flat_map(|op| std::iter::once(op).chain(nested_ops(ctx, op)))
-    {
-        let Some(slots) = Operation::get_op::<TryOp>(op, ctx).and_then(|op| op.error_slots(ctx))
-        else {
-            continue;
-        };
-        let slots = TryErrorSlotsAttr(
-            slots
-                .0
-                .into_iter()
-                .map(|slot| match slot {
-                    PayloadErrorSlot::Some(reg) => {
-                        PayloadErrorSlot::Some(renamed.get(&reg).copied().unwrap_or(reg))
-                    }
-                    other => other,
-                })
-                .collect(),
-        );
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(), slots);
-    }
 }
 
 /// Turn the clone's `hlcf.comptime_for_continue`s into breaks of its

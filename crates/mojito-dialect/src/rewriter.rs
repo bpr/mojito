@@ -38,7 +38,10 @@ use crate::location::{
     is_placed, value_location, with_unknown_span, with_unknown_span_at, without_arguments,
     without_origin, without_results,
 };
-use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadErrorSlot};
+use crate::mojito::{
+    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, PayloadErrorSlot,
+    TryErrorSlotsAttr,
+};
 
 /// A pattern over one op, under its `--timings` counter: it rewrites the op
 /// and returns whether it did.
@@ -540,6 +543,40 @@ pub fn forget_removed_slots(ctx: &Context, function: Ptr<Operation>) {
                 value.set_name(ctx, None);
             }
         }
+    }
+}
+
+/// Rename the error slot each `lit.try` among `ops`, at any depth, names
+/// by its register through `renamed`, so a handler's error address follows
+/// a clone's registers.
+pub fn rename_error_slots<S: std::hash::BuildHasher>(
+    ctx: &Context,
+    ops: &[Ptr<Operation>],
+    renamed: &std::collections::HashMap<u32, u32, S>,
+) {
+    for op in ops
+        .iter()
+        .flat_map(|&op| std::iter::once(op).chain(nested_ops(ctx, op)))
+    {
+        let Some(slots) = Operation::get_op::<TryOp>(op, ctx).and_then(|op| op.error_slots(ctx))
+        else {
+            continue;
+        };
+        let slots = TryErrorSlotsAttr(
+            slots
+                .0
+                .into_iter()
+                .map(|slot| match slot {
+                    PayloadErrorSlot::Some(reg) => {
+                        PayloadErrorSlot::Some(renamed.get(&reg).copied().unwrap_or(reg))
+                    }
+                    other => other,
+                })
+                .collect(),
+        );
+        op.deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(), slots);
     }
 }
 

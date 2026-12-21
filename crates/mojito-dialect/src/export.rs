@@ -93,7 +93,7 @@ use mojito_types::types::{FieldIndex, Ty, TyKind, kgen_simd_slots};
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
     ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp, MatchNextOp,
-    MatchOp, ReturnOp, UnreachableOp, YieldOp, is_unreachable_block, label, loop_label,
+    MatchOp, ReturnOp, UnreachableOp, YieldOp, label, loop_label,
 };
 use crate::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
@@ -372,8 +372,14 @@ pub fn body_removals(ctx: &Context, function: Ptr<Operation>) -> (Vec<u32>, Vec<
 /// MIR's order ([`mir_regions`]). A value named after no register, such as
 /// an argument of the `else` a `lit.try` does not have, is left out.
 pub fn defined_values(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Value> {
+    let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
+    ops_defined_values(ctx, &ops)
+}
+
+/// [`defined_values`] of the ops `ops`, a run of a block's.
+pub fn ops_defined_values(ctx: &Context, ops: &[Ptr<Operation>]) -> Vec<Value> {
     let mut values = Vec::new();
-    push_defined_values(ctx, block, &mut values);
+    push_defined_values(ctx, ops, &mut values);
     values.retain(|value| value_register(ctx, *value).is_ok());
     values
 }
@@ -2578,11 +2584,11 @@ impl BodyExport<'_> {
             let (args, block) = self.region(op, ELSE_REGION)?;
             (args, Some(Box::new(block)))
         };
-        if !is_unreachable_block(ctx, op, FINALLY_REGION) {
-            return input_err_noloc!(
-                "a `lit.try`'s finally region is one `hlcf.unreachable` block"
-            );
-        }
+        let finally = if try_op.has_finally(ctx) {
+            Some(Box::new(self.closed_region(op, FINALLY_REGION)?))
+        } else {
+            None
+        };
         let handlers = slots
             .0
             .iter()
@@ -2600,6 +2606,7 @@ impl BodyExport<'_> {
             handlers,
             else_args,
             orelse,
+            finally,
         })
     }
 
@@ -2679,11 +2686,10 @@ struct Slots {
     ref_bindings: std::collections::BTreeSet<u32>,
 }
 
-/// Push the values [`defined_values`] lists of `block` onto `out`, named
+/// Push the values [`ops_defined_values`] lists of `ops` onto `out`, named
 /// or not.
-fn push_defined_values(ctx: &Context, block: Ptr<BasicBlock>, out: &mut Vec<Value>) {
-    let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
-    for op in ops {
+fn push_defined_values(ctx: &Context, ops: &[Ptr<Operation>], out: &mut Vec<Value>) {
+    for &op in ops {
         let results: Vec<Value> = op.deref(ctx).results().collect();
         let dynamic = Operation::get_op_dyn(op, ctx);
         let raises = pliron::op::op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())
@@ -2704,7 +2710,8 @@ fn push_defined_values(ctx: &Context, block: Ptr<BasicBlock>, out: &mut Vec<Valu
         for region in regions {
             let blocks: Vec<Ptr<BasicBlock>> = region.deref(ctx).iter(ctx).collect();
             for inner in blocks {
-                push_defined_values(ctx, inner, out);
+                let ops: Vec<Ptr<Operation>> = inner.deref(ctx).iter(ctx).collect();
+                push_defined_values(ctx, &ops, out);
             }
         }
     }
@@ -2747,6 +2754,9 @@ fn mir_regions(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<pliron::region::Reg
         let mut ordered = vec![regions[TRY_REGION]];
         ordered.extend(regions[FIRST_HANDLER_REGION..].iter().copied());
         ordered.push(regions[ELSE_REGION]);
+        if Operation::get_op::<TryOp>(op, ctx).is_some_and(|op| op.has_finally(ctx)) {
+            ordered.push(regions[FINALLY_REGION]);
+        }
         ordered
     } else {
         regions

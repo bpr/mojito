@@ -17,7 +17,9 @@ cargo nextest run --test dialect_pass_test
 A case holds `kgen.func` ops, the elaborator's concrete output, or
 `kgen.generator` ops, the program before elaboration. A pass of the
 pre-elaboration pipeline alone (`remove-unused-params`, `inline-parametric`,
-`eliminate-dead-symbols`) reads generators; a pass of the concrete
+`eliminate-dead-symbols`) reads generators, and so does
+`lower-semantic-cf`, which reads them before `lower-lit`, keeping their
+slots; a pass of the concrete
 pipeline alone (`automatic-inline`, `always-inline`,
 `dead-argument-elimination`, `eliminate-dead-concrete-symbols`,
 `eliminate-duplicate-functions`, `lower-arg-conventions`) reads funcs; a
@@ -74,6 +76,16 @@ Write it from a real compile, keeping what the case pins:
    <pass>/<case>.expected`, or `UPDATE_EXPECT=1 cargo nextest run --test
    dialect_pass_test`, then read it and check it shows what the case is
    about.
+
+A `lower-semantic-cf` case reads a body before `lower-lit`, which step 3
+would run, so its `.mlir` is the module the parametric import makes of
+the trimmed MIR (`mojito::dialect::import::import_parametric_program`,
+as `check-lifetimes` imports a compile's bodies), its `traits` list
+emptied, passed once through `mojito opt` to print as it reads. The MIR
+of step 1 is then the program's lowering, before drop elaboration
+(`CompiledProgram::mir`). Its `finally_in_a_func` error case is
+`simplify-cf/try_with_raise_kept`'s `kgen.func` with its `finally`
+region ending in `lit.try_yield`.
 
 Keep the program beside its case as `<case>.mojo`
 (`eliminate-dead-symbols/unreached_generics.mojo`).

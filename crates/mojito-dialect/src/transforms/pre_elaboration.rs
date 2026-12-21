@@ -273,10 +273,12 @@ pub fn lower_package_body(
 /// The parametric import ([`import::import_parametric_program`]) made them
 /// from the MIR lowering's bodies, declared by `declarations`, whose
 /// ownership the compile has checked. So far the pipeline is
-/// `CheckLifetimes`' drop elaboration
+/// `LowerSemanticCF`'s copy of each `finally`
+/// ([`crate::transforms::lower_semantic_cf`]), timed as
+/// `lower-semantic-cf`, then `CheckLifetimes`' drop elaboration
 /// ([`crate::transforms::check_lifetimes::elaborate_drops`]), timed as
-/// `drops.elaborate`, then its `LowerLIT` ([`lower_lit_module`]). Upstream's
-/// `LowerSemanticCF` has no work here, since the import builds `hlcf`
+/// `drops.elaborate`, then its `LowerLIT` ([`lower_lit_module`]). The rest
+/// of `LowerSemanticCF` has no work here, since the import builds `hlcf`
 /// regions. [`PIPELINE`] then runs on the module it leaves.
 ///
 /// In debug builds the module is verified after each step, and the first
@@ -290,6 +292,14 @@ pub fn lower_lit_pipeline(
     module: ModuleOp,
     declarations: &Declarations,
 ) -> Result<Vec<String>> {
+    {
+        let _lower = mojito_common::timing::span("lower-semantic-cf");
+        crate::transforms::lower_semantic_cf::lower_semantic_cf(ctx, module);
+    }
+    let findings = verified(ctx, module, crate::transforms::lower_semantic_cf::PASS_NAME);
+    if !findings.is_empty() {
+        return Ok(findings);
+    }
     {
         let _drops = mojito_common::timing::span("drops.elaborate");
         crate::transforms::check_lifetimes::elaborate_drops(ctx, module, declarations)?;
@@ -327,6 +337,7 @@ pub fn lower_lit_module(
 /// bodies lowered by `lower-lit`.
 ///
 /// A body not yet lowered ([`MirFunction::is_lowered`]) goes through
+/// `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]), then
 /// [`lower_lit_module`], as a compile's seams lower theirs: an artifact's
 /// bodies come with their drops elaborated.
 ///
@@ -361,6 +372,7 @@ pub fn lower_lit_artifact(
     crate::register(ctx).map_err(|error| error.disp(ctx).to_string())?;
     let module = import::import_parametric_program(ctx, program, locate)
         .map_err(|error| format!("the `lower-lit` import refused: {}", error.disp(ctx)))?;
+    crate::transforms::lower_semantic_cf::lower_semantic_cf(ctx, module);
     let mut findings = lower_lit_module(ctx, module, &program.declarations)
         .map_err(|error| format!("`lower-lit` refused: {}", error.disp(ctx)))?;
     if !findings.is_empty() {

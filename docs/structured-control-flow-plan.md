@@ -527,11 +527,13 @@ Mojito-only shape.
 
 ## Gaps kept open
 
-- **`finally` placement.** Closed by R884 (2026-10-22): MIR lowering copies
-  each `finally` before every terminator leaving its `try`
-  (`mir/try_finally.rs`, upstream's `lowerTryFinally`), each raise naming
-  its `try` by label as `lit.try.raise` does, so the VM no longer runs a
-  `finally` dynamically and the `try` holds none.
+- **`finally` placement.** Closed by R884 (2026-10-22): each `finally` is
+  copied before every terminator leaving its `try`, as upstream's
+  `lowerTryFinally` does, each raise naming its `try` by label as
+  `lit.try.raise` does, so the VM no longer runs a `finally` dynamically.
+  Since R3392 (2026-12-21) the copy is the dialects' `lower-semantic-cf`
+  (`transforms/lower_semantic_cf.rs`), MIR's `try` keeping the `finally`
+  as `lit.try`'s region, as upstream's `IREmitter` builds it.
 - **HIR as a layer.** Upstream has no HIR between its parser's ops and
   `CheckLifetimes`, only `LowerSemanticCF`. Whether HIR's remaining job
   (name-to-slot resolution) folds into MIR lowering is a later question,

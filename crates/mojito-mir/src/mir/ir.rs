@@ -65,10 +65,12 @@ pub fn instruction_regions(instruction: &MirInstr) -> Vec<&MirBlock> {
             body,
             handlers,
             orelse,
+            finally,
             ..
         } => std::iter::once(&**body)
             .chain(handlers.iter().map(|handler| &handler.block))
             .chain(orelse.as_deref())
+            .chain(finally.as_deref())
             .collect(),
         _ => Vec::new(),
     }
@@ -105,10 +107,12 @@ pub fn instruction_regions_mut(instruction: &mut MirInstr) -> Vec<&mut MirBlock>
             body,
             handlers,
             orelse,
+            finally,
             ..
         } => std::iter::once(&mut **body)
             .chain(handlers.iter_mut().map(|handler| &mut handler.block))
             .chain(orelse.as_deref_mut())
+            .chain(finally.as_deref_mut())
             .collect(),
         _ => Vec::new(),
     }
@@ -247,7 +251,7 @@ pub fn loop_breaks_mut(
 /// A raise resolves as `TryRaiseOp`'s label does: it names the nearest
 /// enclosing `try` carrying its label whose body holds it, so a nested
 /// `try` carrying the same label captures its body's raises, and its
-/// handlers' and `else`'s reach this one.
+/// handlers', `else`'s, and `finally`'s reach this one.
 pub fn try_raises_mut(
     block: &mut MirBlock,
     label: TryLabel,
@@ -259,12 +263,14 @@ pub fn try_raises_mut(
                 label: inner,
                 handlers,
                 orelse,
+                finally,
                 ..
             } if *inner == label => {
                 for region in handlers
                     .iter_mut()
                     .map(|handler| &mut handler.block)
                     .chain(orelse.as_deref_mut())
+                    .chain(finally.as_deref_mut())
                 {
                     try_raises_mut(region, label, visit);
                 }
@@ -2113,9 +2119,11 @@ pub enum MirInstr {
         value: Reg,
         op: SimdReduction,
     },
-    /// `lit.try` once `LowerSemanticCF`'s `lowerTryFinally` has run: a
-    /// `try`/`except`/`else` whose `finally` MIR lowering copied before
-    /// each terminator leaving it. Each part is a region of one block that
+    /// `lit.try`: a `try`/`except`/`else`/`finally`. `finally` is
+    /// `lit.try`'s `finally` region, present until the dialects'
+    /// `lower-semantic-cf`, upstream's `lowerTryFinally`, copies it before
+    /// each terminator leaving the other parts; a body lowered by
+    /// `lower-lit` holds none. Each part is a region of one block that
     /// **shares this function's registers and slots**, its block ids local.
     /// `handlers` are `lit.try`'s `exceptRegions`, of which there is at
     /// least one (`TryOp::verify`): the `except` clause's, the re-raising
@@ -2141,6 +2149,7 @@ pub enum MirInstr {
         handlers: Vec<MirHandler>,
         else_args: Vec<Reg>,
         orelse: Option<Box<MirBlock>>,
+        finally: Option<Box<MirBlock>>,
     },
     /// `hlcf.if`: run `then` when `cond` holds; otherwise try each `elifs`
     /// arm in order, running its `cond` region (ended by

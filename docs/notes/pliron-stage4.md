@@ -71,8 +71,9 @@ allocas for the same reason).
 
 ## `finally`: single instance, pending-outcome dispatch
 
-*Superseded by R884 (2026-10-22): MIR lowering now copies each `finally`
-before every exit of its `try`, as upstream's `lowerTryFinally` does, so a
+*Superseded by R884 (2026-10-22): each `finally` is now copied before
+every exit of its `try`, as upstream's `lowerTryFinally` does (by the
+dialects' `lower-semantic-cf` since R3392), so a
 `try` reaches Pliron with no `finally` and none of the machinery below
 remains. The section records the design it replaced.*
 

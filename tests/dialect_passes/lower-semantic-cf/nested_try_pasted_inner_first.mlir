@@ -1,0 +1,689 @@
+builtin.module @main 
+{
+  ^block1v1():
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Bool, mojito_symbol: builtin.string "Bool", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Boolable", "Comparable", "Defaultable", "__module$std$builtin$enum$like$EnumLike", "Floatable", "Hashable", "ImplicitlyCopyable", "Intable", "TrivialRegisterPassable", "Writable">, convention: lit.type_convention <RegisterPassable>, transparentWrapper: builtin.unit , mojito_struct_decl: mojito.struct_decl <"std.builtin.bool", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [], [<"__ne__", 1>, <"__gt__", 1>, <"__le__", 1>, <"__ge__", 1>, <"write_to", 1>, <"write_repr_to", 1>], [], []>]: <() -> ()>
+    {
+      ^block2v1():
+        lit.struct_field () [] [name: builtin.string "_mlir_value", type: builtin.type kgen.simd <Known(1), Known(bool)>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 0, "MAX"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 1, "MIN"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(false))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 2, "__unsafe_is_trivially_copyable"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 3, "__unsafe_is_trivially_deinitable"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 4, "__unsafe_is_trivially_movable"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 5, "_enum_is_exhaustive"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 6, "_sum_case_names"> : mojito.meta_tuple <(kgen.string , kgen.string )>>, value: kgen.param_expr <mojito.meta_tuple <(kgen.string , kgen.string )> | Constant(Tuple[KgenString("False"), KgenString("True")])>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 7, "max"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 8, "min"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(false))>]: <() -> ()>;
+        kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block3v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.copy$ov$", value: builtin.string "Bool.copy"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "ImplicitlyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block4v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Movable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block5v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Deinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block6v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block7v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyMovable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block8v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block9v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Boolable"]: <() -> ()>
+        {
+          ^block10v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__bool__$ov$", value: builtin.string "Bool.__bool__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Comparable"]: <() -> ()>
+        {
+          ^block11v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__eq__$ov$Self", value: builtin.string "Bool.__eq__"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ge__$ov$Self", value: builtin.string "Bool.__ge__$ov$Self"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__gt__$ov$Self", value: builtin.string "Bool.__gt__$ov$Self"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__le__$ov$Self", value: builtin.string "Bool.__le__$ov$Self"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__lt__$ov$Self", value: builtin.string "Bool.__lt__"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ne__$ov$Self", value: builtin.string "Bool.__ne__$ov$Self"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Defaultable"]: <() -> ()>
+        {
+          ^block12v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__init__$ov$", value: builtin.string "Bool.__init__$ov$"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Floatable"]: <() -> ()>
+        {
+          ^block13v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__float__$ov$", value: builtin.string "Bool.__float__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Hashable"]: <() -> ()>
+        {
+          ^block14v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__hash__$ov$Some$u5B$$u5F$$u5F$module$u24$std$u24$hash$u24$hasher$u24$Hasher$u5D$$$u5F$$u5F$module$u24$std$u24$hash$u24$hasher$u24$Hasher", value: builtin.string "Bool.__hash__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Intable"]: <() -> ()>
+        {
+          ^block15v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__int__$ov$", value: builtin.string "Bool.__int__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Writable"]: <() -> ()>
+        {
+          ^block16v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "Bool.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "Bool.write_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$builtin$enum$like$EnumLike"]: <() -> ()>
+        {
+          ^block17v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch._get_sum_discriminant$ov$", value: builtin.string "Bool._get_sum_discriminant"]: <() -> ()>
+        }
+    };
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier DType, mojito_symbol: builtin.string "DType", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Equatable", "Hashable", "ImplicitlyCopyable", "TrivialRegisterPassable", "Writable">, convention: lit.type_convention <RegisterPassable>, transparentWrapper: builtin.unit , mojito_struct_decl: mojito.struct_decl <"std.builtin.dtype", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [], [<"__ne__", 1>, <"write_to", 1>, <"write_repr_to", 1>], [], []>]: <() -> ()>
+    {
+      ^block18v1():
+        lit.struct_field () [] [name: builtin.string "_mlir_value", type: builtin.type kgen.dtype ]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 0, "_mlir_type"> : kgen.type >, value: builtin.type kgen.dtype ]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 1, "_uint1"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(_uint1))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(_uint1))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 2, "_uint2"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(_uint2))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(_uint2))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 3, "_uint4"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(_uint4))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(_uint4))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 4, "bfloat16"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(bfloat16))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(bfloat16))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 5, "bool"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(bool))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(bool))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 6, "float16"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float16))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float16))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 7, "float32"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float32))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float32))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 8, "float4_e2m1fn"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float4_e2m1fn))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float4_e2m1fn))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 9, "float64"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float64))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float64))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 10, "float6_e2m3fn"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float6_e2m3fn))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float6_e2m3fn))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 11, "float6_e3m2fn"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float6_e3m2fn))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float6_e3m2fn))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 12, "float8_e3m4"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float8_e3m4))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float8_e3m4))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 13, "float8_e4m3fn"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float8_e4m3fn))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float8_e4m3fn))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 14, "float8_e4m3fnuz"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float8_e4m3fnuz))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float8_e4m3fnuz))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 15, "float8_e5m2"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float8_e5m2))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float8_e5m2))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 16, "float8_e5m2fnuz"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float8_e5m2fnuz))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float8_e5m2fnuz))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 17, "float8_e8m0fnu"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(float8_e8m0fnu))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(float8_e8m0fnu))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 18, "int"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(int))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(int))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 19, "int128"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(int128))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(int128))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 20, "int16"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(int16))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(int16))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 21, "int256"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(int256))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(int256))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 22, "int32"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(int32))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(int32))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 23, "int64"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(int64))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(int64))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 24, "int8"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(int8))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(int8))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 25, "uint"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(uint))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(uint))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 26, "uint128"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(uint128))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(uint128))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 27, "uint16"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(uint16))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(uint16))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 28, "uint256"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(uint256))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(uint256))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 29, "uint32"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(uint32))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(uint32))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 30, "uint64"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(uint64))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(uint64))>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"DType", 31, "uint8"> : lit.struct <"DType" []>>, value: kgen.param_expr <lit.struct <"DType" []> | StructValue<["_mlir_value": <kgen.dtype  | Constant(Dtype(uint8))>], <lit.struct <"DType" []> | Apply<"DType.__init__" [<kgen.dtype  | Constant(Dtype(uint8))>]>>>>]: <() -> ()>;
+        kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block19v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.copy$ov$", value: builtin.string "DType.copy"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "ImplicitlyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block20v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Movable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block21v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Deinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block22v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block23v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyMovable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block24v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block25v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Equatable"]: <() -> ()>
+        {
+          ^block26v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__eq__$ov$Self", value: builtin.string "DType.__eq__"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ne__$ov$Self", value: builtin.string "DType.__ne__$ov$Self"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Hashable"]: <() -> ()>
+        {
+          ^block27v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__hash__$ov$Some$u5B$$u5F$$u5F$module$u24$std$u24$hash$u24$hasher$u24$Hasher$u5D$$$u5F$$u5F$module$u24$std$u24$hash$u24$hasher$u24$Hasher", value: builtin.string "DType.__hash__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Writable"]: <() -> ()>
+        {
+          ^block28v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "DType.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "DType.write_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>
+        }
+    };
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Error, mojito_symbol: builtin.string "Error", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"ImplicitlyCopyable", "Writable">, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"std.builtin.error", [[Bool(true)], [Bool(true)]], [<"__copyinit__", "Error.__copyinit__">, <"__deinit__", "Error.__deinit__">, <"__moveinit__", "Error.__moveinit__">], [], false, [], [<"write_to", 1>, <"write_repr_to", 1>], [], []>]: <() -> ()>
+    {
+      ^block29v1():
+        lit.struct_field () [] [name: builtin.string "_error", type: builtin.type lit.struct <"__module$std$string$String" []>]: <() -> ()>;
+        kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block30v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.copy$ov$", value: builtin.string "Error.copy"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "ImplicitlyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block31v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Movable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block32v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Deinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block33v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyCopyable", constraint: mojito.conditions <[]>]: <() -> ()>
+        {
+          ^block34v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyMovable", constraint: mojito.conditions <[]>]: <() -> ()>
+        {
+          ^block35v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[]>]: <() -> ()>
+        {
+          ^block36v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Writable"]: <() -> ()>
+        {
+          ^block37v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "Error.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "Error.write_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>
+        }
+    };
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier IntLiteral, mojito_symbol: builtin.string "IntLiteral", params: builtin.type kgen.generator <[pop.int_literal ], kgen.none , <[<"value", PosOrKw, NotVararg, Absent>] {}>, [Value<"IntLiteral", 0>]>, canonicalTrait: builtin.type lit.trait <"Boolable", "__module$std$math$math$Ceilable", "Defaultable", "__module$std$math$math$Floorable", "Indexer", "Intable", "TrivialRegisterPassable", "__module$std$math$math$Truncable", "Writable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"std.builtin.int_literal", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [], [<"write_to", 1>, <"write_repr_to", 1>], [], []>]: <() -> ()>
+    {
+      ^block38v1():
+        kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block39v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.copy$ov$", value: builtin.string "IntLiteral.copy"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "ImplicitlyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block40v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Movable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block41v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Deinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block42v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block43v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyMovable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block44v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block45v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Boolable"]: <() -> ()>
+        {
+          ^block46v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__bool__$ov$", value: builtin.string "IntLiteral.__bool__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Defaultable"]: <() -> ()>
+        {
+          ^block47v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__init__$ov$", value: builtin.string "IntLiteral.__init__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Indexer"]: <() -> ()>
+        {
+          ^block48v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__mlir_index__$ov$", value: builtin.string "IntLiteral.__mlir_index__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Intable"]: <() -> ()>
+        {
+          ^block49v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__int__$ov$", value: builtin.string "IntLiteral.__int__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Writable"]: <() -> ()>
+        {
+          ^block50v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "IntLiteral.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "IntLiteral.write_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$math$math$Ceilable"]: <() -> ()>
+        {
+          ^block51v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ceil__$ov$", value: builtin.string "IntLiteral.__ceil__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$math$math$Floorable"]: <() -> ()>
+        {
+          ^block52v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__floor__$ov$", value: builtin.string "IntLiteral.__floor__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$math$math$Truncable"]: <() -> ()>
+        {
+          ^block53v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__trunc__$ov$", value: builtin.string "IntLiteral.__trunc__"]: <() -> ()>
+        }
+    };
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier SIMD, mojito_symbol: builtin.string "SIMD", params: builtin.type kgen.generator <[lit.struct <"DType" []>, lit.struct <"SIMDLength" []>], kgen.none , <[<"dtype", PosOrKw, NotVararg, Absent>, <"length", PosOrKw, NotVararg, Absent>] {}>, [Value<"SIMD", 0>, Value<"SIMD", 1>]>, canonicalTrait: builtin.type lit.trait <"Absable", "Boolable", "__module$std$math$math$Ceilable", "__module$std$math$math$CeilDivable", "Comparable", "Defaultable", "__module$std$math$math$DivModable", "Equatable", "__module$std$math$math$Floorable", "Hashable", "Indexer", "Intable", "Roundable", "Sized", "TrivialRegisterPassable", "__module$std$math$math$Truncable", "Writable", "__module$std$builtin$int$_FromInt">, convention: lit.type_convention <RegisterPassable>, transparentWrapper: builtin.unit , mojito_struct_decl: mojito.struct_decl <"std.simd", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [], [<"__ne__", 1>, <"__gt__", 1>, <"__le__", 1>, <"__ge__", 1>, <"write_to", 1>, <"write_repr_to", 1>], [<"_T", [Type(<"Self._T", 0, "length">)], lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"Self._T", 0, "length">)>)]>>], [<"_T", kgen.generator <[lit.struct <"SIMDLength" []>], kgen.none , <[<"length", PosOrKw, NotVararg, Absent>] {}>, [Value<"Self._T", 0>]>, <kgen.type  | TypeShape(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"Self._T", 0, "length">)>)]>)>>]>]: <() -> ()>
+    {
+      ^block54v1():
+        lit.struct_field () [] [name: builtin.string "_mlir_value", type: builtin.type kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"SIMD", 0, "_Mask"> : kgen.type >, value: builtin.type lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(bool)]>)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"SIMD", 1, "_mlir_type"> : kgen.type >, value: builtin.type kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"SIMD", 2, "MAX"> : lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>>, value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | StructValue<["_mlir_value": <kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Op<simd_splat [<kgen.type  | TypeShape(kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>)>, <kgen.simd <Known(1), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Field<<lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$max_or_inf" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>, "_mlir_value">>]>>], <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | Apply<"SIMD.__init__$ov$Scalar$dtype$" [<kgen.type  | TypeShape(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>)>, <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$max_or_inf" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"SIMD", 3, "MAX_FINITE"> : lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>>, value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | StructValue<["_mlir_value": <kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Op<simd_splat [<kgen.type  | TypeShape(kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>)>, <kgen.simd <Known(1), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Field<<lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$max_finite" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>, "_mlir_value">>]>>], <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | Apply<"SIMD.__init__$ov$Scalar$dtype$" [<kgen.type  | TypeShape(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>)>, <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$max_finite" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"SIMD", 4, "MIN"> : lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>>, value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | StructValue<["_mlir_value": <kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Op<simd_splat [<kgen.type  | TypeShape(kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>)>, <kgen.simd <Known(1), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Field<<lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$min_or_neg_inf" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>, "_mlir_value">>]>>], <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | Apply<"SIMD.__init__$ov$Scalar$dtype$" [<kgen.type  | TypeShape(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>)>, <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$min_or_neg_inf" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"SIMD", 5, "MIN_FINITE"> : lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>>, value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | StructValue<["_mlir_value": <kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Op<simd_splat [<kgen.type  | TypeShape(kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>)>, <kgen.simd <Known(1), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Field<<lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$min_finite" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>, "_mlir_value">>]>>], <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | Apply<"SIMD.__init__$ov$Scalar$dtype$" [<kgen.type  | TypeShape(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>)>, <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$min_finite" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"SIMD", 6, "max"> : lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>>, value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | StructValue<["_mlir_value": <kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Op<simd_splat [<kgen.type  | TypeShape(kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>)>, <kgen.simd <Known(1), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Field<<lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$max_or_inf" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>, "_mlir_value">>]>>], <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | Apply<"SIMD.__init__$ov$Scalar$dtype$" [<kgen.type  | TypeShape(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>)>, <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$max_or_inf" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"SIMD", 7, "max_finite"> : lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>>, value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | StructValue<["_mlir_value": <kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Op<simd_splat [<kgen.type  | TypeShape(kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>)>, <kgen.simd <Known(1), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Field<<lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$max_finite" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>, "_mlir_value">>]>>], <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | Apply<"SIMD.__init__$ov$Scalar$dtype$" [<kgen.type  | TypeShape(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>)>, <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$max_finite" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"SIMD", 8, "min"> : lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>>, value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | StructValue<["_mlir_value": <kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Op<simd_splat [<kgen.type  | TypeShape(kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>)>, <kgen.simd <Known(1), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Field<<lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$min_or_neg_inf" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>, "_mlir_value">>]>>], <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | Apply<"SIMD.__init__$ov$Scalar$dtype$" [<kgen.type  | TypeShape(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>)>, <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$min_or_neg_inf" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>]>>>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"SIMD", 9, "min_finite"> : lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>>, value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | StructValue<["_mlir_value": <kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Op<simd_splat [<kgen.type  | TypeShape(kgen.simd <Expr(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)>)>, <kgen.simd <Known(1), Expr(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>)> | Field<<lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$min_finite" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>, "_mlir_value">>]>>], <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]> | Apply<"SIMD.__init__$ov$Scalar$dtype$" [<kgen.type  | TypeShape(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | DeclRef(<"SIMD", 1, "length">)>)]>)>, <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Apply<"__module$std$utils$numerics$min_finite" [<lit.struct <"DType" []> | DeclRef(<"SIMD", 0, "dtype">)>]>>]>>>>]: <() -> ()>;
+        kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true), Bool(true)]>]: <() -> ()>
+        {
+          ^block55v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.copy$ov$", value: builtin.string "SIMD.copy"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "ImplicitlyCopyable", constraint: mojito.conditions <[Bool(true), Bool(true)]>]: <() -> ()>
+        {
+          ^block56v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Movable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block57v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Deinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block58v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block59v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyMovable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block60v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block61v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Absable"]: <() -> ()>
+        {
+          ^block62v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__abs__$ov$", value: builtin.string "SIMD.__abs__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Boolable"]: <() -> ()>
+        {
+          ^block63v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__bool__$ov$", value: builtin.string "SIMD.__bool__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Comparable"]: <() -> ()>
+        {
+          ^block64v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__eq__$ov$Self", value: builtin.string "SIMD.__eq__"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ge__$ov$Self", value: builtin.string "SIMD.__ge__$ov$Self"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__gt__$ov$Self", value: builtin.string "SIMD.__gt__$ov$Self"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__le__$ov$Self", value: builtin.string "SIMD.__le__$ov$Self"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__lt__$ov$Self", value: builtin.string "SIMD.__lt__"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ne__$ov$Self", value: builtin.string "SIMD.__ne__$ov$Self"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Defaultable"]: <() -> ()>
+        {
+          ^block65v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__init__$ov$", value: builtin.string "SIMD.__init__$ov$"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Equatable"]: <() -> ()>
+        {
+          ^block66v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__eq__$ov$Self", value: builtin.string "SIMD.__eq__"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ne__$ov$Self", value: builtin.string "SIMD.__ne__$ov$Self"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Hashable"]: <() -> ()>
+        {
+          ^block67v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__hash__$ov$Some$u5B$$u5F$$u5F$module$u24$std$u24$hash$u24$hasher$u24$Hasher$u5D$$$u5F$$u5F$module$u24$std$u24$hash$u24$hasher$u24$Hasher", value: builtin.string "SIMD.__hash__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Indexer"]: <() -> ()>
+        {
+          ^block68v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__mlir_index__$ov$", value: builtin.string "SIMD.__mlir_index__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Intable"]: <() -> ()>
+        {
+          ^block69v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__int__$ov$", value: builtin.string "SIMD.__int__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Roundable"]: <() -> ()>
+        {
+          ^block70v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__round__$ov$", value: builtin.string "SIMD.__round__$ov$"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__round__$ov$Int", value: builtin.string "SIMD.__round__$ov$Int"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Sized"]: <() -> ()>
+        {
+          ^block71v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__len__$ov$SelfRead", value: builtin.string "SIMD.__len__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Writable"]: <() -> ()>
+        {
+          ^block72v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "SIMD.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "SIMD.write_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$builtin$int$_FromInt"]: <() -> ()>
+        {
+          ^block73v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__init__$ov$Int$kw$from_int", value: builtin.string "SIMD.__init__$ov$Int$kw$from_int"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$math$math$CeilDivable"]: <() -> ()>
+        {
+          ^block74v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ceildiv__$ov$Self", value: builtin.string "SIMD.__ceildiv__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$math$math$Ceilable"]: <() -> ()>
+        {
+          ^block75v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ceil__$ov$", value: builtin.string "SIMD.__ceil__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$math$math$DivModable"]: <() -> ()>
+        {
+          ^block76v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__divmod__$ov$Self", value: builtin.string "SIMD.__divmod__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$math$math$Floorable"]: <() -> ()>
+        {
+          ^block77v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__floor__$ov$", value: builtin.string "SIMD.__floor__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$math$math$Truncable"]: <() -> ()>
+        {
+          ^block78v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__trunc__$ov$", value: builtin.string "SIMD.__trunc__"]: <() -> ()>
+        }
+    };
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier SIMDLength, mojito_symbol: builtin.string "SIMDLength", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Comparable", "Equatable", "ImplicitlyCopyable", "Indexer", "TrivialRegisterPassable">, convention: lit.type_convention <RegisterPassable>, transparentWrapper: builtin.unit , mojito_struct_decl: mojito.struct_decl <"std.builtin.simd_length", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [], [<"__ne__", 1>, <"__gt__", 1>, <"__le__", 1>, <"__ge__", 1>], [], []>]: <() -> ()>
+    {
+      ^block79v1():
+        lit.struct_field () [] [name: builtin.string "_mlir_value", type: builtin.type mojito.index ]: <() -> ()>;
+        kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block80v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.copy$ov$", value: builtin.string "SIMDLength.copy"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "ImplicitlyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block81v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Movable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block82v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Deinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block83v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block84v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyMovable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block85v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block86v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Comparable"]: <() -> ()>
+        {
+          ^block87v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__eq__$ov$Self", value: builtin.string "SIMDLength.__eq__"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ge__$ov$Self", value: builtin.string "SIMDLength.__ge__$ov$Self"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__gt__$ov$Self", value: builtin.string "SIMDLength.__gt__$ov$Self"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__le__$ov$Self", value: builtin.string "SIMDLength.__le__$ov$Self"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__lt__$ov$Self", value: builtin.string "SIMDLength.__lt__"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ne__$ov$Self", value: builtin.string "SIMDLength.__ne__$ov$Self"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Equatable"]: <() -> ()>
+        {
+          ^block88v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__eq__$ov$Self", value: builtin.string "SIMDLength.__eq__"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__ne__$ov$Self", value: builtin.string "SIMDLength.__ne__$ov$Self"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Indexer"]: <() -> ()>
+        {
+          ^block89v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__mlir_index__$ov$", value: builtin.string "SIMDLength.__mlir_index__"]: <() -> ()>
+        }
+    };
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier StringLiteral, mojito_symbol: builtin.string "StringLiteral", params: builtin.type kgen.generator <[kgen.string ], kgen.none , <[<"value", PosOrKw, NotVararg, Absent>] {}>, [Value<"StringLiteral", 0>]>, canonicalTrait: builtin.type lit.trait <"Boolable", "Defaultable", "__module$std$builtin$floatable$FloatableRaising", "ImplicitlyCopyable", "__module$std$builtin$int$IntableRaising", "__module$std$string$PathLike", "TrivialRegisterPassable", "Writable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"std.builtin.string_literal", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [], [<"write_to", 1>, <"write_repr_to", 1>], [<"_from", [Type(<"StringLiteral._from", 0, "s">)], lit.struct <"StringLiteral" [Val(<kgen.string  | Apply<"__module$std$collections$string$string$span$_get_kgen_string" [<mojito.meta_tuple <()> | Constant(Tuple[])>, <lit.struct <"StringSpan" [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Origin>]> | DeclRef(<"StringLiteral._from", 0, "s">)>, <lit.struct <"ParameterList" []> | Constant(Struct<"ParameterList" []>)>]>>)]>>], [<"_from", kgen.generator <[lit.struct <"StringSpan" [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Origin>]>], kgen.none , <[<"s", PosOrKw, NotVararg, Absent>] {}>, [Value<"StringLiteral._from", 0>]>, <kgen.type  | TypeShape(lit.struct <"StringLiteral" [Val(<kgen.string  | Apply<"__module$std$collections$string$string$span$_get_kgen_string" [<mojito.meta_tuple <()> | Constant(Tuple[])>, <lit.struct <"StringSpan" [Val(<lit.struct <"Bool" []> | Constant(Bool(false))>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Origin>]> | DeclRef(<"StringLiteral._from", 0, "s">)>, <lit.struct <"ParameterList" []> | Constant(Struct<"ParameterList" []>)>]>>)]>)>>]>]: <() -> ()>
+    {
+      ^block90v1():
+        kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true), Bool(true)]>]: <() -> ()>
+        {
+          ^block91v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.copy$ov$", value: builtin.string "StringLiteral.copy"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "ImplicitlyCopyable", constraint: mojito.conditions <[Bool(true), Bool(true)]>]: <() -> ()>
+        {
+          ^block92v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Movable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block93v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Deinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block94v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyCopyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block95v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyMovable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block96v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
+        {
+          ^block97v1():
+            
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Boolable"]: <() -> ()>
+        {
+          ^block98v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__bool__$ov$", value: builtin.string "StringLiteral.__bool__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Defaultable"]: <() -> ()>
+        {
+          ^block99v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__init__$ov$", value: builtin.string "StringLiteral.__init__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "Writable"]: <() -> ()>
+        {
+          ^block100v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "StringLiteral.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>;
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.write_to$ov$Some$u5B$Writer$u5D$$Writer", value: builtin.string "StringLiteral.write_to$ov$Some$u5B$Writer$u5D$$Writer"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$builtin$floatable$FloatableRaising"]: <() -> ()>
+        {
+          ^block101v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__float__$ov$", value: builtin.string "StringLiteral.__float__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$builtin$int$IntableRaising"]: <() -> ()>
+        {
+          ^block102v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__int__$ov$", value: builtin.string "StringLiteral.__int__"]: <() -> ()>
+        };
+        kgen.conformance () [] [traitSymbol: builtin.string "__module$std$string$PathLike"]: <() -> ()>
+        {
+          ^block103v1():
+            kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.__fspath__$ov$", value: builtin.string "StringLiteral.__fspath__"]: <() -> ()>
+        }
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier g, mojito_symbol: builtin.string "g", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.ref <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, mojito_slots: mojito.slots <[<"x", false>]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block104v1(v0: lit.ref <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>):
+        hlcf.return 
+    };
+    kgen.generator () [] [builtin_sym_name: builtin.identifier f, mojito_symbol: builtin.string "f", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Bool" []>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"c", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.ref <lit.struct <"Bool" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>, mojito_slots: mojito.slots <[<"c", false>]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    {
+      ^block105v1(v1: lit.ref <lit.struct <"Bool" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>):
+        v2 = lit.var_decl () [] [mojito_var: mojito.var <"$try_error0", false>]: <() -> (lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)>;
+        v3 = lit.var_decl () [] [mojito_var: mojito.var <"$try_error1", false>]: <() -> (lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)>;
+        mojito.var_declare (v2) [] []: <(lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !0;
+        lit.try () [] [label: builtin.string "try<0>", mojito_try_error_slots: mojito.try_error_slots <[Var(1)]>]: <() -> ()>
+        {
+          ^block106v1():
+            mojito.var_declare (v3) [] []: <(lit.ref <lit.struct <"Error" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !1;
+            lit.try () [] [label: builtin.string "try<1>", mojito_try_error_slots: mojito.try_error_slots <[Var(2)]>]: <() -> ()>
+            {
+              ^block107v1():
+                r0_v7 = lit.ref_load (v1) [] [mojito_var_use: mojito.var_use <Copy, Absent>]: <(lit.ref <lit.struct <"Bool" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>)> !2;
+                hlcf.if (r0_v7) [] []: <(lit.struct <"Bool" []>) -> ()>
+                {
+                  ^block108v1():
+                    r1_v8 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]> | Constant(IntLiteral("1"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>)> !3;
+                    r2_v9 = mojito.literal_materialize (r1_v8) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !4;
+                    r3_v10 = kgen.struct_create (r2_v9) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !5;
+                    hlcf.return r3_v10
+                }
+                
+                {
+                  ^block109v1():
+                    hlcf.yield () [] []: <() -> ()>
+                } !6;
+                lit.try_yield () [] []: <() -> ()>
+            }
+            
+            {
+              ^block110v1():
+                lit.try_yield () [] []: <() -> ()>
+            }
+            
+            {
+              ^block111v1():
+                r4_v11 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]> | Constant(IntLiteral("1"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>)> !7;
+                r5_v12 = mojito.literal_materialize (r4_v11) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("1"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !8;
+                r6_v13 = kgen.struct_create (r5_v12) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !9;
+                r7_v14 = kgen.call (r6_v13) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )> !10;
+                lit.try_yield () [] []: <() -> ()>
+            }
+            
+            {
+              ^block112v1():
+                hlcf.unreachable () [] []: <() -> ()>
+            } !11;
+            lit.try_yield () [] []: <() -> ()>
+        }
+        
+        {
+          ^block113v1():
+            lit.try_yield () [] []: <() -> ()>
+        }
+        
+        {
+          ^block114v1():
+            r8_v15 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]> | Constant(IntLiteral("2"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>)> !12;
+            r9_v16 = mojito.literal_materialize (r8_v15) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("2"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !13;
+            r10_v17 = kgen.struct_create (r9_v16) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !14;
+            r11_v18 = kgen.call (r10_v17) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (kgen.none )> !15;
+            lit.try_yield () [] []: <() -> ()>
+        }
+        
+        {
+          ^block115v1():
+            hlcf.unreachable () [] []: <() -> ()>
+        } !16;
+        r12_v4 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("3"))>)]> | Constant(IntLiteral("3"))>]: <() -> (lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("3"))>)]>)> !17;
+        r13_v5 = mojito.literal_materialize (r12_v4) [] []: <(lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("3"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !18;
+        r14_v6 = kgen.struct_create (r13_v5) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !19;
+        hlcf.return r14_v6
+    }
+}
+
+outlined_attributes:
+!0 = @[fused[fused<mojito.span <183, 303, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], []
+!1 = @[fused[fused<mojito.span <196, 277, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], []
+!2 = @[fused[fused<mojito.span <216, 217, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <216, 217, Some(0)>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r0]]
+!3 = @[fused[fused<mojito.span <242, 243, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <242, 243, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r1]]
+!4 = @[fused[fused<mojito.span <242, 243, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <242, 243, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r2]]
+!5 = @[fused[fused<mojito.span <242, 243, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <242, 243, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r3]]
+!6 = @[fused[fused<mojito.span <216, 217, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], []
+!7 = @[fused[fused<mojito.span <275, 276, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <275, 276, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r4]]
+!8 = @[fused[fused<mojito.span <275, 276, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <275, 276, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r5]]
+!9 = @[fused[fused<mojito.span <275, 276, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <275, 276, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r6]]
+!10 = @[fused[fused<mojito.span <273, 277, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <273, 277, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r7]]
+!11 = @[fused[fused<mojito.span <196, 277, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], []
+!12 = @[fused[fused<mojito.span <301, 302, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <301, 302, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r8]]
+!13 = @[fused[fused<mojito.span <301, 302, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <301, 302, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r9]]
+!14 = @[fused[fused<mojito.span <301, 302, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <301, 302, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r10]]
+!15 = @[fused[fused<mojito.span <299, 303, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <299, 303, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r11]]
+!16 = @[fused[fused<mojito.span <183, 303, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], []
+!17 = @[fused[fused<mojito.span <315, 316, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <315, 316, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r12]]
+!18 = @[fused[fused<mojito.span <315, 316, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <315, 316, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r13]]
+!19 = @[fused[fused<mojito.span <315, 316, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0], fused<mojito.span <315, 316, Absent>>["nested_try_pasted_inner_first.mojo": line: 0, column: 0]]], [builtin_given_names = builtin.given_names [r14]]

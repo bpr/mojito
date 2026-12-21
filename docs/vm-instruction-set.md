@@ -841,9 +841,9 @@ try try0 $error {
 ```
 
 Executes structured regions that share the enclosing function's registers
-and variable slots. A source `finally` has no region here: MIR lowering
-copied it before every exit of the parts, as upstream's `lowerTryFinally`
-does, so it runs as ordinary instructions on each way out.
+and variable slots. A source `finally` has no region here: the dialects'
+`lower-semantic-cf` copied it before every exit of the parts, as upstream's
+`lowerTryFinally` does, so it runs as ordinary instructions on each way out.
 
 Semantics:
 

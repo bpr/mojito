@@ -748,6 +748,13 @@ impl Lowering<'_> {
                 return Err(", which `lower-lit` erases".to_string());
             }
             MirInstr::Try {
+                finally: Some(_), ..
+            } => {
+                return Err(
+                    " holding a `finally`, which `lower-semantic-cf` copies first".to_string(),
+                );
+            }
+            MirInstr::Try {
                 ref mut handlers, ..
             } => {
                 for handler in handlers {
