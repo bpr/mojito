@@ -59,7 +59,7 @@ use crate::mojito::lifecycle::DestroyOp;
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp, OptionalPath};
 use crate::mojito::slot::{RefMakeOp, StorageGetOp, carried_place, referent};
 use crate::rewriter::operands;
-use crate::transforms::callees::{deinit_receiver, passed_by_address};
+use crate::transforms::callees::deinit_receiver;
 
 /// What the check of loans reads of one body beside its ops.
 pub(super) struct LoanFacts {
@@ -351,7 +351,7 @@ impl OpReader<'_> {
         if let Some(establish) = Operation::get_op::<LoansEstablishOp>(op, ctx) {
             self.establish(op, establish, &mut loans)?;
         } else if let Some(make) = Operation::get_op::<RefMakeOp>(op, ctx) {
-            let place = self.made(make)?;
+            let place = self.body.made(make)?;
             loans.uses.extend(place_uses(&place));
         } else if Operation::is_op::<RefLoadOp>(op, ctx)
             || Operation::is_op::<LoadConsumeOp>(op, ctx)
@@ -375,7 +375,7 @@ impl OpReader<'_> {
                     loans.uses.push(var);
                 }
                 [Access::Place(attr)] => {
-                    let place = self.place(reference, through(attr))?;
+                    let place = self.body.place(reference, through(attr))?;
                     let access = if consumes {
                         LoanAccess::End
                     } else {
@@ -403,7 +403,7 @@ impl OpReader<'_> {
                     loans.transfer = Some(Transfer::End(var));
                 }
                 [Access::Place(attr)] => {
-                    let place = self.place(reference, through(attr))?;
+                    let place = self.body.place(reference, through(attr))?;
                     loans.uses.extend(place_uses(&place));
                     loans.transfer = Some(Transfer::Release(place.root, place.path.clone()));
                     loans
@@ -416,13 +416,15 @@ impl OpReader<'_> {
             loans.uses.push(body.slot(op.deref(ctx).get_operand(0))?);
         } else if Operation::is_op::<MarkInitializedOp>(op, ctx) {
             let attr = carried_place(ctx, op).map_or_else(|| body.shape(), Ok)?;
-            let place = self.place(op.deref(ctx).get_operand(0), through(&attr))?;
+            let place = self
+                .body
+                .place(op.deref(ctx).get_operand(0), through(&attr))?;
             self.marked(place, LoanAccess::Write, &mut loans);
         } else if let Some(mark) = Operation::get_op::<MarkDestroyedOp>(op, ctx) {
             let reference = mark.get_operand(ctx);
             match mark.place(ctx) {
                 Some(attr) => {
-                    let place = self.place(reference, through(&attr))?;
+                    let place = self.body.place(reference, through(&attr))?;
                     self.marked(place, LoanAccess::End, &mut loans);
                 }
                 // A `deinit` parameter's or pack's end before the exit.
@@ -431,7 +433,7 @@ impl OpReader<'_> {
         } else if let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) {
             let reference = destroy.get_operand(ctx);
             if let Some(attr) = destroy.place(ctx) {
-                let place = self.place(reference, through(&attr))?;
+                let place = self.body.place(reference, through(&attr))?;
                 self.marked(place, LoanAccess::End, &mut loans);
             } else {
                 let var = body.slot(reference)?;
@@ -477,7 +479,7 @@ impl OpReader<'_> {
                 OptionalNumber::Some(slot) => Some(slot),
                 OptionalNumber::Absent => None,
             };
-            let place = self.place(place, through)?;
+            let place = self.body.place(place, through)?;
             loans.uses.extend(place_uses(&place));
             generation.push(Loan {
                 place,
@@ -520,12 +522,12 @@ impl OpReader<'_> {
         let span = body.span(dest)?;
         let leading = call
             .leading
-            .map(|leading| self.addressed(leading))
+            .map(|leading| self.body.addressed(leading))
             .transpose()?
             .flatten();
         let mut arguments = Vec::with_capacity(call.arguments.len());
         for &argument in &call.arguments {
-            arguments.push(self.addressed(argument)?);
+            arguments.push(self.body.addressed(argument)?);
         }
         // A call reads the storage each by-address operand addresses, as
         // upstream's `lit.call` uses its `!lit.ref` operands, so those
@@ -565,7 +567,7 @@ impl OpReader<'_> {
         }
         loans.accesses = accesses;
         if let Some(receiver) = deinit_receiver(ctx, op, self.body.reader.types.declarations())
-            && let Some(place) = self.addressed(receiver)?
+            && let Some(place) = self.body.addressed(receiver)?
             && place.path.is_empty()
         {
             loans.transfer = Some(Transfer::End(place.root));
@@ -772,41 +774,6 @@ impl OpReader<'_> {
         op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref())?.call_operands(ctx)
     }
 
-    /// The place the reference `reference` reaches, accessed through the
-    /// slot `through`.
-    fn place(&self, reference: Value, through: Option<VarId>) -> Result<LoanPlace> {
-        let (root, path) = self.body.place_keys(reference)?;
-        Ok(LoanPlace {
-            root,
-            path,
-            through,
-        })
-    }
-
-    /// The place a `mojito.ref_make` addresses.
-    fn made(&self, make: RefMakeOp) -> Result<LoanPlace> {
-        let attr = make.place(self.ctx).map_or_else(|| self.body.shape(), Ok)?;
-        self.place(make.get_operand(self.ctx), through(&attr))
-    }
-
-    /// The storage a call operand `value` addresses: the place of the
-    /// `mojito.ref_make` it is, when every call reading it passes it by
-    /// address, as MIR's `operand_addresses` reads its register.
-    fn addressed(&self, value: Value) -> Result<Option<LoanPlace>> {
-        let ctx = self.ctx;
-        let Some(make) = value
-            .defining_op()
-            .and_then(|op| Operation::get_op::<RefMakeOp>(op, ctx))
-        else {
-            return Ok(None);
-        };
-        let reader = self.body.reader;
-        if !passed_by_address(ctx, value, reader.types, reader.adaptor)? {
-            return Ok(None);
-        }
-        self.made(make).map(Some)
-    }
-
     /// The storage a `mojito.storage_get` operand `value` addresses: the
     /// place of the `mojito.ref_make` it is, unless a call reads it by
     /// value.
@@ -817,12 +784,12 @@ impl OpReader<'_> {
             op_cast::<dyn RaiseEdgeInterface>(dynamic.as_ref()).is_some()
         });
         if called {
-            return self.addressed(value);
+            return self.body.addressed(value);
         }
         value
             .defining_op()
             .and_then(|op| Operation::get_op::<RefMakeOp>(op, ctx))
-            .map(|make| self.made(make))
+            .map(|make| self.body.made(make))
             .transpose()
     }
 
@@ -842,7 +809,7 @@ impl OpReader<'_> {
         match &Access::carried(ctx, load)[..] {
             [Access::Use(_)] => self.body.slot(reference).map(Some),
             [Access::Place(attr)] => {
-                let place = self.place(reference, through(attr))?;
+                let place = self.body.place(reference, through(attr))?;
                 Ok(whole_slot(&place))
             }
             [] => {
@@ -852,7 +819,7 @@ impl OpReader<'_> {
                 else {
                     return Ok(None);
                 };
-                Ok(whole_slot(&self.made(make)?))
+                Ok(whole_slot(&self.body.made(make)?))
             }
             _ => Ok(None),
         }

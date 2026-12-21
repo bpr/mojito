@@ -83,12 +83,13 @@ pub fn check_ownership_program(prog: &MirProgram) -> Result<(), OwnershipError> 
     check_ownership_program_with(prog, None)
 }
 
-/// The check of one function's initialization and moves, by its name.
+/// The check of one function's initialization, moves, and interior
+/// origins, by its name.
 ///
-/// It is the half of upstream's `CheckLifetimes` the dialects' port runs
+/// It is upstream's `CheckLifetimes` as the dialects' port runs it
 /// (`mojito_dialect::transforms::check_lifetimes`), the module-scope refill
 /// check of `__toplevel__` included.
-pub type MovesCheck<'a> = &'a mut dyn FnMut(&str) -> Result<(), OwnershipError>;
+pub type LifetimesCheck<'a> = &'a mut dyn FnMut(&str) -> Result<(), OwnershipError>;
 
 /// The check of one function's loans of places, by its name, its calls'
 /// places classified by the program's callee table.
@@ -96,15 +97,14 @@ pub type LoansCheck<'a> =
     &'a mut dyn FnMut(&str, &CalleeRefParams<'_>) -> Result<(), OwnershipError>;
 
 /// The checks the dialects' port runs in place of MIR's, function by
-/// function: its moves, then (after MIR's interior origins) its loans.
+/// function: its lifetimes, then its loans.
 pub struct DialectChecks<'a> {
-    pub moves: MovesCheck<'a>,
+    pub lifetimes: LifetimesCheck<'a>,
     pub loans: LoansCheck<'a>,
 }
 
-/// [`check_ownership_program`], with each function's moves and loans
-/// checked by `dialects` when given, around MIR's check of its interior
-/// origins; MIR's own checks otherwise.
+/// [`check_ownership_program`], with each function's lifetimes and loans
+/// checked by `dialects` when given; MIR's own checks otherwise.
 ///
 /// # Errors
 ///
@@ -127,12 +127,10 @@ pub fn check_ownership_program_with(
     for (name, f) in functions {
         {
             let _lifetimes = timing::span("lifetimes");
-            let signature = declarations.signature(name);
             if let Some(dialects) = dialects.as_mut() {
-                (dialects.moves)(name)?;
-                analyze_interior(f, signature, declarations)?;
+                (dialects.lifetimes)(name)?;
             } else {
-                analyze_lifetimes(f, signature, declarations)?;
+                analyze_lifetimes(f, declarations.signature(name), declarations)?;
                 if name == "__toplevel__" {
                     module_scope_maybe_moved_refill(f, declarations)?;
                 }
@@ -902,56 +900,6 @@ mod interior_origin_tests {
         assert!(matches!(
             analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()),
             Err(OwnershipError::InvalidatedInteriorReference { .. })
-        ));
-    }
-
-    #[test]
-    fn invalidation_is_field_sensitive_and_targets_nested_interiors() {
-        let left = origin(vec![
-            OriginSeg::Field("left".into()),
-            OriginSeg::Interior("element".into()),
-        ]);
-        let right = origin(vec![
-            OriginSeg::Field("right".into()),
-            OriginSeg::Interior("element".into()),
-        ]);
-        let left_base = origin(vec![OriginSeg::Field("left".into())]);
-        assert!(interior_origin_invalidated_by(&left, &left_base, false));
-        assert!(!interior_origin_invalidated_by(&right, &left_base, false));
-
-        let nested = origin(vec![
-            OriginSeg::Interior("element".into()),
-            OriginSeg::Interior("element".into()),
-        ]);
-        assert!(!interior_origin_invalidated_by(
-            &element_origin(),
-            &element_origin(),
-            false,
-        ));
-        assert!(interior_origin_invalidated_by(
-            &element_origin(),
-            &element_origin(),
-            true,
-        ));
-        let projected = origin(vec![
-            OriginSeg::Interior("element".into()),
-            OriginSeg::Field("value".into()),
-        ]);
-        assert!(interior_origin_invalidated_by(
-            &projected,
-            &element_origin(),
-            true,
-        ));
-        assert!(interior_origin_invalidated_by(
-            &nested,
-            &element_origin(),
-            false,
-        ));
-        let sibling = origin(vec![OriginSeg::Interior("value".into())]);
-        assert!(!interior_origin_invalidated_by(
-            &sibling,
-            &element_origin(),
-            true,
         ));
     }
 }

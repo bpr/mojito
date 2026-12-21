@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3375**.
+Next free ID: **R3377**.
 
 ## Ordered Work
 
@@ -1246,34 +1246,42 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3272 The checks of loans in registers and of interior origins walk
-  MIR**
+- [ ] **R3375 Drop elaboration's owned values and register ends walk MIR**
 
-  Slice W3.9 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `register_loans.rs` and `interior.rs`
-    (`crates/mojito-analysis/src/analysis`), with `register_ends.rs`
-    (`crates/mojito-mir/src/mir`).
-  - The interior state joins the dialects' `LifetimeScan`
-    (`check_lifetimes/moves.rs`), one walk as upstream's
-    `TrackedAndInteriorLiveness`; delete MIR's `Checks` split and
-    `analyze_interior`.
-  - Probe: `destructure_starred_source_moved` and
-    `list_element_view_used_after_list_moved` report "use of uninitialized
-    value" from the interior check's `root_moved` path, so they are this
-    slice's, not W3.7's.
-  - `register_loans.rs`' generation transfers already read the shared
-    lattice (`mojito_mir::mir::loan_lattice`). Only its readers and walks
-    need a dialect copy.
-  - Done when every `assets/ownership_error` fixture reports the same words
-    at the same locations and every `assets/ownership_ok` one passes.
-  - Depends on R3271 (W3.8).
-  - Model: Fable, Planned.
+  Slice W3.10a of `docs/pliron-backend-pivot-plan.md`. Drop elaboration
+  reads which slots, registers, and parts it owns from MIR alone.
+  - Port `drop_values.rs` (`DropValues`, upstream's `ValueSet`) from
+    `crates/mojito-analysis/src/analysis` and `register_ends.rs`
+    (`RegisterEnds`) from `crates/mojito-mir/src/mir` onto the dialects'
+    readers (`check_lifetimes/facts.rs`).
+  - Done when a temporary trace of each body's bits (slots, owned
+    registers, parts) and each op's consumed and forwarded registers
+    matches MIR's line for line over std, the ownership corpus, and every
+    10th `assets/ok` fixture.
+  - Depends on R3270 (W3.7).
+  - Model: Fable, Not Planned.
+
+- [ ] **R3376 Drop elaboration's register-loan facts walk MIR**
+
+  Slice W3.10b of `docs/pliron-backend-pivot-plan.md`. The forward facts
+  drop elaboration reads (`DropFacts`) come from a MIR walk alone. They are
+  no check: their walk never refuses an op, and no ownership verdict comes
+  from them.
+  - Port `register_loans.rs` (`DropFacts`, `RegisterLoanState`,
+    `ArgumentPassing`) from `crates/mojito-analysis/src/analysis` over the
+    dialects' forward walk (`check_lifetimes/region_walk.rs`). Its
+    generation transfers already read `mojito_mir::mir::loan_lattice`.
+  - Done when a temporary trace of the generations before each op, each
+    op's `RegisterUses`, and each block's facts matches MIR's line for line
+    over the same set as R3375's.
+  - Depends on R3375 (W3.10a).
+  - Model: Fable, Not Planned.
 
 - [ ] **R3273 Drop elaboration writes its destructors into MIR**
 
   Slice W3.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `drops.rs` and `drop_values.rs`
-    (`crates/mojito-analysis/src/analysis`), with `destructor_calls.rs`,
+  - Port `drops.rs` (`crates/mojito-analysis/src/analysis`), over R3375's
+    owned values and R3376's register-loan facts, with `destructor_calls.rs`,
     `teardown_calls.rs`, and `pack_drops.rs` (`crates/mojito-mir/src/mir`):
     upstream's `DestructorInsertion`.
   - The harness lists by name each case that needs a store, receiver, or
@@ -1285,7 +1293,7 @@ track.
     `BlockLiveness` record.
   - Done when every `tests/mir_passes/elaborate-drops` case not on that list
     matches through the dialects.
-  - Depends on R3270 (W3.7).
+  - Depends on R3376 (W3.10b).
   - Model: Fable, Planned.
 
 - [ ] **R3274 Copy elision and the drops at stores and raises rewrite MIR**
@@ -15095,8 +15103,15 @@ follow-ups the landed producer stages filed come last.
   - The write-through-an-immutable-reference branch of `access_conflict`
     (`mir::loan_lattice`) is upstream's checker error `cannot write
     through an immutable reference`, where R1240 sits.
-  - Drop elaboration and the checks of loans in registers and of interior
+  - Drop elaboration's register-loan facts and the check of interior
     origins read the same markers.
+  - Upstream holds one invalidation per variable
+    (`TrackedAndInteriorLiveness::invalidations`, `Invalidation { op,
+    interiorID }`), derived by `InteriorOriginTracker` from the origins its
+    type names. Both copies of the interior check
+    (`mojito_mir::mir::interior_lattice`) instead hold generation sets
+    keyed by `mojito.loans_establish` markers and stale them at
+    `mojito.interiors_invalidate`.
   - Depends on R3373 (the end-of-value branch goes first).
   - Model: Fable, Planned.
 

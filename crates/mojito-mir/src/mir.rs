@@ -123,6 +123,7 @@ pub use pointer_consumes::{
 };
 mod lit_ops;
 pub use lit_ops::{lower_lit_consumes, lower_lit_ops};
+pub mod interior_lattice;
 mod lit_types;
 pub mod loan_lattice;
 pub mod move_lattice;

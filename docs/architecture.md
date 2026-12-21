@@ -7207,10 +7207,10 @@ is iterated to a fixpoint, a compile-time `break` and `continue` are the
 loop's exits, and the elaborator's copies carry the destroys the analysis
 placed in the body.
 
-### The check of moves and loans on the dialects
+### The check of lifetimes and loans on the dialects
 
-The move/init half of the lifetime scan and the check of loans of places
-have a port to the dialects, `dialect::transforms::check_lifetimes`
+The lifetime scan, moves and interior origins in one walk, and the check
+of loans of places have a port to the dialects, `dialect::transforms::check_lifetimes`
 (`crates/mojito-dialect`), upstream's `LowerLIT/CheckLifetimes.cpp`. It
 reads the `kgen.generator` module `import_parametric_program` makes of the
 program before drop elaboration:
@@ -7227,11 +7227,19 @@ program before drop elaboration:
 - `check_lifetimes/facts.rs` reads each op once into the places it reads,
   writes, moves, and defines, its place a key path read straight off its
   `lit.ref.struct.ger` and `mojito.ref_project` steps, and each span off the
-  value MIR reports at. Its slot table (`Slots`) and place reader (`Body`)
-  serve the loan check too.
+  value MIR reports at. Its slot table (`Slots`) and place reader (`Body`,
+  with the address readers `place`, `made`, and `addressed`) serve the
+  interior and loan readers too.
+- `check_lifetimes/interior.rs` reads a body's interior origins
+  (`InteriorFacts`): the generations its `mojito.loans_establish` interior
+  paths install, keyed by the marker's register, and each op's reference
+  reads and transfers, only for a body installing one.
 - `check_lifetimes/moves.rs` is the scan and its checks, and the
   module-scope refill check of `__toplevel__`, with MIR's words at MIR's
-  spans.
+  spans. Its state, `LifetimeState { moves, interior }`, is upstream's
+  `TrackedAndInteriorLiveness`: an op's moves, its redefinition, then its
+  interior reads are checked in walk order, as MIR's `analyze_lifetimes`
+  checks them.
 - `check_lifetimes/loans.rs` is the loan check: `LoanFacts` reads each op's
   loan accesses, the generation a `mojito.loans_establish` installs, and
   the slots it uses and defines; `ReferenceLiveness` walks backward and
@@ -7248,18 +7256,19 @@ The rules the two copies share are in `mojito-mir`: the move lattice
 `mojito_mir::mir::move_lattice`, and the loan lattice (`LoanAccess`,
 `CalleeRefParams`, `LoanPlace`, `Loan`, `Lends`, `LoanGenerationState`,
 `reborrow_conflict`, `access_conflict`, `loan_conflict`) is
-`mojito_mir::mir::loan_lattice`. Only the op readers and the walks exist
-twice.
+`mojito_mir::mir::loan_lattice`, and the interior lattice
+(`InteriorState`, `InteriorGeneration`, `interior_origin_invalidated_by`,
+`interior_origin_display`, `first_use_per_reference`) is
+`mojito_mir::mir::interior_lattice`. Only the op readers and the walks
+exist twice.
 
 `Compiler::with_ownership_on_dialects(true)`, or
 `MOJITO_OWNERSHIP_DIALECTS=1`, runs it; it is off by default. With it on,
-`check_ownership_program_with` takes `DialectChecks { moves, loans }` and
-runs, per function in program order, the dialects' check of moves, then
-MIR's scan with its interior check alone (`analyze_interior`), then the
-dialects' check of loans, which reads the callee table the function's
-program builds (`CalleeRefParams::of`). The interior half joins the
-dialects' scan (R3272), and the import moves above ownership with the
-switch gone (R3275).
+`check_ownership_program_with` takes `DialectChecks { lifetimes, loans }`
+and runs, per function in program order, the dialects' lifetime scan,
+then their check of loans, which reads the callee table the function's
+program builds (`CalleeRefParams::of`); no MIR check runs. The import
+moves above ownership with the switch gone (R3275).
 
 ### Persistent local loans
 

@@ -1312,10 +1312,9 @@ fn exported(
 }
 
 /// Check `mir`'s ownership with each function's initialization, moves,
-/// and loans of places checked on the dialects, over the module the
-/// parametric import makes of it
-/// ([`crate::dialect::transforms::check_lifetimes`]), and its interior
-/// origins on MIR.
+/// interior origins, and loans of places checked on the dialects, over
+/// the module the parametric import makes of it
+/// ([`crate::dialect::transforms::check_lifetimes`]).
 fn check_ownership_on_dialects(mir: &crate::mir::MirProgram) -> Result<(), CompilerError> {
     use crate::dialect::kgen::ops::Signature;
     use crate::dialect::transforms::check_lifetimes::LifetimeCheck;
@@ -1345,7 +1344,7 @@ fn check_ownership_on_dialects(mir: &crate::mir::MirProgram) -> Result<(), Compi
         })
     };
     let check = LifetimeCheck::new(&mir.declarations);
-    let mut moves = |name: &str| -> Result<(), OwnershipError> {
+    let mut lifetimes = |name: &str| -> Result<(), OwnershipError> {
         check
             .check_function(ctx, generator(name)?)
             .unwrap_or_else(|error| Err(OwnershipError::InvalidInput(refused(ctx, error))))
@@ -1358,7 +1357,7 @@ fn check_ownership_on_dialects(mir: &crate::mir::MirProgram) -> Result<(), Compi
             .unwrap_or_else(|error| Err(OwnershipError::InvalidInput(refused(ctx, error))))
     };
     let dialects = crate::analysis::DialectChecks {
-        moves: &mut moves,
+        lifetimes: &mut lifetimes,
         loans: &mut loans,
     };
     crate::analysis::check_ownership_program_with(mir, Some(dialects))

@@ -1,6 +1,8 @@
-//! The check of initialization and moves: upstream's
-//! `UninitializedValueScan` carrying each slot's move/init place tree
-//! ([`Node`]), MIR's `analyze_lifetimes` without its interior half.
+//! The lifetime scan: upstream's `UninitializedValueScan` carrying
+//! `TrackedAndInteriorLiveness`, each slot's move/init place tree
+//! ([`Node`]) and the interior-origin generations its references carry
+//! ([`InteriorState`]), checked together in walk order, as MIR's
+//! `analyze_lifetimes` checks them.
 //!
 //! Moves are field-sensitive: a value transferred with `^`, whole (`x^`)
 //! or a field (`p.a^`), may not be read again on that path, but a
@@ -9,7 +11,9 @@
 //! slot is redefined, and before the function exits; a `deinit`
 //! parameter's direct fields are exempt because each is destroyed on its
 //! own. A reference parameter, and a local aliasing a borrowed
-//! parameter's place, holds a whole value again on every way out.
+//! parameter's place, holds a whole value again on every way out. A use
+//! through a reference whose interior origin a container mutation, or a
+//! move of its root, staled on any path to it is rejected.
 //!
 //! Forms the import never makes before the check are not read: MIR's
 //! `ref.store` (no lowering builds it), a closure's captures (the import
@@ -21,28 +25,38 @@ use pliron::operation::Operation;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
+use mojito_mir::mir::interior_lattice::InteriorState;
 use mojito_mir::mir::move_lattice::{Key, Node, Own, join_states, place_display};
 
 use super::facts::{Effect, MoveFacts, OpFacts, Touch, VarId};
 use super::region_walk::{ForwardScan, walk_forward};
 
-/// Check the moves of the body `facts` reads: every use against the
-/// state reaching it, every redefinition and every exit against the
-/// holes it would destroy, and every way out against the caller's
-/// storage it leaves moved.
-pub(super) fn check_moves(ctx: &Context, facts: &MoveFacts) -> Result<(), OwnershipError> {
+/// Check the lifetimes of the body `facts` reads: every use against the
+/// state reaching it, its moves first, then its interior origins; every
+/// redefinition and every exit against the holes it would destroy; and
+/// every way out against the caller's storage it leaves moved.
+pub(super) fn check_lifetimes(ctx: &Context, facts: &MoveFacts) -> Result<(), OwnershipError> {
     let scan = LifetimeScan { facts };
     // The entry starts every slot `Owned`: the checker guarantees definite
     // assignment before use, so this never causes a false negative for
     // tracking transfers, and avoids a spurious "uninitialized" lattice.
-    let entry = vec![Node::owned(); facts.names.len()];
-    let mut check = |state: &Vec<Node>, op: Ptr<Operation>| -> Result<(), OwnershipError> {
-        let Some(op_facts) = facts.ops.get(&op) else {
-            return Ok(());
-        };
-        check_uses(state, op_facts, facts)?;
-        if let Some(var) = op_facts.defines {
-            check_whole_destruction(&state[var as usize], var, facts)?;
+    let entry = LifetimeState {
+        moves: vec![Node::owned(); facts.names.len()],
+        interior: InteriorState::default(),
+    };
+    let mut check = |state: &LifetimeState, op: Ptr<Operation>| -> Result<(), OwnershipError> {
+        if let Some(op_facts) = facts.ops.get(&op) {
+            check_uses(&state.moves, op_facts, facts)?;
+            if let Some(var) = op_facts.defines {
+                check_whole_destruction(&state.moves[var as usize], var, facts)?;
+            }
+        }
+        if let Some(interior) = &facts.interior {
+            state
+                .interior
+                .check_uses(interior.uses(op), SourceSpan::clone, |var| {
+                    facts.names[var as usize].clone()
+                })?;
         }
         Ok(())
     };
@@ -54,7 +68,7 @@ pub(super) fn check_moves(ctx: &Context, facts: &MoveFacts) -> Result<(), Owners
         (&flow.exits, false),
         (&flow.raises, true),
     ] {
-        for (var, node) in (0..).zip(state.iter().flatten()) {
+        for (var, node) in (0..).zip(state.iter().flat_map(|state| &state.moves)) {
             let caller_storage =
                 facts.reference_parameters.contains(&var) || facts.caller_aliases.contains(&var);
             if caller_storage {
@@ -69,7 +83,7 @@ pub(super) fn check_moves(ctx: &Context, facts: &MoveFacts) -> Result<(), Owners
         .into_iter()
         .flatten()
     {
-        for (var, node) in (0..).zip(state) {
+        for (var, node) in (0..).zip(&state.moves) {
             check_whole_destruction(node, var, facts)?;
         }
     }
@@ -86,7 +100,7 @@ pub(super) fn check_module_scope_refills(
     facts: &MoveFacts,
 ) -> Result<(), OwnershipError> {
     let scan = LifetimeScan { facts };
-    let entry: Vec<Node> = (0..facts.names.len())
+    let moves: Vec<Node> = (0..facts.names.len())
         .map(|var| {
             if var < facts.params {
                 Node::owned()
@@ -95,12 +109,16 @@ pub(super) fn check_module_scope_refills(
             }
         })
         .collect();
+    let entry = LifetimeState {
+        moves,
+        interior: InteriorState::default(),
+    };
     let mut refill = None;
-    let mut observe = |state: &Vec<Node>, op: Ptr<Operation>| -> Result<(), OwnershipError> {
+    let mut observe = |state: &LifetimeState, op: Ptr<Operation>| -> Result<(), OwnershipError> {
         if refill.is_none()
             && let Some(store) = facts.ops.get(&op).and_then(|op| op.refill.as_ref())
         {
-            let node = &state[store.root as usize];
+            let node = &state.moves[store.root as usize];
             if node.read(&store.path).0 == Own::MaybeMoved
                 && node.base_at(&store.path).0 == Own::MaybeMoved
             {
@@ -116,24 +134,40 @@ pub(super) fn check_module_scope_refills(
     refill.map_or(Ok(()), Err)
 }
 
-/// The moves scan of one body: each slot's place tree, moved and
-/// redefined by the effects its facts record.
+/// The state one program point carries in the lifetime scan.
+#[derive(Clone, PartialEq)]
+struct LifetimeState {
+    /// Each slot's move/init place tree.
+    moves: Vec<Node>,
+    /// The interior-origin generations each reference may carry.
+    interior: InteriorState,
+}
+
+/// The lifetime scan of one body: each slot's place tree, moved and
+/// redefined by the effects its facts record, and the interior
+/// generations its references carry, when the body installs any.
 struct LifetimeScan<'f> {
     facts: &'f MoveFacts,
 }
 
 impl ForwardScan for LifetimeScan<'_> {
-    type State = Vec<Node>;
+    type State = LifetimeState;
 
-    fn join(&self, state: &Vec<Node>, other: &Vec<Node>) -> Vec<Node> {
-        join_states(state, other)
+    fn join(&self, state: &LifetimeState, other: &LifetimeState) -> LifetimeState {
+        LifetimeState {
+            moves: join_states(&state.moves, &other.moves),
+            interior: state.interior.clone().join(&other.interior),
+        }
     }
 
-    fn transfer(&self, state: &mut Vec<Node>, op: Ptr<Operation>) {
+    fn transfer(&self, state: &mut LifetimeState, op: Ptr<Operation>) {
         match self.facts.ops.get(&op).and_then(|op| op.effect.as_ref()) {
-            Some(Effect::Move(var, path)) => state[*var as usize].do_move(path),
-            Some(Effect::Def(var, path)) => state[*var as usize].do_def(path),
+            Some(Effect::Move(var, path)) => state.moves[*var as usize].do_move(path),
+            Some(Effect::Def(var, path)) => state.moves[*var as usize].do_def(path),
             None => {}
+        }
+        if let Some(interior) = &self.facts.interior {
+            interior.transfer(&mut state.interior, op);
         }
     }
 }

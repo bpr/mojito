@@ -261,72 +261,6 @@ pub(super) fn analyze_lifetimes(
     signature: Signature,
     declarations: &MirDeclarations,
 ) -> Result<(), OwnershipError> {
-    scan_lifetimes(f, signature, declarations, Checks::All)
-}
-
-/// [`analyze_lifetimes`]' interior half alone, for a function whose moves
-/// the dialects' port of the scan checked
-/// (`mojito_dialect::transforms::check_lifetimes`).
-pub(super) fn analyze_interior(
-    f: &MirFunction,
-    signature: Signature,
-    declarations: &MirDeclarations,
-) -> Result<(), OwnershipError> {
-    scan_lifetimes(f, signature, declarations, Checks::Interior)
-}
-
-/// Replay one function body's move states from `entry`, handing `observer`
-/// the state that reaches each instruction, before its effects, exactly once.
-/// A `finally` body is observed from the join of every channel entering it.
-pub(super) fn observe_move_states(
-    f: &MirFunction,
-    signature: Signature,
-    declarations: &MirDeclarations,
-    entry: Vec<Node>,
-    observer: &mut impl FnMut(&[Node], &MirInstr),
-) -> Result<(), OwnershipError> {
-    let scan = LifetimeScan {
-        f,
-        context: move_context(f, signature, declarations),
-        interior: BTreeMap::new(),
-    };
-    let entry = LifetimeState {
-        moves: entry,
-        interior: InteriorState::default(),
-    };
-    let mut observe = |state: &LifetimeState, instr: &MirInstr| -> Result<(), OwnershipError> {
-        observer(&state.moves, instr);
-        Ok(())
-    };
-    walk_forward(&scan, entry, &f.body, &mut observe).map(|_| ())
-}
-
-/// The span recorded for a use's register, or an empty span when the
-/// instruction has none.
-pub(super) fn use_span(f: &MirFunction, reg: Reg) -> mojito_common::token::SourceSpan {
-    f.spans.0.get(&reg.0).map_or_else(
-        || mojito_common::token::SourceSpan::new(None, (0, 0)),
-        |(span, _)| span.clone(),
-    )
-}
-
-/// Which of the lifetime scan's checks a walk reports.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Checks {
-    /// The move checks and the interior check.
-    All,
-    /// The interior check alone.
-    Interior,
-}
-
-/// The lifetime scan of [`analyze_lifetimes`], reporting `checks`.
-fn scan_lifetimes(
-    f: &MirFunction,
-    signature: Signature,
-    declarations: &MirDeclarations,
-    checks: Checks,
-) -> Result<(), OwnershipError> {
-    let moves = checks == Checks::All;
     let scan = LifetimeScan {
         f,
         context: move_context(f, signature, declarations),
@@ -340,11 +274,9 @@ fn scan_lifetimes(
         interior: InteriorState::default(),
     };
     let mut check = |state: &LifetimeState, instr: &MirInstr| -> Result<(), OwnershipError> {
-        if moves {
-            check_instruction_uses(&state.moves, instr, f, &scan.context)?;
-            if let MirInstr::DefVar { var, .. } = instr {
-                check_whole_destruction(&state.moves[*var as usize], *var, f, &scan.context)?;
-            }
+        check_instruction_uses(&state.moves, instr, f, &scan.context)?;
+        if let MirInstr::DefVar { var, .. } = instr {
+            check_whole_destruction(&state.moves[*var as usize], *var, f, &scan.context)?;
         }
         if !scan.interior.is_empty() {
             check_interior_instruction_uses(
@@ -357,9 +289,6 @@ fn scan_lifetimes(
         Ok(())
     };
     let flow = walk_forward(&scan, entry, &f.body, &mut check)?;
-    if !moves {
-        return Ok(());
-    }
     // A reference parameter is the caller's storage, so it holds a whole
     // value again on each channel that leaves the function.
     for (state, raising) in [
@@ -394,6 +323,41 @@ fn scan_lifetimes(
     Ok(())
 }
 
+/// Replay one function body's move states from `entry`, handing `observer`
+/// the state that reaches each instruction, before its effects, exactly once.
+/// A `finally` body is observed from the join of every channel entering it.
+pub(super) fn observe_move_states(
+    f: &MirFunction,
+    signature: Signature,
+    declarations: &MirDeclarations,
+    entry: Vec<Node>,
+    observer: &mut impl FnMut(&[Node], &MirInstr),
+) -> Result<(), OwnershipError> {
+    let scan = LifetimeScan {
+        f,
+        context: move_context(f, signature, declarations),
+        interior: InteriorGenerations::new(),
+    };
+    let entry = LifetimeState {
+        moves: entry,
+        interior: InteriorState::default(),
+    };
+    let mut observe = |state: &LifetimeState, instr: &MirInstr| -> Result<(), OwnershipError> {
+        observer(&state.moves, instr);
+        Ok(())
+    };
+    walk_forward(&scan, entry, &f.body, &mut observe).map(|_| ())
+}
+
+/// The span recorded for a use's register, or an empty span when the
+/// instruction has none.
+pub(super) fn use_span(f: &MirFunction, reg: Reg) -> mojito_common::token::SourceSpan {
+    f.spans.0.get(&reg.0).map_or_else(
+        || mojito_common::token::SourceSpan::new(None, (0, 0)),
+        |(span, _)| span.clone(),
+    )
+}
+
 /// The state one program point carries in the lifetime scan.
 #[derive(Clone, PartialEq)]
 struct LifetimeState {
@@ -409,7 +373,7 @@ struct LifetimeState {
 struct LifetimeScan<'f> {
     f: &'f MirFunction,
     context: MoveContext,
-    interior: BTreeMap<u32, InteriorGeneration>,
+    interior: InteriorGenerations,
 }
 
 impl ForwardScan for LifetimeScan<'_> {
@@ -418,7 +382,7 @@ impl ForwardScan for LifetimeScan<'_> {
     fn join(&self, state: &LifetimeState, other: &LifetimeState) -> LifetimeState {
         LifetimeState {
             moves: join_states(&state.moves, &other.moves),
-            interior: join_interior_states(state.interior.clone(), &other.interior),
+            interior: state.interior.clone().join(&other.interior),
         }
     }
 

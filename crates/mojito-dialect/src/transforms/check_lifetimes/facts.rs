@@ -1,7 +1,8 @@
-//! What the moves scan reads of one body beside its ops: each slot's name,
-//! the places each op reads, writes, moves, or defines, and the body's
+//! What the lifetime scan reads of one body beside its ops: each slot's
+//! name, the places each op reads, writes, moves, or defines, the body's
 //! per-function facts, read once from the ops the parametric import makes
-//! (MIR's `MoveContext` and `place_uses`).
+//! (MIR's `MoveContext` and `place_uses`), and its interior origins
+//! ([`InteriorFacts`]).
 //!
 //! A place is read as its key path straight off its steps
 //! ([`place_keys`]), as upstream's `CheckLifetimes` reads its access
@@ -22,9 +23,11 @@ use pliron::value::Value;
 
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::Signature;
+use mojito_mir::mir::loan_lattice::LoanPlace;
 use mojito_mir::mir::move_lattice::{Key, field_needs_drop};
 use mojito_types::types::TyKind;
 
+use super::interior::InteriorFacts;
 use super::region_walk::{known_terminator, region_op};
 use crate::export::{mir_ordered_ops, slot_values};
 use crate::fold::FoldAdaptor;
@@ -123,6 +126,9 @@ pub(super) struct MoveFacts {
     pub(super) caller_aliases: HashSet<VarId>,
     /// The function's entry block.
     pub(super) entry: Ptr<BasicBlock>,
+    /// The body's interior origins, when it installs an interior
+    /// generation and is not read for its module-scope refills.
+    pub(super) interior: Option<InteriorFacts>,
 }
 
 impl MoveFacts {
@@ -158,6 +164,7 @@ impl MoveFacts {
             deinit_parameters: parameters(&|slot| signature.is_deinit(slot)),
             caller_aliases: HashSet::new(),
             entry: slots.entry,
+            interior: None,
         };
         let ordered = mir_ordered_ops(ctx, function);
         let body = Body::new(ctx, &slots, reader);
@@ -179,6 +186,9 @@ impl MoveFacts {
             {
                 facts.ops.insert(op, op_facts.facts);
             }
+        }
+        if !refills {
+            facts.interior = InteriorFacts::of(ctx, &ordered, &body)?;
         }
         Ok(facts)
     }
@@ -340,6 +350,40 @@ impl<'a> Body<'a> {
     /// The span MIR reports a use of the register `value` stands for at.
     pub(super) fn span(&self, value: Value) -> Result<SourceSpan> {
         value_span(self.ctx, value)
+    }
+
+    /// The place the reference `reference` reaches, accessed through the
+    /// slot `through`.
+    pub(super) fn place(&self, reference: Value, through: Option<VarId>) -> Result<LoanPlace> {
+        let (root, path) = self.place_keys(reference)?;
+        Ok(LoanPlace {
+            root,
+            path,
+            through,
+        })
+    }
+
+    /// The place a `mojito.ref_make` addresses.
+    pub(super) fn made(&self, make: RefMakeOp) -> Result<LoanPlace> {
+        let attr = make.place(self.ctx).map_or_else(|| self.shape(), Ok)?;
+        self.place(make.get_operand(self.ctx), through(&attr))
+    }
+
+    /// The storage a call operand `value` addresses: the place of the
+    /// `mojito.ref_make` it is, when every call reading it passes it by
+    /// address, as MIR's `operand_addresses` reads its register.
+    pub(super) fn addressed(&self, value: Value) -> Result<Option<LoanPlace>> {
+        let ctx = self.ctx;
+        let Some(make) = value
+            .defining_op()
+            .and_then(|op| Operation::get_op::<RefMakeOp>(op, ctx))
+        else {
+            return Ok(None);
+        };
+        if !passed_by_address(ctx, value, self.reader.types, self.reader.adaptor)? {
+            return Ok(None);
+        }
+        self.made(make).map(Some)
     }
 
     /// Refuse a shape the readers do not read.

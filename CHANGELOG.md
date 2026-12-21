@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The check of interior origins has a port to the dialects, in the same
+  walk as the check of moves, as upstream's `CheckLifetimes` carries both:
+  a use through a reference whose container was mutated, or whose root was
+  moved, is rejected with MIR's words at MIR's spans. Both copies share the
+  rules (`mojito_mir::mir::interior_lattice`), and with
+  `MOJITO_OWNERSHIP_DIALECTS=1` no part of the ownership check runs on MIR
+  (R3272).
 - The check of loans of places has a port to the dialects too: its
   backward walk of which references stay live, and its forward scan of
   each access against the loans reaching it, with MIR's words at MIR's

@@ -658,3 +658,318 @@ mod loans {
         assert_eq!(verdict(&unraised), Ok(()));
     }
 }
+
+/// The check of interior origins, in the lifetime scan's one walk, over
+/// the bodies of MIR's `interior_origin_tests`, each giving MIR's verdict,
+/// and the forms no corpus body reaches with a live generation.
+mod interior {
+    use mojito_common::token::SourceSpan;
+    use mojito_mir::mir::{MirInteriorOrigin, MirLoan};
+    use mojito_types::origin::{OriginSeg, ProjectionOperand};
+    use pliron::operation::Operation;
+
+    use super::*;
+    use crate::kgen::ops::GeneratorOp;
+    use crate::transforms::check_lifetimes::LifetimeCheck;
+    use crate::transforms::lower_lit_types::module_functions;
+
+    /// Slot 0, the local `values`; slots 1 and 2, the references `first`
+    /// and `second`.
+    const VALUES: u32 = 0;
+    const FIRST: u32 = 1;
+
+    /// `f` over the locals `values`, `first`, and `second`, all `S`,
+    /// holding `instrs`, each register of `spans` at its span in
+    /// `interior.mojo`.
+    fn function(instrs: Vec<MirInstr>, spans: &[(u32, (usize, usize))]) -> MirProgram {
+        let mut body = vec![
+            int(0, 0),
+            MirInstr::Const {
+                dest: Reg(COND),
+                k: Const::Bool(true),
+            },
+        ];
+        body.extend(instrs);
+        let mut registers = Vec::new();
+        defined_registers(&block(body.clone(), MirTerm::Unreachable), &mut registers);
+        let defined: Vec<(u32, Ty)> = registers
+            .into_iter()
+            .map(|Reg(reg)| {
+                let ty = match reg {
+                    0 => Ty::int(),
+                    COND => Ty::bool(),
+                    _ => nominal(),
+                };
+                (reg, ty)
+            })
+            .collect();
+        let slots = [
+            ("values", nominal()),
+            ("first", nominal()),
+            ("second", nominal()),
+        ];
+        let mut program = slotted(0, &slots, &defined, body);
+        for (reg, span) in spans {
+            program.functions[0].1.spans.0.insert(
+                *reg,
+                (SourceSpan::new(Some("interior.mojo".into()), *span), None),
+            );
+        }
+        program
+    }
+
+    /// The verdict of the lifetime scan alone over `program`.
+    fn verdict(program: &MirProgram) -> Result<(), OwnershipError> {
+        let (ctx, module) = module(program);
+        let check = LifetimeCheck::new(&program.declarations);
+        for function in module_functions(&ctx, module) {
+            if Operation::is_op::<GeneratorOp>(function, &ctx) {
+                check
+                    .check_function(&ctx, function)
+                    .unwrap_or_else(|error| panic!("{error:?}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn element() -> MirInteriorOrigin {
+        MirInteriorOrigin {
+            root: VALUES,
+            path: vec![OriginSeg::Interior(ProjectionOperand::Known(
+                "element".to_string(),
+            ))],
+        }
+    }
+
+    /// `reference` holds one loan of `values`'s element, a generation
+    /// marked by `marker`.
+    fn establish(reference: u32, marker: u32) -> MirInstr {
+        MirInstr::EstablishLoans {
+            reference,
+            loans: vec![MirLoan {
+                place: place(VALUES, &nominal(), Vec::new()),
+                mutable: true,
+                interior: Some(element()),
+                shared: false,
+                setup: false,
+            }],
+            marker: Reg(marker),
+            dest_interior: None,
+        }
+    }
+
+    /// A mutation of `values`, marked by `marker`.
+    fn invalidate(marker: u32) -> MirInstr {
+        MirInstr::InvalidateInteriors {
+            base: MirInteriorOrigin {
+                root: VALUES,
+                path: Vec::new(),
+            },
+            except: None,
+            include_base_generation: false,
+            marker: Reg(marker),
+        }
+    }
+
+    fn stale(
+        result: Result<(), OwnershipError>,
+    ) -> (String, String, (usize, usize), (usize, usize)) {
+        match result {
+            Err(OwnershipError::InvalidatedInteriorReference {
+                reference,
+                origin,
+                span,
+                invalidated_at,
+            }) => (reference, origin, span.span, invalidated_at.span),
+            other => panic!("expected an invalidated interior reference, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalidation_reports_use_and_mutation_spans() {
+        let program = function(
+            vec![establish(FIRST, 10), invalidate(11), read(FIRST, 12)],
+            &[(11, (10, 20)), (12, (30, 35))],
+        );
+        assert_eq!(
+            stale(verdict(&program)),
+            (
+                "first".to_string(),
+                "values[\"element\"]".to_string(),
+                (30, 35),
+                (10, 20)
+            )
+        );
+    }
+
+    #[test]
+    fn invalidation_on_one_branch_rejects_use_after_join() {
+        let program = function(
+            vec![
+                establish(FIRST, 10),
+                if_else(yields(vec![invalidate(11)]), yields(Vec::new())),
+                read(FIRST, 12),
+            ],
+            &[],
+        );
+        stale(verdict(&program));
+    }
+
+    #[test]
+    fn invalidation_on_loop_backedge_rejects_maybe_stale_exit() {
+        let exit = if_else(block(Vec::new(), BREAK), yields(Vec::new()));
+        let program = function(
+            vec![
+                establish(FIRST, 10),
+                labeled(block(vec![exit, invalidate(11)], CONTINUE)),
+                read(FIRST, 12),
+            ],
+            &[],
+        );
+        stale(verdict(&program));
+    }
+
+    #[test]
+    fn invalidation_before_a_break_from_a_try_reaches_the_loop_exit() {
+        let unreachable = block(Vec::new(), MirTerm::Unreachable);
+        let body = try_op(block(vec![invalidate(11)], BREAK), unreachable);
+        let program = function(
+            vec![
+                establish(FIRST, 10),
+                labeled(block(vec![body], CONTINUE)),
+                read(FIRST, 12),
+            ],
+            &[],
+        );
+        stale(verdict(&program));
+    }
+
+    #[test]
+    fn use_after_the_root_moves_is_a_use_of_the_uninitialized_root() {
+        let program = function(
+            vec![establish(FIRST, 10), take(VALUES, 11), read(FIRST, 12)],
+            &[(11, (10, 20)), (12, (30, 35))],
+        );
+        match verdict(&program) {
+            Err(OwnershipError::UseAfterMove { var, span }) => {
+                assert_eq!(var, "values");
+                assert_eq!(span.span, (30, 35));
+            }
+            other => panic!("expected a use of the uninitialized root, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_whole_root_move_stales_its_generations() {
+        let moved = move_place(11, place(VALUES, &nominal(), Vec::new()));
+        let program = function(
+            vec![establish(FIRST, 10), moved, read(FIRST, 12)],
+            &[(12, (30, 35))],
+        );
+        assert_eq!(
+            moved_root(verdict(&program)),
+            ("values".to_string(), (30, 35))
+        );
+    }
+
+    #[test]
+    fn rebinding_installs_a_fresh_generation() {
+        let program = function(
+            vec![
+                establish(FIRST, 10),
+                invalidate(11),
+                establish(FIRST, 12),
+                read(FIRST, 13),
+            ],
+            &[],
+        );
+        assert_eq!(verdict(&program), Ok(()));
+    }
+
+    #[test]
+    fn refresh_on_invalidating_branch_preserves_path_correlation() {
+        let refresh = vec![invalidate(11), establish(FIRST, 12)];
+        let program = function(
+            vec![
+                establish(FIRST, 10),
+                if_else(yields(refresh), yields(Vec::new())),
+                read(FIRST, 13),
+            ],
+            &[],
+        );
+        assert_eq!(verdict(&program), Ok(()));
+    }
+
+    #[test]
+    fn stale_uses_inside_try_handlers_are_checked() {
+        let raise = MirTerm::TryRaise {
+            label: TryLabel(0),
+            handler: 0,
+            values: Vec::new(),
+        };
+        let guarded = try_op(
+            block(vec![invalidate(11)], raise),
+            block(vec![read(FIRST, 12)], MirTerm::TryYield(Vec::new())),
+        );
+        let program = function(vec![establish(FIRST, 10), guarded], &[]);
+        stale(verdict(&program));
+    }
+
+    #[test]
+    fn a_dropped_reference_carries_no_generation() {
+        let dropped = MirInstr::DropVar {
+            var: FIRST,
+            destructor: None,
+        };
+        let program = |drop: Option<MirInstr>| {
+            let mut instrs = vec![establish(FIRST, 10)];
+            instrs.extend(drop);
+            instrs.extend([invalidate(11), read(FIRST, 12)]);
+            function(instrs, &[])
+        };
+        assert_eq!(verdict(&program(Some(dropped))), Ok(()));
+        stale(verdict(&program(None)));
+        // A consumed reference ends its value too; its redefinition by a
+        // plain store installs no generation.
+        let consumed = |consume: bool| {
+            let mut instrs = vec![establish(FIRST, 10)];
+            if consume {
+                instrs.push(MirInstr::ConsumeVar { var: FIRST });
+            }
+            instrs.extend([
+                invalidate(11),
+                read(VALUES, 12),
+                define(FIRST, 12),
+                read(FIRST, 13),
+            ]);
+            function(instrs, &[])
+        };
+        assert_eq!(verdict(&consumed(true)), Ok(()));
+        stale(verdict(&consumed(false)));
+    }
+
+    #[test]
+    fn a_dropped_place_reads_its_root_at_register_zero() {
+        let drop = MirInstr::DropPlace {
+            place: place(
+                FIRST,
+                &nominal(),
+                vec![(Proj::Field("a".into()), nominal())],
+            ),
+            destructor: None,
+        };
+        let program = function(
+            vec![establish(FIRST, 10), invalidate(11), drop],
+            &[(0, (1, 2)), (11, (10, 20))],
+        );
+        let (reference, _, span, at) = stale(verdict(&program));
+        assert_eq!((reference.as_str(), span, at), ("first", (1, 2), (10, 20)));
+    }
+
+    fn moved_root(result: Result<(), OwnershipError>) -> (String, (usize, usize)) {
+        match result {
+            Err(OwnershipError::UseAfterMove { var, span }) => (var, span.span),
+            other => panic!("expected a use of the uninitialized root, got {other:?}"),
+        }
+    }
+}

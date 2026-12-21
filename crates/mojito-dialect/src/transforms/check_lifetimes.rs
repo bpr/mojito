@@ -8,20 +8,20 @@
 //! ([`crate::import::import_parametric_program`]) before drop elaboration.
 //! It walks each body forward through its regions ([`region_walk`]),
 //! carrying each slot's move/init place tree
-//! ([`mojito_mir::mir::move_lattice`]), and reports the first use of a
-//! moved place, the first hole a whole destruction or an exit would
+//! ([`mojito_mir::mir::move_lattice`]) and the interior-origin generations
+//! its references carry ([`mojito_mir::mir::interior_lattice`]) in one
+//! walk, as upstream's `TrackedAndInteriorLiveness` carries both. It
+//! reports the first use of a moved place or through a stale interior
+//! reference, the first hole a whole destruction or an exit would
 //! destroy, and the first reference parameter left moved on a way out,
-//! with MIR's words at MIR's span ([`moves`]). The language's rules stay
-//! in the scan, never in an op's verifier.
+//! with MIR's words at MIR's span ([`moves`], [`interior`]). The
+//! language's rules stay in the scan, never in an op's verifier.
 //!
 //! The check of loans of places ([`loans`]) walks the same bodies backward
 //! for the liveness of their reference slots ([`region_walk::walk_backward`])
 //! and forward for the loan generations reaching each op, and reports the
 //! first access a live reference's loans exclude, with MIR's words at
 //! MIR's span ([`mojito_mir::mir::loan_lattice`]).
-//!
-//! The interior-origin half of the scan still runs on MIR, between the two,
-//! function by function.
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -40,6 +40,7 @@ use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
 
 mod facts;
+mod interior;
 mod loans;
 mod moves;
 pub(crate) mod region_walk;
@@ -48,8 +49,8 @@ pub(crate) mod region_walk;
 /// module-scope refill check reads.
 pub const MODULE_INITIALIZER: &str = "__toplevel__";
 
-/// The check of initialization, moves, and loans of places over the bodies
-/// of one program, whose declarations it reads.
+/// The check of initialization, moves, interior origins, and loans of
+/// places over the bodies of one program, whose declarations it reads.
 pub struct LifetimeCheck {
     types: TrivialTypes,
     callees: Callees,
@@ -64,8 +65,8 @@ impl LifetimeCheck {
         }
     }
 
-    /// Check the generator `function`: its moves, and for the module
-    /// initializer its module-scope refills.
+    /// Check the generator `function`: its moves and interior origins, in
+    /// one walk, and for the module initializer its module-scope refills.
     ///
     /// The outer error is a shape the check cannot read; the inner one is
     /// the language's verdict.
@@ -89,7 +90,7 @@ impl LifetimeCheck {
         let declarations = self.types.declarations();
         let signature = declarations.signature(&symbol);
         let body = facts::MoveFacts::of(ctx, function, signature, &reader, false)?;
-        if let Err(error) = moves::check_moves(ctx, &body) {
+        if let Err(error) = moves::check_lifetimes(ctx, &body) {
             return Ok(Err(error));
         }
         if symbol != MODULE_INITIALIZER {
@@ -129,8 +130,8 @@ impl LifetimeCheck {
 }
 
 /// Check every generator of `module`, in its order, against
-/// `declarations`: its moves, then its loans of places; the first
-/// violation.
+/// `declarations`: its moves and interior origins, then its loans of
+/// places; the first violation.
 ///
 /// # Errors
 ///
