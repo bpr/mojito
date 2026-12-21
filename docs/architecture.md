@@ -140,6 +140,7 @@ Vec<Stmt>
   -> source validation
   -> comptime elaboration
   -> check
+  -> declarations (mojito_ir::declare::declare_program)
   -> HIR region tree
   -> MIR
   -> lower-semantic-cf (on the imported generators: each `finally` copied)
@@ -206,8 +207,10 @@ import (every compilation that links the bundled library):
     -> check (the reached modules' declaration records attached, each
        declaration's residue decoded on first lookup and joined with its
        MIR declarations; the program's own statements checked)
-    -> MIR of the program's own declarations, with the package's
-       declaration records attached (each decoded on first lookup)
+    -> the program's own declarations, declared before any body, with
+       the package's declaration records attached (each decoded on first
+       lookup)
+    -> MIR of the program's own bodies, lowered against them
     -> verify + ownership (own functions)
     -> drop elaboration (own functions)
     -> kgen.generator ops keeping their slots + the dialects' lower-lit
@@ -458,12 +461,15 @@ import (every compilation that links the bundled library):
   package callable's summaries as committed effects. The
   checked arena, explicit destruction, and lowering therefore see the
   program's own statements alone.
-- **Lowering** (`mir::lower_checked_program_importing`) lowers the checked
-  statements, reads the checker's overload sets
+- **Declaration** (`mir::declare_program`, crate `mojito-ir`'s
+  `declare.rs`) declares the program's structs and frames before any
+  body, as upstream's emitter declares each symbol first, and links the
+  package's declarations (`declarations::link_declarations`).
+  **Lowering** (`mir::lower_declared_program`) lowers the checked
+  statements against them, reads the checker's overload sets
   (`CheckedProgram::overloads`: a shared `package::ProgramOverloads`, which
   asks the program's own sets and then the reached package declaration
-  owning the name, `package::PackageScope`), and links the
-  package's declarations (`declarations::link_declarations`) before closing and verifying the
+  owning the name, `package::PackageScope`), and closes and verifies the
   program's own functions. The check states conformance facts for the
   program's own structs and traits alone (`Checker::conformance_facts`),
   and answers no struct for a trait ahead of use: a package struct's
@@ -4231,9 +4237,9 @@ struct, as `synthesizeDefaultTraitMethodWrapper` sets it, so
 forwarding call, and only a dispatched call reaches a wrapper instance, as
 on the pin. Its parameters'
 defaults are its member's, held once by the member's lowered declaration,
-as upstream's wrapper takes them from `getTraitFunctionSignature`: MIR's
-`adopt_member_defaults` copies them onto the wrapper's declaration once the
-package is attached, an evaluated default applied to the wrapper's
+as upstream's wrapper takes them from `getTraitFunctionSignature`: the
+declaration pass's `adopt_member_defaults` (`mojito-ir/src/declare.rs`)
+copies them onto the wrapper's declaration once the package is attached, an evaluated default applied to the wrapper's
 instantiation of the member (`CheckedConst::Evaluate::arguments`, read off its
 checked forwarding-call op's `CheckedCallee::instantiated_args`), so the elaborator binds the member's default
 function from the wrapper's binders. Defaults are
@@ -5684,9 +5690,12 @@ Main entry points:
 lower_cfg(cfg: &hir::Cfg) -> MirFunction
 lower_program(program: &[Stmt]) -> Result<MirProgram, TypeError>
 lower_checked_program(program: &CheckedProgram) -> MirProgram
+lower_declared_program(program: &CheckedProgram, declared: Declared) -> MirProgram
 ```
 
-Normal compilation uses `lower_checked_program`. The compatibility
+Normal compilation declares the program first (`declare_program`, crate
+`mojito-ir`) and lowers it with `lower_declared_program`;
+`lower_checked_program` does both for a program importing no package. The compatibility
 `lower_program` entry point performs semantic checking and propagates any
 `TypeError`; it never manufactures unchecked semantic data. VM-backed CTFE
 fragments also pass through `check_program`; the former source-type approximation
@@ -6586,8 +6595,8 @@ struct per signature whose `__CALL__` value parameter names the callee
 synthesized tier, `DeclarationTable::synthesize`), and records the
 inflation, which the seal makes an `ImplicitOp::Inflate` node wrapping the
 reference's, which MIR lowers as an empty
-`MakeStruct` and declares the struct from (`inflated_function_declarations`,
-`mir.rs`). A capture-free nested `def` or lambda inflates too, its
+`MakeStruct`, and which the declaration pass declares the struct from
+(`inflated_function_declarations`, `mojito-ir/src/declare.rs`). A capture-free nested `def` or lambda inflates too, its
 `__CALL__` the nested generator applied to the enclosing binders
 (`Checker::nested_callable_symbol`), and a bracket over a generic one
 (`inner[5]`) applied next to the arguments the bracket bound; the elaborator names the requirement
@@ -8262,8 +8271,8 @@ payloads (moved in, MIR text 1.101), reference-read results, and
 fields only of a struct recording no such member).
 
 An `@fieldwise_init` struct declaring no `__init__` gets a synthesized
-`S.__init__` (`mir::lower_fieldwise_constructor` for
-`LoweringUnit::FieldwiseConstructor`), as upstream's
+`S.__init__` (`declare::fieldwise_declaration` and
+`mir::lower_fieldwise_members` for `LoweringUnit::FieldwiseConstructor`), as upstream's
 `StructEmitter::synthesizeFieldwiseInit` declares one: `nodebug` and
 `synthesized`, its declaration restating the struct's parameters as a
 written constructor's does, one parameter per field named after it, and

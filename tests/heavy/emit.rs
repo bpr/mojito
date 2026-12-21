@@ -78,7 +78,7 @@ fn emit_program(rel: &str, compiled: &mojito::CompiledProgram) -> Vec<Outcome> {
     let text = |name: &str, function: MirFunction| {
         disassemble_functions(&MirProgram {
             functions: vec![(name.to_string(), function)],
-            declarations: mir.declarations.clone(),
+            declarations: compiled.declarations().clone(),
             invariant_errors: Vec::new(),
         })
         .map_err(|error| error.to_string())
@@ -91,7 +91,7 @@ fn emit_program(rel: &str, compiled: &mojito::CompiledProgram) -> Vec<Outcome> {
     let locate = |span: &SourceSpan| compiled.source_point(span);
     let input = EmitInput {
         checked: compiled.checked(),
-        declarations: &mir.declarations,
+        declarations: compiled.declarations(),
         locate: &locate,
     };
     bodies

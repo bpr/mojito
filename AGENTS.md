@@ -79,8 +79,9 @@ mojito-native-core native target/layout/rt_abi (below the MIR waist)
 mojito-checker     semantic checking (+ explicit_destroy)
 mojito-ir          the values an op holds, below MIR and the dialects
                    (registers, constants, places, locations, core rows),
-                   and the ownership, call, inlining, and folding rules
-                   both crates' passes read
+                   the ownership, call, inlining, and folding rules
+                   both crates' passes read, and the program's
+                   declarations, built before any body
 mojito-mir         MIR lowering, verifier, textual round-trip
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, and
@@ -127,7 +128,8 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
 
    ```text
    source -> lex -> parse -> link -> prepare -> comptime elaboration
-          -> one check (CheckedProgram) -> HIR region tree -> MIR -> kgen.generator ops
+          -> one check (CheckedProgram) -> declarations -> HIR region tree -> MIR
+          -> kgen.generator ops
           -> lower-semantic-cf (each `finally` copied)
           -> check-lifetimes (ownership/liveness, drop elaboration) -> lower-lit
           -> pre-elaboration passes -> elaborator (native::elaborate): kgen.func ops

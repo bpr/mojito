@@ -1237,7 +1237,7 @@ fn refuses_synthesized_members() {
     mojito::dialect::register(&mut ctx).expect("the dialects register");
     let input = EmitInput {
         checked: compiled.checked(),
-        declarations: &compiled.mir().declarations,
+        declarations: compiled.declarations(),
         locate: &|span: &SourceSpan| compiled.source_point(span),
     };
     let synthesized = compiled
@@ -1263,7 +1263,7 @@ fn emitted(compiled: &CompiledProgram, ctx: &mut Context, body: &str) -> Result<
     let locate = |span: &SourceSpan| compiled.source_point(span);
     let input = EmitInput {
         checked: compiled.checked(),
-        declarations: &compiled.mir().declarations,
+        declarations: compiled.declarations(),
         locate: &locate,
     };
     let op = if body == mojito::mir::MODULE_INITIALIZER {
@@ -1288,7 +1288,7 @@ fn body_text(
 ) -> String {
     let program = MirProgram {
         functions: vec![(name, function)],
-        declarations: compiled.mir().declarations.clone(),
+        declarations: compiled.declarations().clone(),
         invariant_errors: Vec::new(),
     };
     disassemble_functions(&program).expect("the body disassembles")

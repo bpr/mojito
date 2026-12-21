@@ -23,10 +23,9 @@ use mojito_ast::ast::DeclaredParam;
 use mojito_ast::ast::{ArgConvention, InfixOp, ParamKind, PrefixOp};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::checked::GenericSite;
 use mojito_checked::checked::{
-    CheckedConst, CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, ResultConvention, WalkResult, Walked,
+    CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp,
+    ResultConvention, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::LoopIndex;
 pub use mojito_checked::declaration::{
@@ -42,7 +41,12 @@ use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::timing;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_hir::hir::{self, Cfg, HirInstr, Terminator, VarId};
-use mojito_ir::binders::{EnclosingBinders, comptime_binding_value, value_and_type_binders};
+use mojito_ir::binders::{EnclosingBinders, comptime_binding_value};
+pub use mojito_ir::declare::{Declared, declare_program};
+use mojito_ir::declare::{
+    DefaultSite, FieldwiseParameter, ParameterDefault, StructMember, SynthesizedMember, UnitFrame,
+    declared_argument_ty, fieldwise_declaration, runtime_variadic_index, synthesized_declaration,
+};
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::ct::{CtValue, ScalarConversion};
 use mojito_types::mlir::{PopOp, SimdReduction};
@@ -475,7 +479,7 @@ pub fn nested_application_scope<'a>(
 }
 
 /// Lower `checked` to typed, verified MIR in upstream's structured `hlcf`
-/// form.
+/// form, against its own declarations ([`declare_program`]).
 ///
 /// That is the form the ownership check, on the dialects' import of it
 /// (`mojito_dialect::transforms::check_lifetimes::check_program`), and
@@ -486,24 +490,24 @@ pub fn nested_application_scope<'a>(
 /// Panics if a checked declaration names a parameter absent from its own
 /// signature, which `CheckedProgram` construction rules out.
 pub fn lower_checked_program(checked: &CheckedProgram) -> MirProgram {
-    lower_checked_program_importing(checked, None)
+    lower_declared_program(checked, declare_program(checked, None))
 }
 
-/// [`lower_checked_program`] for a program that imports a compiled package.
+/// [`lower_checked_program`] against `declared`, the declarations
+/// [`declare_program`] built for `checked` before any body, linked with
+/// those of the package it imports, if any.
 ///
-/// A declaration the package compiled is not lowered again, and the
-/// package's MIR declarations are attached to the program's before its
-/// calls are filled, closed, and verified. The package's functions stay out
-/// of the result; a consumer reaches them through the package.
+/// A declaration the package compiled is not lowered again. The package's
+/// functions stay out of the result; a consumer reaches them through the
+/// package. The result's declarations are `declared`'s, with what the
+/// lowering lifts: nested `def`s, closure storages, and compile-time
+/// expression functions.
 ///
 /// # Panics
 ///
 /// As [`lower_checked_program`].
-pub fn lower_checked_program_importing(
-    checked: &CheckedProgram,
-    package: Option<&std::sync::Arc<text::package::PackageDeclarations>>,
-) -> MirProgram {
-    lower_program(checked, package).0
+pub fn lower_declared_program(checked: &CheckedProgram, declared: Declared) -> MirProgram {
+    lower_program(checked, declared).0
 }
 
 /// [`lower_checked_program`], with the functions each lowering unit
@@ -516,12 +520,17 @@ pub fn lower_checked_program_importing(
 pub fn lower_checked_program_units(
     checked: &CheckedProgram,
 ) -> (MirProgram, Vec<std::ops::Range<usize>>) {
-    lower_program(checked, None)
+    lower_program(checked, declare_program(checked, None))
 }
 
 /// Lower one lowering `unit` of `checked`, pushing the functions it lowers
-/// to, and the declarations of each, onto `functions` and `declarations`.
-/// A function another unit lifts first is not lowered again.
+/// to onto `functions`.
+///
+/// Its frame and its parameter defaults' functions
+/// are read from `declarations`, which declared them before any body
+/// ([`mojito_ir::declare::declare_unit`]); what the body lifts, it
+/// declares there as it lowers. A function another unit lifts first is
+/// not lowered again.
 pub fn lower_unit(
     unit: LoweringUnit<'_>,
     checked: &CheckedProgram,
@@ -530,191 +539,85 @@ pub fn lower_unit(
     invariant_errors: &mut Vec<String>,
 ) {
     let overloads = checked.overloads();
-    match unit {
-        LoweringUnit::Function { root, .. } => {
+    let Some(frame) = UnitFrame::of(unit, checked) else {
+        return;
+    };
+    match frame {
+        UnitFrame::Function(def) => {
             let _def = timing::span("def");
-            lower_function(root, checked, functions, declarations, invariant_errors);
+            lower_function(def, checked, functions, declarations, invariant_errors);
         }
-        LoweringUnit::Method { root, member, .. } => {
-            let _struct = timing::span("struct");
-            let Some(node) = checked.tables().statement(root) else {
-                return;
-            };
-            let CheckedStmtOp::Struct(declaration) = &node.op else {
-                return;
-            };
-            let Some(m) = declaration.methods.get(member) else {
-                return;
-            };
+        UnitFrame::Member(owner, member) => {
+            let _member = timing::span(if owner.is_trait() { "other" } else { "struct" });
             lower_struct_member(
-                &StructLowering::new(
-                    checked,
-                    MemberOwner::Struct {
-                        module: node.module.as_ref(),
-                        name: &declaration.name,
-                    },
-                ),
-                StructMember {
-                    name: &m.registered,
-                    lowered: m.symbol.clone(),
-                    signature: &m.signature,
-                    params: &m.params,
-                    has_self: m.has_self,
-                    self_convention: m.self_convention,
-                    positional_only: m.positional_only,
-                    keyword_only: m.keyword_only,
-                    statements: &m.body,
-                    defaults: m.params.iter().map(|param| param.default).collect(),
-                    inline: m.inline,
-                },
+                &StructLowering::new(checked, owner),
+                &member,
                 functions,
                 declarations,
                 invariant_errors,
             );
         }
-        LoweringUnit::Wrapper { wrapper, index, .. } => {
+        UnitFrame::Wrapper(owner, member) => {
             let _struct = timing::span("struct");
             lower_struct_member(
-                &StructLowering::new(
-                    checked,
-                    MemberOwner::Struct {
-                        module: wrapper.module.as_ref(),
-                        name: &wrapper.declaration,
-                    },
-                ),
-                StructMember {
-                    name: &wrapper.method,
-                    lowered: wrapper.lowered_name.clone(),
-                    signature: &wrapper.signature,
-                    params: &wrapper.params,
-                    has_self: true,
-                    self_convention: wrapper.self_convention,
-                    positional_only: wrapper.positional_only,
-                    keyword_only: wrapper.keyword_only,
-                    statements: checked.tables().wrapper_roots(index),
-                    defaults: Vec::new(),
-                    inline: mojito_checked::checked::CheckedDefaultWrapper::INLINE,
-                },
+                &StructLowering::new(checked, owner),
+                &member,
                 functions,
                 declarations,
                 invariant_errors,
             );
         }
-        LoweringUnit::FieldwiseConstructor { root } => {
-            let _struct = timing::span("struct");
-            if let Some(node) = checked.tables().statement(root)
-                && let CheckedStmtOp::Struct(declaration) = &node.op
-            {
-                let parameters = checked
-                    .generic_parameters_at(&GenericSite::Struct {
-                        module: node.module.clone(),
-                        declaration: declaration.name.clone(),
-                    })
-                    .map_or_default(<[ParamDecl]>::to_vec);
-                lower_fieldwise_constructor(
-                    (declaration, &node.location().without_syntax()),
-                    &parameters,
-                    functions,
-                    declarations,
-                );
-            }
-        }
-        // A trait's requirements have no body (`...`); each default is
-        // the trait's member, its trait's method, whose receiver is its
-        // `_Self` binder's. A requirement's parameter defaults are its
-        // declaration's attributes.
-        LoweringUnit::TraitMember {
-            index,
-            root,
-            member,
+        // A trait's requirements have no body (`...`); a requirement's
+        // parameter defaults are its declaration's attributes, each
+        // evaluated one a function lifted from it.
+        UnitFrame::Requirement {
+            trait_name, method, ..
         } => {
             let _other = timing::span("other");
-            let Some(node) = checked.tables().statement(root) else {
-                return;
-            };
-            let CheckedStmtOp::Trait(declaration) = &node.op else {
-                return;
-            };
-            let Some(m) = declaration.methods.get(member) else {
-                return;
-            };
-            let Some(default) = &m.default else {
-                lower_requirement_defaults(
-                    (checked, &declaration.name, index),
-                    m,
-                    functions,
-                    declarations,
-                    invariant_errors,
-                );
-                return;
-            };
-            lower_struct_member(
-                &StructLowering::new(
-                    checked,
-                    MemberOwner::Trait {
-                        module: node.module.as_ref(),
-                        name: &declaration.name,
-                    },
-                ),
-                StructMember {
-                    name: &m.name,
-                    lowered: m.symbol.clone(),
-                    signature: &m.signature,
-                    params: &m.params,
-                    has_self: true,
-                    self_convention: m.self_convention,
-                    positional_only: m.positional_only,
-                    keyword_only: m.keyword_only,
-                    statements: &default.body,
-                    defaults: m.params.iter().map(|param| param.default).collect(),
-                    inline: default.inline,
-                },
+            lower_requirement_defaults(
+                (checked, trait_name),
+                method,
                 functions,
                 declarations,
                 invariant_errors,
             );
         }
-        LoweringUnit::Destructor { root }
-        | LoweringUnit::CopyConstructor { root }
-        | LoweringUnit::MoveConstructor { root } => {
+        UnitFrame::Fieldwise(structure) => {
             let _struct = timing::span("struct");
-            if let Some(node) = checked.tables().statement(root)
-                && let CheckedStmtOp::Struct(declaration) = &node.op
-            {
-                let fields: Vec<(String, Ty)> = declaration
-                    .fields
-                    .iter()
-                    .filter_map(|field| Some((field.name.clone(), field.ty.clone()?)))
-                    .collect();
-                let member = match unit {
-                    LoweringUnit::CopyConstructor { .. } => SynthesizedMember::Copy,
-                    LoweringUnit::MoveConstructor { .. } => SynthesizedMember::Move,
-                    _ => SynthesizedMember::Destroy,
-                };
-                let parameters = checked
-                    .generic_parameters_at(&GenericSite::Struct {
-                        module: node.module.clone(),
-                        declaration: declaration.name.clone(),
-                    })
-                    .map_or_default(<[ParamDecl]>::to_vec);
-                lower_synthesized_member(
-                    (
-                        &declaration.name,
-                        &parameters,
-                        Some(&node.location().without_syntax()),
-                    ),
-                    &fields,
-                    member,
-                    functions,
-                    declarations,
-                );
-            }
+            let name = &structure.declaration.name;
+            let Some(declared) =
+                declared_frame(declarations, &format!("{name}.__init__"), invariant_errors)
+            else {
+                return;
+            };
+            lower_fieldwise_members(
+                (name, &structure.parameters, Some(&structure.location)),
+                &structure.fieldwise_parameters(),
+                declared.byref_result(),
+                functions,
+            );
+        }
+        UnitFrame::Lifecycle(structure, member) => {
+            let _struct = timing::span("struct");
+            let name = &structure.declaration.name;
+            let Some(declared) =
+                declared_frame(declarations, &member.symbol(name), invariant_errors)
+            else {
+                return;
+            };
+            lower_synthesized_member(
+                (name, &structure.parameters, Some(&structure.location)),
+                &structure.fields(),
+                member,
+                declared.byref_result(),
+                functions,
+            );
         }
         // A module `comptime` declaration has no runtime form, as
         // upstream's `lit.alias.decl` has none: a body's read of it is the
         // parameter value the check recorded, and an application it makes
         // is lifted at module scope.
-        LoweringUnit::Constant { root, .. } => {
+        UnitFrame::Constant(root) => {
             let _toplevel = timing::span("toplevel");
             let mut thunks = ComptimeThunks::for_owner("__toplevel__");
             thunks.enter_scope(&EnclosingBinders::default().with_loops(&[]));
@@ -754,17 +657,19 @@ pub fn lower_package_unit(
     // ([`MirDeclarations::initializer_byref_result`]), as the program's lowering does.
     let owner = unit_struct_name(&lowering, unit.program())
         .and_then(|name| declarations.structure(&name).cloned());
+    let mut own = MirDeclarations {
+        structs: owner.into_iter().collect(),
+        collectors: mojito_checked::declarations::CollectorParams::of(|name| {
+            Some(declarations.struct_params(name)).filter(|params| !params.is_empty())
+        }),
+        ..MirDeclarations::default()
+    };
+    mojito_ir::declare::declare_unit(lowering, unit.program(), &mut own, &mut invariant_errors);
     lower_unit(
         lowering,
         unit.program(),
         &mut functions,
-        &mut MirDeclarations {
-            structs: owner.into_iter().collect(),
-            collectors: mojito_checked::declarations::CollectorParams::of(|name| {
-                Some(declarations.struct_params(name)).filter(|params| !params.is_empty())
-            }),
-            ..MirDeclarations::default()
-        },
+        &mut own,
         &mut invariant_errors,
     );
     fill_omitted_arguments(&mut functions, declarations, &mut invariant_errors);
@@ -864,30 +769,14 @@ fn scope_by<'a>(
 
 fn lower_program(
     checked: &CheckedProgram,
-    package: Option<&std::sync::Arc<text::package::PackageDeclarations>>,
+    declared: Declared,
 ) -> (MirProgram, Vec<std::ops::Range<usize>>) {
     let mut functions = Vec::new();
-    let mut declarations = MirDeclarations {
-        traits: checked.conformances().traits.clone(),
-        ..MirDeclarations::default()
-    };
-    let mut invariant_errors = Vec::new();
+    let Declared {
+        mut declarations,
+        mut invariant_errors,
+    } = declared;
     let overloads = checked.overloads();
-    for root in checked.tables().roots() {
-        declarations
-            .structs
-            .extend(struct_declaration(checked, *root, &mut invariant_errors));
-    }
-    declarations
-        .structs
-        .extend(inflated_function_declarations(checked));
-    declarations.decide_register_passability();
-    declarations.collectors = mojito_checked::declarations::CollectorParams::of(|name| {
-        declarations
-            .structure(name)
-            .or_else(|| package?.structure(name))
-            .map(|declaration| declaration.param_decls.as_slice())
-    });
     let units = checked.lowering_units();
     let mut ranges = Vec::with_capacity(units.len());
     let mut lowered = |unit, functions: &mut Vec<_>, declarations: &mut _, errors: &mut _| {
@@ -962,11 +851,6 @@ fn lower_program(
         );
     }
     functions.push(("__toplevel__".to_string(), toplevel_fn));
-    if let Some(compiled) = package {
-        mojito_checked::declarations::link_declarations(&mut declarations, compiled);
-    }
-    adopt_member_defaults(checked, &mut declarations, &mut invariant_errors);
-    record_lifecycle_members(&mut declarations);
     fill_omitted_arguments(&mut functions, &declarations, &mut invariant_errors);
     {
         let _close = timing::span("close_register_types");
@@ -997,88 +881,33 @@ fn lower_program(
     (result, ranges)
 }
 
-/// Record in each struct declaration's member table the lifecycle members
-/// it declares: the functions lowering named `{struct}.{member}`.
-fn record_lifecycle_members(declarations: &mut MirDeclarations) {
-    let lowered: HashSet<&str> = declarations
-        .functions
-        .iter()
-        .map(|declaration| declaration.lowered_name.as_str())
-        .collect();
-    let mut found = Vec::new();
-    for (position, declaration) in declarations.structs.iter().enumerate() {
-        for member in LIFECYCLE_MEMBERS {
-            let symbol = format!("{}.{member}", declaration.name);
-            if lowered.contains(symbol.as_str()) {
-                found.push((position, member, symbol));
-            }
-        }
-    }
-    for (position, member, symbol) in found {
-        declarations.structs[position].record_member(member, &symbol);
-    }
-}
-
-/// A lifecycle member the compiler synthesizes for a struct that declares
-/// none, as upstream synthesizes a fieldwise `__copyinit__`, `__moveinit__`,
-/// and `__del__`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SynthesizedMember {
-    /// `{name}.__copyinit__(out self, *, copy: Self)`, copying each field of
-    /// `copy` into `self`'s.
-    Copy,
-    /// `{name}.__moveinit__(out self, deinit existing: Self)`, moving each
-    /// field of `existing` into `self`'s.
-    Move,
-    /// `{name}.__deinit__(deinit self)` with an empty body, which drop
-    /// elaboration refines into one named drop per field at entry.
-    Destroy,
-}
-
-/// Lower the lifecycle `member` the compiler synthesizes for the struct
-/// `name` over its `fields` ([`CheckedProgram::synthesizes_destructor`],
+/// Lower the body of the lifecycle `member` the compiler synthesizes for
+/// the struct `name` over its `fields`
+/// ([`CheckedProgram::synthesizes_destructor`],
 /// [`CheckedProgram::synthesizes_copy_constructor`],
-/// [`CheckedProgram::synthesizes_move_constructor`]), marked `nodebug` and
-/// synthesized. Each field copies or moves by its own constructor, which
-/// [`name_constructors`] names on the field's `value.copy`, so a copy, move,
-/// or drop of the struct names the synthesized member and reaches its
-/// fields' through its body. A field whose copy is the value itself
-/// (`types::trivially_register_passable_leaf`) is stored as read. The copy
-/// and move constructors restate the struct's `parameters` as a written
-/// one does, each an `__init__` overload upstream.
+/// [`CheckedProgram::synthesizes_move_constructor`]), its declaration's
+/// ([`mojito_ir::declare::synthesized_declaration`]). Each field copies or
+/// moves by its own constructor, which [`name_constructors`] names on the
+/// field's `value.copy`, so a copy, move, or drop of the struct names the
+/// synthesized member and reaches its fields' through its body. A field
+/// whose copy is the value itself
+/// (`types::trivially_register_passable_leaf`) is stored as read. An
+/// initializer passes its result in memory when `byref_result`.
 fn lower_synthesized_member(
     (name, parameters, loc): (&str, &[ParamDecl], Option<&SourceSpan>),
     fields: &[(String, Ty)],
     member: SynthesizedMember,
+    byref_result: bool,
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
 ) {
     let receiver = MirStructDeclaration::self_type(name, parameters);
-    let (symbol, parameter, receiver_convention, keyword_only) = match member {
-        SynthesizedMember::Copy => (
-            format!("{name}.__copyinit__"),
-            Some(("copy", None)),
-            ArgConvention::Out,
-            Some(0),
-        ),
-        SynthesizedMember::Move => (
-            format!("{name}.__moveinit__"),
-            Some(("existing", Some(ArgConvention::Deinit))),
-            ArgConvention::Out,
-            None,
-        ),
-        SynthesizedMember::Destroy => (
-            format!("{name}.__deinit__"),
-            None,
-            ArgConvention::Deinit,
-            None,
-        ),
-    };
+    let symbol = member.symbol(name);
+    let parameter = member.source_parameter();
     let source_param = parameter.is_some();
     // An initializer's `out self` follows its source parameter, as its
     // result ([`lower_struct_member`]); a destructor's `deinit self` is its
     // receiver.
-    let initializer = member != SynthesizedMember::Destroy;
+    let initializer = member.is_initializer();
     let (self_slot, source_slot): (VarId, VarId) = if initializer { (1, 0) } else { (0, 1) };
     let field_place = |root: VarId, field: &str, ty: &Ty| MirPlace {
         root,
@@ -1133,46 +962,7 @@ fn lower_synthesized_member(
             SynthesizedMember::Destroy => {}
         }
     }
-    let (param_name, param_convention) = parameter.unzip();
-    let byref_result = initializer && declarations.initializer_byref_result(name, false);
-    declarations.functions.push(MirFunctionDeclaration {
-        lowered_name: symbol.clone(),
-        param_names: param_name.map(str::to_string).into_iter().collect(),
-        param_types: vec![receiver.clone(); usize::from(source_param)],
-        defaults: vec![None; usize::from(source_param)],
-        required: vec![true; usize::from(source_param)],
-        variadic: None,
-        variadic_convention: None,
-        variadic_index: None,
-        kw_variadic: None,
-        kw_variadic_convention: None,
-        positional_only: None,
-        keyword_only,
-        param_decls: if member == SynthesizedMember::Destroy {
-            Vec::new()
-        } else {
-            parameters.to_vec()
-        },
-        has_receiver: !initializer,
-        receiver_convention: (!initializer).then_some(receiver_convention),
-        param_conventions: param_convention.into_iter().collect(),
-        ret_ty: if initializer {
-            receiver.clone()
-        } else {
-            Ty::none()
-        },
-        returns_reference: false,
-        result_convention: ResultConvention::slot_if(byref_result),
-        raises: false,
-        error_ty: None,
-        ref_params: vec![false; usize::from(source_param)],
-        receiver_ref: None,
-        availability: Vec::new(),
-        enclosing: None,
-        region_binders: Vec::new(),
-        inline: mojito_checked::declaration::InlineLevel::NoDebug,
-        provenance: mojito_checked::declaration::FunctionProvenance::Synthesized,
-    });
+    let param_name = parameter.map(|(name, _)| name);
     let n_vars = 1 + usize::from(source_param);
     let mut var_names: Vec<String> = param_name.map(str::to_string).into_iter().collect();
     var_names.insert(self_slot as usize, "self".to_string());
@@ -1235,78 +1025,24 @@ fn initializer_body(
     (body, reg_types.len() as u32)
 }
 
-/// Lower the fieldwise `__init__` the compiler synthesizes for the
-/// `@fieldwise_init` struct `declaration`
-/// ([`CheckedProgram::synthesizes_fieldwise_constructor`]), as upstream's
-/// `StructEmitter::synthesizeFieldwiseInit` does: marked `nodebug` and
-/// synthesized, its compile-time interface the struct's `parameters` as a
-/// written constructor's is, one positional-or-keyword parameter per field
-/// named after it, with the convention the check recorded, and an
-/// `out self` it stores each argument into. An owned (`var`) argument
-/// moves in by its type's move constructor, which [`name_constructors`]
-/// names, and a read one is copied as the value itself.
-fn lower_fieldwise_constructor(
-    (declaration, loc): (&mojito_checked::checked::CheckedStruct, &SourceSpan),
-    parameters: &[ParamDecl],
-    functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
-) {
-    let fields: Vec<FieldwiseParameter<'_>> = declaration
-        .fields
-        .iter()
-        .filter_map(|field| {
-            Some(FieldwiseParameter {
-                field: field.name.as_str(),
-                parameter: field.name.as_str(),
-                ty: field.ty.clone()?,
-                convention: field.fieldwise_convention,
-            })
-        })
-        .collect();
-    lower_fieldwise_members(
-        (&declaration.name, parameters, Some(loc)),
-        &fields,
-        functions,
-        declarations,
-    );
-}
-
-/// One parameter of a synthesized fieldwise `__init__`: the field it
-/// initializes, its own name, the field's type, and its convention.
-struct FieldwiseParameter<'a> {
-    field: &'a str,
-    parameter: &'a str,
-    ty: Ty,
-    convention: Option<ArgConvention>,
-}
-
-/// Lower the fieldwise `__init__` of the struct `name` over its `fields`,
-/// [`lower_fieldwise_constructor`]'s body. A `ref` parameter, as a
-/// closure storage's by-reference capture takes its `!lit.ref` field, is
-/// declared at the field's type.
+/// Lower the body of the fieldwise `__init__` the compiler synthesizes for
+/// the struct `name` over `parameter_fields`
+/// ([`CheckedProgram::synthesizes_fieldwise_constructor`], or a closure
+/// storage's), its declaration's
+/// ([`mojito_ir::declare::fieldwise_declaration`]), as upstream's
+/// `StructEmitter::synthesizeFieldwiseInit` does: an `out self`, passed in
+/// memory when `byref_result`, it stores each argument into. An owned
+/// (`var`) argument moves in by its type's move constructor, which
+/// [`name_constructors`] names, a read one is copied as the value itself,
+/// and a `ref` one, as a closure storage's by-reference capture takes its
+/// `!lit.ref` field, is stored as the reference.
 fn lower_fieldwise_members(
     (name, parameters, loc): (&str, &[ParamDecl], Option<&SourceSpan>),
     parameter_fields: &[FieldwiseParameter<'_>],
+    byref_result: bool,
     functions: &mut Vec<(String, MirFunction)>,
-    declarations: &mut MirDeclarations,
 ) {
     let receiver = MirStructDeclaration::self_type(name, parameters);
-    let fields: Vec<(&str, Ty, Option<ArgConvention>)> = parameter_fields
-        .iter()
-        .map(|field| (field.field, field.ty.clone(), field.convention))
-        .collect();
-    // A `ref` parameter, as a closure storage's by-reference capture takes
-    // its `!lit.ref` field, binds the field's referent.
-    let referent = |ty: &Ty, convention: Option<ArgConvention>| match ty.kind() {
-        TyKind::Ref(reference) if convention == Some(ArgConvention::Ref) => {
-            Some(reference.referent.clone())
-        }
-        _ => None,
-    };
-    let param_types: Vec<Ty> = fields
-        .iter()
-        .map(|(_, ty, convention)| referent(ty, *convention).unwrap_or_else(|| ty.clone()))
-        .collect();
     // An immutable reference field stores an immutable handle, which an
     // immutable argument can lend.
     let mutable = |ty: &Ty| {
@@ -1316,19 +1052,20 @@ fn lower_fieldwise_members(
     let mut instrs = Vec::new();
     let mut reg_types = HashMap::new();
     // The `out self` result follows the parameters ([`lower_struct_member`]).
-    let self_slot = fields.len() as VarId;
-    for (position, (field, ty, convention)) in fields.iter().enumerate() {
+    let self_slot = parameter_fields.len() as VarId;
+    for (position, parameter) in parameter_fields.iter().enumerate() {
+        let (field, ty, convention) = (parameter.field, &parameter.ty, &parameter.convention);
         let reg = Reg(reg_types.len() as u32);
         let var = position as VarId;
         let place = MirPlace {
             root: self_slot,
             root_ty: Some(receiver.clone()),
-            proj: vec![Proj::Field((*field).to_string())],
+            proj: vec![Proj::Field(field.to_string())],
             projection_tys: vec![ty.clone()],
             ty: Some(ty.clone()),
             through: None,
         };
-        if let Some(referent) = referent(ty, *convention) {
+        if let Some(referent) = parameter.referent() {
             let mutable = mutable(ty);
             let reference: Ty = TyKind::Ref(mojito_types::origin::RefTy {
                 referent: referent.clone(),
@@ -1372,56 +1109,7 @@ fn lower_fieldwise_members(
         instrs.push(MirInstr::Store { place, src: reg });
     }
     let symbol = format!("{name}.__init__");
-    let conventions: Vec<Option<ArgConvention>> = fields.iter().map(|field| field.2).collect();
-    let ref_params: Vec<bool> = fields
-        .iter()
-        .map(|(_, ty, convention)| referent(ty, *convention).is_some())
-        .collect();
-    let arity = fields.len();
-    let byref_result = declarations.initializer_byref_result(name, false);
-    declarations.functions.push(MirFunctionDeclaration {
-        lowered_name: symbol.clone(),
-        param_names: parameter_fields
-            .iter()
-            .map(|field| field.parameter.to_string())
-            .collect(),
-        param_types: fields
-            .iter()
-            .zip(&param_types)
-            .map(|((_, ty, convention), referent_ty)| {
-                if referent(ty, *convention).is_some() {
-                    ty.clone()
-                } else {
-                    referent_ty.clone()
-                }
-            })
-            .collect(),
-        defaults: vec![None; arity],
-        required: vec![true; arity],
-        variadic: None,
-        variadic_convention: None,
-        variadic_index: None,
-        kw_variadic: None,
-        kw_variadic_convention: None,
-        positional_only: None,
-        keyword_only: None,
-        param_decls: parameters.to_vec(),
-        has_receiver: false,
-        receiver_convention: None,
-        param_conventions: conventions,
-        ret_ty: receiver.clone(),
-        returns_reference: false,
-        result_convention: ResultConvention::slot_if(byref_result),
-        raises: false,
-        error_ty: None,
-        ref_params,
-        receiver_ref: None,
-        availability: Vec::new(),
-        enclosing: None,
-        region_binders: Vec::new(),
-        inline: mojito_checked::declaration::InlineLevel::NoDebug,
-        provenance: mojito_checked::declaration::FunctionProvenance::Synthesized,
-    });
+    let arity = parameter_fields.len();
     let n_vars = 1 + arity;
     let var_names: Vec<String> = parameter_fields
         .iter()
@@ -1435,7 +1123,10 @@ fn lower_fieldwise_members(
         Some((self_slot, &receiver, byref_result)),
         loc,
     );
-    let var_types = param_types.into_iter().chain(std::iter::once(receiver));
+    let var_types = parameter_fields
+        .iter()
+        .map(FieldwiseParameter::slot_ty)
+        .chain(std::iter::once(receiver));
     functions.push((
         symbol,
         MirFunction {
@@ -1451,244 +1142,86 @@ fn lower_fieldwise_members(
     ));
 }
 
-/// The MIR declaration of the struct the statement node `root` declares, if
-/// it declares one.
-fn struct_declaration(
-    checked: &CheckedProgram,
-    root: CheckedStmtId,
+/// The declaration of the frame `name`, which the program declared before
+/// any body ([`declare_program`]); when it did not, an invariant error.
+fn declared_frame<'d>(
+    declarations: &'d MirDeclarations,
+    name: &str,
     invariant_errors: &mut Vec<String>,
-) -> Option<MirStructDeclaration> {
-    let s = checked.tables().statement(root)?;
-    let CheckedStmtOp::Struct(declaration) = &s.op else {
-        return None;
-    };
-    let mojito_checked::checked::CheckedStruct {
-        name,
-        fields,
-        transparent_wrapper,
-        ..
-    } = &**declaration;
-    Some(MirStructDeclaration {
-        name: name.clone(),
-        module: checked
-            .struct_modules()
-            .get(name)
-            .cloned()
-            .unwrap_or_default(),
-        fields: fields
-            .iter()
-            .map(|field| {
-                (
-                    field.name.clone(),
-                    checked_or_record(
-                        field.ty.as_ref(),
-                        &format!("field '{}' of struct '{name}'", field.name),
-                        invariant_errors,
-                    ),
-                )
-            })
-            .collect(),
-        param_decls: checked
-            .generic_parameters_at(&GenericSite::Struct {
-                module: s.module.clone(),
-                declaration: name.clone(),
-            })
-            .map_or_default(<[ParamDecl]>::to_vec),
-        explicit_destructors: checked
-            .struct_destructors()
-            .get(name)
-            .cloned()
-            .unwrap_or_default(),
-        provided_defaults: checked
-            .provided_defaults()
-            .get(name)
-            .cloned()
-            .unwrap_or_default(),
-        explicit_destroy: checked
-            .explicit_destroy_types()
-            .get(name)
-            .map(mojito_checked::declaration::ExplicitDestroyObligation::of),
-        conformances: checked
-            .conformances()
-            .structs
-            .get(name)
-            .cloned()
-            .unwrap_or_default(),
-        declared: checked
-            .conformances()
-            .declared
-            .get(name)
-            .cloned()
-            .unwrap_or_default(),
-        register_passable: false,
-        transparent_wrapper: *transparent_wrapper,
-        associated_types: checked
-            .conformances()
-            .associated
-            .get(name)
-            .cloned()
-            .unwrap_or_default(),
-        parameterized_associated_types: checked
-            .conformances()
-            .parameterized_associated
-            .get(name)
-            .cloned()
-            .unwrap_or_default(),
-        associated_values: checked
-            .conformances()
-            .associated_values
-            .get(name)
-            .cloned()
-            .unwrap_or_default(),
-        parameterized_associated_values: checked
-            .conformances()
-            .parameterized_values
-            .get(name)
-            .cloned()
-            .unwrap_or_default(),
-        members: Vec::new(),
-        witness_tables: checked
-            .conformances()
-            .witness_tables
-            .get(name)
-            .cloned()
-            .unwrap_or_default(),
-    })
+) -> Option<&'d MirFunctionDeclaration> {
+    let declaration = declarations.function(name);
+    if declaration.is_none() {
+        invariant_errors.push(format!("the frame '{name}' was not declared"));
+    }
+    declaration
 }
 
-/// The MIR declaration of each type a function inflated to where the
-/// program binds a `def(...)` bound with it
-/// ([`mojito_checked::checked::ImplicitOp::Inflate`]), as
-/// upstream declares `inflated$<signature>`: one value parameter naming
-/// the callee, which is its `__call__` witness, no field, no member, and
-/// trivial lifecycles. Every signature recorded under one name is equal up
-/// to its own binders (`mojito_symbol::symbol::inflated_function_name`), so
-/// any one of them declares it.
-fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<MirStructDeclaration> {
-    let signatures: std::collections::BTreeMap<String, Ty> = checked
-        .expressions()
-        .iter()
-        .filter_map(|expression| match &expression.op {
-            CheckedOp::Implicit {
-                op: mojito_checked::checked::ImplicitOp::Inflate { ty, signature },
-                ..
-            } => {
-                let (name, _) = ty.kind().as_non_simd_struct()?;
-                Some((name.to_string(), signature.clone()))
-            }
-            _ => None,
-        })
-        .collect();
-    let holds = |trait_name: &str| mojito_checked::checked::StructConformance {
-        trait_name: trait_name.to_string(),
-        conditions: vec![GenericConstraint::Bool(true)],
-    };
-    signatures
-        .into_iter()
-        .map(|(name, signature)| MirStructDeclaration {
-            param_decls: vec![ParamDecl::Value {
-                id: mojito_types::param_expr::ParamId::new(&name, 0),
-                name: mojito_symbol::symbol::INFLATED_CALLEE.to_string(),
-                ty: signature,
-                default: None,
-                callable_default: None,
-                infer_only: false,
-                keyword_only: false,
-                variadic: false,
-                constraints: Vec::new(),
-            }],
-            name,
-            module: String::new(),
-            fields: Vec::new(),
-            explicit_destructors: HashMap::new(),
-            provided_defaults: Vec::new(),
-            explicit_destroy: None,
-            conformances: [
-                "Copyable",
-                "ImplicitlyCopyable",
-                "Movable",
-                "Deinitable",
-                "IsTriviallyCopyable",
-                "IsTriviallyMovable",
-                "IsTriviallyDeinitable",
-            ]
-            .into_iter()
-            .map(holds)
-            .collect(),
-            declared: mojito_symbol::symbol::INFLATED_FUNCTION_CONFORMANCES
-                .into_iter()
-                .chain(["Deinitable"])
-                .map(holds)
-                .collect(),
-            register_passable: true,
-            transparent_wrapper: false,
-            associated_types: Vec::new(),
-            parameterized_associated_types: Vec::new(),
-            associated_values: Vec::new(),
-            parameterized_associated_values: Vec::new(),
-            members: Vec::new(),
-            witness_tables: Vec::new(),
-        })
-        .collect()
+/// The result of a frame as its declaration holds it.
+struct DeclaredResult {
+    ret_ty: Ty,
+    returns_reference: bool,
+    raises: bool,
+    error_ty: Option<Ty>,
+    result_convention: ResultConvention,
+    has_receiver: bool,
 }
 
-/// A parameter's default metadata: a folded literal, or a `Construct` when the
-/// checker recorded an `@implicit` conversion at the default's node (so the
-/// omitted-arg slot materializes by running the converting constructor, e.g.
-/// a `None` default for `Optional[T]`). Any other default is `None` here;
-/// [`lower_default`] lowers it as code.
-fn mir_default(checked: &CheckedProgram, default: CheckedNodeId) -> Option<CheckedConst> {
-    // An index normalization of the default is a construction through its
-    // `__mlir_index__`, as a converting constructor's is.
-    match &checked.expression(default)?.op {
-        CheckedOp::Implicit {
-            op: mojito_checked::checked::ImplicitOp::IndexOf { method },
-            operand,
-        } => Some(CheckedConst::Construct {
-            target: SymbolRef::new(method.as_str()),
-            arg: Box::new(CheckedConst::from_node(checked.tables(), *operand)?),
-            parameter: None,
-            instantiated_args: Vec::new(),
-        }),
-        CheckedOp::Implicit {
-            op: mojito_checked::checked::ImplicitOp::Construct(conversion),
-            operand,
-        } => Some(CheckedConst::Construct {
-            target: conversion.constructor.clone(),
-            arg: Box::new(CheckedConst::from_node(checked.tables(), *operand)?),
-            parameter: conversion.source_literal.clone(),
-            instantiated_args: conversion.instantiated_args.clone(),
-        }),
-        _ => CheckedConst::from_node(checked.tables(), default),
+impl DeclaredResult {
+    fn of(declaration: &MirFunctionDeclaration) -> Self {
+        Self {
+            ret_ty: declaration.ret_ty.clone(),
+            returns_reference: declaration.returns_reference,
+            raises: declaration.raises,
+            error_ty: declaration.error_ty.clone(),
+            result_convention: declaration.result_convention,
+            has_receiver: declaration.has_receiver,
+        }
     }
 }
 
-/// Lower the `def` whose statement node is `root`: its declaration, its
-/// parameter defaults, and its body.
+/// The checked type of parameter `index` of `signature`, the type its
+/// declaration recorded an invariant error for when the check gave none.
+fn parameter_ty(signature: &mojito_checked::checked::CheckedSignature, index: usize) -> Ty {
+    signature.param(index).cloned().unwrap_or_else(Ty::none)
+}
+
+/// The `ref` argument at `index` of `signature`'s effect, whose handle's
+/// mutability its origin binder decides.
+fn handle_binder(
+    signature: &mojito_checked::checked::CheckedSignature,
+    index: usize,
+) -> Option<mojito_types::origin::Mutability> {
+    signature
+        .effect
+        .as_ref()?
+        .ref_arguments
+        .get(index)
+        .cloned()
+        .flatten()
+        .map(|reference| reference.mutability)
+}
+
+/// Lower the body of the `def` `def`, and the function each of its
+/// evaluated parameter defaults lifts, against its declaration.
 fn lower_function(
-    root: CheckedStmtId,
+    def: &mojito_checked::checked::CheckedDef,
     checked: &CheckedProgram,
     functions: &mut Vec<(String, MirFunction)>,
     declarations: &mut MirDeclarations,
     invariant_errors: &mut Vec<String>,
 ) {
-    let Some(s) = checked.tables().statement(root) else {
-        return;
-    };
-    let CheckedStmtOp::Def(def) = &s.op else {
-        return;
-    };
     let mojito_checked::checked::CheckedDef {
-        name,
         symbol: lowered_name,
         signature,
         params,
-        positional_only,
-        keyword_only,
         body: statements,
-        inline,
         ..
-    } = &**def;
+    } = def;
+    let Some(result) =
+        declared_frame(declarations, lowered_name, invariant_errors).map(DeclaredResult::of)
+    else {
+        return;
+    };
     let overloads = checked.overloads();
     let named_result = params
         .iter()
@@ -1697,150 +1230,66 @@ fn lower_function(
     // callee-local uninitialized slot and is never passed by callers.
     let caller_params: Vec<_> = params
         .iter()
-        .filter(|p| !matches!(p.convention, Some(ArgConvention::Out)))
+        .enumerate()
+        .filter(|(_, p)| !matches!(p.convention, Some(ArgConvention::Out)))
         .collect();
-    let mut names: Vec<String> = caller_params.iter().map(|p| p.name.clone()).collect();
+    let mut names: Vec<String> = caller_params.iter().map(|(_, p)| p.name.clone()).collect();
     if let Some(result) = named_result {
         names.push(result.name.clone());
     }
-    let param_decls = signature.parameters.clone();
     // Every binder but an origin, each origin's `mut=` binder among them,
     // which the body's types and lifted expressions read.
-    let enclosing_binders = EnclosingBinders::of(value_and_type_binders(&signature.parameters));
+    let enclosing_binders = mojito_ir::declare::function_binders(signature);
     let ptys = caller_params
         .iter()
-        .map(|p| {
-            let param = params
-                .iter()
-                .position(|candidate| std::ptr::eq(candidate, *p))
-                .expect("caller parameter belongs to declaration");
+        .map(|(param, p)| {
             body_parameter_ty(
-                p,
-                checked_or_record(
-                    signature.param(param),
-                    &format!("parameter '{}' of function '{name}'", p.name),
-                    invariant_errors,
-                ),
+                *p,
+                parameter_ty(signature, *param),
                 declarations.collectors.decls(),
             )
         })
         .collect();
     let owned = caller_params
         .iter()
-        .map(|p| is_owned(&p.convention))
+        .map(|(_, p)| is_owned(&p.convention))
         .collect();
     let refp = caller_params
         .iter()
-        .map(|p| is_ref(&p.convention))
+        .map(|(_, p)| is_ref(&p.convention))
         .collect();
-    let variadic_idx = params.iter().position(|p| p.kind == ParamKind::Variadic);
-    let kw_variadic_idx = params.iter().position(|p| p.kind == ParamKind::KwVariadic);
     let regular: Vec<_> = params
         .iter()
-        .filter(|p| {
+        .enumerate()
+        .filter(|(_, p)| {
             p.kind == ParamKind::Regular && !matches!(p.convention, Some(ArgConvention::Out))
         })
         .collect();
-    let ret_ty = checked_or_record(
-        signature.result.as_ref(),
-        &format!("return type of function '{name}'"),
-        invariant_errors,
-    );
-    let effect = effect_or_record(signature, &format!("function '{name}'"), invariant_errors);
-    let ref_argument = |index: usize| effect.ref_arguments.get(index).cloned().flatten();
     let inferred: Vec<_> = caller_params
         .iter()
-        .map(|p| {
+        .map(|(param, _)| {
             regular
                 .iter()
-                .position(|candidate| std::ptr::eq(*candidate, *p))
-                .and_then(ref_argument)
-                .map(|reference| reference.mutability)
+                .position(|(candidate, _)| candidate == param)
+                .and_then(|index| handle_binder(signature, index))
         })
         .collect();
-    let defaults = regular
-        .iter()
-        .map(|p| {
-            let param = params
-                .iter()
-                .position(|candidate| std::ptr::eq(candidate, *p))
-                .unwrap_or(params.len());
-            lower_default(
-                DefaultLowering {
-                    checked,
-                    overloads,
-                    owner: lowered_name,
-                    parameter: p,
-                    default: p.default,
-                    binders: &enclosing_binders,
-                    ty: signature.default_param(param),
-                },
-                functions,
-                declarations,
-                invariant_errors,
-            )
-        })
-        .collect();
-    declarations.functions.push(MirFunctionDeclaration {
-        lowered_name: lowered_name.clone(),
-        param_names: regular.iter().map(|p| p.name.clone()).collect(),
-        param_types: regular
-            .iter()
-            .enumerate()
-            .map(|(index, p)| {
-                declared_argument_ty(
-                    checked_or_record(
-                        signature.param(
-                            params
-                                .iter()
-                                .position(|candidate| std::ptr::eq(candidate, *p))
-                                .unwrap_or(params.len()),
-                        ),
-                        &format!("parameter '{}' of function '{name}'", p.name),
-                        invariant_errors,
-                    ),
-                    ref_argument(index),
-                )
-            })
-            .collect(),
-        defaults,
-        required: regular.iter().map(|p| p.default.is_none()).collect(),
-        variadic: variadic_idx.map(|i| {
-            checked_or_record(
-                signature.param(i),
-                &format!("variadic parameter of function '{name}'"),
-                invariant_errors,
-            )
-        }),
-        variadic_convention: variadic_idx.and_then(|i| params[i].convention),
-        variadic_index: runtime_variadic_index(params, variadic_idx),
-        kw_variadic: kw_variadic_idx.map(|i| {
-            checked_or_record(
-                signature.param(i),
-                &format!("keyword variadic parameter of function '{name}'"),
-                invariant_errors,
-            )
-        }),
-        kw_variadic_convention: kw_variadic_idx.and_then(|i| params[i].convention),
-        positional_only: regular_marker_index(params, *positional_only),
-        keyword_only: effective_keyword_only_index(params, *keyword_only, variadic_idx),
-        param_decls,
-        has_receiver: false,
-        receiver_convention: None,
-        param_conventions: regular.iter().map(|p| p.convention).collect(),
-        ret_ty: ret_ty.clone(),
-        returns_reference: effect.returns_reference,
-        result_convention: ResultConvention::Direct,
-        raises: effect.raises,
-        error_ty: effect.error.clone(),
-        ref_params: regular.iter().map(|p| is_ref(&p.convention)).collect(),
-        receiver_ref: None,
-        availability: Vec::new(),
-        enclosing: None,
-        region_binders: Vec::new(),
-        inline: *inline,
-        provenance: mojito_checked::declaration::FunctionProvenance::Source,
-    });
+    for (param, p) in &regular {
+        lower_default(
+            DefaultSite {
+                checked,
+                owner: lowered_name,
+                parameter: &p.name,
+                default: p.default,
+                binders: &enclosing_binders,
+                ty: signature.default_param(*param),
+            },
+            overloads,
+            functions,
+            declarations,
+            invariant_errors,
+        );
+    }
     lower_fn_nested(
         FunctionLowering {
             checked,
@@ -1851,13 +1300,13 @@ fn lower_function(
             owned_parameters: owned,
             reference_parameters: refp,
             handle_binders: inferred,
-            returns_reference: effect.returns_reference,
-            ret_ty,
-            raises: effect.raises,
-            error_ty: effect.error,
+            returns_reference: result.returns_reference,
+            ret_ty: result.ret_ty,
+            raises: result.raises,
+            error_ty: result.error_ty,
             named_result: named_result.map(|p| p.name.as_str()),
             receiver_result: false,
-            result_convention: ResultConvention::Direct,
+            result_convention: result.result_convention,
             statements,
             returned: None,
             overloads,
@@ -1869,11 +1318,12 @@ fn lower_function(
     );
 }
 
-/// Lower struct `structure`'s member `m`: its declaration, its parameter
-/// defaults, and its body.
+/// Lower the body of struct `structure`'s member `m`, and the function
+/// each of its evaluated parameter defaults lifts, against its
+/// declaration.
 fn lower_struct_member<P: DeclaredParam>(
     structure: &StructLowering<'_>,
-    m: StructMember<'_, P>,
+    m: &StructMember<'_, P>,
     functions: &mut Vec<(String, MirFunction)>,
     declarations: &mut MirDeclarations,
     invariant_errors: &mut Vec<String>,
@@ -1883,170 +1333,49 @@ fn lower_struct_member<P: DeclaredParam>(
         overloads,
         owner,
     } = *structure;
-    let name = owner.name();
-    let module = owner.module().cloned();
-    let method_name = m.name;
-    let source_mangled = format!("{name}.{method_name}");
     let mangled = m.lowered;
-    let variadic_idx = m
-        .params
-        .iter()
-        .position(|param| param.kind() == ParamKind::Variadic);
-    let kw_variadic_idx = m
-        .params
-        .iter()
-        .position(|param| param.kind() == ParamKind::KwVariadic);
-    let regular: Vec<_> = m
-        .params
-        .iter()
-        .filter(|param| {
-            param.kind() == ParamKind::Regular
-                && !matches!(param.convention(), Some(ArgConvention::Out))
-        })
-        .collect();
+    let Some(result) =
+        declared_frame(declarations, mangled, invariant_errors).map(DeclaredResult::of)
+    else {
+        return;
+    };
     let signature = m.signature;
-    let ret_ty = checked_or_record(
-        signature.result.as_ref(),
-        &format!("return type of method '{source_mangled}'"),
-        invariant_errors,
-    );
-    let effect = effect_or_record(
-        signature,
-        &format!("method '{source_mangled}'"),
-        invariant_errors,
-    );
-    let ref_argument = |index: usize| effect.ref_arguments.get(index).cloned().flatten();
-    let mut param_decls = signature.parameters.clone();
-    if mojito_symbol::symbol::is_initializer_member(method_name) {
-        // A constructor's compile-time interface is the struct's
-        // parameter list, a copy or move constructor's too, as each is
-        // an `__init__` overload upstream: an explicit
-        // `Array[Int, 3](fill=7)` call supplies the struct arguments,
-        // and the VM reifies the constructed value's `value_params` in
-        // this declaration order.
-        let struct_decls = checked
-            .generic_parameters_at(&GenericSite::Struct {
-                module,
-                declaration: name.to_string(),
-            })
-            .map_or_default(<[ParamDecl]>::to_vec);
-        param_decls = struct_decls.into_iter().chain(param_decls).collect();
-    }
     let struct_declared = &owner.binders(checked);
     // `Self`'s binders: every struct parameter but an origin, each origin's
     // `mut=` binder among them, which a member's types and lifted
     // expressions read.
-    let enclosing_binders = EnclosingBinders::of(
-        value_and_type_binders(struct_declared)
-            .chain(value_and_type_binders(&signature.parameters)),
-    );
-    let defaults = regular
+    let enclosing_binders = mojito_ir::declare::member_binders(struct_declared, signature);
+    let regular: Vec<_> = m
+        .params
         .iter()
-        .map(|param| {
-            let position = m
-                .params
-                .iter()
-                .position(|candidate| std::ptr::eq(candidate, *param))
-                .unwrap_or(m.params.len());
-            lower_default(
-                DefaultLowering {
-                    checked,
-                    overloads,
-                    owner: &mangled,
-                    parameter: param,
-                    default: m.defaults.get(position).copied().flatten(),
-                    binders: &enclosing_binders,
-                    ty: signature.default_param(position),
-                },
-                functions,
-                declarations,
-                invariant_errors,
-            )
+        .enumerate()
+        .filter(|(_, param)| {
+            param.kind() == ParamKind::Regular
+                && !matches!(param.convention(), Some(ArgConvention::Out))
         })
         .collect();
+    for (position, param) in &regular {
+        lower_default(
+            DefaultSite {
+                checked,
+                owner: mangled,
+                parameter: param.name(),
+                default: m.defaults.get(*position).copied().flatten(),
+                binders: &enclosing_binders,
+                ty: signature.default_param(*position),
+            },
+            overloads,
+            functions,
+            declarations,
+            invariant_errors,
+        );
+    }
     // An initializer's `out self` is its result, as upstream's `out`
     // argument is the signature's result argument: no receiver slot leads
     // its body, and its struct is the declared result, passed in memory
     // ([`MirDeclarations::initializer_byref_result`]) or returned as the value.
-    let out_self = m.has_self && m.self_convention == Some(ArgConvention::Out);
-    let receiver_ty = m.has_self.then(|| {
-        signature
-            .receiver
-            .clone()
-            .unwrap_or_else(|| owner.self_type(struct_declared))
-    });
-    let byref_result = out_self && declarations.initializer_byref_result(name, effect.raises);
-    let ret_ty = match &receiver_ty {
-        Some(self_ty) if out_self => self_ty.clone(),
-        _ => ret_ty,
-    };
-    let has_receiver = m.has_self && !out_self;
-    declarations.functions.push(MirFunctionDeclaration {
-        lowered_name: mangled.clone(),
-        param_names: regular
-            .iter()
-            .map(|param| param.name().to_string())
-            .collect(),
-        param_types: regular
-            .iter()
-            .enumerate()
-            .map(|(index, param)| {
-                declared_argument_ty(
-                    checked_or_record(
-                        signature.param(
-                            m.params
-                                .iter()
-                                .position(|candidate| std::ptr::eq(candidate, *param))
-                                .unwrap_or(m.params.len()),
-                        ),
-                        &format!("parameter '{}' of method '{source_mangled}'", param.name()),
-                        invariant_errors,
-                    ),
-                    ref_argument(usize::from(m.has_self) + index),
-                )
-            })
-            .collect(),
-        defaults,
-        required: regular.iter().map(|param| !param.has_default()).collect(),
-        variadic: variadic_idx.map(|index| {
-            checked_or_record(
-                signature.param(index),
-                &format!("variadic parameter of method '{source_mangled}'"),
-                invariant_errors,
-            )
-        }),
-        variadic_convention: variadic_idx.and_then(|index| m.params[index].convention()),
-        variadic_index: runtime_variadic_index(m.params, variadic_idx),
-        kw_variadic: kw_variadic_idx.map(|index| {
-            checked_or_record(
-                signature.param(index),
-                &format!("keyword variadic parameter of method '{source_mangled}'"),
-                invariant_errors,
-            )
-        }),
-        kw_variadic_convention: kw_variadic_idx.and_then(|index| m.params[index].convention()),
-        positional_only: regular_marker_index(m.params, m.positional_only),
-        keyword_only: effective_keyword_only_index(m.params, m.keyword_only, variadic_idx),
-        param_decls,
-        has_receiver,
-        receiver_convention: m.self_convention.filter(|_| has_receiver),
-        param_conventions: regular.iter().map(DeclaredParam::convention).collect(),
-        ret_ty: ret_ty.clone(),
-        returns_reference: effect.returns_reference,
-        result_convention: ResultConvention::slot_if(byref_result),
-        raises: effect.raises,
-        error_ty: effect.error.clone(),
-        ref_params: regular
-            .iter()
-            .map(|param| is_ref(&param.convention()))
-            .collect(),
-        receiver_ref: has_receiver.then(|| ref_argument(0)).flatten(),
-        availability: effect.availability.clone(),
-        enclosing: None,
-        region_binders: Vec::new(),
-        inline: m.inline,
-        provenance: mojito_checked::declaration::FunctionProvenance::Source,
-    });
+    let out_self = m.out_self();
+    let has_receiver = result.has_receiver;
     // A method's receiver `self` is the implicit first parameter,
     // followed by the declared params.
     let mut names: Vec<String> = Vec::new();
@@ -2054,12 +1383,17 @@ fn lower_struct_member<P: DeclaredParam>(
     let mut owned: Vec<bool> = Vec::new();
     let mut refp: Vec<bool> = Vec::new();
     let receiver = usize::from(m.has_self);
-    let handle = |index: usize| ref_argument(index).map(|reference| reference.mutability);
+    let handle = |index: usize| handle_binder(signature, index);
     let mut inferred = Vec::new();
-    if let Some(self_ty) = receiver_ty.filter(|_| has_receiver) {
+    if has_receiver {
         inferred.push(handle(0));
         names.push("self".to_string());
-        ptys.push(self_ty);
+        ptys.push(
+            signature
+                .receiver
+                .clone()
+                .unwrap_or_else(|| owner.self_type(struct_declared)),
+        );
         owned.push(is_owned(&m.self_convention));
         refp.push(is_ref(&m.self_convention));
     }
@@ -2082,39 +1416,35 @@ fn lower_struct_member<P: DeclaredParam>(
     ptys.extend(caller_params().map(|(param, p)| {
         body_parameter_ty(
             p,
-            checked_or_record(
-                signature.param(param),
-                &format!("parameter '{}' of method '{source_mangled}'", p.name()),
-                invariant_errors,
-            ),
+            parameter_ty(signature, param),
             declarations.collectors.decls(),
         )
     }));
     owned.extend(caller_params().map(|(_, p)| is_owned(&p.convention())));
     refp.extend(caller_params().map(|(_, p)| is_ref(&p.convention())));
-    inferred.extend(caller_params().map(|(_, p)| {
+    inferred.extend(caller_params().map(|(param, _)| {
         regular
             .iter()
-            .position(|candidate| std::ptr::eq(*candidate, p))
+            .position(|(candidate, _)| *candidate == param)
             .and_then(|position| handle(receiver + position))
     }));
     lower_fn_nested(
         FunctionLowering {
             checked,
-            name: &mangled,
+            name: mangled,
             parameter_names: &names,
             parameter_types: ptys,
             enclosing_binders,
             owned_parameters: owned,
             reference_parameters: refp,
             handle_binders: inferred,
-            returns_reference: effect.returns_reference,
-            ret_ty,
-            raises: effect.raises,
-            error_ty: effect.error,
+            returns_reference: result.returns_reference,
+            ret_ty: result.ret_ty,
+            raises: result.raises,
+            error_ty: result.error_ty,
             named_result,
             receiver_result: out_self,
-            result_convention: ResultConvention::slot_if(byref_result),
+            result_convention: result.result_convention,
             statements: m.statements,
             returned: None,
             overloads,
@@ -2145,176 +1475,78 @@ impl<'a> StructLowering<'a> {
     }
 }
 
-/// A struct member as MIR lowers it: a method the struct spells, or the
-/// wrapper of a trait default it inherits, whose parameters are a resolved
-/// signature's ([`mojito_checked::checked::CheckedDefaultWrapper`]).
-struct StructMember<'a, P> {
-    /// The name it is registered and counted under.
-    name: &'a str,
-    /// The symbol it lowers to.
-    lowered: String,
-    /// Its checked signature, at its position among the struct's members.
-    signature: &'a mojito_checked::checked::CheckedSignature,
-    params: &'a [P],
-    has_self: bool,
-    self_convention: Option<ArgConvention>,
-    positional_only: Option<usize>,
-    keyword_only: Option<usize>,
-    /// Its body's statement nodes.
-    statements: &'a [CheckedStmtId],
-    /// Each parameter's checked default node.
-    defaults: Vec<Option<CheckedNodeId>>,
-    inline: mojito_checked::declaration::InlineLevel,
-}
-
-/// A declaration parameter whose default [`lower_default`] lowers: `default`
-/// is its default's checked node, `ty` its checked type, and `binders` the
-/// binders in scope at the declaration, which the default function lacks.
-/// Lower the parameter defaults of `m`, the bodiless `index`-th method of
-/// the trait `name`, onto its requirement's declaration
-/// ([`TraitRequirement::defaults`]), as upstream's requirement function type
-/// carries each default attribute: a literal or a conversion of one as its
-/// constant, any other default as the lifted `$default$Trait.method$param`
-/// function over the binders it reads, its trait's `_Self` (the default's
-/// `Self`) and the requirement's own, which a call through the bound
-/// leaving the slot out applies.
+/// Lower the function each evaluated parameter default of `m`, the
+/// bodiless method of the trait `name`, lifts
+/// (`$default$Trait.method$param`), over the binders it reads
+/// ([`mojito_ir::declare::requirement_binders`]); the requirement's
+/// declaration holds each default.
 fn lower_requirement_defaults(
-    (checked, name, index): (&CheckedProgram, &str, usize),
+    (checked, name): (&CheckedProgram, &str),
     m: &mojito_checked::checked::CheckedTraitMethod,
     functions: &mut Vec<(String, MirFunction)>,
     declarations: &mut MirDeclarations,
     invariant_errors: &mut Vec<String>,
 ) {
-    let overloads = checked.overloads();
-    let binders = EnclosingBinders::of(&[TraitDeclaration::self_binder(name)])
-        .with(value_and_type_binders(&m.signature.parameters));
-    let regular: Vec<(usize, &mojito_checked::checked::CheckedFnParam)> = m
-        .params
-        .iter()
-        .enumerate()
-        .filter(|(_, param)| {
-            param.kind == ParamKind::Regular
-                && !matches!(param.convention, Some(ArgConvention::Out))
-        })
-        .collect();
+    let binders = mojito_ir::declare::requirement_binders(name, m);
     let self_type = TraitDeclaration::self_type(name);
-    let defaults: Vec<Option<CheckedConst>> = regular
-        .iter()
-        .map(|(position, param)| {
-            let ty = m
-                .signature
-                .default_param(*position)
-                .and_then(|ty| crate::mir::call_defaults::replace_abstract_self(ty, &self_type));
-            lower_default(
-                DefaultLowering {
-                    checked,
-                    overloads,
-                    owner: &m.symbol,
-                    parameter: *param,
-                    default: param.default,
-                    binders: &binders,
-                    ty: ty.as_ref(),
-                },
-                functions,
-                declarations,
-                invariant_errors,
-            )
-        })
-        .collect();
-    // A package's unit lowers apart from its trait's declaration, which
-    // already holds the defaults the package's lowering gave it.
-    let Some(declaration) = declarations
-        .traits
-        .iter_mut()
-        .find(|declaration| declaration.name == name)
-    else {
-        return;
-    };
-    let requirement = declaration
-        .requirements
-        .get_mut(index)
-        .filter(|requirement| {
-            requirement.name == m.name
-                && requirement
-                    .param_names
-                    .iter()
-                    .eq(regular.iter().map(|(_, param)| &param.name))
-        });
-    match requirement {
-        Some(requirement) => requirement.defaults = defaults,
-        None => invariant_errors.push(format!(
-            "trait '{name}' declares no requirement '{}' at method {index} for its defaults",
-            m.name
-        )),
+    for (position, param) in m.params.iter().enumerate().filter(|(_, param)| {
+        param.kind == ParamKind::Regular && !matches!(param.convention, Some(ArgConvention::Out))
+    }) {
+        let ty = m
+            .signature
+            .default_param(position)
+            .and_then(|ty| mojito_ir::declare::replace_abstract_self(ty, &self_type));
+        lower_default(
+            DefaultSite {
+                checked,
+                owner: &m.symbol,
+                parameter: &param.name,
+                default: param.default,
+                binders: &binders,
+                ty: ty.as_ref(),
+            },
+            checked.overloads(),
+            functions,
+            declarations,
+            invariant_errors,
+        );
     }
 }
 
-struct DefaultLowering<'a, P> {
-    checked: &'a CheckedProgram,
-    overloads: &'a std::sync::Arc<mojito_checked::package::ProgramOverloads>,
-    owner: &'a str,
-    parameter: &'a P,
-    default: Option<CheckedNodeId>,
-    binders: &'a EnclosingBinders,
-    ty: Option<&'a Ty>,
-}
-
-impl<P> Clone for DefaultLowering<'_, P> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<P> Copy for DefaultLowering<'_, P> {}
-
-/// A parameter's default metadata ([`mir_default`]), or, for any other
-/// default, the zero-parameter function `$default$<owner>$<parameter>`
-/// lowered from the expression, whose compile-time application a call
-/// leaving the slot out materializes. A
-/// default naming a binder in scope (`Self.n * 2`, an enclosing `n`) reads
-/// it as the function's own: the function declares those binders, and the
-/// elaborator instantiates it with its owner instance's arguments.
-fn lower_default<P: DeclaredParam>(
-    request: DefaultLowering<'_, P>,
+/// The default at `site` ([`ParameterDefault::of`]), lowering the
+/// zero-parameter function `$default$<owner>$<parameter>` an evaluated one
+/// lifts, whose compile-time application a call leaving the slot out
+/// materializes. A default naming a binder in scope (`Self.n * 2`, an
+/// enclosing `n`) reads it as the function's own: the function declares
+/// those binders, and the elaborator instantiates it with its owner
+/// instance's arguments. The caller declares the function, unless the
+/// program's declarations already do.
+fn lower_default(
+    site: DefaultSite<'_>,
+    overloads: &std::sync::Arc<mojito_checked::package::ProgramOverloads>,
     functions: &mut Vec<(String, MirFunction)>,
     declarations: &mut MirDeclarations,
     invariant_errors: &mut Vec<String>,
-) -> Option<CheckedConst> {
-    let DefaultLowering {
-        checked,
-        overloads,
-        owner,
-        parameter,
-        default: node,
-        binders,
-        ty,
-    } = request;
-    let node = node?;
-    if let Some(constant) = mir_default(checked, node) {
-        return Some(constant);
+) -> Option<ParameterDefault> {
+    let default = ParameterDefault::of(site)?;
+    if let ParameterDefault::Evaluated(thunk) = &default {
+        lower_expression_thunk(
+            ExpressionThunk {
+                checked: site.checked,
+                overloads,
+                name: &thunk.name,
+                prologue: &[],
+                node: thunk.node,
+                binders: &thunk.binders,
+                ty: &thunk.ty,
+                callables: &HashMap::new(),
+            },
+            functions,
+            declarations,
+            invariant_errors,
+        );
     }
-    let ty = ty?;
-    let binders = binders.read_by(checked.tables(), node);
-    let function = mojito_symbol::symbol::lifted_default_name(owner, parameter.name());
-    lower_expression_thunk(
-        ExpressionThunk {
-            checked,
-            overloads,
-            name: &function,
-            prologue: &[],
-            node,
-            binders: &binders,
-            ty,
-            callables: &HashMap::new(),
-        },
-        functions,
-        declarations,
-        invariant_errors,
-    );
-    Some(CheckedConst::Evaluate {
-        function: SymbolRef::new(function),
-        arguments: Vec::new(),
-    })
+    Some(default)
 }
 
 /// A zero-parameter function returning one checked expression over the
@@ -2338,7 +1570,8 @@ struct ExpressionThunk<'a> {
 
 /// Lower `<prologue>; return <node>` as the function `name`, whose
 /// compile-time parameters are the binders and whose value binders are frame
-/// locals, and declare it. HIR lowers the returned value from its node.
+/// locals ([`mojito_ir::declare::expression_thunk_declaration`]). HIR lowers
+/// the returned value from its node.
 fn lower_expression_thunk(
     thunk: ExpressionThunk<'_>,
     functions: &mut Vec<(String, MirFunction)>,
@@ -2381,36 +1614,6 @@ fn lower_expression_thunk(
         declarations,
         invariant_errors,
     );
-    declarations.functions.push(MirFunctionDeclaration {
-        lowered_name: name.to_string(),
-        param_names: Vec::new(),
-        param_types: Vec::new(),
-        defaults: Vec::new(),
-        required: Vec::new(),
-        variadic: None,
-        variadic_convention: None,
-        variadic_index: None,
-        kw_variadic: None,
-        kw_variadic_convention: None,
-        positional_only: None,
-        keyword_only: None,
-        param_decls: binders.declarations.clone(),
-        has_receiver: false,
-        receiver_convention: None,
-        param_conventions: Vec::new(),
-        ret_ty: ty.clone(),
-        returns_reference: false,
-        result_convention: ResultConvention::Direct,
-        raises: false,
-        error_ty: None,
-        ref_params: Vec::new(),
-        receiver_ref: None,
-        availability: Vec::new(),
-        enclosing: None,
-        region_binders: Vec::new(),
-        inline: mojito_checked::declaration::InlineLevel::Automatic,
-        provenance: mojito_checked::declaration::FunctionProvenance::Source,
-    });
 }
 
 /// The functions one function's lowering lifts for its compile-time
@@ -2761,6 +1964,13 @@ impl ComptimeThunks {
                 declarations,
                 invariant_errors,
             );
+            declarations
+                .functions
+                .push(mojito_ir::declare::expression_thunk_declaration(
+                    &request.name,
+                    &request.binders,
+                    &request.ty,
+                ));
         }
     }
 }
@@ -2831,41 +2041,6 @@ fn bindings_read(
         WalkResult::Advance
     });
     owners
-}
-
-/// `ty`, a declaration's checked type for `description`; when the check
-/// recorded none, an invariant error and no type.
-fn checked_or_record(ty: Option<&Ty>, description: &str, invariant_errors: &mut Vec<String>) -> Ty {
-    ty.cloned().unwrap_or_else(|| {
-        invariant_errors.push(format!("missing checked type for {description}"));
-        Ty::none()
-    })
-}
-
-/// The type a declaration declares a runtime argument of checked type `ty`
-/// at: a `ref` argument's `!lit.ref` type `reference` over it, as upstream
-/// types the argument, every other one's `ty`.
-pub(crate) fn declared_argument_ty(ty: Ty, reference: Option<mojito_types::origin::RefTy>) -> Ty {
-    match reference {
-        Some(reference) => Ty::lit_ref(mojito_types::origin::RefTy {
-            referent: ty,
-            ..reference
-        }),
-        None => ty,
-    }
-}
-
-/// The checked effect `signature` holds for the declaration `description`;
-/// when the check recorded none, an invariant error and no effect.
-fn effect_or_record(
-    signature: &mojito_checked::checked::CheckedSignature,
-    description: &str,
-    invariant_errors: &mut Vec<String>,
-) -> mojito_checked::checked::DeclarationEffect {
-    signature.effect.clone().unwrap_or_else(|| {
-        invariant_errors.push(format!("missing checked effect for {description}"));
-        mojito_checked::checked::DeclarationEffect::default()
-    })
 }
 
 /// A walrus over a place whose stored value is being lowered: its value
@@ -4559,25 +3734,6 @@ fn lower_cfg_nested(
     mir
 }
 
-/// `*args` is inserted among regular incoming arguments before the collector is
-/// materialized, so only preceding non-`out` regular parameters determine its
-/// insertion point.
-#[allow(
-    clippy::single_option_map,
-    reason = "all 14 call sites thread Option<usize> through unchanged"
-)]
-fn runtime_variadic_index<P: DeclaredParam>(params: &[P], marker: Option<usize>) -> Option<usize> {
-    marker.map(|index| {
-        params[..index]
-            .iter()
-            .filter(|parameter| {
-                parameter.kind() == ParamKind::Regular
-                    && !matches!(parameter.convention(), Some(ArgConvention::Out))
-            })
-            .count()
-    })
-}
-
 /// Translate a declaration-side parameter type into the type of the single
 /// runtime slot visible in the function body. Variadic element types are ABI
 /// descriptors: the call matcher uses them per supplied argument, then binds a
@@ -5086,134 +4242,6 @@ fn close_register_types(
     }
     f.reg_types = reg_types;
     f.var_tys = var_tys;
-}
-
-/// Give each trait default wrapper's declaration its member's parameter
-/// defaults, as upstream's wrapper takes its trait function's signature
-/// (`getTraitFunctionSignature`): the member's declaration holds each
-/// default once, for every conformer. An evaluated default is applied to
-/// the wrapper's instantiation of the member, which its forwarding call
-/// records, so the default's function binds its binders from the wrapper's.
-fn adopt_member_defaults(
-    checked: &CheckedProgram,
-    declarations: &mut MirDeclarations,
-    invariant_errors: &mut Vec<String>,
-) {
-    for (index, wrapper) in checked.default_wrappers().iter().enumerate() {
-        match member_defaults(checked, declarations, wrapper, index) {
-            Ok((defaults, required)) => {
-                if let Some(declaration) = declarations
-                    .functions
-                    .iter_mut()
-                    .find(|declaration| declaration.lowered_name == wrapper.lowered_name)
-                {
-                    declaration.defaults = defaults;
-                    declaration.required = required;
-                }
-            }
-            Err(error) => invariant_errors.push(format!(
-                "trait default wrapper '{}' of member '{}': {error}",
-                wrapper.lowered_name, wrapper.member
-            )),
-        }
-    }
-}
-
-/// The defaults and required flags `wrapper` adopts from its member's
-/// declaration, its trait's method over the same parameters. The member's
-/// instantiation is its forwarding call node's callee application, the
-/// call wrapper `index`'s first checked statement makes.
-fn member_defaults(
-    checked: &CheckedProgram,
-    declarations: &MirDeclarations,
-    wrapper: &mojito_checked::checked::CheckedDefaultWrapper,
-    index: usize,
-) -> Result<(Vec<Option<CheckedConst>>, Vec<bool>), String> {
-    let own = declarations
-        .function(&wrapper.lowered_name)
-        .ok_or("its declaration was not lowered")?;
-    let member = declarations
-        .function(&wrapper.member)
-        .ok_or("the member's declaration is not reached")?;
-    if !member.has_receiver && !returns_out_self(&wrapper.member, member) {
-        return Err("the member takes no receiver".into());
-    }
-    if member.param_names != own.param_names {
-        return Err(format!(
-            "parameters {:?} differ from the member's {:?}",
-            own.param_names, member.param_names
-        ));
-    }
-    let tables = checked.tables();
-    let call = tables
-        .wrapper_roots(index)
-        .first()
-        .and_then(|&root| tables.statement(root))
-        .and_then(|statement| match statement.op {
-            CheckedStmtOp::Return(Some(call)) | CheckedStmtOp::Expr(call) => {
-                tables.expression(call)
-            }
-            _ => None,
-        })
-        .ok_or("its body is not one forwarding call")?;
-    let instantiation = call
-        .op
-        .callee()
-        .and_then(|callee| callee.instantiated_args.as_deref())
-        .unwrap_or_default();
-    // The trait's `_Self` is the wrapper's struct, whose `Self` its
-    // receiver is.
-    let trait_self = mojito_symbol::symbol::split_method_symbol(&wrapper.member)
-        .map(|(trait_name, _)| TraitDeclaration::self_binder(trait_name));
-    let wrapper_self = TyArg::Ty(MirStructDeclaration::self_type(
-        &wrapper.declaration,
-        declarations
-            .structure(&wrapper.declaration)
-            .map_or(&[][..], |structure| &structure.param_decls),
-    ));
-    let defaults = member
-        .defaults
-        .iter()
-        .map(|default| match default {
-            Some(CheckedConst::Evaluate {
-                function,
-                arguments,
-            }) if arguments.is_empty() => {
-                let binders = declarations
-                    .function(function)
-                    .map_or_default(|thunk| thunk.application_view());
-                let arguments = binders
-                    .iter()
-                    .map(|binder| {
-                        if trait_self
-                            .as_ref()
-                            .is_some_and(|decl| decl.id() == binder.id())
-                        {
-                            return Ok(wrapper_self.clone());
-                        }
-                        member
-                            .param_decls
-                            .iter()
-                            .position(|own| own.id() == binder.id())
-                            .and_then(|position| instantiation.get(position))
-                            .cloned()
-                            .ok_or_else(|| {
-                                format!(
-                                    "the call binds no argument for `{}` of `{function}`",
-                                    binder.name()
-                                )
-                            })
-                    })
-                    .collect::<Result<_, _>>()?;
-                Ok(Some(CheckedConst::Evaluate {
-                    function: function.clone(),
-                    arguments,
-                }))
-            }
-            default => Ok(default.clone()),
-        })
-        .collect::<Result<_, String>>()?;
-    Ok((defaults, member.required.clone()))
 }
 
 /// The invariant construction state shared by every recursive level of a

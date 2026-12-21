@@ -1260,23 +1260,6 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3393 A program's declarations are built as its bodies are lowered,
-  where upstream declares every symbol first**
-
-  The emitter (`crates/mojito-emit`) reads `Declarations` the MIR lowering
-  built, which pushes each function's declaration as it lowers its body.
-  - Build them from the checked program before any body, as upstream's
-    parser declares a module's symbols before it emits a body.
-  - Covers `struct_declaration`, `inflated_function_declarations`,
-    `decide_register_passability`, `link_declarations`,
-    `adopt_member_defaults`, `record_lifecycle_members`, and each frame's
-    `FunctionDeclaration` (`lower_function`, `lower_struct_member`,
-    `lower_default`) in `crates/mojito-mir/src/mir.rs`.
-  - Done when `Compiler` builds the declarations before the lowering and
-    both the lowering and the emitter read the one value.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3404 `@implicit` conversions, and the loans a call's temporary
   carries, are not emitted**
 
@@ -1539,6 +1522,10 @@ ops. The `waist` track's intro holds the stage's rules.
   - Switch the production pipeline from the import to the emitter
     (`crates/mojito-emit`), which until then only shadows the MIR lowering
     under its oracle.
+  - Move the declaration pass (`mojito_ir::declare`) into `mojito-emit`,
+    whose emitter declares as upstream's does, once no MIR lowering reads
+    it; `CompiledProgram::declarations` then holds the declared value
+    itself rather than MIR's.
   - Done when the compiler builds no MIR and no import of any kind remains.
   - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3401, R3402,
     R3403.
@@ -1701,7 +1688,7 @@ and `waist-w4b`. The `waist` track's intro holds the stage's rules.
   The emitter (`crates/mojito-emit`) builds the frames of bodies the
   program spells, and none the compiler synthesizes.
   - Counterpart of `lower_synthesized_member`,
-    `lower_fieldwise_constructor`, `lower_requirement_defaults`,
+    `lower_fieldwise_members`, `lower_requirement_defaults`,
     `ComptimeThunks::lower`, and `lower_default` in
     `crates/mojito-mir/src/mir.rs`.
   - Probe: the comptime thunk a `comptime for` names
@@ -4330,7 +4317,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The parser's `fieldwise_init` flag carries no implicit bit, and the
     synthesized `__init__` carries no `@implicit` decorator.
   - The lever is the synthesized `S.__init__`
-    (`mir::lower_fieldwise_constructor`): mark it implicit, and let the
+    (`declare::fieldwise_declaration` in `crates/mojito-ir`): mark it implicit, and let the
     implicit-conversion lookup find it as it finds a written `@implicit`
     constructor.
   - Probe: `conformance/probes/fieldwise_init_implicit.mojo`.

@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- A program's declarations are now built from its checked program before
+  any body is lowered, as upstream's emitter declares each symbol first:
+  every struct, every frame, and each function a parameter default lifts,
+  with the imported package's declarations linked. The MIR lowering reads
+  that one value and adds only what it lifts, and the emitter reads it
+  through `CompiledProgram::declarations` (R3393).
+
 - The emitter (`mojito-emit`) now builds direct calls: each operand as
   the parameter it binds takes it, a temporary returned through memory
   held in its call-result slot, a raising call's error region, an

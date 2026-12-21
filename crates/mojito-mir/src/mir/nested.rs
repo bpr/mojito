@@ -999,44 +999,52 @@ fn lower_closure_storage(
             },
         })
         .collect();
+    // The storage's initializers are declared before the storage itself,
+    // whose register-passability none of them reads.
+    let byref_result = declarations.initializer_byref_result(name, false);
+    declarations.functions.push(fieldwise_declaration(
+        name,
+        &storage.param_decls,
+        &parameters,
+        byref_result,
+    ));
     lower_fieldwise_members(
         (name, &storage.param_decls, loc),
         &parameters,
+        byref_result,
         functions,
-        declarations,
     );
     // Upstream's storage `__del__` is trivial exactly when the storage is
     // trivially register-passable (`ClosureEmitter`'s
-    // `__unsafe_is_trivially_deinitable`), as are its copy and move.
-    if !storage.declared.trivially_register_passable() {
-        lower_synthesized_member(
-            (name, &storage.param_decls, loc),
-            &storage.fields,
-            SynthesizedMember::Destroy,
-            functions,
-            declarations,
-        );
-    }
-    // Upstream's `liftClosure` synthesizes the fieldwise move and, for a
-    // copyable storage, copy; a trivially register-passable storage's are
-    // the value itself.
-    if !storage.declared.trivially_register_passable() {
-        lower_synthesized_member(
-            (name, &storage.param_decls, loc),
-            &storage.fields,
-            SynthesizedMember::Move,
-            functions,
-            declarations,
-        );
-        if copyable {
-            lower_synthesized_member(
-                (name, &storage.param_decls, loc),
-                &storage.fields,
+    // `__unsafe_is_trivially_deinitable`), as are its copy and move, and
+    // its `liftClosure` synthesizes the fieldwise move and, for a copyable
+    // storage, copy; a trivially register-passable storage's are the value
+    // itself.
+    let synthesized: &[SynthesizedMember] =
+        match (storage.declared.trivially_register_passable(), copyable) {
+            (true, _) => &[],
+            (false, false) => &[SynthesizedMember::Destroy, SynthesizedMember::Move],
+            (false, true) => &[
+                SynthesizedMember::Destroy,
+                SynthesizedMember::Move,
                 SynthesizedMember::Copy,
-                functions,
-                declarations,
-            );
-        }
+            ],
+        };
+    for &member in synthesized {
+        let byref_result = member.is_initializer() && byref_result;
+        declarations.functions.push(synthesized_declaration(
+            name,
+            &storage.param_decls,
+            member,
+            byref_result,
+        ));
+        lower_synthesized_member(
+            (name, &storage.param_decls, loc),
+            &storage.fields,
+            member,
+            byref_result,
+            functions,
+        );
     }
     declarations.structs.push(MirStructDeclaration {
         name: name.to_string(),
@@ -1116,6 +1124,11 @@ fn lower_closure_storage(
         witness_tables: Vec::new(),
         members: Vec::new(),
     });
+    if let Some(declaration) = declarations.structs.last_mut() {
+        for member in synthesized {
+            declaration.record_member(member.member(), &member.symbol(name));
+        }
+    }
     Some(StorageScope {
         storage: name.to_string(),
         parameters: storage.parameters.clone(),
@@ -1542,30 +1555,31 @@ fn lower_nested_node(
                         parameter.name
                     )
                 });
-                crate::mir::declared_argument_ty(
-                    ty,
-                    effect.ref_arguments.get(position).cloned().flatten(),
-                )
+                declared_argument_ty(ty, effect.ref_arguments.get(position).cloned().flatten())
             }),
     );
     let capture_count = if method { 0 } else { leading };
     let binders = enclosing_binders.with(signature.argument_binders());
     let defaults: Vec<_> = std::iter::repeat_n(None, capture_count)
         .chain(regular.iter().enumerate().map(|(slot, (i, parameter))| {
-            lower_default(
-                DefaultLowering {
+            let default = lower_default(
+                DefaultSite {
                     checked,
-                    overloads,
                     owner: mangled,
-                    parameter,
+                    parameter: &parameter.name,
                     default: node.default(*i),
                     binders: &binders,
                     ty: declaration_types.get(capture_count + slot),
                 },
+                overloads,
                 out,
                 declarations,
                 invariant_errors,
-            )
+            )?;
+            if let ParameterDefault::Evaluated(thunk) = &default {
+                declarations.functions.push(thunk.declaration());
+            }
+            Some(default.constant())
         }))
         .collect();
     declarations.functions.push(MirFunctionDeclaration {

@@ -80,6 +80,15 @@ impl CompiledProgram {
         self.checked.warnings()
     }
 
+    /// The program's declarations: built from the checked program before
+    /// any body ([`crate::mir::declare_program`]), linked with an imported
+    /// package's, and holding what the lowering lifts as it lowers (nested
+    /// `def`s, closure storages, compile-time expression functions). The
+    /// emitter reads them as MIR's lowering does.
+    pub const fn declarations(&self) -> &crate::mir::MirDeclarations {
+        &self.mir.declarations
+    }
+
     /// Parametric MIR: the ownership-verified, pre-drop MIR produced by the
     /// authoritative compiler pipeline, whose generic bodies still name their
     /// parameters and whose control flow is still structured. The later phases derive from it. With an imported
@@ -986,12 +995,16 @@ impl Compiler {
         let FrontEnd {
             checked, package, ..
         } = self.check_importing(linked, package, context)?;
-        let mir = {
-            let _lower = timing::span("mir.lower");
-            crate::mir::lower_checked_program_importing(
+        let declared = {
+            let _declare = timing::span("declare");
+            crate::mir::declare_program(
                 &checked,
                 package.as_deref().map(|package| &package.declarations),
             )
+        };
+        let mir = {
+            let _lower = timing::span("mir.lower");
+            crate::mir::lower_declared_program(&checked, declared)
         };
         timing::count("mir_functions", mir.functions.len() as u64);
         let param_stats = context.param_context().stats();

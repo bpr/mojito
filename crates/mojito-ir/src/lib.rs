@@ -13,6 +13,10 @@
 //! copy and move insertion's ([`lifecycle_rules`]), and a consuming
 //! load's lowering ([`consumes`]).
 //!
+//! A program's declarations are built here too, from its checked program
+//! before any body is lowered ([`declare`]), since both MIR's lowering and
+//! the emitter read them.
+//!
 //! MIR's instructions and the dialects' ops hold the same values and read
 //! the same rules, so neither crate needs the other to name one.
 //! `mojito_mir::mir` re-exports each at its historical path.
@@ -23,6 +27,7 @@ pub mod call_bindings;
 pub mod call_contract;
 pub mod call_order;
 pub mod consumes;
+pub mod declare;
 pub mod destructor_rules;
 pub mod effects;
 pub mod fold;

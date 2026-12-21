@@ -50,6 +50,7 @@ use mojito_checked::checked::{CheckedCallArgumentSource, CheckedConst};
 use mojito_checked::declaration::TraitRequirement;
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
+use mojito_ir::declare::replace_abstract_self;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Mutability;
@@ -197,13 +198,6 @@ pub fn erase_unpassed_defaults(
     erased
 }
 
-/// `ty`, a requirement's type spelled over the abstract `Self`, with
-/// `Self` the type `replacement`: its trait's `_Self` where the
-/// requirement's defaults are lifted, a receiver's type at a call.
-pub fn replace_abstract_self(ty: &Ty, replacement: &Ty) -> Option<Ty> {
-    mojito_types::types::rewrite_ty(ty, &mut SelfAs(replacement)).ok()
-}
-
 /// The operand layout the fill places a call of `name` in: its declared
 /// callee's, a requirement member's, or, through a bound whose requirement
 /// has no body, the requirement's.
@@ -249,22 +243,6 @@ struct Site {
     /// The receiver's value type at a call of a requirement, whose
     /// parameter types are spelled over the abstract `Self` it closes.
     self_type: Option<Ty>,
-}
-
-/// The rewrite of a requirement's abstract `Self` to another type.
-struct SelfAs<'a>(&'a Ty);
-
-impl mojito_types::types::TyRewrite for SelfAs<'_> {
-    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-        matches!(ty.kind(), TyKind::SelfType).then(|| self.0.clone())
-    }
-
-    fn expr(
-        &mut self,
-        expr: &ParamExpr,
-    ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
-        Ok(expr.clone())
-    }
 }
 
 /// One omitted argument, bound: the parameter it fills and the value its
