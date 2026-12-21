@@ -20,7 +20,8 @@
 //! parameter or a field, a `lit.load.consume` of its place; the value a
 //! `return` of a body returning a reference returns, a `mojito.ref_make`
 //! of its place; and a value a consumer takes, held in its call-result
-//! slot and forwarded out of it when it needs storage. The operators,
+//! slot and forwarded out of it when it needs storage. The `@implicit`
+//! conversions are [`crate::conversions`]'; the operators,
 //! truthiness tests, and conditional expressions are
 //! [`crate::operators`]', and the calls [`crate::calls`]'. Any other
 //! implicit operation, and every other expression, is refused by its op.
@@ -32,7 +33,9 @@ use pliron::value::Value;
 
 use mojito_common::token::SourceSpan;
 
-use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, MlirOpKind, TransferVerdict};
+use mojito_checked::checked::{
+    CheckedExpr, CheckedOp, ImplicitConstruct, ImplicitOp, MlirOpKind, TransferVerdict,
+};
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::FuncSymbolAttr;
@@ -103,7 +106,7 @@ pub fn callable_value(node: &CheckedExpr) -> Option<&str> {
     node.op.resolved_callable()
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     /// A branch's condition: its value, a truthiness test the check made
     /// of it included.
     pub fn condition(
@@ -535,8 +538,9 @@ impl Emitter<'_> {
     /// as the lowering's `implicit_value` builds it: a copy of a place's
     /// value is the place's read, which copies, and one of a constant, a
     /// callable constant, or a parameter read is the value itself; a
-    /// literal's materialization at its target; and a scalar's
-    /// truthiness test. Any other is refused.
+    /// literal's materialization at its target; a scalar's truthiness
+    /// test; and an `@implicit` conversion ([`Self::conversion`]). Any
+    /// other is refused.
     fn implicit_value(
         &mut self,
         ctx: &mut Context,
@@ -554,6 +558,9 @@ impl Emitter<'_> {
                 self.materialize(ctx, value, target, &node.location())
             }
             ImplicitOp::Truthy(None) => self.truth(ctx, operand),
+            ImplicitOp::Construct(conversion) => {
+                self.conversion(ctx, (node.id, conversion), operand)
+            }
             ImplicitOp::Truthy(Some(_)) => self.refuse("truthy.bool_call"),
             _ => self.refuse(&format!("expr.{}", op_label(&node.op))),
         }
@@ -745,9 +752,29 @@ impl Emitter<'_> {
         }
     }
 
+    /// The `@implicit` conversion `expression` applies under the uses,
+    /// temporaries, reference reads, and assertions over it, and its
+    /// source, as the lowering's `Node::conversion` finds it.
+    pub fn converted<'e>(
+        &self,
+        expression: &'e HirExpr,
+    ) -> Option<(&'e ImplicitConstruct, &'e HirExpr)>
+    where
+        'a: 'e,
+    {
+        let handled = self.handled(expression);
+        match &self.tables.expression(handled.node)?.op {
+            CheckedOp::Implicit {
+                op: ImplicitOp::Construct(conversion),
+                ..
+            } => Some((conversion, handled.children.first()?)),
+            _ => None,
+        }
+    }
+
     /// The node MIR's lowering handles `expression` as: the node under
     /// the uses, temporaries, reference reads, and assertions over it.
-    fn handled<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
+    pub fn handled<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
         match self.tables.expression(expression.node).map(|node| &node.op) {
             Some(CheckedOp::Implicit {
                 op:

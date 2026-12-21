@@ -2477,7 +2477,11 @@ impl<'a> Flatten<'a> {
                 }
                 let variable = match ty {
                     Some(ty) if self.enclosing_binders.lifted => {
-                        let variable = self.var(&format!("$mat_r{}", value.0));
+                        let variable = self.var(&format!(
+                            "{}{}",
+                            mojito_ir::slots::MATERIALIZED_SLOT,
+                            value.0
+                        ));
                         self.bind_comptime_memory(
                             expression.location(),
                             variable,
@@ -2489,8 +2493,12 @@ impl<'a> Flatten<'a> {
                     }
                     _ => {
                         let indirect = !constant && expression.unconverted_indirect_result();
-                        let variable =
-                            self.temporary_storage(expression, value, indirect, "$mat_r");
+                        let variable = self.temporary_storage(
+                            expression,
+                            value,
+                            indirect,
+                            mojito_ir::slots::MATERIALIZED_SLOT,
+                        );
                         // The slot carries the loans the temporary holds, as
                         // a borrow-source slot does: a pointer's keep its
                         // pointee's storage alive while the slot is read.

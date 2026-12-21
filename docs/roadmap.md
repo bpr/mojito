@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3407**.
+Next free ID: **R3408**.
 
 ## Ordered Work
 
@@ -1260,32 +1260,33 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3404 `@implicit` conversions, and the loans a call's temporary
-  carries, are not emitted**
+- [ ] **R3407 The loans a construction's, a view's, or a pointer's call
+  result carries are not emitted**
 
-  The emitter (`crates/mojito-emit`) refuses a conversion the check
-  makes of a value and every call temporary carrying loans, which the
-  lowering builds as a constructor's call and the loans its storage holds.
-  - Slice W4.6a of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `construct_value`, `apply_conversion`,
-    `materialize_borrow_slot`, `borrowed_conversion_source`,
-    `read_conversion_source`, and `nominal_string_view_source`
-    (`lower_expr/entry.rs`, `call_results.rs`).
-  - Also `anchor_temporary_argument` and its `$arg_loan_r` slot
-    (`calls.rs`), `loaned_call_result`, and the arms of the call's loans
-    the emitter's `call_loans` refuses: `construction_origin_loans`, view
-    results, and `pointer_origin_loans` (`facts.rs`).
-  - Probe: `var s: String = "a"`, refused as `expr.implicit.Construct`
-    (197 corpus bodies).
-  - Probe: an argument converted at its parameter (`arg.conversion`, 42),
-    a temporary materialized for a `read` (`arg.materialized`, 23), and a
-    compile-time parameter or a field read by address
-    (`String(s)` over `s: StaticString`, `arg.read_address`, 26).
-  - Probe: a view-returning call bound to a name (`bind.call_loans`, 66)
-    and the loans of an argument the emitter cannot place
-    (`bind.aggregate_borrow`, 10).
-  - Done when the probes' ops export to the lowering's text
-    (`tests/emit_test.rs`).
+  The emitter (`crates/mojito-emit`) refuses a call result whose type
+  names an origin, a view-returning call's result, and an origin-bearing
+  pointer's, which the lowering binds with the loans upstream's origins
+  keep live on the storage they name.
+  - Slice W4.6a′ of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `construction_origin_loans`, `pointer_origin_loans`,
+    `pointer_place_loan`, `node_interior_loans`, `result_argument_borrows`,
+    and the view arm of `aggregate_borrows_unmaterialized`'s call case
+    (`facts.rs`), which the emitter's `call_loans` refuses.
+  - Also `anchor_temporary_argument`, `anchor_borrowing_argument`, and
+    `anchor_borrowing_temporary`, with the `$arg_loan_r` slot and
+    `pending_argument_anchors` (`calls.rs`), refused as `arg.anchor`.
+  - Move the pure helpers below MIR rather than copying them:
+    `borrowed_ref_arguments`, `is_construction`, `place_fields`, and
+    `source_within` (`facts.rs`).
+  - Probe: `var v = StringSpan(s)` over `s: String` (`view_of` of
+    `tests/emit_test.rs`; `bind.call_loans`, 72 corpus bodies, among them
+    `assign_plain_named_view_over_source`'s `main`).
+  - Probe: a view-returning call bound to a name
+    (`pointer_field_view_returned`'s `main`).
+  - Probe: `construction_lent_mut_converts_to_immutable`'s `Box.mutated`
+    and `Box.read`, whose `Read` conversion's slot holds a construction's
+    loans.
+  - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -1312,9 +1313,17 @@ into two tracks so each loop run lands in a day.
     `expr.implicit.MaterializeTemporary` (84).
   - Probe: a retained `ref` binding or `ref` parameter passed on
     (`View(source, 0)` after `ref source = self.items`,
-    `arg.retained_alias`, 22).
+    `arg.retained_alias`, 23).
+  - Probe: a place a reference reaches, read by address at a `read`
+    parameter (`arg.read_alias`, 20): `len(held)` after
+    `ref held = self.items`, a sequence pattern's `$seq` binding
+    (`destructure_sequence_targets`' `pair_sum`), a `mut` or `ref`
+    parameter (`origin_of_argument_mut_slot`'s `viewl`), a reference
+    result (`t[0]`, `pointer_address_builtins`' `look`), and a field
+    through a pointer's pointee (`template_method_receiver_pointer`'s
+    `Whole.size`).
   - Done when the probes' ops export to the lowering's text.
-  - Depends on R3404.
+  - Depends on nothing.
   - Model: Fable, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2
@@ -1367,9 +1376,17 @@ ops. The `waist` track's intro holds the stage's rules.
     42), and a member of a method call's result (`place.MethodCall`).
   - Probe: a variadic callee and a spread argument (`print(1)`,
     `call.variadic`, 2,643) and `__RuntimeTuple(...)`
-    (`call.runtime_tuple`), whose collectors `variadics.rs` builds.
+    (`call.runtime_tuple`), whose collectors `variadics.rs` builds; and
+    an `@implicit` conversion through a variadic constructor (`raise 3`
+    through `Error`'s `Writable` pack initializer,
+    `typed_raise_converts_to_context_error`'s `raise_int`,
+    `conversion.variadic`, 2).
+  - Probe: the loans a method call's result carries into a binding or an
+    argument (`takes(s.rstrip())`, `assign_interior_view_to_other_local`
+    and `os_dir_operations`, `bind.aggregate_borrow`, 10), the method
+    arm of `aggregate_borrows`.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3405 (W4.6b).
+  - Depends on R3405 (W4.6b), R3407 (W4.6a′).
   - Model: Fable, Planned.
 
 - [ ] **R3283 Omitted arguments lower to MIR, and their ops are imported
@@ -1382,6 +1399,9 @@ ops. The `waist` track's intro holds the stage's rules.
   - Probe: a keyword argument (`f(1, b=3)`, `call.keywords`, 416 corpus
     bodies) and an omitted default (`f(1)`, `call.omitted`, 43), which
     the fill writes into the call.
+  - Probe: an `@implicit` conversion through a constructor with a
+    defaulted parameter (`raise s` over `s: String`, `Error`'s `depth`;
+    `error_heap_message_drop`'s `f`, `conversion.omitted`, 1).
   - Probe: a display construction (`[1, 2, 3]` as `List`'s
     `__list_literal__` initializer over its `VariadicList`,
     `call.display`, 219).

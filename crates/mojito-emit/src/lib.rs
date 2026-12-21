@@ -32,7 +32,10 @@
 //! operands as the parameters they bind take them, its result held in a
 //! call-result slot when it returns through memory, and its error region
 //! when it raises, an expression statement's call, a `copy=`
-//! construction, and an `external_call`. Each value is
+//! construction, and an `external_call`; and the `@implicit` conversions
+//! ([`conversions`]): an owned, read, or borrowed source's constructor
+//! call, a view's result held with its loan, and the hidden slot a
+//! temporary takes where its reference is wanted. Each value is
 //! typed where it is built. Every other construct is refused by a stable
 //! label ([`EmitError::Refused`]), and no production pipeline reads its
 //! ops yet: the MIR lowering stays the program's, imported, and the
@@ -40,6 +43,7 @@
 //! (`tests/emit_test.rs`).
 
 mod calls;
+mod conversions;
 mod emitter;
 mod exprs;
 mod operators;

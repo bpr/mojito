@@ -21,6 +21,19 @@ use mojito_hir::hir::VarId;
 /// elision forwards or lends the source's storage instead.
 pub const CALL_RESULT_SLOT: &str = "$call_result_tmp_r";
 
+/// The prefix of a materialized temporary's hidden slot (`$mat_r<N>`).
+///
+/// A temporary no call-result slot holds is stored there, named after the
+/// register holding it, where a reference to it is wanted: upstream's
+/// `anonymous` materialization of a register-passable value.
+pub const MATERIALIZED_SLOT: &str = "$mat_r";
+
+/// The prefix of a view conversion's result slot (`$conv_view_r<N>`).
+///
+/// The slot carries the loan of the place the view constructor borrows
+/// until the consuming expression's last use of the view.
+pub const VIEW_SLOT: &str = "$conv_view_r";
+
 /// The tag a slot's name carries after its binding's spelling when another
 /// binding of the function already holds that spelling (`x$binding12`).
 pub const BINDING_SLOT_TAG: &str = "$binding";

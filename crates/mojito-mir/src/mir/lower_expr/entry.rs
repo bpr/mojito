@@ -403,7 +403,7 @@ impl<'a> Flatten<'a> {
                     source,
                     dest,
                     conversion.indirect_result,
-                    "$conv_view_r",
+                    mojito_ir::slots::VIEW_SLOT,
                 );
                 let view_ty = self.var_types.get(&variable).cloned();
                 self.establish_storage_loans(source, variable, loans.clone());

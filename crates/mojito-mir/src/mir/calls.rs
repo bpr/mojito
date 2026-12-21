@@ -2501,7 +2501,9 @@ impl<'a> Flatten<'a> {
         }
         let slot = match self.expr_c(object) {
             CValue::Slot(slot) => slot,
-            CValue::Value(value) => self.temporary_storage(object, value, false, "$mat_r"),
+            CValue::Value(value) => {
+                self.temporary_storage(object, value, false, mojito_ir::slots::MATERIALIZED_SLOT)
+            }
         };
         Some(MirPlace::root(slot, self.var_types.get(&slot).cloned()))
     }
@@ -2563,7 +2565,11 @@ impl<'a> Flatten<'a> {
                     .cloned()
                     .or_else(|| expression.ty())
             {
-                let variable = self.var(&format!("$mat_r{}", value.0));
+                let variable = self.var(&format!(
+                    "{}{}",
+                    mojito_ir::slots::MATERIALIZED_SLOT,
+                    value.0
+                ));
                 self.bind_comptime_memory(
                     expression.location(),
                     variable,
@@ -2574,7 +2580,12 @@ impl<'a> Flatten<'a> {
                 self.owner_vars.insert(owner, variable);
                 return self.read_borrow_slot(expression, value, variable);
             }
-            let variable = self.temporary_storage(expression, value, indirect, "$mat_r");
+            let variable = self.temporary_storage(
+                expression,
+                value,
+                indirect,
+                mojito_ir::slots::MATERIALIZED_SLOT,
+            );
             self.owner_vars.insert(owner, variable);
             // The slot owns the temporary, and the temporary may itself view
             // other storage (`StringSpan(s)`, a view-returning call): the
@@ -3346,7 +3357,11 @@ impl<'a> Flatten<'a> {
         value: Reg,
         ty: Ty,
     ) -> (Reg, Option<MirPlace>) {
-        let variable = self.var(&format!("$mat_r{}", value.0));
+        let variable = self.var(&format!(
+            "{}{}",
+            mojito_ir::slots::MATERIALIZED_SLOT,
+            value.0
+        ));
         self.var_types.insert(variable, ty.clone());
         self.emit(MirInstr::DefVar {
             var: variable,

@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds `@implicit` conversions: the
+  constructor's call on an owned source, on the place or slot a source
+  read by address lies in, on the place a view constructor borrows, its
+  result held with that loan, and on a materialized temporary held in
+  its owner's slot. A temporary a by-address `read` takes is held in a
+  hidden slot. Over the corpus 6,098 bodies now emit as they lower, none
+  differing (R3404).
+
 - A program's declarations are now built from its checked program before
   any body is lowered, as upstream's emitter declares each symbol first:
   every struct, every frame, and each function a parameter default lifts,

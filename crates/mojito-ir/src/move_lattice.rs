@@ -100,7 +100,9 @@ pub fn place_path(place: &MirPlace) -> Vec<Key> {
 /// an expression's temporary (a call result, a materialized register value)
 /// is named as upstream names it, `(expression temporary)`.
 pub fn place_display(root: &str, path: &[Key]) -> String {
-    let mut s = if root.starts_with(CALL_RESULT_SLOT) || root.starts_with("$mat_r") {
+    let mut s = if root.starts_with(CALL_RESULT_SLOT)
+        || root.starts_with(crate::slots::MATERIALIZED_SLOT)
+    {
         "(expression temporary)".to_string()
     } else {
         binding_slot_spelling(root).to_string()

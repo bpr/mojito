@@ -2570,7 +2570,7 @@ impl<'a> Flatten<'a> {
                             value,
                             source,
                             value.indirect_result(),
-                            "$mat_r",
+                            mojito_ir::slots::MATERIALIZED_SLOT,
                         );
                         self.owner_vars.insert(owner, hidden);
                     }
@@ -3139,8 +3139,12 @@ impl<'a> Flatten<'a> {
             && let Some(owner) = plan.first().and_then(|element| element.temporary)
             && !self.owner_vars.contains_key(&owner)
         {
-            let hidden =
-                self.temporary_storage(value, evaluated, value.indirect_result(), "$mat_r");
+            let hidden = self.temporary_storage(
+                value,
+                evaluated,
+                value.indirect_result(),
+                mojito_ir::slots::MATERIALIZED_SLOT,
+            );
             let ty = self.var_types.get(&hidden).cloned();
             self.owner_vars.insert(owner, hidden);
             // The slot now owns the tuple, so its elements are read from

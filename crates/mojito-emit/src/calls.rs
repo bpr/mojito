@@ -16,10 +16,15 @@
 //! droppable storage, is held in a call-result slot
 //! (`$call_result_tmp_r<N>`, upstream's `__call_result_tmp__`) that a
 //! `read` parameter reads and an owning one takes; a `^` transfer of a
-//! whole local is forwarded at the setup, after every read. A keyword
-//! argument, an omitted default, a variadic callee, a captured access, a
-//! raise conversion, a call's loan transfers, an `@implicit` conversion, a
-//! loan-carrying temporary, and a reference result are refused by label.
+//! whole local is forwarded at the setup, after every read. An
+//! `@implicit` conversion is its temporary ([`crate::conversions`]); a
+//! by-address `read` of a temporary no storage holds passes a hidden
+//! `$mat_r<N>` slot's reference, and of a loan-carrying result its
+//! call-result slot's, which holds the loans; a temporary the check
+//! materialized passes its owner's slot. A keyword argument, an omitted
+//! default, a variadic callee, a captured access, a raise conversion, a
+//! call's loan transfers, a call result whose type names an origin, and a
+//! reference result are refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -30,7 +35,7 @@ use pliron::value::{DefiningEntity, Value};
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallee, CheckedConstruction, CheckedExpr, CheckedNodeId,
-    CheckedOp, ImplicitOp, ResultConvention,
+    CheckedOp, ImplicitOp, ResultConvention, TransferVerdict,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
@@ -41,6 +46,7 @@ use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::MarkInitializedOp;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
+use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::call::{
     CallAttr, OptionalParam, PayloadParamArg, import_spread, optional_name,
 };
@@ -55,8 +61,9 @@ use mojito_ir::slots::CALL_RESULT_SLOT;
 use mojito_ir::{Const, MirPlace, UseMode, mir_place_handle_ty};
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{ScalarKind, Ty, TyKind, trivially_register_passable_leaf};
+use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_passable_leaf};
 
+use crate::conversions::owned_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
 
@@ -95,6 +102,14 @@ impl CallSetup {
             op.insert_at_back(emitter.block(), ctx);
         }
     }
+}
+
+/// A raising call's edge: the flag it defines, the error slot it writes,
+/// and the error's type.
+pub struct RaiseEdge {
+    flag: (u32, RegSpan),
+    slot: VarId,
+    ty: Ty,
 }
 
 impl Emitter<'_> {
@@ -185,19 +200,11 @@ impl Emitter<'_> {
         if args.len() < declaration.param_names.len() {
             return self.refuse("call.omitted");
         }
-        let signature = import_declaration(ctx, declaration)
-            .map_err(|error| self.failed(&error))?
-            .0
-            .func_type_generator;
         let operands = self.call_operands(ctx, expression, node, args)?;
         let arguments = callee
             .and_then(|callee| callee.instantiated_args.clone())
             .unwrap_or_default();
-        let callee_attr = FuncSymbolAttr {
-            symbol: target,
-            arguments: import_ty_args(ctx, &arguments).map_err(|error| self.failed(&error))?,
-            signature,
-        };
+        let callee_attr = self.callee_symbol(ctx, &target, &arguments)?;
         let param_args = param_args
             .iter()
             .flat_map(|parameter| {
@@ -208,11 +215,6 @@ impl Emitter<'_> {
                 })
             })
             .collect();
-        let gap = CallAttr {
-            receiver: OptionalType::Absent,
-            spread: import_spread(None).map_err(|error| self.failed(&error))?,
-            param_args,
-        };
         let location = node.location();
         let dest = self.fresh(&location, None);
         self.call_invalidations(ctx, expression, node, args)?;
@@ -220,27 +222,74 @@ impl Emitter<'_> {
         let Some(ty) = node.ty.clone() else {
             return self.refuse("expr.untyped");
         };
+        self.called.insert(node.id);
+        self.call_sites.insert(location.clone().without_syntax());
+        self.call_op(
+            ctx,
+            (callee_attr, param_args),
+            operands,
+            (dest, ty),
+            edge.as_ref(),
+        )
+    }
+
+    /// The callee `symbol` names at compile-time arguments `arguments`,
+    /// with the signature its declaration gives it.
+    pub fn callee_symbol(
+        &self,
+        ctx: &Context,
+        symbol: &str,
+        arguments: &[TyArg],
+    ) -> Result<FuncSymbolAttr, EmitError> {
+        let Some(declaration) = self.declarations.function(symbol) else {
+            return self.refuse("call.undeclared");
+        };
+        let signature = import_declaration(ctx, declaration)
+            .map_err(|error| self.failed(&error))?
+            .0
+            .func_type_generator;
+        Ok(FuncSymbolAttr {
+            symbol: symbol.to_string(),
+            arguments: import_ty_args(ctx, arguments).map_err(|error| self.failed(&error))?,
+            signature,
+        })
+    }
+
+    /// The `kgen.call` of `callee` over `operands`, its compile-time
+    /// parameters `param_args`, defining `dest` typed `ty`, after the flag
+    /// of `edge` when it raises, then its error region.
+    pub fn call_op(
+        &mut self,
+        ctx: &mut Context,
+        (callee, param_args): (FuncSymbolAttr, Vec<PayloadParamArg>),
+        operands: Vec<Value>,
+        (dest, ty): ((u32, RegSpan), Ty),
+        edge: Option<&RaiseEdge>,
+    ) -> Result<Value, EmitError> {
+        let gap = CallAttr {
+            receiver: OptionalType::Absent,
+            spread: import_spread(None).map_err(|error| self.failed(&error))?,
+            param_args,
+        };
         let result_ty = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let mut values = operands;
         let mut types = Vec::new();
         let mut results = Vec::new();
-        if let Some(edge) = &edge {
+        if let Some(edge) = edge {
             values.push(self.slot(edge.slot)?);
             types.push(import_type(ctx, &Ty::bool()).map_err(|error| self.failed(&error))?);
             results.push(edge.flag.clone());
         }
         types.push(result_ty);
         results.push(dest);
-        let op = CallOp::new(ctx, callee_attr, gap, values, types).get_operation();
+        let op = CallOp::new(ctx, callee, gap, values, types).get_operation();
         self.define(ctx, op, &results);
-        self.called.insert(node.id);
-        self.call_sites.insert(location.clone().without_syntax());
         let value = op.deref(ctx).get_result(results.len() - 1);
         self.value_tys.insert(value, ty);
         if let Some(edge) = edge {
             let flag = op.deref(ctx).get_result(0);
             self.value_tys.insert(flag, Ty::bool());
-            self.error_region(ctx, flag, &edge)?;
+            self.error_region(ctx, flag, edge)?;
         }
         Ok(value)
     }
@@ -320,16 +369,29 @@ impl Emitter<'_> {
         let Some(reg) = self.value_regs.get(&value).copied() else {
             return self.refuse("expr.unnumbered");
         };
+        self.call_result_slot(ctx, value, (reg, &ty)).map(Some)
+    }
+
+    /// Bind `value`, register `reg` typed `ty`, which its producer returns
+    /// through memory, to a call-result slot of its own
+    /// (`$call_result_tmp_r<N>`), as the lowering's `call_result_slot`
+    /// binds it: in place when a non-raising call has just produced it.
+    pub fn call_result_slot(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        (reg, ty): (u32, &Ty),
+    ) -> Result<VarId, EmitError> {
         let in_place = self.produced_in_place(ctx, value);
-        let slot = self.typed_slot(ctx, &format!("{CALL_RESULT_SLOT}{reg}"), &ty)?;
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let slot = self.typed_slot(ctx, &format!("{CALL_RESULT_SLOT}{reg}"), ty)?;
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let access = Access::Store(VarStoreAttr {
             binding_ty: OptionalType::Some(handle),
             in_place,
         });
         let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
         self.define(ctx, op, &[]);
-        Ok(Some(slot))
+        Ok(slot)
     }
 
     /// Whether `value` is the result of a non-raising call that is the
@@ -341,6 +403,100 @@ impl Emitter<'_> {
         };
         Operation::is_op::<CallOp>(producer, ctx)
             && self.block().deref(ctx).get_tail() == Some(producer)
+    }
+
+    /// The raise edge of a call raising `raised` at `location`: a fresh
+    /// flag numbered after the call's result and invalidations, and the
+    /// error slot it writes, the handler's its `try` routes it to, else
+    /// the frame's, else a fresh `$edge_error<N>` of its own, typed as the
+    /// error where untyped, as the lowering's `raises` finds it.
+    pub fn raise_edge(
+        &mut self,
+        ctx: &mut Context,
+        raised: Option<&Ty>,
+        location: &SourceSpan,
+    ) -> Result<Option<RaiseEdge>, EmitError> {
+        let Some(ty) = raised.cloned() else {
+            return Ok(None);
+        };
+        let flag = self.fresh(location, None);
+        let routed = match &self.raise_target {
+            Some(target) => match target.handler(Some(&ty)) {
+                Some((_, slot)) => Some(slot),
+                None => return self.refuse("call.raise_unrouted"),
+            },
+            None => self.error_slot,
+        };
+        let slot = match routed {
+            Some(slot) => slot,
+            None => self.typed_slot(ctx, &format!("$edge_error{}", flag.0), &ty)?,
+        };
+        self.slot_tys.entry(slot).or_insert_with(|| ty.clone());
+        Ok(Some(RaiseEdge { flag, slot, ty }))
+    }
+
+    /// The type of a reference to `place` as mutable as `wanted` and the
+    /// place allow, as the lowering's `place_handle_ty` types it: a `read`
+    /// parameter's storage, or a place reached through an immutable `ref`
+    /// binding, lends an immutable one, and a place rooted at the frame's
+    /// own `ref` parameter lends its origin binder's mutability.
+    pub fn place_handle_ty(&self, place: &MirPlace, wanted: Mutability) -> Result<Ty, EmitError> {
+        let binds_root = self.ref_bindings.contains(&place.root);
+        let immutable_root = binds_root
+            && matches!(
+                place.root_ty.as_ref().map(Ty::kind),
+                Some(TyKind::Ref(reference)) if reference.mutability == Mutability::Immutable
+            );
+        let mutability = if self.read_params.contains(&place.root)
+            || immutable_root
+            || wanted == Mutability::Immutable
+        {
+            Mutability::Immutable
+        } else {
+            self.handle_binders
+                .get(&place.root)
+                .cloned()
+                .unwrap_or(wanted)
+        };
+        match mir_place_handle_ty(place, binds_root, Some(mutability)) {
+            Some(ty) => Ok(ty),
+            None => self.refuse("arg.untyped_place"),
+        }
+    }
+
+    /// Whether the value of `expression` returns through memory, as the
+    /// lowering's `indirect_result` decides: an `@implicit` conversion's
+    /// when its constructor's does; a call's, a conditional expression's,
+    /// or an operator's whose op returns it through a slot.
+    pub fn indirect_result(&self, expression: &HirExpr) -> bool {
+        if let Some((conversion, _)) = self.converted(expression) {
+            return conversion.indirect_result;
+        }
+        let Some(node) = self.tables.expression(self.handled_call(expression).node) else {
+            return false;
+        };
+        if matches!(node.op, CheckedOp::IfExpr { .. }) {
+            return node.op.result() != Some(ResultConvention::Direct);
+        }
+        let fresh = matches!(
+            node.op,
+            CheckedOp::Call { .. }
+                | CheckedOp::Invoke { .. }
+                | CheckedOp::MethodCall { .. }
+                | CheckedOp::Infix(..)
+                | CheckedOp::Reflected(..)
+                | CheckedOp::Prefix(..)
+                | CheckedOp::Mlir {
+                    result: Some(_),
+                    ..
+                }
+        );
+        fresh
+            && node
+                .op
+                .selected_call()
+                .is_none_or(|contract| contract.reference_result.is_none())
+            && node.op.result() == Some(ResultConvention::Slot)
     }
 
     /// The scalar zero a nullary construction of a built-in scalar `name`,
@@ -569,6 +725,21 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
+        if let Some(temporary) = self.tables.materialized_temporary(operand.node)
+            && !self.converts(operand)
+        {
+            if reads_by_value(node) && binding == Some(Binding::Read { by_address: false }) {
+                let value = self.handled(operand);
+                return self.value(ctx, value);
+            }
+            let wanted = if self.retains(operand) {
+                Some(Mutability::Mutable)
+            } else {
+                (binding == Some(Binding::Read { by_address: true }))
+                    .then_some(Mutability::Immutable)
+            };
+            return self.materialized_operand(ctx, operand, temporary, wanted);
+        }
         match &node.op {
             CheckedOp::Implicit {
                 op: ImplicitOp::Retain,
@@ -607,6 +778,15 @@ impl Emitter<'_> {
                 };
                 let by_address =
                     *by_address || matches!(binding, Some(Binding::Read { by_address: true }));
+                if self.converts(read) {
+                    return self.temporary_operand(
+                        ctx,
+                        setup,
+                        (operand, read),
+                        binding,
+                        by_address,
+                    );
+                }
                 self.place_read(ctx, setup, (operand, read), by_address)
             }
             CheckedOp::Implicit {
@@ -627,7 +807,7 @@ impl Emitter<'_> {
             CheckedOp::Implicit {
                 op: ImplicitOp::Construct(_),
                 ..
-            } => self.refuse("arg.conversion"),
+            } => self.temporary_operand(ctx, setup, (operand, operand), binding, false),
             CheckedOp::Implicit {
                 op: ImplicitOp::MaterializeTemporary(_),
                 ..
@@ -641,7 +821,7 @@ impl Emitter<'_> {
                 let value = self.value(ctx, operand)?;
                 setup.defer(self, ctx, before, true);
                 if matches!(binding, Some(Binding::Read { by_address: true })) {
-                    return self.refuse("arg.read_address");
+                    return self.refuse("arg.read_alias");
                 }
                 Ok(value)
             }
@@ -654,7 +834,11 @@ impl Emitter<'_> {
     /// `setup_read` read it: its immutable reference when it is passed
     /// `by_address`; else a whole aggregate local's `lit.ref.load`, any
     /// other place's read; each at the setup when no reference reaches the
-    /// place and the check retains none, else where it lies.
+    /// place and the check retains none, else where it lies. A `^`
+    /// transfer the check bound to the `read` lends its operand's place,
+    /// as a plain read does. A read by address of a place a reference
+    /// reaches (a `ref` binding's, a reference parameter's, a reference
+    /// result's) is refused.
     fn place_read(
         &mut self,
         ctx: &mut Context,
@@ -662,9 +846,19 @@ impl Emitter<'_> {
         (operand, read): (&HirExpr, &HirExpr),
         by_address: bool,
     ) -> Result<Value, EmitError> {
-        let Some(node) = self.tables.expression(operand.node) else {
+        let Some(mut node) = self.tables.expression(operand.node) else {
             return self.refuse("expr.unchecked");
         };
+        let mut read = read;
+        if let Some(CheckedOp::Transfer { verdict, .. }) =
+            self.tables.expression(read.node).map(|node| &node.op)
+            && *verdict != Some(TransferVerdict::TrivialCopy)
+            && let Some(inner) = read.children.first()
+            && let Some(inner_node) = self.tables.expression(inner.node)
+        {
+            read = inner;
+            node = inner_node;
+        }
         let retained = matches!(
             self.tables.expression(read.node).map(|node| &node.op),
             Some(CheckedOp::Implicit {
@@ -677,7 +871,7 @@ impl Emitter<'_> {
         let copies = self.copies(read);
         let value = if by_address {
             if !(at_setup || retained) || copies {
-                return self.refuse("arg.read_address");
+                return self.refuse("arg.read_alias");
             }
             let place = self.place(read)?;
             if place.through.is_some()
@@ -731,9 +925,13 @@ impl Emitter<'_> {
             ..Uses::default()
         };
         let built = self.operand(ctx, value, uses)?;
-        let Some(slot) = self.result_storage(ctx, value, built)? else {
+        let stored = match self.result_storage(ctx, value, built)? {
+            Some(slot) => Some(slot),
+            None => self.loaned_call_result(ctx, value, built)?,
+        };
+        let Some(slot) = stored else {
             if by_address {
-                return self.refuse("arg.materialized");
+                return self.materialize_operand(ctx, value, built);
             }
             setup.defer(self, ctx, before, false);
             return Ok(built);
@@ -761,34 +959,89 @@ impl Emitter<'_> {
         Ok(taken)
     }
 
-    /// The raise edge of a call raising `raised` at `location`: a fresh
-    /// flag numbered after the call's result and invalidations, and the
-    /// error slot it writes, the handler's its `try` routes it to, else
-    /// the frame's, else a fresh `$edge_error<N>` of its own, typed as the
-    /// error where untyped, as the lowering's `raises` finds it.
-    fn raise_edge(
+    /// The call-result slot of `value`, call operand `expression`, when
+    /// its producer returns it through memory and it carries loans, as the
+    /// lowering's `loaned_call_result` binds it: the slot holds those
+    /// loans, as upstream's `__call_result_tmp__` is the storage every
+    /// borrower of the result sits on, so the consuming call uses the
+    /// result where it was written. A materialized temporary, and a slot's
+    /// forward, have none.
+    fn loaned_call_result(
         &mut self,
         ctx: &mut Context,
-        raised: Option<&Ty>,
-        location: &SourceSpan,
-    ) -> Result<Option<RaiseEdge>, EmitError> {
-        let Some(ty) = raised.cloned() else {
+        expression: &HirExpr,
+        value: Value,
+    ) -> Result<Option<VarId>, EmitError> {
+        let Some(node) = self.tables.expression(expression.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if !self.indirect_result(expression)
+            || self
+                .tables
+                .materialized_temporary(expression.node)
+                .is_some()
+            || forwards_value(ctx, value)
+        {
+            return Ok(None);
+        }
+        let Some(ty) = self
+            .value_tys
+            .get(&value)
+            .cloned()
+            .or_else(|| node.ty.clone())
+            .filter(owns_droppable_storage)
+        else {
             return Ok(None);
         };
-        let flag = self.fresh(location, None);
-        let routed = match &self.raise_target {
-            Some(target) => match target.handler(Some(&ty)) {
-                Some((_, slot)) => Some(slot),
-                None => return self.refuse("call.raise_unrouted"),
-            },
-            None => self.error_slot,
+        let loans = self.aggregate_borrows(expression)?;
+        if loans.is_empty() {
+            return Ok(None);
+        }
+        let Some(reg) = self.value_regs.get(&value).copied() else {
+            return self.refuse("expr.unnumbered");
         };
-        let slot = match routed {
-            Some(slot) => slot,
-            None => self.typed_slot(ctx, &format!("$edge_error{}", flag.0), &ty)?,
+        let slot = self.call_result_slot(ctx, value, (reg, &ty))?;
+        self.establish_loans(ctx, slot, &loans, &node.location())?;
+        self.aggregate_loans.insert(slot, loans);
+        Ok(Some(slot))
+    }
+
+    /// The storage of `value`, by-address `read` operand `expression` that
+    /// no storage holds, as the lowering's `materialize_operand` gives it:
+    /// for a temporary the operand owns, a hidden slot it is materialized
+    /// in, holding the operand's loans, passed as its reference
+    /// ([`Self::materialize_in_slot`]), as upstream passes the `!lit.ref`
+    /// of an anonymous temporary; a reference, a function's overload set,
+    /// and a value read out of storage it does not own stay values. A
+    /// place's read, whose load the lowering turns into the place's
+    /// reference, is refused.
+    fn materialize_operand(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        value: Value,
+    ) -> Result<Value, EmitError> {
+        if defined_by::<RefLoadOp>(ctx, value) {
+            return self.refuse("arg.materialized_load");
+        }
+        let ty = self.value_tys.get(&value).cloned().or_else(|| {
+            self.tables
+                .expression(expression.node)
+                .and_then(|node| node.ty.clone())
+        });
+        let Some(ty) = ty else {
+            return Ok(value);
         };
-        self.slot_tys.entry(slot).or_insert_with(|| ty.clone());
-        Ok(Some(RaiseEdge { flag, slot, ty }))
+        let addressed = self.value_tys.get(&value).is_some_and(|operand| {
+            matches!(operand.kind(), TyKind::Ref(_)) && !matches!(ty.kind(), TyKind::Ref(_))
+        });
+        if addressed
+            || matches!(ty.kind(), TyKind::Overload(_))
+            || !owned_temporary(ctx, value, Some(&ty))
+        {
+            return Ok(value);
+        }
+        self.materialize_in_slot(ctx, expression, value, &ty)
     }
 
     /// The error region of a call raising through `edge`, its flag
@@ -874,15 +1127,6 @@ impl Emitter<'_> {
         self.invalidate(ctx, &invalidations, &location, None)
     }
 
-    /// The type of a reference to `place` as mutable as `wanted` allows,
-    /// as the lowering's `place_handle_ty` types it.
-    fn place_handle_ty(&self, place: &MirPlace, wanted: Mutability) -> Result<Ty, EmitError> {
-        match mir_place_handle_ty(place, self.ref_bindings.contains(&place.root), Some(wanted)) {
-            Some(ty) => Ok(ty),
-            None => self.refuse("arg.untyped_place"),
-        }
-    }
-
     /// Whether `operand`, under the uses over it, is a place the call reads
     /// at its setup, as the lowering's `setup_read` decides: a name of a
     /// local or a field chain over one, read as a value, which no
@@ -966,6 +1210,33 @@ impl Emitter<'_> {
         })
     }
 
+    /// Whether the check keeps `expression` at its caller place, a `mut`
+    /// or `ref` argument, under the uses over it.
+    fn retains(&self, expression: &HirExpr) -> bool {
+        match self.tables.expression(expression.node).map(|node| &node.op) {
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Retain,
+                ..
+            }) => true,
+            Some(CheckedOp::Implicit {
+                op:
+                    ImplicitOp::Borrow { .. }
+                    | ImplicitOp::Copy
+                    | ImplicitOp::LoadNoCopy
+                    | ImplicitOp::Read { .. }
+                    | ImplicitOp::Consume { .. }
+                    | ImplicitOp::MaterializeTemporary(_)
+                    | ImplicitOp::ReadReference { .. }
+                    | ImplicitOp::ParamAssert { .. },
+                ..
+            }) => expression
+                .children
+                .first()
+                .is_some_and(|operand| self.retains(operand)),
+            _ => false,
+        }
+    }
+
     /// Whether `expression` is a copy the check makes of a place.
     fn copies(&self, expression: &HirExpr) -> bool {
         matches!(
@@ -994,37 +1265,6 @@ impl Emitter<'_> {
                     .is_some_and(|contract| contract.reference_result.is_none()),
                 _ => true,
             })
-    }
-
-    /// Whether the value of `expression` returns through memory, as the
-    /// lowering's `indirect_result` decides: a call's, a conditional
-    /// expression's, or an operator's whose op returns it through a slot.
-    fn indirect_result(&self, expression: &HirExpr) -> bool {
-        let Some(node) = self.tables.expression(self.handled_call(expression).node) else {
-            return false;
-        };
-        if matches!(node.op, CheckedOp::IfExpr { .. }) {
-            return node.op.result() != Some(ResultConvention::Direct);
-        }
-        let fresh = matches!(
-            node.op,
-            CheckedOp::Call { .. }
-                | CheckedOp::Invoke { .. }
-                | CheckedOp::MethodCall { .. }
-                | CheckedOp::Infix(..)
-                | CheckedOp::Reflected(..)
-                | CheckedOp::Prefix(..)
-                | CheckedOp::Mlir {
-                    result: Some(_),
-                    ..
-                }
-        );
-        fresh
-            && node
-                .op
-                .selected_call()
-                .is_none_or(|contract| contract.reference_result.is_none())
-            && node.op.result() == Some(ResultConvention::Slot)
     }
 
     /// Whether the temporary `expression` evaluates carries loans an
@@ -1100,14 +1340,6 @@ fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<Bind
         .iter()
         .find(|argument| argument.source == source)
         .and_then(|argument| Binding::of(argument.convention, argument.by_address))
-}
-
-/// A raising call's edge: the flag it defines, the error slot it writes,
-/// and the error's type.
-struct RaiseEdge {
-    flag: (u32, mojito_dialect::location::RegSpan),
-    slot: VarId,
-    ty: Ty,
 }
 
 /// The child of `expression` evaluating node `id`.

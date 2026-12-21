@@ -12,7 +12,9 @@
 //! parameter constants, literal materializations, built-in operators,
 //! `and`/`or`, scalar truthiness tests, and conditional expressions; and
 //! direct calls, their operands and error regions, `copy=` constructions,
-//! and `external_call`s.
+//! and `external_call`s; and `@implicit` conversions, of an owned, read,
+//! borrowed, or materialized source, and the hidden slots temporaries take
+//! where a reference to them is wanted.
 
 use std::path::Path;
 
@@ -851,6 +853,112 @@ def main():
     _ = v.x
 ";
 
+/// `@implicit` conversions: an owned source's constructor call, as a
+/// value (`String`, `Float64`, `Optional`) and as an operand; a source the
+/// constructor reads by address (`Box.wrap`); a view constructor's
+/// borrowed place, through a reference parameter and from a `read` one,
+/// and a view read by address from its loan-holding call-result slot
+/// (`read_only`); a materialized source (`name_of`); and temporaries
+/// passed by address: a literal in a `$mat_r` slot (`shown`), a
+/// compile-time value in its owner's slot (`name`), and a transfer bound
+/// to a `read` (`used_after`).
+const CONVERSIONS: &str = "\
+from std.reflection.type_info import _unqualified_type_name
+
+struct Wrapper[T: ImplicitlyCopyable & Deinitable]:
+    var tag: Int
+
+    @implicit
+    def __init__(out self, value: Self.T):
+        self.tag = 2
+
+@fieldwise_init
+struct Box[T: ImplicitlyCopyable & Deinitable]:
+    var item: Self.T
+
+    def wrap(self) -> Int:
+        var w: Wrapper[Self.T] = self.item
+        return w.tag
+
+struct W:
+    var b: Bool
+
+    @implicit
+    def __init__[m: Bool, //, o: Origin[mut=m]](out self, ref[o] x: Int):
+        self.b = m
+
+def take(w: W):
+    pass
+
+def read_only(a: Int):
+    take(a)
+
+def span_mut[m: Bool, //, o: Origin[mut=m]](s: Span[Byte, o]) -> Bool:
+    return s.mut
+
+def from_mut(mut xs: List[Byte]) -> Bool:
+    return span_mut(xs)
+
+def from_read(xs: List[Byte]) -> Bool:
+    return span_mut(xs)
+
+def owned_string():
+    var s: String = \"a\"
+    _ = s
+
+def owned_float():
+    var x: Float64 = 2.0
+    _ = x
+
+def owned_none():
+    var o: Optional[String] = None
+    _ = o
+
+def keep(var s: String):
+    pass
+
+def converted_argument():
+    keep(\"k\")
+
+def show[T: AnyType](x: T):
+    pass
+
+def shown():
+    show(1)
+
+def name_of[T: Movable & Deinitable](var x: T) -> String:
+    return _unqualified_type_name[T]()
+
+def name[s: StaticString]() -> String:
+    return String(s)
+
+@fieldwise_init
+struct A(Movable):
+    var v: Int
+
+def consume(a: A):
+    pass
+
+def used_after():
+    var a = A(1)
+    consume(a^)
+
+def main():
+    var b = Box[Int](3)
+    print(b.wrap())
+    read_only(1)
+    var xs = List[Byte]()
+    xs.append(1)
+    print(from_mut(xs), from_read(xs))
+    owned_string()
+    owned_float()
+    owned_none()
+    converted_argument()
+    shown()
+    print(name_of(1), name[\"x\"]())
+    used_after()
+";
+
 /// An `external_call`.
 const EXTERNAL_CALLS: &str = "\
 from std.ffi import external_call, c_int
@@ -1109,6 +1217,27 @@ fn emits_external_calls() {
 }
 
 #[test]
+fn emits_implicit_conversions() {
+    emits_as_lowered(
+        CONVERSIONS,
+        &[
+            "Box.wrap",
+            "read_only",
+            "from_mut",
+            "from_read",
+            "owned_string",
+            "owned_float",
+            "owned_none",
+            "converted_argument",
+            "shown",
+            "name_of",
+            "name",
+            "used_after",
+        ],
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(
         "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
@@ -1176,10 +1305,16 @@ fn refuses_what_it_does_not_build() {
         "call.raise_conversion",
     );
     refuses(
-        "def implicit_construct():\n    var s: String = \"a\"\n    _ = s\n\n\
-         def main():\n    implicit_construct()\n",
-        "implicit_construct",
-        "expr.implicit.Construct",
+        "def raise_string(s: String) raises:\n    raise s\n\n\
+         def main() raises:\n    raise_string(String(\"a\"))\n",
+        "raise_string",
+        "conversion.omitted",
+    );
+    refuses(
+        "def view_of(s: String):\n    var v = StringSpan(s)\n    _ = v\n\n\
+         def main():\n    view_of(String(\"a\"))\n",
+        "view_of",
+        "bind.call_loans",
     );
 }
 

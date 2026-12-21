@@ -22,8 +22,8 @@ use pliron::value::Value;
 use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
     AddressOp, CheckedExpr, CheckedNodeId, CheckedOp, CheckedRaiseRoute, CheckedStmt,
-    CheckedStmtId, CheckedStmtOp, ComptimeIteration, ComptimeSequence, ImplicitOp,
-    InteriorInvalidation, MlirOpKind,
+    CheckedStmtId, CheckedStmtOp, ComptimeIteration, ComptimeSequence, ConversionSource,
+    ImplicitOp, InteriorInvalidation, MlirOpKind,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
@@ -88,7 +88,10 @@ impl Emitter<'_> {
     /// holding no reference of its own; a transfer, its operand's; a field
     /// read, its object's when its type can hold a reference; and a
     /// conditional expression or a value-returning `and`/`or` whose type
-    /// can, both arms'. A borrow is refused.
+    /// can, both arms'; an `@implicit` conversion, the loans recorded for
+    /// it, else a view constructor's loan of the place it borrows, else its
+    /// source's; and a materialized temporary, a loan of its owner's slot.
+    /// A borrow is refused.
     pub fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<MirLoan>, EmitError> {
         if self.tables.expression(expression.node).is_some_and(|node| {
             matches!(
@@ -100,6 +103,29 @@ impl Emitter<'_> {
             )
         }) {
             return Ok(Vec::new());
+        }
+        if let Some((conversion, source)) = self.converted(expression) {
+            if let Some(loans) = self
+                .conversion_view_loans
+                .get(&self.handled(expression).node)
+            {
+                return Ok(loans.clone());
+            }
+            return match conversion.source {
+                ConversionSource::Borrow { mutable } => self.view_loans(source, mutable),
+                _ => self.aggregate_borrows(source),
+            };
+        }
+        if let Some(temporary) = self.tables.materialized_temporary(expression.node)
+            && let Some(slot) = self.owner_slots.get(&temporary.owner).copied()
+        {
+            return Ok(vec![MirLoan {
+                place: MirPlace::root(slot, self.slot_tys.get(&slot).cloned()),
+                mutable: temporary.mutable,
+                interior: None,
+                shared: false,
+                setup: false,
+            }]);
         }
         let (used, borrow) = self.used(expression, "bind")?;
         let Some(node) = self.tables.expression(used.node) else {

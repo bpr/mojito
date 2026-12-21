@@ -1,0 +1,701 @@
+//! `@implicit` conversions, the counterpart of upstream's
+//! `emitImplicitConversionToType` (`IREmitter.cpp`): the call of the
+//! target's selected `@implicit` constructor on the source, which the check
+//! recorded as [`ImplicitOp::Construct`], and the hidden storage a
+//! temporary takes where a reference to it is wanted.
+//!
+//! A source taken as an owned value ([`ConversionSource::Owned`]) is
+//! evaluated, a source literal materialized at the constructor's
+//! parameter, and a `@__nonmaterializable` source materialized to its
+//! target first, held in a call-result slot when the constructor reads a
+//! memory-only one. A source the constructor reads by address
+//! ([`ConversionSource::Read`]) is passed as a reference to the place it
+//! names, or to the call-result or `$mat_r<N>` slot holding the temporary.
+//! A view constructor ([`ConversionSource::Borrow`]) is passed the named
+//! place it borrows, and its result is held in a `$conv_view_r<N>` slot (or
+//! its call-result slot) carrying the borrow's loan. A temporary the check
+//! materialized for its conversion or its call is stored once in its
+//! owner's slot, which the conversion or the call borrows. Then comes the
+//! constructor's `kgen.call`, typed as the conversion's target, and its
+//! error region when it raises. A variadic constructor, and one whose
+//! run-time parameters the conversion does not all pass, are refused by
+//! label.
+
+use pliron::context::{Context, Ptr};
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::value::{DefiningEntity, Value};
+
+use mojito_ast::lang_items::{LangItem, LangMethod};
+use mojito_checked::checked::{
+    CheckedExpr, CheckedNodeId, CheckedOp, ConversionMaterialization, ConversionSource,
+    ImplicitConstruct, ImplicitOp, MaterializedTemporary,
+};
+use mojito_common::token::SourceSpan;
+use mojito_dialect::kgen::aggregate::StructCreateOp;
+use mojito_dialect::kgen::call::CallOp;
+use mojito_dialect::kgen::constant::ParamConstantOp;
+use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
+use mojito_dialect::mojito::call::optional_name;
+use mojito_dialect::mojito::constant::LiteralMaterializeOp;
+use mojito_dialect::mojito::lifecycle::ValueCopyOp;
+use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
+use mojito_dialect::types::import_type;
+use mojito_hir::hir::{HirExpr, VarId};
+use mojito_ir::lifecycle_rules::use_constructor_member;
+use mojito_ir::move_lattice::owns_droppable_storage;
+use mojito_ir::slots::{MATERIALIZED_SLOT, VIEW_SLOT};
+use mojito_ir::{MirLoan, MirPlace, UseMode};
+use mojito_symbol::symbol::single_nominal_string_ctor;
+use mojito_types::ct::MLIR_VALUE_FIELD;
+use mojito_types::origin::Mutability;
+use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::{Ty, TyKind};
+
+use crate::emitter::{EmitError, Emitter};
+use crate::exprs::callable_value;
+
+/// Whether the body defines `value`, typed `ty`, fresh, as the lowering's
+/// `owned_temporary` decides: a call's result, a copy, a constant, a
+/// literal's materialization, a construction, a slot's copy, or a pointer
+/// formed from a place; a slot's forward or move is not.
+pub fn owned_temporary(ctx: &Context, value: Value, ty: Option<&Ty>) -> bool {
+    let DefiningEntity::Op(op) = value.defining_entity() else {
+        return false;
+    };
+    let is = |predicate: fn(Ptr<Operation>, &Context) -> bool| predicate(op, ctx);
+    is(Operation::is_op::<CallOp>)
+        || is(Operation::is_op::<ValueCopyOp>)
+        || is(Operation::is_op::<ParamConstantOp>)
+        || is(Operation::is_op::<LiteralMaterializeOp>)
+        || is(Operation::is_op::<StructCreateOp>)
+        || (is(Operation::is_op::<RefMakeOp>) && ty.is_some_and(Ty::is_pointer))
+        || (is(Operation::is_op::<RefLoadOp>)
+            && Access::carried(ctx, op).iter().any(|access| {
+                matches!(
+                    access,
+                    Access::Use(VarUseAttr { mode, .. }) if *mode == PayloadUseMode::import(UseMode::Copy)
+                )
+            }))
+}
+
+impl Emitter<'_> {
+    /// The value of the `@implicit` conversion `conversion`, node `id`,
+    /// of `source`, as the lowering's `construct_value` and
+    /// `apply_conversion` build it: a materialized source's
+    /// ([`Self::materialized_conversion`]), a view constructor's
+    /// ([`Self::view_conversion`]), or else the source's value, its
+    /// reference when the constructor reads it by address
+    /// ([`Self::read_source`]), a source literal materialized at the
+    /// constructor's parameter, a `@__nonmaterializable` source's
+    /// materialization, then the constructor's call on it, typed as the
+    /// conversion's target, numbered before its raise flag.
+    pub fn conversion(
+        &mut self,
+        ctx: &mut Context,
+        (id, conversion): (CheckedNodeId, &ImplicitConstruct),
+        source: &HirExpr,
+    ) -> Result<Value, EmitError> {
+        let Some(source_node) = self.tables.expression(source.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if let Some(declaration) = self.declarations.function(conversion.constructor.as_str()) {
+            if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
+                return self.refuse("conversion.variadic");
+            }
+            if declaration.param_names.len() > 1 {
+                return self.refuse("conversion.omitted");
+            }
+        }
+        let location = source_node.location();
+        if let Some(temporary) = self.tables.materialized_temporary(source.node) {
+            return self.materialized_conversion(
+                ctx,
+                (id, conversion),
+                (source, &location),
+                temporary,
+            );
+        }
+        if let ConversionSource::Borrow { mutable } = conversion.source {
+            return self.view_conversion(ctx, conversion, (source, &location), mutable);
+        }
+        let mut argument = match conversion.source {
+            ConversionSource::Read => self.read_source(ctx, source)?,
+            _ => self.value(ctx, source)?,
+        };
+        if let Some(parameter) = &conversion.source_literal {
+            argument = self.materialize(ctx, argument, parameter, &location)?;
+        }
+        if let Some(materialization) = &conversion.materialization {
+            argument = self.materialize_source(ctx, argument, materialization, &location)?;
+        }
+        let callee = self.callee_symbol(
+            ctx,
+            conversion.constructor.as_str(),
+            &conversion.instantiated_args,
+        )?;
+        let dest = self.fresh(&location, None);
+        let edge = self.raise_edge(ctx, conversion.raises.as_ref(), &location)?;
+        self.call_op(
+            ctx,
+            (callee, Vec::new()),
+            vec![argument],
+            (dest, conversion.ty.clone()),
+            edge.as_ref(),
+        )
+    }
+
+    /// The loans the view conversion `conversion` of `source` holds, as
+    /// the lowering's `aggregate_borrows` finds a view constructor's: a
+    /// whole-place loan of the named place it borrows, as mutable as the
+    /// check bound it. A source naming no place is refused.
+    pub fn view_loans(
+        &mut self,
+        source: &HirExpr,
+        mutable: bool,
+    ) -> Result<Vec<MirLoan>, EmitError> {
+        if !self.names_place(source) {
+            return self.refuse("bind.conversion_borrow");
+        }
+        let place = self.place(source)?;
+        Ok(vec![MirLoan {
+            place,
+            mutable,
+            interior: None,
+            shared: false,
+            setup: false,
+        }])
+    }
+
+    /// The temporary `value`, operand `expression`, bound to a hidden
+    /// `$mat_r<N>` slot of its own typed `ty` and passed as its immutable
+    /// reference, as the lowering's `materialize_operand_in_slot` gives a
+    /// register-passable temporary upstream's `anonymous` storage where a
+    /// `!lit.ref` is wanted: the slot holds the loans the temporary
+    /// carries, put on it after its reference.
+    pub fn materialize_in_slot(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        value: Value,
+        ty: &Ty,
+    ) -> Result<Value, EmitError> {
+        let Some(reg) = self.value_regs.get(&value).copied() else {
+            return self.refuse("expr.unnumbered");
+        };
+        let Some(location) = self
+            .tables
+            .expression(expression.node)
+            .map(CheckedExpr::location)
+        else {
+            return self.refuse("expr.unchecked");
+        };
+        let slot = self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), ty))?;
+        let place = MirPlace::root(slot, Some(ty.clone()));
+        let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+        let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
+        let loans = self.aggregate_borrows(expression)?;
+        self.establish_loans(ctx, slot, &loans, &location)?;
+        if !loans.is_empty() {
+            self.aggregate_loans.insert(slot, loans);
+        }
+        Ok(reference)
+    }
+
+    /// The value of call operand `expression`, a temporary the check
+    /// materialized as `temporary`, as the lowering's
+    /// `materialize_borrow_source` and `read_borrow_slot` pass it: stored in
+    /// its owner's slot ([`Self::materialized_slot`]), then the slot's
+    /// reference, as mutable as `wanted` and the slot allow, when the
+    /// operand is passed by address, else the slot read whole.
+    pub fn materialized_operand(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        temporary: MaterializedTemporary,
+        wanted: Option<Mutability>,
+    ) -> Result<Value, EmitError> {
+        let Some(location) = self
+            .tables
+            .expression(expression.node)
+            .map(CheckedExpr::location)
+        else {
+            return self.refuse("expr.unchecked");
+        };
+        let inner = self.handled(expression);
+        let value = self.value(ctx, inner)?;
+        let slot = self.materialized_slot(ctx, (inner, value), temporary, &location)?;
+        let Some(ty) = self.slot_tys.get(&slot).cloned() else {
+            return self.refuse("slot.untyped");
+        };
+        let place = MirPlace::root(slot, Some(ty.clone()));
+        if self
+            .value_tys
+            .get(&value)
+            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+        {
+            return Ok(value);
+        }
+        if let Some(wanted) = wanted {
+            let handle_ty = self.place_handle_ty(&place, wanted)?;
+            return self.place_reference(ctx, &place, &handle_ty, (&location, slot));
+        }
+        let read = self.load_place(ctx, &place, &ty, (&location, slot))?;
+        self.value_tys.insert(read, ty);
+        Ok(read)
+    }
+
+    /// Whether `expression` applies an `@implicit` conversion under the
+    /// implicit operations over it, as the lowering's `Node::conversion`
+    /// finds one.
+    pub fn converts(&self, expression: &HirExpr) -> bool {
+        match self.tables.expression(expression.node).map(|node| &node.op) {
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Construct(_),
+                ..
+            }) => true,
+            Some(CheckedOp::Implicit { .. }) => expression
+                .children
+                .first()
+                .is_some_and(|operand| self.converts(operand)),
+            _ => false,
+        }
+    }
+
+    /// Bind `value`, typed `ty`, to a fresh hidden slot named `name`, not
+    /// in place, as the lowering's `temporary_storage` binds a temporary
+    /// no call-result slot holds.
+    fn hidden_slot(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        (name, ty): (&str, &Ty),
+    ) -> Result<VarId, EmitError> {
+        let slot = self.typed_slot(ctx, name, ty)?;
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let access = Access::Store(VarStoreAttr {
+            binding_ty: OptionalType::Some(handle),
+            in_place: false,
+        });
+        let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(slot)
+    }
+
+    /// Whether `expression`, under the uses over it, names a place a view
+    /// can borrow, as the lowering's `Node::names_place` decides of the
+    /// places the emitter builds: a name of a local, or a field read.
+    fn names_place(&self, expression: &HirExpr) -> bool {
+        self.tables
+            .expression(self.handled(expression).node)
+            .is_some_and(|node| match &node.op {
+                CheckedOp::Identifier(name, _) => self.function_name(node, name).is_none(),
+                CheckedOp::Member { field, .. } => {
+                    callable_value(node).is_none() && field != MLIR_VALUE_FIELD
+                }
+                _ => false,
+            })
+    }
+
+    /// Whether `value`, which operand `expression` evaluated to, is a
+    /// temporary a hidden slot may own and destroy, as the lowering's
+    /// `materializable` decides: a value, not a reference to one, that is
+    /// a fresh temporary, a transfer, or a value the body defines fresh
+    /// ([`owned_temporary`]).
+    fn materializable(&self, ctx: &Context, expression: &HirExpr, value: Value) -> bool {
+        let Some(node) = self.tables.expression(self.handled(expression).node) else {
+            return false;
+        };
+        let addressed = self.value_tys.get(&value).is_some_and(|ty| {
+            matches!(ty.kind(), TyKind::Ref(_))
+                && !node
+                    .ty
+                    .as_ref()
+                    .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+        });
+        !addressed
+            && (fresh_temporary(node)
+                || matches!(node.op, CheckedOp::Transfer { .. })
+                || owned_temporary(ctx, value, self.value_tys.get(&value)))
+    }
+
+    /// The slot of `temporary`, whose value `value` operand `inner`
+    /// evaluated, as the lowering's `materialize_borrow_slot` binds it once
+    /// per owner: its call-result slot when its producer returns it through
+    /// memory, else a `$mat_r<N>` slot, carrying the loans the temporary
+    /// holds, at `location`.
+    fn materialized_slot(
+        &mut self,
+        ctx: &mut Context,
+        (inner, value): (&HirExpr, Value),
+        temporary: MaterializedTemporary,
+        location: &SourceSpan,
+    ) -> Result<VarId, EmitError> {
+        if let Some(slot) = self.owner_slots.get(&temporary.owner).copied() {
+            return Ok(slot);
+        }
+        if self.binders.lifted {
+            return self.refuse("materialized.lifted");
+        }
+        let ty = self.value_tys.get(&value).cloned().or_else(|| {
+            self.tables
+                .expression(inner.node)
+                .and_then(|node| node.ty.clone())
+        });
+        let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&value).copied()) else {
+            return self.refuse("expr.untyped");
+        };
+        let slot = if self.indirect_result(inner) {
+            self.call_result_slot(ctx, value, (reg, &ty))?
+        } else {
+            self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), &ty))?
+        };
+        self.owner_slots.insert(temporary.owner, slot);
+        let loans = self.aggregate_borrows(inner)?;
+        self.establish_loans(ctx, slot, &loans, location)?;
+        if !loans.is_empty() {
+            self.aggregate_loans.insert(slot, loans);
+        }
+        Ok(slot)
+    }
+
+    /// The result `value`, register `reg`, of conversion `conversion`,
+    /// which borrows its source's storage, held as the lowering's
+    /// `apply_conversion` holds it: in a hidden slot (`$conv_view_r<N>`,
+    /// or its call-result slot when the constructor returns it through
+    /// memory) carrying `loans`, at `location`, then read out of it as a
+    /// copy, which names its type's `__copyinit__`.
+    fn held_result(
+        &mut self,
+        ctx: &mut Context,
+        conversion: &ImplicitConstruct,
+        (value, reg): (Value, u32),
+        (loans, location): (Vec<MirLoan>, &SourceSpan),
+    ) -> Result<Value, EmitError> {
+        let ty = conversion.ty.clone();
+        let slot = if conversion.indirect_result {
+            self.call_result_slot(ctx, value, (reg, &ty))?
+        } else {
+            self.hidden_slot(ctx, value, (&format!("{VIEW_SLOT}{reg}"), &ty))?
+        };
+        self.establish_loans(ctx, slot, &loans, location)?;
+        self.aggregate_loans.insert(slot, loans);
+        let read = self.fresh(location, Some(slot));
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let constructor = use_constructor_member(UseMode::Copy)
+            .and_then(|member| self.declarations.struct_member(&ty, member));
+        let access = Access::Use(VarUseAttr {
+            mode: PayloadUseMode::import(UseMode::Copy),
+            constructor: optional_name(constructor),
+        });
+        let op = RefLoadOp::new(ctx, self.slot(slot)?, Some(access), handle).get_operation();
+        self.define(ctx, op, &[read]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty);
+        Ok(value)
+    }
+
+    /// The source of a conversion whose constructor reads it by address
+    /// ([`ConversionSource::Read`]), passed as its immutable reference, as
+    /// the lowering's `read_conversion_source` and `apply_conversion` pass
+    /// it: a named place's, read where it lies; a temporary's call-result
+    /// slot's when its producer returns it through memory; else a hidden
+    /// slot's ([`Self::materialize_in_slot`]) when the temporary is one a
+    /// slot may own; else the value itself.
+    fn read_source(&mut self, ctx: &mut Context, source: &HirExpr) -> Result<Value, EmitError> {
+        let Some(node) = self.tables.expression(self.handled(source).node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = node.location();
+        if self.names_place(source) {
+            let place = self.place(source)?;
+            if place.through.is_some()
+                || self.aliases.contains_key(&place.root)
+                || self.runtime_aliases.contains(&place.root)
+            {
+                return self.refuse("conversion.read_alias");
+            }
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            return self.place_reference(ctx, &place, &handle_ty, (&location, place.root));
+        }
+        let value = self.value(ctx, source)?;
+        if let Some(slot) = self.result_storage(ctx, source, value)? {
+            let ty = self.slot_tys.get(&slot).cloned();
+            let place = MirPlace::root(slot, ty);
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            return self.place_reference(ctx, &place, &handle_ty, (&location, slot));
+        }
+        let ty = self
+            .value_tys
+            .get(&value)
+            .cloned()
+            .or_else(|| node.ty.clone());
+        match ty {
+            Some(ty) if self.materializable(ctx, source, value) => {
+                self.materialize_in_slot(ctx, source, value, &ty)
+            }
+            _ => Ok(value),
+        }
+    }
+
+    /// The view conversion `conversion` of `source`, at `location`, whose
+    /// constructor's `ref [origin]` parameter borrows the named place the
+    /// source designates, as the lowering's `borrowed_conversion_source`
+    /// and `apply_conversion` build it: the place's mutable reference,
+    /// narrowed to the place's own mutability, numbered where the source is
+    /// read, or, through a reference parameter, after the referent's read
+    /// and the call's result; the constructor's call, its result
+    /// originating in the place's root; then the result held in a hidden
+    /// slot (`$conv_view_r<N>`, or its call-result slot when the
+    /// constructor returns it through memory) carrying the borrow's loan,
+    /// and read out of it as a copy.
+    fn view_conversion(
+        &mut self,
+        ctx: &mut Context,
+        conversion: &ImplicitConstruct,
+        (source, location): (&HirExpr, &SourceSpan),
+        mutable: bool,
+    ) -> Result<Value, EmitError> {
+        if conversion.source_literal.is_some() || conversion.materialization.is_some() {
+            return self.refuse("conversion.borrow_literal");
+        }
+        if !self.names_place(source) {
+            return self.refuse("conversion.borrow_source");
+        }
+        let place = self.place(source)?;
+        if place.through.is_some() || self.aliases.contains_key(&place.root) {
+            return self.refuse("conversion.borrow_alias");
+        }
+        let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
+        let at_read = if self.runtime_aliases.contains(&place.root) && place.is_whole_root() {
+            let read = self.handled(source);
+            self.value(ctx, read)?;
+            None
+        } else {
+            Some(self.place_reference(ctx, &place, &handle_ty, (location, place.root))?)
+        };
+        let callee = self.callee_symbol(
+            ctx,
+            conversion.constructor.as_str(),
+            &conversion.instantiated_args,
+        )?;
+        let dest = self.fresh(location, Some(place.root));
+        let reg = dest.0;
+        let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
+        let argument = match at_read {
+            Some(reference) => reference,
+            None => self.place_reference(ctx, &place, &handle_ty, (location, place.root))?,
+        };
+        let built = self.call_op(
+            ctx,
+            (callee, Vec::new()),
+            vec![argument],
+            (dest, conversion.ty.clone()),
+            edge.as_ref(),
+        )?;
+        let loans = vec![MirLoan {
+            place,
+            mutable,
+            interior: None,
+            shared: false,
+            setup: false,
+        }];
+        self.held_result(ctx, conversion, (built, reg), (loans, location))
+    }
+
+    /// The conversion `conversion` of `source`, at `location`, whose source
+    /// is a temporary the check materialized as `temporary`, as the
+    /// lowering's `construct_value`, `materialize_borrow_slot`, and
+    /// `apply_conversion` build it: the unconverted source, a compile-time
+    /// string first wrapped in the nominal `String` a view constructor
+    /// lends, stored once in its owner's slot (its call-result slot when it
+    /// returns through memory, else `$mat_r<N>`) with the loans it carries;
+    /// the slot passed as the reference the constructor binds, or read
+    /// whole for an owned source; the constructor's call; then its result
+    /// held carrying a loan of the slot ([`Self::held_result`]).
+    fn materialized_conversion(
+        &mut self,
+        ctx: &mut Context,
+        (id, conversion): (CheckedNodeId, &ImplicitConstruct),
+        (source, location): (&HirExpr, &SourceSpan),
+        temporary: MaterializedTemporary,
+    ) -> Result<Value, EmitError> {
+        let borrows = matches!(conversion.source, ConversionSource::Borrow { .. });
+        if conversion.materialization.is_some() || (conversion.source_literal.is_some() && !borrows)
+        {
+            return self.refuse("conversion.materialized_literal");
+        }
+        let inner = self.handled(source);
+        let Some(inner_node) = self.tables.expression(inner.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let mut value = self.value(ctx, inner)?;
+        value = self.nominal_string_view(ctx, value, conversion, location)?;
+        if let Some(parameter) = &conversion.source_literal {
+            value = self.materialize(ctx, value, parameter, location)?;
+        }
+        let slot = self.materialized_slot(ctx, (inner, value), temporary, location)?;
+        let Some(slot_ty) = self.slot_tys.get(&slot).cloned() else {
+            return self.refuse("slot.untyped");
+        };
+        let place = MirPlace::root(slot, Some(slot_ty.clone()));
+        let addressed = self
+            .value_tys
+            .get(&value)
+            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)));
+        let wanted = match conversion.source {
+            ConversionSource::Borrow { .. } => Some(Mutability::Mutable),
+            ConversionSource::Read => Some(Mutability::Immutable),
+            ConversionSource::Owned => None,
+        };
+        let argument = match wanted {
+            _ if addressed => value,
+            Some(wanted) => {
+                let handle_ty = self.place_handle_ty(&place, wanted)?;
+                self.place_reference(ctx, &place, &handle_ty, (location, slot))?
+            }
+            None => {
+                let read = self.load_place(ctx, &place, &slot_ty, (location, slot))?;
+                self.value_tys.insert(read, slot_ty);
+                read
+            }
+        };
+        let callee = self.callee_symbol(
+            ctx,
+            conversion.constructor.as_str(),
+            &conversion.instantiated_args,
+        )?;
+        let dest = self.fresh(location, Some(slot));
+        let reg = dest.0;
+        let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
+        let built = self.call_op(
+            ctx,
+            (callee, Vec::new()),
+            vec![argument],
+            (dest, conversion.ty.clone()),
+            edge.as_ref(),
+        )?;
+        let mutable = match conversion.source {
+            ConversionSource::Borrow { mutable }
+                if matches!(
+                    inner_node.op,
+                    CheckedOp::ParamConstant { .. }
+                        | CheckedOp::Identifier(..)
+                        | CheckedOp::Member { .. }
+                ) =>
+            {
+                mutable
+            }
+            _ => temporary.mutable,
+        };
+        let loans = vec![MirLoan {
+            place,
+            mutable,
+            interior: None,
+            shared: false,
+            setup: false,
+        }];
+        self.conversion_view_loans.insert(id, loans.clone());
+        self.held_result(ctx, conversion, (built, reg), (loans, location))
+    }
+
+    /// `value` wrapped in the nominal `String` a view constructor lends,
+    /// when it is a compile-time string and `conversion`'s constructor
+    /// takes one, as the lowering's `nominal_string_view_source` re-emits
+    /// the wrap the view conversion superseded: the call of `String`'s
+    /// `StringLiteral` initializer, at the literal's text.
+    fn nominal_string_view(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        conversion: &ImplicitConstruct,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let Some(literal) = self
+            .value_tys
+            .get(&value)
+            .filter(|ty| ty.is_string_literal())
+            .filter(|_| single_nominal_string_ctor(conversion.constructor.as_str()))
+            .cloned()
+        else {
+            return Ok(value);
+        };
+        let arguments = literal
+            .kind()
+            .as_non_simd_struct()
+            .map_or_default(|(_, text)| text.clone());
+        let callee = self.callee_symbol(
+            ctx,
+            LangMethod::StringFromStringLiteral.symbol(),
+            &arguments,
+        )?;
+        let dest = self.fresh(location, None);
+        let ty: Ty = TyKind::Struct(SymbolRef::from(LangItem::String), Vec::new()).into();
+        self.call_op(ctx, (callee, Vec::new()), vec![value], (dest, ty), None)
+    }
+
+    /// `value`, a `@__nonmaterializable` source, materialized to its
+    /// target through `materialization`, the target's `@implicit`
+    /// constructor, at `location`, as the lowering's
+    /// `materialize_conversion_source` builds it: the constructor's call,
+    /// then, when the converting constructor reads a target owning
+    /// droppable storage, its call-result slot, read whole, or passed as
+    /// its immutable reference when it is read by address.
+    fn materialize_source(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        materialization: &ConversionMaterialization,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let ty = materialization.ty.clone();
+        let callee = self.callee_symbol(
+            ctx,
+            &materialization.constructor,
+            &materialization.instantiated_args,
+        )?;
+        let dest = self.fresh(location, None);
+        let reg = dest.0;
+        let built = self.call_op(
+            ctx,
+            (callee, Vec::new()),
+            vec![value],
+            (dest, ty.clone()),
+            None,
+        )?;
+        if !materialization.reads || !owns_droppable_storage(&ty) {
+            return Ok(built);
+        }
+        let slot = self.call_result_slot(ctx, built, (reg, &ty))?;
+        let place = MirPlace::root(slot, Some(ty.clone()));
+        if materialization.by_address {
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            return self.place_reference(ctx, &place, &handle_ty, (location, slot));
+        }
+        let read = self.load_place(ctx, &place, &ty, (location, slot))?;
+        self.value_tys.insert(read, ty);
+        Ok(read)
+    }
+}
+
+/// Whether `node` evaluates to a fresh owned temporary, as the lowering's
+/// `Node::is_fresh_temporary` decides of the ops the emitter builds: a
+/// call's result, an operator's, a conditional expression's, or an MLIR
+/// op's.
+const fn fresh_temporary(node: &CheckedExpr) -> bool {
+    matches!(
+        node.op,
+        CheckedOp::Call { .. }
+            | CheckedOp::Invoke { .. }
+            | CheckedOp::MethodCall { .. }
+            | CheckedOp::Infix(..)
+            | CheckedOp::Reflected(..)
+            | CheckedOp::Prefix(..)
+            | CheckedOp::IfExpr { .. }
+            | CheckedOp::Mlir {
+                result: Some(_),
+                ..
+            }
+    )
+}

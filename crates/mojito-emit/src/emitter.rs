@@ -50,7 +50,7 @@ use mojito_ir::binders::{EnclosingBinders, value_and_type_binders};
 use mojito_ir::slots::BINDING_SLOT_TAG;
 use mojito_ir::{MirLoan, MirLoc, TryLabel};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
-use mojito_types::origin::OwnerId;
+use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
 
 /// What a body's ops are emitted from: the checked program, the
@@ -237,6 +237,8 @@ pub fn emit_module_initializer(
         binders: EnclosingBinders::default(),
         error: None,
         reference_params: HashSet::new(),
+        read_params: HashSet::new(),
+        handle_binders: HashMap::new(),
         named_result: None,
         returns_reference: false,
     };
@@ -286,12 +288,21 @@ pub struct Emitter<'a> {
     /// The slots holding a reference a read or a write goes through: the
     /// reference parameters.
     pub runtime_aliases: HashSet<VarId>,
+    /// The `read` parameters, whose storage lends only an immutable
+    /// reference.
+    pub read_params: HashSet<VarId>,
+    /// The mutability of each `ref` parameter's origin binder, which a
+    /// reference to a place rooted at it takes.
+    pub handle_binders: HashMap<VarId, Mutability>,
     /// The place each `ref` binding over a place aliases, as the loan its
     /// declaration establishes: a read or a write of the binding goes to
     /// that place through it.
     pub aliases: HashMap<VarId, MirLoan>,
     /// The loans each slot's value holds, which a copy of it carries.
     pub aggregate_loans: HashMap<VarId, Vec<MirLoan>>,
+    /// The loans each conversion of a materialized temporary holds on the
+    /// slot the temporary was stored in, by the conversion's node.
+    pub conversion_view_loans: HashMap<CheckedNodeId, Vec<MirLoan>>,
     /// The body's `ref` bindings: the slot of each `ref` declaration.
     pub ref_bindings: HashSet<VarId>,
     /// Whether the body returns a reference, so a `return` returns its
@@ -620,6 +631,8 @@ struct Frame {
     binders: EnclosingBinders,
     error: Option<Ty>,
     reference_params: HashSet<VarId>,
+    read_params: HashSet<VarId>,
+    handle_binders: HashMap<VarId, Mutability>,
     named_result: Option<NamedResult>,
     returns_reference: bool,
 }
@@ -707,13 +720,33 @@ impl<P: DeclaredParam> Callable<'_, P> {
         let mut names = Vec::new();
         let mut entry = Vec::new();
         let mut reference_params = HashSet::new();
-        if let Some(self_ty) = receiver_ty.clone().filter(|_| !out_self) {
+        let mut read_params = HashSet::new();
+        let mut handle_binders = HashMap::new();
+        let handle_binder = |index: usize| {
+            effect
+                .ref_arguments
+                .get(index)
+                .cloned()
+                .flatten()
+                .map(|reference| reference.mutability)
+        };
+        let mut convention_of = |slot: VarId, convention: Option<ArgConvention>, index: usize| {
             if ArgConvention::is_reference(convention) {
-                reference_params.insert(0);
+                reference_params.insert(slot);
+            } else if matches!(convention, None | Some(ArgConvention::Imm)) {
+                read_params.insert(slot);
             }
+            if let Some(mutability) = handle_binder(index) {
+                handle_binders.insert(slot, mutability);
+            }
+        };
+        if let Some(self_ty) = receiver_ty.clone().filter(|_| !out_self) {
+            convention_of(0, convention, 0);
             names.push("self".to_string());
             entry.push(self_ty);
         }
+        let leading = usize::from(receiver.is_some());
+        let mut position = 0;
         for (index, param) in params.iter().enumerate() {
             if param.is_named_result() {
                 continue;
@@ -721,9 +754,8 @@ impl<P: DeclaredParam> Callable<'_, P> {
             let Some(ty) = signature.param(index) else {
                 return refuse("frame.unchecked");
             };
-            if ArgConvention::is_reference(param.convention()) {
-                reference_params.insert(names.len() as VarId);
-            }
+            convention_of(names.len() as VarId, param.convention(), leading + position);
+            position += 1;
             names.push(param.name().to_string());
             entry.push(ty.clone());
         }
@@ -773,6 +805,8 @@ impl<P: DeclaredParam> Callable<'_, P> {
                 .raises
                 .then(|| effect.error.clone().unwrap_or_else(Ty::error)),
             reference_params,
+            read_params,
+            handle_binders,
             named_result,
             returns_reference: effect.returns_reference,
         };
@@ -791,6 +825,8 @@ impl Frame {
             binders,
             error,
             reference_params,
+            read_params,
+            handle_binders,
             named_result,
             returns_reference,
         } = self;
@@ -874,8 +910,11 @@ impl Frame {
                 entry: block,
                 slot_tys,
                 runtime_aliases: reference_params,
+                read_params,
+                handle_binders,
                 aliases: HashMap::new(),
                 aggregate_loans: HashMap::new(),
+                conversion_view_loans: HashMap::new(),
                 ref_bindings,
                 returns_reference,
                 owner_slots: cfg.aliases.clone(),
