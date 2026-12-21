@@ -1,6 +1,8 @@
 //! The emitter's corpus sweep (stage W4 of
-//! `docs/pliron-backend-pivot-plan.md`): each top-level `def` and module
-//! initializer of every `assets/ok` and `assets/ownership_ok` program is
+//! `docs/pliron-backend-pivot-plan.md`): each lowering unit's body the
+//! emitter frames ([`unit_bodies`]: top-level `def`s, methods, trait
+//! defaults and their wrappers) and the module initializer of every
+//! `assets/ok` and `assets/ownership_ok` program is
 //! emitted straight from the checked program, and each body the emitter
 //! builds exports to the MIR lowering's text. A body holding a construct
 //! the emitter does not build yet is refused by its label and counted.
@@ -15,7 +17,7 @@ use mojito::dialect::export::export_body;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::types::ExportContext;
-use mojito::emit::{EmitError, EmitInput, emit_function, emit_module_initializer, top_level_defs};
+use mojito::emit::{EmitError, EmitInput, emit_module_initializer, emit_unit, unit_bodies};
 use mojito::mir::text::disassemble_functions;
 use mojito::mir::{MODULE_INITIALIZER, MirFunction, MirProgram};
 use mojito::token::SourceSpan;
@@ -23,7 +25,7 @@ use mojito::token::SourceSpan;
 use crate::support::{fixture_sources, parallel_map};
 
 /// The bodies the sweep emits identically, at least.
-const EMITTED: usize = 2250;
+const EMITTED: usize = 2547;
 
 /// What emitting one body gave.
 enum Outcome {
@@ -70,7 +72,7 @@ fn emitted_bodies_export_to_the_lowering_text() {
     );
 }
 
-/// Emit each top-level `def` and the module initializer of `compiled`.
+/// Emit each unit body and the module initializer of `compiled`.
 fn emit_program(rel: &str, compiled: &mojito::CompiledProgram) -> Vec<Outcome> {
     let mir = compiled.mir();
     let text = |name: &str, function: MirFunction| {
@@ -81,9 +83,9 @@ fn emit_program(rel: &str, compiled: &mojito::CompiledProgram) -> Vec<Outcome> {
         })
         .map_err(|error| error.to_string())
     };
-    let mut bodies: Vec<(String, Option<_>)> = top_level_defs(compiled.checked())
+    let mut bodies: Vec<(String, Option<_>)> = unit_bodies(compiled.checked())
         .into_iter()
-        .map(|(name, root)| (name, Some(root)))
+        .map(|(name, unit)| (name, Some(unit)))
         .collect();
     bodies.push((MODULE_INITIALIZER.to_string(), None));
     let locate = |span: &SourceSpan| compiled.source_point(span);
@@ -99,7 +101,7 @@ fn emit_program(rel: &str, compiled: &mojito::CompiledProgram) -> Vec<Outcome> {
             let mut ctx = Context::new();
             mojito::dialect::register(&mut ctx).expect("the dialects register");
             let emitted = match root {
-                Some(root) => emit_function(&mut ctx, &input, root),
+                Some(unit) => emit_unit(&mut ctx, &input, unit),
                 None => emit_module_initializer(&mut ctx, &input),
             };
             let wrong = |what: String| Some(Outcome::Wrong(format!("{rel} `{name}`: {what}")));

@@ -560,6 +560,16 @@ impl Declarations {
             .is_some_and(|declaration| declaration.register_passable)
     }
 
+    /// Whether an initializer of the struct `owner`, raising or not,
+    /// passes its `out self` result in memory, as upstream's signature
+    /// makes an `out` result a `byref_result` input
+    /// ([`crate::declaration::FunctionDeclaration::byref_result`]): when
+    /// the struct does not declare itself register-passable for every
+    /// instance ([`Self::declares_register_passable`]), or when it raises.
+    pub fn initializer_byref_result(&self, owner: &str, raises: bool) -> bool {
+        raises || !self.declares_register_passable(owner)
+    }
+
     /// Whether `ty` conforms to `trait_name` where the trait is one
     /// register-passability decides: `RegisterPassable` by
     /// [`Self::register_passable`], `TrivialRegisterPassable` by

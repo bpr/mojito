@@ -11,6 +11,7 @@ use crate::checked::{
     CheckedStruct, CheckedTables, DeclarationEffect, DeclarationSites, GenericSite, StructShell,
     WalkResult, Walked,
 };
+use crate::declaration::{StructDeclaration, TraitDeclaration};
 use crate::package::{LibraryRoot, ProgramConstants, ProgramOverloads};
 use mojito_common::token::SyntaxId;
 use mojito_types::origin::encoding_packaged_owners;
@@ -82,7 +83,35 @@ pub enum LoweringUnit<'a> {
     MoveConstructor { root: CheckedStmtId },
 }
 
-impl LoweringUnit<'_> {
+impl<'a> LoweringUnit<'a> {
+    /// The struct or trait the unit is a member of: a method's and a
+    /// wrapper's struct, a trait member's trait; `None` for every other
+    /// unit.
+    pub fn owner(&self, checked: &'a CheckedProgram) -> Option<MemberOwner<'a>> {
+        match self {
+            Self::Method { root, .. } | Self::TraitMember { root, .. } => {
+                let node = checked.tables().statement(*root)?;
+                let module = node.module.as_ref();
+                match &node.op {
+                    CheckedStmtOp::Struct(declaration) => Some(MemberOwner::Struct {
+                        module,
+                        name: &declaration.name,
+                    }),
+                    CheckedStmtOp::Trait(declaration) => Some(MemberOwner::Trait {
+                        module,
+                        name: &declaration.name,
+                    }),
+                    _ => None,
+                }
+            }
+            Self::Wrapper { wrapper, .. } => Some(MemberOwner::Struct {
+                module: wrapper.module.as_ref(),
+                name: &wrapper.declaration,
+            }),
+            _ => None,
+        }
+    }
+
     /// The module and name of the struct the unit is a member of, and its
     /// position among the struct's members, read from its node in
     /// `tables`.
@@ -103,6 +132,70 @@ impl LoweringUnit<'_> {
             _ => return None,
         };
         Some((&node.module, name, member))
+    }
+}
+
+/// The struct or trait whose member a unit's body is.
+///
+/// Upstream's emitter enters a member's body from its owner's
+/// declaration, which gives the compile-time parameters enclosing the
+/// member and the type its `self` names.
+#[derive(Debug, Clone, Copy)]
+pub enum MemberOwner<'a> {
+    Struct {
+        module: Option<&'a String>,
+        name: &'a str,
+    },
+    /// A trait, whose one binder `_Self`
+    /// ([`TraitDeclaration::self_binder`]) encloses its members.
+    Trait {
+        module: Option<&'a String>,
+        name: &'a str,
+    },
+}
+
+impl<'a> MemberOwner<'a> {
+    /// The owner's name.
+    pub const fn name(&self) -> &'a str {
+        match self {
+            Self::Struct { name, .. } | Self::Trait { name, .. } => name,
+        }
+    }
+
+    /// The module declaring the owner.
+    pub const fn module(&self) -> Option<&'a String> {
+        match self {
+            Self::Struct { module, .. } | Self::Trait { module, .. } => *module,
+        }
+    }
+
+    /// Whether the owner is a trait.
+    pub const fn is_trait(&self) -> bool {
+        matches!(self, Self::Trait { .. })
+    }
+
+    /// The compile-time parameters enclosing its members: a struct's
+    /// declared ones, a trait's `_Self`.
+    pub fn binders(&self, checked: &CheckedProgram) -> Vec<ParamDecl> {
+        match self {
+            Self::Trait { name, .. } => vec![TraitDeclaration::self_binder(name)],
+            Self::Struct { module, name } => checked
+                .generic_parameters_at(&GenericSite::Struct {
+                    module: module.cloned(),
+                    declaration: (*name).to_string(),
+                })
+                .map_or_default(<[ParamDecl]>::to_vec),
+        }
+    }
+
+    /// The type a member's `self` names when its signature records none:
+    /// a struct's [`StructDeclaration::self_type`] over `binders`, its
+    /// [`Self::binders`], a trait's [`TraitDeclaration::self_type`].
+    pub fn self_type(&self, binders: &[ParamDecl]) -> Ty {
+        match self {
+            Self::Trait { name, .. } => TraitDeclaration::self_type(name),
+            Self::Struct { name, .. } => StructDeclaration::self_type(name, binders),
+        }
     }
 }
 

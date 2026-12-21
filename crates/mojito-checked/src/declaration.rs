@@ -199,6 +199,18 @@ pub struct StructMember {
 }
 
 impl StructDeclaration {
+    /// The type of `self` in a member of struct `name` declaring
+    /// `parameters`, upstream's `Self`: the struct applied to every
+    /// declared parameter ([`ParamDecl::self_arguments`]), which each
+    /// instance substitutes as any other type.
+    pub fn self_type(name: &str, parameters: &[ParamDecl]) -> Ty {
+        TyKind::Struct(
+            mojito_types::symbol_ref::SymbolRef::new(name),
+            ParamDecl::self_arguments(parameters),
+        )
+        .into()
+    }
+
     /// The binders an instance binds by position, in declared order
     /// ([`ParamDecl::argument_binders`]): an instance carries its origins
     /// as a tail after them.

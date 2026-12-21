@@ -74,8 +74,11 @@ depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
 which builds a body's `kgen.generator` straight from the checked program's
 HIR region tree through the dialects' builders (stage W4 of
 [`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md)). It
-builds the frame of a top-level `def` and of the module initializer, the
-statements and structured control flow, and two leaf expressions, and
+builds the frame of every lowering unit the program spells (a top-level
+`def`, a struct's method or initializer, a trait default, and the
+wrapper of one a struct inherits, with its receiver and its named
+result) and of the module initializer, the statements and structured
+control flow, and two leaf expressions, and
 refuses every other construct by a stable label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
 the emitter shadows it, checked by `tests/emit_test.rs` and the heavy
@@ -4179,7 +4182,7 @@ declares each requirement's function type; its trait's checked op holds
 each as `CheckedTraitMethod::signature` and a default's body as
 `CheckedTraitMethod::default` (a `CheckedTraitDefault`), and MIR lowers it
 through `lower_struct_member` as a method with a receiver
-(`LoweringUnit::TraitMember`, `StructLowering::of_trait`), its receiver
+(`LoweringUnit::TraitMember`, `MemberOwner::Trait`), its receiver
 typed by the trait's binder and its calls on `self` dispatching through the
 bound. MIR's method-owner binder lookup (`mir::method_owner_params`) reads
 a trait member's enclosing binder from its trait's declaration, and the
@@ -4358,7 +4361,7 @@ parameters its callee removed, aside. It rejects an application to no
 argument of any struct declaring parameters, unless the struct is keyed on
 one type pack (`Tuple()`): a member's receiver, like every own-type spelling
 in its body, is upstream's `Self`, the struct at every declared parameter
-(`ParamDecl::self_arguments`, which MIR lowering's `self_receiver_ty` and
+(`ParamDecl::self_arguments`, which `StructDeclaration::self_type` and
 the checker's `StructInfo::self_arguments` share), so no bare spelling
 stands for the owner. A call of a member is checked against its declared
 types at the owner instance its `Self`-typed operand carries

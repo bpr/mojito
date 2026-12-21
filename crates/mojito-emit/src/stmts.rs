@@ -11,6 +11,7 @@
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::value::Value;
 
 use mojito_checked::checked::{
     CheckedExpr, CheckedOp, CheckedStmt, CheckedStmtId, CheckedStmtOp, ComptimeIteration,
@@ -26,13 +27,18 @@ use mojito_dialect::hlcf::ops::{
 use mojito_dialect::kgen::comptime::{ParamAssertOp, import_assertion};
 use mojito_dialect::kgen::constant::import_const;
 use mojito_dialect::kgen::param::{ParamDeclAttr, import_param};
+use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ops::TryYieldOp;
 use mojito_dialect::lit::ownership::OwnershipUseOp;
-use mojito_dialect::mojito::slot::VarDeclareOp;
+use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefStoreOp};
+use mojito_dialect::mojito::call::optional_name;
+use mojito_dialect::mojito::slot::{PayloadUseMode, VarDeclareOp, VarStoreAttr, VarUseAttr};
+use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, HirInstr, HirRegion, Terminator, VarId};
-use mojito_ir::{Const, LoopLabel};
+use mojito_ir::{Const, LoopLabel, UseMode};
 use mojito_types::origin::OwnerId;
 use mojito_types::param_expr::ParamExpr;
+use mojito_types::types::Ty;
 
 use crate::emitter::{EmitError, Emitter};
 
@@ -47,10 +53,65 @@ impl Emitter<'_> {
         }
         let terminator = match &block.term {
             Some(terminator) => self.terminator(ctx, terminator)?,
-            None => terminator_op::<TryYieldOp>(ctx),
+            None => self.try_yield(ctx)?,
         };
         self.terminate(ctx, terminator);
         Ok(())
+    }
+
+    /// The exit returning `value`, as the lowering's
+    /// `initialize_receiver_returns` and `materialize_named_result_return`
+    /// rewrite a frame's exits: an initializer's `return value` stores
+    /// the value into its `out self` and returns nothing else, and an exit
+    /// returning nothing else returns the named result's value, forwarded
+    /// out of its slot. Neither op has a location.
+    fn exit(
+        &mut self,
+        ctx: &mut Context,
+        value: Option<Value>,
+    ) -> Result<Ptr<Operation>, EmitError> {
+        let mut value = value;
+        if let (Some(stored), Some(receiver)) = (value, self.receiver_result) {
+            let slot = self.slot(receiver)?;
+            let access = Access::Store(VarStoreAttr {
+                binding_ty: OptionalType::Absent,
+                in_place: false,
+            });
+            let op = RefStoreOp::new(ctx, stored, slot, Some(access)).get_operation();
+            self.define_unlocated(ctx, op);
+            value = None;
+        }
+        if value.is_none()
+            && let Some((result, ty)) = self.returned_result.clone()
+        {
+            value = Some(self.forward(ctx, result, &ty)?);
+        }
+        Ok(ReturnOp::new(ctx, value).get_operation())
+    }
+
+    /// A block's `lit.try.yield`, or, in a frame returning its named
+    /// result, an exit, as the lowering's
+    /// `materialize_named_result_return` makes one of it.
+    fn try_yield(&mut self, ctx: &mut Context) -> Result<Ptr<Operation>, EmitError> {
+        if self.returned_result.is_some() {
+            return self.exit(ctx, None);
+        }
+        Ok(terminator_op::<TryYieldOp>(ctx))
+    }
+
+    /// The value of slot `var`, typed `ty`, forwarded out of it: a
+    /// `lit.load.consume` running no move initializer, its value numbered
+    /// after the body's.
+    fn forward(&mut self, ctx: &mut Context, var: VarId, ty: &Ty) -> Result<Value, EmitError> {
+        let slot = self.slot(var)?;
+        let ty = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let access = Access::Use(VarUseAttr {
+            mode: PayloadUseMode::import(UseMode::Forward),
+            constructor: optional_name(None),
+        });
+        let op = LoadConsumeOp::new(ctx, slot, access, ty).get_operation();
+        self.define_unlocated(ctx, op);
+        Ok(op.deref(ctx).get_result(0))
     }
 
     /// The ops of `instruction`, of checked statement `statement`, at its
@@ -209,7 +270,7 @@ impl Emitter<'_> {
                     .as_ref()
                     .map(|value| self.value(ctx, value))
                     .transpose()?;
-                ReturnOp::new(ctx, value).get_operation()
+                self.exit(ctx, value)?
             }
             // The value is read before the loops' iterators are kept live
             // into the return, so a move of the current element out of
@@ -222,7 +283,7 @@ impl Emitter<'_> {
                 for var in cleanup {
                     self.keep_alive(ctx, *var)?;
                 }
-                ReturnOp::new(ctx, value).get_operation()
+                self.exit(ctx, value)?
             }
             Terminator::ElifCond(cond) => {
                 let cond = self.condition(ctx, cond)?;
@@ -237,7 +298,7 @@ impl Emitter<'_> {
                 set_label(ctx, op, Some(loop_label_name(LoopLabel(*label))));
                 op
             }
-            Terminator::TryYield => terminator_op::<TryYieldOp>(ctx),
+            Terminator::TryYield => self.try_yield(ctx)?,
             Terminator::Yield => terminator_op::<YieldOp>(ctx),
             Terminator::ComptimeYield => terminator_op::<ComptimeYieldOp>(ctx),
             Terminator::ComptimeBreak => terminator_op::<ComptimeForBreakOp>(ctx),

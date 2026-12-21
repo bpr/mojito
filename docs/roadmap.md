@@ -1260,24 +1260,6 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3391 A method's and an initializer's frame are not emitted**
-
-  The emitter (`crates/mojito-emit`, R3277) builds the frame of a top-level
-  `def` and of the module initializer only, and refuses a member's.
-  - Counterpart of `lower_struct_member` (`crates/mojito-mir/src/mir.rs`):
-    the receiver's slot and its type (`self_receiver_ty`), the struct's
-    binders before the member's, and the wrapper and trait-default frames.
-  - Also the named result's frame: an `out` parameter or an initializer's
-    `out self` (`initialize_receiver_returns`,
-    `materialize_named_result_return`, a `byref_result` slot).
-  - Probe: the 73 method bodies of the R3277 census, mostly empty
-    `__init__` and `__deinit__` bodies, and every top-level `def` refused
-    as `frame.named_result` (11 in the census).
-  - Done when `tests/emit_test.rs` emits a method, an initializer, and an
-    `out` result as they lower.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3392 A `try`'s `finally` is pasted by MIR's lowering, where
   upstream's `LowerSemanticCF` pastes it**
 
@@ -1313,6 +1295,12 @@ into two tracks so each loop run lands in a day.
     place (`expr.reference_name`, `expr.name`).
   - Own `call_subscript_accessors` and the keep-alive of `with`
     (`hir.keep_alive_call`).
+  - A named-result frame's exits inside a `try` part stay as they are,
+    as MIR's `materialize_named_result_exits` and
+    `initialize_receiver_exits` skip `Try` regions: the emitter's `exit`
+    (`crates/mojito-emit/src/stmts.rs`) must not rewrite them there.
+  - Probe: a top-level `out` result's body (`def f(out x: Int): x = 1`),
+    refused as `hir.bind`, emits whole once `hir.bind` does.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3392 (`finally`).
   - Model: Fable, Planned.
@@ -1359,6 +1347,9 @@ into two tracks so each loop run lands in a day.
     the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
     `kgen`, `pop`, and the `mojito` gap ops).
   - `crates/mojito-ast/src/call.rs` keeps owning how a call binds.
+  - Probe: an initializer's `return value`, which the emitter's frame
+    stores into `out self` (`R.__init__(out self, c: Bool, d: Bool):
+    return R()`, refused as `expr.Call`).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3280 (W4.5).
   - Model: Fable, Planned.
@@ -1399,6 +1390,9 @@ ops. The `waist` track's intro holds the stage's rules.
     `kgen`, `pop`, and the `mojito` gap ops).
   - Own `call_resolved_methods`, and a variadic frame
     (`frame.variadic` in the emitter).
+  - Probe: the wrapper of a trait default a struct inherits, whose body
+    forwards to the trait's member (`U.name` of `tests/emit_test.rs`'s
+    `MEMBERS`, refused as `expr.MethodCall`).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3281 (W4.6).
   - Model: Fable, Planned.
@@ -1567,6 +1561,9 @@ track's intro holds the stage's rules.
   - Probe: the comptime thunk a `comptime for` names
     (`$comptime$ct_for$c0` of the R3277 probe `ct_for`), a parameter
     default's thunk, and a struct's synthesized `__copyinit__`.
+  - `emit_unit` refuses these units as `frame.synthesized` and
+    `frame.thunk`, and `unit_bodies` (`crates/mojito-emit/src/emitter.rs`)
+    must list them.
   - Done when the heavy sweep (`tests/heavy/emit.rs`) emits them as they
     lower.
   - Depends on R3284 (nested functions), R3391 (member frames).

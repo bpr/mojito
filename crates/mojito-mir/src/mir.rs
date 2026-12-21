@@ -38,7 +38,7 @@ pub use mojito_checked::declarations::{
     Declarations as MirDeclarations, Signature, addressed_receiver, entry_parameter_ty,
     has_no_destructor, receiver_value_ty, struct_instance_in,
 };
-use mojito_checked::unit::LoweringUnit;
+use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::timing;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_hir::hir::{self, Cfg, HirInstr, Terminator, VarId};
@@ -548,7 +548,13 @@ pub fn lower_unit(
                 return;
             };
             lower_struct_member(
-                &StructLowering::new(checked, node.module.as_ref(), &declaration.name),
+                &StructLowering::new(
+                    checked,
+                    MemberOwner::Struct {
+                        module: node.module.as_ref(),
+                        name: &declaration.name,
+                    },
+                ),
                 StructMember {
                     name: &m.registered,
                     lowered: m.symbol.clone(),
@@ -570,7 +576,13 @@ pub fn lower_unit(
         LoweringUnit::Wrapper { wrapper, index, .. } => {
             let _struct = timing::span("struct");
             lower_struct_member(
-                &StructLowering::new(checked, wrapper.module.as_ref(), &wrapper.declaration),
+                &StructLowering::new(
+                    checked,
+                    MemberOwner::Struct {
+                        module: wrapper.module.as_ref(),
+                        name: &wrapper.declaration,
+                    },
+                ),
                 StructMember {
                     name: &wrapper.method,
                     lowered: wrapper.lowered_name.clone(),
@@ -638,7 +650,13 @@ pub fn lower_unit(
                 return;
             };
             lower_struct_member(
-                &StructLowering::of_trait(checked, node.module.as_ref(), &declaration.name),
+                &StructLowering::new(
+                    checked,
+                    MemberOwner::Trait {
+                        module: node.module.as_ref(),
+                        name: &declaration.name,
+                    },
+                ),
                 StructMember {
                     name: &m.name,
                     lowered: m.symbol.clone(),
@@ -734,7 +752,7 @@ pub fn lower_package_unit(
     let mut functions = Vec::new();
     let mut invariant_errors = Vec::new();
     // A member's struct decides how its initializers pass their result
-    // ([`initializer_byref_result`]), as the program's lowering does.
+    // ([`MirDeclarations::initializer_byref_result`]), as the program's lowering does.
     let owner = unit_struct_name(&lowering, unit.program())
         .and_then(|name| declarations.structure(&name).cloned());
     lower_unit(
@@ -1036,7 +1054,7 @@ fn lower_synthesized_member(
     functions: &mut Vec<(String, MirFunction)>,
     declarations: &mut MirDeclarations,
 ) {
-    let receiver = self_receiver_ty(name, parameters);
+    let receiver = MirStructDeclaration::self_type(name, parameters);
     let (symbol, parameter, receiver_convention, keyword_only) = match member {
         SynthesizedMember::Copy => (
             format!("{name}.__copyinit__"),
@@ -1117,7 +1135,7 @@ fn lower_synthesized_member(
         }
     }
     let (param_name, param_convention) = parameter.unzip();
-    let byref_result = initializer && initializer_byref_result(name, false, declarations);
+    let byref_result = initializer && declarations.initializer_byref_result(name, false);
     declarations.functions.push(MirFunctionDeclaration {
         lowered_name: symbol.clone(),
         param_names: param_name.map(str::to_string).into_iter().collect(),
@@ -1180,16 +1198,6 @@ fn lower_synthesized_member(
             ..MirFunction::default()
         },
     ));
-}
-
-/// Whether an initializer of the struct `owner`, raising or not, passes
-/// its `out self` result in memory, as upstream's signature makes an `out`
-/// result a `byref_result` input
-/// ([`MirFunctionDeclaration::byref_result`]): when the struct does not
-/// declare itself register-passable for every instance
-/// ([`MirDeclarations::declares_register_passable`]), or when it raises.
-fn initializer_byref_result(owner: &str, raises: bool, declarations: &MirDeclarations) -> bool {
-    raises || !declarations.declares_register_passable(owner)
 }
 
 /// A synthesized body of `instrs` over `reg_types`, each op at `loc`, and
@@ -1283,7 +1291,7 @@ fn lower_fieldwise_members(
     functions: &mut Vec<(String, MirFunction)>,
     declarations: &mut MirDeclarations,
 ) {
-    let receiver = self_receiver_ty(name, parameters);
+    let receiver = MirStructDeclaration::self_type(name, parameters);
     let fields: Vec<(&str, Ty, Option<ArgConvention>)> = parameter_fields
         .iter()
         .map(|field| (field.field, field.ty.clone(), field.convention))
@@ -1371,7 +1379,7 @@ fn lower_fieldwise_members(
         .map(|(_, ty, convention)| referent(ty, *convention).is_some())
         .collect();
     let arity = fields.len();
-    let byref_result = initializer_byref_result(name, false, declarations);
+    let byref_result = declarations.initializer_byref_result(name, false);
     declarations.functions.push(MirFunctionDeclaration {
         lowered_name: symbol.clone(),
         param_names: parameter_fields
@@ -1862,14 +1870,6 @@ fn lower_function(
     );
 }
 
-/// The type of `self` in a member of struct `name` declaring `parameters`,
-/// upstream's `Self`: the struct applied to every declared parameter
-/// ([`ParamDecl::self_arguments`]), which each instance substitutes as any
-/// other type.
-fn self_receiver_ty(name: &str, parameters: &[ParamDecl]) -> Ty {
-    TyKind::Struct(SymbolRef::new(name), ParamDecl::self_arguments(parameters)).into()
-}
-
 /// Lower struct `structure`'s member `m`: its declaration, its parameter
 /// defaults, and its body.
 fn lower_struct_member<P: DeclaredParam>(
@@ -1882,11 +1882,10 @@ fn lower_struct_member<P: DeclaredParam>(
     let StructLowering {
         checked,
         overloads,
-        module,
-        name,
-        ..
+        owner,
     } = *structure;
-    let module = module.cloned();
+    let name = owner.name();
+    let module = owner.module().cloned();
     let method_name = m.name;
     let source_mangled = format!("{name}.{method_name}");
     let mangled = m.lowered;
@@ -1934,7 +1933,7 @@ fn lower_struct_member<P: DeclaredParam>(
             .map_or_default(<[ParamDecl]>::to_vec);
         param_decls = struct_decls.into_iter().chain(param_decls).collect();
     }
-    let struct_declared = &structure.binders();
+    let struct_declared = &owner.binders(checked);
     // `Self`'s binders: every struct parameter but an origin, each origin's
     // `mut=` binder among them, which a member's types and lifted
     // expressions read.
@@ -1969,18 +1968,15 @@ fn lower_struct_member<P: DeclaredParam>(
     // An initializer's `out self` is its result, as upstream's `out`
     // argument is the signature's result argument: no receiver slot leads
     // its body, and its struct is the declared result, passed in memory
-    // ([`initializer_byref_result`]) or returned as the value.
+    // ([`MirDeclarations::initializer_byref_result`]) or returned as the value.
     let out_self = m.has_self && m.self_convention == Some(ArgConvention::Out);
     let receiver_ty = m.has_self.then(|| {
-        signature.receiver.clone().unwrap_or_else(|| {
-            if structure.is_trait {
-                TraitDeclaration::self_type(name)
-            } else {
-                self_receiver_ty(name, struct_declared)
-            }
-        })
+        signature
+            .receiver
+            .clone()
+            .unwrap_or_else(|| owner.self_type(struct_declared))
     });
-    let byref_result = out_self && initializer_byref_result(name, effect.raises, declarations);
+    let byref_result = out_self && declarations.initializer_byref_result(name, effect.raises);
     let ret_ty = match &receiver_ty {
         Some(self_ty) if out_self => self_ty.clone(),
         _ => ret_ty,
@@ -2136,49 +2132,17 @@ fn lower_struct_member<P: DeclaredParam>(
 struct StructLowering<'a> {
     checked: &'a CheckedProgram,
     overloads: &'a std::sync::Arc<mojito_checked::package::ProgramOverloads>,
-    module: Option<&'a String>,
-    name: &'a str,
-    /// Whether `name` is a trait, whose one binder `_Self`
-    /// ([`TraitDeclaration::self_binder`]) encloses its members.
-    is_trait: bool,
+    owner: MemberOwner<'a>,
 }
 
 impl<'a> StructLowering<'a> {
-    /// The struct `name` of `module`, as `checked` lowers its members.
-    const fn new(checked: &'a CheckedProgram, module: Option<&'a String>, name: &'a str) -> Self {
+    /// The members of `owner`, as `checked` lowers them.
+    const fn new(checked: &'a CheckedProgram, owner: MemberOwner<'a>) -> Self {
         Self {
             checked,
             overloads: checked.overloads(),
-            module,
-            name,
-            is_trait: false,
+            owner,
         }
-    }
-
-    /// The trait `name` of `module`, as `checked` lowers its members.
-    const fn of_trait(
-        checked: &'a CheckedProgram,
-        module: Option<&'a String>,
-        name: &'a str,
-    ) -> Self {
-        Self {
-            is_trait: true,
-            ..Self::new(checked, module, name)
-        }
-    }
-
-    /// The compile-time parameters enclosing its members: a struct's
-    /// declared ones, a trait's `_Self`.
-    fn binders(&self) -> Vec<ParamDecl> {
-        if self.is_trait {
-            return vec![TraitDeclaration::self_binder(self.name)];
-        }
-        self.checked
-            .generic_parameters_at(&GenericSite::Struct {
-                module: self.module.cloned(),
-                declaration: self.name.to_string(),
-            })
-            .map_or_default(<[ParamDecl]>::to_vec)
     }
 }
 
@@ -5216,7 +5180,7 @@ fn member_defaults(
     // receiver is.
     let trait_self = mojito_symbol::symbol::split_method_symbol(&wrapper.member)
         .map(|(trait_name, _)| TraitDeclaration::self_binder(trait_name));
-    let wrapper_self = TyArg::Ty(self_receiver_ty(
+    let wrapper_self = TyArg::Ty(MirStructDeclaration::self_type(
         &wrapper.declaration,
         declarations
             .structure(&wrapper.declaration)

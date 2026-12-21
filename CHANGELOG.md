@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now frames a struct's methods and
+  initializers, trait defaults, and the wrappers of them a struct
+  inherits, besides top-level `def`s: the receiver, the owner's
+  compile-time parameters, and a named result, an `out` parameter or an
+  initializer's `out self`, passed in memory or returned at every exit.
+  Over the corpus 2,547 bodies now emit as they lower, none differing.
+  The `Self` type, a member's owner, and where an initializer's result is
+  passed moved below MIR so both read them (R3391).
+
 - The emitter, upstream's `IREmitter`, starts in a new crate, `mojito-emit`, which
   never depends on MIR: it builds a top-level `def`'s or the module
   initializer's `kgen.generator` straight from its HIR region tree, with
