@@ -198,21 +198,43 @@ pub fn elaborate_drops_function(
 ) -> MirFunction {
     let receiver = initializer_receiver_entry(&function, name, declarations).map(|(slot, _)| slot);
     let signature = declarations.signature(name);
-    let pack = signature
+    let values = drop_values(name, &function, declarations);
+    store_drops(&mut function, name, declarations, &values);
+    let elaborated = elaborate_drops(function, signature, receiver, &values, declarations);
+    finish_drop_elaboration(name, elaborated, declarations)
+}
+
+/// The drops at the stores of the function `name` alone.
+///
+/// They are the first step of [`elaborate_drops_function`], and its output
+/// is the body the destructor insertion reads, on MIR or on the dialects
+/// (`mojito_dialect::transforms::check_lifetimes`).
+pub fn elaborate_store_drops_function(
+    name: &str,
+    mut function: MirFunction,
+    declarations: &MirDeclarations,
+) -> MirFunction {
+    let values = drop_values(name, &function, declarations);
+    store_drops(&mut function, name, declarations, &values);
+    function
+}
+
+/// The steps of [`elaborate_drops_function`] after the destructor
+/// insertion, over its output `elaborated`.
+///
+/// They are, over the body of the function `name`, the drops of a partly
+/// built receiver, copy elision, the pack refinement, the storage of
+/// memory-only registers' drops, destructor and constructor naming, and
+/// the lowering of copies and moves.
+pub fn finish_drop_elaboration(
+    name: &str,
+    mut elaborated: MirFunction,
+    declarations: &MirDeclarations,
+) -> MirFunction {
+    let pack = declarations
+        .signature(name)
         .declaration()
         .and_then(mojito_mir::mir::owned_pack_slot);
-    let owned = mojito_mir::mir::RegisterEnds::new(&function, declarations).owned_registers();
-    let rules = mojito_mir::mir::value_set::RootRules::new(
-        name,
-        function.n_params,
-        &function.var_names,
-        declarations,
-    );
-    let values = DropValues::new(&function, signature, declarations, &owned, &rules);
-    elaborate_store_drops(&mut function, name, declarations, &|instr, place| {
-        values.defines_part(place) || values.rewrite(instr).is_some()
-    });
-    let mut elaborated = elaborate_drops(function, signature, receiver, &values, declarations);
     refine_receiver_drops(&mut elaborated, name, declarations);
     elide_dying_copies(&mut elaborated, declarations);
     mojito_mir::mir::refine_pack_drops(&mut elaborated, pack, true, &|ty| {
@@ -227,6 +249,39 @@ pub fn elaborate_drops_function(
     // with the op defining it.
     mojito_mir::mir::retire_unnamed_registers(&mut elaborated);
     elaborated
+}
+
+/// The layout of the values of `function`, the body of the function
+/// `name`, before its store drops.
+fn drop_values(name: &str, function: &MirFunction, declarations: &MirDeclarations) -> DropValues {
+    let owned = mojito_mir::mir::RegisterEnds::new(function, declarations).owned_registers();
+    let rules = mojito_mir::mir::value_set::RootRules::new(
+        name,
+        function.n_params,
+        &function.var_names,
+        declarations,
+    );
+    DropValues::new(
+        function,
+        declarations.signature(name),
+        declarations,
+        &owned,
+        &rules,
+    )
+}
+
+/// The drops before the stores of `function`, the body of the function
+/// `name` whose values `values` lays out, overwriting a part the walk
+/// does not follow.
+fn store_drops(
+    function: &mut MirFunction,
+    name: &str,
+    declarations: &MirDeclarations,
+    values: &DropValues,
+) {
+    elaborate_store_drops(function, name, declarations, &|instr, place| {
+        values.defines_part(place) || values.rewrite(instr).is_some()
+    });
 }
 
 mod copy_elision;

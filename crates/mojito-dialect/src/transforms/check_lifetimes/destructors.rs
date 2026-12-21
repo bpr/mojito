@@ -1,0 +1,467 @@
+//! Drop elaboration's destructor insertion over one generator, upstream's
+//! `DestructorInsertion`, which MIR's `analysis::drops` is the oracle of.
+//!
+//! One backward walk ([`walk_backward`]) of drop liveness
+//! ([`DropLiveness`]) over the bits of the body's slots and owned values
+//! ([`DropValues`]) finds where each value dies, reading the forward facts
+//! of its register loans ([`DropFacts`]); the splice ([`splice`]) then
+//! places a death at each: a `mojito.destroy` of a slot or of an owned
+//! part of one, a `mojito.drop_reg` of an owned value, after the op
+//! last using it, at the entry of a region leaving it out, or before a
+//! terminator yielding its last use. The deaths name no destructor, as
+//! MIR's core leaves them; naming them and lowering them to calls are
+//! later steps.
+//!
+//! An op is read where it stands for a MIR instruction: a place's steps
+//! and a slot's declaration take no step, and a death placed after an op
+//! goes after the op itself, one placed before it before its first step.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
+
+use pliron::basic_block::BasicBlock;
+use pliron::context::{Context, Ptr};
+use pliron::linked_list::{ContainsLinkedList, LinkedList};
+use pliron::operation::Operation;
+use pliron::result::Result;
+use pliron::r#type::Typed;
+use pliron::value::Value;
+
+use mojito_mir::mir::loan_lattice::LoanGenerationState;
+use mojito_mir::mir::register_loan_lattice::{DropLoanGeneration, RegisterUses};
+use mojito_mir::mir::value_set::{DenseSet, ValueSet};
+use mojito_mir::mir::{ErrorSlot, out_self_slot_of};
+use mojito_types::types::TyKind;
+
+use super::facts::{Body, VarId};
+use super::region_walk::{BackwardRecorder, BackwardScan, BlockLiveness, region_op, walk_backward};
+use super::register_loans::DropFacts;
+use super::register_loans::accesses::{OpAccesses, Used};
+use super::values::DropValues;
+use crate::hlcf::ops::{ReturnOp, UnreachableOp};
+use crate::lit::ops::ErrorReturnOp;
+use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+
+pub(super) mod splice;
+
+/// The deaths of the generator `function`, read through `body`, its owned
+/// values and their layout `values`, and its forward facts `facts`, as
+/// the edits [`splice::apply`] makes.
+///
+/// # Errors
+///
+/// A rewritten parameter whose referent is named through a step.
+pub(super) fn plan(
+    ctx: &Context,
+    function: Ptr<Operation>,
+    body: &Body<'_>,
+    values: &DropValues,
+    facts: &DropFacts,
+) -> Result<splice::Edits> {
+    let slots = body.slots;
+    let declarations = body.reader.types.declarations();
+    let signature = declarations.signature(&slots.symbol);
+    let receiver = out_self_slot_of(&slots.symbol, slots.params, &slots.names, declarations);
+    let set = values.set();
+    let split_parameters = |flag: &dyn Fn(usize) -> bool| -> Vec<VarId> {
+        (0..slots.params)
+            .filter(|&slot| set.is_split(slot as VarId) && flag(slot))
+            .map(|slot| slot as VarId)
+            .collect()
+    };
+    // A `mut` or `ref` parameter laid out in parts, or rewritten whole
+    // through its own reference, must be whole again wherever the function
+    // leaves, as upstream's `checkTerminatorOp` demands a value live on
+    // exit; a `deinit` parameter is marked destroyed there.
+    let mut parameters = split_parameters(&|slot| signature.is_ref(slot));
+    parameters.extend(values.rewritten().filter(|v| !set.is_split(*v)));
+    let error = function
+        .deref(ctx)
+        .attributes
+        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
+        .and_then(|attr| attr.error_slot.export())
+        .and_then(ErrorSlot::var);
+    let demands = ExitDemands {
+        receiver,
+        error,
+        parameters,
+        deinit: split_parameters(&|slot| signature.is_deinit(slot)),
+    };
+    let liveness = DropLiveness {
+        ctx,
+        body,
+        facts,
+        values,
+        set,
+        loan_roots: facts.loan_roots(),
+        demands: &demands,
+    };
+    let mut plan = DropPlan {
+        ctx,
+        ops: HashMap::new(),
+        blocks: HashMap::new(),
+    };
+    walk_backward(ctx, &liveness, slots.entry, &mut plan);
+    let splice = splice::Splice::new(&liveness, &plan, (signature, receiver))?;
+    splice.edits()
+}
+
+/// What the backward walk reports for the splice.
+struct DropPlan<'a> {
+    ctx: &'a Context,
+    /// The live-in of each region op.
+    ops: HashMap<Ptr<Operation>, DenseSet>,
+    blocks: HashMap<Ptr<BasicBlock>, BlockPlan>,
+}
+
+/// The liveness around one block.
+struct BlockPlan {
+    live_in: DenseSet,
+    live_out: DenseSet,
+}
+
+impl BackwardRecorder<DenseSet> for DropPlan<'_> {
+    fn op(&mut self, op: Ptr<Operation>, live: &DenseSet) {
+        if region_op(self.ctx, op) {
+            self.ops.insert(op, live.clone());
+        }
+    }
+
+    fn block(&mut self, block: Ptr<BasicBlock>, live: BlockLiveness<'_, DenseSet>) {
+        self.blocks.insert(
+            block,
+            BlockPlan {
+                live_in: live.live_in.clone(),
+                live_out: live.live_out.clone(),
+            },
+        );
+    }
+}
+
+/// Backward drop liveness over the bits of [`DropValues`], MIR's
+/// `DropLiveness`: a value is live from a use to its definition, a part
+/// laid out in a split root from a use to the store defining it. A use is
+/// a direct read, a pending teardown, or a root an op consumes through its
+/// operand values ([`DropFacts::uses`]), counted at its exact consuming
+/// point. Loan-generation owners are not folded in; the splice adds them
+/// per point, and a `lit.try` part's live-in as the `try` sees it. A
+/// return reads an initializer's receiver, the value it returns, and every
+/// exit a split or rewritten `mut` parameter and a split `deinit`
+/// parameter's whole-object bit.
+struct DropLiveness<'a> {
+    ctx: &'a Context,
+    body: &'a Body<'a>,
+    facts: &'a DropFacts,
+    values: &'a DropValues,
+    set: &'a ValueSet,
+    loan_roots: &'a BTreeMap<u32, DropLoanGeneration>,
+    demands: &'a ExitDemands,
+}
+
+impl BackwardScan for DropLiveness<'_> {
+    type State = DenseSet;
+
+    fn join(&self, state: &mut DenseSet, other: &DenseSet) {
+        self.set.unify(state, other);
+    }
+
+    fn transfer(&self, live: &mut DenseSet, op: Ptr<Operation>) {
+        effects(self.set, live, self.facts.accesses(op), self.facts.uses(op));
+    }
+
+    fn terminate(&self, live: &mut DenseSet, terminator: Ptr<Operation>) {
+        let Some(block) = terminator.deref(self.ctx).get_parent_block() else {
+            return;
+        };
+        for part in self
+            .facts
+            .yielded(block)
+            .retained
+            .iter()
+            .chain(self.facts.term_ended(block))
+        {
+            self.set.mark_ref(live, *part);
+        }
+        self.demands
+            .at_exit(self.set, live, Exit::of(self.ctx, terminator));
+        // A path ending in a call that never returns joins its siblings as
+        // a reached path, so the values it reads stay live into it.
+        if ends_in_never_call(self.ctx, self.body, block) {
+            self.set.mark_reached(live);
+        }
+    }
+
+    fn enter(&self, live: &mut DenseSet, part: Ptr<BasicBlock>) {
+        let extras = loan_extras(live, self.facts.entry(part), self.loan_roots, self.set);
+        live.union(&extras);
+    }
+
+    fn loop_entry(&self, live: &mut DenseSet) {
+        self.set.mark_reached(live);
+    }
+
+    fn op_defines(&self, live: &mut DenseSet, op: Ptr<Operation>) {
+        for part in self.facts.op_defined(op) {
+            for bit in part.bits() {
+                live.remove(bit);
+            }
+        }
+    }
+
+    fn op_uses(&self, live: &mut DenseSet, op: Ptr<Operation>) {
+        for part in self.facts.op_ended(op) {
+            self.set.mark_ref(live, *part);
+        }
+    }
+
+    fn region_args(&self, live: &mut DenseSet, args: &[Value]) {
+        for part in self.values.register_refs(args.iter().copied()) {
+            for bit in part.bits() {
+                live.remove(bit);
+            }
+        }
+    }
+}
+
+/// How a terminator leaves its region, as the exits' demands read it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    /// An `hlcf.return`.
+    Return,
+    /// A raise out of the function, `lit.error_return`.
+    Raise,
+    /// Any other terminator.
+    Other,
+}
+
+impl Exit {
+    fn of(ctx: &Context, terminator: Ptr<Operation>) -> Self {
+        if Operation::is_op::<ReturnOp>(terminator, ctx) {
+            Self::Return
+        } else if Operation::is_op::<ErrorReturnOp>(terminator, ctx) {
+            Self::Raise
+        } else {
+            Self::Other
+        }
+    }
+
+    /// Whether it leaves the function.
+    fn leaves(self) -> bool {
+        self != Self::Other
+    }
+}
+
+/// The values a function's exits read, MIR's `ExitDemands`: an
+/// initializer's receiver, which a return returns, the error slot, which a
+/// raise out of the function hands out, the `mut` and `ref` parameters
+/// split in parts or rewritten whole, which every exit hands back whole,
+/// and the whole-object bit of each split `deinit` parameter, which every
+/// exit marks destroyed.
+struct ExitDemands {
+    receiver: Option<VarId>,
+    error: Option<VarId>,
+    parameters: Vec<VarId>,
+    deinit: Vec<VarId>,
+}
+
+impl ExitDemands {
+    /// Add to `live` what a terminator leaving by `exit` demands.
+    fn at_exit(&self, set: &ValueSet, live: &mut DenseSet, exit: Exit) {
+        if let (Some(receiver), Exit::Return) = (self.receiver, exit) {
+            set.mark_all(live, receiver);
+        }
+        if let (Some(error), Exit::Raise) = (self.error, exit) {
+            set.mark_all(live, error);
+        }
+        if exit.leaves() {
+            set.mark_reached(live);
+            for parameter in &self.parameters {
+                set.mark_all(live, *parameter);
+            }
+            for parameter in &self.deinit {
+                set.mark_whole_bit(live, *parameter);
+            }
+        }
+    }
+
+    /// The `deinit` parameters to end before a terminator leaving by
+    /// `exit` that no path to it has ended already (`ended`).
+    fn consumed_at_exit(&self, exit: Exit, ended: &BTreeSet<VarId>) -> Vec<VarId> {
+        if !exit.leaves() {
+            return Vec::new();
+        }
+        self.deinit
+            .iter()
+            .filter(|parameter| !ended.contains(parameter))
+            .copied()
+            .collect()
+    }
+}
+
+/// What one op does to the live bits, walked backward.
+#[derive(Default)]
+struct Effects {
+    /// The slot it defines whole.
+    def: Option<VarId>,
+    /// The bits it defines: its slot's, or a laid-out part a store fills.
+    defined: Vec<Range<u32>>,
+    /// The bits its uses make live.
+    marked: Vec<Range<u32>>,
+    /// The laid-out parts it moves out or ends, which their new owner
+    /// destroys.
+    consumed: Vec<Range<u32>>,
+    /// The bits its own places and slots make live, beside those its
+    /// operand values do.
+    direct: Vec<Range<u32>>,
+    /// The slots it moves out or tears down whole.
+    moved: Vec<VarId>,
+}
+
+impl Effects {
+    /// Record bits the op's own places or slots make live.
+    fn mark(&mut self, bits: Range<u32>) {
+        self.marked.push(bits.clone());
+        self.direct.push(bits);
+    }
+}
+
+/// Undo the op whose accesses are `op` and whose register uses are `uses`
+/// on `live`, upstream's `scanBlock` operand effects: kill what it
+/// defines, a store into a laid-out part that part alone, then add what it
+/// uses, a use of the part a place reaches as [`ValueSet::mark_ref`] marks
+/// it.
+fn effects(set: &ValueSet, live: &mut DenseSet, op: &OpAccesses, uses: &RegisterUses) -> Effects {
+    // A rewritten parameter's write handle is an address, not a use; the
+    // write through it defines the parameter, as upstream's `checkDef`.
+    if op.write_handle {
+        return Effects::default();
+    }
+    let mut effects = Effects {
+        def: op.def.or(op.marked_whole).or(op.rewrite),
+        ..Effects::default()
+    };
+    if let Some(def) = effects.def {
+        set.clear_all(live, def);
+        effects.defined.push(set.range(def));
+    }
+    if op.marked_whole.is_some() {
+        return effects;
+    }
+    for part in &uses.defined {
+        for bit in part.bits() {
+            live.remove(bit);
+        }
+        effects.defined.push(part.bits());
+    }
+    let stored = |used: &Used| match used {
+        Used::Place(place) if op.store => place.part.clone(),
+        _ => None,
+    };
+    for used in &op.used {
+        if let (Some(part), Used::Place(place)) = (stored(used), used) {
+            // As `checkDef`: what is dead after the store dies there, the
+            // whole value when its whole-object bit is, and the part holds
+            // no live value before it.
+            effects.mark(set.mark_ref(live, place.access));
+            for bit in part.clone() {
+                live.remove(bit);
+            }
+            effects.defined.push(part);
+        }
+    }
+    for used in &op.used {
+        if stored(used).is_some() {
+            continue;
+        }
+        match used {
+            Used::Var(v) => effects.mark(set.mark_ref(live, set.whole(*v))),
+            Used::Place(place) => {
+                if let Some(through) = place.through {
+                    effects.mark(set.mark_ref(live, set.whole(through)));
+                }
+                effects.mark(set.mark_ref(live, place.access));
+                // A `deinit`-receiver call consumes the storage its
+                // receiver operand addresses alone.
+                let consumes = op.consuming || place.receiver;
+                if consumes && place.rewrites {
+                    effects.moved.push(place.access.root);
+                } else if consumes && let Some(part) = &place.part {
+                    effects.consumed.push(part.clone());
+                }
+            }
+        }
+    }
+    // A pending teardown keeps its slot live up to that point so no
+    // earlier death splices a competing one.
+    if let Some(v) = op.teardown {
+        effects.mark(set.mark_ref(live, set.whole(v)));
+        effects.moved.push(v);
+    }
+    effects.moved.extend(&op.moved);
+    effects.moved.extend(&uses.ended);
+    for part in uses
+        .retained
+        .iter()
+        .chain(&uses.loaded)
+        .filter(|part| op.rewrite != Some(part.root))
+    {
+        effects.marked.push(set.mark_ref(live, *part));
+    }
+    effects
+}
+
+/// The bits `live` keeps alive through the loan generations of `state`
+/// beyond itself: every bit of the owner roots of every generation a live
+/// reference (or a root kept alive this way) holds, closed transitively.
+fn loan_extras(
+    live: &DenseSet,
+    state: &LoanGenerationState,
+    roots_by_generation: &BTreeMap<u32, DropLoanGeneration>,
+    set: &ValueSet,
+) -> DenseSet {
+    let mut extras = DenseSet::default();
+    loop {
+        let mut changed = false;
+        for (reference, generations) in &state.active {
+            if !set.any_live(live, *reference) && !set.any_live(&extras, *reference) {
+                continue;
+            }
+            for generation in generations {
+                let Some(generation) = roots_by_generation.get(generation) else {
+                    continue;
+                };
+                for part in &generation.roots {
+                    for bit in set.ref_bits(live, *part) {
+                        if !live.contains(bit) {
+                            changed |= extras.insert(bit);
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            return extras;
+        }
+    }
+}
+
+/// Whether `block` ends in `hlcf.unreachable` right after an op with a
+/// result of type `Never`, a call that never returns, as upstream's trap
+/// abandons the values alive there: the block destroys nothing, and the
+/// values it reads stay live into it.
+fn ends_in_never_call(ctx: &Context, body: &Body<'_>, block: Ptr<BasicBlock>) -> bool {
+    let Some(terminator) = block.deref(ctx).get_tail() else {
+        return false;
+    };
+    if !Operation::is_op::<UnreachableOp>(terminator, ctx) {
+        return false;
+    }
+    terminator.deref(ctx).get_prev().is_some_and(|last| {
+        last.deref(ctx).results().any(|result| {
+            body.reader
+                .types
+                .export(ctx, result.get_type(ctx))
+                .is_ok_and(|ty| matches!(ty.kind(), TyKind::Never))
+        })
+    })
+}

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3377**.
+Next free ID: **R3379**.
 
 ## Ordered Work
 
@@ -1246,27 +1246,27 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3273 Drop elaboration writes its destructors into MIR**
+- [ ] **R3377 Eight `elaborate-drops` goldens do not import, so their
+  dialect trials are ignored**
 
-  Slice W3.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `drops.rs` (`crates/mojito-analysis/src/analysis`), over R3375's
-    owned values and R3376's register-loan facts, with `destructor_calls.rs`,
-    `teardown_calls.rs`, and `pack_drops.rs` (`crates/mojito-mir/src/mir`):
-    upstream's `DestructorInsertion`.
-  - The harness lists by name each case that needs a store, receiver, or
-    copy rewrite. R3274 (W3.11) empties the list.
-  - The dialects' backward walk (`check_lifetimes/region_walk.rs`) carries
-    only what the check of loans reads. `DropLiveness` adds its hooks
-    there: a terminator's own reads, a part's entry, a loop's entry, a
-    region op's defines and uses, a region's arguments, and the per-block
-    `BlockLiveness` record.
-  - The dialects' facts (`LifetimeCheck::drop_facts`) are built before
-    store drops, where MIR's are built after them. The harness builds both
-    at the same point, or the cases R3274 owns differ for that alone.
-  - Done when every `tests/mir_passes/elaborate-drops` case not on that list
-    matches through the dialects.
-  - Depends on R3376 (W3.10b).
-  - Model: Fable, Planned.
+  Slice W3.10c of `docs/pliron-backend-pivot-plan.md`.
+  - Each passes a memory-only value by value to `print` or `Error`, which
+    no declaration declares. The parametric import refuses an undeclared
+    callee, and declaring it makes the verifier refuse the by-value
+    operand, since a borrowing callee receives a memory-only value by
+    address.
+  - Respell each as production lowers it: the value passed by address,
+    or the type declared register-passable where the case is about a
+    register's death. `Error` has no struct row in the cases.
+  - Probes: the `dialect_drops` trials of `dead_copy_and_dying_slot_copy`,
+    `register_borrowed_dies_after_read`, `register_borrowed_pack_element`,
+    `register_if_arm_entry`, `register_keyword_collector_consumed`,
+    `register_raising_result_after_edge`, `register_shared_death_order`,
+    and `register_stored_or_returned_not_dropped`, ignored by
+    `UNIMPORTED_DROP_CASES` in `tests/mir_pass_test.rs`.
+  - Done when the list is empty and all 25 `dialect_drops` trials match.
+  - Depends on R3273 (W3.10, landed 2026-12-20).
+  - Model: Fable, Not Planned.
 
 - [ ] **R3274 Copy elision and the drops at stores and raises rewrite MIR**
 
@@ -1276,8 +1276,23 @@ track.
     `constructor_calls.rs` (`crates/mojito-mir/src/mir`).
   - Done when all 26 `tests/mir_passes/elaborate-drops` cases match and the
     chosen fixtures' lifecycle order is unchanged.
-  - Depends on R3273 (W3.10).
+  - Depends on R3377 (W3.10c).
   - Model: Fable, Planned.
+
+- [ ] **R3378 Drop elaboration's last steps still run on MIR**
+
+  Slice W3.11b of `docs/pliron-backend-pivot-plan.md`.
+  - After copy elision, `analysis::finish_drop_elaboration` refines pack
+    drops, drops memory-only registers through storage, and names each
+    destructor and teardown, all on MIR.
+  - Port them after the dialects' copy elision: `pack_drops.rs`,
+    `destructor_calls.rs`, and `teardown_calls.rs`
+    (`crates/mojito-mir/src/mir`), with `drops.rs`'s
+    `drop_registers_through_storage`.
+  - Done when the `dialect_drops` trials match with no drop elaboration
+    step left on MIR.
+  - Depends on R3274 (W3.11).
+  - Model: Fable, Not Planned.
 
 - [ ] **R3275 The import sits behind the ownership analyses, and the MIR
   ones have no user left**
@@ -1291,7 +1306,7 @@ track.
   - Remove `Compiler::with_ownership_on_dialects` and
     `MOJITO_OWNERSHIP_DIALECTS`: the dialects' check is the only one.
   - Done when nothing analyzes MIR and the whole ownership corpus agrees.
-  - Depends on R3269 (W3.6), R3371 (W3.6b), R3272 (W3.9), R3274 (W3.11),
+  - Depends on R3269 (W3.6), R3371 (W3.6b), R3272 (W3.9), R3378 (W3.11b),
     R3367, R3372.
   - Model: Opus, Not Planned.
 

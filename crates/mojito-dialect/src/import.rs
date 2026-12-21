@@ -1302,55 +1302,20 @@ impl BodyImport<'_, '_> {
     }
 
     /// The reference to `place`'s storage, its steps from its root slot
-    /// pushed onto `steps`, and what the place keeps beyond them.
+    /// pushed onto `steps`, and what the place keeps beyond them
+    /// ([`place_reference`]).
     fn place(&mut self, ctx: &mut Context, place: &MirPlace) -> Result<(Value, PlaceAttr)> {
-        if place.proj.len() != place.projection_tys.len() {
-            return input_err_noloc!(
-                "`{}` types {} of a place's {} steps",
-                self.name,
-                place.projection_tys.len(),
-                place.proj.len()
-            );
-        }
-        let mut reference = self.slot(place.root)?;
-        for (step, ty) in place.proj.iter().zip(&place.projection_tys) {
-            let result = slot_type(ctx, ty)?;
-            let ger = |ctx: &mut Context, element| {
-                RefStructGerOp::new(ctx, reference, element, result).get_operation()
-            };
-            let project = |ctx: &mut Context, step, index, alternative| {
-                RefProjectOp::new(ctx, reference, step, index, alternative, result).get_operation()
-            };
-            let op = match step {
-                Proj::Field(name) => ger(ctx, GerElement::Field(name.clone())),
-                Proj::ConstIndex(index) => {
-                    ger(ctx, GerElement::Index(GepIndex::Known(*index as u64)))
-                }
-                Proj::FieldAt(expr) => {
-                    let index = GepIndex::Expr(import_param(ctx, expr)?);
-                    ger(ctx, GerElement::Index(index))
-                }
-                Proj::Index(index) => {
-                    let index = self.operand(*index)?;
-                    project(ctx, PayloadProject::Index, Some(index), None)
-                }
-                Proj::Variant(alternative) => {
-                    let alternative = GepIndex::import(ctx, alternative)?;
-                    project(ctx, PayloadProject::Variant, None, Some(alternative))
-                }
-                Proj::Rebind => project(ctx, PayloadProject::Rebind, None, None),
-            };
-            reference = op.deref(ctx).get_result(0);
-            self.steps.push(op);
-        }
-        let attr = PlaceAttr {
-            root_ty: optional_type(ctx, place.root_ty.as_ref())?,
-            ty: optional_type(ctx, place.ty.as_ref())?,
-            through: place
-                .through
-                .map_or(OptionalNumber::Absent, OptionalNumber::Some),
-        };
-        Ok((reference, attr))
+        let root = self.slot(place.root)?;
+        let mut steps = std::mem::take(&mut self.steps);
+        let reference = place_reference(
+            ctx,
+            self.name,
+            (root, place),
+            &|index| self.operand(index),
+            &mut steps,
+        );
+        self.steps = steps;
+        reference
     }
 
     /// The types registers `regs` hold, each of which must record one.
@@ -1461,6 +1426,70 @@ impl BodyImport<'_, '_> {
             .collect();
         arguments_location(ctx, self.crossing.locate, &spans)
     }
+}
+
+/// The reference to `place`'s storage from `root`, the slot its root is,
+/// in the body `name`: one `lit.ref.struct_ger` or `mojito.ref_project`
+/// per step, pushed onto `steps` for the caller to insert before the op
+/// accessing it, an index step's operand the value `operand` gives its
+/// register; and what the place keeps beyond its steps.
+///
+/// # Errors
+///
+/// A place whose steps are not each typed, or a type or a parameter that
+/// does not import.
+pub(crate) fn place_reference(
+    ctx: &mut Context,
+    name: &str,
+    (root, place): (Value, &MirPlace),
+    operand: &dyn Fn(Reg) -> Result<Value>,
+    steps: &mut Vec<Ptr<Operation>>,
+) -> Result<(Value, PlaceAttr)> {
+    if place.proj.len() != place.projection_tys.len() {
+        return input_err_noloc!(
+            "`{}` types {} of a place's {} steps",
+            name,
+            place.projection_tys.len(),
+            place.proj.len()
+        );
+    }
+    let mut reference = root;
+    for (step, ty) in place.proj.iter().zip(&place.projection_tys) {
+        let result = slot_type(ctx, ty)?;
+        let ger = |ctx: &mut Context, element| {
+            RefStructGerOp::new(ctx, reference, element, result).get_operation()
+        };
+        let project = |ctx: &mut Context, step, index, alternative| {
+            RefProjectOp::new(ctx, reference, step, index, alternative, result).get_operation()
+        };
+        let op = match step {
+            Proj::Field(field) => ger(ctx, GerElement::Field(field.clone())),
+            Proj::ConstIndex(index) => ger(ctx, GerElement::Index(GepIndex::Known(*index as u64))),
+            Proj::FieldAt(expr) => {
+                let index = GepIndex::Expr(import_param(ctx, expr)?);
+                ger(ctx, GerElement::Index(index))
+            }
+            Proj::Index(index) => {
+                let index = operand(*index)?;
+                project(ctx, PayloadProject::Index, Some(index), None)
+            }
+            Proj::Variant(alternative) => {
+                let alternative = GepIndex::import(ctx, alternative)?;
+                project(ctx, PayloadProject::Variant, None, Some(alternative))
+            }
+            Proj::Rebind => project(ctx, PayloadProject::Rebind, None, None),
+        };
+        reference = op.deref(ctx).get_result(0);
+        steps.push(op);
+    }
+    let attr = PlaceAttr {
+        root_ty: optional_type(ctx, place.root_ty.as_ref())?,
+        ty: optional_type(ctx, place.ty.as_ref())?,
+        through: place
+            .through
+            .map_or(OptionalNumber::Absent, OptionalNumber::Some),
+    };
+    Ok((reference, attr))
 }
 
 /// The ops of the MIR block `block`, into `into`: each region instruction,

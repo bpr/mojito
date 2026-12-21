@@ -19,7 +19,7 @@
               literal.materialize { dest: %r6, value: %r3, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r4, fields: [%r6] },
               var.use { dest: %r2, var: $v2, mode: move },
-              binary { op: add, dest: %r5, a: %r2, b: %r4, resolved: absent, raises: absent }
+              call { dest: %r5, func: int_add, raises: absent, args: [%r2, %r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r5) }
           }

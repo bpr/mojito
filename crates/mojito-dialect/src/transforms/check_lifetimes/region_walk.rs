@@ -20,16 +20,19 @@
 //! its frame holds for it, a loop is dry-run until its continue set is
 //! stable and then replayed once, and a `lit.try` walks its handlers and
 //! `else` before its body, a raise naming it keeping live what the handler
-//! it enters reads. It carries what the check of loans' reference liveness
-//! needs; the hooks `DropLiveness` reads (a terminator's own reads, a part's
-//! entry, a region op's defines and uses, a region's arguments) come with
-//! the port of drop elaboration's liveness.
+//! it enters reads. A scan is also handed what drop elaboration's liveness
+//! reads ([`super::destructors`]): a terminator's own reads, a `lit.try`
+//! part's entry, a loop body's entry, a region op's defines and uses, and
+//! a region's arguments; and a recorder each block's live-in and live-out.
+//! A `lit.try`'s stub `else`, which MIR has no block for, is not walked:
+//! the body continues to the `try`'s live-out.
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
 
@@ -146,13 +149,44 @@ pub trait BackwardScan {
     /// Undo `op`: kill what it defines, then add what it uses (a region op
     /// the walk enters is walked instead).
     fn transfer(&self, state: &mut Self::State, op: Ptr<Operation>);
+    /// Add to `live`, the state live after the terminator `terminator`,
+    /// what the terminator itself reads.
+    fn terminate(&self, _live: &mut Self::State, _terminator: Ptr<Operation>) {}
+    /// `live`, the live-in of the `lit.try` part `part`, as the `try` sees
+    /// it at the part's entry.
+    fn enter(&self, _live: &mut Self::State, _part: Ptr<BasicBlock>) {}
+    /// `live`, a loop body's live-in in a dry run, as the loop's entry sees
+    /// it: `checkLoopOp` counts the continue point reached even when no
+    /// path through the body leaves the loop.
+    fn loop_entry(&self, _live: &mut Self::State) {}
+    /// Kill in `live`, the state live after the region op `op`, what the op
+    /// defines once its regions are done: its results, and a raising
+    /// call's results at its raise-edge `hlcf.if`, so no region sees them.
+    fn op_defines(&self, _live: &mut Self::State, _op: Ptr<Operation>) {}
+    /// Add to `live`, the region op `op`'s live-in, what the op itself
+    /// uses: a loop's operands.
+    fn op_uses(&self, _live: &mut Self::State, _op: Ptr<Operation>) {}
+    /// Kill in `live`, a region's live-in, the arguments `args` its entry
+    /// defines, as upstream's `ValueSet` numbers a region's block
+    /// arguments.
+    fn region_args(&self, _live: &mut Self::State, _args: &[Value]) {}
 }
 
-/// What a backward walk reports on its final replay: every op with the
-/// state live just before it, exactly once; a region op is reported once
-/// its regions are walked.
+/// What a backward walk reports on its final replay, each event once. A
+/// closure over `(op, state)` records the ops alone.
 pub trait BackwardRecorder<T> {
+    /// An op with the state live just before it; a region op is reported
+    /// once its regions are walked.
     fn op(&mut self, op: Ptr<Operation>, live: &T);
+    /// A block with the states live entering it and after its terminator.
+    fn block(&mut self, _block: Ptr<BasicBlock>, _live: BlockLiveness<'_, T>) {}
+}
+
+/// The states live around one block, as [`BackwardRecorder::block`]
+/// reports them.
+pub struct BlockLiveness<'a, T> {
+    pub live_in: &'a T,
+    pub live_out: &'a T,
 }
 
 impl<T, F: FnMut(Ptr<Operation>, &T)> BackwardRecorder<T> for F {
@@ -610,16 +644,29 @@ impl<S: BackwardScan> BackWalk<'_, S> {
         let Some((&terminator, body)) = ops.split_last() else {
             return exit.clone();
         };
-        let mut live = self.live_out(terminator, exit);
+        let out = self.live_out(terminator, exit);
+        let mut live = out.clone();
+        self.scan.terminate(&mut live, terminator);
         for &op in body.iter().rev() {
             if region_op(ctx, op) {
+                self.scan.op_defines(&mut live, op);
                 live = self.op(op, &live, recorder.as_deref_mut());
+                self.scan.op_uses(&mut live, op);
             } else {
                 self.scan.transfer(&mut live, op);
             }
             if let Some(recorder) = recorder.as_deref_mut() {
                 recorder.op(op, &live);
             }
+        }
+        if let Some(recorder) = recorder {
+            recorder.block(
+                block,
+                BlockLiveness {
+                    live_in: &live,
+                    live_out: &out,
+                },
+            );
         }
         live
     }
@@ -685,6 +732,7 @@ impl<S: BackwardScan> BackWalk<'_, S> {
         let block = |index| region_block(ctx, op, index);
         if let Some(if_op) = Operation::get_op::<IfOp>(op, ctx) {
             let mut rest = self.region(block(1), exit, recorder.as_deref_mut());
+            self.scan.region_args(&mut rest, &arguments(ctx, block(1)));
             for elif in (1..=if_op.elifs(ctx)).rev() {
                 let arm = self.region(block(2 * elif + 1), exit, recorder.as_deref_mut());
                 self.scan.join(&mut rest, &arm);
@@ -702,6 +750,7 @@ impl<S: BackwardScan> BackWalk<'_, S> {
         }
         if Operation::is_op::<MatchOp>(op, ctx) {
             let mut next = self.region(block(0), exit, recorder.as_deref_mut());
+            self.scan.region_args(&mut next, &arguments(ctx, block(0)));
             for case in (1..op.deref(ctx).num_regions()).rev() {
                 self.frames.push(BackFrame {
                     node: op,
@@ -710,6 +759,8 @@ impl<S: BackwardScan> BackWalk<'_, S> {
                     handlers: Vec::new(),
                 });
                 next = self.region(block(case), &S::State::default(), recorder.as_deref_mut());
+                self.scan
+                    .region_args(&mut next, &arguments(ctx, block(case)));
                 self.frames.pop();
             }
             return next;
@@ -726,16 +777,20 @@ impl<S: BackwardScan> BackWalk<'_, S> {
     /// live-out is `exit`, as `checkLoopOp` walks it: the body (region 0)
     /// is dry-run under a frame whose break set is `exit` and whose
     /// continue set starts empty, until the continue set (the body's
-    /// live-in) is stable, then replayed once for `recorder`.
+    /// live-in, less the arguments its entry defines) is stable, then
+    /// replayed once for `recorder`.
     fn looped<R: BackwardRecorder<S::State>>(
         &mut self,
         op: Ptr<Operation>,
         exit: &S::State,
         recorder: Option<&mut R>,
     ) -> S::State {
+        let args = arguments(self.ctx, region_block(self.ctx, op, 0));
         let mut resume = S::State::default();
         loop {
             let mut next = self.framed(op, exit, resume.clone(), None::<&mut R>);
+            self.scan.region_args(&mut next, &args);
+            self.scan.loop_entry(&mut next);
             self.scan.join(&mut next, &resume);
             if next == resume {
                 break;
@@ -773,10 +828,10 @@ impl<S: BackwardScan> BackWalk<'_, S> {
     }
 
     /// The live-in of the `lit.try` `op` whose live-out is `exit`, as
-    /// `checkTryOp` walks it: each handler and the `else` (upstream's stub
-    /// when the `try` has none) from `exit`, then the body from the
-    /// `else`'s live-in under a frame holding each handler's live-in,
-    /// which a raise entering it keeps live.
+    /// `checkTryOp` walks it: each handler and a real `else` from `exit`,
+    /// then the body from the `else`'s live-in (or `exit`, past upstream's
+    /// stub) under a frame holding each handler's live-in, which a raise
+    /// entering it keeps live.
     fn tried<R: BackwardRecorder<S::State>>(
         &mut self,
         op: Ptr<Operation>,
@@ -788,10 +843,20 @@ impl<S: BackwardScan> BackWalk<'_, S> {
         let mut handlers = Vec::new();
         for index in FIRST_HANDLER_REGION..regions {
             let block = region_block(ctx, op, index);
-            handlers.push(self.region(block, exit, recorder.as_deref_mut()));
+            let mut live = self.region(block, exit, recorder.as_deref_mut());
+            self.scan.region_args(&mut live, &arguments(ctx, block));
+            self.scan.enter(&mut live, block);
+            handlers.push(live);
         }
-        let else_block = region_block(ctx, op, ELSE_REGION);
-        let else_in = self.region(else_block, exit, recorder.as_deref_mut());
+        let stub = Operation::get_op::<TryOp>(op, ctx).is_some_and(|op| op.has_stub_else(ctx));
+        let else_in = (!stub).then(|| {
+            let else_block = region_block(ctx, op, ELSE_REGION);
+            let mut live = self.region(else_block, exit, recorder.as_deref_mut());
+            self.scan
+                .region_args(&mut live, &arguments(ctx, else_block));
+            self.scan.enter(&mut live, else_block);
+            live
+        });
         self.frames.push(BackFrame {
             node: op,
             leave: S::State::default(),
@@ -799,10 +864,16 @@ impl<S: BackwardScan> BackWalk<'_, S> {
             handlers,
         });
         let body = region_block(ctx, op, TRY_REGION);
-        let live = self.region(body, &else_in, recorder);
+        let mut live = self.region(body, else_in.as_ref().unwrap_or(exit), recorder);
         self.frames.pop();
+        self.scan.enter(&mut live, body);
         live
     }
+}
+
+/// The arguments of `block`, which its region's entry defines.
+fn arguments(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Value> {
+    block.deref(ctx).arguments().collect()
 }
 
 /// Join a channel state into `target` (unreachable contributes nothing).

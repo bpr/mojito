@@ -65,6 +65,10 @@ use crate::mojito::variant::constructor;
 use crate::rewriter::{operands, region_blocks};
 use crate::transforms::callees::deinit_receiver;
 
+pub mod accesses;
+
+use accesses::OpAccesses;
+
 /// The forward facts drop elaboration reads of one generator.
 ///
 /// They are the loan generations reaching each op and each block's ends, the parts each op
@@ -82,9 +86,12 @@ pub struct DropFacts {
     ops: HashMap<Ptr<Operation>, OpRegisters>,
     /// The parts each generation lends, by its marker's register.
     loan_roots: BTreeMap<u32, DropLoanGeneration>,
+    /// What drop liveness reads of each op standing for a MIR instruction.
+    accesses: HashMap<Ptr<Operation>, OpAccesses>,
     unreached: LoanGenerationState,
     unused: RegisterUses,
     no_registers: Vec<ValueRef>,
+    no_accesses: OpAccesses,
 }
 
 impl DropFacts {
@@ -162,6 +169,18 @@ impl DropFacts {
         &self.loan_roots
     }
 
+    /// Whether `op` stands for a MIR instruction: no region op, place
+    /// step, slot declaration, or terminator.
+    pub fn stands(&self, op: Ptr<Operation>) -> bool {
+        self.accesses.contains_key(&op)
+    }
+
+    /// What drop liveness reads of `op` ([`OpAccesses`]); nothing for an op
+    /// standing for no MIR instruction.
+    pub fn accesses(&self, op: Ptr<Operation>) -> &OpAccesses {
+        self.accesses.get(&op).unwrap_or(&self.no_accesses)
+    }
+
     /// Walk the generator `function` forward from its entry, where no
     /// generation is active and no value carries a loan, reading its ops
     /// through `body`, its owned values' ends `ends`, their layout
@@ -196,6 +215,7 @@ impl DropFacts {
         };
         let mut loan_roots: BTreeMap<u32, DropLoanGeneration> = BTreeMap::new();
         let mut steps = HashMap::new();
+        let mut accesses = HashMap::new();
         let mut region_results = HashMap::new();
         for op in mir_ordered_ops(ctx, function) {
             if let Some(establish) = Operation::get_op::<LoansEstablishOp>(op, ctx) {
@@ -220,6 +240,7 @@ impl DropFacts {
                     .any(|value| body.slots.values.contains_key(&value))
             {
                 steps.insert(op, reader.op_step(op)?);
+                accesses.insert(op, reader.accesses(op)?);
             }
         }
         let scan = DropFactsScan {
@@ -243,9 +264,11 @@ impl DropFacts {
                 blocks: HashMap::new(),
                 ops: HashMap::new(),
                 loan_roots: BTreeMap::new(),
+                accesses: HashMap::new(),
                 unreached: LoanGenerationState::default(),
                 unused: RegisterUses::none(),
                 no_registers: Vec::new(),
+                no_accesses: OpAccesses::default(),
             },
         };
         // The observer never refuses an op.
@@ -258,6 +281,7 @@ impl DropFacts {
         );
         let mut facts = observer.facts;
         facts.loan_roots = loan_roots;
+        facts.accesses = accesses;
         Ok(facts)
     }
 

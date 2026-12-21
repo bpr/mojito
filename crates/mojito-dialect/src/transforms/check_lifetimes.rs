@@ -39,6 +39,7 @@ use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
 
+mod destructors;
 mod facts;
 mod interior;
 mod loans;
@@ -164,6 +165,48 @@ impl LifetimeCheck {
         let loans = loans::LoanFacts::of(ctx, function, &reader, callees)?;
         let facts = register_loans::DropFacts::of(ctx, function, &body, &ends, &values, &loans)?;
         Ok((ends, values, facts))
+    }
+
+    /// Insert the deaths of the generator `function`'s values, upstream's
+    /// `DestructorInsertion` ([`destructors`]): a `mojito.destroy` of a slot
+    /// or an owned part of one, or a `mojito.drop_reg` of an owned value,
+    /// where each dies, none naming its destructor; a `deinit` parameter's
+    /// whole death its end. Its calls' places are classified by `callees`.
+    /// The module initializer's values live to the program's end, so it
+    /// gets none.
+    ///
+    /// # Errors
+    ///
+    /// A body whose slots, places, markers, or types the readers do not
+    /// read, or a death whose ops do not build.
+    pub fn insert_destructors(
+        &self,
+        ctx: &mut Context,
+        function: Ptr<Operation>,
+        callees: &CalleeRefParams<'_>,
+    ) -> Result<()> {
+        let edits = {
+            let ctx: &Context = ctx;
+            let constants = |_: &Context, _: Value| -> Option<Const> { None };
+            let adaptor =
+                FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
+            let reader = facts::Reader {
+                types: &self.types,
+                adaptor: &adaptor,
+            };
+            let slots = facts::Slots::of(ctx, function)?;
+            if slots.symbol == MODULE_INITIALIZER {
+                return Ok(());
+            }
+            let body = facts::Body::new(ctx, &slots, &reader);
+            let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
+            let values = values::DropValues::of(ctx, function, &body, &ends)?;
+            let loans = loans::LoanFacts::of(ctx, function, &reader, callees)?;
+            let facts =
+                register_loans::DropFacts::of(ctx, function, &body, &ends, &values, &loans)?;
+            destructors::plan(ctx, function, &body, &values, &facts)?
+        };
+        destructors::splice::apply(ctx, function, edits)
     }
 
     /// Check the loans of places of the generator `function`, its calls'

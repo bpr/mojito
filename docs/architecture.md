@@ -7221,9 +7221,14 @@ program before drop elaboration:
   the backward walk (`walk_backward`, `BackwardScan`, `BackwardRecorder`),
   `DestructorInsertion`'s shape over the same regions. A frame is keyed by
   the region op a terminator's `parent_node` names, and a
-  `lit.try_raise`'s by its `matching_try`. The backward walk carries only
-  what the loan check reads; drop elaboration's liveness hooks come with
-  its port (R3273).
+  `lit.try_raise`'s by its `matching_try`. The backward walk also hands a
+  scan what drop elaboration's liveness reads (`BackwardScan::{terminate,
+  enter, loop_entry, op_defines, op_uses, region_args}`: a terminator's own
+  reads, a `lit.try` part's entry, a loop body's entry, a region op's
+  defines and uses, a region's arguments) and a recorder each block's
+  live-in and live-out (`BackwardRecorder::block`, `BlockLiveness`), as
+  MIR's `analysis/region_walk.rs` does; a `lit.try`'s stub `else`, which
+  MIR has no block for, is not walked.
 - `check_lifetimes/facts.rs` reads each op once into the places it reads,
   writes, moves, and defines, its place a key path read straight off its
   `lit.ref.struct.ger` and `mojito.ref_project` steps, and each span off the
@@ -7257,7 +7262,28 @@ program before drop elaboration:
   through `ParameterContract::{bind_arguments, takes}`, and the layout of
   the slots and owned values over `mojito_mir::mir::value_set`. A
   temporary trace matched MIR's copies line for line over std and the
-  ownership corpus (W3.10a); nothing calls them in production until R3273.
+  ownership corpus (W3.10a).
+- `check_lifetimes/destructors.rs` and `check_lifetimes/destructors/splice.rs`
+  are drop elaboration's destructor insertion, upstream's
+  `DestructorInsertion`, MIR's `analysis/drops.rs` its oracle
+  (`LifetimeCheck::insert_destructors`): `DropLiveness` is the backward
+  scan over the bits of `DropValues`, reading each op's accesses
+  (`register_loans/accesses.rs`'s `OpAccesses`, MIR's `instruction_uses`,
+  read once beside the op's register-loan step) and `DropFacts`; `Splice`
+  and `BlockReplay` find where each value dies, as edits, and `apply`
+  inserts a `mojito.destroy` of a slot or of an owned part (its steps built
+  by the import's own `import::place_reference`), or a `mojito.drop_reg` of
+  an owned value, none naming a destructor. A death after an op goes after
+  the op itself and takes its location; one before it goes before its
+  first place step; a death at a region's or the function's entry is
+  unlocated, the latter after the entry block's `lit.var_decl`s. Over the
+  store-dropped body (`analysis::elaborate_store_drops_function`), a
+  temporary trace matched MIR's core output byte for byte over std under a
+  fresh cache (2,268 bodies) and the ownership corpus with every 10th
+  `assets/ok` fixture (W3.10). Nothing calls it in production until R3275
+  moves the import above ownership; the `elaborate-drops` goldens run it
+  as `<case>::dialect_drops` (`tests/mir_passes/README.md`), MIR running the
+  steps after it (`analysis::finish_drop_elaboration`).
 
 The rules the two copies share are in `mojito-mir`: the move lattice
 (`Own`, `Key`, `Node`, `place_path`, `place_display`) is
@@ -8675,8 +8701,9 @@ is `getValueRefsForAccess` over owned steps, and a `ValueDeath` names a
 part by its typed steps, which MIR's `Death` turns into a `DropPlace`. The
 dialects' `check_lifetimes/values.rs` (`DropValues`) reads the same layout
 off a `kgen.generator`'s ops, keyed by values, beside the dialects'
-`RegisterEnds` (`check_lifetimes/register_ends.rs`); nothing runs either
-until drop elaboration moves to the dialects (R3273).
+`RegisterEnds` (`check_lifetimes/register_ends.rs`), which the dialects'
+destructor insertion (`check_lifetimes/destructors.rs`) reads; nothing
+runs it in production until R3275.
 
 A store into a field of a root the walk does not lay out still destroys the
 value it replaces at the store, through a pass ahead of the walk

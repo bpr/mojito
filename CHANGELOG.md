@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Drop elaboration's destructor insertion, upstream's
+  `DestructorInsertion`, has a port to the dialects
+  (`LifetimeCheck::insert_destructors`) that places each `mojito.destroy`
+  and `mojito.drop_reg` where MIR's places its drop, byte for byte over
+  std and the ownership corpus. The store drops before it and the steps
+  after it stay on MIR, and nothing runs the port in production until
+  the import moves above ownership (R3273). The `elaborate-drops` goldens
+  were respelled to import, as production bodies do, and run through it.
 - Drop elaboration's register-loan facts, the loan generations reaching
   each op and the roots each op's operands retain, load, define, and end,
   have a port to the dialects (`check_lifetimes::register_loans`) that

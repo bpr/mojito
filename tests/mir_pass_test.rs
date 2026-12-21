@@ -8,7 +8,10 @@
 //! Each `lower-lit` case that expects output also runs as
 //! `<case>::dialect_ops`: its op phase on the dialects, its type phase on
 //! MIR, and the same `<case>.expected`; and as `<case>::dialect_lit`: the
-//! whole pass on the dialects.
+//! whole pass on the dialects. Each `elaborate-drops` case that expects
+//! output also runs as `<case>::dialect_drops`: its destructor insertion
+//! on the dialects, the steps after it on MIR, and the same
+//! `<case>.expected`, except the cases `UNIMPORTED_DROP_CASES` lists.
 //!
 //! Only the passes that run on MIR are here: drop elaboration and
 //! `lower-lit`. Every pass after `lower-lit` runs on the dialects, and its
@@ -24,6 +27,22 @@ use mojito::dialect::pliron::operation::verify_operation;
 use mojito::dialect::pliron::printable::Printable;
 use mojito::mir::text::disassemble_functions;
 use std::path::{Path, PathBuf};
+
+/// The `elaborate-drops` cases whose `dialect_drops` trial is ignored: each
+/// passes a memory-only value, a `Noisy` or an undeclared `Error`, by value
+/// to a callee no declaration declares, which the parametric import refuses
+/// and which, declared, the verifier refuses as received by address
+/// (R3377).
+const UNIMPORTED_DROP_CASES: &[&str] = &[
+    "dead_copy_and_dying_slot_copy",
+    "register_borrowed_dies_after_read",
+    "register_borrowed_pack_element",
+    "register_if_arm_entry",
+    "register_keyword_collector_consumed",
+    "register_raising_result_after_edge",
+    "register_shared_death_order",
+    "register_stored_or_returned_not_dropped",
+];
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mir_passes");
@@ -48,6 +67,16 @@ fn main() {
                 format!("mir_pass::{pass}::{stem}::dialect_lit"),
                 move || run_dialect_lit_case(&lit),
             ));
+        }
+        if pass == "elaborate-drops" && !path.with_extension("error").exists() {
+            let drops = path.clone();
+            trials.push(
+                Trial::test(
+                    format!("mir_pass::{pass}::{stem}::dialect_drops"),
+                    move || run_dialect_drops_case(&drops),
+                )
+                .with_ignored_flag(UNIMPORTED_DROP_CASES.contains(&stem.as_str())),
+            );
         }
         trials.push(Trial::test(
             format!("mir_pass::{pass}::{stem}"),
@@ -211,6 +240,91 @@ fn run_dialect_lit_case(path: &Path) -> Result<(), Failed> {
     if printed != expected {
         return Err(Failed::from(format!(
             "`lower-lit` on the dialects prints\n{printed}\nwhere MIR's prints\n{expected}"
+        )));
+    }
+    Ok(())
+}
+
+/// The `elaborate-drops` case at `path` with its destructor insertion run
+/// on the dialects
+/// (`dialect::transforms::check_lifetimes::LifetimeCheck::insert_destructors`)
+/// and the rest of the pass on MIR: each body, its store drops placed on
+/// MIR (`analysis::elaborate_store_drops_function`), imported keeping its
+/// slots, gets its deaths, is exported, and goes through the steps after
+/// the insertion (`analysis::finish_drop_elaboration`). The module
+/// initializer gets no deaths and is MIR's. The printed `functions:`
+/// section must be `<case>.expected`.
+fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
+    use mojito::dialect::transforms::check_lifetimes::{LifetimeCheck, MODULE_INITIALIZER};
+    let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
+    let label = format!(
+        "elaborate-drops/{}",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let pass = pass_named("elaborate-drops").ok_or("`elaborate-drops` is not registered")?;
+    let elaborated = opt(&input, &label, &[pass]).map_err(|error| error.to_string())?;
+    let mut program = opt(&input, &label, &[]).map_err(|error| error.to_string())?;
+    let declarations = program.declarations.clone();
+    for (name, function) in &mut program.functions {
+        if name != MODULE_INITIALIZER {
+            *function = mojito::analysis::elaborate_store_drops_function(
+                name,
+                std::mem::take(function),
+                &declarations,
+            );
+        }
+    }
+    let mut ctx = Context::new();
+    let shown = |ctx: &Context, error: dialect::pliron::result::Error| {
+        format!("{}: {}", error.disp(ctx), error.err)
+    };
+    dialect::register(&mut ctx).map_err(|error| shown(&ctx, error))?;
+    let module = dialect::import::import_parametric_program(&mut ctx, &program, &|_| None)
+        .map_err(|error| shown(&ctx, error))?;
+    let check = LifetimeCheck::new(&declarations);
+    let masks: Vec<(String, Vec<bool>)> = program
+        .functions
+        .iter()
+        .map(|(name, _)| (name.clone(), declarations.signature(name).ref_mask()))
+        .collect();
+    let callees = mojito::mir::loan_lattice::CalleeRefParams::of(&declarations, &masks);
+    let generators = dialect::transforms::lower_lit_types::module_functions(&ctx, module);
+    for generator in generators {
+        check
+            .insert_destructors(&mut ctx, generator, &callees)
+            .map_err(|error| shown(&ctx, error))?;
+    }
+    verify_operation(module.get_operation(), &ctx).map_err(|error| shown(&ctx, error))?;
+    let exported = dialect::export::export_program(
+        &ctx,
+        &dialect::types::ExportContext::default(),
+        module,
+        &|_| None,
+    )
+    .map_err(|error| shown(&ctx, error))?;
+    let mut finished = elaborated;
+    for (name, function) in exported.functions {
+        if name == MODULE_INITIALIZER {
+            continue;
+        }
+        let finish = mojito::analysis::finish_drop_elaboration(&name, function, &declarations);
+        let slot = finished
+            .functions
+            .iter_mut()
+            .find(|(finished, _)| *finished == name)
+            .ok_or_else(|| format!("the export holds `{name}`, which the case does not"))?;
+        slot.1 = finish;
+    }
+    let findings = mojito::mir::verify::verify(&finished);
+    if !findings.is_empty() {
+        return Err(Failed::from(findings.join("\n")));
+    }
+    let printed = disassemble_functions(&finished).map_err(|error| error.to_string())?;
+    let expected = std::fs::read_to_string(path.with_extension("expected"))
+        .map_err(|error| format!("read the expected output: {error}"))?;
+    if printed != expected {
+        return Err(Failed::from(format!(
+            "the destructor insertion on the dialects prints\n{printed}\nwhere MIR's prints\n{expected}"
         )));
     }
     Ok(())

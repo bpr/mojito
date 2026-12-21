@@ -23,7 +23,9 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::value_set::{RootRules, StoredParts, ValueRef, ValueSet, holds_droppable};
+use mojito_mir::mir::value_set::{
+    DenseSet, Part, RootRules, StoredParts, ValueDeath, ValueRef, ValueSet, holds_droppable,
+};
 use mojito_types::types::Ty;
 
 use super::facts::{Body, VarId, through};
@@ -37,6 +39,8 @@ use crate::mojito::slot::{PlaceAttr, RefMakeOp, VarDeclareOp, referent};
 /// with the values and ops drop elaboration reads it by.
 pub struct DropValues {
     set: ValueSet,
+    /// The owned values, in root order.
+    registers: Vec<Value>,
     /// Each owned value's root.
     register_roots: HashMap<Value, VarId>,
     /// The parameters a whole write through their own reference
@@ -44,6 +48,9 @@ pub struct DropValues {
     rewritten: BTreeSet<VarId>,
     /// The handle each of those writes goes through, beside its parameter.
     write_handles: HashMap<Value, VarId>,
+    /// The first `mojito.ref_make` naming each rewritten parameter's whole
+    /// referent through itself, whose place its death destroys.
+    rewritten_places: HashMap<VarId, Ptr<Operation>>,
 }
 
 impl DropValues {
@@ -97,6 +104,36 @@ impl DropValues {
             .iter()
             .filter(move |(_, parameter)| **parameter == v)
             .map(|(handle, _)| *handle)
+    }
+
+    /// The deaths of `root` ([`ValueSet::deaths`]) whose bits in `dying`
+    /// die with `live` live after, whole only where `whole` admits it, each
+    /// with the value it destroys.
+    pub fn deaths(
+        &self,
+        root: VarId,
+        dying: &DenseSet,
+        live: &DenseSet,
+        whole: bool,
+        out: &mut Vec<Death>,
+    ) {
+        let mut deaths = Vec::new();
+        self.set.deaths(root, dying, live, whole, &mut deaths);
+        out.extend(deaths.into_iter().map(|value| {
+            Death {
+                root: value.root,
+                register: value
+                    .register
+                    .and_then(|index| self.registers.get(index).copied()),
+                value,
+            }
+        }));
+    }
+
+    /// The `mojito.ref_make` whose place a rewritten parameter `v`'s death
+    /// destroys: the first naming its whole referent through itself.
+    pub fn rewritten_place(&self, v: VarId) -> Option<Ptr<Operation>> {
+        self.rewritten_places.get(&v).copied()
     }
 
     /// The rewritten parameter the `lit.ref.store` `op` writes whole, as
@@ -162,6 +199,7 @@ impl DropValues {
         let mut anchors = vec![slots.params as u32; owned.len()];
         let mut seen = slots.params as u32;
         let mut handles: HashMap<Value, VarId> = HashMap::new();
+        let mut places: HashMap<VarId, Ptr<Operation>> = HashMap::new();
         for &op in &ordered {
             if let Some(declare) = Operation::get_op::<VarDeclareOp>(op, ctx) {
                 seen = seen.max(body.slot(declare.get_operand(ctx))? + 1);
@@ -192,6 +230,7 @@ impl DropValues {
                     && droppable(&place)?
                 {
                     handles.insert(make.get_result(ctx), root);
+                    places.entry(root).or_insert(op);
                 }
             }
             for value in op.deref(ctx).results().chain(region_arguments(ctx, op)) {
@@ -201,6 +240,7 @@ impl DropValues {
             }
         }
         handles.retain(|handle, _| only_written_through(ctx, *handle));
+        places.retain(|root, _| handles.values().any(|written| written == root));
         let set = ValueSet::new(slots.names.len(), parts, owned.len(), anchors, declarations);
         let register_roots = ends
             .owned_values()
@@ -210,10 +250,45 @@ impl DropValues {
             .collect();
         Ok(Self {
             set,
+            registers: ends.owned_values().to_vec(),
             register_roots,
             rewritten: handles.values().copied().collect(),
             write_handles: handles,
+            rewritten_places: places,
         })
+    }
+}
+
+/// One destruction drop elaboration places ([`ValueDeath`]), with the
+/// value it destroys: a slot whole, an owned part of one, a rewritten
+/// parameter's whole referent, or an owned value.
+#[derive(Clone, Debug)]
+pub struct Death {
+    pub root: VarId,
+    value: ValueDeath,
+    /// The owned value, when the root is one's.
+    register: Option<Value>,
+}
+
+impl Death {
+    /// Its bits.
+    pub fn bits(&self) -> std::ops::Range<u32> {
+        self.value.bits()
+    }
+
+    /// The owned part it destroys, when it is one.
+    pub const fn part(&self) -> Option<&Part> {
+        self.value.part.as_ref()
+    }
+
+    /// The owned value it destroys, when it is one.
+    pub const fn register(&self) -> Option<Value> {
+        self.register
+    }
+
+    /// The sort key of drop order ([`ValueDeath::order`]).
+    pub fn order(&self, receiver: Option<VarId>) -> (bool, std::cmp::Reverse<(u32, u32)>, u32) {
+        self.value.order(receiver)
     }
 }
 

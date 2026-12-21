@@ -28,6 +28,25 @@ Each such case also runs as `mir_pass::lower-lit::<case>::dialect_lit`:
 both phases run on the dialects (`dialect::transforms::lower_lit`), and
 the exported body must print the same `<case>.expected`.
 
+## Destructor insertion on the dialects
+
+Each `elaborate-drops` case with a `<case>.expected` also runs as
+`mir_pass::elaborate-drops::<case>::dialect_drops`: each body gets its
+store drops on MIR (`analysis::elaborate_store_drops_function`), is
+imported keeping its slots, gets its deaths from the dialects' copy of
+destructor insertion
+(`dialect::transforms::check_lifetimes::LifetimeCheck::insert_destructors`),
+is exported, and goes through the steps after the insertion on MIR
+(`analysis::finish_drop_elaboration`); the printed `functions:` section
+must be the same `<case>.expected`. The import needs each callee
+declared, each register a body counts named, and each memory-only operand
+of a borrowing callee passed by address, as production bodies have them,
+so a case spells an `Int` operator as a call of a declared function
+(`int_add`) and declares each overload of `print` it calls (`print1`,
+`print2`). The cases `UNIMPORTED_DROP_CASES` lists still pass a
+memory-only value by value to an undeclared callee, and their
+`dialect_drops` trials are ignored (R3377).
+
 ## Error cases
 
 A case with a `<case>.error` file beside it expects failure, after
@@ -64,7 +83,9 @@ path.
 3. Make it canonical: `mojito opt case.pre.mir > <pass>/<case>.mir`.
 4. Bless the expectation:
    `UPDATE_EXPECT=1 cargo nextest run --test mir_pass_test`, then read the
-   new `<case>.expected` and check it shows what the case is about.
+   new `<case>.expected` and check it shows what the case is about. An
+   `elaborate-drops` or `lower-lit` case must also pass its dialect
+   trials, so it holds only forms the parametric import takes.
 
 `mojito opt --pass NAME [--pass NAME]… FILE` prints the whole artifact after
 the passes, for inspecting a case by hand.
