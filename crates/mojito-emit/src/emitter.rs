@@ -26,8 +26,8 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_checked::checked::{
-    CheckedProgram, CheckedRaiseRoute, CheckedSignature, CheckedStmtId, CheckedStmtOp,
-    CheckedTables,
+    CheckedNodeId, CheckedProgram, CheckedRaiseRoute, CheckedSignature, CheckedStmtId,
+    CheckedStmtOp, CheckedTables,
 };
 use mojito_checked::declarations::{Declarations, Signature as BodySignature};
 use mojito_checked::package::ProgramOverloads;
@@ -330,6 +330,14 @@ pub struct Emitter<'a> {
     /// The values each exit forwards the returned result into, in the
     /// order the walk reaches them, which are numbered after the body's.
     pub pending_exits: Vec<Value>,
+    /// The values a copy construction reads its source through, in the
+    /// order the walk reaches them, numbered after the exits', as
+    /// `name_constructors` numbers them after the lowering.
+    pub pending_reads: Vec<Value>,
+    /// The calls whose interior invalidations are made, by node.
+    pub called: HashSet<CheckedNodeId>,
+    /// The locations of the calls whose interior invalidations are made.
+    pub call_sites: HashSet<SourceSpan>,
     next_reg: u32,
     /// The location of the construct being emitted, which an op without a
     /// result takes.
@@ -502,6 +510,31 @@ impl Emitter<'_> {
         if results > 0 {
             self.pending_exits.push(op.deref(ctx).get_result(0));
         }
+        op.insert_at_back(self.block, ctx);
+    }
+
+    /// Append `op`, whose one result is numbered after the body's values
+    /// and the exits' ([`Self::pending_reads`]) and has no span, at the
+    /// construct's location.
+    pub fn define_pending(&mut self, ctx: &Context, op: Ptr<Operation>) {
+        let location = arguments_location(ctx, self.locate, &[None]);
+        op.deref_mut(ctx).set_loc(location);
+        let own = self.loc.clone().map(MirLoc::from);
+        locate_op(ctx, self.locate, op, own.as_ref());
+        self.pending_reads.push(op.deref(ctx).get_result(0));
+        op.insert_at_back(self.block, ctx);
+    }
+
+    /// Append `op`, whose one result is register `reg` with no span, at
+    /// the construct's location.
+    pub fn define_unspanned(&mut self, ctx: &Context, op: Ptr<Operation>, reg: u32) {
+        let location = arguments_location(ctx, self.locate, &[None]);
+        op.deref_mut(ctx).set_loc(location);
+        let result = op.deref(ctx).get_result(0);
+        result.set_name(ctx, Some(register_name(reg)));
+        self.value_regs.insert(result, reg);
+        let own = self.loc.clone().map(MirLoc::from);
+        locate_op(ctx, self.locate, op, own.as_ref());
         op.insert_at_back(self.block, ctx);
     }
 
@@ -863,12 +896,18 @@ impl Frame {
                     .filter(|result| !result.in_memory)
                     .map(|result| (result.slot, result.ty.clone())),
                 pending_exits: Vec::new(),
+                pending_reads: Vec::new(),
+                called: HashSet::new(),
+                call_sites: HashSet::new(),
                 next_reg: 0,
                 loc: None,
                 block,
             };
             emitter.region(ctx, &cfg.root)?;
-            for value in std::mem::take(&mut emitter.pending_exits) {
+            let pending = std::mem::take(&mut emitter.pending_exits)
+                .into_iter()
+                .chain(std::mem::take(&mut emitter.pending_reads));
+            for value in pending {
                 value.set_name(ctx, Some(register_name(emitter.next_reg)));
                 emitter.next_reg += 1;
             }

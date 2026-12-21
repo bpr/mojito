@@ -10,7 +10,9 @@
 //! of a `ref` binding carries; member reads and their copies, functions
 //! read as values, and parameters read through a value; and literals,
 //! parameter constants, literal materializations, built-in operators,
-//! `and`/`or`, scalar truthiness tests, and conditional expressions.
+//! `and`/`or`, scalar truthiness tests, and conditional expressions; and
+//! direct calls, their operands and error regions, `copy=` constructions,
+//! and `external_call`s.
 
 use std::path::Path;
 
@@ -733,6 +735,133 @@ def main():
     _ = call_value()
 ";
 
+/// Direct calls: operands read in place at the call's setup, materialized
+/// literals, a temporary in its call-result slot read by address, a
+/// forwarded transfer, results bound, discarded, returned, and stored into
+/// a field, and a `mut` parameter passed on.
+const CALLS: &str = "\
+@fieldwise_init
+struct P(Copyable):
+    var a: Bool
+
+struct Shelf(Movable):
+    var items: List[Int]
+
+    def __init__(out self):
+        self.items = List[Int]()
+
+def gi(a: Int, b: Int) -> Int:
+    return a
+
+def mk(c: Bool) -> P:
+    return P(c)
+
+def rd(p: P) -> Bool:
+    return True
+
+def own(var s: String):
+    pass
+
+def bump(mut x: Int):
+    x += 1
+
+def ints(x: Int):
+    var y = gi(x, 3)
+    _ = y
+
+def nested(c: Bool):
+    var b = rd(mk(c))
+    _ = b
+
+def tr(var s: String):
+    own(s^)
+
+def stmt(c: Bool):
+    _ = mk(c)
+    rd(mk(c))
+
+def ret(c: Bool) -> P:
+    return mk(c)
+
+def bump_twice(mut x: Int):
+    bump(x)
+    bump(x)
+
+def main():
+    ints(1)
+    nested(True)
+    tr(String(\"a\"))
+    stmt(True)
+    _ = ret(True)
+    var n = 1
+    bump_twice(n)
+    _ = Shelf()
+";
+
+/// Raising calls and their error regions, a constant held in its
+/// call-result slot, and a `mut` argument.
+const RAISES: &str = "\
+def g(a: Bool, b: Bool) -> Bool:
+    return a
+
+def h(a: Bool) raises -> Bool:
+    if a:
+        raise Error(\"x\")
+    return a
+
+def k(mut a: Bool):
+    a = True
+
+def main() raises:
+    var c = g(True, False)
+    g(c, c)
+    var d = h(c)
+    k(c)
+    _ = d
+";
+
+/// `copy=` constructions: a struct's fieldwise copy, and the call of the
+/// copy initializer a generic struct declares.
+const COPIES: &str = "\
+struct W(Copyable):
+    var x: Int
+
+    def __init__(out self, x: Int):
+        self.x = x
+
+@fieldwise_init
+struct P(Copyable):
+    var a: Bool
+
+struct Box[T: ImplicitlyCopyable & Deinitable](ImplicitlyCopyable):
+    var v: Self.T
+
+    def __init__(out self, v: Self.T):
+        self.v = v
+
+def make(c: Bool) -> P:
+    return P(c)
+
+def main():
+    var w = W(1)
+    var v = w.copy()
+    var p = make(True)
+    var b = Box[Int](1)
+    var c = b.copy()
+    _ = v.x
+";
+
+/// An `external_call`.
+const EXTERNAL_CALLS: &str = "\
+from std.ffi import external_call, c_int
+
+def ext():
+    _ = external_call[\"close\", c_int](c_int(-1))
+
+def main():
+    ext()
+";
+
 /// Parameters read through a value: a string literal's `value`, a SIMD
 /// value's known and symbolic `dtype`.
 const PARAMETER_READS: &str = "\
@@ -796,6 +925,7 @@ fn emits_initializer_frames() {
             "G.__init__",
             "R.__init__$ov$",
             "R.__init__$ov$Bool",
+            "R.__init__$ov$Bool$Bool",
         ],
     );
 }
@@ -945,8 +1075,46 @@ fn emits_parameter_reads() {
 }
 
 #[test]
+fn emits_direct_calls() {
+    emits_as_lowered(
+        CALLS,
+        &[
+            "gi",
+            "mk",
+            "ints",
+            "nested",
+            "tr",
+            "stmt",
+            "ret",
+            "bump_twice",
+            "Shelf.__init__",
+        ],
+    );
+    emits_as_lowered(STATEMENTS, &["main"]);
+}
+
+#[test]
+fn emits_raising_calls() {
+    emits_as_lowered(RAISES, &["g", "h", "k", "main"]);
+}
+
+#[test]
+fn emits_copy_constructions() {
+    emits_as_lowered(COPIES, &["W.copy", "P.copy", "Box.copy", "make"]);
+}
+
+#[test]
+fn emits_external_calls() {
+    emits_as_lowered(EXTERNAL_CALLS, &["ext"]);
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
-    refuses(STATEMENTS, "main", "hir.eval");
+    refuses(
+        "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
+        "bare",
+        "eval.Identifier",
+    );
     refuses(
         "def f() -> Int:\n    return -1\n\ndef main():\n    _ = f()\n",
         "f",
@@ -969,8 +1137,7 @@ fn refuses_what_it_does_not_build() {
         "truthy.bool_call",
     );
     refuses(MEMBERS, "U.name", "expr.MethodCall");
-    refuses(MEMBERS, "R.__init__$ov$Bool$Bool", "expr.Call");
-    refuses(CALLABLES, "call_value", "expr.Call");
+    refuses(CALLABLES, "call_value", "call.indirect");
     refuses(
         "struct S(Copyable):\n    var v: Int\n\n    def __init__(out self, v: Int):\n        self.v = v\n\n\
          \x20   def __getitem__(self, i: Int) -> Int:\n        return self.v\n\n\
@@ -980,11 +1147,39 @@ fn refuses_what_it_does_not_build() {
         "access.accessor_call",
     );
     refuses(
-        "from std.ffi import c_int, external_call\n\n\
-         def cl() -> c_int:\n    return external_call[\"close\", c_int](c_int(-1))\n\n\
-         def main():\n    _ = cl()\n",
-        "cl",
-        "expr.Mlir.external_call",
+        "def f(a: Int, b: Int = 2) -> Int:\n    return a\n\n\
+         def kw() -> Int:\n    return f(1, b=3)\n\n\
+         def omitted() -> Int:\n    return f(1)\n\n\
+         def main():\n    _ = kw()\n    _ = omitted()\n",
+        "kw",
+        "call.keywords",
+    );
+    refuses(
+        "def f(a: Int, b: Int = 2) -> Int:\n    return a\n\n\
+         def omitted() -> Int:\n    return f(1)\n\n\
+         def main():\n    _ = omitted()\n",
+        "omitted",
+        "call.omitted",
+    );
+    refuses(
+        "def p():\n    print(1)\n\ndef main():\n    p()\n",
+        "p",
+        "call.variadic",
+    );
+    refuses(
+        "@fieldwise_init\nstruct MyErr(Writable):\n    var code: Int\n\n\
+         \x20   def write_to(self, mut w: Some[Writer]):\n        w.write(\"e\")\n\n\
+         def bad() raises MyErr:\n    raise MyErr(1)\n\n\
+         def conv() raises:\n    bad()\n\n\
+         def main() raises:\n    conv()\n",
+        "conv",
+        "call.raise_conversion",
+    );
+    refuses(
+        "def implicit_construct():\n    var s: String = \"a\"\n    _ = s\n\n\
+         def main():\n    implicit_construct()\n",
+        "implicit_construct",
+        "expr.implicit.Construct",
     );
 }
 

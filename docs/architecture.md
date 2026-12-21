@@ -78,8 +78,10 @@ builds the frame of every lowering unit the program spells (a top-level
 `def`, a struct's method or initializer, a trait default, and the
 wrapper of one a struct inherits, with its receiver and its named
 result) and of the module initializer, the statements and structured
-control flow, and two leaf expressions, and
-refuses every other construct by a stable label. Until the stage's last
+control flow, places, leaf expressions, operators, and direct calls
+(their operands, call-result slots, and error regions, `copy=`
+constructions, and `external_call`s), and refuses every other construct
+by a stable label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
 the emitter shadows it, checked by `tests/emit_test.rs` and the heavy
 sweep `tests/heavy/emit.rs`, each emitted body exporting to the MIR

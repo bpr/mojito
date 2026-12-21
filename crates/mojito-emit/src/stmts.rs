@@ -21,9 +21,9 @@ use pliron::value::Value;
 
 use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
-    AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, ComptimeIteration, ComptimeSequence, ImplicitOp, InteriorInvalidation,
-    MlirOpKind,
+    AddressOp, CheckedExpr, CheckedNodeId, CheckedOp, CheckedRaiseRoute, CheckedStmt,
+    CheckedStmtId, CheckedStmtOp, ComptimeIteration, ComptimeSequence, ImplicitOp,
+    InteriorInvalidation, MlirOpKind,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
@@ -56,10 +56,10 @@ use mojito_ir::{Const, LoopLabel, MirLoan, MirPlace, TryLabel, UseMode, mir_plac
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::{Ty, TyKind, named_origins};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
-use crate::exprs::{Uses, callable_value};
+use crate::exprs::{Uses, callable_value, op_label};
 
 impl Emitter<'_> {
     /// The ops of `region`'s block into the block being built: each
@@ -146,6 +146,11 @@ impl Emitter<'_> {
                 op: MlirOpKind::ParamMember { .. } | MlirOpKind::DtypeConstant { .. },
                 ..
             } => Ok(Vec::new()),
+            CheckedOp::Call { .. }
+            | CheckedOp::Mlir {
+                op: MlirOpKind::ExternalCall { .. },
+                ..
+            } => self.call_loans(used, node),
             CheckedOp::Identifier(..) => {
                 let slot = self.local_slot(node)?;
                 let through =
@@ -168,6 +173,102 @@ impl Emitter<'_> {
             },
             _ => self.refuse("bind.aggregate_borrow"),
         }
+    }
+
+    /// The loans the result of call `node`, which `expression` evaluates,
+    /// carries, as the lowering's `aggregate_borrows` finds a call's: none
+    /// when its type carries no reference, else those its arguments carry.
+    /// A result whose type names an origin, a view, and an origin-bearing
+    /// pointer are refused.
+    pub fn call_loans(
+        &mut self,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+    ) -> Result<Vec<MirLoan>, EmitError> {
+        let Some(ty) = node.ty.as_ref() else {
+            return self.refuse("expr.untyped");
+        };
+        if !named_origins(ty).is_empty()
+            || node
+                .op
+                .callee()
+                .is_some_and(|callee| callee.view_result.is_some())
+            || ty.pointer_lit_ref().is_some()
+        {
+            return self.refuse("bind.call_loans");
+        }
+        if !carries_references(ty) {
+            return Ok(Vec::new());
+        }
+        let arguments: Vec<CheckedNodeId> = match &node.op {
+            CheckedOp::Call { args, kwargs, .. } => args
+                .iter()
+                .copied()
+                .chain(kwargs.iter().map(|keyword| keyword.value))
+                .collect(),
+            CheckedOp::Mlir { operands, .. } => operands.clone(),
+            _ => Vec::new(),
+        };
+        let mut loans = Vec::new();
+        for argument in arguments {
+            if let Some(argument) = expression
+                .children
+                .iter()
+                .find(|child| child.node == argument)
+            {
+                loans.extend(self.aggregate_borrows(argument)?);
+            }
+        }
+        Ok(loans)
+    }
+
+    /// The `mojito.interiors_invalidate` of each of `invalidations`, at
+    /// `site`, as the lowering's `emit_interior_invalidation_facts` makes
+    /// them: each base's owner mapped to its slot, else to `fallback`,
+    /// which the owner then names; a base no slot holds has no live
+    /// generation here, and is skipped.
+    pub fn invalidate(
+        &mut self,
+        ctx: &mut Context,
+        invalidations: &[InteriorInvalidation],
+        site: &SourceSpan,
+        fallback: Option<VarId>,
+    ) -> Result<(), EmitError> {
+        for invalidation in invalidations {
+            let Some(root) = self
+                .owner_slots
+                .get(&invalidation.base.root)
+                .copied()
+                .or(fallback)
+            else {
+                continue;
+            };
+            self.owner_slots
+                .entry(invalidation.base.root)
+                .or_insert(root);
+            let except = invalidation
+                .except
+                .and_then(|owner| self.owner_slots.get(&owner).copied())
+                .map(|slot| self.slot(slot))
+                .transpose()?;
+            let path = invalidation
+                .base
+                .path
+                .iter()
+                .map(|segment| PayloadSeg::import(ctx, segment))
+                .collect::<pliron::result::Result<Vec<_>>>()
+                .map_err(|error| self.failed(&error))?;
+            let attr = InvalidateAttr {
+                path,
+                include_base_generation: invalidation.include_base_generation,
+            };
+            let marker = self.fresh(site, Some(root));
+            let ty = import_type(ctx, &Ty::none()).map_err(|error| self.failed(&error))?;
+            let root = self.slot(root)?;
+            let op = InteriorsInvalidateOp::new(ctx, root, except, attr, ty).get_operation();
+            self.define(ctx, op, &[marker]);
+        }
+        Ok(())
     }
 
     /// The exit returning `value`, as the lowering's
@@ -392,7 +493,7 @@ impl Emitter<'_> {
                     let var = self.kept_alive_slot(kept)?;
                     self.keep_alive(ctx, var)
                 }
-                None => self.refuse("hir.eval"),
+                None => self.eval(ctx, expression),
             },
             HirInstr::Bind {
                 dest,
@@ -833,7 +934,7 @@ impl Emitter<'_> {
         };
         let location = stored.location();
         let src = self.value(ctx, value)?;
-        let mut src = self.call_result_operand(ctx, src, &location)?;
+        let mut src = self.call_result_operand(ctx, value, src)?;
         if let Some(ty) = &core.ty {
             src = self.materialize_at(ctx, src, ty, &location)?;
         }
@@ -846,6 +947,36 @@ impl Emitter<'_> {
         let (reference, attr, steps) = self.place_operand(ctx, &place)?;
         let op = RefStoreOp::new(ctx, src, reference, Some(Access::Place(attr))).get_operation();
         self.define_after_steps(ctx, steps, op, &[]);
+        Ok(())
+    }
+
+    /// Evaluate the call `expression` for its effects, as the lowering's
+    /// `discard_result` does: its value held in its call-result slot when
+    /// its call returns it through memory ([`Self::result_storage`]). A
+    /// reference result, and any other expression, are refused.
+    fn eval(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
+        let Some(node) = self.tables.expression(expression.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if !matches!(
+            node.op,
+            CheckedOp::Call { .. }
+                | CheckedOp::Mlir {
+                    op: MlirOpKind::ExternalCall { .. },
+                    ..
+                }
+        ) {
+            return self.refuse(&format!("eval.{}", op_label(&node.op)));
+        }
+        if node
+            .op
+            .selected_call()
+            .is_some_and(|contract| contract.reference_result.is_some())
+        {
+            return self.refuse("eval.reference_result");
+        }
+        let value = self.value(ctx, expression)?;
+        self.result_storage(ctx, expression, value)?;
         Ok(())
     }
 
@@ -938,6 +1069,7 @@ impl Emitter<'_> {
         }
         let loans = self.aggregate_borrows(expression)?;
         let slot = self.slot(dest)?;
+        let in_place = binding_ty.is_some() && self.produced_in_place(ctx, value);
         let binding_ty = binding_ty
             .map(|ty| import_type(ctx, ty).map(OptionalType::Some))
             .transpose()
@@ -945,7 +1077,7 @@ impl Emitter<'_> {
             .unwrap_or(OptionalType::Absent);
         let access = Access::Store(VarStoreAttr {
             binding_ty,
-            in_place: false,
+            in_place,
         });
         let op = RefStoreOp::new(ctx, value, slot, Some(access)).get_operation();
         self.define(ctx, op, &[]);
@@ -954,55 +1086,6 @@ impl Emitter<'_> {
         } else {
             self.establish_loans(ctx, dest, &loans, &location)?;
             self.aggregate_loans.insert(dest, loans);
-        }
-        Ok(())
-    }
-
-    /// The `mojito.interiors_invalidate` of each of `invalidations`, at
-    /// `site`, as the lowering's `emit_interior_invalidation_facts` makes
-    /// them: each base's owner mapped to its slot, else to `fallback`,
-    /// which the owner then names; a base no slot holds has no live
-    /// generation here, and is skipped.
-    fn invalidate(
-        &mut self,
-        ctx: &mut Context,
-        invalidations: &[InteriorInvalidation],
-        site: &SourceSpan,
-        fallback: Option<VarId>,
-    ) -> Result<(), EmitError> {
-        for invalidation in invalidations {
-            let Some(root) = self
-                .owner_slots
-                .get(&invalidation.base.root)
-                .copied()
-                .or(fallback)
-            else {
-                continue;
-            };
-            self.owner_slots
-                .entry(invalidation.base.root)
-                .or_insert(root);
-            let except = invalidation
-                .except
-                .and_then(|owner| self.owner_slots.get(&owner).copied())
-                .map(|slot| self.slot(slot))
-                .transpose()?;
-            let path = invalidation
-                .base
-                .path
-                .iter()
-                .map(|segment| PayloadSeg::import(ctx, segment))
-                .collect::<pliron::result::Result<Vec<_>>>()
-                .map_err(|error| self.failed(&error))?;
-            let attr = InvalidateAttr {
-                path,
-                include_base_generation: invalidation.include_base_generation,
-            };
-            let marker = self.fresh(site, Some(root));
-            let ty = import_type(ctx, &Ty::none()).map_err(|error| self.failed(&error))?;
-            let root = self.slot(root)?;
-            let op = InteriorsInvalidateOp::new(ctx, root, except, attr, ty).get_operation();
-            self.define(ctx, op, &[marker]);
         }
         Ok(())
     }
@@ -1127,11 +1210,7 @@ impl Emitter<'_> {
     /// raised to the nearest error slot outside the `try`.
     fn reraising_handler(&mut self, ctx: &mut Context, error: VarId) -> Result<(), EmitError> {
         let ty = self.slot_tys.get(&error).cloned().unwrap_or_else(Ty::error);
-        let span = self.first_stores.get(&error).map_or_else(
-            || (SourceSpan::new(None, DUMMY_SPAN), None),
-            |(span, _)| (span.clone(), Some(error)),
-        );
-        let caught = (self.fresh(&span.0, span.1).0, span);
+        let span = self.first_stores.get(&error).map(|(span, _)| span.clone());
         let constructor = use_constructor_member(UseMode::Move)
             .and_then(|member| self.declarations.struct_member(&ty, member));
         let access = Access::Use(VarUseAttr {
@@ -1141,7 +1220,13 @@ impl Emitter<'_> {
         let slot = self.slot(error)?;
         let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let op = LoadConsumeOp::new(ctx, slot, access, handle).get_operation();
-        self.define(ctx, op, &[caught]);
+        if let Some(span) = span {
+            let caught = self.fresh(&span, Some(error));
+            self.define(ctx, op, &[caught]);
+        } else {
+            let reg = self.fresh(&SourceSpan::new(None, DUMMY_SPAN), None).0;
+            self.define_unspanned(ctx, op, reg);
+        }
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, ty.clone());
         let exit = self.raise_exit(ctx, value, Some(&ty))?;

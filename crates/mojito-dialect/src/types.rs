@@ -305,7 +305,7 @@ impl PayloadAddressSpace {
 }
 
 /// Save each argument in `ctx`, children first.
-pub(crate) fn import_ty_args(ctx: &Context, args: &[TyArg]) -> Result<Vec<PayloadTyArg>> {
+pub fn import_ty_args(ctx: &Context, args: &[TyArg]) -> Result<Vec<PayloadTyArg>> {
     args.iter()
         .map(|arg| {
             Ok(match arg {

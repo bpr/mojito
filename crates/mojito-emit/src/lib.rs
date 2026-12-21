@@ -27,13 +27,19 @@
 //! value, a transfer out of a reference parameter or a field, and a
 //! reference result; and the operators ([`operators`]): built-in
 //! prefix and infix operators, `and` and `or` of a `Bool` result, a
-//! scalar's truthiness test, and conditional expressions. Each value is
+//! scalar's truthiness test, and conditional expressions; and the calls
+//! ([`calls`]): a direct call of the function the check selected, its
+//! operands as the parameters they bind take them, its result held in a
+//! call-result slot when it returns through memory, and its error region
+//! when it raises, an expression statement's call, a `copy=`
+//! construction, and an `external_call`. Each value is
 //! typed where it is built. Every other construct is refused by a stable
 //! label ([`EmitError::Refused`]), and no production pipeline reads its
 //! ops yet: the MIR lowering stays the program's, imported, and the
 //! emitter's ops are checked against the import's by exporting both
 //! (`tests/emit_test.rs`).
 
+mod calls;
 mod emitter;
 mod exprs;
 mod operators;

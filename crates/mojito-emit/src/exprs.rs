@@ -19,16 +19,16 @@
 //! forwarding it to an owned consumer, and one out of a reference
 //! parameter or a field, a `lit.load.consume` of its place; the value a
 //! `return` of a body returning a reference returns, a `mojito.ref_make`
-//! of its place; and a constant a consumer takes as a call operand, held
-//! in its call-result slot when its type owns droppable storage. The
-//! operators, truthiness tests, and conditional expressions are
-//! [`crate::operators`]'. Any other implicit operation, and every other
-//! expression, is refused by its op.
+//! of its place; and a value a consumer takes, held in its call-result
+//! slot and forwarded out of it when it needs storage. The operators,
+//! truthiness tests, and conditional expressions are
+//! [`crate::operators`]', and the calls [`crate::calls`]'. Any other
+//! implicit operation, and every other expression, is refused by its op.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::value::{DefiningEntity, Value};
+use pliron::value::Value;
 
 use mojito_common::token::SourceSpan;
 
@@ -40,17 +40,15 @@ use mojito_dialect::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, import_constant,
 };
 use mojito_dialect::kgen::decl::import_declaration;
-use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
+use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
-use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
+use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::slots::CALL_RESULT_SLOT;
 use mojito_ir::{Const, MirLoan, MirPlace, UseMode, mir_place_handle_ty, place_holds_reference};
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::ct::{CtValue, MLIR_VALUE_FIELD};
@@ -342,46 +340,46 @@ impl Emitter<'_> {
         (!local && self.overloads.is_function(spelling)).then(|| spelling.to_string())
     }
 
-    /// `value`, a call operand at `location` taken by its consumer, as
-    /// the lowering's `result_storage` holds a constant: one whose type
-    /// owns droppable storage is stored into a call-result slot of its
-    /// own, `$call_result_tmp_r<N>`, and forwarded out of it, as upstream
-    /// materializes a memory-only parameter constant; any other value is
-    /// itself.
+    /// `value`, the value of `expression` its consumer takes, as the
+    /// lowering's `operand_c` takes it: held in its call-result slot when
+    /// it needs storage ([`Self::result_storage`]) and forwarded out of
+    /// it at the expression, as upstream's consumer takes its
+    /// `__call_result_tmp__`; any other value is itself.
     pub fn call_result_operand(
         &mut self,
         ctx: &mut Context,
+        expression: &HirExpr,
         value: Value,
-        location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let constant = match value.defining_entity() {
-            DefiningEntity::Op(op) => Operation::is_op::<ParamConstantOp>(op, ctx),
-            DefiningEntity::Block(_) => false,
-        };
-        let (Some(ty), Some(reg)) = (
-            self.value_tys
-                .get(&value)
-                .filter(|ty| constant && owns_droppable_storage(ty))
-                .cloned(),
-            self.value_regs.get(&value).copied(),
-        ) else {
+        let Some(slot) = self.result_storage(ctx, expression, value)? else {
             return Ok(value);
         };
-        let slot = self.typed_slot(ctx, &format!("{CALL_RESULT_SLOT}{reg}"), &ty)?;
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let reference = self.slot(slot)?;
-        let access = Access::Store(VarStoreAttr {
-            binding_ty: OptionalType::Some(handle),
-            in_place: false,
-        });
-        let op = RefStoreOp::new(ctx, value, reference, Some(access)).get_operation();
-        self.define(ctx, op, &[]);
+        let Some(location) = self
+            .tables
+            .expression(self.tables.held(expression.node))
+            .map(CheckedExpr::location)
+        else {
+            return self.refuse("expr.unchecked");
+        };
+        self.slot_forward(ctx, slot, &location)
+    }
+
+    /// The forward of slot `slot`'s value out of it at `location`, typed
+    /// as the slot.
+    pub fn slot_forward(
+        &mut self,
+        ctx: &mut Context,
+        slot: VarId,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
         let taken = self.fresh(location, Some(slot));
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let access = Access::Use(VarUseAttr {
             mode: PayloadUseMode::import(UseMode::Forward),
             constructor: optional_name(None),
         });
-        let op = LoadConsumeOp::new(ctx, reference, access, handle).get_operation();
+        let op = LoadConsumeOp::new(ctx, self.slot(slot)?, access, handle).get_operation();
         self.define(ctx, op, &[taken]);
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, ty);
@@ -404,6 +402,133 @@ impl Emitter<'_> {
             }
             _ => Ok(value),
         }
+    }
+
+    /// The `kgen.param_constant` of `constant`, node `node`'s value, as
+    /// the lowering's `constant_at` builds it: typed as the constant's
+    /// value ([`Const::value_ty`]), else as the node.
+    pub fn constant(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        constant: &Const,
+    ) -> Result<Value, EmitError> {
+        let typed = constant.value_ty(node.ty.clone());
+        self.constant_at(ctx, &node.location(), (typed, node.ty.as_ref()), constant)
+    }
+
+    /// The `kgen.param_constant` of `constant` at `location`, as the
+    /// lowering's `constant_at` builds it: typed `typed`, else `fallback`,
+    /// its value's type recorded only when `typed` is.
+    pub fn constant_at(
+        &mut self,
+        ctx: &mut Context,
+        location: &SourceSpan,
+        (typed, fallback): (Option<Ty>, Option<&Ty>),
+        constant: &Const,
+    ) -> Result<Value, EmitError> {
+        let Some(ty) = typed.clone().or_else(|| fallback.cloned()) else {
+            return self.refuse("expr.untyped");
+        };
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let attribute =
+            import_constant(ctx, constant, handle).map_err(|error| self.failed(&error))?;
+        let op = ParamConstantOp::new(ctx, attribute, handle).get_operation();
+        let result = self.fresh(location, None);
+        self.define(ctx, op, &[result]);
+        let value = op.deref(ctx).get_result(0);
+        if let Some(ty) = typed {
+            self.value_tys.insert(value, ty);
+        }
+        Ok(value)
+    }
+
+    /// Literal `value` materialized at `target`, at `location`, as the
+    /// lowering's `materialize_literal` builds it: at a `SIMD`, its
+    /// `!kgen.simd` storage's `mojito.literal_materialize` and the
+    /// `kgen.struct_create` of the target over it, as upstream's
+    /// `SIMD.__init__(IntLiteral)` converts at `Self._mlir_type`; at a
+    /// `!kgen.simd`, the conversion alone. Any other target is refused.
+    pub fn materialize(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: &Ty,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let converted = |this: &mut Self, ctx: &mut Context, ty: &Ty| {
+            let storage = this.fresh(location, None);
+            let handle = import_type(ctx, ty).map_err(|error| this.failed(&error))?;
+            Ok::<_, EmitError>((storage, handle))
+        };
+        if let Some(storage_ty) = simd_storage(target) {
+            let (storage, storage_handle) = converted(self, ctx, &storage_ty)?;
+            let created = self.fresh(location, None);
+            let op = LiteralMaterializeOp::new(ctx, value, storage_handle).get_operation();
+            self.define(ctx, op, &[storage]);
+            let field = op.deref(ctx).get_result(0);
+            self.value_tys.insert(field, storage_ty);
+            let handle = import_type(ctx, target).map_err(|error| self.failed(&error))?;
+            let op = StructCreateOp::new(ctx, vec![field], handle).get_operation();
+            self.define(ctx, op, &[created]);
+            let value = op.deref(ctx).get_result(0);
+            self.value_tys.insert(value, target.clone());
+            return Ok(value);
+        }
+        if storage_simd(target).is_none() {
+            return self.refuse("materialize.non_simd");
+        }
+        let (result, handle) = converted(self, ctx, target)?;
+        let op = LiteralMaterializeOp::new(ctx, value, handle).get_operation();
+        self.define(ctx, op, &[result]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, target.clone());
+        Ok(value)
+    }
+
+    /// The `lit.ref.load` of `place`, after its steps, typed `ty`, its
+    /// value at `location` originating in `origin`: the lowering's
+    /// `place.load`.
+    pub fn load_place(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        ty: &Ty,
+        (location, origin): (&SourceSpan, VarId),
+    ) -> Result<Value, EmitError> {
+        let loaded = self.fresh(location, Some(origin));
+        let (reference, attr, steps) = self.place_operand(ctx, place)?;
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let op = RefLoadOp::new(ctx, reference, Some(Access::Place(attr)), handle).get_operation();
+        self.define_after_steps(ctx, steps, op, &[loaded]);
+        Ok(op.deref(ctx).get_result(0))
+    }
+
+    /// The member a copy or a move of a `ty` runs, with its signature,
+    /// when its type names one.
+    pub fn constructor(
+        &self,
+        ctx: &Context,
+        ty: &Ty,
+        mode: UseMode,
+    ) -> Result<Option<FuncSymbolAttr>, EmitError> {
+        let Some(member) = use_constructor_member(mode)
+            .and_then(|member| self.declarations.struct_member(ty, member))
+        else {
+            return Ok(None);
+        };
+        let Some(declaration) = self.declarations.function(member) else {
+            return self.refuse("expr.undeclared_constructor");
+        };
+        let signature = import_declaration(ctx, declaration)
+            .map_err(|error| self.failed(&error))?
+            .0
+            .func_type_generator;
+        Ok(Some(FuncSymbolAttr {
+            symbol: member.to_string(),
+            arguments: Vec::new(),
+            signature,
+        }))
     }
 
     /// The value of implicit operation `op`, node `node`, over `operand`,
@@ -492,9 +617,11 @@ impl Emitter<'_> {
                 self.dtype_constant(ctx, node, dtype)
             }
             CheckedOp::Mlir {
-                op: MlirOpKind::ExternalCall { .. },
+                op: MlirOpKind::ExternalCall { symbol },
+                operands,
                 ..
-            } => self.refuse("expr.Mlir.external_call"),
+            } => self.external_call(ctx, expression, node, (symbol, operands)),
+            CheckedOp::Call { name, .. } => self.call(ctx, expression, node, name),
             CheckedOp::Transfer { verdict, .. } => match expression.children.first() {
                 Some(operand) => self.transfer(ctx, node, operand, *verdict, uses),
                 None => self.refuse("expr.Transfer"),
@@ -517,45 +644,6 @@ impl Emitter<'_> {
             },
             op => self.refuse(&format!("expr.{}", op_label(op))),
         }
-    }
-
-    /// The `kgen.param_constant` of `constant`, node `node`'s value, as
-    /// the lowering's `constant_at` builds it: typed as the constant's
-    /// value ([`Const::value_ty`]), else as the node.
-    fn constant(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedExpr,
-        constant: &Const,
-    ) -> Result<Value, EmitError> {
-        let typed = constant.value_ty(node.ty.clone());
-        self.constant_at(ctx, &node.location(), (typed, node.ty.as_ref()), constant)
-    }
-
-    /// The `kgen.param_constant` of `constant` at `location`, as the
-    /// lowering's `constant_at` builds it: typed `typed`, else `fallback`,
-    /// its value's type recorded only when `typed` is.
-    fn constant_at(
-        &mut self,
-        ctx: &mut Context,
-        location: &SourceSpan,
-        (typed, fallback): (Option<Ty>, Option<&Ty>),
-        constant: &Const,
-    ) -> Result<Value, EmitError> {
-        let Some(ty) = typed.clone().or_else(|| fallback.cloned()) else {
-            return self.refuse("expr.untyped");
-        };
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let attribute =
-            import_constant(ctx, constant, handle).map_err(|error| self.failed(&error))?;
-        let op = ParamConstantOp::new(ctx, attribute, handle).get_operation();
-        let result = self.fresh(location, None);
-        self.define(ctx, op, &[result]);
-        let value = op.deref(ctx).get_result(0);
-        if let Some(ty) = typed {
-            self.value_tys.insert(value, ty);
-        }
-        Ok(value)
     }
 
     /// The run-time value of compile-time value `value`, parameter
@@ -613,49 +701,6 @@ impl Emitter<'_> {
             Some(target) => self.materialize(ctx, value, target, location),
             None => Ok(value),
         }
-    }
-
-    /// Literal `value` materialized at `target`, at `location`, as the
-    /// lowering's `materialize_literal` builds it: at a `SIMD`, its
-    /// `!kgen.simd` storage's `mojito.literal_materialize` and the
-    /// `kgen.struct_create` of the target over it, as upstream's
-    /// `SIMD.__init__(IntLiteral)` converts at `Self._mlir_type`; at a
-    /// `!kgen.simd`, the conversion alone. Any other target is refused.
-    fn materialize(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        target: &Ty,
-        location: &SourceSpan,
-    ) -> Result<Value, EmitError> {
-        let converted = |this: &mut Self, ctx: &mut Context, ty: &Ty| {
-            let storage = this.fresh(location, None);
-            let handle = import_type(ctx, ty).map_err(|error| this.failed(&error))?;
-            Ok::<_, EmitError>((storage, handle))
-        };
-        if let Some(storage_ty) = simd_storage(target) {
-            let (storage, storage_handle) = converted(self, ctx, &storage_ty)?;
-            let created = self.fresh(location, None);
-            let op = LiteralMaterializeOp::new(ctx, value, storage_handle).get_operation();
-            self.define(ctx, op, &[storage]);
-            let field = op.deref(ctx).get_result(0);
-            self.value_tys.insert(field, storage_ty);
-            let handle = import_type(ctx, target).map_err(|error| self.failed(&error))?;
-            let op = StructCreateOp::new(ctx, vec![field], handle).get_operation();
-            self.define(ctx, op, &[created]);
-            let value = op.deref(ctx).get_result(0);
-            self.value_tys.insert(value, target.clone());
-            return Ok(value);
-        }
-        if storage_simd(target).is_none() {
-            return self.refuse("materialize.non_simd");
-        }
-        let (result, handle) = converted(self, ctx, target)?;
-        let op = LiteralMaterializeOp::new(ctx, value, handle).get_operation();
-        self.define(ctx, op, &[result]);
-        let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, target.clone());
-        Ok(value)
     }
 
     /// Whether `expression`, under the copies over it, is a parameter
@@ -765,24 +810,6 @@ impl Emitter<'_> {
             return Ok(value);
         }
         self.copy_read(ctx, value, &ty, (&location, place.root))
-    }
-
-    /// The `lit.ref.load` of `place`, after its steps, typed `ty`, its
-    /// value at `location` originating in `origin`: the lowering's
-    /// `place.load`.
-    fn load_place(
-        &mut self,
-        ctx: &mut Context,
-        place: &MirPlace,
-        ty: &Ty,
-        (location, origin): (&SourceSpan, VarId),
-    ) -> Result<Value, EmitError> {
-        let loaded = self.fresh(location, Some(origin));
-        let (reference, attr, steps) = self.place_operand(ctx, place)?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let op = RefLoadOp::new(ctx, reference, Some(Access::Place(attr)), handle).get_operation();
-        self.define_after_steps(ctx, steps, op, &[loaded]);
-        Ok(op.deref(ctx).get_result(0))
     }
 
     /// The function `function` a member or a bracket, node `node`, reads
@@ -1142,33 +1169,6 @@ impl Emitter<'_> {
         let op = LoadConsumeOp::new(ctx, reference, Access::Place(attr), ty).get_operation();
         self.define_after_steps(ctx, steps, op, &[moved]);
         Ok(op.deref(ctx).get_result(0))
-    }
-
-    /// The member a copy or a move of a `ty` runs, with its signature,
-    /// when its type names one.
-    fn constructor(
-        &self,
-        ctx: &Context,
-        ty: &Ty,
-        mode: UseMode,
-    ) -> Result<Option<FuncSymbolAttr>, EmitError> {
-        let Some(member) = use_constructor_member(mode)
-            .and_then(|member| self.declarations.struct_member(ty, member))
-        else {
-            return Ok(None);
-        };
-        let Some(declaration) = self.declarations.function(member) else {
-            return self.refuse("expr.undeclared_constructor");
-        };
-        let signature = import_declaration(ctx, declaration)
-            .map_err(|error| self.failed(&error))?
-            .0
-            .func_type_generator;
-        Ok(Some(FuncSymbolAttr {
-            symbol: member.to_string(),
-            arguments: Vec::new(),
-            signature,
-        }))
     }
 
     /// The one result of `op`, appended as node `node`'s value, its span

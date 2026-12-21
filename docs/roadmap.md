@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3404**.
+Next free ID: **R3407**.
 
 ## Ordered Work
 
@@ -1260,62 +1260,6 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3281 Direct calls lower to MIR, and their ops are imported from
-  it**
-
-  Slice W4.6 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `calls.rs`, `lower_expr/calls.rs`, `lower_expr/expr_call.rs`,
-    and `call_results.rs` in `crates/mojito-mir/src/mir`, built straight from
-    the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
-    `kgen`, `pop`, and the `mojito` gap ops).
-  - `crates/mojito-ast/src/call.rs` keeps owning how a call binds.
-  - Probe: an initializer's `return value`, which the emitter's frame
-    stores into `out self` (`R.__init__(out self, c: Bool, d: Bool):
-    return R()`, refused as `expr.Call`).
-  - Build a call result's call-result operand (`lower_call_argument`,
-    the `$call_result_tmp_r` slot; a constant's is built,
-    `Emitter::call_result_operand`), a raising call's error region
-    (`error_region`), and a converting raise (`converted_error`, refused
-    as `try.reraise_conversion`).
-  - Probe: an expression statement, `discard_result` over `expr_c`,
-    refused as `hir.eval` (2,803 corpus bodies in the R3279 census, every
-    one a call; `bare(a: Bool): a` is the one non-call shape).
-  - Probe: an operator operand a call's setup reads in place or by
-    address, or a transfer (`lower_operator_operand`'s
-    `lower_borrowed_read_argument` and `temporary_operand`), refused as
-    `operator.setup_operand`.
-  - Probe: an `@implicit` conversion, `construct_value`'s constructor
-    call (`var s: String = "a"`), refused as `expr.implicit.Construct`
-    (126 corpus bodies).
-  - Also the `ref` declaration of a call's reference result
-    (`ref.reference_result`), the forwarded handle of a `ref` of such a
-    binding (`ref.forwarded_handle`), a write through one
-    (`bind.destroy_pointee`), and `ref x = make_list()`'s materialized
-    temporary (`ref.materialized`, beside R169's `ref b = True`), each
-    unreachable before a call's reference result exists.
-  - Probe: `ref e = t[0]` over `t: Tuple[Bool, Bool]`, a
-    `__getitem_param__` reference result (`ref.reference_result`).
-  - Probe: a member of a call's result (`var c = make().x`), refused as
-    `place.Call` (9 corpus bodies in the R3280 census),
-    `place.reference_result` (27), and `place.MethodCall` (2):
-    `member_expr`'s `load_temporary_field`,
-    `lower_projected_reference_place`, and `GetField` branches.
-  - Probe: a copy of a call's reference result, refused as
-    `expr.implicit.Copy` over a `ReadReference` (126 bodies); a
-    subscript's also needs R3282's accessor call.
-  - Probe: `external_call["close", c_int](c_int(-1))`, refused as
-    `expr.Mlir.external_call` (3 bodies): `lower_external_call`, whose
-    operands bind as a call's arguments (`open_call_setup`,
-    `bind_call_operands`, `lower_call_arguments`,
-    `install_call_transfers`).
-  - Also a construction through an initializer witness
-    (`initializer_witness_call` of `T()` and `T(copy=x)`) and the struct
-    copy a `copy=` construction becomes (`struct_named_copy`), named at
-    the build as `name_constructors` names it after the lowering.
-  - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3280 (W4.5).
-  - Model: Fable, Planned.
-
 - [ ] **R3393 A program's declarations are built as its bodies are lowered,
   where upstream declares every symbol first**
 
@@ -1332,6 +1276,63 @@ into two tracks so each loop run lands in a day.
     both the lowering and the emitter read the one value.
   - Depends on nothing.
   - Model: Fable, Planned.
+
+- [ ] **R3404 `@implicit` conversions, and the loans a call's temporary
+  carries, are not emitted**
+
+  The emitter (`crates/mojito-emit`) refuses a conversion the check
+  makes of a value and every call temporary carrying loans, which the
+  lowering builds as a constructor's call and the loans its storage holds.
+  - Slice W4.6a of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `construct_value`, `apply_conversion`,
+    `materialize_borrow_slot`, `borrowed_conversion_source`,
+    `read_conversion_source`, and `nominal_string_view_source`
+    (`lower_expr/entry.rs`, `call_results.rs`).
+  - Also `anchor_temporary_argument` and its `$arg_loan_r` slot
+    (`calls.rs`), `loaned_call_result`, and the arms of the call's loans
+    the emitter's `call_loans` refuses: `construction_origin_loans`, view
+    results, and `pointer_origin_loans` (`facts.rs`).
+  - Probe: `var s: String = "a"`, refused as `expr.implicit.Construct`
+    (197 corpus bodies).
+  - Probe: an argument converted at its parameter (`arg.conversion`, 42),
+    a temporary materialized for a `read` (`arg.materialized`, 23), and a
+    compile-time parameter or a field read by address
+    (`String(s)` over `s: StaticString`, `arg.read_address`, 26).
+  - Probe: a view-returning call bound to a name (`bind.call_loans`, 66)
+    and the loans of an argument the emitter cannot place
+    (`bind.aggregate_borrow`, 10).
+  - Done when the probes' ops export to the lowering's text
+    (`tests/emit_test.rs`).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3405 A call's reference result is not emitted**
+
+  The emitter (`crates/mojito-emit`) refuses every call returning a
+  reference, and every use of one, which the lowering builds as the
+  returned `!lit.ref` and the places read through it.
+  - Slice W4.6b of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `reference_handle`, `materialize_call_reference_place`,
+    `materialize_reference_result_place`,
+    `lower_projected_reference_place`, `load_temporary_field`,
+    `temporary_field_place`, `lower_borrowed_reference_result`, and
+    `discard_result`'s reference arm.
+  - Probe: `ref e = t[0]` over `t: Tuple[Bool, Bool]`
+    (`ref.reference_result`, 21), with `ref.forwarded_handle` and
+    `bind.destroy_pointee`; and `ref x = make_list()`
+    (`ref.materialized`, 2).
+  - Probe: `return.reference_result` (54), `store.reference_result`
+    (12), `place.reference_result` (36), and a copy of a reference result
+    (`expr.implicit.Copy`, 132).
+  - Probe: `var c = make().c` (`place.Call`, 10), and
+    `expr.implicit.ReadReference` (28) and
+    `expr.implicit.MaterializeTemporary` (84).
+  - Probe: a retained `ref` binding or `ref` parameter passed on
+    (`View(source, 0)` after `ref source = self.items`,
+    `arg.retained_alias`, 22).
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3404.
+  - Model: Fable, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2
 
@@ -1371,12 +1372,21 @@ ops. The `waist` track's intro holds the stage's rules.
     `access.accessor_call` (30 bodies in the R3280 census).
   - Probe: a call of a function value (`var f = P.st; f(True)`), a
     `call.indirect` through `__trait_dispatch.__call__`, refused as
-    `expr.Call`; and `variant_init_with`'s factory call through a bound
+    `call.indirect`; and `variant_init_with`'s factory call through a bound
     (`bound_call_from_indirect`).
   - Also a method's `result_adapter`, naming its copy at the build as
     `name_constructors` names it after the lowering.
+  - Probe: a method call statement (`l.append(1)`, `eval.MethodCall`, 705
+    corpus bodies) and a call of a value
+    (`eval.Invoke`, 19; `call.indirect`, 115).
+  - Probe: a construction through an initializer witness
+    (`initializer_witness_call` of `T()` and `T(copy=x)`, `call.witness`,
+    42), and a member of a method call's result (`place.MethodCall`).
+  - Probe: a variadic callee and a spread argument (`print(1)`,
+    `call.variadic`, 2,643) and `__RuntimeTuple(...)`
+    (`call.runtime_tuple`), whose collectors `variadics.rs` builds.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3281 (W4.6).
+  - Depends on R3405 (W4.6b).
   - Model: Fable, Planned.
 
 - [ ] **R3283 Omitted arguments lower to MIR, and their ops are imported
@@ -1386,9 +1396,33 @@ ops. The `waist` track's intro holds the stage's rules.
   - Counterpart of `call_defaults.rs` in `crates/mojito-mir/src/mir`, built
     straight from the checked nodes as the ops the import makes of it (`lit`,
     `hlcf`, `kgen`, `pop`, and the `mojito` gap ops).
+  - Probe: a keyword argument (`f(1, b=3)`, `call.keywords`, 416 corpus
+    bodies) and an omitted default (`f(1)`, `call.omitted`, 43), which
+    the fill writes into the call.
+  - Probe: a display construction (`[1, 2, 3]` as `List`'s
+    `__list_literal__` initializer over its `VariadicList`,
+    `call.display`, 219).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3282 (W4.7).
   - Model: Fable, Planned.
+
+- [ ] **R3406 A converting raise is not emitted**
+
+  The emitter (`crates/mojito-emit`) refuses a call whose error the check
+  converts to its context's, and a `try`'s re-raise conversion, which the
+  lowering builds as `Error`'s `Writable`-pack initializer's call.
+  - Slice W4.8a of `docs/pliron-backend-pivot-plan.md`.
+  - Counterpart of `convert_raised` and `converted_error` (`mir.rs`), the
+    error region's conversion of a call's error, and
+    `reraising_handler`'s conversion (`try_handlers.rs`).
+  - Probe: `bad()` of `def bad() raises MyErr` inside `def conv()
+    raises` (`call.raise_conversion`, 3 corpus bodies, among them
+    `typed_raise_converts_to_context_error`'s `call_code`).
+  - Probe: `try_typed_except_clauses`'s `converts_to_error`
+    (`try.reraise_conversion`, 1).
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3283.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3284 Nested functions and their captures lower to MIR, and their
   ops are imported from it**
@@ -1563,7 +1597,7 @@ and `waist-w4b`. The `waist` track's intro holds the stage's rules.
   value (`expr.Mlir`), as upstream's `IREmitter` builds each one where it
   parses it.
   - Counterpart of `lower_expr/mlir_op.rs` but `lower_external_call`
-    (R3281), with `rebind_value` (`lower_expr/entry.rs`) for
+    (the emitter's `external_call`), with `rebind_value` (`lower_expr/entry.rs`) for
     `kgen.rebind` and an `ImplicitOp::Rebind` of no call, and
     `located_expr_op`'s `kgen.param_assert` ahead of a builtin.
   - Make the import's arms public builders, as R3279 made `binary_op`

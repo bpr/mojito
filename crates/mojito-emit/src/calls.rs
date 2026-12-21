@@ -1,0 +1,1168 @@
+//! Calls, the counterpart of upstream's call emission (`emitCall`,
+//! `IREmitter.cpp`): a direct call of a function the check selected, its
+//! operands in source order, its `kgen.call`, and the error region a
+//! throwing call is followed by (`addErrorRegions`); an `external_call`,
+//! its `pop.external_call` over operands bound as a call's are; a scalar's
+//! nullary construction, its zero; and a `copy=` construction, the call of
+//! the struct's copy initializer, or its fieldwise copy when it declares
+//! none.
+//!
+//! An operand is built as upstream's call emission builds it for the
+//! parameter it binds ([`Binding`]): a `mut` or `ref` argument is its
+//! place's mutable `!lit.ref`; a `read` of a place is read where the place
+//! lies at the call's setup, after the other operands, or passed as the
+//! place's immutable `!lit.ref` when the check judged it by address; a
+//! temporary its producer returns through memory, or a constant owning
+//! droppable storage, is held in a call-result slot
+//! (`$call_result_tmp_r<N>`, upstream's `__call_result_tmp__`) that a
+//! `read` parameter reads and an owning one takes; a `^` transfer of a
+//! whole local is forwarded at the setup, after every read. A keyword
+//! argument, an omitted default, a variadic callee, a captured access, a
+//! raise conversion, a call's loan transfers, an `@implicit` conversion, a
+//! loan-carrying temporary, and a reference result are refused by label.
+
+use pliron::context::{Context, Ptr};
+use pliron::linked_list::ContainsLinkedList;
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::value::{DefiningEntity, Value};
+
+use mojito_ast::ast::ArgConvention;
+use mojito_checked::checked::{
+    CheckedCallArgumentSource, CheckedCallee, CheckedConstruction, CheckedExpr, CheckedNodeId,
+    CheckedOp, ImplicitOp, ResultConvention,
+};
+use mojito_common::token::SourceSpan;
+use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
+use mojito_dialect::import::pointer_conversion;
+use mojito_dialect::kgen::call::{CallOp, FuncSymbolAttr};
+use mojito_dialect::kgen::decl::import_declaration;
+use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
+use mojito_dialect::lit::ownership::MarkInitializedOp;
+use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
+use mojito_dialect::mojito::call::{
+    CallAttr, OptionalParam, PayloadParamArg, import_spread, optional_name,
+};
+use mojito_dialect::mojito::lifecycle::ValueCopyOp;
+use mojito_dialect::mojito::slot::{PayloadUseMode, VarStoreAttr, VarUseAttr};
+use mojito_dialect::pop::call::ExternalCallOp;
+use mojito_dialect::types::{import_ty_args, import_type};
+use mojito_hir::hir::{HirExpr, VarId};
+use mojito_ir::lifecycle_rules::initializer_arguments;
+use mojito_ir::move_lattice::owns_droppable_storage;
+use mojito_ir::slots::CALL_RESULT_SLOT;
+use mojito_ir::{Const, MirPlace, UseMode, mir_place_handle_ty};
+use mojito_symbol::symbol::OverloadLookup;
+use mojito_types::origin::Mutability;
+use mojito_types::types::{ScalarKind, Ty, TyKind, trivially_register_passable_leaf};
+
+use crate::emitter::{EmitError, Emitter};
+use crate::exprs::Uses;
+
+/// The reads and forwards a call's setup holds until its last operand is
+/// evaluated, as upstream's call emission reads every `read` place and
+/// takes every owned operand at the call: a read of a place no reference
+/// reaches, and the forward of an operand the call consumes, which every
+/// read precedes.
+#[derive(Default)]
+pub struct CallSetup {
+    reads: Vec<Ptr<Operation>>,
+    forwards: Vec<Ptr<Operation>>,
+}
+
+impl CallSetup {
+    /// Move the ops `emitter` appended to its block after its first
+    /// `before` ops to the setup: every one of them when the operand is
+    /// read at the setup (`read`), else its last when it forwards a slot's
+    /// value out of it.
+    pub fn defer(&mut self, emitter: &Emitter<'_>, ctx: &Context, before: usize, read: bool) {
+        let ops: Vec<Ptr<Operation>> = emitter.block().deref(ctx).iter(ctx).skip(before).collect();
+        if read {
+            for op in &ops {
+                op.unlink(ctx);
+            }
+            self.reads.extend(ops);
+        } else if let Some(last) = ops.last().filter(|last| forwards_slot(ctx, **last)) {
+            last.unlink(ctx);
+            self.forwards.push(*last);
+        }
+    }
+
+    /// Append the setup's reads, then its forwards, to `emitter`'s block.
+    pub fn close(self, emitter: &Emitter<'_>, ctx: &Context) {
+        for op in self.reads.into_iter().chain(self.forwards) {
+            op.insert_at_back(emitter.block(), ctx);
+        }
+    }
+}
+
+impl Emitter<'_> {
+    /// The direct call `node`, which `expression` evaluates, of `name`, as
+    /// the lowering's `call_expr` and `direct_call` build it: a scalar's
+    /// nullary construction is its zero, and a `copy=` construction the
+    /// struct's copy ([`Self::copy_construction`]); any other
+    /// call is its operands, the interior invalidations the call makes,
+    /// its `kgen.call` of the function the check selected, and, when it
+    /// raises, its error region.
+    pub fn call(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        name: &str,
+    ) -> Result<Value, EmitError> {
+        let CheckedOp::Call {
+            param_args,
+            args,
+            kwargs,
+            selected,
+            ..
+        } = &node.op
+        else {
+            return self.refuse("expr.Call");
+        };
+        let callee = selected.as_deref();
+        if callee
+            .and_then(|callee| callee.construction.as_deref())
+            .is_some_and(|construction| matches!(construction, CheckedConstruction::Initializer(_)))
+        {
+            return self.refuse("call.witness");
+        }
+        if param_args.is_empty()
+            && args.is_empty()
+            && kwargs.is_empty()
+            && let Some(zero) = self.scalar_zero(ctx, node, name)?
+        {
+            return Ok(zero);
+        }
+        let local = node.binding.is_some_and(|binding| {
+            self.owner_slots.contains_key(&binding)
+                || self
+                    .vars
+                    .iter()
+                    .take(self.cfg.n_params)
+                    .any(|var| var == name)
+        });
+        if local || self.binders.callable(name).is_some() {
+            return self.refuse("call.indirect");
+        }
+        if name == "__RuntimeTuple" && kwargs.is_empty() && !self.overloads.is_function(name) {
+            return self.refuse("call.runtime_tuple");
+        }
+        if callee.is_some_and(|callee| callee.display) {
+            return self.refuse("call.display");
+        }
+        let constructs_itself = node.ty.as_ref().is_some_and(
+            |ty| matches!(ty.kind(), TyKind::Struct(constructed, _) if constructed == name),
+        );
+        if let [keyword] = kwargs.as_slice()
+            && keyword.name == "copy"
+            && args.is_empty()
+            && constructs_itself
+            && node.op.callable_target().is_none()
+            && let Some(source) = child(expression, keyword.value)
+        {
+            return self.copy_construction(ctx, node, name, source);
+        }
+        if !kwargs.is_empty() {
+            return self.refuse("call.keywords");
+        }
+        self.refuse_call_shapes(node, callee)?;
+        let target = match node.op.callable_target() {
+            Some(target) => target.to_string(),
+            None if self.overloads.function_is_overloaded(name, args.len()) => {
+                return self.refuse("call.unresolved");
+            }
+            None => name.to_string(),
+        };
+        let Some(declaration) = self.declarations.function(&target) else {
+            return self.refuse("call.undeclared");
+        };
+        if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
+            return self.refuse("call.variadic");
+        }
+        if args.len() < declaration.param_names.len() {
+            return self.refuse("call.omitted");
+        }
+        let signature = import_declaration(ctx, declaration)
+            .map_err(|error| self.failed(&error))?
+            .0
+            .func_type_generator;
+        let operands = self.call_operands(ctx, expression, node, args)?;
+        let arguments = callee
+            .and_then(|callee| callee.instantiated_args.clone())
+            .unwrap_or_default();
+        let callee_attr = FuncSymbolAttr {
+            symbol: target,
+            arguments: import_ty_args(ctx, &arguments).map_err(|error| self.failed(&error))?,
+            signature,
+        };
+        let param_args = param_args
+            .iter()
+            .flat_map(|parameter| {
+                parameter.arguments.iter().map(|_| PayloadParamArg {
+                    name: optional_name(parameter.declaration.as_deref()),
+                    value: false,
+                    expr: OptionalParam::Absent,
+                })
+            })
+            .collect();
+        let gap = CallAttr {
+            receiver: OptionalType::Absent,
+            spread: import_spread(None).map_err(|error| self.failed(&error))?,
+            param_args,
+        };
+        let location = node.location();
+        let dest = self.fresh(&location, None);
+        self.call_invalidations(ctx, expression, node, args)?;
+        let edge = self.raise_edge(ctx, node.effects.raises.as_ref(), &location)?;
+        let Some(ty) = node.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        let result_ty = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let mut values = operands;
+        let mut types = Vec::new();
+        let mut results = Vec::new();
+        if let Some(edge) = &edge {
+            values.push(self.slot(edge.slot)?);
+            types.push(import_type(ctx, &Ty::bool()).map_err(|error| self.failed(&error))?);
+            results.push(edge.flag.clone());
+        }
+        types.push(result_ty);
+        results.push(dest);
+        let op = CallOp::new(ctx, callee_attr, gap, values, types).get_operation();
+        self.define(ctx, op, &results);
+        self.called.insert(node.id);
+        self.call_sites.insert(location.clone().without_syntax());
+        let value = op.deref(ctx).get_result(results.len() - 1);
+        self.value_tys.insert(value, ty);
+        if let Some(edge) = edge {
+            let flag = op.deref(ctx).get_result(0);
+            self.value_tys.insert(flag, Ty::bool());
+            self.error_region(ctx, flag, &edge)?;
+        }
+        Ok(value)
+    }
+
+    /// The `external_call` `node`, of `symbol`, which `expression`
+    /// evaluates, as the lowering's `lower_external_call` builds it: its
+    /// operands bound as a call's, the interior invalidations the call
+    /// makes, and the `pop.external_call`, its result typed as the node, or
+    /// a `None` constant after it when the node is `None`.
+    pub fn external_call(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        (symbol, args): (&str, &[CheckedNodeId]),
+    ) -> Result<Value, EmitError> {
+        if !node.call_transfers.is_empty() {
+            return self.refuse("call.transfers");
+        }
+        let operands = self.call_operands(ctx, expression, node, args)?;
+        let Some(ty) = node.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        let location = node.location();
+        let returns = !ty.kind().is_none_or_none_type();
+        let dest = returns.then(|| self.fresh(&location, None));
+        self.call_invalidations(ctx, expression, node, args)?;
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let op = ExternalCallOp::new(ctx, symbol, operands, dest.iter().map(|_| handle).collect())
+            .map_err(|error| self.failed(&error))?
+            .get_operation();
+        self.define(ctx, op, dest.as_slice());
+        self.called.insert(node.id);
+        self.call_sites.insert(location.clone().without_syntax());
+        if returns {
+            let value = op.deref(ctx).get_result(0);
+            self.value_tys.insert(value, ty);
+            return Ok(value);
+        }
+        self.constant_at(ctx, &location, (Some(ty), None), &Const::None)
+    }
+
+    /// The storage of `value`, the value of `expression` a consumer that
+    /// brings no destination of its own takes, as the lowering's
+    /// `result_storage` holds it: a result its call returns through
+    /// memory, or a constant owning droppable storage, is bound to a
+    /// call-result slot of its own, in place when a non-raising call has
+    /// just produced it; any other value, and a slot's forward, stays in
+    /// its register. A loan-carrying result is refused.
+    pub fn result_storage(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        value: Value,
+    ) -> Result<Option<VarId>, EmitError> {
+        let Some(node) = self.tables.expression(expression.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let Some(ty) = self
+            .value_tys
+            .get(&value)
+            .cloned()
+            .or_else(|| node.ty.clone())
+            .filter(|ty| owns_droppable_storage(ty) || trivially_register_passable_leaf(ty.kind()))
+        else {
+            return Ok(None);
+        };
+        let constant = defined_by::<mojito_dialect::kgen::constant::ParamConstantOp>(ctx, value);
+        let indirect =
+            self.indirect_result(expression) || (constant && owns_droppable_storage(&ty));
+        if !indirect || defined_by::<LoadConsumeOp>(ctx, value) && forwards_value(ctx, value) {
+            return Ok(None);
+        }
+        if !self.aggregate_borrows(expression)?.is_empty() {
+            return Ok(None);
+        }
+        let Some(reg) = self.value_regs.get(&value).copied() else {
+            return self.refuse("expr.unnumbered");
+        };
+        let in_place = self.produced_in_place(ctx, value);
+        let slot = self.typed_slot(ctx, &format!("{CALL_RESULT_SLOT}{reg}"), &ty)?;
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let access = Access::Store(VarStoreAttr {
+            binding_ty: OptionalType::Some(handle),
+            in_place,
+        });
+        let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(Some(slot))
+    }
+
+    /// Whether `value` is the result of a non-raising call that is the
+    /// last op of the block, so a binding stored next is the call's result
+    /// storage, as the lowering's `produced_in_place` decides.
+    pub fn produced_in_place(&self, ctx: &Context, value: Value) -> bool {
+        let DefiningEntity::Op(producer) = value.defining_entity() else {
+            return false;
+        };
+        Operation::is_op::<CallOp>(producer, ctx)
+            && self.block().deref(ctx).get_tail() == Some(producer)
+    }
+
+    /// The scalar zero a nullary construction of a built-in scalar `name`,
+    /// node `node`, is, as the lowering's `default_scalar_construction`
+    /// builds it: `UInt`'s the literal `0` materialized: `None` for any
+    /// other call.
+    fn scalar_zero(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        name: &str,
+    ) -> Result<Option<Value>, EmitError> {
+        let Some(scalar) = ScalarKind::named(name).filter(|scalar| {
+            node.ty.as_ref().and_then(|ty| ScalarKind::of(ty.kind())) == Some(*scalar)
+        }) else {
+            return Ok(None);
+        };
+        let zero = match scalar {
+            ScalarKind::Int => Const::Int(0),
+            ScalarKind::UInt => {
+                let value = self.constant(ctx, node, &Const::IntLiteral(0.into()))?;
+                return self
+                    .materialize(ctx, value, &Ty::uint(), &node.location())
+                    .map(Some);
+            }
+            ScalarKind::Float64 => Const::Float(0.0),
+            ScalarKind::Bool => Const::Bool(false),
+            ScalarKind::IntLiteral | ScalarKind::FloatLiteral | ScalarKind::StringLiteral => {
+                return Ok(None);
+            }
+        };
+        self.constant(ctx, node, &zero).map(Some)
+    }
+
+    /// The `copy=` construction `node` of struct `name` over `source`, as
+    /// `name_constructors` makes it of the lowered call: the source's
+    /// place read, or its immutable reference when the check binds it by
+    /// address, then the struct's copy, a `mojito.value_copy` naming its
+    /// `__copyinit__` of the value read through the reference, which is
+    /// numbered after the body, or, when the struct declares a copy
+    /// initializer of its own, the `kgen.call` of it over the source; a
+    /// `Pointer`'s copy is its source retyped. A source no simple place
+    /// holds is refused.
+    fn copy_construction(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        name: &str,
+        source: &HirExpr,
+    ) -> Result<Value, EmitError> {
+        let Some(ty) = node.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        let Some(value_node) = self.tables.expression(source.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if !matches!(
+            value_node.op,
+            CheckedOp::Identifier(..) | CheckedOp::Member { .. }
+        ) {
+            return self.refuse("call.copy_source");
+        }
+        let place = self.place(source)?;
+        if place.through.is_some()
+            || self.aliases.contains_key(&place.root)
+            || self.runtime_aliases.contains(&place.root)
+        {
+            return self.refuse("call.copy_alias");
+        }
+        let by_address = matches!(
+            binding(node, CheckedCallArgumentSource::Keyword(0)),
+            Some(Binding::Read { by_address: true })
+        );
+        let location = value_node.location();
+        let Some(place_ty) = place.ty.clone().or_else(|| value_node.ty.clone()) else {
+            return self.refuse("expr.untyped");
+        };
+        let read = if by_address {
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            self.place_reference(ctx, &place, &handle_ty, (&location, place.root))?
+        } else {
+            let value = self.load_place(ctx, &place, &place_ty, (&location, place.root))?;
+            self.value_tys.insert(value, place_ty.clone());
+            value
+        };
+        let call_location = node.location();
+        let dest = self.fresh(&call_location, None);
+        self.invalidate_argument(ctx, source)?;
+        let core = node.effects.invalidations.clone();
+        self.invalidate(ctx, &core, &call_location, None)?;
+        self.call_sites
+            .insert(call_location.clone().without_syntax());
+        self.called.insert(node.id);
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        if ty.is_pointer() {
+            if by_address || !place_ty.is_pointer() || !name.ends_with("Pointer") {
+                return self.refuse("call.copy_pointer");
+            }
+            let op = pointer_conversion(ctx, read, handle);
+            self.define(ctx, op, &[dest]);
+            let value = op.deref(ctx).get_result(0);
+            self.value_tys.insert(value, ty);
+            return Ok(value);
+        }
+        if let Some(initializer) = self.declarations.copy_initializer(&ty) {
+            let Some(declaration) = self.declarations.function(initializer) else {
+                return self.refuse("call.undeclared");
+            };
+            let signature = import_declaration(ctx, declaration)
+                .map_err(|error| self.failed(&error))?
+                .0
+                .func_type_generator;
+            let arguments = initializer_arguments(&ty, initializer, self.declarations);
+            let callee = FuncSymbolAttr {
+                symbol: initializer.to_string(),
+                arguments: import_ty_args(ctx, &arguments).map_err(|error| self.failed(&error))?,
+                signature,
+            };
+            let gap = CallAttr {
+                receiver: OptionalType::Absent,
+                spread: import_spread(None).map_err(|error| self.failed(&error))?,
+                param_args: Vec::new(),
+            };
+            let op = CallOp::new(ctx, callee, gap, vec![read], vec![handle]).get_operation();
+            self.define(ctx, op, &[dest]);
+            let value = op.deref(ctx).get_result(0);
+            self.value_tys.insert(value, ty);
+            return Ok(value);
+        }
+        let copied = if by_address {
+            let op = RefLoadOp::new(ctx, read, None, handle).get_operation();
+            self.define_pending(ctx, op);
+            op.deref(ctx).get_result(0)
+        } else {
+            read
+        };
+        let constructor = self.constructor(ctx, &ty, UseMode::Copy)?;
+        let op = ValueCopyOp::named(ctx, copied, handle, constructor).get_operation();
+        self.define(ctx, op, &[dest]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty);
+        Ok(value)
+    }
+
+    /// Refuse the call `node`, through `callee`, when another slice builds
+    /// it: its captured accesses, its raise
+    /// conversion, its loan transfers, a reference result, and a spread
+    /// argument.
+    fn refuse_call_shapes(
+        &self,
+        node: &CheckedExpr,
+        callee: Option<&CheckedCallee>,
+    ) -> Result<(), EmitError> {
+        if callee.is_some_and(|callee| {
+            callee
+                .capture_accesses
+                .as_ref()
+                .is_some_and(|accesses| !accesses.is_empty())
+        }) {
+            return self.refuse("call.captures");
+        }
+        if callee.is_some_and(|callee| callee.raise_conversion.is_some()) {
+            return self.refuse("call.raise_conversion");
+        }
+        if !node.call_transfers.is_empty() {
+            return self.refuse("call.transfers");
+        }
+        if node
+            .op
+            .selected_call()
+            .is_some_and(|contract| contract.reference_result.is_some())
+        {
+            return self.refuse("call.reference_result");
+        }
+        if let CheckedOp::Call { args, .. } = &node.op
+            && args.iter().any(|argument| {
+                self.tables
+                    .expression(self.tables.held(*argument))
+                    .is_some_and(|argument| matches!(argument.op, CheckedOp::Spread(_)))
+            })
+        {
+            return self.refuse("call.variadic");
+        }
+        Ok(())
+    }
+
+    /// The operands of call `node`, which `expression` evaluates, its
+    /// arguments `args`, as the lowering's `lower_call_arguments` builds
+    /// them in source order, each as the parameter it binds takes it, then
+    /// its setup's reads and forwards.
+    fn call_operands(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        args: &[CheckedNodeId],
+    ) -> Result<Vec<Value>, EmitError> {
+        let mut setup = CallSetup::default();
+        let mut operands = Vec::new();
+        for (position, argument) in args.iter().enumerate() {
+            let Some(operand) = child(expression, *argument) else {
+                return self.refuse("call.operand");
+            };
+            let binding = binding(node, CheckedCallArgumentSource::Positional(position));
+            operands.push(self.call_operand(ctx, &mut setup, operand, binding)?);
+        }
+        setup.close(self, ctx);
+        Ok(operands)
+    }
+
+    /// The operand `operand` binding `binding`, as the lowering's
+    /// `lower_call_operand` builds it: a retained place's mutable
+    /// reference, a `mut` parameter's after its referent's read; a `read`
+    /// of a place read where it lies, at the setup when
+    /// no reference reaches it, or its immutable reference when the check
+    /// judged it by address; any other value its temporary, held in its
+    /// call-result slot when it needs storage.
+    fn call_operand(
+        &mut self,
+        ctx: &mut Context,
+        setup: &mut CallSetup,
+        operand: &HirExpr,
+        binding: Option<Binding>,
+    ) -> Result<Value, EmitError> {
+        let Some(node) = self.tables.expression(operand.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = node.location();
+        match &node.op {
+            CheckedOp::Implicit {
+                op: ImplicitOp::Retain,
+                ..
+            } => {
+                let place = self.place(operand)?;
+                let parameter = (place.root as usize) < self.cfg.n_params;
+                if parameter
+                    && place.is_whole_root()
+                    && place.through.is_none()
+                    && self.runtime_aliases.contains(&place.root)
+                {
+                    if let Some(name) = operand.children.first() {
+                        self.value(ctx, name)?;
+                    }
+                } else if place.through.is_some()
+                    || self.aliases.contains_key(&place.root)
+                    || self.runtime_aliases.contains(&place.root)
+                    || parameter
+                {
+                    return self.refuse("arg.retained_alias");
+                }
+                let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
+                self.place_reference(ctx, &place, &handle_ty, (&location, place.root))
+            }
+            CheckedOp::Implicit {
+                op:
+                    ImplicitOp::Read {
+                        in_place: true,
+                        by_address,
+                    },
+                ..
+            } => {
+                let Some(read) = operand.children.first() else {
+                    return self.refuse("expr.implicit.Read");
+                };
+                let by_address =
+                    *by_address || matches!(binding, Some(Binding::Read { by_address: true }));
+                self.place_read(ctx, setup, (operand, read), by_address)
+            }
+            CheckedOp::Implicit {
+                op: ImplicitOp::Read { .. },
+                ..
+            } => {
+                let Some(read) = operand.children.first() else {
+                    return self.refuse("expr.implicit.Read");
+                };
+                let by_address = !reads_by_value(node)
+                    || matches!(binding, Some(Binding::Read { by_address: true }));
+                self.temporary_operand(ctx, setup, (operand, read), binding, by_address)
+            }
+            CheckedOp::Implicit {
+                op: ImplicitOp::Borrow { .. } | ImplicitOp::Consume { .. },
+                ..
+            } => self.refuse("arg.borrow"),
+            CheckedOp::Implicit {
+                op: ImplicitOp::Construct(_),
+                ..
+            } => self.refuse("arg.conversion"),
+            CheckedOp::Implicit {
+                op: ImplicitOp::MaterializeTemporary(_),
+                ..
+            } => self.refuse("arg.materialized"),
+            CheckedOp::Implicit {
+                op: ImplicitOp::ReadReference { .. },
+                ..
+            } => self.refuse("arg.reference_result"),
+            _ if self.call_setup_read(operand) => {
+                let before = self.block().deref(ctx).iter(ctx).count();
+                let value = self.value(ctx, operand)?;
+                setup.defer(self, ctx, before, true);
+                if matches!(binding, Some(Binding::Read { by_address: true })) {
+                    return self.refuse("arg.read_address");
+                }
+                Ok(value)
+            }
+            _ => self.temporary_operand(ctx, setup, (operand, operand), binding, false),
+        }
+    }
+
+    /// The `read` of the place `read` designates, operand `operand` read
+    /// in place, as the lowering's `lower_borrowed_read_operand` and
+    /// `setup_read` read it: its immutable reference when it is passed
+    /// `by_address`; else a whole aggregate local's `lit.ref.load`, any
+    /// other place's read; each at the setup when no reference reaches the
+    /// place and the check retains none, else where it lies.
+    fn place_read(
+        &mut self,
+        ctx: &mut Context,
+        setup: &mut CallSetup,
+        (operand, read): (&HirExpr, &HirExpr),
+        by_address: bool,
+    ) -> Result<Value, EmitError> {
+        let Some(node) = self.tables.expression(operand.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let retained = matches!(
+            self.tables.expression(read.node).map(|node| &node.op),
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Retain,
+                ..
+            })
+        );
+        let at_setup = !retained && self.call_setup_read(read);
+        let before = self.block().deref(ctx).iter(ctx).count();
+        let copies = self.copies(read);
+        let value = if by_address {
+            if !(at_setup || retained) || copies {
+                return self.refuse("arg.read_address");
+            }
+            let place = self.place(read)?;
+            if place.through.is_some()
+                || self.aliases.contains_key(&place.root)
+                || self.runtime_aliases.contains(&place.root)
+            {
+                return self.refuse("arg.retained_alias");
+            }
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            self.place_reference(ctx, &place, &handle_ty, (&node.location(), place.root))?
+        } else if !copies && self.aggregate_name(read) {
+            let place = self.place(read)?;
+            let Some(ty) = place.ty.clone().or_else(|| node.ty.clone()) else {
+                return self.refuse("expr.untyped");
+            };
+            let value = self.load_place(ctx, &place, &ty, (&node.location(), place.root))?;
+            self.value_tys.insert(value, ty);
+            value
+        } else {
+            self.value(ctx, read)?
+        };
+        setup.defer(self, ctx, before, at_setup);
+        Ok(value)
+    }
+
+    /// The temporary operand `operand`, whose value `value` evaluates, as
+    /// the lowering's `temporary_operand` builds it: its value, held in a
+    /// call-result slot when it needs storage
+    /// ([`Self::result_storage`]), which a `read` parameter reads, by its
+    /// reference when it binds `by_address`, and an owning one takes, at
+    /// the setup after every read; a transfer forwarded to an owning
+    /// parameter, at the setup.
+    fn temporary_operand(
+        &mut self,
+        ctx: &mut Context,
+        setup: &mut CallSetup,
+        (operand, value): (&HirExpr, &HirExpr),
+        binding: Option<Binding>,
+        by_address: bool,
+    ) -> Result<Value, EmitError> {
+        let Some(node) = self.tables.expression(operand.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = node.location();
+        let before = self.block().deref(ctx).iter(ctx).count();
+        if self.anchors(value)? {
+            return self.refuse("arg.anchor");
+        }
+        let uses = Uses {
+            owned: binding == Some(Binding::Owned),
+            ..Uses::default()
+        };
+        let built = self.operand(ctx, value, uses)?;
+        let Some(slot) = self.result_storage(ctx, value, built)? else {
+            if by_address {
+                return self.refuse("arg.materialized");
+            }
+            setup.defer(self, ctx, before, false);
+            return Ok(built);
+        };
+        let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
+        let reads = match binding {
+            Some(Binding::Owned) => false,
+            Some(Binding::Read { .. }) => self.binds_temporary(value),
+            None => false,
+        };
+        let place = MirPlace::root(slot, Some(ty.clone()));
+        let taken = if !reads {
+            if by_address {
+                return self.refuse("arg.materialized");
+            }
+            self.slot_forward(ctx, slot, &location)?
+        } else if by_address {
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            self.place_reference(ctx, &place, &handle_ty, (&location, slot))?
+        } else {
+            self.load_place(ctx, &place, &ty, (&location, slot))?
+        };
+        self.value_tys.entry(taken).or_insert(ty);
+        setup.defer(self, ctx, before, false);
+        Ok(taken)
+    }
+
+    /// The raise edge of a call raising `raised` at `location`: a fresh
+    /// flag numbered after the call's result and invalidations, and the
+    /// error slot it writes, the handler's its `try` routes it to, else
+    /// the frame's, else a fresh `$edge_error<N>` of its own, typed as the
+    /// error where untyped, as the lowering's `raises` finds it.
+    fn raise_edge(
+        &mut self,
+        ctx: &mut Context,
+        raised: Option<&Ty>,
+        location: &SourceSpan,
+    ) -> Result<Option<RaiseEdge>, EmitError> {
+        let Some(ty) = raised.cloned() else {
+            return Ok(None);
+        };
+        let flag = self.fresh(location, None);
+        let routed = match &self.raise_target {
+            Some(target) => match target.handler(Some(&ty)) {
+                Some((_, slot)) => Some(slot),
+                None => return self.refuse("call.raise_unrouted"),
+            },
+            None => self.error_slot,
+        };
+        let slot = match routed {
+            Some(slot) => slot,
+            None => self.typed_slot(ctx, &format!("$edge_error{}", flag.0), &ty)?,
+        };
+        self.slot_tys.entry(slot).or_insert_with(|| ty.clone());
+        Ok(Some(RaiseEdge { flag, slot, ty }))
+    }
+
+    /// The error region of a call raising through `edge`, its flag
+    /// `flag`, as the lowering's `error_region` builds it: an `hlcf.if` on
+    /// the flag whose `then` marks the error slot initialized and raises
+    /// to the `try` the call is in, or out of the function, and whose
+    /// `else` yields.
+    fn error_region(
+        &mut self,
+        ctx: &mut Context,
+        flag: Value,
+        edge: &RaiseEdge,
+    ) -> Result<(), EmitError> {
+        let op = IfOp::new(ctx, flag, Vec::new(), 0).get_operation();
+        self.in_region(ctx, (op, 0), |this, ctx| {
+            let place = MirPlace::root(edge.slot, Some(edge.ty.clone()));
+            let (reference, attr, steps) = this.place_operand(ctx, &place)?;
+            let marked = MarkInitializedOp::new(ctx, reference, attr).get_operation();
+            this.define_after_steps(ctx, steps, marked, &[]);
+            let exit = match &this.raise_target {
+                Some(target) => {
+                    let Some((handler, _)) = target.handler(Some(&edge.ty)) else {
+                        return this.refuse("call.raise_unrouted");
+                    };
+                    TryRaiseOp::new(ctx, target.label, handler, Vec::new()).get_operation()
+                }
+                None => new_op::<ErrorReturnOp>(ctx, Vec::new(), Vec::new(), 0).get_operation(),
+            };
+            this.terminate(ctx, exit);
+            Ok::<_, EmitError>(())
+        })?;
+        self.in_region(ctx, (op, 1), |this, ctx| {
+            let yielded = new_op::<YieldOp>(ctx, Vec::new(), Vec::new(), 0).get_operation();
+            this.terminate(ctx, yielded);
+        });
+        self.define(ctx, op, &[]);
+        Ok(())
+    }
+
+    /// The interior invalidations call `node`, which `expression`
+    /// evaluates, makes, as the lowering's `emit_call_invalidations`
+    /// emits them: each argument's, unless its core is a call that has
+    /// made its own, then the call's.
+    fn call_invalidations(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        args: &[CheckedNodeId],
+    ) -> Result<(), EmitError> {
+        for argument in args {
+            if let Some(operand) = child(expression, *argument) {
+                self.invalidate_argument(ctx, operand)?;
+            }
+        }
+        let own = node.effects.invalidations.clone();
+        self.invalidate(ctx, &own, &node.location(), None)
+    }
+
+    /// The interior invalidations of argument `operand`'s core, at the
+    /// argument, unless the core is a call that has made its own.
+    fn invalidate_argument(
+        &mut self,
+        ctx: &mut Context,
+        operand: &HirExpr,
+    ) -> Result<(), EmitError> {
+        let Some(core) = self.tables.expression(self.core(operand).node) else {
+            return Ok(());
+        };
+        if self.called.contains(&core.id)
+            || self.call_sites.contains(&core.location().without_syntax())
+        {
+            return Ok(());
+        }
+        let Some(location) = self
+            .tables
+            .expression(operand.node)
+            .map(CheckedExpr::location)
+        else {
+            return Ok(());
+        };
+        let invalidations = core.effects.invalidations.clone();
+        self.invalidate(ctx, &invalidations, &location, None)
+    }
+
+    /// The type of a reference to `place` as mutable as `wanted` allows,
+    /// as the lowering's `place_handle_ty` types it.
+    fn place_handle_ty(&self, place: &MirPlace, wanted: Mutability) -> Result<Ty, EmitError> {
+        match mir_place_handle_ty(place, self.ref_bindings.contains(&place.root), Some(wanted)) {
+            Some(ty) => Ok(ty),
+            None => self.refuse("arg.untyped_place"),
+        }
+    }
+
+    /// Whether `operand`, under the uses over it, is a place the call reads
+    /// at its setup, as the lowering's `setup_read` decides: a name of a
+    /// local or a field chain over one, read as a value, which no
+    /// reference reaches.
+    fn call_setup_read(&mut self, operand: &HirExpr) -> bool {
+        let Ok((used, _)) = self.used(operand, "arg") else {
+            return false;
+        };
+        let mut root = used;
+        loop {
+            let Some(node) = self.tables.expression(root.node) else {
+                return false;
+            };
+            match &node.op {
+                CheckedOp::Member { .. } => match root.children.first() {
+                    Some(object) => match self.used(object, "arg") {
+                        Ok((object, _)) => root = object,
+                        Err(_) => return false,
+                    },
+                    None => return false,
+                },
+                CheckedOp::Identifier(name, _) => {
+                    if self.function_name(node, name).is_some()
+                        || node.ty.as_ref().is_some_and(|ty| {
+                            origin_bearing_pointer(ty)
+                                || matches!(
+                                    ty.kind(),
+                                    TyKind::Func(_)
+                                        | TyKind::GenericFunc(_)
+                                        | TyKind::Overload(_)
+                                        | TyKind::Param {
+                                            callable_bound: Some(_),
+                                            ..
+                                        }
+                                )
+                        })
+                    {
+                        return false;
+                    }
+                    let Ok(slot) = self.local_slot(node) else {
+                        return false;
+                    };
+                    return !self.aliases.contains_key(&slot)
+                        && !self.runtime_aliases.contains(&slot);
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether `expression` is the name of a local no reference reaches,
+    /// whose type is an aggregate, a struct but a `SIMD`, a tuple, a pack,
+    /// or a parameter, which the lowering's `lower_borrowed_name_read`
+    /// reads where it lies.
+    fn aggregate_name(&mut self, expression: &HirExpr) -> bool {
+        let Some(node) = self.tables.expression(expression.node) else {
+            return false;
+        };
+        let CheckedOp::Identifier(name, _) = &node.op else {
+            return false;
+        };
+        let aggregate = node.ty.as_ref().is_some_and(|ty| {
+            !origin_bearing_pointer(ty)
+                && (ty.is_non_simd_struct()
+                    || matches!(
+                        ty.kind(),
+                        TyKind::Tuple(_)
+                            | TyKind::RuntimePack(_)
+                            | TyKind::VariadicPack(_)
+                            | TyKind::Variant(_)
+                            | TyKind::Param { .. }
+                            | TyKind::Assoc { .. }
+                            | TyKind::Dependent(_)
+                    ))
+        });
+        if !aggregate || self.function_name(node, name).is_some() {
+            return false;
+        }
+        self.local_slot(node).is_ok_and(|slot| {
+            !self.aliases.contains_key(&slot) && !self.runtime_aliases.contains(&slot)
+        })
+    }
+
+    /// Whether `expression` is a copy the check makes of a place.
+    fn copies(&self, expression: &HirExpr) -> bool {
+        matches!(
+            self.tables.expression(expression.node).map(|node| &node.op),
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Copy,
+                ..
+            })
+        )
+    }
+
+    /// Whether `expression` is a temporary its consumer binds rather than a
+    /// place it names, as the lowering's `binds_temporary` decides.
+    fn binds_temporary(&self, expression: &HirExpr) -> bool {
+        let Ok((used, _)) = self.used(expression, "arg") else {
+            return true;
+        };
+        self.tables
+            .expression(used.node)
+            .is_some_and(|node| match &node.op {
+                CheckedOp::Identifier(..) | CheckedOp::Member { .. } => false,
+                CheckedOp::Transfer { .. } => false,
+                CheckedOp::Index { .. } => node
+                    .op
+                    .selected_call()
+                    .is_some_and(|contract| contract.reference_result.is_none()),
+                _ => true,
+            })
+    }
+
+    /// Whether the value of `expression` returns through memory, as the
+    /// lowering's `indirect_result` decides: a call's, a conditional
+    /// expression's, or an operator's whose op returns it through a slot.
+    fn indirect_result(&self, expression: &HirExpr) -> bool {
+        let Some(node) = self.tables.expression(self.handled_call(expression).node) else {
+            return false;
+        };
+        if matches!(node.op, CheckedOp::IfExpr { .. }) {
+            return node.op.result() != Some(ResultConvention::Direct);
+        }
+        let fresh = matches!(
+            node.op,
+            CheckedOp::Call { .. }
+                | CheckedOp::Invoke { .. }
+                | CheckedOp::MethodCall { .. }
+                | CheckedOp::Infix(..)
+                | CheckedOp::Reflected(..)
+                | CheckedOp::Prefix(..)
+                | CheckedOp::Mlir {
+                    result: Some(_),
+                    ..
+                }
+        );
+        fresh
+            && node
+                .op
+                .selected_call()
+                .is_none_or(|contract| contract.reference_result.is_none())
+            && node.op.result() == Some(ResultConvention::Slot)
+    }
+
+    /// Whether the temporary `expression` evaluates carries loans an
+    /// argument anchor would hold, as the lowering's
+    /// `anchor_temporary_argument` decides: a call's struct result
+    /// carrying loans.
+    fn anchors(&mut self, expression: &HirExpr) -> Result<bool, EmitError> {
+        let call = self.handled_call(expression);
+        let temporary = self.tables.expression(call.node).is_some_and(|node| {
+            matches!(
+                node.op,
+                CheckedOp::Call { .. } | CheckedOp::Invoke { .. } | CheckedOp::MethodCall { .. }
+            ) && node
+                .ty
+                .as_ref()
+                .is_some_and(|ty| ty.kind().is_non_pointer_struct())
+        });
+        Ok(temporary && !self.aggregate_borrows(call)?.is_empty())
+    }
+
+    /// The node `expression` evaluates under the uses over it.
+    fn handled_call<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
+        match self.tables.expression(expression.node).map(|node| &node.op) {
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Read { .. } | ImplicitOp::Copy,
+                ..
+            }) => expression
+                .children
+                .first()
+                .map_or(expression, |operand| self.handled_call(operand)),
+            _ => expression,
+        }
+    }
+}
+
+/// How a call operand binds the parameter its call's callee declares for
+/// it, as upstream's call emission reads each argument's convention off
+/// the callee's signature: a `read` parameter borrows it, by its storage's
+/// address when the check judged the declared parameter `by_address`; a
+/// `var` or `deinit` one takes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Binding {
+    Read { by_address: bool },
+    Owned,
+}
+
+impl Binding {
+    /// The binding of a parameter of effective convention `convention`;
+    /// none for a `mut`, `ref`, or `out` one.
+    const fn of(convention: Option<ArgConvention>, by_address: bool) -> Option<Self> {
+        match convention {
+            None | Some(ArgConvention::Imm) => Some(Self::Read { by_address }),
+            Some(ArgConvention::Var | ArgConvention::Deinit) => Some(Self::Owned),
+            Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out) => None,
+        }
+    }
+}
+
+/// How call `node` binds its run-time argument `source`, by the
+/// effective convention its selected callee declares for it.
+fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<Binding> {
+    if let Some(contract) = node.op.selected_call() {
+        return contract
+            .arguments
+            .iter()
+            .find(|argument| argument.source == source)
+            .and_then(|argument| Binding::of(argument.convention, argument.by_address));
+    }
+    node.op
+        .callee()?
+        .conventions
+        .as_ref()?
+        .iter()
+        .find(|argument| argument.source == source)
+        .and_then(|argument| Binding::of(argument.convention, argument.by_address))
+}
+
+/// A raising call's edge: the flag it defines, the error slot it writes,
+/// and the error's type.
+struct RaiseEdge {
+    flag: (u32, mojito_dialect::location::RegSpan),
+    slot: VarId,
+    ty: Ty,
+}
+
+/// The child of `expression` evaluating node `id`.
+fn child(expression: &HirExpr, id: CheckedNodeId) -> Option<&HirExpr> {
+    expression.children.iter().find(|child| child.node == id)
+}
+
+/// Whether `value` is defined by an op of `T`.
+fn defined_by<T: Op>(ctx: &Context, value: Value) -> bool {
+    match value.defining_entity() {
+        DefiningEntity::Op(op) => Operation::is_op::<T>(op, ctx),
+        DefiningEntity::Block(_) => false,
+    }
+}
+
+/// Whether `op` forwards a slot's value out of it.
+fn forwards_slot(ctx: &Context, op: Ptr<Operation>) -> bool {
+    Operation::is_op::<LoadConsumeOp>(op, ctx)
+        && Access::carried(ctx, op).iter().any(|access| {
+            matches!(
+                access,
+                Access::Use(VarUseAttr {
+                    mode: PayloadUseMode::Forward,
+                    ..
+                })
+            )
+        })
+}
+
+/// Whether `value` is a slot's value forwarded out of it.
+fn forwards_value(ctx: &Context, value: Value) -> bool {
+    match value.defining_entity() {
+        DefiningEntity::Op(op) => forwards_slot(ctx, op),
+        DefiningEntity::Block(_) => false,
+    }
+}
+
+/// Whether `ty` is a pointer whose origin names a single place, which a
+/// call reads as a value rather than at its setup.
+fn origin_bearing_pointer(ty: &Ty) -> bool {
+    ty.pointer_lit_ref()
+        .is_some_and(|reference| reference.origin.single_place())
+}
+
+/// Whether the `read` implicit operation `node` is reads its operand by
+/// value.
+const fn reads_by_value(node: &CheckedExpr) -> bool {
+    matches!(
+        node.op,
+        CheckedOp::Implicit {
+            op: ImplicitOp::Read {
+                by_address: false,
+                ..
+            },
+            ..
+        }
+    )
+}

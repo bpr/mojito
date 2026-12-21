@@ -70,6 +70,33 @@ pub fn constructor_call_arguments(
     constructs_from_one_value(symbol, declaration).then_some(struct_arguments)
 }
 
+/// The compile-time arguments a call of the struct `ty`'s `initializer`
+/// binds its whole declared list by.
+///
+/// They are the type's arguments, one per parameter
+/// ([`ParamDecl::constructor_call_arguments`]), a lone pack the type spells
+/// element by element (`Tuple[Int, Bool]`) passed whole as a direct call
+/// passes it.
+pub fn initializer_arguments(
+    ty: &Ty,
+    initializer: &str,
+    declarations: &Declarations,
+) -> Vec<TyArg> {
+    let TyKind::Struct(name, arguments) = ty.kind() else {
+        return Vec::new();
+    };
+    let arguments = declarations
+        .structure(mojito_types::types::struct_template(name))
+        .and_then(|declaration| {
+            mojito_types::types::lone_pack_arguments(&declaration.argument_view(), arguments)
+        })
+        .unwrap_or_else(|| arguments.clone());
+    declarations.function(initializer).map_or_else(
+        || arguments.clone(),
+        |declaration| ParamDecl::constructor_call_arguments(&declaration.param_decls, &arguments),
+    )
+}
+
 /// Which lifecycle site [`forwards_trivially`] judges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleSite {

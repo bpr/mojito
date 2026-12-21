@@ -40,6 +40,7 @@ use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
+use crate::calls::CallSetup;
 use crate::emitter::{EmitError, Emitter};
 
 impl Emitter<'_> {
@@ -101,13 +102,10 @@ impl Emitter<'_> {
         if node.effects.raises.is_some() {
             return self.refuse("operator.raises");
         }
-        let mut setup = (Vec::new(), Vec::new());
+        let mut setup = CallSetup::default();
         let lhs = self.setup_operand(ctx, left, &mut setup)?;
         let mut rhs = self.setup_operand(ctx, right, &mut setup)?;
-        let (reads, forwards) = setup;
-        for op in reads.into_iter().chain(forwards) {
-            op.insert_at_back(self.block(), ctx);
-        }
+        setup.close(self, ctx);
         if self.value_tys.get(&lhs).is_some_and(Ty::is_pointer) {
             let location = self
                 .tables
@@ -395,39 +393,24 @@ impl Emitter<'_> {
         operand: &HirExpr,
     ) -> Result<Value, EmitError> {
         let value = self.read_value(ctx, operand)?;
-        let location = self
-            .tables
-            .expression(self.tables.held(operand.node))
-            .map(CheckedExpr::location);
-        match location {
-            Some(location) => self.call_result_operand(ctx, value, &location),
-            None => self.refuse("expr.unchecked"),
-        }
+        self.call_result_operand(ctx, operand, value)
     }
 
     /// The value of operator operand `operand`, as the lowering's
-    /// `defer_to_setup` moves it to the operator's setup: its ops into
-    /// `reads` when it is a place the operator reads at its setup, a name
-    /// of a local slot no reference reaches; else its forward out of a
-    /// call-result slot, when it ends in one, into `forwards`.
+    /// `defer_to_setup` moves it to the operator's setup: its ops into the
+    /// setup's reads when it is a place the operator reads at its setup, a
+    /// name of a local slot no reference reaches; else its forward out of a
+    /// call-result slot, when it ends in one, into the setup's forwards.
     fn setup_operand(
         &mut self,
         ctx: &mut Context,
         operand: &HirExpr,
-        (reads, forwards): &mut (Vec<Ptr<Operation>>, Vec<Ptr<Operation>>),
+        setup: &mut CallSetup,
     ) -> Result<Value, EmitError> {
         let before = self.block().deref(ctx).iter(ctx).count();
         let value = self.operator_operand(ctx, operand)?;
-        let ops: Vec<Ptr<Operation>> = self.block().deref(ctx).iter(ctx).skip(before).collect();
-        if self.setup_read(operand) {
-            for op in &ops {
-                op.unlink(ctx);
-            }
-            reads.extend(ops);
-        } else if let Some(last) = ops.last().filter(|last| forwards_slot(ctx, **last)) {
-            last.unlink(ctx);
-            forwards.push(*last);
-        }
+        let read = self.setup_read(operand);
+        setup.defer(self, ctx, before, read);
         Ok(value)
     }
 
@@ -540,20 +523,6 @@ fn contracted(node: &CheckedExpr) -> bool {
     node.op
         .callee()
         .is_some_and(|callee| callee.contract.is_some())
-}
-
-/// Whether `op` forwards a slot's value out of it.
-fn forwards_slot(ctx: &Context, op: Ptr<Operation>) -> bool {
-    Operation::is_op::<LoadConsumeOp>(op, ctx)
-        && Access::carried(ctx, op).iter().any(|access| {
-            matches!(
-                access,
-                Access::Use(VarUseAttr {
-                    mode: PayloadUseMode::Forward,
-                    ..
-                })
-            )
-        })
 }
 
 /// Whether `op` is a literal's materialization.

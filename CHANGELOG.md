@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds direct calls: each operand as
+  the parameter it binds takes it, a temporary returned through memory
+  held in its call-result slot, a raising call's error region, an
+  expression statement's call, a `copy=` construction, and an
+  `external_call`. Over the corpus 5,995 bodies now emit as they lower,
+  none differing (R3281).
+
 - The emitter (`mojito-emit`) now builds member reads of a place, each
   copied by its type's `__copyinit__` where the check copies it, a
   pointer's `_mlir_value`, a function read as a value by name, as a static

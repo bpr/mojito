@@ -15,7 +15,8 @@ use crate::mir::{
     Const, FuncRef, MirBlock, MirDeclarations, MirFunction, MirInstr, MirWitness, Reg,
     addressed_operand, instruction_regions_mut,
 };
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
+use mojito_ir::lifecycle_rules::initializer_arguments;
+use mojito_types::types::{Ty, TyArg, TyKind};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -290,7 +291,7 @@ pub fn struct_copy(dest: Reg, ty: &Ty, source: Reg, declarations: &MirDeclaratio
     initializer_call(
         dest,
         initializer,
-        struct_arguments(ty, initializer, declarations),
+        initializer_arguments(ty, initializer, declarations),
         vec![source],
     )
 }
@@ -365,33 +366,12 @@ fn default_construction(
             vec![initializer_call(
                 dest,
                 initializer,
-                struct_arguments(ty, initializer, declarations),
+                initializer_arguments(ty, initializer, declarations),
                 Vec::new(),
             )]
         })),
         _ => Err(TypeConstructionError::NotAStruct(ty.clone())),
     }
-}
-
-/// The compile-time arguments a call of the struct `ty`'s `initializer`
-/// binds its whole declared list by: the type's arguments, one per
-/// parameter ([`ParamDecl::constructor_call_arguments`]), a lone pack the type
-/// spells element by element (`Tuple[Int, Bool]`) passed whole as a direct
-/// call passes it.
-fn struct_arguments(ty: &Ty, initializer: &str, declarations: &MirDeclarations) -> Vec<TyArg> {
-    let TyKind::Struct(name, arguments) = ty.kind() else {
-        return Vec::new();
-    };
-    let arguments = declarations
-        .structure(mojito_types::types::struct_template(name))
-        .and_then(|declaration| {
-            mojito_types::types::lone_pack_arguments(&declaration.argument_view(), arguments)
-        })
-        .unwrap_or_else(|| arguments.clone());
-    declarations.function(initializer).map_or_else(
-        || arguments.clone(),
-        |declaration| ParamDecl::constructor_call_arguments(&declaration.param_decls, &arguments),
-    )
 }
 
 /// A call of the struct initializer `initializer` passing `args` in its
