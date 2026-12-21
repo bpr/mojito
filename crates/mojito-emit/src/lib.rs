@@ -15,12 +15,14 @@
 //! the module initializer's ([`emit_module_initializer`]).
 //!
 //! It builds the statements and the structured control flow
-//! ([`stmts`]) and two leaf expressions, a `Bool` literal and a copy of a
-//! whole slot ([`exprs`]). Every other construct is refused by a stable
-//! label ([`EmitError::Refused`]), and no production pipeline reads its
-//! ops yet: the MIR lowering stays the program's, imported, and the
-//! emitter's ops are checked against the import's by exporting both
-//! (`tests/emit_test.rs`).
+//! ([`stmts`]): bindings, `try` regions and raises, `comptime` value
+//! bindings, and a `with`'s keep-alive; and the leaf expressions
+//! ([`exprs`]): a `Bool` literal, a read of a whole slot, through a
+//! reference parameter included, and a move or forward of one. Every
+//! other construct is refused by a stable label ([`EmitError::Refused`]),
+//! and no production pipeline reads its ops yet: the MIR lowering stays
+//! the program's, imported, and the emitter's ops are checked against the
+//! import's by exporting both (`tests/emit_test.rs`).
 
 mod emitter;
 mod exprs;

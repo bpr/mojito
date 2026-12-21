@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3396**.
+Next free ID: **R3401**.
 
 ## Ordered Work
 
@@ -1260,31 +1260,38 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3278 Assignments, subscript stores, and `try` regions lower to MIR,
-  and their ops are imported from it**
+- [ ] **R3396 `ref` declarations, stores into places, and reference results
+  are not emitted**
 
-  Slice W4.3 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of the rest of `lower_stmt.rs`, `write_back.rs`, and
-    `subscript_calls.rs` in `crates/mojito-mir/src/mir`, built straight from
-    the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
-    `kgen`, `pop`, and the `mojito` gap ops).
-  - Extends the emitter `crates/mojito-emit` (R3277), whose refusals
-    `hir.bind`, `hir.try`, `term.raise`, `stmt.RefDecl`, `stmt.SetPlace`,
-    `stmt.AugAssign`, `stmt.Comptime`, `stmt.Destructure`, and
-    `frame.reference_result` are this slice's (census in the pivot plan's
-    W4.2 row).
-  - Generalize the slot-read leaf: a `ref` binding's read, an alias, and a
-    place (`expr.reference_name`, `expr.name`).
-  - Own `call_subscript_accessors` and the keep-alive of `with`
-    (`hir.keep_alive_call`).
-  - A named-result frame's exits inside a `try` part stay as they are,
-    as MIR's `materialize_named_result_exits` and
-    `initialize_receiver_exits` skip `Try` regions: the emitter's `exit`
-    (`crates/mojito-emit/src/stmts.rs`) must not rewrite them there.
-  - Probe: a top-level `out` result's body (`def f(out x: Int): x = 1`),
-    refused as `hir.bind`, emits whole once `hir.bind` does.
-  - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3392 (`finally`).
+  The emitter (`crates/mojito-emit`) refuses `stmt.RefDecl`,
+  `stmt.SetPlace`, and `frame.reference_result`, which share the
+  lowering's place builder and its alias and loan tables.
+  - Slice W4.3b of `docs/pliron-backend-pivot-plan.md`: the places of
+    W4.3, whose bindings, `try` regions, and raises landed with R3278.
+  - Counterpart of `lower_stmt_dispatch`'s `RefDecl` arm (the place
+    branch, and the forwarded handle of a `ref` of a `ref` binding),
+    `lower_set_place`'s tail over a root or field place, and
+    `lower_return_value`'s reference arm, in
+    `crates/mojito-mir/src/mir/lower_stmt.rs`.
+  - Builds `Flatten::aliases`, a slot's `ref_binding` flag, reads through
+    a `ref` binding, and places with field steps through the shared
+    `place_reference`. `Index` and `Variant` steps, a reference-producing
+    call, and a materialized temporary stay refused until calls land.
+  - Also the rules `Emitter::bind` refuses for want of them:
+    `bind.aggregate_borrow` (`aggregate_borrows`' loans),
+    `bind.destroy_pointee`, `expr.reference_transfer`
+    (`owns_droppable_storage`), and a transfer out of a field place
+    (`p.a^`, refused as `expr.Transfer`).
+  - Probe: `def r(mut a: Bool): ref b = a; b = True`, and `var a = True;
+    ref b = a; var c = b; b = c`.
+  - Probe: `self.b = b; self.s = s^` in `__init__(out self, b: Bool, var
+    s: String)` of a struct with those fields, and `self.b = c` in a `mut
+    self` method.
+  - Probe: `def get(ref p: P) -> ref [p] Bool: return p.b`, and `def
+    getp(ref p: P) -> ref [p] P: return p`.
+  - Done when the probes' ops export to the MIR lowering's text
+    (`tests/emit_test.rs`).
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 - [ ] **R3279 Literals, operators, and conditional expressions lower to MIR,
@@ -1332,6 +1339,10 @@ into two tracks so each loop run lands in a day.
   - Probe: an initializer's `return value`, which the emitter's frame
     stores into `out self` (`R.__init__(out self, c: Bool, d: Bool):
     return R()`, refused as `expr.Call`).
+  - Build a store's call-result operand (`lower_call_argument`, the
+    `$call_result_tmp_r` slot), a raising call's error region
+    (`error_region`), and a converting raise (`converted_error`, refused
+    as `try.reraise_conversion`).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3280 (W4.5).
   - Model: Fable, Planned.
@@ -1527,9 +1538,47 @@ ops. The `waist` track's intro holds the stage's rules.
 
 Track: `waist-w4c`.
 
-Stage W4 of `docs/pliron-backend-pivot-plan.md`: the frames the emitter
-builds after the slices of `waist-w4a` and `waist-w4b`. The `waist`
-track's intro holds the stage's rules.
+Stage W4 of `docs/pliron-backend-pivot-plan.md`: the frames and the
+call-bound statements the emitter builds after the slices of `waist-w4a`
+and `waist-w4b`. The `waist` track's intro holds the stage's rules.
+
+- [ ] **R3398 A `for` loop's iteration protocol is not emitted**
+
+  The emitter (`crates/mojito-emit`) refuses `hir.get_iter`,
+  `hir.call_next`, `hir.bind_iteration`, and `hir.borrow_iter`: the
+  `__iter__` and `__next__` calls and the binding of each element.
+  - Counterpart of `normalize_iterator`, `call_iter`,
+    `call_raising_next`, `bind_iteration_result`, and
+    `borrow_iteration_source` in `crates/mojito-mir/src/mir/lower_stmt.rs`,
+    as upstream's `emitForStmt`.
+  - Probe: `for i in range(3): pass`.
+  - Probe: `for ref x in l: var y = x` over a `List[Int]` parameter.
+  - Done when the probes' ops export to the MIR lowering's text
+    (`tests/emit_test.rs`).
+  - Depends on R3282 (method calls), R3396 (places).
+  - Model: Fable, Planned.
+
+- [ ] **R3397 Augmented assignments, subscript stores and write-backs, and
+  destructuring are not emitted**
+
+  The emitter (`crates/mojito-emit`) refuses `stmt.AugAssign`,
+  `stmt.Destructure`, and a `stmt.SetPlace` through a setter or a getter's
+  reference, each of which the lowering builds as calls.
+  - Counterpart of `lower_augmented_in_place` and the destructure arm of
+    `lower_stmt.rs`, `write_back.rs`, and `subscript_calls.rs` in
+    `crates/mojito-mir/src/mir`.
+  - Emit `call_subscript_accessors` directly as the accessor's call, as
+    upstream's `SubscriptDLValue` does, after omitted arguments are
+    filled (`fill_omitted_arguments`).
+  - Probe: `var a = True; a ^= True` (a `Bool.__ixor__` call).
+  - Probe: `a, b = t` over `t: Tuple[Bool, Bool]` (two
+    `Tuple.__getitem_param__` calls).
+  - Probe: `l[0] = 1` over a `List[Int]`, and a write-back through a
+    struct's `__getitem__` and `__setitem__`.
+  - Done when the probes' ops export to the MIR lowering's text
+    (`tests/emit_test.rs`).
+  - Depends on R3283 (omitted arguments), R3396 (places).
+  - Model: Fable, Planned.
 
 - [ ] **R3394 Synthesized members, fieldwise constructors, requirement
   defaults, and compile-time thunks are not emitted**
@@ -1638,6 +1687,24 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Found while landing R2903 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3400 A whole assignment to a `ref` loop binding fails the import
+  with an untyped slot**
+
+  `for ref x in l: x = 0` over a `List[Int]` stops with "`main` types
+  each of its 13 slots and no other" (`keeps_slots`,
+  `crates/mojito-dialect/src/import.rs`), where the pin runs it and
+  `print(l[0])` prints `0`.
+  - `x += 1` in the same loop runs, and so does `ref y = l[0]; y = 5`.
+  - The write goes through `lower_bind`'s runtime-alias branch
+    (`binding_reference`, `destroy_pointee`) for the loop's
+    `BorrowReference` binding, whose slot MIR leaves untyped; which slot,
+    and why, is this entry's first question.
+  - Probe: the loop above in `main`, and the same in `def g(mut l:
+    List[Int])`.
+  - Found while landing R3278 (2026-12-21).
+  - Depends on nothing.
+  - Model: Opus, Planned.
 
 - [ ] **R3173 A `ref` argument whose clause names another's origin
   rejects the aliasing that clause declares**
@@ -10580,6 +10647,33 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
+
+- [ ] **R3399 A `return` inside a `try` part traps when the function returns
+  its named result by value**
+
+  `def o(c: Bool, out x: Bool)` with `x = c` then `try: x = True; if c:
+  return` and `finally: pass` prints `True` for `print(o(True))` at the
+  pin. Mojito stops with "vm: control reached `hlcf.unreachable`".
+  - Cause: a named result Mojito does not pass in memory is a local slot
+    each exit returns. MIR rewrites the exits after lowering
+    (`materialize_named_result_exits`, `initialize_receiver_exits` in
+    `crates/mojito-mir/src/mir/nested.rs`) and skips `try` parts, since
+    a `finally` copied before the exit may still write the result, so a
+    `return` inside a part returns nothing.
+  - Upstream passes an `out` result in memory, so its `return` needs no
+    value. A raising initializer, whose `out self` Mojito passes in
+    memory, runs.
+  - The emitter keeps the lowering's rule (`Emitter::exit` and
+    `try_yield` in `crates/mojito-emit/src/stmts.rs`), so both change
+    together.
+  - Probe: the program above, and the same with `except: pass` in place
+    of the `finally`.
+  - Probe: a non-raising `__init__(out self, c: Bool)` of a
+    `TrivialRegisterPassable` struct with `self.b = c` and the same `try`
+    prints `True` for `print(R(True).b)` at the pin and traps here.
+  - Found while landing R3278 (2026-12-21).
+  - Depends on nothing.
+  - Model: Fable, Planned.
 
 - [ ] **R3332 The VM loads a compile-time fragment once per application,
   where upstream compiles each concrete function once**

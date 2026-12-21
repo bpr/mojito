@@ -3,44 +3,57 @@
 //! and each terminator its op.
 //!
 //! An instruction's ops take the location of the expression it tests or
-//! evaluates, else its statement's, as the MIR lowering locates them. A
-//! region op's regions are built in the lowering's order (an `if`'s arm,
-//! each `elif`'s test and arm, then its `else`), which numbers their
-//! values, and placed by the op's region order.
+//! evaluates, else its statement's, as the MIR lowering locates them, and
+//! a raise's store the location of the construct it leaves. A region op's
+//! regions are built in the lowering's order (an `if`'s arm, each `elif`'s
+//! test and arm, then its `else`; a `try`'s body, handlers, `else`, and
+//! `finally`), which numbers their values, and placed by the op's region
+//! order. A frame's exits inside a `try` part stay as they are, as the
+//! lowering rewrites no exit inside a `Try` region.
 
 use pliron::context::{Context, Ptr};
+use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
-    CheckedExpr, CheckedOp, CheckedStmt, CheckedStmtId, CheckedStmtOp, ComptimeIteration,
-    ComptimeSequence,
+    CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId, CheckedStmtOp,
+    ComptimeIteration, ComptimeSequence, ImplicitOp, InteriorInvalidation,
 };
 use mojito_checked::closure_uses::LoopIndex;
-use mojito_common::token::SourceSpan;
+use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence,
     ComptimeIfOp, ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp,
-    MatchNextOp, MatchOp, ReturnOp, UnreachableOp, YieldOp, loop_label_name, new_op, set_label,
+    MatchNextOp, MatchOp, ReturnOp, UnreachableOp, YieldOp, label as hlcf_label, loop_label_name,
+    new_op, set_label,
 };
 use mojito_dialect::kgen::comptime::{ParamAssertOp, import_assertion};
 use mojito_dialect::kgen::constant::import_const;
 use mojito_dialect::kgen::param::{ParamDeclAttr, import_param};
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::lit::ops::TryYieldOp;
+use mojito_dialect::lit::ops::{
+    ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
+    TryRaiseOp, TryYieldOp, try_label_name,
+};
+use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::lit::ownership::OwnershipUseOp;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
+use mojito_dialect::mojito::loan::{InteriorsInvalidateOp, InvalidateAttr};
 use mojito_dialect::mojito::slot::{PayloadUseMode, VarDeclareOp, VarStoreAttr, VarUseAttr};
+use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::types::import_type;
-use mojito_hir::hir::{HirExpr, HirInstr, HirRegion, Terminator, VarId};
-use mojito_ir::{Const, LoopLabel, UseMode};
-use mojito_types::origin::OwnerId;
+use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator, VarId};
+use mojito_ir::lifecycle_rules::use_constructor_member;
+use mojito_ir::{Const, LoopLabel, MirPlace, TryLabel, UseMode, mir_place_handle_ty};
+use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::Ty;
+use mojito_types::types::{Ty, TyKind};
 
-use crate::emitter::{EmitError, Emitter};
+use crate::emitter::{EmitError, Emitter, TryTarget};
+use crate::exprs::Uses;
 
 impl Emitter<'_> {
     /// The ops of `region`'s block into the block being built: each
@@ -64,13 +77,17 @@ impl Emitter<'_> {
     /// rewrite a frame's exits: an initializer's `return value` stores
     /// the value into its `out self` and returns nothing else, and an exit
     /// returning nothing else returns the named result's value, forwarded
-    /// out of its slot. Neither op has a location.
+    /// out of its slot. Neither op has a location. An exit inside a `try`
+    /// part is not rewritten.
     fn exit(
         &mut self,
         ctx: &mut Context,
         value: Option<Value>,
     ) -> Result<Ptr<Operation>, EmitError> {
         let mut value = value;
+        if self.try_depth > 0 {
+            return Ok(ReturnOp::new(ctx, value).get_operation());
+        }
         if let (Some(stored), Some(receiver)) = (value, self.receiver_result) {
             let slot = self.slot(receiver)?;
             let access = Access::Store(VarStoreAttr {
@@ -93,7 +110,7 @@ impl Emitter<'_> {
     /// result, an exit, as the lowering's
     /// `materialize_named_result_return` makes one of it.
     fn try_yield(&mut self, ctx: &mut Context) -> Result<Ptr<Operation>, EmitError> {
-        if self.returned_result.is_some() {
+        if self.returned_result.is_some() && self.try_depth == 0 {
             return self.exit(ctx, None);
         }
         Ok(terminator_op::<TryYieldOp>(ctx))
@@ -148,9 +165,10 @@ impl Emitter<'_> {
 
     fn dispatch(&mut self, ctx: &mut Context, instruction: &HirInstr) -> Result<(), EmitError> {
         match instruction {
-            HirInstr::Declare { dest, binding, .. } => {
+            HirInstr::Declare { dest, ty, binding } => {
+                self.slot_tys.insert(*dest, ty.clone());
                 if let Some(binding) = binding {
-                    self.declared.insert(*binding, *dest);
+                    self.owner_slots.insert(*binding, *dest);
                 }
                 let slot = self.slot(*dest)?;
                 let op = VarDeclareOp::new(ctx, slot).get_operation();
@@ -166,6 +184,20 @@ impl Emitter<'_> {
                     CheckedStmtOp::Pass
                     | CheckedStmtOp::Import { .. }
                     | CheckedStmtOp::FromImport { .. } => Ok(()),
+                    CheckedStmtOp::Comptime {
+                        name,
+                        denotes,
+                        display,
+                        ..
+                    } => match statement.expressions.as_slice() {
+                        [value] => self.comptime_binding(
+                            ctx,
+                            (name, node.binding),
+                            (denotes.is_some(), display.is_some()),
+                            value,
+                        ),
+                        _ => self.refuse("stmt.Comptime"),
+                    },
                     other => self.refuse(&format!("stmt.{}", other.kind_name())),
                 }
             }
@@ -245,13 +277,45 @@ impl Emitter<'_> {
             HirInstr::ComptimeFor {
                 iteration: None, ..
             } => self.refuse("hir.comptime_for_unsequenced"),
-            HirInstr::Eval(expression) if self.keeps_alive(expression) => {
-                self.refuse("hir.keep_alive_call")
-            }
-            HirInstr::Eval(_) => self.refuse("hir.eval"),
-            HirInstr::Bind { .. } => self.refuse("hir.bind"),
+            HirInstr::Eval(expression) => match self.kept_alive(expression) {
+                Some(kept) => {
+                    let var = self.kept_alive_slot(kept)?;
+                    self.keep_alive(ctx, var)
+                }
+                None => self.refuse("hir.eval"),
+            },
+            HirInstr::Bind {
+                dest,
+                expr,
+                binding_ty,
+                binding,
+                invalidations,
+            } => self.bind(
+                ctx,
+                (*dest, expr),
+                (binding_ty.as_ref(), *binding),
+                invalidations,
+            ),
             HirInstr::BorrowIter { .. } => self.refuse("hir.borrow_iter"),
-            HirInstr::Try { .. } => self.refuse("hir.try"),
+            HirInstr::Try {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+                routes,
+                error_ty,
+                reraise_conversion,
+            } => {
+                if reraise_conversion.is_some() {
+                    return self.refuse("try.reraise_conversion");
+                }
+                self.try_region(
+                    ctx,
+                    (body, handlers),
+                    (orelse.as_ref(), finalbody.as_ref()),
+                    (routes, error_ty.as_ref()),
+                )
+            }
             HirInstr::GetIter { .. } => self.refuse("hir.get_iter"),
             HirInstr::CallNext { .. } => self.refuse("hir.call_next"),
             HirInstr::BindIteration { .. } => self.refuse("hir.bind_iteration"),
@@ -306,7 +370,10 @@ impl Emitter<'_> {
             Terminator::MatchNext => terminator_op::<MatchNextOp>(ctx),
             Terminator::MatchComplete => terminator_op::<MatchCompleteOp>(ctx),
             Terminator::Unreachable => terminator_op::<UnreachableOp>(ctx),
-            Terminator::Raise(..) => return self.refuse("term.raise"),
+            Terminator::Raise(value, raised) => {
+                let value = self.value(ctx, value)?;
+                self.raise_exit(ctx, value, raised.as_ref())?
+            }
         })
     }
 
@@ -376,27 +443,476 @@ impl Emitter<'_> {
     }
 
     /// `lit.ownership.use` of slot `var`, keeping it live here.
-    fn keep_alive(&self, ctx: &mut Context, var: VarId) -> Result<(), EmitError> {
+    fn keep_alive(&mut self, ctx: &mut Context, var: VarId) -> Result<(), EmitError> {
         let slot = self.slot(var)?;
         let op = OwnershipUseOp::new(ctx, slot).get_operation();
         self.define(ctx, op, &[]);
         Ok(())
     }
 
-    /// Whether `expression` is the `_mojito_keep_alive(name)` call the
-    /// check's `with` desugar anchors a manager's liveness with.
-    fn keeps_alive(&self, expression: &HirExpr) -> bool {
-        let Some(node) = self.tables.expression(self.tables.held(expression.node)) else {
-            return false;
+    /// The `comptime` binding of `name`, checked binding `binding`, to
+    /// `value`, as the lowering's `lower_comptime_binding` lowers it: one
+    /// the check bound to an application, and one of a compile-time-only
+    /// value with no binding, have no run-time form; a value binding
+    /// stores its value into the slot the statement declares, as an
+    /// ordinary binding at run time. A display, a binding in a lifted
+    /// thunk, and a value the emitter does not build but as a `Bool`
+    /// literal are refused.
+    fn comptime_binding(
+        &mut self,
+        ctx: &mut Context,
+        (name, binding): (&str, Option<OwnerId>),
+        (denotes, display): (bool, bool),
+        value: &HirExpr,
+    ) -> Result<(), EmitError> {
+        if display {
+            return self.refuse("comptime.display");
+        }
+        if self.binders.lifted {
+            return self.refuse("comptime.lifted");
+        }
+        let Some(node) = self.tables.expression(self.held(value).node) else {
+            return self.refuse("expr.unchecked");
         };
+        let compile_time_only = node
+            .ty
+            .as_ref()
+            .is_none_or(|ty| matches!(ty.kind(), TyKind::KgenDeferred | TyKind::ParamList(_)));
+        if (binding.is_none() && compile_time_only) || (denotes && binding.is_some()) {
+            return Ok(());
+        }
+        if !matches!(node.op, CheckedOp::Bool(_)) {
+            return self.refuse("comptime.value");
+        }
+        let ty = node.ty.clone();
+        let value = self.value(ctx, value)?;
+        let slot = match binding {
+            Some(binding) => self.declare_binding_slot(ctx, binding, name)?,
+            None => self.intern_slot(ctx, name)?,
+        };
+        let binding_ty = match &ty {
+            Some(ty) => {
+                self.slot_tys.insert(slot, ty.clone());
+                OptionalType::Some(import_type(ctx, ty).map_err(|error| self.failed(&error))?)
+            }
+            None => OptionalType::Absent,
+        };
+        let access = Access::Store(VarStoreAttr {
+            binding_ty,
+            in_place: false,
+        });
+        let reference = self.slot(slot)?;
+        let op = RefStoreOp::new(ctx, value, reference, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(())
+    }
+
+    /// The `_mojito_keep_alive(name)` call the check's `with` desugar
+    /// anchors a manager's liveness with, as its argument's checked
+    /// binding and its spelling in this frame: the name of the slot HIR
+    /// resolved it to, else its own.
+    fn kept_alive(&self, expression: &HirExpr) -> Option<(Option<OwnerId>, String)> {
+        let node = self.tables.expression(self.tables.held(expression.node))?;
         let CheckedOp::Call { name, args, .. } = &node.op else {
-            return false;
+            return None;
         };
-        name == "_mojito_keep_alive"
-            && matches!(args.as_slice(), [argument] if matches!(
-                self.tables.expression(*argument).map(|argument| &argument.op),
-                Some(CheckedOp::Identifier(..))
-            ))
+        let [argument] = args.as_slice() else {
+            return None;
+        };
+        let argument = self.tables.expression(*argument)?;
+        let CheckedOp::Identifier(local, _) = &argument.op else {
+            return None;
+        };
+        if name != "_mojito_keep_alive" {
+            return None;
+        }
+        let local = self
+            .cfg
+            .slots
+            .get(&argument.id)
+            .and_then(|slot| self.vars.get(*slot as usize))
+            .unwrap_or(local);
+        Some((argument.binding, local.clone()))
+    }
+
+    /// The slot a keep-alive of `(binding, name)` keeps live, as the
+    /// lowering's `binding_var` finds it: its binding's slot, else the
+    /// slot of its spelling no other binding holds, which it binds.
+    fn kept_alive_slot(
+        &mut self,
+        (binding, name): (Option<OwnerId>, String),
+    ) -> Result<VarId, EmitError> {
+        if let Some(slot) = binding.and_then(|binding| self.owner_slots.get(&binding)) {
+            return Ok(*slot);
+        }
+        let Some(slot) = self.vars.iter().position(|var| *var == name) else {
+            return self.refuse("hir.keep_alive_call");
+        };
+        let slot = slot as VarId;
+        if let Some(binding) = binding {
+            if self
+                .owner_slots
+                .iter()
+                .any(|(owner, bound)| *owner != binding && *bound == slot)
+            {
+                return self.refuse("hir.keep_alive_call");
+            }
+            self.owner_slots.insert(binding, slot);
+        }
+        Ok(slot)
+    }
+
+    /// Bind the value of `expression` to slot `dest`, as the lowering's
+    /// `lower_bind` binds it: a declaration of checked binding `binding`
+    /// at `binding_ty`, or a write to the slot's binding, whose store
+    /// makes `invalidations` stale. The slot takes the value's type
+    /// unless it is a typed parameter's or written through a reference;
+    /// the invalidations of the value's evaluation and the statement's
+    /// come before the store, which goes through the reference a
+    /// reference parameter holds.
+    fn bind(
+        &mut self,
+        ctx: &mut Context,
+        (dest, expression): (VarId, &HirExpr),
+        (binding_ty, binding): (Option<&Ty>, Option<OwnerId>),
+        invalidations: &[InteriorInvalidation],
+    ) -> Result<(), EmitError> {
+        let discard = self
+            .vars
+            .get(dest as usize)
+            .is_some_and(|name| name.starts_with(DISCARD_SLOT));
+        let uses = Uses {
+            owned: discard,
+            ..Uses::default()
+        };
+        let value = self.operand(ctx, expression, uses)?;
+        let Some(node) = self.tables.expression(self.held(expression).node) else {
+            return self.refuse("expr.unchecked");
+        };
+        if binding_ty.is_some()
+            && node
+                .ty
+                .as_ref()
+                .is_some_and(|ty| ty.kind().is_int_literal() || ty.kind().is_float_literal())
+        {
+            return self.refuse("bind.materialize");
+        }
+        let location = node.location();
+        let through_reference = self.runtime_aliases.contains(&dest);
+        let typed_argument =
+            (dest as usize) < self.cfg.n_params && self.slot_tys.contains_key(&dest);
+        if !through_reference
+            && !typed_argument
+            && let Some(ty) = self
+                .value_tys
+                .get(&value)
+                .cloned()
+                .or_else(|| node.ty.clone())
+                .or_else(|| binding_ty.cloned())
+        {
+            self.slot_tys.insert(dest, ty);
+        }
+        if let Some(binding) = binding {
+            self.owner_slots.insert(binding, dest);
+        }
+        let core = self
+            .tables
+            .expression(self.core(expression).node)
+            .map_or_else(Vec::new, |core| core.effects.invalidations.clone());
+        self.invalidate(ctx, &core, &location, None)?;
+        self.invalidate(ctx, invalidations, &location, Some(dest))?;
+        if through_reference {
+            let slot_ty = self.slot_tys.get(&dest).cloned();
+            if slot_ty
+                .as_ref()
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+            {
+                return self.refuse("bind.destroy_pointee");
+            }
+            let mut place = MirPlace::root(dest, slot_ty);
+            place.through = Some(dest);
+            let Some(handle_ty) = mir_place_handle_ty(&place, false, Some(Mutability::Mutable))
+            else {
+                return self.refuse("bind.reference");
+            };
+            let handle = self.place_reference(ctx, &place, &handle_ty, (&location, dest))?;
+            let op = RefStoreOp::new(ctx, value, handle, None).get_operation();
+            self.define(ctx, op, &[]);
+            return Ok(());
+        }
+        if !self.carries_no_loans(expression) {
+            return self.refuse("bind.aggregate_borrow");
+        }
+        let slot = self.slot(dest)?;
+        let binding_ty = binding_ty
+            .map(|ty| import_type(ctx, ty).map(OptionalType::Some))
+            .transpose()
+            .map_err(|error| self.failed(&error))?
+            .unwrap_or(OptionalType::Absent);
+        let access = Access::Store(VarStoreAttr {
+            binding_ty,
+            in_place: false,
+        });
+        let op = RefStoreOp::new(ctx, value, slot, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(())
+    }
+
+    /// Whether the value of `expression` carries no loan into the slot it
+    /// is stored in, as the lowering's `aggregate_borrows` finds of the
+    /// leaves the emitter builds: a literal, a copy or a transfer of a
+    /// slot no loan is established on, read with no borrow over it.
+    fn carries_no_loans(&self, expression: &HirExpr) -> bool {
+        match self.tables.expression(expression.node).map(|node| &node.op) {
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Copy,
+                ..
+            }) => expression
+                .children
+                .first()
+                .is_some_and(|operand| self.carries_no_loans(operand)),
+            Some(CheckedOp::Bool(_) | CheckedOp::Identifier(..)) => true,
+            Some(CheckedOp::Transfer { .. }) => expression
+                .children
+                .first()
+                .is_some_and(|operand| self.carries_no_loans(operand)),
+            _ => false,
+        }
+    }
+
+    /// The `mojito.interiors_invalidate` of each of `invalidations`, at
+    /// `site`, as the lowering's `emit_interior_invalidation_facts` makes
+    /// them: each base's owner mapped to its slot, else to `fallback`,
+    /// which the owner then names; a base no slot holds has no live
+    /// generation here, and is skipped.
+    fn invalidate(
+        &mut self,
+        ctx: &mut Context,
+        invalidations: &[InteriorInvalidation],
+        site: &SourceSpan,
+        fallback: Option<VarId>,
+    ) -> Result<(), EmitError> {
+        for invalidation in invalidations {
+            let Some(root) = self
+                .owner_slots
+                .get(&invalidation.base.root)
+                .copied()
+                .or(fallback)
+            else {
+                continue;
+            };
+            self.owner_slots
+                .entry(invalidation.base.root)
+                .or_insert(root);
+            let except = invalidation
+                .except
+                .and_then(|owner| self.owner_slots.get(&owner).copied())
+                .map(|slot| self.slot(slot))
+                .transpose()?;
+            let path = invalidation
+                .base
+                .path
+                .iter()
+                .map(|segment| PayloadSeg::import(ctx, segment))
+                .collect::<pliron::result::Result<Vec<_>>>()
+                .map_err(|error| self.failed(&error))?;
+            let attr = InvalidateAttr {
+                path,
+                include_base_generation: invalidation.include_base_generation,
+            };
+            let marker = self.fresh(site, Some(root));
+            let ty = import_type(ctx, &Ty::none()).map_err(|error| self.failed(&error))?;
+            let root = self.slot(root)?;
+            let op = InteriorsInvalidateOp::new(ctx, root, except, attr, ty).get_operation();
+            self.define(ctx, op, &[marker]);
+        }
+        Ok(())
+    }
+
+    /// A `try`, as the lowering's `emit_try` builds it: each handler's
+    /// error slot, the `except`'s or a fresh `$try_error<N>`, declared
+    /// before it and typed as the check typed the clause; its body, which
+    /// a raise enters by the handler its type routes to; then each
+    /// handler, its `else` or a block passing on, and its `finally` or an
+    /// `unreachable` block, as `lit.try` keeps it; and, for a `try`
+    /// without an `except`, the handler re-raising its body's error when
+    /// it has a `finally` its body raises past, else an `unreachable`
+    /// one. A frame's exits inside any of its parts stay as they are.
+    fn try_region(
+        &mut self,
+        ctx: &mut Context,
+        (body, handlers): (&HirRegion, &[HirExcept]),
+        (orelse, finalbody): (Option<&HirRegion>, Option<&HirRegion>),
+        (routes, error_ty): (&[CheckedRaiseRoute], Option<&Ty>),
+    ) -> Result<(), EmitError> {
+        let label = TryLabel(self.next_try);
+        self.next_try += 1;
+        let mut slots = Vec::new();
+        for index in 0..handlers.len().max(1) {
+            let slot = match handlers.get(index).and_then(|except| except.slot) {
+                Some(slot) => slot,
+                None if index == 0 => self.intern_slot(ctx, &format!("$try_error{}", label.0))?,
+                None => self.intern_slot(ctx, &format!("$try_error{}_{index}", label.0))?,
+            };
+            let op = VarDeclareOp::new(ctx, self.slot(slot)?).get_operation();
+            self.define(ctx, op, &[]);
+            slots.push(slot);
+        }
+        for (slot, except) in slots.iter().zip(handlers) {
+            if let Some(ty) = &except.error_ty {
+                self.slot_tys.insert(*slot, ty.clone());
+            }
+            if let Some(binding) = except.binding.filter(|_| except.slot.is_some()) {
+                self.owner_slots.insert(binding, *slot);
+            }
+        }
+        if let Some(ty) = error_ty {
+            self.slot_tys.insert(slots[0], ty.clone());
+        }
+        let error_slots = slots
+            .iter()
+            .map(|slot| PayloadErrorSlot::Var(*slot))
+            .collect();
+        let op = TryOp::new(ctx, label, Vec::new(), TryErrorSlotsAttr(error_slots)).get_operation();
+        self.try_depth += 1;
+        let built = (|| {
+            let enclosing = self.raise_target.replace(TryTarget {
+                label,
+                slots: slots.clone(),
+                routes: routes.to_vec(),
+            });
+            let built = self.try_part(ctx, (op, TRY_REGION), body);
+            self.raise_target = enclosing;
+            built?;
+            for slot in &slots {
+                self.slot_tys.entry(*slot).or_insert_with(Ty::error);
+            }
+            for (index, except) in handlers.iter().enumerate() {
+                self.try_part(ctx, (op, FIRST_HANDLER_REGION + index), &except.body)?;
+            }
+            match orelse {
+                Some(orelse) => self.try_part(ctx, (op, ELSE_REGION), orelse)?,
+                None => self.in_region(ctx, (op, ELSE_REGION), |this, ctx| {
+                    let pass_on = terminator_op::<TryYieldOp>(ctx);
+                    this.terminate(ctx, pass_on);
+                }),
+            }
+            match finalbody {
+                Some(finalbody) => self.try_part(ctx, (op, FINALLY_REGION), finalbody)?,
+                None => self.in_region(ctx, (op, FINALLY_REGION), |this, ctx| {
+                    let unreachable = terminator_op::<UnreachableOp>(ctx);
+                    this.terminate(ctx, unreachable);
+                }),
+            }
+            if !handlers.is_empty() {
+                return Ok(());
+            }
+            let reraises = finalbody.is_some() && raises_to(ctx, op, label);
+            self.in_region(ctx, (op, FIRST_HANDLER_REGION), |this, ctx| {
+                if reraises {
+                    return this.reraising_handler(ctx, slots[0]);
+                }
+                let unreachable = terminator_op::<UnreachableOp>(ctx);
+                this.terminate(ctx, unreachable);
+                Ok(())
+            })
+        })();
+        self.try_depth -= 1;
+        built?;
+        self.define(ctx, op, &[]);
+        Ok(())
+    }
+
+    /// Part `part` of a `try`, into region `index` of `op`: what its
+    /// statements record of the slots reached through references goes out
+    /// of scope with it.
+    fn try_part(
+        &mut self,
+        ctx: &mut Context,
+        region: (Ptr<Operation>, usize),
+        part: &HirRegion,
+    ) -> Result<(), EmitError> {
+        let runtime_aliases = self.runtime_aliases.clone();
+        let built = self.in_region(ctx, region, |this, ctx| this.region(ctx, part));
+        self.runtime_aliases = runtime_aliases;
+        built
+    }
+
+    /// The handler a raising `try`/`finally` without an `except` gets, as
+    /// the lowering's `reraising_handler` builds it: the caught error
+    /// moved out of the `try`'s slot `error`, numbered after the rest of
+    /// the `try` and located at the value first stored into the slot, then
+    /// raised to the nearest error slot outside the `try`.
+    fn reraising_handler(&mut self, ctx: &mut Context, error: VarId) -> Result<(), EmitError> {
+        let ty = self.slot_tys.get(&error).cloned().unwrap_or_else(Ty::error);
+        let span = self.first_stores.get(&error).map_or_else(
+            || (SourceSpan::new(None, DUMMY_SPAN), None),
+            |(span, _)| (span.clone(), Some(error)),
+        );
+        let caught = (self.fresh(&span.0, span.1).0, span);
+        let constructor = use_constructor_member(UseMode::Move)
+            .and_then(|member| self.declarations.struct_member(&ty, member));
+        let access = Access::Use(VarUseAttr {
+            mode: PayloadUseMode::import(UseMode::Move),
+            constructor: optional_name(constructor),
+        });
+        let slot = self.slot(error)?;
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let op = LoadConsumeOp::new(ctx, slot, access, handle).get_operation();
+        self.define(ctx, op, &[caught]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty.clone());
+        let exit = self.raise_exit(ctx, value, Some(&ty))?;
+        self.terminate(ctx, exit);
+        Ok(())
+    }
+
+    /// The exit raising `value` from where the walk stands, as the
+    /// lowering's `raise_exit` builds it: `value` stored into the error
+    /// slot of the handler `raised`, its type before conversion, routes it
+    /// to, or else the frame's, typing an untyped slot; then
+    /// `lit.try.raise` to that handler, or else `lit.error_return`.
+    fn raise_exit(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        raised: Option<&Ty>,
+    ) -> Result<Ptr<Operation>, EmitError> {
+        let (exit, slot) = match &self.raise_target {
+            Some(target) => {
+                let Some((handler, slot)) = target.handler(raised) else {
+                    return self.refuse("term.raise_unrouted");
+                };
+                let op = TryRaiseOp::new(ctx, target.label, handler, Vec::new()).get_operation();
+                (op, Some(slot))
+            }
+            None => (terminator_op::<ErrorReturnOp>(ctx), self.error_slot),
+        };
+        let Some(slot) = slot else {
+            return Ok(exit);
+        };
+        let ty = match self.slot_tys.get(&slot) {
+            Some(ty) => Some(ty.clone()),
+            None => self.value_tys.get(&value).cloned().inspect(|ty| {
+                self.slot_tys.insert(slot, ty.clone());
+            }),
+        };
+        if let Some(span) = self.value_spans.get(&value).cloned() {
+            self.first_stores.entry(slot).or_insert(span);
+        }
+        let binding_ty = ty
+            .map(|ty| import_type(ctx, &ty).map(OptionalType::Some))
+            .transpose()
+            .map_err(|error| self.failed(&error))?
+            .unwrap_or(OptionalType::Absent);
+        let access = Access::Store(VarStoreAttr {
+            binding_ty,
+            in_place: false,
+        });
+        let reference = self.slot(slot)?;
+        let op = RefStoreOp::new(ctx, value, reference, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(exit)
     }
 }
 
@@ -411,4 +927,34 @@ fn assertion_message(message: &ParamExpr) -> Const {
         Some(mojito_types::ct::CtValue::Str(text)) => Const::Str(text.clone()),
         _ => Const::Param(message.clone()),
     }
+}
+
+/// Whether the body of `try` op `op`, labeled `label`, raises to one of
+/// its handlers: a `lit.try.raise` naming it, at any depth.
+fn raises_to(ctx: &Context, op: Ptr<Operation>, label: TryLabel) -> bool {
+    let region = op.deref(ctx).get_region(TRY_REGION);
+    let mut raises = false;
+    region.deref(ctx).iter(ctx).for_each(|block| {
+        block.deref(ctx).iter(ctx).for_each(|nested| {
+            raises |= raises_within(ctx, nested, label);
+        });
+    });
+    raises
+}
+
+/// Whether `op` is a `lit.try.raise` to `label` or holds one.
+fn raises_within(ctx: &Context, op: Ptr<Operation>, label: TryLabel) -> bool {
+    if Operation::is_op::<TryRaiseOp>(op, ctx) && hlcf_label(ctx, op) == Some(try_label_name(label))
+    {
+        return true;
+    }
+    let operation = op.deref(ctx);
+    operation.regions().any(|region| {
+        region.deref(ctx).iter(ctx).any(|block| {
+            block
+                .deref(ctx)
+                .iter(ctx)
+                .any(|nested| raises_within(ctx, nested, label))
+        })
+    })
 }

@@ -3,7 +3,8 @@
 //! and a construct it does not build yet is refused by its label. The
 //! frames are a top-level `def`'s, the module initializer's, a method's,
 //! an initializer's whose `out self` is passed in memory or returned, and
-//! a trait default's.
+//! a trait default's; the statements, bindings, `try` regions, and raises
+//! over its leaf expressions.
 
 use std::path::Path;
 
@@ -151,6 +152,158 @@ def main():
     _ = u.name()
 ";
 
+/// Bindings: declarations, writes, discards, moves and forwards of whole
+/// locals, reads and writes through reference parameters, named results
+/// written by a binding, and `comptime` value bindings.
+const BINDS: &str = "\
+def out_bool(out x: Bool):
+    x = True
+
+def out_early(c: Bool, out x: Bool):
+    if c:
+        x = c
+        return
+    x = False
+
+def binds(c: Bool):
+    var x = c
+    var y: Bool
+    y = x
+    x = y
+    _ = x
+
+def moves(var s: String):
+    var t = s^
+    var u = t
+    u = t^
+    _ = u^
+
+def moves_back(var s: String):
+    var t = s^
+    s = t^
+
+def references(mut a: Bool, ref b: String, s: String):
+    var x = a
+    var y = b
+    a = x
+    var z = s
+
+def comptime_value[n: Int]():
+    comptime b = True
+    var y = b
+
+def comptime_shadow():
+    var b = False
+    if b:
+        comptime b = True
+        var y = b
+
+def main():
+    _ = out_bool()
+    _ = out_early(True)
+    binds(True)
+    moves(String(\"a\"))
+    moves_back(String(\"b\"))
+    var a = True
+    var b = String(\"q\")
+    var c = String(\"w\")
+    references(a, b, c)
+    comptime_value[3]()
+    comptime_shadow()
+";
+
+/// `try` regions and raises: handlers, `else`, and `finally`, raises out
+/// of a body and a handler, the handler re-raising a `try`/`finally`'s
+/// error, nested `try`s, loop exits out of parts, and a named result's
+/// exits inside a part.
+const TRIES: &str = "\
+def caught() raises:
+    try:
+        pass
+    except:
+        pass
+
+def finally_only():
+    try:
+        pass
+    finally:
+        pass
+
+def raising(e: Error) raises:
+    raise e
+
+def rethrows(e: Error) raises:
+    try:
+        raise e
+    except err:
+        raise err
+
+def branches(c: Bool, e: Error) raises:
+    try:
+        if c:
+            raise e
+    except err:
+        if c:
+            raise err
+
+def reraises(c: Bool, e: Error) raises:
+    try:
+        raise e
+    finally:
+        pass
+
+def nested(c: Bool, e: Error) raises:
+    try:
+        try:
+            if c:
+                raise e
+        finally:
+            pass
+    except err:
+        raise err
+
+def loops(c: Bool, e: Error) raises:
+    while c:
+        try:
+            break
+        except:
+            continue
+
+def parts(c: Bool) raises:
+    var x = c
+    try:
+        x = True
+        if x:
+            return
+    except:
+        x = False
+    else:
+        x = c
+    finally:
+        x = True
+
+def result_beside(c: Bool, out x: Bool):
+    x = c
+    try:
+        x = True
+        if c:
+            return
+    finally:
+        pass
+
+def main() raises:
+    caught()
+    finally_only()
+    raising(Error(\"a\"))
+    rethrows(Error(\"b\"))
+    branches(True, Error(\"c\"))
+    reraises(True, Error(\"d\"))
+    nested(True, Error(\"e\"))
+    loops(False, Error(\"f\"))
+    parts(True)
+    _ = result_beside(True)
+";
+
 #[test]
 fn emits_frames_and_bare_returns() {
     emits_as_lowered(STATEMENTS, &["empty", "early", "__toplevel__"]);
@@ -206,6 +359,46 @@ fn emits_trait_default_frames() {
 }
 
 #[test]
+fn emits_binds() {
+    emits_as_lowered(BINDS, &["out_bool", "out_early", "binds"]);
+}
+
+#[test]
+fn emits_moves_and_discards() {
+    emits_as_lowered(BINDS, &["moves", "moves_back"]);
+}
+
+#[test]
+fn emits_reference_parameter_reads_and_writes() {
+    emits_as_lowered(BINDS, &["references"]);
+}
+
+#[test]
+fn emits_comptime_value_bindings() {
+    emits_as_lowered(BINDS, &["comptime_value", "comptime_shadow"]);
+}
+
+#[test]
+fn emits_try_regions() {
+    emits_as_lowered(TRIES, &["caught", "finally_only", "loops", "parts"]);
+}
+
+#[test]
+fn emits_raises() {
+    emits_as_lowered(TRIES, &["raising", "rethrows", "branches"]);
+}
+
+#[test]
+fn emits_reraising_handlers() {
+    emits_as_lowered(TRIES, &["reraises", "nested"]);
+}
+
+#[test]
+fn emits_named_results_beside_try() {
+    emits_as_lowered(TRIES, &["result_beside"]);
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(STATEMENTS, "main", "hir.eval");
     refuses(
@@ -216,15 +409,41 @@ fn refuses_what_it_does_not_build() {
     refuses(
         "def f(out x: Int):\n    x = 1\n\ndef main():\n    _ = f()\n",
         "f",
-        "hir.bind",
-    );
-    refuses(
-        "def f():\n    var x = True\n    _ = x\n\ndef main():\n    f()\n",
-        "f",
-        "hir.bind",
+        "expr.implicit.Materialize",
     );
     refuses(MEMBERS, "U.name", "expr.MethodCall");
     refuses(MEMBERS, "R.__init__$ov$Bool$Bool", "expr.Call");
+}
+
+#[test]
+fn refuses_places_and_call_bound_statements() {
+    refuses(
+        "def r(mut a: Bool):\n    ref b = a\n    b = True\n\ndef main():\n    var a = False\n    r(a)\n",
+        "r",
+        "stmt.RefDecl",
+    );
+    refuses(
+        "struct P(Copyable):\n    var b: Bool\n    def __init__(out self):\n        self.b = False\n\n\
+         def main():\n    _ = P()\n",
+        "P.__init__",
+        "stmt.SetPlace",
+    );
+    refuses(
+        "def aug():\n    var a = True\n    a ^= True\n\ndef main():\n    aug()\n",
+        "aug",
+        "stmt.AugAssign",
+    );
+    refuses(
+        "def d(t: Tuple[Bool, Bool]):\n    var a: Bool\n    var b: Bool\n    a, b = t\n\n\
+         def main():\n    d((True, False))\n",
+        "d",
+        "stmt.Destructure",
+    );
+    refuses(
+        "def c[n: Int]():\n    comptime k = n\n\ndef main():\n    c[3]()\n",
+        "c",
+        "comptime.value",
+    );
 }
 
 #[test]

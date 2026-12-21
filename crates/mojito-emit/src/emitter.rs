@@ -5,7 +5,11 @@
 //! A frame is a body's generator: its signature, its entry block binding
 //! the parameter slots, a `lit.var.decl` for every other slot at the entry
 //! block's head in slot order, then the body's ops, as the import builds a
-//! body that keeps its slots. A body with no slot binds nothing.
+//! body that keeps its slots. A body with no slot binds nothing. A slot the
+//! walk adds (a `try`'s error slot, a `comptime` binding's) is declared
+//! after the others when the walk first names it, and every declared slot
+//! takes the type the walk gave it once the body is built, as the MIR
+//! lowering types a slot where a binding stores into it.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -13,15 +17,17 @@ use std::fmt;
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::types::FunctionType;
 use pliron::context::{Context, Ptr};
-use pliron::identifier::Legaliser;
+use pliron::identifier::{Identifier, Legaliser};
+use pliron::linked_list::ContainsLinkedList;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::value::Value;
+use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_checked::checked::{
-    CheckedProgram, CheckedSignature, CheckedStmtId, CheckedStmtOp, CheckedTables,
+    CheckedProgram, CheckedRaiseRoute, CheckedSignature, CheckedStmtId, CheckedStmtOp,
+    CheckedTables,
 };
 use mojito_checked::declarations::{Declarations, Signature as BodySignature};
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
@@ -29,17 +35,19 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::decl::{import_declaration, undeclared_signature};
 use mojito_dialect::kgen::ops::GeneratorOp;
+use mojito_dialect::lit::var::VarDeclOp;
 use mojito_dialect::location::{Locate, RegSpan, arguments_location, locate_op};
 use mojito_dialect::mojito::slot::{
-    ATTR_KEY_MOJITO_SLOTS, PayloadVar, SlotsAttr, declare_slots, slot_type,
+    ATTR_KEY_MOJITO_SLOTS, PayloadVar, VarAttr, declare_slots, slot_type,
 };
 use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, PayloadErrorSlot,
 };
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirInstr, VarId};
-use mojito_ir::MirLoc;
 use mojito_ir::binders::{EnclosingBinders, value_and_type_binders};
+use mojito_ir::slots::BINDING_SLOT_TAG;
+use mojito_ir::{MirLoc, TryLabel};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::OwnerId;
 use mojito_types::types::Ty;
@@ -257,15 +265,43 @@ pub struct Emitter<'a> {
     /// The binders in scope: the declaration's, then the `comptime for`
     /// indices entered.
     pub binders: EnclosingBinders,
+    /// Each slot's name, by its `VarId`: HIR's, then the error slot's,
+    /// then each slot the walk interns ([`Self::intern_slot`]).
+    pub vars: Vec<String>,
     /// Each slot's reference, by its `VarId`.
     slots: Vec<Value>,
-    /// Each slot's type, by its `VarId`.
+    /// The last `lit.var.decl` of the entry block, after which a slot the
+    /// walk interns is declared; `None` while there is none.
+    last_decl: Option<Ptr<Operation>>,
+    /// The entry block, which declares the slots.
+    entry: Ptr<BasicBlock>,
+    /// Each slot's type, by its `VarId`, as the walk has typed it: the
+    /// entry's and the declarations' before it, then each binding's.
     pub slot_tys: HashMap<VarId, Ty>,
-    /// The parameter slots holding a reference, which a read goes through.
-    pub reference_params: HashSet<VarId>,
-    /// The slot each checked binding a declaration declared names.
-    pub declared: HashMap<OwnerId, VarId>,
-    pub n_params: usize,
+    /// The slots holding a reference a read or a write goes through: the
+    /// reference parameters.
+    pub runtime_aliases: HashSet<VarId>,
+    /// The slot each checked binding names, as the walk binds it.
+    pub owner_slots: HashMap<OwnerId, VarId>,
+    /// The type of each value the lowering types as it builds it, a
+    /// literal's, a copy's, or a reference's; any other value is typed
+    /// only once its body is built.
+    pub value_tys: HashMap<Value, Ty>,
+    /// The span of each value, which a re-raising handler's caught error
+    /// takes from the first store into its `try`'s slot.
+    pub value_spans: HashMap<Value, RegSpan>,
+    /// The span of the value first stored into each error slot.
+    pub first_stores: HashMap<VarId, RegSpan>,
+    /// The frame's error slot, which a raise outside every `try` leaves
+    /// through.
+    pub error_slot: Option<VarId>,
+    /// The next `try`'s number.
+    pub next_try: u32,
+    /// The `try` whose body is being built, which a raise enters.
+    pub raise_target: Option<TryTarget>,
+    /// How many `try`s a part being built is inside, where a frame's exits
+    /// stay as they are.
+    pub try_depth: u32,
     /// The slot of an initializer's `out self`, which a `return value`
     /// stores into.
     pub receiver_result: Option<VarId>,
@@ -305,6 +341,60 @@ impl Emitter<'_> {
         }
     }
 
+    /// The slot named `name`, declared after the body's other slots when
+    /// the walk first names it, as the lowering interns a slot it adds
+    /// (`$try_error<N>`, a `comptime` binding's): typed once its body is
+    /// built.
+    pub fn intern_slot(&mut self, ctx: &mut Context, name: &str) -> Result<VarId, EmitError> {
+        if let Some(index) = self.vars.iter().position(|var| var == name) {
+            return Ok(index as VarId);
+        }
+        let slot = self.vars.len() as VarId;
+        let ty = slot_type(ctx, &Ty::none()).map_err(|error| self.failed(&error))?;
+        let payload = PayloadVar {
+            name: name.to_string(),
+            ref_binding: false,
+        };
+        let decl = VarDeclOp::new(ctx, VarAttr(payload), ty).get_operation();
+        let head = self.entry.deref(ctx).get_head();
+        match (self.last_decl, head) {
+            (Some(last), _) => decl.insert_after(ctx, last),
+            (None, Some(first)) => decl.insert_before(ctx, first),
+            (None, None) => decl.insert_at_back(self.entry, ctx),
+        }
+        self.last_decl = Some(decl);
+        let value = decl.deref(ctx).get_result(0);
+        let label =
+            Identifier::try_from(format!("v{slot}")).map_err(|error| self.failed(&error))?;
+        value.set_name(ctx, Some(label));
+        self.vars.push(name.to_string());
+        self.slots.push(value);
+        Ok(slot)
+    }
+
+    /// The slot of checked binding `binding`, spelled `name`, declared by
+    /// the statement binding it, as the lowering's `declare_binding_var`
+    /// interns it: its own spelling, else one tagged with the binding
+    /// when another slot takes the spelling.
+    pub fn declare_binding_slot(
+        &mut self,
+        ctx: &mut Context,
+        binding: OwnerId,
+        name: &str,
+    ) -> Result<VarId, EmitError> {
+        if let Some(slot) = self.owner_slots.get(&binding) {
+            return Ok(*slot);
+        }
+        let name = if self.vars.iter().any(|var| var == name) {
+            format!("{name}{BINDING_SLOT_TAG}{}", binding.0)
+        } else {
+            name.to_string()
+        };
+        let slot = self.intern_slot(ctx, &name)?;
+        self.owner_slots.insert(binding, slot);
+        Ok(slot)
+    }
+
     /// A fresh register and its span: `span` without its syntax, and the
     /// slot `origin` it originates in.
     pub fn fresh(&mut self, span: &SourceSpan, origin: Option<VarId>) -> (u32, RegSpan) {
@@ -317,13 +407,14 @@ impl Emitter<'_> {
     /// by its results' spans, after its own location, which is its first
     /// result's span or else the construct's, each result named after its
     /// register.
-    pub fn define(&self, ctx: &Context, op: Ptr<Operation>, results: &[(u32, RegSpan)]) {
+    pub fn define(&mut self, ctx: &Context, op: Ptr<Operation>, results: &[(u32, RegSpan)]) {
         let spans: Vec<Option<&RegSpan>> = results.iter().map(|(_, span)| Some(span)).collect();
         let location = arguments_location(ctx, self.locate, &spans);
         op.deref_mut(ctx).set_loc(location);
-        for (index, (reg, _)) in results.iter().enumerate() {
+        for (index, (reg, span)) in results.iter().enumerate() {
             let result = op.deref(ctx).get_result(index);
             result.set_name(ctx, Some(register_name(*reg)));
+            self.value_spans.insert(result, span.clone());
         }
         let own = results
             .first()
@@ -382,6 +473,33 @@ impl Emitter<'_> {
         let value = emit(self, ctx);
         self.block = outer;
         value
+    }
+}
+
+/// The `try` a raise enters: its label, its handlers' error slots, and
+/// the handler each raised type routes to when the check routed them.
+#[derive(Clone)]
+pub struct TryTarget {
+    pub label: TryLabel,
+    pub slots: Vec<VarId>,
+    pub routes: Vec<CheckedRaiseRoute>,
+}
+
+impl TryTarget {
+    /// The handler a raise of `raised`, its type before conversion,
+    /// enters, and that handler's slot; `None` for a raise of a type the
+    /// routes do not name.
+    pub fn handler(&self, raised: Option<&Ty>) -> Option<(u32, VarId)> {
+        let handler = if self.routes.is_empty() {
+            0
+        } else {
+            let raised = raised?;
+            self.routes
+                .iter()
+                .find(|route| route.raised == *raised)?
+                .handler
+        };
+        Some((handler, *self.slots.get(handler as usize)?))
     }
 }
 
@@ -597,10 +715,8 @@ impl Frame {
             }
             None => (undeclared_signature(ctx, &name).map_err(failed)?, None),
         };
-        // A slot only a refused construct types holds `None` until the
-        // walk refuses it.
-        let untyped = Ty::none();
-        let slots: Vec<(PayloadVar, &Ty)> = vars
+        // A slot the walk types holds `None` until its body is built.
+        let slots: Vec<(PayloadVar, Ty)> = vars
             .iter()
             .enumerate()
             .map(|(slot, var)| {
@@ -608,20 +724,16 @@ impl Frame {
                     name: var.clone(),
                     ref_binding: false,
                 };
-                (payload, slot_tys.get(&(slot as VarId)).unwrap_or(&untyped))
+                let ty = slot_tys.get(&(slot as VarId)).cloned();
+                (payload, ty.unwrap_or_else(Ty::none))
             })
             .collect();
-        let keeps_slots = !slots.is_empty();
-        let entry_types = if keeps_slots {
-            slots
-                .iter()
-                .take(params.len())
-                .map(|(_, ty)| slot_type(ctx, ty))
-                .collect::<pliron::result::Result<Vec<_>>>()
-                .map_err(failed)?
-        } else {
-            Vec::new()
-        };
+        let entry_types = slots
+            .iter()
+            .take(params.len())
+            .map(|(_, ty)| slot_type(ctx, ty))
+            .collect::<pliron::result::Result<Vec<_>>>()
+            .map_err(failed)?;
         let result = import_type(ctx, &BodySignature::of(declaration).ret_ty()).map_err(failed)?;
         let function_type = FunctionType::get(ctx, entry_types, vec![result]).into();
         let symbol = Legaliser::default().legalise(&name);
@@ -630,11 +742,16 @@ impl Frame {
         let block = generator.body(ctx);
         block.deref_mut(ctx).set_loc(Location::Unknown);
         let built = (|| {
-            let (values, params_attr) = if keeps_slots {
-                declare_slots(ctx, block, &slots, params.len()).map_err(failed)?
-            } else {
-                (Vec::new(), SlotsAttr(Vec::new()))
-            };
+            let slots: Vec<(PayloadVar, &Ty)> =
+                slots.iter().map(|(var, ty)| (var.clone(), ty)).collect();
+            let (values, params_attr) =
+                declare_slots(ctx, block, &slots, params.len()).map_err(failed)?;
+            let last_decl = values.iter().skip(params.len()).last().and_then(|value| {
+                match value.defining_entity() {
+                    DefiningEntity::Op(op) => Some(op),
+                    DefiningEntity::Block(_) => None,
+                }
+            });
             let mut emitter = Emitter {
                 name: &name,
                 tables: &cfg.checked,
@@ -642,11 +759,20 @@ impl Frame {
                 declarations: input.declarations,
                 locate: input.locate,
                 binders,
+                vars,
                 slots: values,
-                slot_tys: slot_tys.clone(),
-                reference_params,
-                declared: HashMap::new(),
-                n_params: params.len(),
+                last_decl,
+                entry: block,
+                slot_tys,
+                runtime_aliases: reference_params,
+                owner_slots: cfg.aliases.clone(),
+                value_tys: HashMap::new(),
+                value_spans: HashMap::new(),
+                first_stores: HashMap::new(),
+                error_slot,
+                next_try: 0,
+                raise_target: None,
+                try_depth: 0,
                 receiver_result: named_result
                     .as_ref()
                     .filter(|result| result.receiver)
@@ -665,11 +791,14 @@ impl Frame {
                 value.set_name(ctx, Some(register_name(emitter.next_reg)));
                 emitter.next_reg += 1;
             }
-            if (0..vars.len()).any(|slot| !slot_tys.contains_key(&(slot as VarId))) {
-                return emitter.refuse("slot.untyped");
+            for (slot, value) in emitter.slots.iter().enumerate().skip(params.len()) {
+                let Some(ty) = emitter.slot_tys.get(&(slot as VarId)) else {
+                    return emitter.refuse("slot.untyped");
+                };
+                value.set_type(ctx, slot_type(ctx, ty).map_err(failed)?);
             }
             let attributes = &mut op.deref_mut(ctx).attributes;
-            if keeps_slots {
+            if !emitter.vars.is_empty() {
                 attributes.set(ATTR_KEY_MOJITO_SLOTS.clone(), params_attr);
             }
             attributes.set(

@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds bindings (a declaration, a write,
+  a discard, and a write through a reference parameter, each after its
+  interior invalidations), `try` regions with their handlers, `else`, and
+  `finally`, raises, `comptime` value bindings, and a `with`'s keep-alive,
+  over reads of a local, through a reference parameter included, and moves
+  and forwards of one. Slots the walk adds are declared as it names them
+  and typed once the body is built (R3278).
+
 - A `try`'s `finally` is now copied by the dialects' `lower-semantic-cf`,
   upstream's `LowerSemanticCF` `lowerTryFinally`, at the head of the
   pipeline before `check-lifetimes`, instead of by MIR's lowering: MIR's
