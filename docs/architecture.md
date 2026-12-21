@@ -32,7 +32,7 @@ lang-item table) →
 `mojito-types` (Ty/origins/ct) → `mojito-symbol` → `mojito-checked` →
 {`mojito-lexer` → `mojito-parser` → `mojito-module`, `mojito-hir`,
 `mojito-native-core`} → `mojito-checker` → `mojito-ir` → `mojito-mir` → `mojito-dialect` →
-`mojito-vm` → {`mojito-native` → `mojito-pliron` (feature-gated),
+`mojito-emit` → `mojito-vm` → {`mojito-native` → `mojito-pliron` (feature-gated),
 `mojito-comptime`} → the root facade. Note that the crate DAG is not the
 pipeline order: `mojito-native` sits **above** the VM because the elaborator
 owns its compile-time executor (`VmBackend::evaluate`), as upstream's
@@ -67,7 +67,20 @@ argument stays in memory. What the dialects still take from `mojito-mir`
 beyond the import and export, rules written over MIR instructions and
 bodies, is filed on the roadmap's `waist-w4a` track (R3388). The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
-required. In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
+required. `mojito-emit` sits directly above `mojito-dialect` and
+depends on `mojito-ast`, `mojito-checked`, `mojito-common`, `mojito-hir`,
+`mojito-ir`, `mojito-symbol`, `mojito-types`, `mojito-dialect`, and
+`pliron`, never on `mojito-mir`: it is the emitter, upstream's `IREmitter`,
+which builds a body's `kgen.generator` straight from the checked program's
+HIR region tree through the dialects' builders (stage W4 of
+[`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md)). It
+builds the frame of a top-level `def` and of the module initializer, the
+statements and structured control flow, and two leaf expressions, and
+refuses every other construct by a stable label. Until the stage's last
+slice no pipeline reads its ops: the MIR lowering stays the program's, and
+the emitter shadows it, checked by `tests/emit_test.rs` and the heavy
+sweep `tests/heavy/emit.rs`, each emitted body exporting to the MIR
+lowering's text. In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
 `llvm` dialect, the one native lowering; `lower/` keeps only the pieces
 it shares: signatures, types, thunks, globals, and the atomic and foreign
 call helpers

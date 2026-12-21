@@ -35,6 +35,7 @@
 //! - `mojito.tuple_make` ([`TupleMakeAttr`]): a `kgen.struct_create` that
 //!   is MIR's `tuple.make`, which moves its elements into the storage.
 
+use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
 };
@@ -44,6 +45,7 @@ use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
     pliron_attr, pliron_op,
 };
+use pliron::identifier::Identifier;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::printable::Printable;
@@ -596,6 +598,39 @@ pub fn carried_place(ctx: &Context, op: Ptr<Operation>) -> Option<PlaceAttr> {
         .attributes
         .get::<PlaceAttr>(&ATTR_KEY_MOJITO_PLACE)
         .cloned()
+}
+
+/// The slots of a body keeping them, declared into its entry block `block`.
+///
+/// Each of the first `params` is its block argument, and each other a
+/// `lit.var.decl` at the block's end, in slot order, each named `v<N>`.
+/// The values stand for the slots by `VarId`, and the parameter slots'
+/// names and bindings are the generator's [`SlotsAttr`].
+///
+/// # Errors
+///
+/// A slot type that does not import.
+pub fn declare_slots(
+    ctx: &mut Context,
+    block: Ptr<BasicBlock>,
+    slots: &[(PayloadVar, &Ty)],
+    params: usize,
+) -> Result<(Vec<Value>, SlotsAttr)> {
+    let mut values = Vec::with_capacity(slots.len());
+    for (slot, (var, ty)) in slots.iter().enumerate() {
+        let value = if slot < params {
+            block.deref(ctx).get_argument(slot)
+        } else {
+            let ty = slot_type(ctx, ty)?;
+            let decl = VarDeclOp::new(ctx, VarAttr(var.clone()), ty);
+            decl.get_operation().insert_at_back(block, ctx);
+            decl.get_result(ctx)
+        };
+        value.set_name(ctx, Some(Identifier::try_from(format!("v{slot}"))?));
+        values.push(value);
+    }
+    let params = slots.iter().take(params).map(|(var, _)| var.clone());
+    Ok((values, SlotsAttr(params.collect())))
 }
 
 /// A step's operand and result are references.

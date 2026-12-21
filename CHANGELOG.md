@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter, upstream's `IREmitter`, starts in a new crate, `mojito-emit`, which
+  never depends on MIR: it builds a top-level `def`'s or the module
+  initializer's `kgen.generator` straight from its HIR region tree, with
+  its frame, slots, declarations, `if`, loops, `match`, `comptime if`,
+  `comptime assert`, `comptime for`, and returns over `Bool` literals and
+  copies of locals, and refuses everything else by a stable label. No
+  pipeline reads its ops yet; its tests compare each emitted body with
+  the MIR lowering's import, and 2,250 of the corpus's 8,503 bodies
+  already match. The comptime binder rule moved to `mojito_ir::binders`,
+  and HIR's unused `HirCond` is gone (R3277).
+
 - The call, inlining, instantiation, and folding rules the dialects'
   passes share with MIR now sit in `mojito-ir`: a call's operand
   bindings and by-address parameters (`call_bindings`), the verifier's

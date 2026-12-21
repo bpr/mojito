@@ -129,6 +129,7 @@ mojito-checker = { path = "crates/mojito-checker" }
 mojito-common = { path = "crates/mojito-common" }
 mojito-comptime = { path = "crates/mojito-comptime" }
 mojito-dialect = { path = "crates/mojito-dialect" }
+mojito-emit = { path = "crates/mojito-emit" }
 mojito-hir = { path = "crates/mojito-hir" }
 mojito-lexer = { path = "crates/mojito-lexer" }
 mojito-mir = { path = "crates/mojito-mir" }

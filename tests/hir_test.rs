@@ -3,7 +3,7 @@
 //! construct, since Phase 1 is about structure, not instruction contents.
 
 use mojito::Ty;
-use mojito::hir::{Cfg, HirCond, HirExcept, HirInstr, HirRegion, Terminator};
+use mojito::hir::{Cfg, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
 use mojito::{check_program, parse};
 
 /// Check a module-scope snippet and lower its statements to a CFG.
@@ -117,7 +117,7 @@ fn the_loop<'c>(cfg: &'c Cfg, region: &HirRegion) -> (u32, &'c HirRegion) {
 }
 
 /// The `If` a loop body opens with: its operand and its else arm.
-fn loop_test<'c>(cfg: &'c Cfg, body: &HirRegion) -> (&'c HirCond, &'c HirRegion) {
+fn loop_test<'c>(cfg: &'c Cfg, body: &HirRegion) -> (&'c HirExpr, &'c HirRegion) {
     entry_instrs(cfg, body)
         .iter()
         .find_map(|instruction| match instruction {
@@ -153,7 +153,7 @@ fn if_without_else_is_one_if_op_with_yielding_arms() {
     match entry_instrs(&c, &c.root) {
         [
             HirInstr::If {
-                cond: HirCond::Expr(_),
+                cond: _,
                 then,
                 elifs,
                 orelse,
@@ -196,7 +196,7 @@ fn while_loop_is_a_labeled_loop_that_tests_first() {
     assert_all_sealed(&c);
     let (label, body) = the_loop(&c, &c.root);
     let (cond, exit) = loop_test(&c, body);
-    assert!(matches!(cond, HirCond::Expr(_)));
+    let _: &HirExpr = cond;
     assert!(matches!(last_term(&c, exit), Terminator::Break(l) if *l == label));
     assert!(matches!(last_term(&c, body), Terminator::Continue(l) if *l == label));
     assert_eq!(c.labels, label + 1);

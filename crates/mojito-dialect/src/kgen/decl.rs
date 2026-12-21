@@ -35,7 +35,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use mojito_checked::checked::ResultConvention;
-use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance};
+use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
 
@@ -258,6 +258,37 @@ pub fn import_declaration(
         inline: declaration.inline,
     };
     Ok((signature, extra))
+}
+
+/// The signature of a body no function is declared for (the module
+/// initializer): no parameters, a `None` result, and no raise.
+///
+/// # Errors
+///
+/// A type that does not import.
+pub fn undeclared_signature(ctx: &Context, name: &str) -> Result<Signature> {
+    let func = FuncTy {
+        environment: CallableEnvironment::default(),
+        params: Vec::new(),
+        names: Vec::new(),
+        ret: Ty::none(),
+        required: Vec::new(),
+        variadic: None,
+        kw_variadic: None,
+        positional_only: None,
+        keyword_only: None,
+        raises: false,
+        error: None,
+        conventions: Vec::new(),
+        ref_params: Vec::new(),
+        ref_return: None,
+        transfers: TransferSet::default(),
+    };
+    Ok(Signature {
+        symbol: name.to_string(),
+        func_type_generator: import_generator(ctx, &[], import_func(ctx, &func)?)?,
+        inline: InlineLevel::default(),
+    })
 }
 
 /// The raising contract of an undeclared body's `funcTypeGenerator`

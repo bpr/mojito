@@ -1,0 +1,26 @@
+[package]
+name = "mojito-emit"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The emitter builds a body's ops straight from the checked program and its
+# HIR region tree, through the dialects' builders, as upstream's
+# `IREmitter` is a library over `LITDialect` and `HLCFDialect`. It names
+# no MIR: `mojito-mir` is not among its dependencies, so the rule that it
+# builds no MIR instruction is Cargo's (decision 9 of
+# `docs/pliron-backend-pivot-plan.md`).
+[dependencies]
+mojito-ast = { path = "../mojito-ast" }
+mojito-checked = { path = "../mojito-checked" }
+mojito-common = { path = "../mojito-common" }
+mojito-dialect = { path = "../mojito-dialect" }
+mojito-hir = { path = "../mojito-hir" }
+mojito-ir = { path = "../mojito-ir" }
+mojito-symbol = { path = "../mojito-symbol" }
+mojito-types = { path = "../mojito-types" }
+pliron = "0.20.0"
+
+[lints]
+workspace = true

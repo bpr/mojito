@@ -18,6 +18,7 @@
 //! `mojito_mir::mir` re-exports each at its historical path.
 
 pub mod aggregate_parts;
+pub mod binders;
 pub mod call_bindings;
 pub mod call_contract;
 pub mod call_order;

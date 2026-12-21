@@ -25,8 +25,8 @@ use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::GenericSite;
 use mojito_checked::checked::{
-    CheckedConst, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedProgram, CheckedStmt,
-    CheckedStmtId, CheckedStmtOp, ResultConvention, WalkResult, Walked,
+    CheckedConst, CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmt, CheckedStmtId,
+    CheckedStmtOp, ResultConvention, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::LoopIndex;
 pub use mojito_checked::declaration::{
@@ -42,6 +42,7 @@ use mojito_checked::unit::LoweringUnit;
 use mojito_common::timing;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_hir::hir::{self, Cfg, HirInstr, Terminator, VarId};
+use mojito_ir::binders::{EnclosingBinders, comptime_binding_value, value_and_type_binders};
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::ct::{CtValue, ScalarConversion};
 use mojito_types::mlir::{PopOp, SimdReduction};
@@ -2852,13 +2853,6 @@ fn origin_bearing_pointer(ty: Option<&Ty>) -> bool {
         .is_some_and(|reference| reference.origin.single_place())
 }
 
-/// Every binder of a declared list but an origin, each origin's `mut=`
-/// binder among them: what a body's types and lifted expressions read, as
-/// upstream's instance binds every declared parameter.
-fn value_and_type_binders(declarations: &[ParamDecl]) -> impl Iterator<Item = &ParamDecl> {
-    declarations.iter().filter(|decl| !decl.is_origin())
-}
-
 /// The checked bindings the name nodes at and under node `node` read.
 fn bindings_read(
     tables: &mojito_checked::checked::CheckedTables,
@@ -3114,18 +3108,6 @@ impl TryTarget {
         };
         (handler, self.slots[handler as usize])
     }
-}
-
-/// The expression the local `comptime` binding `owner` denotes among
-/// `bindings`.
-fn comptime_binding_value(
-    bindings: &[(mojito_types::origin::OwnerId, ParamExpr)],
-    owner: mojito_types::origin::OwnerId,
-) -> Option<ParamExpr> {
-    bindings
-        .iter()
-        .find(|(binding, _)| *binding == owner)
-        .map(|(_, value)| value.clone())
 }
 
 impl<'a> Flatten<'a> {
@@ -5309,307 +5291,6 @@ impl<'a> ComprehensionPlan<'_, 'a> {
         self.node
             .operand_of(id)
             .expect("a comprehension clause's node is its operand")
-    }
-}
-
-/// The binders in scope at a declaration: the enclosing struct's and
-/// functions', then its own.
-#[derive(Clone, Default)]
-struct EnclosingBinders {
-    types: Vec<mojito_types::param_expr::ParamRef>,
-    /// The non-callable value binders, each with its declared type.
-    values: Vec<(mojito_types::param_expr::ParamRef, Ty)>,
-    /// The declarations of `types` and `values`, in scope order.
-    declarations: Vec<ParamDecl>,
-    /// The declarations of the callable value binders, which a call by
-    /// name reads as their parameter constants ([`Self::callable`]).
-    callables: Vec<ParamDecl>,
-    /// The enclosing `comptime for` loops' variables, each checked binding
-    /// with the index binder it denotes.
-    loop_bindings: Vec<(
-        mojito_types::origin::OwnerId,
-        mojito_types::param_expr::ParamRef,
-    )>,
-    /// In a lifted thunk, the local `comptime` bindings of a parameter
-    /// expression in the function it was lifted from (`comptime k = n +
-    /// 1`), each checked binding with the expression it denotes.
-    comptime_bindings: Vec<(mojito_types::origin::OwnerId, ParamExpr)>,
-    /// Whether these are a lifted thunk's binders: its body binds each
-    /// local `comptime` binding it begins with as an ordinary value.
-    lifted: bool,
-}
-
-impl EnclosingBinders {
-    fn of<'a>(declarations: impl IntoIterator<Item = &'a ParamDecl>) -> Self {
-        Self::default().with(declarations)
-    }
-
-    /// These binders, then those of a declaration nested inside them.
-    fn with<'a>(&self, declarations: impl IntoIterator<Item = &'a ParamDecl>) -> Self {
-        let mut binders = self.clone();
-        for declaration in declarations {
-            if declaration.is_callable_binder() {
-                binders.callables.push(declaration.clone());
-                continue;
-            }
-            match declaration {
-                ParamDecl::Type { .. } => binders.types.push(declaration.binder()),
-                ParamDecl::Value {
-                    ty,
-                    variadic: false,
-                    ..
-                } if !declaration.binds_callables() && !declaration.is_pack_list() => {
-                    binders.values.push((declaration.binder(), (*ty).clone()));
-                }
-                // A value pack, and its list binder, has no frame local; a
-                // thunk reads it through the parameter constants it binds. A
-                // pack of callables is one too. An origin has no value.
-                ParamDecl::Value { .. } | ParamDecl::Origin { .. } => {}
-            }
-            binders.declarations.push(declaration.clone());
-        }
-        binders
-    }
-
-    /// These binders, then the indices of the `comptime for` loops
-    /// entered, outermost first.
-    fn with_loops(&self, indices: &[LoopIndex]) -> Self {
-        let mut binders = self.with(indices.iter().map(|index| &index.declaration));
-        binders.loop_bindings.extend(
-            indices
-                .iter()
-                .filter_map(|index| Some((index.binding?, index.declaration.binder()))),
-        );
-        binders
-    }
-
-    /// The binders checked node `node` of `tables` reads
-    /// ([`Self::named_by`]), with each binder a read one's type names: what
-    /// a function lifted from the node declares, as upstream's default
-    /// attribute is a parameter expression over the binders it reads, so a
-    /// call binding only those applies it.
-    fn read_by(
-        &self,
-        tables: &mojito_checked::checked::CheckedTables,
-        node: CheckedNodeId,
-    ) -> Self {
-        let read: Vec<&ParamDecl> = self
-            .declarations
-            .iter()
-            .filter(|decl| Self::of([*decl]).named_by(tables, node))
-            .collect();
-        if read.is_empty() {
-            return Self::default();
-        }
-        let kept = self.declarations.iter().filter(|decl| {
-            read.contains(decl)
-                || read.iter().any(|reader| {
-                    reader
-                        .value_element_ty()
-                        .is_some_and(|ty| mojito_types::types::names_binder(ty, &decl.binder()))
-                })
-        });
-        Self {
-            callables: self.callables.clone(),
-            ..Self::of(kept)
-        }
-    }
-
-    /// Whether checked node `node` of `tables` spells `Self` or one of these
-    /// binders: a name or a call it reaches, a bracket argument, a type in
-    /// value position, or a parameter constant the check resolved over one
-    /// of them, a spelled
-    /// construction of an instance over one, or a lambda whose checked
-    /// function type mentions one.
-    fn named_by(
-        &self,
-        tables: &mojito_checked::checked::CheckedTables,
-        node: CheckedNodeId,
-    ) -> bool {
-        fn attribute(argument: &CheckedParamArg) -> Option<&TyArg> {
-            match argument {
-                CheckedParamArg::Attribute { value, .. } => value.as_ref(),
-                CheckedParamArg::Named { value, .. } => attribute(value),
-                CheckedParamArg::Value(_) => None,
-            }
-        }
-        let attributes_mention = |arguments: &mut dyn Iterator<Item = &CheckedParamArg>| {
-            arguments
-                .filter_map(attribute)
-                .any(|argument| match argument {
-                    TyArg::Ty(ty) => self.mentioned_in(ty),
-                    TyArg::Val(_) => self.mentioned_in_argument(argument),
-                    TyArg::Origin(..) => false,
-                })
-        };
-        let mut names: Vec<String> = Vec::new();
-        let mut resolved = false;
-        tables.walk_expression(node, &mut |walked| {
-            let Walked::Expression(expression) = walked else {
-                return WalkResult::Advance;
-            };
-            if let CheckedOp::Identifier(name, _) | CheckedOp::Call { name, .. } = &expression.op {
-                names.push(name.clone());
-            }
-            resolved |= match &expression.op {
-                CheckedOp::TypeValue { ty, .. } => {
-                    ty.as_ref().is_some_and(|ty| self.mentioned_in(ty))
-                }
-                // A lifted expression's constant names what its expression
-                // names, which the walk visits.
-                CheckedOp::ParamConstant {
-                    value,
-                    literal_target,
-                    lifted: None,
-                    ..
-                } => {
-                    let mut types: Vec<Ty> = [&expression.ty, literal_target]
-                        .into_iter()
-                        .flatten()
-                        .cloned()
-                        .collect();
-                    value.visit(&mut |node| {
-                        types.extend(node.embedded_types().into_iter().cloned());
-                    });
-                    self.mentioned_in_argument(&TyArg::expr(value.clone()))
-                        || types.iter().any(|ty| self.mentioned_in(ty))
-                }
-                CheckedOp::Lambda { .. } => expression
-                    .ty
-                    .as_ref()
-                    .is_some_and(|ty| self.mentioned_in(ty)),
-                // A construction the check spelled for an instance no bracket
-                // names (`SIMD(0)` for `Scalar[dtype](0)`) constructs its type.
-                CheckedOp::Call {
-                    name, param_args, ..
-                } if param_args.is_empty()
-                    && expression.ty.as_ref().is_some_and(|ty| {
-                        mojito_types::types::nominal_parts(ty)
-                            .is_some_and(|(constructed, _)| constructed == name)
-                            && self.mentioned_in(ty)
-                    }) =>
-                {
-                    true
-                }
-                CheckedOp::Call { param_args, .. } | CheckedOp::Invoke { param_args, .. } => {
-                    attributes_mention(&mut mojito_checked::checked::bracket_arguments(param_args))
-                }
-                CheckedOp::Index { index, .. } => attributes_mention(&mut std::iter::once(index)),
-                CheckedOp::Mlir { op, .. } => op
-                    .attributes()
-                    .into_iter()
-                    .any(|value| self.mentioned_in_argument(&TyArg::expr(value.clone()))),
-                CheckedOp::Variant { op, .. } => {
-                    let (types, values) = op.attributes();
-                    types.into_iter().any(|ty| self.mentioned_in(ty))
-                        || values
-                            .into_iter()
-                            .any(|value| self.mentioned_in_argument(&TyArg::expr(value.clone())))
-                }
-                _ => false,
-            };
-            WalkResult::Advance
-        });
-        resolved
-            || names.iter().any(|name| {
-                name == "Self"
-                    || self
-                        .types
-                        .iter()
-                        .chain(self.values.iter().map(|(binder, _)| binder))
-                        .any(|binder| binder.name.as_ref() == name)
-            })
-    }
-
-    /// Whether resolved type `ty` mentions one of these binders.
-    fn mentioned_in(&self, ty: &Ty) -> bool {
-        let mut referenced = HashSet::new();
-        mojito_types::types::referenced_parameters(ty, &mut referenced);
-        mojito_types::types::mentions(
-            ty,
-            &|ty| matches!(ty.kind(), TyKind::Param { binder, .. } if self.types.contains(binder)),
-        ) || self.names_any(&referenced)
-    }
-
-    /// Whether resolved value argument `argument` reads one of these
-    /// binders.
-    fn mentioned_in_argument(&self, argument: &TyArg) -> bool {
-        if let Some(ty) = argument.as_type_value() {
-            return self.mentioned_in(ty);
-        }
-        argument.as_residual().is_some_and(|expr| {
-            let mut referenced = HashSet::new();
-            expr.referenced_parameters(&mut referenced);
-            self.names_any(&referenced)
-        })
-    }
-
-    /// Whether any of `names` spells one of these binders.
-    fn names_any(&self, names: &HashSet<String>) -> bool {
-        self.types
-            .iter()
-            .chain(self.values.iter().map(|(binder, _)| binder))
-            .any(|binder| names.contains(binder.name.as_ref()))
-    }
-
-    /// The declared type of the callable binder `reference` names, the
-    /// innermost in scope; `None` for a reference to no callable binder.
-    fn callable_binder(&self, reference: &mojito_types::param_expr::ParamRef) -> Option<Ty> {
-        self.callables.iter().rev().find_map(|decl| match decl {
-            ParamDecl::Value { ty, .. } if decl.binder() == *reference => Some(ty.clone()),
-            _ => None,
-        })
-    }
-
-    /// The expression the local `comptime` binding `owner` denotes.
-    fn comptime_value(&self, owner: mojito_types::origin::OwnerId) -> Option<ParamExpr> {
-        comptime_binding_value(&self.comptime_bindings, owner)
-    }
-
-    /// The reference to `binder`, one of these value binders.
-    fn value_of(&self, binder: &mojito_types::param_expr::ParamRef) -> Option<ParamExpr> {
-        let (_, ty) = self
-            .values
-            .iter()
-            .find(|(candidate, _)| candidate.id == binder.id)?;
-        Some(ParamContext::detached().decl_ref(
-            binder.id.clone(),
-            &binder.name,
-            mojito_types::param_expr::MetaTy::value(ty.clone()),
-        ))
-    }
-
-    /// The reference a value binder's spelling denotes: `Self.n` names the
-    /// struct's, declared first; a bare `n` the innermost declaration's.
-    fn value(&self, name: &str, of_self: bool) -> Option<ParamExpr> {
-        let mut binders = self.values.iter();
-        let named =
-            |(binder, _): &&(mojito_types::param_expr::ParamRef, Ty)| binder.name.as_ref() == name;
-        let (binder, ty) = if of_self {
-            binders.find(named)
-        } else {
-            binders.rfind(named)
-        }?;
-        Some(ParamContext::detached().decl_ref(
-            binder.id.clone(),
-            name,
-            mojito_types::param_expr::MetaTy::value(ty.clone()),
-        ))
-    }
-
-    /// The parameter reference a read of the callable binder `name` is,
-    /// the innermost in scope, beside its declared type; `None` for a name
-    /// no callable binder declares.
-    fn callable(&self, name: &str) -> Option<(ParamExpr, Ty)> {
-        self.callables.iter().rev().find_map(|decl| match decl {
-            ParamDecl::Value {
-                name: declared, ty, ..
-            } if declared == name => Some((
-                ParamContext::detached().decl_ref(decl.id().clone(), name, decl.binder_meta()),
-                ty.clone(),
-            )),
-            _ => None,
-        })
     }
 }
 

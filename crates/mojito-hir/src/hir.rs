@@ -181,10 +181,11 @@ pub enum HirInstr {
         error_ty: Option<Ty>,
         reraise_conversion: Option<Box<mojito_checked::checked::ConversionMaterialization>>,
     },
-    /// `hlcf.if`: `then` when `cond` holds, else each of `elifs` in order,
-    /// else `orelse`. Every arm that completes ends in [`Terminator::Yield`].
+    /// `hlcf.if`: `then` when the checked condition `cond` holds, else each
+    /// of `elifs` in order, else `orelse`. Every arm that completes ends in
+    /// [`Terminator::Yield`].
     If {
-        cond: HirCond,
+        cond: HirExpr,
         then: HirRegion,
         elifs: Vec<HirElif>,
         orelse: HirRegion,
@@ -251,15 +252,6 @@ pub enum HirInstr {
 #[derive(Debug, Clone, Default)]
 pub struct HirRegion {
     pub block: BlockId,
-}
-
-/// An [`HirInstr::If`]'s operand: a checked condition, or a `Bool` slot HIR
-/// itself wrote (a `for` loop's has-next flag), which no checked node
-/// computes.
-#[derive(Debug, Clone)]
-pub enum HirCond {
-    Expr(HirExpr),
-    Slot(VarId),
 }
 
 /// One `elif` arm: the region computing its condition, ended by
@@ -1186,7 +1178,7 @@ impl Lower {
             self.push(HirInstr::Stmt(self.statement(id)));
             return;
         };
-        let cond = HirCond::Expr(self.expr(first));
+        let cond = self.expr(first);
         let then = self.arm(Some(then));
         let mut elifs = Vec::new();
         for (cond, body) in rest {
@@ -1229,7 +1221,7 @@ impl Lower {
         };
         match cond {
             CheckedCondition::Expr(node) => {
-                let cond = HirCond::Expr(self.expr(*node));
+                let cond = self.expr(*node);
                 let then = self.arm(Some(body));
                 let orelse = self.region(|this| {
                     this.conditional_chain(rest, orelse);
@@ -1436,7 +1428,7 @@ impl Lower {
         let Some(((test, first), rest)) = groups.split_first() else {
             return;
         };
-        let cond = HirCond::Expr(self.expr(*test));
+        let cond = self.expr(*test);
         let then = self.cluster_arm(cases, &first.residuals, &state, in_case);
         let elifs = rest
             .iter()
@@ -1513,7 +1505,7 @@ impl Lower {
                 self.seal(Terminator::MatchComplete);
             }
             (Some(guard), false) => {
-                let cond = HirCond::Expr(self.expr(guard));
+                let cond = self.expr(guard);
                 let then = self.region(|this| {
                     this.block(&case.body);
                     Terminator::Yield
@@ -1659,7 +1651,7 @@ impl Lower {
     /// One test of a case: `hlcf.if` over `test`, whose else arm advances to
     /// the next case.
     fn case_test(&mut self, test: CheckedNodeId) {
-        let cond = HirCond::Expr(self.expr(test));
+        let cond = self.expr(test);
         let then = self.region(|_| Terminator::Yield);
         let orelse = self.region(|_| Terminator::MatchNext);
         self.push(HirInstr::If {
@@ -1899,7 +1891,7 @@ impl Lower {
         let label = self.label();
         let body = match cond {
             CheckedCondition::Expr(cond) => self.region(|this| {
-                let cond = HirCond::Expr(this.expr(*cond));
+                let cond = this.expr(*cond);
                 this.loop_test(cond, label, orelse);
                 this.loops.push(EnclosingLoop {
                     target: LoopTarget::Loop(label),
@@ -1956,7 +1948,7 @@ impl Lower {
     /// loop's `orelse` body and break. The `else` body lowers outside this
     /// loop's frame, so its own `break`/`continue` name the enclosing loop,
     /// as `LowerSemanticCF` lowers it.
-    fn loop_test(&mut self, cond: HirCond, label: u32, orelse: Option<&[CheckedStmtId]>) {
+    fn loop_test(&mut self, cond: HirExpr, label: u32, orelse: Option<&[CheckedStmtId]>) {
         let then = self.region(|_| Terminator::Yield);
         let orelse = self.loop_exit(label, orelse);
         self.push(HirInstr::If {

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3391**.
+Next free ID: **R3395**.
 
 ## Ordered Work
 
@@ -1229,8 +1229,9 @@ entry names its slice there.
   (`docs/non-goals.md`).
 - W2 moves the passes over generators, W3 ownership and drops, and W4 the
   lowering of the checked program. W5 alone needs a Pliron bytecode.
-- This track holds W1 to W3. W4 is the `waist-w4a` and `waist-w4b` tracks,
-  and W5 the `waist-w5` track, so each loop run lands in a day.
+- This track holds W1 to W3. W4 is the `waist-w4a`, `waist-w4b`, and
+  `waist-w4c` tracks, and W5 the `waist-w5` track, so each loop run lands
+  in a day.
 - A slice ports one pass or construct and moves the import above it, so the
   path stays whole and its object files can be compared with the MIR path's.
   "Unchanged" means byte-identical at `O0` over the session's chosen
@@ -1259,22 +1260,40 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3277 Statements and structured control flow lower to MIR, and their
-  ops are imported from it**
+- [ ] **R3391 A method's and an initializer's frame are not emitted**
 
-  Slice W4.2 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `lower_stmt.rs`'s dispatchers, branches, loops, and returns,
-    and `try_finally.rs` in `crates/mojito-mir/src/mir`, built straight from
-    the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
-    `kgen`, `pop`, and the `mojito` gap ops).
-  - A construct not lowered yet is refused by name, and the program takes
-    the import.
-  - The lowering builds ops through the import's builders and the
-    declarations below both crates (`mojito_checked::declarations`, since
-    R3276), never through a MIR instruction, so it adds nothing to
-    R3386, R3387, R3390, and R3388.
-  - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3276 (W4.1).
+  The emitter (`crates/mojito-emit`, R3277) builds the frame of a top-level
+  `def` and of the module initializer only, and refuses a member's.
+  - Counterpart of `lower_struct_member` (`crates/mojito-mir/src/mir.rs`):
+    the receiver's slot and its type (`self_receiver_ty`), the struct's
+    binders before the member's, and the wrapper and trait-default frames.
+  - Also the named result's frame: an `out` parameter or an initializer's
+    `out self` (`initialize_receiver_returns`,
+    `materialize_named_result_return`, a `byref_result` slot).
+  - Probe: the 73 method bodies of the R3277 census, mostly empty
+    `__init__` and `__deinit__` bodies, and every top-level `def` refused
+    as `frame.named_result` (11 in the census).
+  - Done when `tests/emit_test.rs` emits a method, an initializer, and an
+    `out` result as they lower.
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3392 A `try`'s `finally` is pasted by MIR's lowering, where
+  upstream's `LowerSemanticCF` pastes it**
+
+  `Flatten::lower_try_finally` (`crates/mojito-mir/src/mir/try_finally.rs`)
+  copies a lowered `try`'s `finally` before each exit and renumbers what it
+  copies, so an emitter building `lit.try` would have to rewrite ops it has
+  already built.
+  - Upstream builds `lit.try` with its `finally` region and pastes it in
+    `LowerSemanticCF` (`lowerTryFinally`).
+  - Port that as a pass over `lit.try` on the dialects, its goldens under
+    `tests/dialect_passes/lower-semantic-cf/`, run where MIR's lowering
+    pastes it today.
+  - `Flatten::lower_try_finally` is deleted when R3278 emits `try`.
+  - Done when the pass's goldens and the `try`/`finally` fixtures run as
+    before.
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 - [ ] **R3278 Assignments, subscript stores, and `try` regions lower to MIR,
@@ -1285,8 +1304,17 @@ into two tracks so each loop run lands in a day.
     `subscript_calls.rs` in `crates/mojito-mir/src/mir`, built straight from
     the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
     `kgen`, `pop`, and the `mojito` gap ops).
+  - Extends the emitter `crates/mojito-emit` (R3277), whose refusals
+    `hir.bind`, `hir.try`, `term.raise`, `stmt.RefDecl`, `stmt.SetPlace`,
+    `stmt.AugAssign`, `stmt.Comptime`, `stmt.Destructure`, and
+    `frame.reference_result` are this slice's (census in the pivot plan's
+    W4.2 row).
+  - Generalize the slot-read leaf: a `ref` binding's read, an alias, and a
+    place (`expr.reference_name`, `expr.name`).
+  - Own `call_subscript_accessors` and the keep-alive of `with`
+    (`hir.keep_alive_call`).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3277 (W4.2).
+  - Depends on R3392 (`finally`).
   - Model: Fable, Planned.
 
 - [ ] **R3279 Literals, operators, and conditional expressions lower to MIR,
@@ -1297,6 +1325,11 @@ into two tracks so each loop run lands in a day.
     `lower_expr/ctrl.rs` in `crates/mojito-mir/src/mir`, built straight from
     the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
     `kgen`, `pop`, and the `mojito` gap ops).
+  - Generalize the emitter's `Bool` literal leaf (`crates/mojito-emit`,
+    `exprs.rs`), and emit `hir.eval`, `expr.Infix`, `expr.ParamConstant`,
+    `expr.implicit.Materialize`, `expr.IfExpr`, and `expr.implicit.Truthy`.
+  - Type each value where it is built, as upstream's `IREmitter` does,
+    which leaves `close_register_types` nothing to do for emitted bodies.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3278 (W4.3).
   - Model: Fable, Planned.
@@ -1310,6 +1343,9 @@ into two tracks so each loop run lands in a day.
     `crates/mojito-mir/src/mir`, built straight from the checked nodes as the
     ops the import makes of it (`lit`, `hlcf`, `kgen`, `pop`, and the `mojito`
     gap ops).
+  - Emit what `name_constructors`, `name_teardown_destructors`, and
+    `retire_unnamed_registers` leave in MIR today: each copy and move
+    naming its constructor, as the emitter's slot copy already does.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3279 (W4.4).
   - Model: Fable, Planned.
@@ -1325,6 +1361,23 @@ into two tracks so each loop run lands in a day.
   - `crates/mojito-ast/src/call.rs` keeps owning how a call binds.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3280 (W4.5).
+  - Model: Fable, Planned.
+
+- [ ] **R3393 A program's declarations are built as its bodies are lowered,
+  where upstream declares every symbol first**
+
+  The emitter (`crates/mojito-emit`) reads `Declarations` the MIR lowering
+  built, which pushes each function's declaration as it lowers its body.
+  - Build them from the checked program before any body, as upstream's
+    parser declares a module's symbols before it emits a body.
+  - Covers `struct_declaration`, `inflated_function_declarations`,
+    `decide_register_passability`, `link_declarations`,
+    `adopt_member_defaults`, `record_lifecycle_members`, and each frame's
+    `FunctionDeclaration` (`lower_function`, `lower_struct_member`,
+    `lower_default`) in `crates/mojito-mir/src/mir.rs`.
+  - Done when `Compiler` builds the declarations before the lowering and
+    both the lowering and the emitter read the one value.
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2
@@ -1344,6 +1397,8 @@ ops. The `waist` track's intro holds the stage's rules.
     `lower_expr/expr_method.rs` in `crates/mojito-mir/src/mir`, built straight
     from the checked nodes as the ops the import makes of it (`lit`, `hlcf`,
     `kgen`, `pop`, and the `mojito` gap ops).
+  - Own `call_resolved_methods`, and a variadic frame
+    (`frame.variadic` in the emitter).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3281 (W4.6).
   - Model: Fable, Planned.
@@ -1468,8 +1523,11 @@ ops. The `waist` track's intro holds the stage's rules.
     run both on the one module the lowering builds.
   - MIR's re-exports of what moved below it (`MirDeclarations`,
     `Signature`, `BodySignature`) go with it.
+  - Switch the production pipeline from the import to the emitter
+    (`crates/mojito-emit`), which until then only shadows the MIR lowering
+    under its oracle.
   - Done when the compiler builds no MIR and no import of any kind remains.
-  - Depends on R3285 (W4.10), R3388, R3389.
+  - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394.
   - Model: Opus, Not Planned.
 
 - [ ] **R3287 The checked program is tables of Rust values, where upstream's
@@ -1487,6 +1545,31 @@ ops. The `waist` track's intro holds the stage's rules.
     and file each as entries of one session each.
   - Done when the plan is written and its stages are filed.
   - Depends on R3286 (W4.11).
+  - Model: Fable, Planned.
+
+### Move The Waist: Lower The Checked Program To `lit`, Part 3
+
+Track: `waist-w4c`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`: the frames the emitter
+builds after the slices of `waist-w4a` and `waist-w4b`. The `waist`
+track's intro holds the stage's rules.
+
+- [ ] **R3394 Synthesized members, fieldwise constructors, requirement
+  defaults, and compile-time thunks are not emitted**
+
+  The emitter (`crates/mojito-emit`) builds the frames of bodies the
+  program spells, and none the compiler synthesizes.
+  - Counterpart of `lower_synthesized_member`,
+    `lower_fieldwise_constructor`, `lower_requirement_defaults`,
+    `ComptimeThunks::lower`, and `lower_default` in
+    `crates/mojito-mir/src/mir.rs`.
+  - Probe: the comptime thunk a `comptime for` names
+    (`$comptime$ct_for$c0` of the R3277 probe `ct_for`), a parameter
+    default's thunk, and a struct's synthesized `__copyinit__`.
+  - Done when the heavy sweep (`tests/heavy/emit.rs`) emits them as they
+    lower.
+  - Depends on R3284 (nested functions), R3391 (member frames).
   - Model: Fable, Planned.
 
 ### Move The Waist: Packages Hold A `lit.package`

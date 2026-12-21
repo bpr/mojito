@@ -85,6 +85,8 @@ mojito-mir         MIR lowering, verifier, textual round-trip
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, and
                    check-lifetimes: ownership/liveness + drop elaboration)
+mojito-emit        the emitter: a body's ops built straight from the
+                   checked program's HIR (upstream's IREmitter); no MIR
 mojito-vm          register VM + Backend enum (seam contract)
 mojito-native      the elaborator (mono, for both backends) + mangling;
                    runs compile-time applications on mojito-vm (the one CTFE)

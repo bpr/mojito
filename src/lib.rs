@@ -6,6 +6,7 @@ pub use mojito_checker::{checker, explicit_destroy};
 pub use mojito_common::{error, literal, timing, token};
 pub use mojito_comptime::comptime;
 pub use mojito_dialect as dialect;
+pub use mojito_emit as emit;
 pub use mojito_hir::hir;
 pub use mojito_lexer::lexer;
 

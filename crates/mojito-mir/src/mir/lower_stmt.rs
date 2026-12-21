@@ -135,10 +135,7 @@ impl<'a> Flatten<'a> {
         let (HirInstr::Bind { expr, .. }
         | HirInstr::BorrowIter { expr, .. }
         | HirInstr::Eval(expr)
-        | HirInstr::If {
-            cond: hir::HirCond::Expr(expr),
-            ..
-        }
+        | HirInstr::If { cond: expr, .. }
         | HirInstr::ComptimeFor { iter: expr, .. }) = i
         else {
             return None;
@@ -224,19 +221,7 @@ impl<'a> Flatten<'a> {
                 elifs,
                 orelse,
             } => {
-                let cond = match cond {
-                    hir::HirCond::Expr(cond) => self.condition_hir(cond),
-                    hir::HirCond::Slot(slot) => {
-                        let cond = self.fresh(SourceSpan::new(None, DUMMY_SPAN), Some(*slot));
-                        self.emit(MirInstr::UseVar {
-                            dest: cond,
-                            var: *slot,
-                            mode: UseMode::Copy,
-                            constructor: None,
-                        });
-                        cond
-                    }
-                };
+                let cond = self.condition_hir(cond);
                 self.flush_argument_anchors();
                 let then = self.hir_region(then);
                 let elifs = elifs

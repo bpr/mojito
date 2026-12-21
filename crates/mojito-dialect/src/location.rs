@@ -239,6 +239,33 @@ pub fn op_location(
     }
 }
 
+/// Put `op`'s own location `loc` ahead of its results' spans, as
+/// [`op_location`] spells it, inside a named allocation's `NameLoc`.
+pub fn locate_op(ctx: &Context, locate: Locate<'_>, op: Ptr<Operation>, loc: Option<&MirLoc>) {
+    let own = |results: Location| match results {
+        Location::Fused {
+            metadata: None,
+            locations,
+        } => Location::Fused {
+            metadata: None,
+            locations: std::iter::once(
+                loc.map_or(Location::Unknown, |loc| own_location(ctx, locate, loc)),
+            )
+            .chain(locations)
+            .collect(),
+        },
+        _ => op_location(ctx, locate, loc, &[]),
+    };
+    let location = match op.deref(ctx).loc().clone() {
+        Location::Named { name, child_loc } => Location::Named {
+            name,
+            child_loc: Box::new(own(*child_loc)),
+        },
+        location => own(location),
+    };
+    op.deref_mut(ctx).set_loc(location);
+}
+
 /// An op's own location: its span, or `callsite("callee"(span) at
 /// caller)` for code inlined at a call.
 pub fn own_location(ctx: &Context, locate: Locate<'_>, loc: &MirLoc) -> Location {
