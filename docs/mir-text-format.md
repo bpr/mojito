@@ -476,7 +476,7 @@ verification at load, as does one holding a `consume.place`.
 
 Schema 1.99 gives `drop.reg { reg }` a `destructor`, as `drop.var` has:
 the death of an owned register (upstream's direct `ValueToDestroy`), whose
-named destructor `lower_drops` writes as the `deinit`-receiver
+named destructor drop elaboration writes as the `deinit`-receiver
 `call.method` on the register itself. Both backends run an unnamed one.
 The verifier now also rejects an owned register ended twice on some path,
 and an operand reading an owned register some path has ended. An older
@@ -1208,7 +1208,7 @@ moved out of that storage (a forwarding `var.use` of a whole slot, a
 storage it consumes is the place its receiver's `ref.make` addresses
 (`MirInstr::consumed_receiver`), and the verifier rejects one that keeps
 a receiver place. The syntax is unchanged. An older artifact's `deinit`
-call is upgraded as it loads (`drop_calls::upgrade_deinit_receivers`,
+call is upgraded as it loads (`deinit_receivers::upgrade_deinit_receivers`,
 which reads the receiver place the reader kept aside rather than the IR's
 field, left empty): the load of its receiver place becomes that `ref.make`, retyped as the reference,
 or the move. The package format moves to `mojito-package 225` with it,

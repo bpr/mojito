@@ -1,8 +1,7 @@
 //! Constructor naming and the copies and moves at drop elaboration's end,
 //! over the body the destructor calls left.
 //!
-//! Two steps, as MIR's `name_constructors` and `lower_copies_and_moves`
-//! take them:
+//! Two steps:
 //!
 //! - every copy and move site names the `__copyinit__` or `__moveinit__`
 //!   its type records, or none ([`name`]): a slot's `var.use` copy or move

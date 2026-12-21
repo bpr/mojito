@@ -6,15 +6,16 @@
 //! `LowerLIT` makes the consuming load a plain load. This pass writes each
 //! op as a `pointer.convert` of its address to an untracked `!lit.ref` and
 //! a `ref.read` through it (a `pop.load` in a lowered body), a destroy
-//! then calling the destructor it names as `drop_calls.rs` writes a
+//! then calling the destructor it names as drop elaboration writes a
 //! drop's: a register-passable element is read and passed as the owned
 //! value, and a memory-only one is consumed through the reference, as
 //! upstream's destructor call consumes its address. A destroy whose
 //! element runs no code to destroy reads nothing.
 //!
-//! `lower-lit` runs this on each body after drop elaboration, which reads
-//! both ops, as upstream's lifetime check reads the consume. A destroy it
-//! cannot call there, of an element whose type only an instance decides
+//! The dialects' `lower-lit` lowers each body's by the same rule
+//! ([`destroy_lowering`]) after drop elaboration, which reads both ops, as
+//! upstream's lifetime check reads the consume. A destroy it cannot call
+//! there, of an element whose type only an instance decides
 //! or of storage whose destroy names nothing, becomes the call of
 //! `Deinitable.__deinit__`'s witness on the reference
 //! ([`destroy_witness_call`]), as upstream's destructor insertion calls

@@ -1,8 +1,7 @@
 //! The dialects' register-loan facts over hand-built bodies the parametric
-//! import makes, each the answer MIR's `DropFacts` gives the same body: a
-//! scalar read loaded at a call's setup or retained by an addressed
-//! parameter, a handle's root retained through a read of it, and a region
-//! op's owned result carrying its own root.
+//! import makes: a scalar read loaded at a call's setup or retained by an
+//! addressed parameter, a handle's root retained through a read of it, and
+//! a region op's owned result carrying its own root.
 
 use mojito_ast::ast::ArgConvention;
 use mojito_mir::mir::{FuncRef, MirInstr, MirPlace, MirProgram, MirTerm, Proj, Reg};

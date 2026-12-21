@@ -1,6 +1,5 @@
 //! `lower-lit`'s op phase over a module keeping its bodies' slots:
-//! upstream's `LITLowerer::lowerLITOps`, MIR's
-//! [`mojito_mir::mir::lower_lit_ops`], which is its oracle.
+//! upstream's `LITLowerer::lowerLITOps`.
 //!
 //! Upstream's op phase runs right after the lifetime check and destructor
 //! insertion, before the type phase (`lowerLITTypes`) lowers memory. It
@@ -30,9 +29,9 @@
 //!
 //! Each value made is named after a fresh register in MIR's minting order,
 //! from the registers the function named before the markers went, so the
-//! module exports to the MIR phase's text. A death of a slot or a place
-//! naming its destructor is refused: drop elaboration calls each death it
-//! names (`name_destructors`), so none reaches this phase.
+//! module exports to MIR. A death of a slot or a place naming its
+//! destructor is refused: drop elaboration calls each death it names
+//! (`LifetimeCheck::emit_destructor_calls`), so none reaches this phase.
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
@@ -222,8 +221,8 @@ fn erase_markers(ctx: &mut Context, function: Ptr<Operation>) -> Result<usize> {
 }
 
 /// Call the destructor each `mojito.drop_reg` of `function` names on the
-/// value it drops ([`lower_drop`]), as MIR's `lower_drops` calls a dying
-/// register's: how many went.
+/// value it drops ([`lower_drop`]), as upstream's destructor call consumes
+/// a dying register: how many went.
 ///
 /// A death of a slot or a place naming its destructor is refused.
 fn lower_named_drops(
@@ -369,8 +368,7 @@ pub(crate) fn lower_consumes(
 }
 
 /// Lower each `mojito.scalar_truth` of `function` to the `__bool__` body it
-/// stands for, as MIR's `lower_scalar_truth` writes it
-/// ([`truth_lowering`]): how many went.
+/// stands for ([`truth_lowering`]): how many went.
 ///
 /// A `Bool`'s test is a `mojito.value_copy` of it, a literal's its folded
 /// constant, and a scalar's the `pop.cmp ne` of its storage against

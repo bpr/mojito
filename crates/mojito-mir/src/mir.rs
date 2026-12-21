@@ -98,40 +98,34 @@ mod constructor_calls;
 pub use constructor_calls::{name_constructors, use_constructor_member, variant_payload_ty};
 mod copies;
 pub use copies::{Relocated, StructDeclarations, relocated_structs, relocated_types};
-mod copy_calls;
-pub use copy_calls::{
+mod lifecycle_rules;
+pub use lifecycle_rules::{
     FunctionDeclarations, LifecycleSite, constructor_call_arguments, constructs_from_one_value,
-    forward_trivial_lifecycles, forwards_trivially, lower_copies_and_moves,
+    forwards_trivially,
 };
 mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;
-mod destructor_calls;
-pub use destructor_calls::name_destructors;
 mod destroys;
 pub use destroys::{Destroyed, StructFields, close_over_fields, destroyed_structs};
 mod by_type_copies;
 pub use by_type_copies::{CopyParts, copy_storage_by_parts};
 mod by_type_drops;
 pub use by_type_drops::{DropParts, destroy_storage_by_parts};
-mod drop_calls;
-pub use drop_calls::{consumed_place_handle, lower_drops};
+mod deinit_receivers;
+pub use deinit_receivers::consumed_place_handle;
 mod pointer_consumes;
 pub use pointer_consumes::{
     ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, destroy_witness_call,
     fold_destroy_witnesses, is_destroy_requirement, is_destroy_witness, lower_pointer_consumes,
     untracked_reference_ty,
 };
-mod lit_ops;
-pub use lit_ops::{lower_lit_consumes, lower_lit_ops};
 pub mod destructor_rules;
 pub mod interior_lattice;
-mod lit_types;
 pub mod loan_lattice;
 pub mod move_lattice;
 pub mod register_loan_lattice;
-pub use lit_types::{forward_trivial_copies_and_moves, lower_lit_types};
 mod scalar_truth;
-pub use scalar_truth::{TruthLowering, lower_scalar_truth, truth_lowering, zero_literal};
+pub use scalar_truth::{TruthLowering, truth_lowering, zero_literal};
 mod facts;
 mod legacy_places;
 pub mod link;
@@ -139,8 +133,8 @@ mod lower_expr;
 mod lower_memory;
 pub use lower_memory::{
     EntryRebinding, entry_parameter_bindings_of, entry_rebinding, field_index, index_constant,
-    lower_functions_memory, lower_memory, lower_parametric_functions_memory, pass_result_slots,
-    projections_agree, spill_to_allocation, spreads_open_pack,
+    lower_functions_memory, lower_memory, pass_result_slots, projections_agree,
+    spill_to_allocation, spreads_open_pack,
 };
 mod lower_stmt;
 mod method_calls;
@@ -151,8 +145,8 @@ pub use method_calls::{
 mod subscript_calls;
 pub use subscript_calls::call_subscript_accessors;
 mod node;
-mod pack_drops;
-pub use pack_drops::{PackDeath, pack_deaths, refine_pack_drops};
+mod pack_deaths;
+pub use pack_deaths::{PackDeath, pack_deaths};
 mod param_uses;
 pub use param_uses::{
     ForwardedParameters, ParameterReads, RecursiveCall, RecursiveReceiver, Removals,

@@ -1,5 +1,8 @@
-//! An instance's lifecycle ops lowered to their member's call: MIR's
-//! `lower_drops`, `lower_copies_and_moves`, and the specializer's
+//! An instance's lifecycle ops lowered to their member's call.
+//!
+//! They are the calls drop elaboration writes
+//! (`LifetimeCheck::emit_destructor_calls`,
+//! `LifetimeCheck::lower_copies_and_moves`) and the specializer's
 //! `address_copied_values` over the register sites a lowered body holds.
 //!
 //! Upstream's destructor and copy/move insertion leaves a witness call at
@@ -14,7 +17,7 @@
 //! - a `mojito.value_move` is the `__moveinit__`'s call taking the moved
 //!   value ([`lower_move`]);
 //! - a `mojito.value_copy` is the `__copyinit__`'s call taking its source
-//!   as MIR's rule reads it ([`copy_source`], [`lower_copy`]), a value held
+//!   as drop elaboration reads it ([`copy_source`], [`lower_copy`]), a value held
 //!   in a register of a memory-only type spilled to storage the call reads
 //!   ([`spill_copied_value`]);
 //! - a site whose member runs no code is the value itself ([`forward`]);
@@ -99,7 +102,7 @@ pub enum LoweredDestroy {
 }
 
 /// The call of `destructor` ending the value `op` drops, which it takes as
-/// its `deinit self`, in place of `op`, as `lower_drops` writes a dying
+/// its `deinit self`, in place of `op`, as drop elaboration writes a dying
 /// register's: its `None` result has the value's span.
 ///
 /// # Errors
@@ -123,7 +126,7 @@ pub fn lower_drop(
 }
 
 /// The call of `destructor` ending the slot or place `op` destroys, in
-/// place of `op`, as `lower_drops` writes a dying slot's or part's.
+/// place of `op`, as drop elaboration writes a dying slot's or part's.
 ///
 /// First comes `receiver`, the op handing the call its `deinit self` (a
 /// forwarding load of a register-passable value, or a mutable reference to
@@ -330,7 +333,7 @@ pub fn lower_move(
     call
 }
 
-/// What MIR's `lower_copies_and_moves` passes for the value `op` copies.
+/// What a copy constructor's call passes for the value `op` copies.
 ///
 /// A value `pop.load`ed in `op`'s block with no op that may write between
 /// them passes what it was loaded through, a reference as itself and a

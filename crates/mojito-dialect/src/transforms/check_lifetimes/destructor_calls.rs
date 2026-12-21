@@ -22,8 +22,7 @@
 //!
 //! A value a call takes is named after a fresh register, in MIR's order,
 //! with the span of the latest register originating in the dying slot,
-//! and the call's result with the same span, as MIR's `lower_drops`
-//! numbers and spans them. The module initializer's values live to the
+//! and the call's result with the same span. The module initializer's values live to the
 //! program's end, so it gets the last step alone.
 
 use std::collections::HashMap;
@@ -147,8 +146,8 @@ fn name_destructor(
 }
 
 /// Refine each death of a pack aggregate naming no destructor into its
-/// elements' deaths and its slot's end, each at the death's location, as
-/// MIR's `refine_pack_drops` does.
+/// elements' deaths and its slot's end, each at the death's location
+/// ([`pack_deaths`]).
 fn refine_packs(ctx: &mut Context, function: Ptr<Operation>, types: &TrivialTypes) -> Result<()> {
     let declarations = types.declarations();
     let slots = Slots::of(ctx, function)?;
@@ -310,7 +309,7 @@ fn keep_slots(ctx: &Context, function: Ptr<Operation>, slots: &Slots) -> Result<
 }
 
 /// Name the destructor of each death and storage destroy, and lower each
-/// death naming one to its call, as MIR's `name_destructors` does.
+/// death naming one to its call.
 fn call_destructors(
     ctx: &mut Context,
     function: Ptr<Operation>,
@@ -347,8 +346,8 @@ fn call_destructors(
 /// The op, unlinked, handing the destructor call at `destroy` its `deinit
 /// self`, which `place` of the body `slots` holds: its value moved out of
 /// it when its type is register-passable (a whole slot's forwarding use),
-/// else a mutable reference to its storage, as MIR's `lower_drops` makes
-/// it.
+/// else a mutable reference to its storage, as upstream's destructor call
+/// consumes a memory-only value's address.
 fn receiver(
     ctx: &mut Context,
     types: &TrivialTypes,

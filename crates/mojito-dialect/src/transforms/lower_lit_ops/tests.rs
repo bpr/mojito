@@ -1,8 +1,8 @@
 //! The op phase over hand-built bodies keeping their slots, which MIR's
-//! verifier accepts: each exports to the text MIR's op phase
-//! (`mojito_mir::mir::lower_lit_ops`) makes of it, and no lifetime-only
-//! marker, consuming load at index 0, truth test with a known operand, or
-//! reference pack is left.
+//! verifier accepts: each prints as its golden under `expected/`
+//! (`UPDATE_EXPECT=1` rewrites it), and no lifetime-only marker, consuming
+//! load at index 0, truth test with a known operand, or reference pack is
+//! left.
 
 use pliron::common_traits::Verify;
 use pliron::context::Context;
@@ -11,11 +11,8 @@ use pliron::operation::Operation;
 use pliron::printable::Printable;
 
 use mojito_common::literal::IntLiteral;
-use std::collections::BTreeMap;
 
-use mojito_mir::mir::{
-    Const, MirFunction, MirInstr, MirProgram, Reg, retire_unnamed_registers, trim_registers,
-};
+use mojito_mir::mir::{Const, MirInstr, MirProgram, Reg};
 use mojito_types::ct::ScalarConversion;
 use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
@@ -31,14 +28,18 @@ use crate::lit::pack::tests::every_reference_form;
 use crate::lit::var::tests::{int, module, nominal, slotted};
 use crate::mojito::lifecycle::{DestroyOp, PointerDestroyOp, PointerTakeOp, set_destructor};
 use crate::mojito::scalar::ScalarTruthOp;
+use crate::print::tests::prints_as;
 use crate::rewriter::nested_ops;
 use crate::transforms::callees::declared_signature;
 use crate::types::ExportContext;
 
 /// Run the op phase over `program` imported keeping its slots, check
-/// that it verifies and exports to what MIR's op phase makes of
-/// `program`, and return the context and module for further checks.
-fn lowers_like_mir(program: &MirProgram) -> (Context, pliron::builtin::ops::ModuleOp) {
+/// that it verifies, prints as the golden `name` under `expected/`, and
+/// exports, and return the context and module for further checks.
+fn lowers_to_expected(
+    name: &str,
+    program: &MirProgram,
+) -> (Context, pliron::builtin::ops::ModuleOp) {
     assert_eq!(
         mojito_mir::mir::verify::verify(program),
         Vec::<String>::new()
@@ -49,41 +50,15 @@ fn lowers_like_mir(program: &MirProgram) -> (Context, pliron::builtin::ops::Modu
     module
         .verify(&ctx)
         .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
-    let exported = export_program(
+    prints_as(&ctx, module, "transforms/lower_lit_ops/expected", name);
+    export_program(
         &ctx,
         &ExportContext::from(ParamContext::new()),
         module,
         &|_| None,
     )
     .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
-    let mut expected = program.clone();
-    for (_, function) in &mut expected.functions {
-        mojito_mir::mir::lower_lit_ops(function, &program.declarations);
-        retire_unnamed_registers(function);
-        trim_registers(function);
-    }
-    let canonical = |program: &MirProgram| -> Vec<String> {
-        program
-            .functions
-            .iter()
-            .map(|(name, function)| canonical(name, function))
-            .collect()
-    };
-    assert_eq!(canonical(&exported), canonical(&expected));
     (ctx, module)
-}
-
-/// `function`, named `name`, as text that orders its tables: its
-/// instructions, register count, register types, and spans. A truth test's
-/// `Bool` is a struct a hand-built program does not declare, which MIR's
-/// printer refuses.
-fn canonical(name: &str, function: &MirFunction) -> String {
-    let types: BTreeMap<_, _> = function.reg_types.iter().collect();
-    let spans: BTreeMap<_, _> = function.spans.0.iter().collect();
-    format!(
-        "{name} {}\n{:#?}\n{types:?}\n{spans:?}",
-        function.n_regs, function.body
-    )
 }
 
 /// Whether any op of `module` is one `keep` admits.
@@ -114,8 +89,11 @@ fn named_destroy() -> MirProgram {
 }
 
 #[test]
-fn ownership_markers_and_pointer_loads_lower_like_mir() {
-    let (ctx, module) = lowers_like_mir(&every_ownership_form());
+fn ownership_markers_and_pointer_loads_lower() {
+    let (ctx, module) = lowers_to_expected(
+        "ownership_markers_and_pointer_loads_lower",
+        &every_ownership_form(),
+    );
     assert!(!holds(&ctx, module, is_marker));
     assert!(!holds(&ctx, module, |ctx, op| {
         Operation::is_op::<PointerTakeOp>(op, ctx) || Operation::is_op::<PointerDestroyOp>(op, ctx)
@@ -128,16 +106,22 @@ fn ownership_markers_and_pointer_loads_lower_like_mir() {
 }
 
 #[test]
-fn a_pointer_destroy_naming_its_destructor_calls_it_like_mir() {
-    let (ctx, module) = lowers_like_mir(&named_destroy());
+fn a_pointer_destroy_naming_its_destructor_calls_it() {
+    let (ctx, module) = lowers_to_expected(
+        "a_pointer_destroy_naming_its_destructor_calls_it",
+        &named_destroy(),
+    );
     assert!(!holds(&ctx, module, |ctx, op| {
         Operation::is_op::<PointerDestroyOp>(op, ctx)
     }));
 }
 
 #[test]
-fn loans_keep_alives_and_reference_packs_lower_like_mir() {
-    let (ctx, module) = lowers_like_mir(&every_reference_form());
+fn loans_keep_alives_and_reference_packs_lower() {
+    let (ctx, module) = lowers_to_expected(
+        "loans_keep_alives_and_reference_packs_lower",
+        &every_reference_form(),
+    );
     assert!(!holds(&ctx, module, is_marker));
     assert!(!holds(&ctx, module, |ctx, op| {
         Operation::is_op::<RefPackCreateOp>(op, ctx)
@@ -145,7 +129,7 @@ fn loans_keep_alives_and_reference_packs_lower_like_mir() {
 }
 
 #[test]
-fn truth_tests_lower_like_mir() {
+fn truth_tests_lower() {
     let literal = IntLiteral::from(3);
     let cast = |dest, value| MirInstr::ScalarCast {
         dest: Reg(dest),
@@ -178,7 +162,7 @@ fn truth_tests_lower_like_mir() {
             cast(5, 4),
         ],
     );
-    let (ctx, module) = lowers_like_mir(&program);
+    let (ctx, module) = lowers_to_expected("truth_tests_lower", &program);
     assert!(!holds(&ctx, module, |ctx, op| {
         Operation::is_op::<ScalarTruthOp>(op, ctx)
     }));

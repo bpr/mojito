@@ -142,7 +142,7 @@ impl Decoder {
         // of its storage; an older call names that storage by its receiver
         // place.
         if self.minor < 200 {
-            crate::mir::drop_calls::upgrade_deinit_receivers(
+            crate::mir::deinit_receivers::upgrade_deinit_receivers(
                 &mut functions,
                 &declarations,
                 &legacy,

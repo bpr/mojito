@@ -17,7 +17,7 @@
 //!    ([`name_constructors`], which drop elaboration's constructor naming
 //!    runs too);
 //! 2. each `mojito.drop_reg` whose type names a destructor is its call
-//!    ([`lower_drop`]), as `name_destructors` lowers it;
+//!    ([`lower_drop`]), as drop elaboration lowers it;
 //! 3. each destroy through `Deinitable.__deinit__`'s witness at a closed
 //!    type is its destructor's call, on the reference or on the element
 //!    read through it, or `none`, as `lower_pointer_consumes` lowers the
@@ -27,8 +27,8 @@
 //!    `__copyinit__` or `__moveinit__` is that constructor's call, the
 //!    struct arguments it restates its compile-time arguments
 //!    ([`constructor_call_arguments`]), a copy passing the source read
-//!    before any copy is lowered ([`copy_source`]), as
-//!    `lower_copies_and_moves` calls a generator's;
+//!    before any copy is lowered ([`copy_source`]), as drop elaboration
+//!    calls a generator's;
 //! 5. every `kgen.call` passes the result slot its callee takes
 //!    ([`pass_result_slot`]), as `pass_result_slots` gives one;
 //! 6. each copy or move left that runs no code in any instance is the
@@ -102,8 +102,7 @@ pub fn name_spliced_lifecycles(
 }
 
 /// `lower-lit`'s copies and moves of the generator `function`, after its
-/// memory is lowered, as MIR's `forward_trivial_copies_and_moves` lowers
-/// them: each `mojito.value_copy` and `mojito.value_move` naming its
+/// memory is lowered: each `mojito.value_copy` and `mojito.value_move` naming its
 /// constructor is that constructor's call (steps 4 to 6 above, a site
 /// naming one that takes no one value it copies or moves staying), then
 /// each `kgen.call` passes the result slot its callee takes, and each
@@ -206,9 +205,8 @@ fn sites<O: Op>(ctx: &Context, function: Ptr<Operation>) -> Vec<O> {
 }
 
 /// Lower each `mojito.drop_reg` whose value's type names a destructor to
-/// that destructor's call, as MIR's `name_destructors` names and
-/// `lower_drops` lowers a dying register: the call passes no compile-time
-/// argument.
+/// that destructor's call, as drop elaboration names and lowers a dying
+/// register's: the call passes no compile-time argument.
 fn lower_drops(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
@@ -304,11 +302,10 @@ enum Naming {
 /// Lower each `mojito.value_copy` and `mojito.value_move` naming its
 /// `__copyinit__` or `__moveinit__`, as `naming` finds it, to that
 /// constructor's call, passing the struct arguments the constructor
-/// restates, as MIR's `lower_copies_and_moves` lowers a generator's:
-/// whether any was.
+/// restates: whether any was.
 ///
-/// Each copy's source is read before any site is lowered, as MIR's walk
-/// judges each copy by the instructions it was given.
+/// Each copy's source is read before any site is lowered, so each copy is
+/// judged by the ops it was given.
 fn lower_copies_and_moves(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
@@ -379,8 +376,8 @@ fn lower_copies_and_moves(
 }
 
 /// Forward each `mojito.value_copy` and `mojito.value_move` left naming
-/// no constructor that runs no code in any instance of its type, as MIR's
-/// `forward_trivial_lifecycles` does: whether any was.
+/// no constructor that runs no code in any instance of its type
+/// ([`forwards_trivially`]): whether any was.
 fn forward_trivial_lifecycles(
     ctx: &mut Context,
     rewriter: &PatternRewriter<'_>,

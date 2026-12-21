@@ -22,12 +22,10 @@
 //! their error slot's allocation, and a closure the addresses of the
 //! places it captures.
 //!
-//! It runs before the pre-elaboration pipeline, over a program's bodies and
-//! each imported package body as it is finished
-//! ([`lower_parametric_functions_memory`]); first in the concrete
-//! pipelines, over the elaborator's output,
-//! and again before each backend, which admits what those pipelines
-//! lowered and lowers each compile-time application's fragment. An access the lowering
+//! It lowers a concrete program exported from the elaborator's output,
+//! which the concrete round trip through the dialects imports
+//! (`mojito_dialect::round_trip::round_trip_concrete`); the dialects'
+//! `lower-lit` lowers every body the pipelines run. An access the lowering
 //! cannot address becomes an `unsupported` op, which traps only when
 //! reached.
 
@@ -68,11 +66,9 @@ pub fn lower_memory(program: ConcreteMir) -> Result<LoweredMir, Vec<String>> {
 /// ([`MirFunction::is_lowered_only`]), and return the index of each
 /// function lowered, ascending.
 ///
-/// It reads every function's parameter bindings first. It is the
-/// `lower-memory` pass at the head of the concrete pipelines. A lowered
-/// body keeps its ops but for the result slots its calls pass
-/// ([`pass_result_slots`]), so the lowering before each backend admits
-/// what those pipelines already lowered. One lowered before the elaborator
+/// It reads every function's parameter bindings first. A lowered body
+/// keeps its ops but for the result slots its calls pass
+/// ([`pass_result_slots`]). One lowered before the elaborator
 /// instantiated it keeps its generator's entry registers, which
 /// `lower-arg-conventions` rebinds as the instance binds them
 /// ([`entry_rebinding`]).
@@ -86,45 +82,10 @@ pub fn lower_functions_memory(
         .enumerate()
         .filter_map(|(at, (name, function))| {
             if !function.is_lowered_only() {
-                lower_function(name, function, declarations, &bindings, false);
+                lower_function(name, function, declarations, &bindings);
                 return Some(at);
             }
             pass_result_slots(function, declarations).then_some(at)
-        })
-        .collect()
-}
-
-/// Lower each of `functions`, a parametric program's bodies before the
-/// elaborator reads them, that lowers whole, and return the index of each
-/// function lowered, ascending.
-///
-/// A drop becomes the destroy of its storage the elaborator names per
-/// instance ([`MirInstr::Drop`] of a register-passable value loaded from
-/// it, a `pointer.destroy` of any other, which `lower-lit` lowers next),
-/// and a copy or move of a symbolic
-/// type a `value.copy` or `value.move` of the loaded value. A body some op
-/// of which the lowering cannot address keeps its slots, which the concrete pipelines lower in
-/// each instance. A body's `remove-unused-params` removals stay: each
-/// removed argument names a parameter, which its entry register binds in
-/// the same position, and the elaborator erases a call's forwards to one
-/// through the loads and allocations that carry them.
-pub fn lower_parametric_functions_memory(
-    functions: &mut [(String, MirFunction)],
-    declarations: &MirDeclarations,
-) -> Vec<usize> {
-    let bindings = function_bindings(functions, declarations);
-    functions
-        .iter_mut()
-        .enumerate()
-        .filter(|(_, (_, function))| !function.is_lowered_only())
-        .filter_map(|(at, (name, function))| {
-            let unsupported = count_unsupported(&function.body);
-            let mut lowered = function.clone();
-            lower_function(name, &mut lowered, declarations, &bindings, true);
-            (count_unsupported(&lowered.body) == unsupported).then(|| {
-                *function = lowered;
-                at
-            })
         })
         .collect()
 }
@@ -511,21 +472,16 @@ pub fn projections_agree(recorded: &Proj, used: &Proj) -> bool {
 }
 
 /// Lower `function`, named `name`, whose callees bind their parameters as
-/// `bindings` records by name. A `parametric` body is one the elaborator
-/// has yet to instantiate.
+/// `bindings` records by name.
 fn lower_function(
     name: &str,
     function: &mut MirFunction,
     declarations: &MirDeclarations,
     bindings: &HashMap<String, Vec<ParameterBinding>>,
-    parametric: bool,
 ) {
     let addresses = operand_addresses(function, declarations);
-    let Placement {
-        declared,
-        named,
-        looped,
-    } = declared_here(&function.body, function.n_params, function.error_slot);
+    let Placement { declared, looped } =
+        declared_here(&function.body, function.n_params, function.error_slot);
     let in_loop = looped.values().flatten().copied().collect();
     let index_consts = index_constants(&function.body);
     let mut body = std::mem::take(&mut function.body);
@@ -536,10 +492,8 @@ fn lower_function(
             signature: declarations.signature(name),
             declarations,
             bindings,
-            parametric,
             own: bindings.get(name).cloned().unwrap_or_default(),
             declared,
-            named,
             looped,
             in_loop,
             operand_addresses: &addresses,
@@ -585,16 +539,11 @@ struct Lowering<'a> {
     signature: Signature<'a>,
     declarations: &'a MirDeclarations,
     bindings: &'a HashMap<String, Vec<ParameterBinding>>,
-    /// Whether the body is parametric, one the elaborator has yet to
-    /// instantiate, whose drops and symbolic copies it names per instance.
-    parametric: bool,
     /// How a call binds each of this function's parameters.
     own: Vec<ParameterBinding>,
     /// Whether each slot is allocated at its declaration
     /// ([`declared_here`]).
     declared: Vec<bool>,
-    /// The slots the body names.
-    named: HashSet<VarId>,
     /// The slots a `comptime for` body or a `comptime if` arm allocates,
     /// by its [`Scope`] ([`Placement::looped`]).
     looped: HashMap<Scope, Vec<VarId>>,
@@ -638,12 +587,7 @@ impl Lowering<'_> {
         let mut entry_regs = Vec::with_capacity(function.n_params);
         for var in 0..function.n_vars {
             let slot = var as VarId;
-            // A parametric body's slot it names nowhere, one an erasure
-            // retired, gets no allocation, whose type would read the
-            // parameters the slot's type names.
-            let retired =
-                self.parametric && var >= function.n_params && !self.named.contains(&slot);
-            let Some(storage) = self.storage_ty(slot).filter(|_| !retired) else {
+            let Some(storage) = self.storage_ty(slot) else {
                 self.addresses.push(None);
                 if var < function.n_params {
                     let param = self
@@ -789,14 +733,6 @@ impl Lowering<'_> {
                 var,
                 mode,
                 constructor,
-            } if self.parametric => {
-                return self.lower_parametric_use(dest, var, mode, constructor, out);
-            }
-            MirInstr::UseVar {
-                dest,
-                var,
-                mode,
-                constructor,
             } => return self.lower_use_var(dest, var, mode, constructor, out),
             MirInstr::LoadPlace { dest, ref place } => {
                 let (mut address, ty) = self.place_address(place, out)?;
@@ -909,25 +845,6 @@ impl Lowering<'_> {
                     };
                     captured.push(address);
                 }
-            }
-            // A drop the elaborator names per instance destroys the value
-            // its storage holds, as upstream's destructor call consumes a
-            // `lit.load.consume` that `LowerLIT` makes a load.
-            MirInstr::DropVar { var, destructor } if self.parametric => {
-                let ty = self
-                    .storage_ty(var)
-                    .ok_or_else(|| format!(" of the untyped slot ${var}"))?;
-                let address = self.address(var)?;
-                self.lower_drop(address, ty, destructor, out);
-                return Ok(());
-            }
-            MirInstr::DropPlace {
-                ref place,
-                destructor,
-            } if self.parametric => {
-                let (address, ty) = self.place_address(place, out)?;
-                self.lower_drop(address, ty, destructor, out);
-                return Ok(());
             }
             MirInstr::DropVar { .. } | MirInstr::DropPlace { .. } => {
                 return Err(", which concrete MIR holds none of".to_string());
@@ -1074,134 +991,6 @@ impl Lowering<'_> {
             pointer: address,
         });
         Ok(())
-    }
-
-    /// `var.use` in a parametric body: a load, or the address for a borrow.
-    /// A copy of a symbolic type, or one naming a constructor drop
-    /// elaboration left a use, is a `value.copy` of the loaded value, and a
-    /// move of either kind a `value.move` of it, which the elaborator names
-    /// and calls per instance, as upstream leaves each a call of the type's
-    /// `__copyinit__` or `__moveinit__` through its witness.
-    fn lower_parametric_use(
-        &mut self,
-        dest: Reg,
-        var: VarId,
-        mode: UseMode,
-        constructor: Option<mojito_types::symbol_ref::SymbolRef>,
-        out: &mut Vec<MirInstr>,
-    ) -> Result<(), String> {
-        let symbolic = self
-            .storage_ty(var)
-            .is_some_and(|ty| mojito_types::types::is_symbolic(&ty));
-        match mode {
-            UseMode::Move if symbolic || constructor.is_some() => {
-                let ty = self
-                    .storage_ty(var)
-                    .ok_or_else(|| format!(" of the untyped slot ${var}"))?;
-                let address = self.address(var)?;
-                let value = self.fresh(ty);
-                out.push(MirInstr::PopLoad {
-                    dest: value,
-                    pointer: address,
-                });
-                out.push(MirInstr::MoveValue {
-                    dest,
-                    value,
-                    constructor,
-                });
-                Ok(())
-            }
-            UseMode::Copy if symbolic || constructor.is_some() => {
-                let ty = self
-                    .storage_ty(var)
-                    .ok_or_else(|| format!(" of the untyped slot ${var}"))?;
-                // The copy reads through a reference, which its
-                // constructor's call passes as the source's address.
-                let reference = self.untracked_reference(self.address(var)?, &ty, false, out);
-                let value = self.fresh(ty);
-                out.push(MirInstr::PopLoad {
-                    dest: value,
-                    pointer: reference,
-                });
-                out.push(MirInstr::CopyValue {
-                    dest,
-                    value,
-                    constructor,
-                });
-                Ok(())
-            }
-            _ => self.lower_use_var(dest, var, mode, None, out),
-        }
-    }
-
-    /// The destroy of the value of type `ty` at `address`, naming
-    /// `destructor`: a register-passable value loaded and dropped, any
-    /// other destroyed through its storage (`pointer.destroy`), as upstream
-    /// destroys a memory-only value through its address, which `lower-lit`
-    /// then makes its destructor's call or the call of `Deinitable`'s
-    /// witness. A destroy that runs no code is nothing.
-    fn lower_drop(
-        &mut self,
-        address: Reg,
-        ty: Ty,
-        destructor: Option<mojito_types::symbol_ref::SymbolRef>,
-        out: &mut Vec<MirInstr>,
-    ) {
-        if destructor.is_none() && self.declarations.drop_runs_no_code(&ty) {
-            return;
-        }
-        if self.declarations.register_passable(&ty) {
-            let reg = self.fresh(ty);
-            out.push(MirInstr::PopLoad {
-                dest: reg,
-                pointer: address,
-            });
-            out.push(MirInstr::Drop { reg, destructor });
-            return;
-        }
-        let reference = self.untracked_reference(address, &ty, true, out);
-        let index = self.fresh(Ty::int());
-        out.push(MirInstr::Const {
-            dest: index,
-            k: Const::Int(0),
-        });
-        let dest = self.fresh(Ty::none());
-        out.push(MirInstr::PointerStorageDestroy {
-            dest,
-            pointer: reference,
-            index,
-            element: ty,
-            destructor,
-        });
-    }
-
-    /// An untracked reference to the `referent` at `address`, `mutable` or
-    /// not, as a `pointer.convert` of it appended to `out`.
-    fn untracked_reference(
-        &mut self,
-        address: Reg,
-        referent: &Ty,
-        mutable: bool,
-        out: &mut Vec<MirInstr>,
-    ) -> Reg {
-        let reference = self.fresh(
-            TyKind::Ref(mojito_types::origin::RefTy {
-                referent: referent.clone(),
-                origin: mojito_types::origin::Origin::Untracked { mutable },
-                mutability: if mutable {
-                    mojito_types::origin::Mutability::Mutable
-                } else {
-                    mojito_types::origin::Mutability::Immutable
-                },
-                address_space: AddressSpaceSlot::GENERIC,
-            })
-            .into(),
-        );
-        out.push(MirInstr::PointerConvert {
-            dest: reference,
-            value: address,
-        });
-        reference
     }
 
     /// The address `place` designates, a `!kgen.pointer`, beside the type
@@ -1805,21 +1594,6 @@ fn function_bindings(
         .collect()
 }
 
-/// How many `unsupported` ops `block` and its regions hold.
-fn count_unsupported(block: &MirBlock) -> usize {
-    block
-        .instrs
-        .iter()
-        .map(|instruction| {
-            usize::from(matches!(&**instruction, MirInstr::Unsupported(_)))
-                + instruction_regions(instruction)
-                    .into_iter()
-                    .map(count_unsupported)
-                    .sum::<usize>()
-        })
-        .sum()
-}
-
 /// The type `place` records after its step `step`.
 fn recorded_step_ty(place: &MirPlace, step: usize) -> Result<Ty, String> {
     place
@@ -1882,7 +1656,6 @@ fn declared_here(body: &MirBlock, n_params: usize, error_slot: Option<ErrorSlot>
     }
     Placement {
         declared: here,
-        named: census.total.into_keys().collect(),
         looped,
     }
 }
@@ -1891,8 +1664,6 @@ fn declared_here(body: &MirBlock, n_params: usize, error_slot: Option<ErrorSlot>
 struct Placement {
     /// Whether each slot is allocated at its declaration.
     declared: Vec<bool>,
-    /// The slots the body names.
-    named: HashSet<VarId>,
     /// The slots allocated at the start of a `comptime for` body or a
     /// `comptime if` arm, by its [`Scope`]: each undeclared one all of
     /// whose uses that region holds, so that each iteration the elaborator

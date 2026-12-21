@@ -561,7 +561,7 @@ change that needs a new `MJRT_ABI_VERSION`.
     Pliron reads a lowered value's space rather than the register type
     (`emit.rs::require_generic_at_boundary`).
   - Cause: `mir_place_handle_ty` (`mojito-mir/src/mir.rs`) and the other
-    MIR builders of a `RefTy` (`nested.rs`, `drop_calls.rs`,
+    MIR builders of a `RefTy` (`nested.rs`, `deinit_receivers.rs`,
     `lower_stmt.rs`, `calls.rs`) hardcode `AddressSpaceSlot::GENERIC`.
   - Lever: give a handle the space of the last pointer or reference its
     place goes through, as `Checker::place_address_space` does for the
@@ -1247,27 +1247,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3385 MIR's copies of drop elaboration's steps and of `lower-lit`
-  outlive their last caller**
-
-  Since R3275 every body's drops are elaborated and lowered on the
-  dialects, and no pipeline, driver, or `opt` runs MIR's copies, which
-  `crates/mojito-mir` still holds as the oracles of dialect unit tests.
-  - Delete MIR's destructor naming and calls (`destructor_calls.rs`,
-    `teardown_calls.rs`, `drop_calls.rs`, `pack_drops.rs`), its constructor
-    naming and copy and move lowering (`constructor_calls.rs`,
-    `copy_calls.rs`), and its `lower-lit` (`lit_ops.rs`, `lit_types.rs`,
-    `lower_memory.rs`'s parametric half), keeping what a dialect pass or
-    the MIR verifier still reads (`RegisterEnds` for `verify/drops.rs`, the
-    shared rules, `pack_deaths`).
-  - Re-pin the unit tests that compare against them on expected dialect
-    text: `transforms::lower_lit_ops::tests`,
-    `transforms::lower_lit_types::tests`, and
-    `check_lifetimes::tests::{owned_values, drop_facts}`.
-  - Probe: `rg -n "mojito_mir::mir::(lower_lit_ops|lower_lit_types|name_destructors|refine_pack_drops|RegisterEnds)" crates/mojito-dialect`.
-  - Depends on R3275.
-  - Model: Opus, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 1
 
@@ -9698,8 +9677,8 @@ Track: `divergences`.
   - Probe: a struct whose `__deinit__` declares `raises`, dropped in
     `main`.
   - The checker's method rules say nothing about a destructor's effect;
-    `mir::lower_drops` writes the destructor's call with no raise
-    contract, and Pliron rejects a raising destructor at the drop.
+    drop elaboration (`LifetimeCheck::emit_destructor_calls`) writes the
+    destructor's call with no raise contract, and Pliron rejects a raising destructor at the drop.
   - Reject the declaration at the check, with the pin's message.
   - Found while landing R1043 (2026-10-16).
   - Depends on nothing.
@@ -11035,8 +11014,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`substitute.rs`) goes once `call_defaults::collector_type` closes the
     pack binder itself and returns `bound_variadic_pack_type`.
     `TyKind::VariadicPack` stays, as a value pack constant's type.
-  - `refine_pack_drops`'s `owned_pack` parameter and reverse-order branch
-    (`pack_drops.rs`, `pack_deaths`) go, with `mir::owned_pack_slot` and
+  - `pack_deaths`'s `owned_pack` parameter and reverse-order branch
+    (`pack_deaths.rs`) go, with `mir::owned_pack_slot` and
     its callers in `analysis.rs`, `specializer.rs`, and the dialects'
     `refine_packs` (`check_lifetimes/destructor_calls.rs`). The
     `RuntimePack` path stays.
@@ -14490,14 +14469,15 @@ follow-ups the landed producer stages filed come last.
   `__bool__` and inlines its body on the spot, so ownership and `LowerLIT`
   see only that body. MIR lowering emits `scalar.cast` to `Bool`
   (`Flatten::scalar_truth`), `lower-lit` writes the body
-  (`lower_scalar_truth`), and the dialects carry it as the
+  (`lower_lit_ops::lower_truth_tests`, by `mir::truth_lowering`), and the
+  dialects carry it as the
   `mojito.scalar_truth` gap.
   - Probe: `assets/ok/numeric_truthiness_condition.mojo`'s `main`,
     `and_or_value_operands.mojo`'s `main`, and
     `comptime_condition_bool_conversion.mojo`'s `$comptime$floats$c0`
     (`Compiler::mir`).
-  - Lever: have `Flatten::scalar_truth` emit `lower_scalar_truth`'s body
-    by the operand's type, then drop `scalar.cast`, its `lower-lit` step,
+  - Lever: have `Flatten::scalar_truth` emit the body `truth_lowering`
+    names for the operand's type, then drop `scalar.cast`, its `lower-lit` step,
     and `mojito.scalar_truth`.
   - A literal of a symbolic value, whose `IntLiteral.__bool__` is a
     `#pop<int_literal_cmp>` expression MIR has no form for, is the one

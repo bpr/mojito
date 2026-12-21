@@ -528,7 +528,7 @@ a direct call of an initializer that keeps its result in memory passes
 the address of a caller-allocated result slot as that last input
 (`MirInstr::Call::result`, `mir::passes_result_slot`), and loads
 the value after it (`mir::pass_result_slots`, which `lower-memory`, the
-`lower_copies_and_moves` callers, and the elaborator's emission run, the
+passes that call copies and moves, and the elaborator's emission run, the
 last promoting a slot back where an instance returns the value, as
 `LowerArgConventions` rewrites a call site), so the VM, Pliron, and the
 inliner bind the callee's `out self` to the caller's storage;
@@ -8028,8 +8028,7 @@ type, names none; the elaborator names the instance's
 names another symbol than its struct's `__deinit__`, or none where the
 struct has one. Neither backend traces a synthesized destructor's drop or
 consume. Every named drop is then the call upstream leaves
-(`mir::lower_drops`, `mir/drop_calls.rs`, run by `name_destructors`, whose
-dialect copy is `LifetimeCheck::emit_destructor_calls`, and
+(`LifetimeCheck::emit_destructor_calls`, and
 again by the elaborator once `lower_lifecycle` has named an
 instance's): drop elaboration decides each drop where it places it, since a
 value live at a point is initialized there, the move scan rejecting every
@@ -8072,7 +8071,7 @@ drop no part of which names a destructor is erased. An unnamed
 destroy of storage through a reference is expanded by the per-site step
 of the same pass (`mir::destroy_storage_by_parts`), which the elaborator
 over the dialects also calls on each destroy `mono` leaves in place
-(`DestroyLowering::Stays`), importing the ops in its place. `lower_drops` then
+(`DestroyLowering::Stays`), importing the ops in its place. The elaborator then
 writes the named parts as their calls, so concrete MIR holds no `drop.*` op: the concrete
 verifier refuses one, and neither backend runs a drop by type. A `drop.reg`
 is the death of an
@@ -8120,15 +8119,16 @@ tag test), and an owned closure capture (released at the closure's death)
 name theirs from their types, respelled by the same `lower_lifecycle`.
 A storage destroy's is named from MIR lowering on
 (`mir::name_teardown_destructors`, `mir/teardown_calls.rs`, rerun by
-`name_destructors`, by its dialect copy
-`LifetimeCheck::emit_destructor_calls`, and by a pass that retypes one). A storage destroy, `pointer.destroy`, and a
+drop elaboration's `LifetimeCheck::emit_destructor_calls` and by a pass
+that retypes one). A storage destroy, `pointer.destroy`, and a
 `pointer.take` are upstream's `lit.load.consume` of
 `__get_address_as_owned_value`, which `LowerLIT` makes a plain load:
 `lower-lit` lowers each to a `pointer.convert` of the address to an
 untracked `!lit.ref` and a `ref.read`, and a destroy to the `call` of the
 destructor it names, on the value read for a register-passable element
 and through the reference for a memory-only one
-(`mir::lower_pointer_consumes`, `mir/pointer_consumes.rs`), and again
+(`lower_lit_ops`, deciding by `mir::destroy_lowering`; the elaborator's
+`mir::lower_pointer_consumes`, `mir/pointer_consumes.rs`), and again
 over the destroys its memory lowering writes for a parametric slot's
 drop. A destroy of an element that runs no code reads nothing. One it
 cannot call, of an element whose type only an instance decides or of
@@ -8140,7 +8140,7 @@ verifier refuses `pointer.take` and `pointer.destroy` in a lowered body.
 The elaborator folds each such witness call in an instance, and
 `inline-parametric` each one a splice closes, back into the unnamed
 destroy of its element (`mir::fold_destroy_witnesses`), which
-`lower_lifecycle` (or `name_destructors`) names and the consume
+`lower_lifecycle` (or `spliced_lifecycles`) names and the consume
 lowering calls, as upstream's elaborator folds the `kgen.call_param` into
 the `kgen.call` of the witness's member. The
 pre-elaboration inliner binds a `deinit` receiver passed by such a
@@ -8156,13 +8156,13 @@ A heterogeneous owning collector (and an elaborated `RuntimePack`) has no
 destructor of its own either, but owns its elements: a `drop.var` or
 `drop.place` of one becomes one `drop.place` per element whose drop runs
 code, then, for a whole slot and in drop elaboration alone, a
-`consume.var` of it, which `lower-lit` erases (`mir::refine_pack_drops`,
-`mir/pack_drops.rs`, and its dialect copy in
-`check_lifetimes/destructor_calls.rs`, both reading `mir::pack_deaths`),
+`consume.var` of it, which `lower-lit` erases
+(`check_lifetimes/destructor_calls.rs`, reading `mir::pack_deaths` in
+`mir/pack_deaths.rs`),
 as upstream's
 `VariadicPack.__deinit__` unrolls a `comptime for` of `unsafe_deinit_pointee`,
 the collector's last to first. Drop elaboration refines a concrete pack's before
-`name_destructors`, so each element's drop names its destructor as a
+it names destructors, so each element's drop names its destructor as a
 field's does; a pack whose elements are still symbolic keeps its drop. A consumed residue's fields still find their destructor
 from the type (`mir::destroyed_structs`, and the drop glue of
 `kgen_to_llvm/lower_kgen_to_llvm/drops.rs`); a named drop's fields are its
@@ -8184,8 +8184,8 @@ leaves the binding no longer in place. Lowering runs it on every body once the m
 `close_register_types` loops of `lower_program` and `lower_package_unit`),
 and each later producer of a copy or move reruns it: drop elaboration after
 copy elision, `inline-parametric` after a splice substitutes a callee's
-types (which names the drops it substitutes the same way, by
-`name_destructors`), and the elaborator per instance
+types (which names the drops it substitutes the same way,
+`spliced_lifecycles`), and the elaborator per instance
 (`Instantiation::lower_lifecycle`, over `Specializer::lifecycle_member`). The verifier holds a copy or move to
 the same rule as a drop. A borrow, a forward, and a copy or move of a type
 whose struct records no such member (a trivial or built-in type, or a
@@ -8241,17 +8241,18 @@ parameter leaves the caller's instance key
 (`assets/ok/fieldwise_constructor_instances.mojo`).
 
 A named copy or move is then the call upstream's copy/move insertion
-leaves (`mir::lower_copies_and_moves`, `mir/copy_calls.rs`; its `applied`
-argument says whether the named constructors are generators, whose call
-carries the copied type's arguments, or the elaborator's instances, whose
-call carries none): a `var.use
+leaves (`LifetimeCheck::lower_copies_and_moves`, `spliced_lifecycles`
+after a splice, and the elaborator's `lower_copy` and `lower_move` per
+instance; a generator constructor's call carries the copied type's
+arguments, `mir::constructor_call_arguments` in `mir/lifecycle_rules.rs`,
+and an instance's none): a `var.use
 copy` becomes a `ref.make` of the slot and a `Call` of the named
 `__copyinit__` passing it as the constructor's borrowed argument, the
 shape `S(copy=x)` lowers to; a `var.use move` becomes a forwarding
 `var.use` of the slot, which ends it and hands its storage to the callee
 as Mojo's owned-argument convention does, and a `Call` of the named
 `__moveinit__` passing it as the `deinit` argument; a `value.move`, which
-only a body `lower-memory` lowered before the elaborator holds (the
+only a body `lower-lit` lowered before the elaborator holds (the
 slot's `pop.load` and the move of the loaded register, for a move of a
 symbolic type or one naming its constructor), becomes the call alone
 over its register, which the `deinit` argument owns, and the elaborator
@@ -8259,7 +8260,7 @@ reads a `value.move` an instance names no `__moveinit__` for as its
 register, a move by bits, so concrete MIR
 holds none. A copy or move that runs no code in any instance is the value
 itself, as upstream's copy and move insertion leaves a trivially copyable
-or movable value (`mir::forward_trivial_lifecycles`, run at the end of
+or movable value (`mir::forwards_trivially`, judged at the end of
 `lower-lit`, after it calls each copy or move its memory lowering made
 naming a constructor, and after an `inline-parametric` splice): a copy
 whose type's copy runs no code (`IsTriviallyCopyable` holding at its
@@ -8293,8 +8294,8 @@ constructor restating a pack takes none, since a type argument spreading
 a pack, `Tuple[*Ts.reverse()]`, is a list of types, and its owner's type
 binds them); a
 constructor taking anything else, or raising, or a value type applying
-fewer arguments than it restates, keeps the use. It runs where `lower_drops`
-runs: at the end of drop elaboration, after `name_constructors`
+fewer arguments than it restates, keeps the use. It runs where the
+destructor calls are written: at the end of drop elaboration, after `name_constructors`
 (`LifetimeCheck::lower_copies_and_moves`, over the slot forms a
 drop-elaborated body keeps); in
 `inline-parametric` after a splice names the copies it substitutes; and
@@ -8916,8 +8917,8 @@ verifier checks against the callee's declaration; a `deinit` one
 (upstream's `DeinitMem`) makes the call consume the storage its receiver
 operand addresses (`MirInstr::consumed_receiver` over
 `OperandAddresses::made`): a memory-only receiver is a mutable `ref.make`
-of that storage (`Flatten::consume_receiver`, and `mir::lower_drops` for
-a dying part), and a register-passable one, which the check marks
+of that storage (`Flatten::consume_receiver`, and drop elaboration's
+destructor call for a dying part), and a register-passable one, which the check marks
 `ImplicitOp::Consume { by_address: false }`, is the owned value moved
 out of it (`MirInstr::take_place`), consuming no place at the call; the
 call names no place beside it. This is as upstream's call consumes its
@@ -8974,7 +8975,7 @@ destroys only the ordinary residual fields of an incomplete linear aggregate.
 Drop elaboration (`analysis/drops.rs`) reads the structured body, as
 upstream's `DestructorInsertion` reads `hlcf`, and so do the passes after it
 up to `lower-lit`: field drops, copy elision, destructor and constructor
-naming with `mir::lower_drops`, and the copy/move lowering, and
+naming with the destructor calls, and the copy/move lowering, and
 the pre-elaboration pipeline after them, the elaborator, and the
 post-elaboration pipeline; the VM runs the body as it stands, and Pliron
 lowers its region ops to LLVM blocks. Two walks of `analysis/region_walk.rs` give its
@@ -9128,18 +9129,16 @@ argument is that one value, and no pass of its own is needed. So
 Before the pipeline, at both seams and whether or not the pipeline is on,
 `lower-lit` (`dialect::transforms::lower_lit`, R837, R2874)
 lowers each body as upstream's `LowerLIT` does, in its two phases: the
-op phase (`lowerLITOps`, `dialect::transforms::lower_lit_ops`, ported from
-MIR's `mir::lower_lit_ops` in `mir/lit_ops.rs`), then the type phase
-(`lowerLITTypes`, `dialect::transforms::lower_lit_types`, ported from
-`mir::lower_lit_types` in `mir/lit_types.rs`; MIR's copies run only as
-unit-test oracles, R3385). `dialect::transforms::lower_lit` runs the two
+op phase (`lowerLITOps`, `dialect::transforms::lower_lit_ops`), then the
+type phase (`lowerLITTypes`, `dialect::transforms::lower_lit_types`); each
+phase's unit tests pin its printed module (`expected/` beside each).
+`dialect::transforms::lower_lit` runs the two
 in order, numbering the type phase's registers after the op phase's: it
 lowers a body's slots
 and places, each place's steps a chain of GEPs, offsets, variant
 bitcasts, and rebinds from its slot's address as MIR's `place_address`
-computes it, its references, reference bindings, and error slots as
-MIR's phase lowers them, so every drop-elaborated body MIR's phase lowers
-lowers on the dialects to the same text (R3269). The op phase erases the lifetime-only
+computes it, and its references, reference bindings, and error slots to
+their addresses (R3269). The op phase erases the lifetime-only
 markers, as upstream's `LowerLIT` erases the LIT
 ownership ops after `CheckLifetimes`: every `lifetime.keep_alive`
 (upstream's `lit.ownership.use`), every `loans.establish`, and every
@@ -9158,8 +9157,7 @@ lowering substitutes by its place (`ref r = x.a[i]`) still stores that
 place's `MakeRef` handle in its slot, as upstream's `lit.ref` is a value,
 and the native backend addresses a place through the binding from the
 stored handle with only the projections beyond the `MakeRef` place.
-Its type phase (`lowerLITTypes`) then lowers memory
-(`mir::lower_parametric_functions_memory`): each slot becomes a
+Its type phase (`lowerLITTypes`) then lowers memory: each slot becomes a
 `pop.stack_allocation`, `var.declare` (`lit.var.decl`) placing it, each
 place a GEP chain, each access a `pop.load` or `pop.store`, and each
 parameter an entry register. Each value a slot holds begins at a
@@ -9178,7 +9176,7 @@ instance.
 `lower-lit` also writes each `scalar.cast` to `Bool`, the truthiness test
 MIR lowering emits for a numeric scalar, a numeric literal, or a `Bool`,
 as the `@always_inline("builtin")` `__bool__` body upstream inlines where
-it emits the call (`mir::lower_scalar_truth`, `mir/scalar_truth.rs`):
+it emits the call (`mir::truth_lowering`, `mir/scalar_truth.rs`):
 `SIMD.__bool__`'s `pop.cmp ne` of the operand's `_mlir_value` against
 `Self(0)`'s, a `binary ne`, and the `struct.create` of the `Bool` from
 that mask; a literal's test, which upstream folds at compile time, as its
@@ -11076,8 +11074,8 @@ It refuses a `call.method` with no resolved method, or one naming no
 program function, too, so neither backend answers a method by name: a
 `Tuple`'s `__len__(self)` is upstream's `Self.__len__()`, as an owned
 `VariadicPack`'s is. The passes that ask what an op
-does to memory read `mir::core::effects`: `cse::free_of_effects`,
-`hoist-trivial-invariants`' speculatability, and `copy_calls::writes_nothing`.
+does to memory read `mir::core::effects`: `cse::free_of_effects`
+and `hoist-trivial-invariants`' speculatability.
 So `struct.create`, as upstream's `kgen.struct.create`, is pure: `cse`
 merges two identical constructions and `hoist-trivial-invariants` moves an
 invariant one out of a loop.

@@ -288,8 +288,8 @@ impl DropRegOp {
         op
     }
 
-    /// What the drop may do: MIR's `drop.reg` has no core row, as
-    /// `lower_drops` leaves a backend only an unnamed one, so it may do
+    /// What the drop may do: MIR's `drop.reg` has no core row, as drop
+    /// elaboration leaves a backend only an unnamed one, so it may do
     /// anything.
     pub fn effects(&self, _ctx: &Context) -> Effects {
         row_effects("drop.reg")

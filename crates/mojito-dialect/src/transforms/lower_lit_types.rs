@@ -1,14 +1,12 @@
 //! `lower-lit`'s type phase over a module keeping its bodies' slots:
-//! upstream's `LITLowerer::lowerLITTypes`, MIR's
-//! [`mojito_mir::mir::lower_lit_types`], which is its oracle.
+//! upstream's `LITLowerer::lowerLITTypes`.
 //!
 //! Upstream's type phase runs after the op phase
 //! ([`crate::transforms::lower_lit_ops`]) and lowers memory: each
 //! `lit.var.decl` becomes a `pop.stack_allocation` in place, and each
 //! access of it a `pop.load` or a `pop.store`. Over a module the parametric
 //! import made ([`crate::import::import_parametric_program`]) that is, per
-//! function, a walk of its ops in MIR's order, as MIR's
-//! `lower_parametric_functions_memory` lowers a body:
+//! function, a walk of its ops in MIR's order:
 //!
 //! 1. each slot gets its address ([`bind_slots`]): a parameter slot's is a
 //!    new entry argument, the caller's address for a parameter bound by
@@ -54,9 +52,8 @@
 //!
 //! Each value made is named after a fresh register in MIR's minting
 //! order, each load or store reading through an address typed as its
-//! value after everything else its op made, so the module exports to the
-//! MIR phase's text. An access MIR's phase cannot address is refused with
-//! MIR's words.
+//! value after everything else its op made, so the module exports to MIR.
+//! An access no address reaches is refused.
 
 use std::collections::{HashMap, HashSet};
 
@@ -1045,7 +1042,7 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// `var.use` in a parametric body, MIR's `lower_parametric_use`: a move
+    /// `var.use` in a parametric body: a move
     /// of a symbolic type, or of one naming its constructor, is a
     /// `mojito.value_move` of the value loaded; such a copy a
     /// `mojito.value_copy` of the value loaded through an untracked
@@ -1128,7 +1125,7 @@ impl Walk<'_, '_> {
     }
 
     /// The destroy of the value of type `ty` at `address`, naming
-    /// `member`, MIR's `lower_drop`: nothing for a type whose destroy runs
+    /// `member`: nothing for a type whose destroy runs
     /// no code and names no member, the drop of the value loaded for a
     /// register-passable one, else the `mojito.pointer_destroy` of its
     /// storage through an untracked mutable reference, at the index `Int`

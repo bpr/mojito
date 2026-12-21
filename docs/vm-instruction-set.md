@@ -327,12 +327,12 @@ value.move { dest: %r1, value: %r0 [constructor: @symbol] }
 ```
 
 The lowered form of a `var.use move` of a symbolic type, or of one naming a
-`__moveinit__` drop elaboration could not call, in a body `lower-memory`
+`__moveinit__` drop elaboration could not call, in a body `lower-lit`
 lowers before the elaborator: the slot's `pop.load`, then this move of the
 loaded register, as upstream's destructor insertion leaves a move a call of
 the type's `__moveinit__` (through its witness for a parameter type). The
 elaborator names each instance's constructor and calls it with the register
-(`lower_copies_and_moves`); a move naming none moves the register's bits,
+(`lower_move`); a move naming none moves the register's bits,
 so it reads `dest` as `value`. Concrete MIR, the VM,
 and the native backend never see it: `verify_concrete` rejects one.
 

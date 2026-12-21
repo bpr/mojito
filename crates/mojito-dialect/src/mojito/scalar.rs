@@ -9,7 +9,7 @@
 //!   `__bool__` and inlines its body on the spot, and that body depends on
 //!   the operand's type (`SIMD.__bool__`'s `pop.cmp ne` against zero, a
 //!   literal's folded constant, a `Bool` itself), which `lower-lit` writes
-//!   (`mojito_mir::mir::lower_scalar_truth`).
+//!   (`mojito_mir::mir::truth_lowering`).
 //! - `mojito.operator_call` ([`OperatorCallOp`]) applies an operator
 //!   through the method the checker resolved it to, a `binary` carrying
 //!   `resolved`. Every one the corpus spells resolves to a

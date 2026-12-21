@@ -1,10 +1,8 @@
 //! `lower-lit` over hand-built bodies keeping their slots, which MIR's
-//! verifier accepts: each exports to the text MIR's op and type phases
-//! (`mojito_mir::mir::lower_lit_ops`, `mojito_mir::mir::lower_lit_types`)
-//! make of it, keeping no slot, a place's steps lowered to the address
-//! MIR's `place_address` computes, its references, reference bindings,
-//! and error slots to the addresses MIR's phase gives them; and a body
-//! MIR's phase cannot address is refused with MIR's words.
+//! verifier accepts: each keeps no slot and prints as its golden under
+//! `expected/` (`UPDATE_EXPECT=1` rewrites it), its places' steps,
+//! references, reference bindings, and error slots lowered to addresses;
+//! and a body whose access no address reaches is refused.
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::common_traits::Verify;
@@ -13,15 +11,14 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::printable::Printable;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::StructConformance;
 use mojito_checked::declaration::StructDeclaration;
 use mojito_mir::mir::{
-    Const, FuncRef, MirCaptureAccess, MirFunction, MirInstr, MirPlace, MirProgram, Proj, Reg,
-    UseMode, lower_lit_ops, lower_lit_types, retire_unnamed_registers, trim_registers,
+    Const, FuncRef, MirCaptureAccess, MirInstr, MirPlace, MirProgram, Proj, Reg, UseMode,
 };
 use mojito_types::origin::{CaptureAccess, Mutability, Origin, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext as Params, ParamId};
@@ -37,15 +34,16 @@ use crate::lit::var::tests::{
     catching_into_a_slot, int, module, nominal, place, raising_into_its_slot, slotted, use_var,
 };
 use crate::mojito::slot::ATTR_KEY_MOJITO_SLOTS;
+use crate::print::tests::prints_as;
 use crate::rewriter::nested_ops;
 use crate::transforms::lower_lit::lower_lit;
 use crate::types::ExportContext;
 use mojito_types::param_expr::ParamContext;
 
 /// Run `lower-lit` over `program` imported keeping its slots, check that
-/// it verifies, keeps no slot, and exports to what MIR's two phases make
-/// of `program`, and return the context and module.
-fn lowers_like_mir(program: &MirProgram) -> (Context, ModuleOp) {
+/// it verifies, keeps no slot, prints as the golden `name` under
+/// `expected/`, and exports, and return the context and module.
+fn lowers_to_expected(name: &str, program: &MirProgram) -> (Context, ModuleOp) {
     assert_eq!(
         mojito_mir::mir::verify::verify(program),
         Vec::<String>::new()
@@ -56,31 +54,14 @@ fn lowers_like_mir(program: &MirProgram) -> (Context, ModuleOp) {
     module
         .verify(&ctx)
         .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
-    let exported = export_program(
+    prints_as(&ctx, module, "transforms/lower_lit_types/expected", name);
+    export_program(
         &ctx,
         &ExportContext::from(ParamContext::new()),
         module,
         &|_| None,
     )
     .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
-    let mut expected = program.clone();
-    for (_, function) in &mut expected.functions {
-        if lower_lit_ops(function, &program.declarations) {
-            retire_unnamed_registers(function);
-        }
-    }
-    lower_lit_types(&mut expected.functions, &program.declarations);
-    for (_, function) in &mut expected.functions {
-        trim_registers(function);
-    }
-    let canonical = |program: &MirProgram| -> Vec<String> {
-        program
-            .functions
-            .iter()
-            .map(|(name, function)| canonical(name, function))
-            .collect()
-    };
-    assert_eq!(canonical(&exported), canonical(&expected));
     let root = module.get_operation();
     assert!(!nested_ops(&ctx, root).into_iter().any(|op| {
         Operation::is_op::<VarDeclOp>(op, &ctx)
@@ -91,18 +72,6 @@ fn lowers_like_mir(program: &MirProgram) -> (Context, ModuleOp) {
                 .contains_key(&ATTR_KEY_MOJITO_SLOTS)
     }));
     (ctx, module)
-}
-
-/// `function`, named `name`, as text that orders its tables: its
-/// instructions, entry registers, slots, register count, register types,
-/// and spans.
-fn canonical(name: &str, function: &MirFunction) -> String {
-    let types: BTreeMap<_, _> = function.reg_types.iter().collect();
-    let spans: BTreeMap<_, _> = function.spans.0.iter().collect();
-    format!(
-        "{name} {} {:?} {} {:?}\n{:#?}\n{types:?}\n{spans:?}",
-        function.n_regs, function.entry_regs, function.n_vars, function.error_slot, function.body
-    )
 }
 
 fn store(var: u32, src: u32) -> MirInstr {
@@ -170,13 +139,13 @@ fn every_slot() -> MirProgram {
 }
 
 #[test]
-fn slots_lower_like_mir() {
-    lowers_like_mir(&every_slot());
+fn slots_lower() {
+    lowers_to_expected("slots_lower", &every_slot());
 }
 
 /// A call's captured-owner accesses go with its slots.
 #[test]
-fn capture_accesses_are_cleared_like_mir() {
+fn capture_accesses_are_cleared() {
     let slots = [("p", nominal()), ("x", Ty::int())];
     let mut program = slotted(
         1,
@@ -215,7 +184,7 @@ fn capture_accesses_are_cleared_like_mir() {
         .declarations
         .functions
         .push(declaration("g", &[Ty::int()], Ty::int()));
-    lowers_like_mir(&program);
+    lowers_to_expected("capture_accesses_are_cleared", &program);
 }
 
 /// The refusal `lower-lit` makes of `program`, which must hold `expected`.
@@ -226,8 +195,7 @@ fn refused(program: &MirProgram, expected: &str) {
     assert!(message.contains(expected), "`{expected}` not in {message}");
 }
 
-/// An element of a heterogeneous tuple at a run-time index is refused
-/// with MIR's words.
+/// An element of a heterogeneous tuple at a run-time index is refused.
 #[test]
 fn heterogeneous_elements_at_a_run_time_index_are_refused() {
     let mixed = Ty::new(TyKind::Tuple(vec![Ty::int(), Ty::bool()]));
@@ -263,7 +231,7 @@ fn mutable_reference(referent: Ty) -> Ty {
 /// A reference made of a whole slot and of a field, each its place's
 /// address retyped, read and written through.
 #[test]
-fn references_lower_like_mir() {
+fn references_lower() {
     let p = named("P");
     let program = slotted(
         1,
@@ -297,7 +265,7 @@ fn references_lower_like_mir() {
     );
     let mut program = declaring(program, vec![structure("P", &[("a", Ty::int())], true)]);
     program.declarations.functions = vec![declaration("f", &[p], Ty::int())];
-    lowers_like_mir(&program);
+    lowers_to_expected("references_lower", &program);
 }
 
 /// A reference binding bound to a reference made of a struct, a field
@@ -305,7 +273,7 @@ fn references_lower_like_mir() {
 /// reference held by value, read through its handle, and a place rooted
 /// at that binding.
 #[test]
-fn reference_bindings_lower_like_mir() {
+fn reference_bindings_lower() {
     let p = named("P");
     let held = mutable_reference(Ty::int());
     let mut program = slotted(
@@ -356,7 +324,7 @@ fn reference_bindings_lower_like_mir() {
     program.functions[0].1.ref_bindings.extend([2, 3]);
     let mut program = declaring(program, vec![structure("P", &[("a", Ty::int())], true)]);
     program.declarations.functions = vec![declaration("f", &[held, p], Ty::int())];
-    lowers_like_mir(&program);
+    lowers_to_expected("reference_bindings_lower", &program);
 }
 
 /// A parameter bound by address typed as a reference to its value:
@@ -364,7 +332,7 @@ fn reference_bindings_lower_like_mir() {
 /// through the address it holds, a reference made of it re-borrows that
 /// address, and a use of it as an address is that address retyped.
 #[test]
-fn parameters_holding_an_address_lower_like_mir() {
+fn parameters_holding_an_address_lower() {
     let held = mutable_reference(Ty::int());
     let mut program = slotted(
         2,
@@ -396,7 +364,7 @@ fn parameters_holding_an_address_lower_like_mir() {
     let mut f = declaration("f", &[Ty::int(), Ty::int()], Ty::int());
     f.param_conventions[1] = Some(ArgConvention::Var);
     program.declarations.functions = vec![f];
-    lowers_like_mir(&program);
+    lowers_to_expected("parameters_holding_an_address_lower", &program);
 }
 
 /// A body's error slot that is a variable, written by a raise edge: the
@@ -404,23 +372,26 @@ fn parameters_holding_an_address_lower_like_mir() {
 /// slot's lifetime nowhere, the slot being upstream's `ByRefError`
 /// argument.
 #[test]
-fn a_function_error_slot_lowers_like_mir() {
-    lowers_like_mir(&raising_into_its_slot(Ty::error()));
+fn a_function_error_slot_lowers() {
+    lowers_to_expected(
+        "a_function_error_slot_lowers",
+        &raising_into_its_slot(Ty::error()),
+    );
 }
 
 /// A `try` handler's error slot that is a variable, written by the raise
 /// edge in its region: the edge starts the slot's lifetime and writes its
 /// address, which the handler names.
 #[test]
-fn a_handler_error_slot_lowers_like_mir() {
-    lowers_like_mir(&catching_into_a_slot());
+fn a_handler_error_slot_lowers() {
+    lowers_to_expected("a_handler_error_slot_lowers", &catching_into_a_slot());
 }
 
 /// A call consuming a whole slot as its `deinit` receiver ends the
 /// slot's lifetime after it, and a by-address parameter's, the caller's
 /// storage, nowhere.
 #[test]
-fn a_deinit_receiver_ends_its_slot_like_mir() {
+fn a_deinit_receiver_ends_its_slot() {
     let s = nominal();
     let reference = mutable_reference(s.clone());
     let call = |dest: u32, receiver: u32| MirInstr::Call {
@@ -457,13 +428,13 @@ fn a_deinit_receiver_ends_its_slot_like_mir() {
     g.has_receiver = true;
     g.receiver_convention = Some(ArgConvention::Deinit);
     program.declarations.functions = vec![f, g];
-    lowers_like_mir(&program);
+    lowers_to_expected("a_deinit_receiver_ends_its_slot", &program);
 }
 
 /// A `pop.load` and a `pop.store` already in the body read through the
 /// address a `Pointer` holds as a `!kgen.pointer` to its element.
 #[test]
-fn accesses_through_a_pointer_lower_like_mir() {
+fn accesses_through_a_pointer_lower() {
     let pointer = Ty::pointer(
         Ty::int(),
         Origin::Untracked { mutable: true },
@@ -486,7 +457,7 @@ fn accesses_through_a_pointer_lower_like_mir() {
             },
         ],
     );
-    lowers_like_mir(&program);
+    lowers_to_expected("accesses_through_a_pointer_lower", &program);
 }
 
 /// The declaration of the struct `name` holding `fields`,
@@ -538,7 +509,7 @@ fn declaring(mut program: MirProgram, structs: Vec<StructDeclaration>) -> MirPro
 /// lifetime, and each step is a `kgen.struct_gep` from the slot's
 /// address.
 #[test]
-fn field_steps_lower_like_mir() {
+fn field_steps_lower() {
     let p = named("P");
     let field = |name: &str, ty: Ty| place(0, &p, vec![(Proj::Field(name.into()), ty)]);
     let program = slotted(
@@ -574,19 +545,22 @@ fn field_steps_lower_like_mir() {
         ],
     );
     let fields = [("a", Ty::int()), ("m", named("M")), ("d", named("D"))];
-    lowers_like_mir(&declaring(
-        program,
-        vec![
-            structure("P", &fields, false),
-            structure("M", &[("x", Ty::int())], false),
-        ],
-    ));
+    lowers_to_expected(
+        "field_steps_lower",
+        &declaring(
+            program,
+            vec![
+                structure("P", &fields, false),
+                structure("M", &[("x", Ty::int())], false),
+            ],
+        ),
+    );
 }
 
 /// A SIMD's `_mlir_value` is field 0 of its storage, and a whole slot's
 /// move and drop through its place end its lifetime.
 #[test]
-fn simd_storage_and_whole_places_lower_like_mir() {
+fn simd_storage_and_whole_places_lower() {
     let field = place(
         2,
         &Ty::int(),
@@ -613,17 +587,17 @@ fn simd_storage_and_whole_places_lower_like_mir() {
             },
         ],
     );
-    lowers_like_mir(&declaring(
-        program,
-        vec![structure("M", &[("x", Ty::int())], false)],
-    ));
+    lowers_to_expected(
+        "simd_storage_and_whole_places_lower",
+        &declaring(program, vec![structure("M", &[("x", Ty::int())], false)]),
+    );
 }
 
 /// A tuple's and a `!pop.array`'s element at a constant, and a subscript
 /// at a known constant, each a GEP, and a homogeneous tuple's element at
 /// a run-time `Int`, a `pop.offset` by its storage.
 #[test]
-fn element_steps_lower_like_mir() {
+fn element_steps_lower() {
     let pair = Ty::new(TyKind::Tuple(vec![Ty::int(), Ty::int()]));
     let array = Ty::new(TyKind::PopArray {
         size: ArraySize::Known(2),
@@ -654,14 +628,14 @@ fn element_steps_lower_like_mir() {
             load(5, at(0, &pair, Proj::Index(Reg(4)))),
         ],
     );
-    lowers_like_mir(&program);
+    lowers_to_expected("element_steps_lower", &program);
 }
 
 /// A subscript of a `Pointer` slot and of a `Pointer` field reads the
 /// stored pointer and offsets it, and a store through it is typed as its
 /// value.
 #[test]
-fn pointer_subscripts_lower_like_mir() {
+fn pointer_subscripts_lower() {
     let pointer = Ty::pointer(
         Ty::int(),
         Origin::Untracked { mutable: true },
@@ -696,17 +670,17 @@ fn pointer_subscripts_lower_like_mir() {
             },
         ],
     );
-    lowers_like_mir(&declaring(
-        program,
-        vec![structure("H", &[("p", pointer)], true)],
-    ));
+    lowers_to_expected(
+        "pointer_subscripts_lower",
+        &declaring(program, vec![structure("H", &[("p", pointer)], true)]),
+    );
 }
 
 /// A `Variant`'s payload, a rebind to another type and to the same one,
 /// and a subscript and a field at a parameter index, which the elaborator
 /// closes.
 #[test]
-fn variant_rebind_and_parameter_steps_lower_like_mir() {
+fn variant_rebind_and_parameter_steps_lower() {
     let variant = Ty::new(TyKind::Variant(vec![Ty::int(), Ty::bool()]));
     let pair = Ty::new(TyKind::Tuple(vec![Ty::int(), Ty::int()]));
     let p = named("P");
@@ -751,8 +725,11 @@ fn variant_rebind_and_parameter_steps_lower_like_mir() {
         ],
     );
     program.declarations.functions[0].param_decls = vec![value_param("f")];
-    lowers_like_mir(&declaring(
-        program,
-        vec![structure("P", &[("a", Ty::int()), ("b", Ty::int())], true)],
-    ));
+    lowers_to_expected(
+        "variant_rebind_and_parameter_steps_lower",
+        &declaring(
+            program,
+            vec![structure("P", &[("a", Ty::int()), ("b", Ty::int())], true)],
+        ),
+    );
 }

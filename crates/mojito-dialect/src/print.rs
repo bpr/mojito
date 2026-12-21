@@ -165,3 +165,36 @@ const fn in_text(location: &Location) -> bool {
         }
     )
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use pliron::builtin::ops::ModuleOp;
+    use pliron::context::Context;
+    use pliron::printable::Printable;
+
+    use super::named_text;
+
+    /// Check that `module` prints ([`named_text`]) as the golden `name`
+    /// under `dir`, a directory of the crate's sources, holds:
+    /// `<dir>/<name>.mlir`, each line's trailing spaces trimmed.
+    /// `UPDATE_EXPECT=1` rewrites the golden.
+    pub(crate) fn prints_as(ctx: &Context, module: ModuleOp, dir: &str, name: &str) {
+        let printed = named_text(ctx, module).unwrap_or_else(|error| panic!("{}", error.disp(ctx)));
+        let text: String = printed
+            .lines()
+            .map(|line| format!("{}\n", line.trim_end()))
+            .collect();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(dir)
+            .join(format!("{name}.mlir"));
+        if std::env::var_os("UPDATE_EXPECT").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &text).unwrap();
+            return;
+        }
+        let expected = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(text, expected, "{}", path.display());
+    }
+}

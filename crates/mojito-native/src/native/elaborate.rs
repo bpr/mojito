@@ -1156,7 +1156,8 @@ impl Instantiation<'_, '_, '_, '_> {
     /// names in the instance, in turn: every destroy first, in MIR's order
     /// (`lower_instance_consumes`), then each one destroyed by its parts
     /// (`destroy_storage_by_parts`, [`Self::destroy_by_parts`]), then every drop
-    /// (`lower_drops`), then every copy and move (`lower_copies_and_moves`),
+    /// ([`Self::lower_drop_site`]), then every copy and move (`lower_move`,
+    /// `lower_copy`),
     /// then each copy constructor's call taking a memory-only value in a
     /// register spilled (`address_copied_values`), then each site whose member
     /// runs no code forwarded. A drop of a register the instance ends by its

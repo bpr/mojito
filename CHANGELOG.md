@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- MIR's copies of drop elaboration's steps and of `lower-lit`, uncalled
+  since ownership moved to the dialects, are deleted: its destructor
+  calls, pack refinement, copy and move lowering, both `lower-lit`
+  phases, and `lower-memory`'s parametric half. The rules the dialects
+  still read stay in `mojito-mir` (`pack_deaths`, `lifecycle_rules`,
+  `deinit_receivers`), and the dialects' `lower-lit` unit tests now pin
+  their printed modules as goldens instead of comparing with MIR's
+  (R3385).
+
 - The ownership check and drop elaboration now run only on the dialects,
   as upstream's `CheckLifetimes` does: the MIR lowering's own output is
   imported and checked at compile (`check_lifetimes::check_program`), and

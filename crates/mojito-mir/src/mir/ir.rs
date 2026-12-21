@@ -1772,8 +1772,8 @@ pub enum MirInstr {
     /// [`MirInstr::UseVar`]. A lowered body holds no named one, as drop
     /// elaboration and `lower-lit` call the constructor, and none whose
     /// type's copy runs no code, which is the value itself
-    /// ([`crate::mir::forward_trivial_lifecycles`]): only a copy of a type
-    /// an instance decides stays, for the elaborator.
+    /// ([`crate::mir::forwards_trivially`]): only a copy of a type an
+    /// instance decides stays, for the elaborator.
     CopyValue {
         dest: Reg,
         value: Reg,
@@ -1786,10 +1786,9 @@ pub enum MirInstr {
     /// lowered before the elaborator holds one, for a `var.use move` of a
     /// symbolic type: `lower-lit` calls a named one and makes one no
     /// instance of whose type names a `__moveinit__` the value itself
-    /// ([`crate::mir::forward_trivial_lifecycles`]), and the elaborator
-    /// names each remaining instance's constructor and calls it
-    /// ([`crate::mir::lower_copies_and_moves`]), or, naming none, reads
-    /// `dest` as `value`, a move by bits. Concrete MIR holds none.
+    /// ([`crate::mir::forwards_trivially`]), and the elaborator names each
+    /// remaining instance's constructor and calls it, or, naming none,
+    /// reads `dest` as `value`, a move by bits. Concrete MIR holds none.
     MoveValue {
         dest: Reg,
         value: Reg,
@@ -1850,8 +1849,8 @@ pub enum MirInstr {
     /// `Bool`, or a width-one SIMD value to `target`. MIR lowering emits
     /// only the `Bool` one, a scalar's truthiness test, standing for the
     /// `@always_inline("builtin")` `__bool__` upstream inlines, and
-    /// `lower-lit` writes it as that body ([`super::lower_scalar_truth`]),
-    /// so concrete MIR holds none.
+    /// `lower-lit` writes it as that body ([`super::truth_lowering`]), so
+    /// concrete MIR holds none.
     ScalarCast {
         dest: Reg,
         value: Reg,
@@ -2851,8 +2850,8 @@ pub enum MirInstr {
     /// Destroy the owned value in `reg`, upstream's direct `ValueToDestroy`:
     /// drop elaboration's death of an owned register that no instruction
     /// consumes. `destructor` names the `__deinit__` the drop runs, as on
-    /// [`MirInstr::DropVar`]; `lower_drops` rewrites a named one into that
-    /// call on `reg`, so no lowered body holds a named one: what stays is
+    /// [`MirInstr::DropVar`]; drop elaboration rewrites a named one into
+    /// that call on `reg`, so no lowered body holds a named one: what stays is
     /// the death of a value whose type only an instance decides, which the
     /// elaborator names and calls, or drops by its fields' types.
     Drop {
@@ -2867,8 +2866,8 @@ pub enum MirInstr {
     /// `None` when the value's type has no destructor of its own; such a
     /// value's fields are dropped by their types, in reverse order. A no-op
     /// for values without anything to destroy. Drop elaboration lowers a
-    /// named one to its destructor's call (`lower_drops`), so a named drop
-    /// does not outlive it.
+    /// named one to its destructor's call, so a named drop does not outlive
+    /// it.
     DropVar {
         var: VarId,
         destructor: Option<SymbolRef>,
@@ -2907,9 +2906,9 @@ pub enum MirInstr {
     /// before a `Store` that overwrites an initialized droppable sub-place,
     /// so the replaced value is destroyed at the assignment. `destructor`
     /// names the place value's own `__deinit__`, as on [`MirInstr::DropVar`].
-    /// A named one is lowered to the call of its destructor on the place
-    /// (`lower_drops`), so a `drop.place` stays only where no destructor is
-    /// named yet.
+    /// Drop elaboration lowers a named one to the call of its destructor on
+    /// the place, so a `drop.place` stays only where no destructor is named
+    /// yet.
     DropPlace {
         place: MirPlace,
         destructor: Option<SymbolRef>,
