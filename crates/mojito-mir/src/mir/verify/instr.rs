@@ -2166,7 +2166,7 @@ pub(super) fn verify_pointer_convert(
         ));
         return;
     };
-    if !super::types::types_compatible(&from_element, &to_element) {
+    if !super::types_compatible(&from_element, &to_element) {
         errors.push(format!(
             "{}: pointer conversion from {from} to {to} changes the element type",
             cx.prefix

@@ -33,6 +33,7 @@ use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
+use mojito_ir::call_bindings::passes_receiver;
 use mojito_ir::call_contract::callable_bound_requirement;
 use mojito_ir::loan_lattice::{
     CalleeRefParams, Lends, Loan, LoanAccess, LoanGenerationState, LoanPlace, access_conflict,
@@ -40,7 +41,6 @@ use mojito_ir::loan_lattice::{
     mutable_reference_ty, reborrow_conflict, receiver_access,
 };
 use mojito_ir::move_lattice::Key;
-use mojito_mir::mir::passes_receiver;
 use mojito_types::origin::OriginSeg;
 use mojito_types::types::Ty;
 

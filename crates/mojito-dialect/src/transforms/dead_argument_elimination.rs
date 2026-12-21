@@ -39,7 +39,7 @@ use pliron::utils::table::HSet;
 use pliron::value::{Use, Value};
 
 use mojito_common::timing;
-use mojito_mir::mir::declaration_without_arguments;
+use mojito_ir::parameter_rules::declaration_without_arguments;
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
 use crate::effects::op_effects;

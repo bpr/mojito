@@ -40,7 +40,7 @@ use pliron::verify_err;
 
 use mojito_common::token::SourceSpan;
 use mojito_ir::SourcePoint;
-use mojito_mir::mir::fold as rules;
+use mojito_ir::fold as rules;
 
 use super::OptionalName;
 use crate::effects::{MemoryEffectsInterface, side_effects};

@@ -51,7 +51,7 @@ use pliron::verify_err;
 
 use mojito_ir::call_contract::owned_register;
 use mojito_ir::effects::{EffectRule, Effects, core_op};
-use mojito_mir::mir::fold as rules;
+use mojito_ir::fold as rules;
 use mojito_types::types::ref_pack_pointers;
 
 use crate::effects::side_effects;

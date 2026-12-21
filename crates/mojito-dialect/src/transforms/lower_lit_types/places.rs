@@ -25,8 +25,8 @@ use pliron::result::{Error, Result};
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_ir::memory_rules::{field_index, index_constant, projections_agree, spreads_open_pack};
 use mojito_ir::{Const, MirPlace};
-use mojito_mir::mir::{field_index, index_constant, projections_agree, spreads_open_pack};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::{FieldIndex, Ty, TyKind, storage_ty};
 

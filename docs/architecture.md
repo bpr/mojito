@@ -55,9 +55,17 @@ effects), with the ownership rules MIR's lifetime passes and the
 dialects' `check-lifetimes` and `lower-lit` share (the move, loan,
 interior, and register-loan lattices, `ValueSet`, destructor and copy
 insertion's rules, a call's parameter contract, a consuming load's
-lowering), sit in `mojito-ir`, directly below `mojito-mir`, which
-re-exports each at its `mir::` path, so the dialects read both without MIR; what the dialects still take from `mojito-mir`
-beyond the import and export is filed on the roadmap's `waist-w4a` track. The root,
+lowering), and the rules of calls, the inliners, instantiation, folds,
+memory lowering, and unused parameters both crates' passes read over
+declarations, types, and constants alone (`call_bindings`, `type_facts`,
+`fold`, `inline_cost`, `splice`, `instantiation`, `memory_rules`,
+`parameter_rules`, `struct_reads`, `symbol_table`, `call_order`), sit in
+`mojito-ir`, directly below `mojito-mir`, which re-exports each at its
+`mir::` path, so the dialects read them without MIR; `mojito-ir` depends
+on `mojito-native-core` for the layout that decides whether an owned
+argument stays in memory. What the dialects still take from `mojito-mir`
+beyond the import and export, rules written over MIR instructions and
+bodies, is filed on the roadmap's `waist-w4a` track (R3388). The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
 `llvm` dialect, the one native lowering; `lower/` keeps only the pieces
@@ -9190,7 +9198,7 @@ instance.
 `lower-lit` also writes each `scalar.cast` to `Bool`, the truthiness test
 MIR lowering emits for a numeric scalar, a numeric literal, or a `Bool`,
 as the `@always_inline("builtin")` `__bool__` body upstream inlines where
-it emits the call (`mir::truth_lowering`, `mir/scalar_truth.rs`):
+it emits the call (`mir::truth_lowering`, `mojito_ir::scalar_truth`):
 `SIMD.__bool__`'s `pop.cmp ne` of the operand's `_mlir_value` against
 `Self(0)`'s, a `binary ne`, and the `struct.create` of the `Bool` from
 that mask; a literal's test, which upstream folds at compile time, as its
@@ -9600,7 +9608,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   generators it rewrites (`InlineParametricRun::fresh`,
   `transforms::inline_cost::fresh_splice`), and its price reads it as
   MIR's does; the record's assembly, weights, and binder rule are shared
-  (`mojito_mir::mir::inline_cost::{fresh_splice, fresh_surcharge,
+  (`mojito_ir::inline_cost::{fresh_splice, fresh_surcharge,
   SymbolicReads, CarriedBinders}`). A record carries what the splice costs uncleaned beyond its
   instructions here, and the caller's addresses the spliced code touched
   (loaded or stored through) or dropped, and the caller's allocations of

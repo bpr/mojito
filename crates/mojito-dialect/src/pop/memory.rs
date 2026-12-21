@@ -40,7 +40,7 @@ use pliron::verify_err;
 use mojito_ast::lang_items::LangItem;
 use mojito_ir::Const;
 use mojito_ir::effects::{EffectRule, Effects, core_op};
-use mojito_mir::mir::fold::recursively_empty;
+use mojito_ir::fold::recursively_empty;
 use mojito_types::mlir::AtomicOp;
 use mojito_types::types::{Ty, storage_ty};
 
@@ -673,9 +673,8 @@ pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
 /// (the note's §Memory).
 pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
     found == element
-        || export_pair(ctx, found, element).is_some_and(|(found, element)| {
-            mojito_mir::mir::verify::accessible_as(&found, &element)
-        })
+        || export_pair(ctx, found, element)
+            .is_some_and(|(found, element)| mojito_ir::type_facts::accessible_as(&found, &element))
 }
 
 /// Whether an atomic access's value or result, of type `found`, is held at
@@ -688,7 +687,7 @@ pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> b
 pub fn atomically_held(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
     accessible_as(ctx, found, element)
         || export_pair(ctx, found, element)
-            .is_some_and(|(found, element)| mojito_mir::mir::verify::atomic_holds(&found, &element))
+            .is_some_and(|(found, element)| mojito_ir::type_facts::atomic_holds(&found, &element))
 }
 
 /// What the `pop.load` or `pop.store` `op` may do: MIR's `atomic` row's

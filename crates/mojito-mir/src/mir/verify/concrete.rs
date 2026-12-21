@@ -17,7 +17,7 @@ use crate::mir::{Const, MirParamArg, MirPlace, UseMode, VarId};
 use mojito_checked::checked::ComptimeSequence;
 use mojito_types::mlir::storage_bits;
 use mojito_types::param_expr::ParamRef;
-use mojito_types::types::{TyKind, has_no_llvm_type};
+use mojito_types::types::TyKind;
 
 /// The concreteness findings for one function body.
 ///
@@ -128,63 +128,6 @@ pub fn llvm_translation_findings(function: &MirFunction, signature: Signature) -
     untranslatable_values(function, signature, &mut errors);
     translation_blocks(function, &function.body, &constants, &mut errors);
     errors
-}
-
-/// What LLVM translation rejects in a call of `intrinsic` returning
-/// `result`, each of whose `operands` is its type and the integer a
-/// constant defines it as ([`integer_constant`]).
-///
-/// It rejects an `immarg` index no constant defines, and an index
-/// [`LlvmIntrinsic::index_error`] refuses.
-///
-/// [`LlvmIntrinsic::index_error`]: mojito_types::llvm_intrinsic::LlvmIntrinsic::index_error
-pub fn llvm_index_finding(
-    intrinsic: &Const,
-    result: Option<&Ty>,
-    operands: &[(Option<Ty>, Option<i128>)],
-) -> Option<String> {
-    let called = intrinsic.llvm_intrinsic()?;
-    let (position, _) = called.index_operand()?;
-    let head = format!("'{}'", called.name());
-    let Some(index) = operands.get(position).and_then(|(_, constant)| *constant) else {
-        return called
-            .index_is_immediate()
-            .then(|| format!("{head}: immarg operand has non-immediate parameter"));
-    };
-    let width = |ty: &Ty| {
-        mojito_types::types::kgen_simd_slots(mojito_types::types::storage_ty(ty).kind())
-            .and_then(|(_, width)| width.known())
-            .and_then(|width| usize::try_from(width).ok())
-    };
-    let widths = operands
-        .iter()
-        .enumerate()
-        .filter(|(operand, _)| *operand != position)
-        .map(|(_, (ty, _))| ty.as_ref().and_then(width))
-        .collect::<Option<Vec<_>>>()?;
-    called
-        .index_error(result.and_then(width)?, &widths, index)
-        .map(|reason| format!("{head}: {reason}"))
-}
-
-/// The integer a constant of one integer lane holds.
-pub fn integer_constant(k: &Const) -> Option<i128> {
-    use mojito_types::ct::{CtLane, CtValue};
-
-    match k {
-        Const::Int(value) => Some(i128::from(*value)),
-        Const::Value(CtValue::Simd { lanes, .. }) => match lanes.as_slice() {
-            [CtLane::Int(value)] => Some(*value),
-            _ => None,
-        },
-        Const::Value(CtValue::UInt(value)) => Some(i128::from(*value)),
-        _ => None,
-    }
-}
-
-/// Whether `ty` mentions a type LLVM has none for ([`has_no_llvm_type`]).
-pub fn is_untranslatable(ty: &Ty) -> bool {
-    mojito_types::types::mentions(ty, &|ty| has_no_llvm_type(ty.kind()))
 }
 
 /// The program-wide concreteness findings: every function body, and every

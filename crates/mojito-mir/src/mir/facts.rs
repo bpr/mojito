@@ -1769,7 +1769,7 @@ impl<'a> Flatten<'a> {
         span: &SourceSpan,
     ) -> Vec<MirParamArg> {
         let conversions: Vec<(usize, Ty)> =
-            crate::mir::ir::supplied_parameter_arguments(decls, &arguments)
+            crate::mir::supplied_parameter_arguments(decls, &arguments)
                 .into_iter()
                 .filter_map(|(declaration, argument)| match declaration {
                     ParamDecl::Value {

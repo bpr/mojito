@@ -52,10 +52,11 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_mir::mir::{
-    EntryRebinding, entry_rebinding, loaded_call_operands, loaded_indirect_call_operands,
-    parameter_bindings_of, spilled_call_operands, spilled_indirect_call_operands,
+use mojito_ir::call_bindings::{
+    loaded_call_operands, loaded_indirect_call_operands, parameter_bindings_of,
+    spilled_call_operands, spilled_indirect_call_operands,
 };
+use mojito_ir::memory_rules::{EntryRebinding, entry_rebinding};
 
 use mojito_checked::declarations::entry_parameter_ty;
 use mojito_types::origin::{Mutability, Origin, RefTy};

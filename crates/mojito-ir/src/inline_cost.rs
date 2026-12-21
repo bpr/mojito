@@ -5,16 +5,13 @@
 //! `kgen.generator`) walks its body and asks these questions of each op's
 //! types and constants.
 
-use super::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor};
-use super::{Const, FreshSplice, MirParamArg, Proj, Signature};
-use mojito_checked::checked::ComptimeSequence;
-use mojito_types::param_expr::{ParamId, ParamRef};
+use crate::value::{Const, Reg};
+use mojito_checked::declarations::Signature;
+use mojito_types::param_expr::ParamId;
 use mojito_types::types::{
-    ArraySize, FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, VariantIndex,
-    is_operand_verification_message, variadic_list_element,
+    ArraySize, Ty, TyKind, is_operand_verification_message, variadic_list_element,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::convert::Infallible;
 use std::hash::Hash;
 
 /// The cost from which a plain `@always_inline` callee keeps its calls
@@ -225,6 +222,64 @@ pub fn exits_cost(raises: bool, returns_value: bool, error_returns: usize, exits
     }
 }
 
+/// One splice of a callee into a body since the body's last `mem-2-reg`
+/// (a MIR function's `fresh_splices`), beside what its uncleaned operations
+/// cost at the pin beyond the instructions it left.
+///
+/// `R` names a value of the body: a MIR register, or the dialects' value,
+/// whose `inline-parametric` keeps the same record pass-local.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreshSplice<R = Reg> {
+    /// The operations the splice holds upstream beyond its instructions
+    /// here: those of the callee's own fresh splices, the rebinding of its
+    /// compile-time parameters, and each value it computed and stored
+    /// through a parameter's address.
+    pub surcharge: usize,
+    /// The body's allocations of a register-passable initializer result
+    /// the splice built, the callee's own splices' included: storage
+    /// upstream's splice does not hold, as upstream builds such an
+    /// initializer's `out self` as the value it returns.
+    pub register_results: Vec<R>,
+    /// The registers of the body holding an address the spliced code loads
+    /// or stores through, the callee's own splices' included.
+    pub touched: Vec<R>,
+    /// The registers of the body holding an address the splice bound to a
+    /// parameter that the spliced code neither loads nor stores through,
+    /// the callee's own splices' included.
+    pub dropped: Vec<R>,
+    /// Whether the spliced callee returns `None`.
+    pub returns_none: bool,
+    /// Whether the spliced code holds an operation the body's price counts,
+    /// beyond the storage and traffic of a register-passable initializer
+    /// result, its own or its own splices'.
+    pub leaves_operation: bool,
+    /// Whether the splice built a register-passable initializer result of
+    /// a struct upstream's `LowerLIT` keeps a `!kgen.struct`, one that is
+    /// not a `@__transparent_wrapper` of one field.
+    pub opaque_result: bool,
+    /// The value of each constant the spliced code holds, its regions'
+    /// included, keyed as the body's price counts constants.
+    pub constants: Vec<String>,
+}
+
+impl<R: Copy> FreshSplice<R> {
+    /// The record with each value `f` maps, and without each it maps to
+    /// `None`: a callee's record read in the body it is spliced into.
+    pub fn filter_map_registers<S>(&self, f: impl Fn(R) -> Option<S>) -> FreshSplice<S> {
+        let map = |values: &[R]| values.iter().filter_map(|value| f(*value)).collect();
+        FreshSplice {
+            surcharge: self.surcharge,
+            register_results: map(&self.register_results),
+            touched: map(&self.touched),
+            dropped: map(&self.dropped),
+            returns_none: self.returns_none,
+            leaves_operation: self.leaves_operation,
+            opaque_result: self.opaque_result,
+            constants: self.constants.clone(),
+        }
+    }
+}
+
 /// What the bodies spliced into a body since its last `mem-2-reg`
 /// (`splices`, [`FreshSplice`]) cost at the pin beyond their instructions
 /// here.
@@ -325,7 +380,7 @@ pub struct SymbolicReads<K> {
     pub entries: HashMap<K, K>,
     /// The binders named by the type of a value the body reads, the
     /// initializer result's addresses aside, or by a compile-time value
-    /// one of its operations carries ([`CarriedBinders`]).
+    /// one of its operations carries (MIR's `visit::CarriedBinders`).
     pub binders: BTreeSet<ParamId>,
     /// The entry values of [`Self::entries`] an operation reads, beside
     /// its terminator and building the initializer result.
@@ -376,63 +431,6 @@ impl<K: Hash + Eq> SymbolicReads<K> {
     /// alone.
     pub fn rebinds(&self) -> usize {
         self.binders.len() + self.read_params.len() + usize::from(self.computed_result)
-    }
-}
-
-/// The binders named by the compile-time values an instruction carries,
-/// as MLIR's `AttrTypeWalker` reaches an op's attributes.
-///
-/// Those are a constant, a `comptime assert`'s condition, and a fast-math
-/// flag. A call's bracket
-/// arguments are types the walk gives [`TypeVisitor::visit_param_arg`],
-/// no attribute the spliced body reads, and stay out
-/// ([`SymbolicReads::binders`]).
-pub struct CarriedBinders<'b>(pub &'b mut BTreeSet<ParamId>);
-
-impl TypeVisitor for CarriedBinders<'_> {
-    type Error = Infallible;
-
-    fn visit_constant(&mut self, constant: &Const) -> Result<(), Infallible> {
-        if let Const::Param(value) = constant
-            && !value.is_closed()
-        {
-            self.0
-                .extend(value.free_parameters().into_iter().map(|param| param.id));
-        }
-        Ok(())
-    }
-    fn visit_ty(&mut self, _: &Ty, _: TySite) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_ty_arg(&mut self, _: &TyArg) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_variant_alternatives(&mut self, _: &[Ty]) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_variant_index(&mut self, _: &VariantIndex) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_field_index(&mut self, _: &FieldIndex) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_field_step(&mut self, _: &Proj, _: Option<&Ty>) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_lane_mask(&mut self, _: &LaneMask) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_param_arg(&mut self, _: &MirParamArg, _: ParamArgSite) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_param_decls(&mut self, _: &[ParamDecl], _: ParamDeclSite) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_param_ref(&mut self, _: &ParamRef) -> Result<(), Infallible> {
-        Ok(())
-    }
-    fn visit_sequence(&mut self, _: &ComptimeSequence) -> Result<(), Infallible> {
-        Ok(())
     }
 }
 

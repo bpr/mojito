@@ -13,15 +13,15 @@
 //! declare is synthesized from its fields' members, so it reads what they
 //! read.
 //!
-//! Mojito's MIR keeps the nominal type, so this module answers both
+//! Mojito's MIR and the dialects keep the nominal type, so this module answers both
 //! questions over the declarations, and `unread_parameters_of` walks a struct
 //! type's arguments through them. A struct declaration carries no
 //! parametric alignment or register-passability today; one that did would
 //! read what it names as well.
 
-use crate::mir::param_uses::Removals;
-use crate::mir::{MirDeclarations, has_no_destructor};
+use crate::parameter_rules::Removals;
 use mojito_ast::lang_items::LangItem;
+use mojito_checked::declarations::{Declarations, has_no_destructor};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, names_binder};
 use std::cell::RefCell;
@@ -64,7 +64,7 @@ pub fn table_member(method: &str) -> Option<&'static str> {
 /// The layout reads ([`StructReads::layout`]) and the member reads of one
 /// walk's struct types, each struct answered once.
 pub struct StructReads<'d, 'a> {
-    declarations: &'d MirDeclarations,
+    declarations: &'d Declarations,
     removals: Option<&'d Removals<'a>>,
     layouts: RefCell<HashMap<String, LayoutReads>>,
     members: RefCell<HashMap<(String, &'static str), MemberNeeds>>,
@@ -75,7 +75,7 @@ pub struct StructReads<'d, 'a> {
 impl<'d, 'a> StructReads<'d, 'a> {
     /// The reads of `declarations`' structs, a declared lifecycle member
     /// reading every argument of its struct.
-    pub fn new(declarations: &'d MirDeclarations) -> Self {
+    pub fn new(declarations: &'d Declarations) -> Self {
         Self {
             declarations,
             removals: None,
@@ -89,7 +89,7 @@ impl<'d, 'a> StructReads<'d, 'a> {
     /// The reads of `declarations`' structs, a declared lifecycle member
     /// whose removals `removals` answers reading only the arguments at the
     /// struct parameters it kept.
-    pub fn with_members(declarations: &'d MirDeclarations, removals: &'d Removals<'a>) -> Self {
+    pub fn with_members(declarations: &'d Declarations, removals: &'d Removals<'a>) -> Self {
         Self {
             removals: Some(removals),
             ..Self::new(declarations)
@@ -505,7 +505,7 @@ fn names(part: &TyArg, decl: &ParamDecl) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{MirFunctionDeclaration, MirStructDeclaration};
+    use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
     use mojito_types::origin::{Mutability, Origin};
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
     use mojito_types::symbol_ref::SymbolRef;
@@ -540,8 +540,8 @@ mod tests {
         }
     }
 
-    fn structure(name: &str, decl: ParamDecl, fields: Vec<Ty>) -> MirStructDeclaration {
-        MirStructDeclaration {
+    fn structure(name: &str, decl: ParamDecl, fields: Vec<Ty>) -> StructDeclaration {
+        StructDeclaration {
             name: name.into(),
             module: String::new(),
             fields: fields
@@ -566,8 +566,8 @@ mod tests {
         }
     }
 
-    fn destructor(name: &str) -> MirFunctionDeclaration {
-        MirFunctionDeclaration {
+    fn destructor(name: &str) -> FunctionDeclaration {
+        FunctionDeclaration {
             lowered_name: format!("{name}.__deinit__"),
             param_names: Vec::new(),
             param_types: Vec::new(),
@@ -622,9 +622,9 @@ mod tests {
         TyKind::Struct(SymbolRef::new(name), vec![argument]).into()
     }
 
-    fn declarations() -> MirDeclarations {
+    fn declarations() -> Declarations {
         let width = ParamContext::detached().decl_ref(ParamId::new("Arr", 0), "n", MetaTy::int());
-        MirDeclarations {
+        Declarations {
             structs: vec![
                 structure("Box", value_decl("Box", "n"), vec![Ty::int()]),
                 structure(

@@ -29,9 +29,12 @@ use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_ir::MirWitness;
-use mojito_mir::mir::call_graph::{BottomUp, bottom_up, followed_callees};
+use mojito_ir::call_bindings::passes_receiver;
+use mojito_ir::call_order::{BottomUp, bottom_up};
+use mojito_ir::inline_cost::FreshSplice;
+use mojito_mir::mir::call_graph::followed_callees;
 use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{FreshSplice, MirFunction, MirProgram, passes_receiver};
+use mojito_mir::mir::{MirFunction, MirProgram};
 use mojito_types::param_expr::ParamId;
 
 use crate::export::{export_function_declaration, export_program};

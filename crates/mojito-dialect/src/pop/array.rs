@@ -25,7 +25,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::fold as rules;
+use mojito_ir::fold as rules;
 use mojito_types::types::TyKind;
 
 use super::memory::accessible_as;

@@ -19,7 +19,7 @@
 //! runs on a single-exit splice.
 //!
 //! The rest is Mojito's own beside upstream's, its shared rules in
-//! `mojito_mir::mir::splice`:
+//! `mojito_ir::splice`:
 //!
 //! - an entry binds a call operand as `entry_bindings` decides: the
 //!   operand itself, a pointer conversion of it, or a fresh allocation it is
@@ -62,7 +62,7 @@
 //!   are numbered past every register the callee names.
 //! - **Generator**, `inline-parametric`'s over `kgen.generator` ops, for a
 //!   call the pass found binds nothing
-//!   (`mojito_mir::mir::instantiation::binding_of`), or for a call binding
+//!   (`mojito_ir::instantiation::binding_of`), or for a call binding
 //!   the callee's own parameters, from the instance the pass built
 //!   ([`Instance`]): the callee's declared parameters and the call's
 //!   compile-time registers bind nothing in the clone, and what computed
@@ -101,12 +101,13 @@ use pliron::value::Value;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
 use mojito_checked::declarations::{Signature as DeclaredSignature, entry_parameter_ty};
-use mojito_ir::{Const, SourcePoint};
-use mojito_mir::mir::inline_cost::is_address;
-use mojito_mir::mir::splice::{
+use mojito_ir::call_bindings::{ParameterBinding, parameter_bindings_of};
+use mojito_ir::inline_cost::FreshSplice;
+use mojito_ir::inline_cost::is_address;
+use mojito_ir::splice::{
     CallerInstances, EntryBinding, caller_instances, entry_bindings, stored_ty,
 };
-use mojito_mir::mir::{FreshSplice, ParameterBinding, parameter_bindings_of};
+use mojito_ir::{Const, SourcePoint};
 use mojito_types::types::{Ty, TyKind, erase_origins};
 use std::collections::HashMap;
 

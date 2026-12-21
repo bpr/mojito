@@ -1259,34 +1259,6 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3390 The call, inlining, and folding rules the dialects' passes
-  share with MIR sit in `mojito-mir`**
-
-  The rules of calls, the inliners, instantiation, and the folds that the
-  dialects' passes share with MIR sit in `mojito-mir`, where the dialects
-  must not reach; R3387 moved the ownership rules out the same way.
-  - Move each into `mojito-ir`, beside the ops' values (R3386), MIR
-    re-exporting it until R3286 (W4.11).
-  - Probe: `inline_cost`, `splice`, `aggregate_parts`, `instantiation`,
-    `fold`, `read_only_memory`, `struct_reads` (`StructReads`,
-    `LIFECYCLE_MEMBERS`), `type_construction`, `scalar_truth`,
-    `pack_spreads`, `variadics`, and `symbol_liveness`.
-  - Probe: the call helpers of `call_addresses`
-    (`parameter_bindings_of`, `call_operand_parameters`,
-    `owned_operand_positions`, `by_address_parameter`, `passes_receiver`,
-    and the rest the dialects name), `method_calls`, `param_uses`, and
-    `unused_args`, and `lower_memory`'s (`entry_rebinding`,
-    `field_index`, `index_constant`, `projections_agree`,
-    `spreads_open_pack`).
-  - Probe: the verifier's type facts the ops' verifiers ask:
-    `verify::{types_compatible, accessible_as, rebound_types,
-    atomic_holds, is_untranslatable, integer_constant,
-    llvm_index_finding}`.
-  - A rule written over `MirFunction` or `MirInstr` is R3388's.
-  - Done when the dialects reach none of these through `mojito_mir`.
-  - Depends on R3387.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3277 Statements and structured control flow lower to MIR, and their
   ops are imported from it**
 
@@ -1428,9 +1400,28 @@ ops. The `waist` track's intro holds the stage's rules.
     `ParameterReads`, `without_removed_arguments`, and a package clone
     seeded from a `MirFunction`).
   - Probe: `transforms/inline_parametric.rs` (`MirInstr::Call` and
-    `MethodCall` read back), `transforms/inline_cost.rs`
-    (`MirInstr::ComptimeAssert`, `FreshSplice`), and
-    `transforms/callees.rs` (staged MIR bodies, `FreshSplice`).
+    `MethodCall` read back, and `method_calls`'
+    `method_call_witness`, `directly_called_method`, and
+    `as_witness_call`), `transforms/inline_cost.rs`
+    (`MirInstr::ComptimeAssert`, `typed_owned_operands`, and
+    `visit::{CarriedBinders, walk_instruction}`), and
+    `transforms/callees.rs` (staged MIR bodies, and `call_graph`'s
+    `followed_callees`).
+  - Probe: `transforms/instantiation.rs` also reads
+    `mojito_mir::mir::instantiation`'s `record_selecting_bound`,
+    `forget_spelled_bound`, `adopt_callee_binders_of`, and
+    `fold_witness_at`, and walks a fragment as MIR's
+    `visit::MutTypeVisitor`; `Instantiation`'s per-site rules
+    (`instantiate_constant` and the rest) sit in `mojito-ir` for the
+    walk over the ops.
+  - Probe: `transforms/remove_unused_params.rs` also reads
+    `call_graph::{call_targets, direct_callers, nested_bodies}`,
+    `lifecycle_callees`, `named_lifted_bodies`, and
+    `without_removed_argument_forwards`; `transforms/unused_parameters.rs`
+    reads `ParameterReads`, `recursive_call`, `direct_call_target`, and
+    `drop_removed_{argument_operands,parameter_arguments}`.
+  - Probe: `transforms/eliminate_dead_symbols.rs` exports its module to
+    a `MirProgram` for `symbol_liveness::live_symbols`.
   - Rewrite each rule over the ops.
   - The program seams that import and export (`pre_elaboration`,
     `artifact_passes`, `check_lifetimes::check_program`, `print`,
@@ -11389,7 +11380,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - `drop_runs_no_code_within` (`mir.rs`): `Pointer` declares no `__del__`.
   - `carries_references` (`mir/facts.rs`): the struct arm sees the
     `Origin` argument.
-  - `member_parts` (`mir/struct_reads.rs`).
+  - `member_parts` (`crates/mojito-ir/src/struct_reads.rs`).
   - `copy_is_identity`'s `|| ty.is_pointer()` (`types.rs`).
   - `modeled_trivial_register_passable` and the `Writable` row
     (`conformance.rs`).
@@ -15147,7 +15138,7 @@ follow-ups the landed producer stages filed come last.
   constant, for `canonicalize` and `sccp` alike. An extract from one lane is
   that lane, and an index outside the vector folds nothing.
   - The dialects' ops (`crates/mojito-dialect/src/pop/simd.rs`) have none
-    of these folds. Put each rule in `mojito_mir::mir::fold`, which they
+    of these folds. Put each rule in `mojito_ir::fold`, which they
     ask.
   - Compare the file's other folders with the ops that implement
     `FoldInterface`, and add those a concrete program still holds over

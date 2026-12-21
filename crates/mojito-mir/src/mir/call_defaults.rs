@@ -26,7 +26,7 @@
 //! `_insert` per collected keyword, and the filled collector passed as the
 //! call's one `**` operand.
 
-use crate::mir::call_addresses::requirement_by_address_parameter;
+use crate::mir::requirement_by_address_parameter;
 use crate::mir::type_construction::storage_construction;
 use crate::mir::variadics::{
     FrameTables, ListElement, PackSegment, build_concatenated_pack, build_variadic_list,

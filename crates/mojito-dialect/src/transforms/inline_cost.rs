@@ -2,7 +2,7 @@
 //! `kgen.generator`: upstream's `KGEN::getNumOperations`
 //! (`InliningUtils.cpp`), calibrated against the pin.
 //!
-//! It walks a body's ops and asks `mojito_mir::mir::inline_cost` the price
+//! It walks a body's ops and asks `mojito_ir::inline_cost` the price
 //! of each MIR fact they stand for. Each MIR fact the price reads has an
 //! op-level reading:
 //!
@@ -54,17 +54,16 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_checked::declarations::Signature as DeclaredSignature;
-use mojito_mir::mir::inline_cost::{
-    COMPTIME_FOR_ITERATIONS, CarriedBinders, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST,
-    NULL_REFERENCE, RAISING_CALL_COST, SpliceFacts, SymbolicReads, TRY_COST, closed_condition,
-    constant_key, empty_reference_array, exits_cost, fresh_surcharge, is_address, open_condition,
+use mojito_ir::call_bindings::{owned_operand_positions, owned_signature_operand_positions};
+use mojito_ir::inline_cost::FreshSplice;
+use mojito_ir::inline_cost::{
+    COMPTIME_FOR_ITERATIONS, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST, NULL_REFERENCE,
+    RAISING_CALL_COST, SpliceFacts, SymbolicReads, TRY_COST, closed_condition, constant_key,
+    empty_reference_array, exits_cost, fresh_surcharge, is_address, open_condition,
     owned_temporary_cost, returns_value, struct_create_cost, verifier_assert,
 };
-use mojito_mir::mir::visit::{TypeVisitor, walk_instruction};
-use mojito_mir::mir::{
-    FreshSplice, MirInstr, owned_operand_positions, owned_signature_operand_positions,
-    typed_owned_operands,
-};
+use mojito_mir::mir::visit::{CarriedBinders, TypeVisitor, walk_instruction};
+use mojito_mir::mir::{MirInstr, typed_owned_operands};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{Ty, is_symbolic, referenced_binders};
 
@@ -182,7 +181,7 @@ pub struct SplicedCallee<'a> {
 ///
 /// `inner` holds the records of the callee's own fresh splices read into
 /// the caller's values, which the record keeps beside its own
-/// (`mojito_mir::mir::inline_cost::fresh_splice`).
+/// (`mojito_ir::inline_cost::fresh_splice`).
 ///
 /// It touches each address the callee loads or stores through, and drops
 /// each other one it takes; a value the callee computes and stores through
@@ -270,7 +269,7 @@ pub fn fresh_splice(
             .is_some_and(|ty| !types.declarations().flattened_singleton(ty)),
         constants,
     };
-    Ok(mojito_mir::mir::inline_cost::fresh_splice(own, inner))
+    Ok(mojito_ir::inline_cost::fresh_splice(own, inner))
 }
 
 /// Whether `op` converts or bitcasts a pointer: its result is its operand's

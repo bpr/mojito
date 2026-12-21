@@ -27,7 +27,7 @@ use pliron::utils::table::HSet;
 
 use mojito_checked::declaration::{StructDeclaration, TraitDeclaration};
 use mojito_ir::Const;
-use mojito_mir::mir::SymbolTable;
+use mojito_ir::symbol_table::SymbolTable;
 use mojito_types::types::Ty;
 
 use crate::export::export_function_declaration;

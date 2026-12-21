@@ -49,7 +49,6 @@
 //! analysis kept, and all of them when that is not at hand.
 
 use crate::mir::has_no_destructor;
-use crate::mir::struct_reads::{LayoutReads, StructReads};
 use crate::mir::verify::{
     instruction_operand_regs, instruction_places_mut, instruction_result_regs,
 };
@@ -61,8 +60,13 @@ use crate::mir::{
     retire_unnamed_registers, supplied_parameter_arguments,
 };
 use mojito_hir::hir::VarId;
+use mojito_ir::parameter_rules::{
+    RecursiveCall, RecursiveReceiver, Removals, UnreadParameters, is_lifecycle_constructor_call,
+    is_view_cast, method_owner_params, method_struct,
+};
+use mojito_ir::struct_reads::{LayoutReads, StructReads};
 use mojito_types::ct::CtValue;
-use mojito_types::param_expr::{ParamId, ParamKind};
+use mojito_types::param_expr::ParamId;
 use mojito_types::types::{ParamDecl, Ty, TyKind};
 use serde::Serialize;
 use serde::ser;
@@ -354,31 +358,6 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
     }
 }
 
-/// The parameters [`unread_parameters_of`] found unread, and the member
-/// callees, called or run by a drop, copy, or move, whose removals the walk
-/// relied on.
-#[derive(Debug, Default)]
-pub struct UnreadParameters {
-    pub params: Vec<ParamId>,
-    pub member_callees: BTreeSet<String>,
-}
-
-/// The removals of a body the function being analyzed names, by its name:
-/// `None` when its analysis is not at hand.
-pub type Removals<'a> = dyn Fn(&str) -> Option<&'a [ParamId]> + 'a;
-
-/// A body's unread compile-time parameters once its calls pass none for
-/// their callees' removed parameters, beside the callees that relied on.
-///
-/// The callees are sorted, each with the removals relied on: upstream's
-/// `RemoveUnusedParams` reads a generator so once its walk callees first
-/// has rewritten each call.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct ForwardedParameters {
-    pub unread: Vec<ParamId>,
-    pub discounted: Vec<(String, Vec<ParamId>)>,
-}
-
 /// Drop from the one call `instruction` the arguments it passes for its
 /// callee's removed parameters, `removed(callee)`, its regions aside.
 ///
@@ -391,76 +370,6 @@ pub fn drop_removed_parameter_arguments<'a>(
     removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
 ) -> Option<String> {
     drop_instruction_arguments(instruction, declarations, removed)
-}
-
-/// A call of a function by itself: a direct call, a resolved method call,
-/// a resolved operator, or a subscript read of its accessor
-/// ([`recursive_call`]).
-pub struct RecursiveCall<'i> {
-    decls: &'i [ParamDecl],
-    arguments: &'i [MirParamArg],
-    instantiated: &'i [TyArg],
-    /// Where the call's receiver comes from, whose type spells the
-    /// struct parameters it passes.
-    pub receiver: RecursiveReceiver<'i>,
-}
-
-impl RecursiveCall<'_> {
-    /// The compile-time parameters of `name` the call supplies as
-    /// themselves, its receiver of type `receiver` included, each once.
-    ///
-    /// A parameter is supplied by an explicit argument or, inferred, by
-    /// the call's solved argument when those align with the callee's
-    /// binders; a method's struct's, by the receiver's argument at it, or
-    /// every one when the receiver is `Self`.
-    #[must_use]
-    pub fn forwarded_parameters(
-        &self,
-        name: &str,
-        receiver: Option<&Ty>,
-        declarations: &MirDeclarations,
-    ) -> Vec<ParamId> {
-        let mut itself: Vec<ParamId> = supplied_parameter_arguments(self.decls, self.arguments)
-            .into_iter()
-            .filter(|(decl, argument)| {
-                argument.expr.as_ref().is_some_and(|expr| {
-                    matches!(expr.kind(), ParamKind::DeclRef(reference) if reference.id == *decl.id())
-                })
-            })
-            .map(|(decl, _)| decl.id().clone())
-            .collect();
-        if self.instantiated.len() == self.decls.len() {
-            itself.extend(
-                self.decls
-                    .iter()
-                    .zip(self.instantiated)
-                    .filter(|(decl, argument)| names_parameter(argument, decl))
-                    .map(|(decl, _)| decl.id().clone()),
-            );
-        }
-        itself.extend(receiver.map_or_else(Vec::new, |receiver| {
-            receiver_forwarded_owner_params(name, receiver, declarations)
-        }));
-        // A parameter both spelled and inferred is supplied once.
-        let mut seen = BTreeSet::new();
-        itself.retain(|id| seen.insert(id.clone()));
-        itself
-    }
-}
-
-/// Where a [`RecursiveCall`]'s receiver comes from.
-#[derive(Clone, Copy)]
-pub enum RecursiveReceiver<'i> {
-    /// A static call's spelled receiver.
-    Spelled(&'i Ty),
-    /// A call's operand 0, which a method's call passes its receiver as
-    /// ([`crate::mir::passes_receiver`]).
-    Leading(Reg),
-    /// A method call's or a subscript read's receiver operand.
-    Receiver(Reg),
-    /// A resolved operator's left operand.
-    Operand(Reg),
-    None,
 }
 
 /// The call of `name` that `instruction` is, if it is one
@@ -488,12 +397,12 @@ pub fn recursive_call<'i>(
                 }
                 (None, _) => RecursiveReceiver::None,
             };
-            RecursiveCall {
-                decls: &callee.param_decls,
-                arguments: param_arg_regs,
-                instantiated: instantiated_args,
+            RecursiveCall::new(
+                &callee.param_decls,
+                param_arg_regs,
+                instantiated_args,
                 receiver,
-            }
+            )
         }),
         MirInstr::MethodCall {
             recv,
@@ -502,23 +411,23 @@ pub fn recursive_call<'i>(
             param_decls,
             instantiated_args,
             ..
-        } if target == name => Some(RecursiveCall {
-            decls: param_decls,
-            arguments: param_arg_regs,
-            instantiated: instantiated_args,
-            receiver: RecursiveReceiver::Receiver(*recv),
-        }),
+        } if target == name => Some(RecursiveCall::new(
+            param_decls,
+            param_arg_regs,
+            instantiated_args,
+            RecursiveReceiver::Receiver(*recv),
+        )),
         MirInstr::BinOp {
             op,
             a,
             resolved: Some(target),
             ..
-        } if target == name && op.operator_method().is_some() => Some(RecursiveCall {
-            decls: &[],
-            arguments: &[],
-            instantiated: &[],
-            receiver: RecursiveReceiver::Operand(*a),
-        }),
+        } if target == name && op.operator_method().is_some() => Some(RecursiveCall::new(
+            &[],
+            &[],
+            &[],
+            RecursiveReceiver::Operand(*a),
+        )),
         MirInstr::Index {
             base: object,
             call: Some(call),
@@ -528,12 +437,12 @@ pub fn recursive_call<'i>(
             object,
             call: Some(call),
             ..
-        } if call.target == name => Some(RecursiveCall {
-            decls: &call.param_decls,
-            arguments: &call.param_arg_regs,
-            instantiated: &call.instantiated_args,
-            receiver: RecursiveReceiver::Receiver(*object),
-        }),
+        } if call.target == name => Some(RecursiveCall::new(
+            &call.param_decls,
+            &call.param_arg_regs,
+            &call.instantiated_args,
+            RecursiveReceiver::Receiver(*object),
+        )),
         _ => None,
     }
 }
@@ -600,39 +509,6 @@ pub fn named_lifted_bodies(
     }
     walker.body(function);
     walker.lifted
-}
-
-/// The compile-time parameters of the struct whose method `name`, or the
-/// method `name` is nested in, is: upstream's method generator lists them
-/// before its own. Empty for a function that is no method.
-pub fn method_owner_params<'a>(
-    name: &'a str,
-    declarations: &'a MirDeclarations,
-) -> Vec<&'a ParamDecl> {
-    method_struct(name, declarations).map_or_else(Vec::new, |(_, decls)| decls)
-}
-
-/// Whether `remove-unused-params` follows a call into the function so
-/// declared.
-///
-/// It does when the function has a parameter a call of it may pass on: a
-/// runtime argument, a receiver, or a compile-time parameter of its own or,
-/// as a method, its struct's; or is nested in another, whose parameters it
-/// may read; or is lifted and declares binders, which its application
-/// binds.
-pub fn has_parameters(
-    declaration: &MirFunctionDeclaration,
-    declarations: &MirDeclarations,
-) -> bool {
-    declaration.has_receiver
-        || !declaration.param_names.is_empty()
-        || declaration.enclosing.is_some()
-        || (declaration.argument_binders().next().is_some()
-            && mojito_symbol::symbol::lifted_owner(&declaration.lowered_name).is_some())
-        || declaration.argument_binders().any(|decl| {
-            mojito_symbol::symbol::owns_binder(&declaration.lowered_name, &decl.id().owner)
-        })
-        || !method_owner_params(&declaration.lowered_name, declarations).is_empty()
 }
 
 /// `function`, the body of `name`, with every call dropping the arguments of the callee's
@@ -947,40 +823,6 @@ pub fn member_receiver_ty<'f>(
     function.reg_types.get(&register.0).map(receiver_value_ty)
 }
 
-/// Whether a `pointer.bitcast` from `from` to `to` is a view.
-///
-/// That is a cast between types `LowerLIT` makes one, or between addresses
-/// of one struct at other arguments, as `lower-memory` casts the address a
-/// load or store reads through. Its operand is the view after `LowerLIT`,
-/// so it reads its types' layout alone.
-pub fn is_view_cast(to: &Ty, from: &Ty) -> bool {
-    let struct_name = |ty: &Ty| match ty.kind() {
-        TyKind::KgenPointer { element, .. } => element
-            .kind()
-            .as_non_simd_struct()
-            .map(|(name, _)| name.to_string()),
-        _ => None,
-    };
-    mojito_types::types::lit_lowered_type(to) == mojito_types::types::lit_lowered_type(from)
-        || struct_name(to).is_some_and(|name| struct_name(from).as_ref() == Some(&name))
-}
-
-/// Whether `callee` is the `__copyinit__` or `__moveinit__` the member
-/// table of the struct `constructed` records: the call a copy or move of
-/// that struct lowers to.
-pub fn is_lifecycle_constructor_call(
-    declarations: &MirDeclarations,
-    callee: &str,
-    constructed: Option<&Ty>,
-) -> bool {
-    let Some((name, _)) = constructed.and_then(|ty| ty.kind().as_non_simd_struct()) else {
-        return false;
-    };
-    ["__copyinit__", "__moveinit__"]
-        .iter()
-        .any(|member| declarations.lifecycle_member(name, member) == Some(callee))
-}
-
 /// Retire the storage no instruction of `function` names any more, which an
 /// erasure left behind: its registers' spans and types go as
 /// [`retire_unnamed_registers`] drops them (an entry register's never, as
@@ -1011,57 +853,6 @@ const fn slot_marker(instruction: &MirInstr) -> Option<VarId> {
         | MirInstr::ConsumeVar { var } => Some(*var),
         MirInstr::DropPlace { place, .. } if place.through.is_none() => Some(place.root),
         _ => None,
-    }
-}
-
-/// The parameters of the struct whose method `name` is that a call of
-/// `name` on a `receiver` of that type passes as themselves: each the
-/// receiver's argument at it names, every one when the receiver is `Self`.
-fn receiver_forwarded_owner_params(
-    name: &str,
-    receiver: &Ty,
-    declarations: &MirDeclarations,
-) -> Vec<ParamId> {
-    let receiver = match receiver.kind() {
-        TyKind::Ref(reference) => &reference.referent,
-        _ => receiver,
-    };
-    let Some((struct_name, arguments)) = receiver.kind().as_non_simd_struct() else {
-        return Vec::new();
-    };
-    if mojito_symbol::symbol::split_method_symbol(name)
-        .is_none_or(|(owner, _)| owner != *struct_name)
-    {
-        return Vec::new();
-    }
-    let decls = method_owner_params(name, declarations);
-    if arguments.len() != decls.len() {
-        return Vec::new();
-    }
-    decls
-        .iter()
-        .zip(arguments)
-        .filter(|(decl, argument)| names_parameter(argument, decl))
-        .map(|(decl, _)| decl.id().clone())
-        .collect()
-}
-
-/// Whether the argument `argument` is the parameter `decl`
-/// itself.
-fn names_parameter(argument: &TyArg, decl: &ParamDecl) -> bool {
-    let id = decl.id();
-    match argument {
-        TyArg::Ty(ty) => matches!(ty.kind(), TyKind::Param { binder, .. } if binder.id == *id),
-        TyArg::Origin(mojito_types::origin::Origin::Param(origin), ..) => {
-            matches!(decl, ParamDecl::Origin { origin: declared, .. } if declared == origin)
-        }
-        TyArg::Origin(..) => false,
-        value @ TyArg::Val(_) => match value.as_decl_ref() {
-            Some(binder) => binder.id == *id,
-            None => decl
-                .pack_value()
-                .is_some_and(|pack| value.as_value() == Some(&pack)),
-        },
     }
 }
 
@@ -1123,31 +914,6 @@ fn candidate_parameters<'d>(
             .and_then(|enclosing| declarations.function(enclosing));
     }
     candidates
-}
-
-/// The struct whose method `name`, or the outermost declaration `name` is
-/// nested in, is, by its spelling, with its compile-time parameters.
-fn method_struct<'a>(
-    name: &'a str,
-    declarations: &'a MirDeclarations,
-) -> Option<(&'a str, Vec<&'a ParamDecl>)> {
-    let mut root = name;
-    while let Some(enclosing) = declarations
-        .function(root)
-        .and_then(|declaration| declaration.enclosing.as_deref())
-    {
-        root = enclosing;
-    }
-    let (owner, _) = mojito_symbol::symbol::split_method_symbol(root)?;
-    declarations
-        .structure(owner)
-        .map(|structure| &structure.param_decls)
-        .or_else(|| {
-            declarations
-                .trait_declaration(owner)
-                .map(|declaration| &declaration.param_decls)
-        })
-        .map(|decls| (owner, decls.iter().collect()))
 }
 
 /// The slots of `function` that a callable value parameter among `decls`

@@ -30,7 +30,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ir::effects::Effects;
-use mojito_mir::mir::fold as rules;
+use mojito_ir::fold as rules;
 use mojito_types::types::literal_struct_elements;
 
 use crate::effects::{MemoryEffectsInterface, side_effects};

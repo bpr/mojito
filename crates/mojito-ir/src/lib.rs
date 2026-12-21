@@ -17,19 +17,34 @@
 //! the same rules, so neither crate needs the other to name one.
 //! `mojito_mir::mir` re-exports each at its historical path.
 
+pub mod aggregate_parts;
+pub mod call_bindings;
 pub mod call_contract;
+pub mod call_order;
 pub mod consumes;
 pub mod destructor_rules;
 pub mod effects;
+pub mod fold;
+pub mod inline_cost;
+pub mod instantiation;
 pub mod interior_lattice;
 pub mod lifecycle_rules;
 pub mod loan_lattice;
 pub mod location;
+pub mod memory_rules;
 pub mod move_lattice;
 pub mod pack_deaths;
+pub mod pack_spreads;
+pub mod parameter_rules;
 pub mod place;
+pub mod read_only_memory;
 pub mod register_loan_lattice;
+pub mod scalar_truth;
 pub mod slots;
+pub mod splice;
+pub mod struct_reads;
+pub mod symbol_table;
+pub mod type_facts;
 pub mod value;
 pub mod value_set;
 

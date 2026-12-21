@@ -78,12 +78,16 @@ use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_ir::MirParamArg;
+use mojito_ir::call_bindings::passes_receiver;
 use mojito_ir::consumes::is_destroy_witness;
+use mojito_ir::parameter_rules::{
+    ForwardedParameters, RecursiveReceiver, Removals, UnreadParameters,
+    declaration_without_arguments, is_view_cast,
+};
+use mojito_ir::struct_reads::StructReads;
 use mojito_mir::mir::{
-    ForwardedParameters, MirInstr, ParameterReads, RecursiveReceiver, Removals, StructReads,
-    UnreadParameters, declaration_without_arguments, direct_call_target,
-    drop_removed_argument_operands, drop_removed_parameter_arguments, is_view_cast,
-    passes_receiver, recursive_call,
+    MirInstr, ParameterReads, direct_call_target, drop_removed_argument_operands,
+    drop_removed_parameter_arguments, recursive_call,
 };
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{ParamDecl, Ty};
@@ -300,7 +304,7 @@ impl<'b> Reduced<'b> {
     }
 
     /// The compile-time parameters every call of the function itself
-    /// passes as themselves ([`mojito_mir::mir::RecursiveCall`]); none when
+    /// passes as themselves ([`mojito_ir::parameter_rules::RecursiveCall`]); none when
     /// it never calls itself.
     fn self_forwarded_parameters(&self, values: &mut ValueTypes<'_>) -> Result<Vec<ParamId>> {
         let ctx = self.body.ctx;

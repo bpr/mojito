@@ -50,9 +50,10 @@ use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::location::Locate;
 use crate::types::ExportContext;
 use mojito_checked::declarations::Declarations;
+use mojito_ir::parameter_rules::has_parameters;
 use mojito_mir::mir::call_graph::followed_callees;
 use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
-use mojito_mir::mir::{MirFunction, MirProgram, has_parameters, trim_registers};
+use mojito_mir::mir::{MirFunction, MirProgram, trim_registers};
 
 /// One pass of [`PIPELINE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

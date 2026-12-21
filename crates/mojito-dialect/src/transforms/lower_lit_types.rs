@@ -73,9 +73,9 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_ir::call_bindings::{ParameterBinding, addressed_operand, parameter_bindings_of};
 use mojito_ir::place::place_holds_reference;
 use mojito_ir::{Const, MirPlace};
-use mojito_mir::mir::{ParameterBinding, addressed_operand, parameter_bindings_of};
 
 use mojito_checked::declarations::{Declarations, entry_parameter_ty};
 use mojito_types::origin::{Mutability, Origin, RefTy};

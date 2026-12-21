@@ -20,8 +20,8 @@
 //! `#pop<int_literal_cmp>` expression MIR has no form for, stays for the
 //! elaborator's instances. Concrete verification refuses `scalar.cast`.
 
-use super::Const;
-use super::fold::ct_const;
+use crate::fold::ct_const;
+use crate::value::Const;
 use mojito_common::literal::IntLiteral;
 use mojito_types::ct::{CtLane, CtValue, ScalarConversion};
 use mojito_types::types::{SimdDtype, SimdWidth, Ty, kgen_simd_slots, simd_storage};

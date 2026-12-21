@@ -53,7 +53,7 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ir::effects::Effects;
-use mojito_mir::mir::fold::{self as rules, Side};
+use mojito_ir::fold::{self as rules, Side};
 use mojito_types::mlir::{CmpPredicate, LaneKinds};
 use mojito_types::types::{SimdDtype, SimdWidth, Ty, TyKind, held_alike, storage_ty};
 

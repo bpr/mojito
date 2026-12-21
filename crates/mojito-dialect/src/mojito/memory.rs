@@ -22,10 +22,10 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{Use, Value};
 use pliron::verify_err;
 
-use mojito_mir::mir::fold as rules;
-use mojito_mir::mir::{
+use mojito_ir::call_bindings::{
     addressed_operand, call_operand_parameters, passes_receiver, signature_operand_parameters,
 };
+use mojito_ir::fold as rules;
 use mojito_types::types::{Ty, TyKind};
 
 use crate::effects::{MemoryEffectsInterface, side_effects};

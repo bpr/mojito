@@ -43,8 +43,8 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_ir::Const;
+use mojito_ir::call_bindings::addressed_operand;
 use mojito_ir::consumes::is_destroy_requirement;
-use mojito_mir::mir::addressed_operand;
 
 use mojito_checked::declarations::Declarations;
 use mojito_types::origin::{Mutability, Origin, RefTy};

@@ -500,7 +500,7 @@ The symbol passes and the translation check follow. Each pass in turn:
      `foldRoundTrips` folds a bitcast that only round trips back to an
      allocation it keeps, at most `loopLimit` rounds.
    - Which parts a type splits into is
-     `mojito_mir::mir::aggregate_parts`, which MIR's copy reads too. The
+     `mojito_ir::aggregate_parts`, which MIR's copy reads too. The
      dialects' copy asks the users through `pointer_uses`, in preorder,
      since Pliron's use lists keep no program order.
    - As MIR's copy does, it names what it plans first (the part allocations
@@ -603,7 +603,7 @@ upstream's `ConvertKGENSourceLoc` converts one its fold left.
   upstream's `X::canonicalize`, on the ops that have one there (`pop.load`,
   `pop.store`, `kgen.param.assert`, `kgen.call_indirect`), and on
   `mojito.drop_reg`, a gap.
-- **MIR and the dialects share each rule** (`mojito_mir::mir::fold`), which
+- **MIR and the dialects share each rule** (`mojito_ir::fold`), which
   asks an operand's type and constant alone.
 - **The rounds are MIR's**, not a worklist, so the two copies leave the same
   registers and constants in the same order.

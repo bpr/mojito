@@ -36,7 +36,7 @@
 //! the stores through them, and its lifetime markers go.
 //!
 //! `optimizeReadOnlyMemory` ends the pass. A `#pop.array` constant that
-//! `mojito_mir::mir::read_only_memory` admits, stored through the own
+//! `mojito_ir::read_only_memory` admits, stored through the own
 //! address of a tracked allocation that nothing else stores through, makes
 //! that allocation a `pop.global_constant` of the constant, and the store
 //! and the allocation's lifetime markers go. The global takes the
@@ -59,7 +59,7 @@ use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
 use mojito_ir::Const;
-use mojito_mir::mir::read_only_memory::promotable;
+use mojito_ir::read_only_memory::promotable;
 use mojito_types::ct::CtValue;
 
 use super::callees::Callees;

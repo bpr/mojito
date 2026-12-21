@@ -53,8 +53,8 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_ir::fold::calls_directly;
 use mojito_ir::{Const, MirWitness};
-use mojito_mir::mir::fold::calls_directly;
 use mojito_types::symbol_ref::SymbolRef;
 
 use super::constant::{ParamConstantOp, export_constant};

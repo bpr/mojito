@@ -43,7 +43,8 @@ use crate::transforms::callees::Callees;
 use crate::transforms::trivial_types::TrivialTypes;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::has_no_destructor;
-use mojito_mir::mir::{passes_receiver, removed_argument_operands, removed_call_operands};
+use mojito_ir::call_bindings::passes_receiver;
+use mojito_ir::parameter_rules::{removed_argument_operands, removed_call_operands};
 /// Erase from `function`, the function op `symbol` so declared, each op
 /// nothing reads that only computes its results, each allocation only
 /// stored to, and each `hlcf.if` or `hlcf.loop` result nothing reads, until

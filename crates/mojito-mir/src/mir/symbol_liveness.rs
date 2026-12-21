@@ -138,7 +138,7 @@ impl<'p> Symbols<'p> {
             if let Some(function) = self.functions.get(name)
                 && live.insert(name)
             {
-                pending.extend(self.table.function_uses(function));
+                pending.extend(crate::mir::function_uses(&mut self.table, function));
                 let run = self.run_members(function);
                 if run.symbolic && !every_member {
                     every_member = true;

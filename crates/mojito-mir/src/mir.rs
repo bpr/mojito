@@ -51,11 +51,8 @@ use mojito_types::types::TyKind;
 use mojito_types::types::{GenericConstraint, ParamDecl, Ty, TyArg, tuple_elements};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub mod aggregate_parts;
 pub mod call_graph;
 pub mod core;
-pub mod fold;
-pub mod inline_cost;
 pub mod instantiation;
 mod ir;
 pub use ir::*;
@@ -67,6 +64,7 @@ pub use mojito_ir::consumes::{
     ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, is_destroy_requirement,
     is_destroy_witness, untracked_reference_ty,
 };
+pub use mojito_ir::inline_cost::FreshSplice;
 pub use mojito_ir::lifecycle_rules::{
     FunctionDeclarations, LifecycleSite, StructDeclarations, constructor_call_arguments,
     constructs_from_one_value, forwards_trivially, relocated_types, use_constructor_member,
@@ -85,11 +83,9 @@ pub use mojito_ir::{
     unknown_source_location, witness_arguments,
 };
 pub use mojito_ir::{
-    destructor_rules, interior_lattice, loan_lattice, move_lattice, register_loan_lattice,
-    value_set,
+    aggregate_parts, destructor_rules, fold, inline_cost, interior_lattice, loan_lattice,
+    move_lattice, read_only_memory, register_loan_lattice, splice, value_set,
 };
-pub mod read_only_memory;
-pub mod splice;
 pub mod symbol_liveness;
 pub mod text;
 pub mod verify;
@@ -101,15 +97,17 @@ pub use bound_calls::{
 };
 mod call_addresses;
 pub use call_addresses::{
+    owned_operands, parameter_bindings, subscript_operand_parameters, typed_owned_operands,
+};
+pub use mojito_ir::call_bindings::{
     BoundOperand, MEM_TO_REG_SIZE_LIMIT, ParameterBinding, address_parameters_of,
     addressed_operand, by_address_parameter, by_address_receiver, call_operand_parameters,
     is_initializer, loaded_call_operands, loaded_indirect_call_operands, method_operand_parameters,
-    owned_in_memory, owned_operand_positions, owned_operands, owned_signature_operand_positions,
-    parameter_bindings, parameter_bindings_of, passes_receiver, passes_result_slot,
+    owned_in_memory, owned_operand_positions, owned_signature_operand_positions,
+    parameter_bindings_of, passes_receiver, passes_result_slot, reached_struct_fields,
     requirement_by_address_parameter, requirement_by_address_receiver,
     requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
-    spilled_call_operands, spilled_indirect_call_operands, subscript_operand_parameters,
-    typed_owned_operands,
+    spilled_call_operands, spilled_indirect_call_operands, struct_field_index_reaching,
 };
 mod call_operands;
 pub use call_operands::{
@@ -136,17 +134,19 @@ mod by_type_drops;
 pub use by_type_drops::{DropParts, destroy_storage_by_parts};
 mod deinit_receivers;
 mod pointer_consumes;
+pub use mojito_ir::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
 pub use pointer_consumes::{destroy_witness_call, fold_destroy_witnesses, lower_pointer_consumes};
-mod scalar_truth;
-pub use scalar_truth::{TruthLowering, truth_lowering, zero_literal};
 mod facts;
 mod legacy_places;
 mod lower_expr;
 mod lower_memory;
 pub use lower_memory::{
-    EntryRebinding, entry_parameter_bindings_of, entry_rebinding, field_index, index_constant,
-    lower_functions_memory, lower_memory, pass_result_slots, projections_agree,
-    spill_to_allocation, spreads_open_pack,
+    entry_parameter_bindings_of, lower_functions_memory, lower_memory, pass_result_slots,
+    spill_to_allocation,
+};
+pub use mojito_ir::memory_rules::{
+    EntryRebinding, entry_rebinding, field_index, index_constant, projections_agree,
+    spreads_open_pack,
 };
 mod lower_stmt;
 mod method_calls;
@@ -158,30 +158,32 @@ mod subscript_calls;
 pub use subscript_calls::call_subscript_accessors;
 mod node;
 mod param_uses;
+pub use mojito_ir::parameter_rules::{
+    ForwardedParameters, RecursiveCall, RecursiveReceiver, Removals, UnreadParameters,
+    has_parameters, is_lifecycle_constructor_call, is_view_cast, method_owner_params,
+    supplied_parameter_arguments,
+};
 pub use param_uses::{
-    ForwardedParameters, ParameterReads, RecursiveCall, RecursiveReceiver, Removals,
-    UnreadParameters, drop_removed_parameter_arguments, has_parameters,
-    is_lifecycle_constructor_call, is_view_cast, lifecycle_callees, member_receiver_ty,
-    method_owner_params, named_lifted_bodies, recursive_call, unread_parameters_of,
-    without_removed_forwards,
+    ParameterReads, drop_removed_parameter_arguments, lifecycle_callees, member_receiver_ty,
+    named_lifted_bodies, recursive_call, unread_parameters_of, without_removed_forwards,
 };
 mod out_results;
+pub use mojito_ir::pack_spreads::{
+    SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion,
+};
 pub use out_results::{out_self_slot, upgrade_initializer_results};
-mod pack_spreads;
-pub use pack_spreads::{SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion};
 mod register_ends;
 pub use register_ends::{
     BoundArgument, CallArguments, CallReceiver, RegisterEnds, owned_result_regs,
     region_argument_regs,
 };
 mod signature;
+pub use mojito_ir::struct_reads::{LIFECYCLE_MEMBERS, LayoutReads, StructReads, table_member};
 pub use signature::{BodySignature, body_slot_ty, signature_findings};
-mod struct_reads;
-pub use struct_reads::{LIFECYCLE_MEMBERS, LayoutReads, StructReads, table_member};
 mod source_locations;
 pub use source_locations::resolve_source_locations;
 mod symbols;
-pub use symbols::{SymbolTable, replace_symbol_uses};
+pub use symbols::{SymbolTable, function_uses, replace_symbol_uses};
 mod try_finally;
 use try_finally::TryParts;
 mod type_construction;
@@ -192,12 +194,14 @@ pub use type_construction::{
 };
 mod unused_args;
 mod write_back;
+pub use mojito_ir::parameter_rules::{
+    argument_candidates, declaration_without_arguments, removed_argument_operands,
+    removed_call_operands,
+};
 pub use unused_args::{
-    CallOperands, argument_candidates, declaration_without_arguments, direct_call_target,
-    drop_removed_argument_operands, erase_retired_spills, read_entry_registers,
-    removed_argument_operands, removed_call_operands, shed_subscript_contract,
-    shed_subscript_operands, used_parameters, without_removed_argument_forwards,
-    without_removed_arguments,
+    CallOperands, direct_call_target, drop_removed_argument_operands, erase_retired_spills,
+    read_entry_registers, shed_subscript_contract, shed_subscript_operands, used_parameters,
+    without_removed_argument_forwards, without_removed_arguments,
 };
 pub mod variadics;
 
@@ -358,57 +362,6 @@ pub fn struct_field_index(
         );
     }
     index
-}
-
-/// [`struct_field_index`] over the structs `ty` reaches, each looked up in
-/// `declarations`.
-pub fn struct_field_index_reaching(
-    declarations: &MirDeclarations,
-    ty: &Ty,
-) -> mojito_native_core::layout::StructFieldIndex {
-    let mut index = mojito_native_core::layout::StructFieldIndex::default();
-    for (name, fields) in reached_struct_fields(ty, |name| {
-        declarations.structure(name).map(|declaration| {
-            declaration
-                .fields
-                .iter()
-                .map(|(_, ty)| ty.clone())
-                .collect()
-        })
-    }) {
-        index.insert(name, fields);
-    }
-    index
-}
-
-/// Each struct `ty` reaches through its own structure and its structs'
-/// field types, beside those field types as `fields` gives them. A struct
-/// `fields` does not know ends the walk there.
-pub fn reached_struct_fields(
-    ty: &Ty,
-    mut fields: impl FnMut(&str) -> Option<Vec<Ty>>,
-) -> Vec<(String, Vec<Ty>)> {
-    let mut reached = Vec::new();
-    let mut seen = HashSet::new();
-    let mut pending = vec![ty.clone()];
-    while let Some(ty) = pending.pop() {
-        let named = std::cell::RefCell::new(Vec::new());
-        mojito_types::types::mentions(&ty, &|nested| {
-            if let Some((name, _)) = nested.kind().as_non_simd_struct() {
-                named.borrow_mut().push(name.to_string());
-            }
-            false
-        });
-        for name in named.into_inner() {
-            if seen.insert(name.clone())
-                && let Some(types) = fields(&name)
-            {
-                pending.extend(types.iter().cloned());
-                reached.push((name, types));
-            }
-        }
-    }
-    reached
 }
 
 /// The compile-time parameters in scope of the body `name`: those of each

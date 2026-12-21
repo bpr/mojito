@@ -9,7 +9,7 @@
 //!   makes, upstream's `kgen.create_func_ptr`. A `kgen.call_indirect` is no
 //!   edge.
 //! - **The walk** is the graph's strongly connected components bottom-up
-//!   (`mojito_mir::mir::call_graph`).
+//!   (`mojito_ir::call_order`).
 //! - **`canInlineCallee`**: a callee outside the caller's component.
 //! - **`shouldInlineCallee`**: never a `@no_inline` callee, an undecorated
 //!   one whose price (`transforms::inline_cost`) is below the threshold of
@@ -56,8 +56,8 @@ use pliron::result::Result;
 use mojito_checked::declaration::InlineLevel;
 use mojito_common::timing;
 use mojito_ir::Const;
-use mojito_mir::mir::call_graph::{BottomUp, bottom_up};
-use mojito_mir::mir::inline_cost::{OPTIMIZING_LEVEL, automatic_inline_threshold};
+use mojito_ir::call_order::{BottomUp, bottom_up};
+use mojito_ir::inline_cost::{OPTIMIZING_LEVEL, automatic_inline_threshold};
 
 use super::callees::Callees;
 use super::canonicalize::CanonicalizePass;

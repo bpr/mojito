@@ -26,10 +26,9 @@ use mojito_types::types::{
     storage_value_ty,
 };
 
-use super::{Const, MirDeclarations, MirFunctionDeclaration, Reg};
-
-#[cfg(doc)]
-use super::MirInstr;
+use crate::value::{Const, Reg};
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::Declarations;
 
 /// An operand as a fold reads it: its type, and the constant it holds.
 #[derive(Debug, Clone)]
@@ -256,7 +255,7 @@ pub fn simd_cast(value: &Operand, dtype: Dtype, dest: &Ty) -> Option<Const> {
 
 /// The constant a copy of a constant is, when the copy is its operand
 /// ([`copy_forwards`]).
-pub fn copy(value: &Operand, dest: &Ty, declarations: &MirDeclarations) -> Option<Const> {
+pub fn copy(value: &Operand, dest: &Ty, declarations: &Declarations) -> Option<Const> {
     copy_forwards(value.ty, dest, declarations)
         .then(|| ct_const(value.value()?, dest))
         .flatten()
@@ -266,9 +265,9 @@ pub fn copy(value: &Operand, dest: &Ty, declarations: &MirDeclarations) -> Optio
 /// operand.
 ///
 /// It is when both are typed alike by a type whose copy is the identity
-/// ([`MirDeclarations::copy_is_identity`]), which upstream's parser loads
+/// ([`Declarations::copy_is_identity`]), which upstream's parser loads
 /// into an SSA value.
-pub fn copy_forwards(value: &Ty, dest: &Ty, declarations: &MirDeclarations) -> bool {
+pub fn copy_forwards(value: &Ty, dest: &Ty, declarations: &Declarations) -> bool {
     dest == value && declarations.copy_is_identity(value)
 }
 
@@ -325,7 +324,7 @@ pub const fn select_condition(condition: &Const) -> Option<bool> {
 pub fn struct_create<'a>(
     mut fields: impl ExactSizeIterator<Item = Option<Operand<'a>>>,
     dest: &Ty,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Option<Const> {
     if fields.len() == 0 {
         let value = dest
@@ -375,7 +374,7 @@ pub fn field_get(
     base: &Operand,
     field: &str,
     dest: &Ty,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Option<Const> {
     let storage = field == MLIR_VALUE_FIELD;
     let value = if storage && base.ty.is_simd() {
@@ -406,7 +405,7 @@ pub fn array_get(
     array: &Operand,
     index: &Const,
     dest: &Ty,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Option<Const> {
     if !bits_value(dest, declarations) {
         return None;
@@ -423,7 +422,7 @@ pub fn array_get(
 pub fn array_create<'a>(
     elements: impl Iterator<Item = Option<Operand<'a>>>,
     dest: &Ty,
-    declarations: &MirDeclarations,
+    declarations: &Declarations,
 ) -> Option<Const> {
     let TyKind::PopArray { element, .. } = dest.kind() else {
         return None;
@@ -459,7 +458,7 @@ pub fn is_true(condition: &Const) -> bool {
 /// It is a struct or tuple whose fields are
 /// all recursively empty, or an array of none or of such elements. A type
 /// whose fields are not known yet is not.
-pub fn recursively_empty(ty: &Ty, declarations: &MirDeclarations) -> bool {
+pub fn recursively_empty(ty: &Ty, declarations: &Declarations) -> bool {
     match ty.kind() {
         TyKind::PopArray {
             size: ArraySize::Known(size),
@@ -481,7 +480,7 @@ pub fn recursively_empty(ty: &Ty, declarations: &MirDeclarations) -> bool {
 /// The target is no method and declares no compile-time parameters or
 /// collectors, and the rest of its parameters, its result, and its error
 /// are the function type's (upstream's `verifyCallOp` agreement).
-pub fn calls_directly(declaration: &MirFunctionDeclaration, callee: &Ty, leading: usize) -> bool {
+pub fn calls_directly(declaration: &FunctionDeclaration, callee: &Ty, leading: usize) -> bool {
     callee.as_func().is_some_and(|contract| {
         !declaration.has_receiver
             && declaration.argument_binders().next().is_none()
@@ -499,7 +498,7 @@ pub fn calls_directly(declaration: &MirFunctionDeclaration, callee: &Ty, leading
 /// defined by, when `ty` names `value`'s kind. A `!kgen.simd` register
 /// holds its vector's constants, an `Int`, `UInt`, or `Float64` lane is its
 /// host scalar, and a `Bool` placed in a one-lane mask is the mask's lane.
-pub(super) fn ct_const(value: CtValue, ty: &Ty) -> Option<Const> {
+pub(crate) fn ct_const(value: CtValue, ty: &Ty) -> Option<Const> {
     let ty = &storage_value_ty(ty);
     let value = match value {
         value @ CtValue::Simd { .. } if has_host_scalar_value(ty.kind()) => {
@@ -577,7 +576,7 @@ fn constant_lanes(value: &CtValue) -> Option<(Dtype, Vec<CtLane>)> {
 
 /// Whether a value of `ty` is its bits, which a constant may stand for:
 /// copying and destroying it run no code.
-fn bits_value(ty: &Ty, declarations: &MirDeclarations) -> bool {
+fn bits_value(ty: &Ty, declarations: &Declarations) -> bool {
     declarations.copy_runs_no_code(ty) && declarations.drop_runs_no_code(ty)
 }
 

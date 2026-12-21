@@ -32,7 +32,7 @@ use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::fold::is_true;
+use mojito_ir::fold::is_true;
 use mojito_types::types::{TyKind, is_nominal_string, is_stdlib_string_span_struct};
 
 use super::constant::{

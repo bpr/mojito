@@ -51,7 +51,7 @@ use mojito_ir::Const;
 use mojito_ir::consumes::{
     ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, untracked_reference_ty,
 };
-use mojito_mir::mir::{TruthLowering, truth_lowering, zero_literal};
+use mojito_ir::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::{Ty, TyKind, kgen_simd_ty};
 

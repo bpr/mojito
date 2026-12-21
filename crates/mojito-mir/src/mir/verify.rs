@@ -81,106 +81,6 @@ pub fn verify_concrete(program: &MirProgram) -> Vec<String> {
     errors
 }
 
-/// Whether two types agree for the elaborator's judge of an instance's
-/// `rebind`.
-///
-/// They agree as the verifier compares them (`types_compatible`), or are
-/// a `SIMD` and its `!kgen.simd` storage, which the pin's `rebind` takes
-/// across (`rebind[Scalar[dtype]]` of a `#kgen.simd<…> : !kgen.scalar<…>`
-/// attribute in `std.utils.numerics.nan`), or a `!lit.ref.pack` and the
-/// `!kgen.struct` of `!kgen.pointer`s it lowers to
-/// (`VariadicPack.get_as_kgen_pack`'s `rebind`).
-pub fn types_agree(found: &Ty, expected: &Ty) -> bool {
-    let lowered = |ty: &Ty| {
-        mojito_types::types::ref_pack_pointers(ty)
-            .unwrap_or_else(|| mojito_types::types::storage_ty(ty))
-    };
-    types_compatible(found, expected) || types_compatible(&lowered(found), &lowered(expected))
-}
-
-/// The types a `value.rebind` from `input` to `result` judges.
-///
-/// They are a rebound `!kgen.pointer`'s elements, the storage
-/// `lower-memory` lowers a place's rebind step to address, a rebound
-/// `!lit.ref`'s referents, which `LowerLIT` makes the elements of the
-/// `!kgen.pointer` the pin judges, so origins and their `mut=` are not
-/// compared, or the value's own types.
-pub fn rebound_types<'a>(input: &'a Ty, result: &'a Ty) -> (&'a Ty, &'a Ty) {
-    use mojito_types::origin::RefTy;
-    use mojito_types::types::TyKind;
-    match (input.kind(), result.kind()) {
-        (
-            TyKind::KgenPointer { element: input, .. },
-            TyKind::KgenPointer {
-                element: result, ..
-            },
-        )
-        | (
-            TyKind::Ref(RefTy {
-                referent: input, ..
-            }),
-            TyKind::Ref(RefTy {
-                referent: result, ..
-            }),
-        ) => (input, result),
-        _ => (input, result),
-    }
-}
-
-/// Whether a `pop.load` or `pop.store` moves a value of type `found`
-/// through an address of `element`, or a `kgen.struct.gep` addresses a
-/// field of type `element` as `found`.
-///
-/// It does when the types agree as the verifier compares them
-/// (`types_compatible`), or when `LowerLIT` makes them one type
-/// ([`mojito_types::types::lit_lowered_type`]). A pointer whose pointee an
-/// erased struct instance removed is any pointer in its address space:
-/// the elaborator lays out such a field as a pointer to `None`, since the
-/// layout holds the address alone, while a register keeps the pointee,
-/// origin, and mutability its template spells.
-pub fn accessible_as(found: &Ty, element: &Ty) -> bool {
-    use mojito_types::types::lit_lowered_type;
-    let erased_pointee = |field: &Ty, other: &Ty| {
-        field
-            .pointer_lit_ref()
-            .filter(|field| matches!(field.referent.kind(), mojito_types::types::TyKind::None))
-            .zip(other.pointer_lit_ref())
-            .is_some_and(|(field, other)| field.address_space == other.address_space)
-    };
-    types_compatible(found, element)
-        || lit_lowered_type(found) == lit_lowered_type(element)
-        || erased_pointee(element, found)
-        || erased_pointee(found, element)
-}
-
-/// Whether an atomic op's value or result of type `found` is held at an
-/// address of `element`.
-///
-/// It is when the types agree as the verifier compares them
-/// (`types_compatible`), or when `found` is the element's storage: the
-/// pin's `Atomic` passes a `Scalar`'s `_mlir_value` through a pointer to
-/// the `Scalar`, a one-field struct `LowerLIT` flattens to that field.
-pub fn atomic_holds(found: &Ty, element: &Ty) -> bool {
-    use mojito_types::types::storage_ty;
-    types_compatible(found, element) || storage_ty(found) == storage_ty(element)
-}
-
-/// Whether the erased struct instance `erased` (`_REMOVED_ARG`) and
-/// `concrete` are one type after `LowerLIT`.
-///
-/// `concrete` instantiates the same template, erasing no argument
-/// `erased` keeps and keeping one it erases. The elaborator declares an
-/// erased instance only where no field reads an erased argument, so it
-/// lays out as every instance agreeing on its kept arguments, as the pin's
-/// lowered struct is its fields' `!kgen.struct`.
-pub fn erased_instance_of(erased: &Ty, concrete: &Ty) -> bool {
-    use mojito_types::types::erase_origins;
-    erase_origins(erased) != erase_origins(concrete)
-        && mojito_types::types::erases_an_argument(erased)
-        && keeps_every_argument_of(erased, concrete)
-        && erased_struct_agrees(erased, concrete)
-}
-
 mod calls;
 mod concrete;
 mod drops;
@@ -201,10 +101,7 @@ mod types;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use calls::*;
 use concrete::verify_concrete_program;
-pub use concrete::{
-    concrete_function_findings, integer_constant, is_untranslatable, laneless_simd_lane,
-    llvm_index_finding, llvm_translation_findings,
-};
+pub use concrete::{concrete_function_findings, laneless_simd_lane, llvm_translation_findings};
 use drops::{verify_register_destroys, verify_slot_ends};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use instr::*;
@@ -212,6 +109,11 @@ use instr::*;
 use intrinsics::*;
 use loans::verify_loan_instruction;
 pub use lowered::verify_lowered;
+pub use mojito_ir::type_facts::{
+    accessible_as, atomic_holds, contains_type_param, erased_instance_of, erased_struct_agrees,
+    integer_constant, is_untranslatable, llvm_index_finding, rebound_types, reference_record,
+    residual_arguments_conflict, types_agree, types_compatible,
+};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use places::*;
 pub use places::{instruction_places, instruction_places_mut, place_base_ty};
@@ -222,7 +124,6 @@ use signature::verify_signature;
 use structure::{verify_region_terminator, verify_regions};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use subscripts::*;
-pub use types::types_compatible;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use types::*;
 
@@ -260,19 +161,6 @@ impl ReferencePermission {
                 Self::Immutable => false,
             },
         }
-    }
-}
-
-/// The reference record of a source `ref` or a `!lit.ref`.
-///
-/// Upstream spells both as the one `!lit.ref` type: every rule over a
-/// reference type reads this record, and whether a slot binds a reference
-/// from its declaration ([`MirFunction::binds_reference`]), never from the
-/// tag.
-pub fn reference_record(ty: &Ty) -> Option<&mojito_types::origin::RefTy> {
-    match ty.kind() {
-        mojito_types::types::TyKind::Ref(reference) => Some(reference),
-        _ => None,
     }
 }
 
@@ -404,24 +292,4 @@ struct ReferenceCapability<'a> {
 struct GenericArgumentMaps {
     types: mojito_types::types::TySubst,
     values: HashMap<String, mojito_types::param_expr::ParamExpr>,
-}
-
-/// Whether `concrete` erases (`_REMOVED_ARG`) no struct argument
-/// `erased` keeps, at any depth.
-fn keeps_every_argument_of(erased: &Ty, concrete: &Ty) -> bool {
-    use mojito_types::types::TyArg;
-    let (Some((_, erased_args)), Some((_, concrete_args))) = (
-        erased.kind().as_non_simd_struct(),
-        concrete.kind().as_non_simd_struct(),
-    ) else {
-        return true;
-    };
-    erased_args
-        .iter()
-        .zip(concrete_args)
-        .all(|(erased, concrete)| match (erased, concrete) {
-            _ if concrete.is_removed() => erased.is_removed(),
-            (TyArg::Ty(erased), TyArg::Ty(concrete)) => keeps_every_argument_of(erased, concrete),
-            _ => true,
-        })
 }

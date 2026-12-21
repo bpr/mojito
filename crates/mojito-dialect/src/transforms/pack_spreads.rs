@@ -26,7 +26,9 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ir::Const;
-use mojito_mir::mir::{SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion};
+use mojito_ir::pack_spreads::{
+    SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion,
+};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, pointer_struct_pointees};
 
 use crate::export::mir_ordered_ops;

@@ -13,71 +13,16 @@ use crate::mir::param_uses::erase_forward_chains;
 use crate::mir::verify::instruction_operand_regs;
 use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirSubscriptArg,
-    MirSubscriptCall, Reg, Signature, SlotParameter, dunder_method_call, function_register_reads,
+    MirSubscriptCall, Reg, SlotParameter, dunder_method_call, function_register_reads,
     instruction_regions, instruction_regions_mut, instruction_slots, instruction_subscript_call,
     instruction_subscript_call_mut, retire_parameters, store_operands, subscript_store_call,
-    table_member, terminator_regs,
+    terminator_regs,
 };
-use mojito_ast::call::LayoutSlot;
+use crate::mir::{declaration_without_arguments, removed_argument_operands, removed_call_operands};
 use mojito_checked::checked::CheckedCallArgumentSource;
 use mojito_hir::hir::VarId;
-use mojito_types::origin::Origin;
-use mojito_types::types::{Ty, TyArg, TyKind, mentions};
+use mojito_types::types::Ty;
 use std::collections::{BTreeSet, HashMap, HashSet};
-
-/// The parameter slots of `name`, so declared, that the pass may remove if
-/// nothing uses them, ascending.
-///
-/// The body binds `n_params` slots, and `entry` types its receiver and
-/// collectors, as [`Signature::param_ty_with`] takes it.
-///
-/// Every function but a constructor, a lifecycle member, and a member a
-/// backend reaches from a value's type ([`crate::mir::table_member`]),
-/// which keep every argument, and
-/// one whose signature ties an origin or a returned reference to a
-/// parameter, has candidates: a free function, a nested one, and a method
-/// a method call, an operator, a protocol's call (`len`, `in`, `for`,
-/// `==`), a subscript read, or a subscript store names, the callees whose
-/// every demand the elaborator reduces. A nested body's calls by name are
-/// direct calls, one declared in a `comptime for` too, which each unrolled
-/// copy makes, and its captures are leading arguments like any other. A
-/// `deinit` parameter and a callable one are never candidates; a method's
-/// receiver is one like any other argument, an accessor's and a setter's
-/// too, and the call of a generator without it passes none. A collector is
-/// one too, whose elements the rewritten call passes none of, but an owned
-/// collector's drop runs code, so it is a use.
-pub fn argument_candidates(
-    name: &str,
-    n_params: usize,
-    declaration: &MirFunctionDeclaration,
-    entry: impl Fn(usize) -> Option<Ty>,
-) -> Vec<VarId> {
-    if !reducible(name, n_params, declaration) {
-        return Vec::new();
-    }
-    let signature = Signature::of(Some(declaration));
-    (0..n_params)
-        .filter(|&slot| {
-            slot < signature.slot_count()
-                && signature.result_slot() != Some(slot)
-                && !signature.is_deinit(slot)
-                && !signature.param_ty_with(slot, &entry).is_some_and(|ty| {
-                    mentions(&ty, &|ty| {
-                        matches!(
-                            ty.kind(),
-                            TyKind::Func(_)
-                                | TyKind::GenericFunc(_)
-                                | TyKind::Param {
-                                    callable_bound: Some(_),
-                                    ..
-                                }
-                        )
-                    })
-                })
-        })
-        .map(|slot| slot as VarId)
-        .collect()
-}
 
 /// The parameters `function` uses: the slots it names ([`used_slots`]) or,
 /// lowered ([`MirFunction::is_lowered_only`]), the parameters whose entry
@@ -156,136 +101,6 @@ pub fn without_removed_arguments(
     retire_parameters(&mut view, &retired);
     view.removed_args.clear();
     (view, declaration_without_arguments(declaration, removed))
-}
-
-/// `declaration` with the parameter slots `removed` gone: the declaration
-/// half of [`without_removed_arguments`], which a pass over another form of
-/// the body takes alone.
-pub fn declaration_without_arguments(
-    declaration: &MirFunctionDeclaration,
-    removed: &[VarId],
-) -> MirFunctionDeclaration {
-    let mut declaration = declaration.clone();
-    let parameters: Vec<SlotParameter> = removed
-        .iter()
-        .map(|&slot| declaration.slot_parameter(slot as usize))
-        .collect();
-    let positions: BTreeSet<usize> = parameters
-        .iter()
-        .filter_map(|parameter| match parameter {
-            SlotParameter::Position(position) => Some(*position),
-            _ => None,
-        })
-        .collect();
-    let below = |limit: usize| positions.range(..limit).count();
-    declaration.variadic_index = declaration.variadic_index.map(|index| index - below(index));
-    for parameter in &parameters {
-        match parameter {
-            SlotParameter::Receiver => {
-                declaration.has_receiver = false;
-                declaration.receiver_convention = None;
-                declaration.receiver_ref = None;
-            }
-            SlotParameter::Variadic => {
-                declaration.variadic = None;
-                declaration.variadic_convention = None;
-                declaration.variadic_index = None;
-            }
-            SlotParameter::KwVariadic => {
-                declaration.kw_variadic = None;
-                declaration.kw_variadic_convention = None;
-            }
-            SlotParameter::Position(_) | SlotParameter::Result => {}
-        }
-    }
-    for &position in positions.iter().rev() {
-        let remove = |length: usize| position < length;
-        if remove(declaration.param_names.len()) {
-            declaration.param_names.remove(position);
-        }
-        if remove(declaration.param_types.len()) {
-            declaration.param_types.remove(position);
-        }
-        if remove(declaration.defaults.len()) {
-            declaration.defaults.remove(position);
-        }
-        if remove(declaration.required.len()) {
-            declaration.required.remove(position);
-        }
-        if remove(declaration.param_conventions.len()) {
-            declaration.param_conventions.remove(position);
-        }
-        if remove(declaration.ref_params.len()) {
-            declaration.ref_params.remove(position);
-        }
-    }
-    // A marker no kept parameter stands behind goes, but a positional
-    // collector's, which marks where the keyword-only parameters start.
-    let shifted = |limit: usize| limit - below(limit);
-    let count = declaration.param_types.len();
-    declaration.positional_only = declaration
-        .positional_only
-        .map(shifted)
-        .filter(|&at| at > 0);
-    declaration.keyword_only = declaration
-        .keyword_only
-        .map(shifted)
-        .filter(|&at| declaration.variadic.is_some() || at < count);
-    declaration
-}
-
-/// The operand indexes that bind the `removed` slots of `declaration`'s
-/// function in a call passing `positional` operands.
-///
-/// They are the operands upstream's rewritten call of the generator
-/// without those slots passes none of. A call passes its operands in the
-/// callee's layout, so a removed slot's operand is the one at its
-/// position; a removed slot the call omits, whose default is never
-/// evaluated, binds none.
-pub fn removed_argument_operands(
-    declaration: &MirFunctionDeclaration,
-    removed: &[VarId],
-    positional: usize,
-) -> BTreeSet<usize> {
-    let layout = declaration.call_layout();
-    removed
-        .iter()
-        .filter_map(|&slot| {
-            let slot = match declaration.slot_parameter(slot as usize) {
-                SlotParameter::Position(position) => LayoutSlot::Regular(position),
-                SlotParameter::Variadic => LayoutSlot::Variadic,
-                SlotParameter::KwVariadic => LayoutSlot::KwVariadic,
-                SlotParameter::Receiver | SlotParameter::Result => return None,
-            };
-            layout.position(slot).filter(|&at| at < positional)
-        })
-        .collect()
-}
-
-/// The operand indexes of a `call` of `declaration`'s function, passing
-/// `operands` operands, that bind its `removed` slots.
-///
-/// A call that passes its callee's receiver as operand 0
-/// ([`crate::mir::passes_receiver`]) binds slot *i* at operand *i*: the
-/// receiver's slot at 0 and each other slot one past its
-/// [`removed_argument_operands`] position.
-pub fn removed_call_operands(
-    declaration: &MirFunctionDeclaration,
-    removed: &[VarId],
-    operands: usize,
-) -> BTreeSet<usize> {
-    if !crate::mir::passes_receiver(declaration) {
-        return removed_argument_operands(declaration, removed, operands);
-    }
-    let receiver = (operands > 0 && removed.contains(&0)).then_some(0);
-    receiver
-        .into_iter()
-        .chain(
-            removed_argument_operands(declaration, removed, operands.saturating_sub(1))
-                .into_iter()
-                .map(|position| position + 1),
-        )
-        .collect()
 }
 
 /// The callee `instruction` calls directly, whose removed arguments its
@@ -494,49 +309,6 @@ pub fn count_operand_reads(block: &MirBlock, reads: &mut HashMap<u32, u32>) {
     for reg in operands {
         *reads.entry(reg.0).or_default() += 1;
     }
-}
-
-/// Whether `name`, so declared, is a function whose arguments the pass may
-/// remove ([`argument_candidates`]).
-fn reducible(name: &str, n_params: usize, declaration: &MirFunctionDeclaration) -> bool {
-    name != "__toplevel__"
-        && (declaration.enclosing.is_some()
-            || mojito_symbol::symbol::split_method_symbol(name).is_none_or(|(_, method)| {
-                !mojito_symbol::symbol::is_initializer_member(member_base(method))
-                    && table_member(method).is_none()
-            }))
-        && !declaration.returns_reference
-        && Signature::of(Some(declaration)).slot_count() == n_params
-        && !declaration
-            .param_types
-            .iter()
-            .chain(std::iter::once(&declaration.ret_ty))
-            .any(names_a_place)
-}
-
-/// The method spelling `method` before any overload qualifier.
-fn member_base(method: &str) -> &str {
-    method.split('$').next().unwrap_or(method)
-}
-
-/// Whether `ty` holds an origin that names a place, which may be a
-/// parameter's.
-fn names_a_place(ty: &Ty) -> bool {
-    fn place(origin: &Origin) -> bool {
-        match origin {
-            Origin::Place(_) => true,
-            Origin::Union(origins) => origins.iter().any(place),
-            Origin::MutCast(inner, _) => place(inner),
-            _ => false,
-        }
-    }
-    mentions(ty, &|ty| match ty.kind() {
-        TyKind::Ref(reference) => place(&reference.origin),
-        struct_ty if let Some((_, arguments)) = struct_ty.as_non_simd_struct() => arguments
-            .iter()
-            .any(|argument| matches!(argument, TyArg::Origin(origin, ..) if place(origin))),
-        _ => false,
-    })
 }
 
 /// The slots `function` uses: those its instructions and handler bindings

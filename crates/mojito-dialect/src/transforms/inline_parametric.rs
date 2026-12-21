@@ -14,13 +14,13 @@
 //!   resumes the walk at its scope, so the spliced body is walked again in
 //!   the caller.
 //! - **A direct `kgen.call` is spliced** when its callee is in scope
-//!   (`mojito_mir::mir::splice::scoped_declaration`), is admitted
+//!   (`mojito_ir::splice::scoped_declaration`), is admitted
 //!   (`Admission::Parametric`: never `@no_inline`, a plain
 //!   `@always_inline` callee below `INLINE_SIZE_BOUND` by the generator's
 //!   price, with the records of the splices the run made into it
 //!   ([`InlineParametricRun::fresh`]), any other always-inline level at
 //!   any size), and the call binds
-//!   nothing of it (`mojito_mir::mir::instantiation::binding_of`). The
+//!   nothing of it (`mojito_ir::instantiation::binding_of`). The
 //!   splice is `inlineRegion`'s ([`inline_region`], generator mode), its
 //!   values numbered past the count of each callee's registers, which this
 //!   walk keeps for each function it rewrites.
@@ -96,15 +96,14 @@ use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
 use mojito_checked::declarations::{Declarations, entry_parameter_ty};
 use mojito_ir::Reg;
-use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
-use mojito_mir::mir::instantiation::{
+use mojito_ir::call_bindings::{is_initializer, passes_receiver};
+use mojito_ir::inline_cost::FreshSplice;
+use mojito_ir::inline_cost::INLINE_SIZE_BOUND;
+use mojito_ir::instantiation::{
     Arguments, Binding, Instantiation, Owner, OwnerInstance, binding_of, call_owner, owner_instance,
 };
-use mojito_mir::mir::splice::scoped_declaration;
-use mojito_mir::mir::{
-    FreshSplice, MirInstr, as_witness_call, directly_called_method, is_initializer,
-    method_call_witness, passes_receiver,
-};
+use mojito_ir::splice::scoped_declaration;
+use mojito_mir::mir::{MirInstr, as_witness_call, directly_called_method, method_call_witness};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::TyArg;
 

@@ -4,13 +4,13 @@
 //! `stack-reuse` asks it of the type of the one constant stored through
 //! an allocation before it makes the allocation the global.
 
-use super::MirDeclarations;
+use mojito_checked::declarations::Declarations;
 use mojito_types::types::{ArraySize, Ty, TyKind};
 
 /// Whether an array constant of `ty` is promoted: a `!pop.array` of at
 /// least [`PROMOTE_TO_GLOBAL_THRESHOLD`] bytes whose element type
 /// upstream's `isSupportedType` admits.
-pub fn promotable(ty: &Ty, declarations: &MirDeclarations) -> bool {
+pub fn promotable(ty: &Ty, declarations: &Declarations) -> bool {
     let TyKind::PopArray {
         size: ArraySize::Known(count),
         element,
@@ -31,7 +31,7 @@ const PROMOTE_TO_GLOBAL_THRESHOLD: u64 = 1024;
 /// The size and alignment of `ty` when upstream's `isSupportedType`
 /// admits it into a `pop.global_constant`: a scalar (an integer, a float,
 /// or a one-lane vector), or a struct of such types.
-fn supported_layout(ty: &Ty, declarations: &MirDeclarations) -> Option<(u64, u64)> {
+fn supported_layout(ty: &Ty, declarations: &Declarations) -> Option<(u64, u64)> {
     let lane = |bits: u32| {
         let bytes = u64::from(bits.div_ceil(8)).next_power_of_two();
         (bytes, bytes)

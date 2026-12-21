@@ -16,9 +16,11 @@ use mojito_types::types::{
     ParamDecl, Ty, TyArg, TyKind, TyRewrite, erase_origins, mentions, rewrite_ty, struct_template,
 };
 
-use super::inline_cost::is_address;
-use super::verify::{accessible_as, erased_instance_of};
-use super::{MirDeclarations, MirFunctionDeclaration, ParameterBinding};
+use crate::call_bindings::ParameterBinding;
+use crate::inline_cost::is_address;
+use crate::type_facts::{accessible_as, erased_instance_of};
+use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declarations::Declarations;
 
 /// How the splice binds one entry of a callee, to an operand `T` of the
 /// call.
@@ -94,11 +96,11 @@ pub fn stored_ty(ty: &Ty) -> Ty {
 /// call. A body declared in a `comptime for` inlines only inside that
 /// loop, whose binder the inlined body names itself.
 pub fn scoped_declaration<'d>(
-    declarations: &'d MirDeclarations,
+    declarations: &'d Declarations,
     caller: &str,
     loop_binders: &[ParamId],
     name: &str,
-) -> Option<&'d MirFunctionDeclaration> {
+) -> Option<&'d FunctionDeclaration> {
     let declaration = declarations.function(name)?;
     let caller_scope = caller_scope(declarations, caller);
     let mut link = Some(declaration);
@@ -122,7 +124,7 @@ pub fn scoped_declaration<'d>(
 /// The binders in scope everywhere in `caller`'s body: those of the
 /// regions it, and each declaration it is nested in, is declared in, and
 /// of the struct each is a member of.
-pub fn caller_scope<'d>(declarations: &'d MirDeclarations, caller: &str) -> Vec<&'d ParamId> {
+pub fn caller_scope<'d>(declarations: &'d Declarations, caller: &str) -> Vec<&'d ParamId> {
     let mut scope = Vec::new();
     let mut link = Some(caller);
     while let Some(current) = link {

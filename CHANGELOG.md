@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The call, inlining, instantiation, and folding rules the dialects'
+  passes share with MIR now sit in `mojito-ir`: a call's operand
+  bindings and by-address parameters (`call_bindings`), the verifier's
+  type facts (`type_facts`), the folds, scalar truth tests, the
+  inliners' price and splice rules, a call's binding of its callee's
+  compile-time parameters (`instantiation`), aggregate splitting,
+  read-only promotion, pack spreads, memory lowering's place rules,
+  the unused-parameter and argument rules, struct reads, the symbol
+  table, and the call graph's bottom-up order. MIR re-exports each at
+  its `mir::` path; the rules still written over MIR instructions are
+  R3388's (R3390).
+
 - The ownership rules MIR's lifetime passes and the dialects'
   `check-lifetimes` and `lower-lit` share now sit in `mojito-ir`, beside
   the ops' values: the move, loan, interior-origin, and register-loan

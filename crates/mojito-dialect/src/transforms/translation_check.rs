@@ -27,7 +27,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::table::HMap;
 use pliron::value::Value;
 
-use mojito_mir::mir::verify::{integer_constant, is_untranslatable, llvm_index_finding};
+use mojito_ir::type_facts::{integer_constant, is_untranslatable, llvm_index_finding};
 
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface};
 use crate::kgen::constant::{ParamConstantOp, export_constant};

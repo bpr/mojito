@@ -47,12 +47,12 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
+use mojito_ir::call_bindings::addressed_operand;
 use mojito_ir::{MirPlace, Reg, UseMode};
 use mojito_ir::{
     lifecycle_rules::{constructor_call_arguments, use_constructor_member},
     place::{mir_place_handle_ty, place_holds_reference, place_value_ty},
 };
-use mojito_mir::mir::addressed_operand;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind, lit_lowered_type};
 

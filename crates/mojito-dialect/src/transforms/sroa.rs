@@ -5,7 +5,7 @@
 //! `mem-2-reg` can promote each part a body reads and writes.
 //!
 //! Which parts a type splits into is the question
-//! `mojito_mir::mir::aggregate_parts` answers; what follows asks the
+//! `mojito_ir::aggregate_parts` answers; what follows asks the
 //! allocation's users.
 //!
 //! - A struct allocation (`ReplaceStructs`) splits into one allocation per
@@ -48,7 +48,7 @@ use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
 use mojito_ir::Const;
-use mojito_mir::mir::aggregate_parts::{Extract, LOOP_LIMIT, Part, Shape, shape};
+use mojito_ir::aggregate_parts::{Extract, LOOP_LIMIT, Part, Shape, shape};
 use mojito_types::ct::CtValue;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type, names_any_binder};
 

@@ -45,8 +45,8 @@ use pliron::value::Value;
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declarations::Declarations;
 use mojito_ir::UseMode;
+use mojito_ir::call_bindings::passes_receiver;
 use mojito_ir::destructor_rules::{copy_elidable, is_call_result_slot, is_copy_initializer};
-use mojito_mir::mir::passes_receiver;
 use mojito_types::types::Ty;
 
 use super::destructors::stores::slot_type;

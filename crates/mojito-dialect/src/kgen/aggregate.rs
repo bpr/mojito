@@ -40,8 +40,8 @@ use pliron::verify_err;
 use mojito_ast::ast::InfixOp;
 use mojito_checked::declarations::ImportedDeclarations;
 use mojito_checked::declarations::struct_instance_in;
-use mojito_mir::mir::fold as rules;
-use mojito_mir::mir::verify::types_compatible;
+use mojito_ir::fold as rules;
+use mojito_ir::type_facts::types_compatible;
 use mojito_types::types::{
     Ty, TyKind, has_host_scalar_value, list_spread, literal_struct_elements, pack_spread,
     pointer_struct_pointees, storage_value_ty,
@@ -440,7 +440,7 @@ impl Verify for StructConcatOp {
             && expected
                 .iter()
                 .zip(&elements)
-                .all(|(expected, found)| mojito_mir::mir::verify::accessible_as(found, expected));
+                .all(|(expected, found)| mojito_ir::type_facts::accessible_as(found, expected));
         if !agree {
             return verify_err!(
                 self.loc(ctx),

@@ -32,6 +32,7 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
+use mojito_ir::call_bindings::passes_receiver;
 use mojito_ir::call_contract::{ArgumentBinding, Callee, ParameterContract};
 use mojito_ir::loan_lattice::LoanGenerationState;
 use mojito_ir::register_loan_lattice::{
@@ -40,7 +41,6 @@ use mojito_ir::register_loan_lattice::{
     receiver_loads, tracked_pointer,
 };
 use mojito_ir::value_set::ValueRef;
-use mojito_mir::mir::passes_receiver;
 use mojito_types::types::{Ty, TyKind};
 
 use super::facts::{Body, VarId, place_step, through};

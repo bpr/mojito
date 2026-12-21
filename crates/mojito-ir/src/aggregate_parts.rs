@@ -11,7 +11,7 @@
 //! array. Any other type is a scalar, whose round-trip bitcasts the pass
 //! folds (`ReplaceStack`'s `foldRoundTrips`).
 
-use super::MirDeclarations;
+use mojito_checked::declarations::Declarations;
 use mojito_types::types::{
     ArraySize, Ty, TyKind, list_spread, literal_struct_elements, pack_spread, simd_storage,
 };
@@ -60,7 +60,7 @@ pub enum Extract {
 }
 
 /// The [`Shape`] of an allocation of `ty`.
-pub fn shape(ty: &Ty, declarations: &MirDeclarations) -> Shape {
+pub fn shape(ty: &Ty, declarations: &Declarations) -> Shape {
     if matches!(ty.kind(), TyKind::RuntimePack(_)) {
         return Shape::Whole;
     }
@@ -128,7 +128,7 @@ pub fn shape(ty: &Ty, declarations: &MirDeclarations) -> Shape {
 /// but in pointer element types, so its fields type no other application's
 /// parts exactly. A `SIMD` splits into its storage, which its own type
 /// spells.
-pub fn shares_template_declaration(ty: &Ty, declarations: &MirDeclarations) -> bool {
+pub fn shares_template_declaration(ty: &Ty, declarations: &Declarations) -> bool {
     simd_storage(ty).is_none()
         && declarations
             .struct_instance(ty)

@@ -63,12 +63,17 @@ use pliron::value::{Use, Value};
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::{Declarations, addressed_receiver, receiver_value_ty};
+use mojito_ir::call_bindings::{
+    addressed_operand, by_address_parameter, by_address_receiver, passes_receiver,
+};
+use mojito_ir::parameter_rules::{
+    ForwardedParameters, declaration_without_arguments, has_parameters, removed_argument_operands,
+    removed_call_operands,
+};
 use mojito_mir::mir::call_graph::{call_targets, direct_callers, nested_bodies};
 use mojito_mir::mir::{
-    ForwardedParameters, MirFunction, addressed_operand, by_address_parameter, by_address_receiver,
-    declaration_without_arguments, has_parameters, lifecycle_callees, named_lifted_bodies,
-    passes_receiver, removed_argument_operands, removed_call_operands,
-    without_removed_argument_forwards, without_removed_arguments,
+    MirFunction, lifecycle_callees, named_lifted_bodies, without_removed_argument_forwards,
+    without_removed_arguments,
 };
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::Ty;

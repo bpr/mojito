@@ -16,7 +16,8 @@
 //! function serves every call in it, wherever CSE or hoisting moved the
 //! `ref.make` an operand is.
 
-use crate::mir::call_addresses::{addressed_registers_in, passes_receiver};
+use crate::mir::call_addresses::addressed_registers_in;
+use crate::mir::passes_receiver;
 use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirSubscriptArg, Reg, VarId,
     instruction_regions,

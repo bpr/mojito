@@ -3,7 +3,7 @@
 //! `X::canonicalize` makes.
 //!
 //! [`FoldInterface`] is an op's `fold`. It asks the rules MIR's
-//! instructions ask (`mojito_mir::mir::fold`) of its operands' types and
+//! instructions ask (`mojito_ir::fold`) of its operands' types and
 //! constants, which a [`FoldAdaptor`] answers, so a pass decides what an
 //! operand's constant is: `canonicalize` the constant op defining it.
 //! [`Canonicalize`] is an op's `canonicalize`. [`materialize_constant`] is
@@ -25,7 +25,7 @@ use pliron::value::Value;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_ir::Const;
-use mojito_mir::mir::fold::Operand;
+use mojito_ir::fold::Operand;
 use mojito_types::ct::CtValue;
 use mojito_types::types::Ty;
 

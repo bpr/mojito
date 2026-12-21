@@ -38,7 +38,7 @@ use pliron::printable::Printable;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{DefiningEntity, Value};
 
-use mojito_mir::mir::verify::{accessible_as, rebound_types};
+use mojito_ir::type_facts::{accessible_as, rebound_types};
 use mojito_types::types::{Ty, TyKind};
 
 use crate::import::pointer_conversion;
