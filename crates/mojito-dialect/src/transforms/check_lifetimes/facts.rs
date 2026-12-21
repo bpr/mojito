@@ -142,51 +142,27 @@ impl MoveFacts {
         reader: &Reader<'_>,
         refills: bool,
     ) -> Result<Self> {
-        let symbol = GeneratorSignature::of(ctx, function)?.symbol;
-        let entry = function
-            .deref(ctx)
-            .regions()
-            .next()
-            .and_then(|region| region.deref(ctx).get_head())
-            .map_or_else(|| input_err_noloc!("`{symbol}` has a body"), Ok)?;
-        let params = function
-            .deref(ctx)
-            .attributes
-            .get::<SlotsAttr>(&ATTR_KEY_MOJITO_SLOTS)
-            .cloned()
-            .unwrap_or_else(|| SlotsAttr(Vec::new()));
-        let mut names = Vec::new();
-        let mut slots = HashMap::new();
-        for (value, var) in slot_values(ctx, entry, &params, &symbol)? {
-            slots.insert(value, names.len() as VarId);
-            names.push(var.name);
-        }
+        let slots = Slots::of(ctx, function)?;
         let parameters = |flag: &dyn Fn(usize) -> bool| -> HashSet<VarId> {
-            (0..params.0.len())
+            (0..slots.params)
                 .filter(|&slot| flag(slot))
                 .map(|slot| slot as VarId)
                 .collect()
         };
         let mut facts = Self {
-            names,
-            params: params.0.len(),
+            names: slots.names.clone(),
+            params: slots.params,
             ops: HashMap::new(),
             consumers: Vec::new(),
             reference_parameters: parameters(&|slot| signature.is_ref(slot)),
             deinit_parameters: parameters(&|slot| signature.is_deinit(slot)),
             caller_aliases: HashSet::new(),
-            entry,
+            entry: slots.entry,
         };
         let ordered = mir_ordered_ops(ctx, function);
-        let body = Body {
-            ctx,
-            symbol: &symbol,
-            slots: &slots,
-            reader,
-            register_zero: register_zero_span(ctx, function)?,
-        };
+        let body = Body::new(ctx, &slots, reader);
         let context = body.context(&ordered, signature, &mut facts)?;
-        body.terminators(entry)?;
+        body.terminators(slots.entry)?;
         for &op in &ordered {
             if region_op(ctx, op) {
                 for block in region_blocks(ctx, op) {
@@ -206,6 +182,78 @@ impl MoveFacts {
         }
         Ok(facts)
     }
+}
+
+/// A body's slots: each one's source name and whether it binds a
+/// reference, by its index in MIR's slot order, and what the readers of
+/// its places and spans read beside them.
+pub(super) struct Slots {
+    /// The generator's MIR symbol.
+    pub(super) symbol: String,
+    pub(super) names: Vec<String>,
+    /// Each slot value, by the slot it is.
+    pub(super) values: HashMap<Value, VarId>,
+    /// The slots binding a reference (`ref` bindings), each with its value.
+    pub(super) ref_bindings: Vec<(Value, VarId)>,
+    /// How many slots are parameters.
+    pub(super) params: usize,
+    /// The function's entry block.
+    pub(super) entry: Ptr<BasicBlock>,
+    /// The span of the value standing for MIR's register 0, which MIR
+    /// reports a mark or a place's drop at.
+    pub(super) register_zero: SourceSpan,
+}
+
+impl Slots {
+    /// The slots of the generator `function`.
+    ///
+    /// # Errors
+    ///
+    /// A body without an entry block, or whose parameter slots do not
+    /// match its entry block's arguments.
+    pub(super) fn of(ctx: &Context, function: Ptr<Operation>) -> Result<Self> {
+        let symbol = GeneratorSignature::of(ctx, function)?.symbol;
+        let entry = function
+            .deref(ctx)
+            .regions()
+            .next()
+            .and_then(|region| region.deref(ctx).get_head())
+            .map_or_else(|| input_err_noloc!("`{symbol}` has a body"), Ok)?;
+        let params = function
+            .deref(ctx)
+            .attributes
+            .get::<SlotsAttr>(&ATTR_KEY_MOJITO_SLOTS)
+            .cloned()
+            .unwrap_or_else(|| SlotsAttr(Vec::new()));
+        let mut names = Vec::new();
+        let mut values = HashMap::new();
+        let mut ref_bindings = Vec::new();
+        for (value, var) in slot_values(ctx, entry, &params, &symbol)? {
+            let slot = names.len() as VarId;
+            values.insert(value, slot);
+            if var.ref_binding {
+                ref_bindings.push((value, slot));
+            }
+            names.push(var.name);
+        }
+        Ok(Self {
+            register_zero: register_zero_span(ctx, function)?,
+            symbol,
+            names,
+            values,
+            ref_bindings,
+            params: params.0.len(),
+            entry,
+        })
+    }
+}
+
+/// One body being read: its places by their key paths, its slots, and
+/// its values' spans.
+pub(super) struct Body<'a> {
+    ctx: &'a Context,
+    pub(super) slots: &'a Slots,
+    pub(super) reader: &'a Reader<'a>,
 }
 
 /// The handles and operands of a body the scan reads per op, collected
@@ -233,18 +281,75 @@ struct Facts {
     consumed: Option<(VarId, Vec<Key>, SourceSpan)>,
 }
 
-/// One body being read.
-struct Body<'a> {
-    ctx: &'a Context,
-    symbol: &'a str,
-    slots: &'a HashMap<Value, VarId>,
-    reader: &'a Reader<'a>,
-    /// The span of the value standing for MIR's register 0, which MIR
-    /// reports a mark or a place's drop at.
-    register_zero: SourceSpan,
-}
+impl<'a> Body<'a> {
+    /// The reader of the body whose slots are `slots`.
+    pub(super) const fn new(ctx: &'a Context, slots: &'a Slots, reader: &'a Reader<'a>) -> Self {
+        Self { ctx, slots, reader }
+    }
 
-impl Body<'_> {
+    /// The slot `reference` is.
+    pub(super) fn slot(&self, reference: Value) -> Result<VarId> {
+        self.slots
+            .values
+            .get(&reference)
+            .copied()
+            .map_or_else(|| self.shape(), Ok)
+    }
+
+    /// The root slot of the place `reference` reaches and its key path: a
+    /// field or a closed element index its own key, a symbolic index or a
+    /// subscript a wildcard, an alternative's payload its alternative, and
+    /// a rebind none.
+    pub(super) fn place_keys(&self, reference: Value) -> Result<(VarId, Vec<Key>)> {
+        let ctx = self.ctx;
+        let mut keys = Vec::new();
+        let mut at = reference;
+        loop {
+            if let Some(slot) = self.slots.values.get(&at) {
+                keys.reverse();
+                return Ok((*slot, keys));
+            }
+            let op = at.defining_op().map_or_else(|| self.shape(), Ok)?;
+            if let Some(ger) = Operation::get_op::<RefStructGerOp>(op, ctx) {
+                keys.push(match ger.element(ctx).map_or_else(|| self.shape(), Ok)? {
+                    GerElement::Field(name) => Key::Field(name),
+                    GerElement::Index(GepIndex::Known(index)) => {
+                        Key::ConstIndex(usize::try_from(index).map_or_else(|_| self.shape(), Ok)?)
+                    }
+                    GerElement::Index(GepIndex::Expr(_)) => Key::FieldAt,
+                });
+            } else if let Some(project) = Operation::get_op::<RefProjectOp>(op, ctx) {
+                match project.step(ctx).map_or_else(|| self.shape(), Ok)? {
+                    PayloadProject::Index => keys.push(Key::Index),
+                    PayloadProject::Variant => {
+                        keys.push(Key::Variant(match gep_index(ctx, op) {
+                            Some(GepIndex::Known(index)) => usize::try_from(index).ok(),
+                            Some(GepIndex::Expr(_)) => None,
+                            None => return self.shape(),
+                        }));
+                    }
+                    PayloadProject::Rebind => {}
+                }
+            } else {
+                return self.shape();
+            }
+            at = op.deref(ctx).get_operand(0);
+        }
+    }
+
+    /// The span MIR reports a use of the register `value` stands for at.
+    pub(super) fn span(&self, value: Value) -> Result<SourceSpan> {
+        value_span(self.ctx, value)
+    }
+
+    /// Refuse a shape the readers do not read.
+    pub(super) fn shape<T>(&self) -> Result<T> {
+        input_err_noloc!(
+            "an access of `{}` names its slot or its place's steps as the check of lifetimes reads them",
+            self.slots.symbol
+        )
+    }
+
     /// The body's [`Handles`] and its caller aliases (into `facts`), read
     /// off `ordered`, its ops in MIR's order.
     fn context(
@@ -311,10 +416,10 @@ impl Body<'_> {
             Some(last) if known_terminator(ctx, last) => Ok(()),
             Some(last) => input_err_noloc!(
                 "a region of `{}` ends in `{}`, which the check of moves does not walk",
-                self.symbol,
+                self.slots.symbol,
                 Operation::get_opid(last, ctx)
             ),
-            None => input_err_noloc!("a region of `{}` holds an empty block", self.symbol),
+            None => input_err_noloc!("a region of `{}` holds an empty block", self.slots.symbol),
         }
     }
 
@@ -443,7 +548,7 @@ impl Body<'_> {
                 root,
                 path,
                 touch: Touch::Write { parent },
-                span: self.register_zero.clone(),
+                span: self.slots.register_zero.clone(),
             });
         } else if let Some(mark) = Operation::get_op::<MarkDestroyedOp>(op, ctx) {
             let reference = mark.get_operand(ctx);
@@ -488,64 +593,10 @@ impl Body<'_> {
             root,
             path: path.clone(),
             touch: Touch::Read,
-            span: self.register_zero.clone(),
+            span: self.slots.register_zero.clone(),
         });
         facts.effect = Some(Effect::Move(root, path));
         Ok(())
-    }
-
-    /// The slot `reference` is.
-    fn slot(&self, reference: Value) -> Result<VarId> {
-        self.slots
-            .get(&reference)
-            .copied()
-            .map_or_else(|| self.shape(), Ok)
-    }
-
-    /// The root slot of the place `reference` reaches and its key path: a
-    /// field or a closed element index its own key, a symbolic index or a
-    /// subscript a wildcard, an alternative's payload its alternative, and
-    /// a rebind none.
-    fn place_keys(&self, reference: Value) -> Result<(VarId, Vec<Key>)> {
-        let ctx = self.ctx;
-        let mut keys = Vec::new();
-        let mut at = reference;
-        loop {
-            if let Some(slot) = self.slots.get(&at) {
-                keys.reverse();
-                return Ok((*slot, keys));
-            }
-            let op = at.defining_op().map_or_else(|| self.shape(), Ok)?;
-            if let Some(ger) = Operation::get_op::<RefStructGerOp>(op, ctx) {
-                keys.push(match ger.element(ctx).map_or_else(|| self.shape(), Ok)? {
-                    GerElement::Field(name) => Key::Field(name),
-                    GerElement::Index(GepIndex::Known(index)) => {
-                        Key::ConstIndex(usize::try_from(index).map_or_else(|_| self.shape(), Ok)?)
-                    }
-                    GerElement::Index(GepIndex::Expr(_)) => Key::FieldAt,
-                });
-            } else if let Some(project) = Operation::get_op::<RefProjectOp>(op, ctx) {
-                match project.step(ctx).map_or_else(|| self.shape(), Ok)? {
-                    PayloadProject::Index => keys.push(Key::Index),
-                    PayloadProject::Variant => {
-                        keys.push(Key::Variant(match gep_index(ctx, op) {
-                            Some(GepIndex::Known(index)) => usize::try_from(index).ok(),
-                            Some(GepIndex::Expr(_)) => None,
-                            None => return self.shape(),
-                        }));
-                    }
-                    PayloadProject::Rebind => {}
-                }
-            } else {
-                return self.shape();
-            }
-            at = op.deref(ctx).get_operand(0);
-        }
-    }
-
-    /// The span MIR reports a use of the register `value` stands for at.
-    fn span(&self, value: Value) -> Result<SourceSpan> {
-        value_span(self.ctx, value)
     }
 
     /// Whether `place` holds a value whose destruction does work.
@@ -556,18 +607,11 @@ impl Body<'_> {
         let ty = self.reader.types.export(self.ctx, ty)?;
         Ok(!matches!(ty.kind(), TyKind::Ref(_)) && field_needs_drop(&ty))
     }
-
-    fn shape<T>(&self) -> Result<T> {
-        input_err_noloc!(
-            "an access of `{}` names its slot or its place's steps as the check of moves reads them",
-            self.symbol
-        )
-    }
 }
 
 /// The span of `value`, the empty span when it has none, as MIR's
 /// `use_span` reads a register's.
-fn value_span(ctx: &Context, value: Value) -> Result<SourceSpan> {
+pub(super) fn value_span(ctx: &Context, value: Value) -> Result<SourceSpan> {
     Ok(location_span(ctx, &value_location(ctx, value))?
         .map_or_else(|| SourceSpan::new(None, (0, 0)), |(span, _)| span))
 }
@@ -594,7 +638,7 @@ fn parent_of(path: &[Key]) -> (Vec<Key>, bool) {
 }
 
 /// The slot the place is accessed through, when it is.
-const fn through(place: &PlaceAttr) -> Option<VarId> {
+pub(super) const fn through(place: &PlaceAttr) -> Option<VarId> {
     match place.through {
         OptionalNumber::Some(slot) => Some(slot),
         OptionalNumber::Absent => None,

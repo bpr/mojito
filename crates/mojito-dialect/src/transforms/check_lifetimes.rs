@@ -14,8 +14,14 @@
 //! with MIR's words at MIR's span ([`moves`]). The language's rules stay
 //! in the scan, never in an op's verifier.
 //!
-//! The interior-origin half of the scan and the loan check still run on
-//! MIR, after this one, function by function.
+//! The check of loans of places ([`loans`]) walks the same bodies backward
+//! for the liveness of their reference slots ([`region_walk::walk_backward`])
+//! and forward for the loan generations reaching each op, and reports the
+//! first access a live reference's loans exclude, with MIR's words at
+//! MIR's span ([`mojito_mir::mir::loan_lattice`]).
+//!
+//! The interior-origin half of the scan still runs on MIR, between the two,
+//! function by function.
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -24,6 +30,7 @@ use pliron::result::Result;
 use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
+use mojito_mir::mir::loan_lattice::CalleeRefParams;
 use mojito_mir::mir::{Const, MirDeclarations, Signature};
 
 use crate::fold::FoldAdaptor;
@@ -33,6 +40,7 @@ use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
 
 mod facts;
+mod loans;
 mod moves;
 pub(crate) mod region_walk;
 
@@ -40,8 +48,8 @@ pub(crate) mod region_walk;
 /// module-scope refill check reads.
 pub const MODULE_INITIALIZER: &str = "__toplevel__";
 
-/// The check of initialization and moves over the bodies of one program,
-/// whose declarations it reads.
+/// The check of initialization, moves, and loans of places over the bodies
+/// of one program, whose declarations it reads.
 pub struct LifetimeCheck {
     types: TrivialTypes,
     callees: Callees,
@@ -71,7 +79,8 @@ impl LifetimeCheck {
         function: Ptr<Operation>,
     ) -> Result<std::result::Result<(), OwnershipError>> {
         let constants = |_: &Context, _: Value| -> Option<Const> { None };
-        let adaptor = FoldAdaptor::new(&self.types, &self.callees, &constants);
+        let adaptor =
+            FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
         let reader = facts::Reader {
             types: &self.types,
             adaptor: &adaptor,
@@ -90,25 +99,64 @@ impl LifetimeCheck {
         let body = facts::MoveFacts::of(ctx, function, undeclared, &reader, true)?;
         Ok(moves::check_module_scope_refills(ctx, &body))
     }
+
+    /// Check the loans of places of the generator `function`, its calls'
+    /// places classified by `callees`.
+    ///
+    /// The outer error is a shape the check cannot read; the inner one is
+    /// the language's verdict.
+    ///
+    /// # Errors
+    ///
+    /// A body whose places, slots, markers, or types the check does not
+    /// read.
+    pub fn check_loans(
+        &self,
+        ctx: &Context,
+        function: Ptr<Operation>,
+        callees: &CalleeRefParams<'_>,
+    ) -> Result<std::result::Result<(), OwnershipError>> {
+        let constants = |_: &Context, _: Value| -> Option<Const> { None };
+        let adaptor =
+            FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
+        let reader = facts::Reader {
+            types: &self.types,
+            adaptor: &adaptor,
+        };
+        let facts = loans::LoanFacts::of(ctx, function, &reader, callees)?;
+        Ok(loans::check_loans(ctx, &facts))
+    }
 }
 
 /// Check every generator of `module`, in its order, against
-/// `declarations`: the first violation.
+/// `declarations`: its moves, then its loans of places; the first
+/// violation.
 ///
 /// # Errors
 ///
-/// As [`LifetimeCheck::check_function`].
+/// As [`LifetimeCheck::check_function`] and [`LifetimeCheck::check_loans`].
 pub fn check_module(
     ctx: &Context,
     module: ModuleOp,
     declarations: &MirDeclarations,
 ) -> Result<std::result::Result<(), OwnershipError>> {
     let check = LifetimeCheck::new(declarations);
+    let mut generators = Vec::new();
     for function in module_functions(ctx, module) {
-        if !Operation::is_op::<GeneratorOp>(function, ctx) {
-            continue;
+        if Operation::is_op::<GeneratorOp>(function, ctx) {
+            generators.push((GeneratorSignature::of(ctx, function)?.symbol, function));
         }
+    }
+    let masks: Vec<(String, Vec<bool>)> = generators
+        .iter()
+        .map(|(symbol, _)| (symbol.clone(), declarations.signature(symbol).ref_mask()))
+        .collect();
+    let callees = CalleeRefParams::of(declarations, &masks);
+    for (_, function) in generators {
         if let Err(error) = check.check_function(ctx, function)? {
+            return Ok(Err(error));
+        }
+        if let Err(error) = check.check_loans(ctx, function, &callees)? {
             return Ok(Err(error));
         }
     }

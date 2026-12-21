@@ -191,8 +191,7 @@ fn parameter_ty(
     adaptor: &FoldAdaptor<'_>,
 ) -> Option<Ty> {
     if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
-        let callee = adaptor.callee(ctx, &call.callee(ctx)?.symbol).ok()??;
-        let declaration = &callee.declaration;
+        let declaration = adaptor.callee_declaration(ctx, &call.callee(ctx)?.symbol)?;
         let arguments = call.arguments(ctx).len();
         let spread = spread_position(&call.gap(ctx)?.spread);
         let parameters = call_operand_parameters(declaration, arguments, spread)?;

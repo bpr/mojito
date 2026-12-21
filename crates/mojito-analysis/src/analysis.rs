@@ -28,10 +28,15 @@ use interior::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use loans::*;
 pub use lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit, lower_lit_types};
-use mojito_ast::call::LayoutSlot;
 use mojito_common::error::OwnershipError;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
+use mojito_mir::mir::loan_lattice::{
+    CalleeRefParams, Lends, Loan, LoanAccess, LoanGenerationState, LoanPlace, access_conflict,
+    convention_access, is_closure_storage, join_loan_generation_states, loan_conflict,
+    mutable_reference_ty, reborrow_conflict, receiver_access,
+};
+use mojito_mir::mir::move_lattice::place_path;
 pub use mojito_mir::mir::name_destructors;
 use mojito_mir::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirInteriorOrigin,
@@ -85,16 +90,28 @@ pub fn check_ownership_program(prog: &MirProgram) -> Result<(), OwnershipError> 
 /// check of `__toplevel__` included.
 pub type MovesCheck<'a> = &'a mut dyn FnMut(&str) -> Result<(), OwnershipError>;
 
-/// [`check_ownership_program`], with each function's moves checked by
-/// `moves` when one is given, before MIR's scan checks its interior
-/// origins and its loans; MIR's own moves check otherwise.
+/// The check of one function's loans of places, by its name, its calls'
+/// places classified by the program's callee table.
+pub type LoansCheck<'a> =
+    &'a mut dyn FnMut(&str, &CalleeRefParams<'_>) -> Result<(), OwnershipError>;
+
+/// The checks the dialects' port runs in place of MIR's, function by
+/// function: its moves, then (after MIR's interior origins) its loans.
+pub struct DialectChecks<'a> {
+    pub moves: MovesCheck<'a>,
+    pub loans: LoansCheck<'a>,
+}
+
+/// [`check_ownership_program`], with each function's moves and loans
+/// checked by `dialects` when given, around MIR's check of its interior
+/// origins; MIR's own checks otherwise.
 ///
 /// # Errors
 ///
 /// The first violation, function by function in program order.
 pub fn check_ownership_program_with(
     prog: &MirProgram,
-    mut moves: Option<MovesCheck<'_>>,
+    mut dialects: Option<DialectChecks<'_>>,
 ) -> Result<(), OwnershipError> {
     let MirProgram {
         functions,
@@ -105,25 +122,14 @@ pub fn check_ownership_program_with(
         .iter()
         .map(|(name, _)| (name.clone(), declarations.signature(name).ref_mask()))
         .collect();
-    let callees = CalleeRefParams {
-        ref_params: masks
-            .iter()
-            .map(|(name, mask)| (name.as_str(), mask.as_slice()))
-            .collect(),
-        declarations: declarations
-            .functions
-            .iter()
-            .map(|declaration| (declaration.lowered_name.as_str(), declaration))
-            .collect(),
-        imported: declarations.imported.as_ref(),
-    };
+    let callees = CalleeRefParams::of(declarations, &masks);
     timing::count("functions", functions.len() as u64);
     for (name, f) in functions {
         {
             let _lifetimes = timing::span("lifetimes");
             let signature = declarations.signature(name);
-            if let Some(moves) = moves.as_deref_mut() {
-                moves(name)?;
+            if let Some(dialects) = dialects.as_mut() {
+                (dialects.moves)(name)?;
                 analyze_interior(f, signature, declarations)?;
             } else {
                 analyze_lifetimes(f, signature, declarations)?;
@@ -134,79 +140,13 @@ pub fn check_ownership_program_with(
         }
         {
             let _loans = timing::span("loans");
-            analyze_loans(f, declarations, &callees)?;
+            match dialects.as_mut() {
+                Some(dialects) => (dialects.loans)(name, &callees)?,
+                None => analyze_loans(f, declarations, &callees)?,
+            }
         }
     }
     Ok(())
-}
-
-/// The program-wide callee declarations the loan analysis classifies
-/// retained call places against.
-///
-/// A call carries no conventions of its own: as upstream reads an
-/// operand's convention off its callee's type, a retained place is an
-/// exclusive write only where the callee's declaration says the parameter
-/// it binds writes through it (`FunctionDeclaration::writes`: `mut`, or a
-/// `ref` whose `!lit.ref` type is mutable); a place lent to any other slot
-/// — a read convention, or an immutable, parametric, or bare `ref` (a
-/// borrowing-view constructor, `Named`) — is a shared read. A callee
-/// without a declaration falls back to its function's `ref_params` mask
-/// (receiver at slot zero), and an unknown callee's access is unclassified
-/// (`LoanAccess::Unclassified`). A construction calls its `__init__`, whose
-/// declaration it names. `ref_params` and `declarations` cover the
-/// program's own functions and declarations; a name they miss is looked up
-/// in the package it imports.
-#[derive(Default)]
-pub struct CalleeRefParams<'a> {
-    pub ref_params: HashMap<&'a str, &'a [bool]>,
-    pub declarations: HashMap<&'a str, &'a MirFunctionDeclaration>,
-    pub imported: Option<&'a mojito_mir::mir::link::ImportedDeclarations>,
-}
-
-impl CalleeRefParams<'_> {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The access a retained place at positional operand `argument` of
-    /// `callee` performs, by the declared parameter the operand binds;
-    /// `spread` is the operand the callee's positional collector takes
-    /// whole. `receiver` says the callee is a method whose function-level
-    /// `ref_params` mask carries `self` at slot zero.
-    fn positional_access(
-        &self,
-        callee: &str,
-        argument: usize,
-        receiver: bool,
-        spread: Option<usize>,
-    ) -> LoanAccess {
-        if let Some(declaration) = self.declaration(callee) {
-            if spread == Some(argument) {
-                return convention_access(declaration.variadic_convention);
-            }
-            return match declaration.call_layout().slot(argument) {
-                Some(LayoutSlot::Regular(slot)) => writes_access(Some(declaration.writes(slot))),
-                Some(LayoutSlot::Variadic) => convention_access(declaration.variadic_convention),
-                Some(LayoutSlot::KwVariadic) => {
-                    convention_access(declaration.kw_variadic_convention)
-                }
-                None => LoanAccess::Unclassified,
-            };
-        }
-        let slot = if receiver { argument + 1 } else { argument };
-        let reference = self.ref_params.get(callee).map_or_else(
-            || self.imported?.package().ref_param(callee, slot),
-            |mask| mask.get(slot).copied(),
-        );
-        writes_access(reference)
-    }
-
-    fn declaration(&self, callee: &str) -> Option<&MirFunctionDeclaration> {
-        self.declarations
-            .get(callee)
-            .copied()
-            .or_else(|| self.imported?.function(callee))
-    }
 }
 
 // --- Liveness + ASAP drop elaboration ---------------------------------------
@@ -319,12 +259,13 @@ mod constant_tuple_place_tests {
     use super::*;
     use mojito_ast::ast::ArgConvention;
     use mojito_mir::mir::SpanTable;
+    use mojito_mir::mir::loan_lattice::places_overlap;
     use mojito_types::types::Ty;
 
-    fn place(projection: Proj) -> MirPlace {
+    fn place(projection: Proj) -> LoanPlace {
         let mut place = MirPlace::root(0, None);
         place.proj.push(projection);
-        place
+        LoanPlace::of(&place)
     }
 
     #[test]
@@ -332,9 +273,9 @@ mod constant_tuple_place_tests {
         let first = place(Proj::ConstIndex(0));
         let second = place(Proj::ConstIndex(1));
         let dynamic = place(Proj::Index(Reg(0)));
-        assert!(!mir_places_overlap(&first, &second));
-        assert!(mir_places_overlap(&first, &dynamic));
-        assert!(mir_places_overlap(&dynamic, &second));
+        assert!(!places_overlap(&first, &second));
+        assert!(places_overlap(&first, &dynamic));
+        assert!(places_overlap(&dynamic, &second));
     }
 
     #[test]

@@ -10,6 +10,16 @@
 //! the frame of the node it belongs to ([`parent_node`]), and a
 //! `lit.try_raise` to its matching `lit.try`'s. Every region is one block,
 //! its last op its terminator.
+//!
+//! The backward walk ([`walk_backward`]) is `DestructorInsertion`'s shape
+//! over the same regions: a terminator leaving a region op reads the set
+//! its frame holds for it, a loop is dry-run until its continue set is
+//! stable and then replayed once, and a `lit.try` walks its handlers and
+//! `else` before its body, a raise naming it keeping live what the handler
+//! it enters reads. It carries what the check of loans' reference liveness
+//! needs; the hooks `DropLiveness` reads (a terminator's own reads, a part's
+//! entry, a region op's defines and uses, a region's arguments) come with
+//! the port of drop elaboration's liveness.
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
@@ -112,6 +122,53 @@ where
         frames: Vec::new(),
     };
     walk.region(Some(entry), block, Some(observer))
+}
+
+/// A backward analysis the walk carries through regions.
+pub trait BackwardScan {
+    /// The facts live at one program point; `Default` is nothing live.
+    type State: Clone + PartialEq + Default;
+    /// Add `other`'s facts to `state`.
+    fn join(&self, state: &mut Self::State, other: &Self::State);
+    /// Undo `op`: kill what it defines, then add what it uses (a region op
+    /// the walk enters is walked instead).
+    fn transfer(&self, state: &mut Self::State, op: Ptr<Operation>);
+}
+
+/// What a backward walk reports on its final replay: every op with the
+/// state live just before it, exactly once; a region op is reported once
+/// its regions are walked.
+pub trait BackwardRecorder<T> {
+    fn op(&mut self, op: Ptr<Operation>, live: &T);
+}
+
+impl<T, F: FnMut(Ptr<Operation>, &T)> BackwardRecorder<T> for F {
+    fn op(&mut self, op: Ptr<Operation>, live: &T) {
+        self(op, live);
+    }
+}
+
+/// Walk a function body, its entry block `block`, backward from its exits,
+/// handing `recorder` each op with the state live just before it exactly
+/// once, and returning the body's live-in. A raise naming a `lit.try`
+/// keeps live what its handler reads, and a return or a raise out of the
+/// function nothing.
+pub fn walk_backward<S, R>(
+    ctx: &Context,
+    scan: &S,
+    block: Ptr<BasicBlock>,
+    recorder: &mut R,
+) -> S::State
+where
+    S: BackwardScan,
+    R: BackwardRecorder<S::State>,
+{
+    let mut walk = BackWalk {
+        ctx,
+        scan,
+        frames: Vec::new(),
+    };
+    walk.region(block, &S::State::default(), Some(recorder))
 }
 
 /// Whether `op` is a terminator the walk knows, as [`Walk::region`]
@@ -491,6 +548,236 @@ impl<S: ForwardScan> Walk<'_, S> {
             flow.absorb(scan, &handler_flow);
         }
         Ok(flow)
+    }
+}
+
+/// A frame of the backward walk: the states live where the terminators
+/// leaving to `node` go.
+struct BackFrame<T> {
+    node: Ptr<Operation>,
+    /// A loop's break set; a `match` case's complete set.
+    leave: T,
+    /// A loop's continue set; a `match` case's next set.
+    resume: T,
+    /// A `lit.try`'s handlers' live-ins, by the index a raise names.
+    handlers: Vec<T>,
+}
+
+/// One backward walk: the frames of the region ops enclosing the region
+/// being walked, a `lit.try` body's frame holding the live-in of each of
+/// its handlers.
+struct BackWalk<'a, S: BackwardScan> {
+    ctx: &'a Context,
+    scan: &'a S,
+    frames: Vec<BackFrame<S::State>>,
+}
+
+impl<S: BackwardScan> BackWalk<'_, S> {
+    /// Walk one region, its block `block`, from its terminator back, `exit`
+    /// the state its normal terminator continues to, returning its live-in.
+    fn region<R: BackwardRecorder<S::State>>(
+        &mut self,
+        block: Ptr<BasicBlock>,
+        exit: &S::State,
+        mut recorder: Option<&mut R>,
+    ) -> S::State {
+        let ctx = self.ctx;
+        let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
+        let Some((&terminator, body)) = ops.split_last() else {
+            return exit.clone();
+        };
+        let mut live = self.live_out(terminator, exit);
+        for &op in body.iter().rev() {
+            if region_op(ctx, op) {
+                live = self.op(op, &live, recorder.as_deref_mut());
+            } else {
+                self.scan.transfer(&mut live, op);
+            }
+            if let Some(recorder) = recorder.as_deref_mut() {
+                recorder.op(op, &live);
+            }
+        }
+        live
+    }
+
+    /// The state live after `terminator`: `exit` after a normal
+    /// terminator, nothing after a return, a raise out of the function, or
+    /// `hlcf.unreachable`, the live-in of the handler a `lit.try_raise`
+    /// enters, and the set of the frame a frame exit leaves to.
+    fn live_out(&self, terminator: Ptr<Operation>, exit: &S::State) -> S::State {
+        let ctx = self.ctx;
+        if normal_terminator(ctx, terminator) {
+            return exit.clone();
+        }
+        if let Some(raise) = Operation::get_op::<TryRaiseOp>(terminator, ctx) {
+            let (Some(found), Some(handler)) = (raise.matching_try(ctx), raise.handler(ctx)) else {
+                return S::State::default();
+            };
+            let node = found.get_operation();
+            return self
+                .frame(node)
+                .zip(usize::try_from(handler).ok())
+                .and_then(|(frame, handler)| frame.handlers.get(handler))
+                .cloned()
+                .unwrap_or_default();
+        }
+        if let Some(resume) = frame_exit(ctx, terminator)
+            && let Some(frame) = parent_node(ctx, terminator).and_then(|node| self.frame(node))
+        {
+            return if resume {
+                frame.resume.clone()
+            } else {
+                frame.leave.clone()
+            };
+        }
+        S::State::default()
+    }
+
+    /// The innermost frame of `node`.
+    fn frame(&self, node: Ptr<Operation>) -> Option<&BackFrame<S::State>> {
+        self.frames.iter().rev().find(|frame| frame.node == node)
+    }
+
+    /// The live-in of the region op `op` whose live-out is `exit`.
+    ///
+    /// - An `hlcf.if` (`checkIfOp`): the else arm (region 1) from `exit`,
+    ///   then each elif in reverse, its arm (2k + 1) from `exit` and its
+    ///   condition (2k) from the join of that arm's live-in and the rest's;
+    ///   the then arm's (region 0) live-in joins the rest's.
+    /// - An `hlcf.comptime_if` (`checkIfLikeOp`): the join of every arm's.
+    /// - An `hlcf.loop` or `hlcf.comptime_for`: see [`Self::looped`].
+    /// - An `hlcf.match` (`checkMatchOp`): the else region (0) from `exit`,
+    ///   outside this match's frame, then each case in reverse under a
+    ///   frame whose next set is the following case's live-in and whose
+    ///   complete set is `exit`.
+    /// - A `lit.try`: see [`Self::tried`].
+    fn op<R: BackwardRecorder<S::State>>(
+        &mut self,
+        op: Ptr<Operation>,
+        exit: &S::State,
+        mut recorder: Option<&mut R>,
+    ) -> S::State {
+        let ctx = self.ctx;
+        let block = |index| region_block(ctx, op, index);
+        if let Some(if_op) = Operation::get_op::<IfOp>(op, ctx) {
+            let mut rest = self.region(block(1), exit, recorder.as_deref_mut());
+            for elif in (1..=if_op.elifs(ctx)).rev() {
+                let arm = self.region(block(2 * elif + 1), exit, recorder.as_deref_mut());
+                self.scan.join(&mut rest, &arm);
+                rest = self.region(block(2 * elif), &rest, recorder.as_deref_mut());
+            }
+            let mut live = self.region(block(0), exit, recorder);
+            self.scan.join(&mut live, &rest);
+            return live;
+        }
+        if Operation::is_op::<TryOp>(op, ctx) {
+            return self.tried(op, exit, recorder);
+        }
+        if Operation::is_op::<LoopOp>(op, ctx) || Operation::is_op::<ComptimeForOp>(op, ctx) {
+            return self.looped(op, exit, recorder);
+        }
+        if Operation::is_op::<MatchOp>(op, ctx) {
+            let mut next = self.region(block(0), exit, recorder.as_deref_mut());
+            for case in (1..op.deref(ctx).num_regions()).rev() {
+                self.frames.push(BackFrame {
+                    node: op,
+                    leave: exit.clone(),
+                    resume: next,
+                    handlers: Vec::new(),
+                });
+                next = self.region(block(case), &S::State::default(), recorder.as_deref_mut());
+                self.frames.pop();
+            }
+            return next;
+        }
+        let mut live = S::State::default();
+        for index in 0..op.deref(ctx).num_regions() {
+            let arm = self.region(block(index), exit, recorder.as_deref_mut());
+            self.scan.join(&mut live, &arm);
+        }
+        live
+    }
+
+    /// The live-in of an `hlcf.loop` or an `hlcf.comptime_for` whose
+    /// live-out is `exit`, as `checkLoopOp` walks it: the body (region 0)
+    /// is dry-run under a frame whose break set is `exit` and whose
+    /// continue set starts empty, until the continue set (the body's
+    /// live-in) is stable, then replayed once for `recorder`.
+    fn looped<R: BackwardRecorder<S::State>>(
+        &mut self,
+        op: Ptr<Operation>,
+        exit: &S::State,
+        recorder: Option<&mut R>,
+    ) -> S::State {
+        let mut resume = S::State::default();
+        loop {
+            let mut next = self.framed(op, exit, resume.clone(), None::<&mut R>);
+            self.scan.join(&mut next, &resume);
+            if next == resume {
+                break;
+            }
+            resume = next;
+        }
+        if recorder.is_some() {
+            self.framed(op, exit, resume.clone(), recorder);
+        }
+        resume
+    }
+
+    /// Walk the body of the loop `op` under a frame whose break set is
+    /// `exit` and whose continue set is `resume`.
+    fn framed<R: BackwardRecorder<S::State>>(
+        &mut self,
+        op: Ptr<Operation>,
+        exit: &S::State,
+        resume: S::State,
+        recorder: Option<&mut R>,
+    ) -> S::State {
+        self.frames.push(BackFrame {
+            node: op,
+            leave: exit.clone(),
+            resume,
+            handlers: Vec::new(),
+        });
+        let live = self.region(
+            region_block(self.ctx, op, 0),
+            &S::State::default(),
+            recorder,
+        );
+        self.frames.pop();
+        live
+    }
+
+    /// The live-in of the `lit.try` `op` whose live-out is `exit`, as
+    /// `checkTryOp` walks it: each handler and the `else` (upstream's stub
+    /// when the `try` has none) from `exit`, then the body from the
+    /// `else`'s live-in under a frame holding each handler's live-in,
+    /// which a raise entering it keeps live.
+    fn tried<R: BackwardRecorder<S::State>>(
+        &mut self,
+        op: Ptr<Operation>,
+        exit: &S::State,
+        mut recorder: Option<&mut R>,
+    ) -> S::State {
+        let ctx = self.ctx;
+        let regions = op.deref(ctx).num_regions();
+        let mut handlers = Vec::new();
+        for index in FIRST_HANDLER_REGION..regions {
+            let block = region_block(ctx, op, index);
+            handlers.push(self.region(block, exit, recorder.as_deref_mut()));
+        }
+        let else_block = region_block(ctx, op, ELSE_REGION);
+        let else_in = self.region(else_block, exit, recorder.as_deref_mut());
+        self.frames.push(BackFrame {
+            node: op,
+            leave: S::State::default(),
+            resume: S::State::default(),
+            handlers,
+        });
+        let body = region_block(ctx, op, TRY_REGION);
+        let live = self.region(body, &else_in, recorder);
+        self.frames.pop();
+        live
     }
 }
 

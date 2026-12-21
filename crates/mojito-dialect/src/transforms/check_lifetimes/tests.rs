@@ -337,3 +337,324 @@ fn a_module_scope_store_refilling_a_maybe_moved_field_is_rejected() {
     program.declarations.functions[0].lowered_name = super::MODULE_INITIALIZER.to_string();
     assert_eq!(maybe_moved(verdict(&program)), "y.a");
 }
+
+/// The check of loans of places over hand-built bodies, each giving the
+/// verdict MIR's check of the same shape gives (`mojito_analysis`'s
+/// `interior_origin_tests`), and the reference liveness the backward walk
+/// carries through a loop's back edge, an elif, a `match` case's next
+/// state, and a raise into a handler.
+mod loans {
+    use mojito_common::token::SourceSpan;
+    use mojito_mir::mir::loan_lattice::CalleeRefParams;
+    use mojito_mir::mir::{MirElif, MirInteriorOrigin, MirLoan};
+    use mojito_types::origin::{OriginSeg, ProjectionOperand};
+    use pliron::operation::Operation;
+
+    use super::*;
+    use crate::kgen::ops::GeneratorOp;
+    use crate::transforms::check_lifetimes::LifetimeCheck;
+    use crate::transforms::lower_lit_types::module_functions;
+
+    /// Slot 0, the local `values`; slots 1 and 2, the references `first`
+    /// and `second`.
+    const VALUES: u32 = 0;
+    const FIRST: u32 = 1;
+    const SECOND: u32 = 2;
+
+    /// `f` over the locals `values`, `first`, and `second`, all `S`,
+    /// holding `instrs`.
+    fn function(instrs: Vec<MirInstr>) -> MirProgram {
+        let mut body = vec![
+            int(0, 0),
+            MirInstr::Const {
+                dest: Reg(COND),
+                k: Const::Bool(true),
+            },
+        ];
+        body.extend(instrs);
+        let mut registers = Vec::new();
+        defined_registers(&block(body.clone(), MirTerm::Unreachable), &mut registers);
+        let defined: Vec<(u32, Ty)> = registers
+            .into_iter()
+            .map(|Reg(reg)| {
+                let ty = match reg {
+                    0 => Ty::int(),
+                    COND => Ty::bool(),
+                    _ => nominal(),
+                };
+                (reg, ty)
+            })
+            .collect();
+        let slots = [
+            ("values", nominal()),
+            ("first", nominal()),
+            ("second", nominal()),
+        ];
+        slotted(0, &slots, &defined, body)
+    }
+
+    /// The verdict of the check of loans alone over `program`.
+    fn verdict(program: &MirProgram) -> Result<(), OwnershipError> {
+        let (ctx, module) = module(program);
+        let check = LifetimeCheck::new(&program.declarations);
+        let callees = CalleeRefParams::new();
+        for function in module_functions(&ctx, module) {
+            if Operation::is_op::<GeneratorOp>(function, &ctx) {
+                check
+                    .check_loans(&ctx, function, &callees)
+                    .unwrap_or_else(|error| panic!("{error:?}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn whole(root: u32) -> MirPlace {
+        place(root, &nominal(), Vec::new())
+    }
+
+    fn element() -> MirInteriorOrigin {
+        MirInteriorOrigin {
+            root: VALUES,
+            path: vec![OriginSeg::Interior(ProjectionOperand::Known(
+                "element".to_string(),
+            ))],
+        }
+    }
+
+    /// `reference` holds one loan of `values`, a generation marked by
+    /// `marker`.
+    fn establish(
+        reference: u32,
+        marker: u32,
+        mutable: bool,
+        interior: Option<MirInteriorOrigin>,
+    ) -> MirInstr {
+        MirInstr::EstablishLoans {
+            reference,
+            loans: vec![MirLoan {
+                place: whole(VALUES),
+                mutable,
+                interior,
+                shared: false,
+                setup: false,
+            }],
+            marker: Reg(marker),
+            dest_interior: None,
+        }
+    }
+
+    fn moved(dest: u32) -> MirInstr {
+        move_place(dest, whole(VALUES))
+    }
+
+    fn conflict(place: &str, loan: &str) -> Result<(), OwnershipError> {
+        Err(OwnershipError::LoanConflict {
+            place: place.to_string(),
+            loan: loan.to_string(),
+            span: SourceSpan::new(None, (0, 0)),
+        })
+    }
+
+    #[test]
+    fn overlapping_interior_loans_are_not_exclusive() {
+        let program = function(vec![
+            establish(FIRST, 10, true, Some(element())),
+            establish(SECOND, 11, true, Some(element())),
+            read(FIRST, 12),
+            read(SECOND, 13),
+        ]);
+        assert_eq!(verdict(&program), Ok(()));
+    }
+
+    #[test]
+    fn interior_and_whole_place_loans_coexist() {
+        for (first, second) in [(false, (true, Some(element()))), (true, (false, None))] {
+            let interior = first.then(element);
+            let program = function(vec![
+                establish(FIRST, 10, first, interior),
+                establish(SECOND, 11, second.0, second.1),
+                read(FIRST, 12),
+                read(SECOND, 13),
+            ]);
+            assert_eq!(verdict(&program), Ok(()));
+        }
+        let shared = function(vec![
+            establish(FIRST, 10, false, None),
+            establish(SECOND, 11, false, Some(element())),
+            read(FIRST, 12),
+            read(SECOND, 13),
+        ]);
+        assert_eq!(verdict(&shared), Ok(()));
+    }
+
+    #[test]
+    fn overlapping_mutable_loans_coexist() {
+        let program = function(vec![
+            establish(FIRST, 10, true, None),
+            establish(SECOND, 11, true, None),
+            read(FIRST, 12),
+            read(SECOND, 13),
+        ]);
+        assert_eq!(verdict(&program), Ok(()));
+    }
+
+    #[test]
+    fn a_store_through_a_shared_reference_conflicts() {
+        let mut through = whole(FIRST);
+        through.through = Some(FIRST);
+        let program = function(vec![
+            establish(FIRST, 10, false, None),
+            read(SECOND, 11),
+            MirInstr::Store {
+                place: through,
+                src: Reg(11),
+            },
+            read(FIRST, 12),
+        ]);
+        assert_eq!(verdict(&program), conflict("first", "first"));
+    }
+
+    #[test]
+    fn a_store_to_the_owner_coexists_with_a_live_loan() {
+        let program = function(vec![
+            establish(FIRST, 10, true, None),
+            read(SECOND, 11),
+            MirInstr::Store {
+                place: whole(VALUES),
+                src: Reg(11),
+            },
+            read(FIRST, 12),
+        ]);
+        assert_eq!(verdict(&program), Ok(()));
+    }
+
+    #[test]
+    fn a_move_in_an_if_arm_conflicts_with_a_reference_used_after_it() {
+        let program = function(vec![
+            establish(FIRST, 10, true, None),
+            if_else(yields(vec![moved(11)]), yields(Vec::new())),
+            read(FIRST, 12),
+        ]);
+        assert_eq!(verdict(&program), conflict("values", "first"));
+        let dead = function(vec![
+            establish(FIRST, 10, true, None),
+            read(FIRST, 12),
+            if_else(yields(vec![moved(11)]), yields(Vec::new())),
+        ]);
+        assert_eq!(verdict(&dead), Ok(()));
+    }
+
+    #[test]
+    fn a_move_inside_a_try_is_not_loan_checked() {
+        let guarded = try_op(
+            block(vec![moved(11)], MirTerm::TryYield(Vec::new())),
+            block(Vec::new(), MirTerm::Unreachable),
+        );
+        let program = function(vec![
+            establish(FIRST, 10, true, None),
+            guarded,
+            read(FIRST, 12),
+        ]);
+        assert_eq!(verdict(&program), Ok(()));
+    }
+
+    #[test]
+    fn a_reference_read_on_the_next_iteration_is_live_at_the_back_edge() {
+        let exit = || if_else(block(Vec::new(), BREAK), yields(Vec::new()));
+        let move_arm = || if_else(yields(vec![moved(11)]), yields(Vec::new()));
+        let program = function(vec![
+            establish(FIRST, 10, true, None),
+            labeled(block(vec![exit(), read(FIRST, 12), move_arm()], CONTINUE)),
+        ]);
+        assert_eq!(verdict(&program), conflict("values", "first"));
+        let before = function(vec![
+            establish(FIRST, 10, true, None),
+            read(FIRST, 12),
+            labeled(block(vec![exit(), move_arm()], CONTINUE)),
+        ]);
+        assert_eq!(verdict(&before), Ok(()));
+    }
+
+    #[test]
+    fn a_reference_an_elif_arm_reads_is_live_before_the_if() {
+        let elif = MirInstr::If {
+            results: Vec::new(),
+            cond: Reg(COND),
+            then: Box::new(yields(Vec::new())),
+            else_args: Vec::new(),
+            elifs: vec![MirElif {
+                cond_args: Vec::new(),
+                cond: block(
+                    Vec::new(),
+                    MirTerm::ElifCond {
+                        cond: Reg(COND),
+                        values: Vec::new(),
+                    },
+                ),
+                then_args: Vec::new(),
+                then: yields(vec![read(FIRST, 12)]),
+            }],
+            orelse: Box::new(yields(Vec::new())),
+        };
+        let program = function(vec![establish(FIRST, 10, true, None), moved(11), elif]);
+        assert_eq!(verdict(&program), conflict("values", "first"));
+    }
+
+    #[test]
+    fn a_match_next_keeps_live_what_the_next_case_reads() {
+        let cases = |first: MirTerm| MirInstr::Match {
+            results: Vec::new(),
+            else_args: Vec::new(),
+            cases: vec![
+                MirCase {
+                    args: Vec::new(),
+                    body: block(Vec::new(), first),
+                },
+                MirCase {
+                    args: Vec::new(),
+                    body: block(vec![read(FIRST, 12)], MirTerm::MatchComplete(Vec::new())),
+                },
+            ],
+            orelse: Box::new(yields(Vec::new())),
+        };
+        let next = function(vec![
+            establish(FIRST, 10, true, None),
+            moved(11),
+            cases(MirTerm::MatchNext(Vec::new())),
+        ]);
+        assert_eq!(verdict(&next), conflict("values", "first"));
+        let complete = function(vec![
+            establish(FIRST, 10, true, None),
+            moved(11),
+            cases(MirTerm::MatchComplete(Vec::new())),
+        ]);
+        assert_eq!(verdict(&complete), Ok(()));
+    }
+
+    #[test]
+    fn a_raise_keeps_live_what_its_handler_reads() {
+        let guarded = |term: MirTerm| {
+            try_op(
+                block(Vec::new(), term),
+                block(vec![read(FIRST, 12)], MirTerm::TryYield(Vec::new())),
+            )
+        };
+        let raise = MirTerm::TryRaise {
+            label: TryLabel(0),
+            handler: 0,
+            values: Vec::new(),
+        };
+        let raised = function(vec![
+            establish(FIRST, 10, true, None),
+            moved(11),
+            guarded(raise),
+        ]);
+        assert_eq!(verdict(&raised), conflict("values", "first"));
+        let unraised = function(vec![
+            establish(FIRST, 10, true, None),
+            moved(11),
+            guarded(MirTerm::TryYield(Vec::new())),
+        ]);
+        assert_eq!(verdict(&unraised), Ok(()));
+    }
+}

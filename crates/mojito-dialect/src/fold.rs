@@ -23,7 +23,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_mir::mir::fold::Operand;
-use mojito_mir::mir::{Const, MirDeclarations};
+use mojito_mir::mir::{Const, MirDeclarations, MirFunctionDeclaration};
 use mojito_types::ct::CtValue;
 use mojito_types::types::Ty;
 
@@ -75,6 +75,7 @@ pub struct FoldAdaptor<'a> {
     types: &'a TrivialTypes,
     callees: &'a Callees,
     constants: &'a dyn Fn(&Context, Value) -> Option<Const>,
+    declared: bool,
 }
 
 impl<'a> FoldAdaptor<'a> {
@@ -89,6 +90,18 @@ impl<'a> FoldAdaptor<'a> {
             types,
             callees,
             constants,
+            declared: false,
+        }
+    }
+
+    /// The adaptor answering a callee `callees` lacks by its declaration
+    /// among the program's, as MIR's `bound_call` reads a call: a reader
+    /// of a generator module, whose package callees no function op holds.
+    #[must_use]
+    pub const fn with_declared_callees(self) -> Self {
+        Self {
+            declared: true,
+            ..self
         }
     }
 
@@ -147,6 +160,20 @@ impl<'a> FoldAdaptor<'a> {
     /// The function of the module `symbol` names.
     pub fn callee(&self, ctx: &Context, symbol: &str) -> Result<Option<&'a Callee>> {
         self.callees.callee(ctx, symbol)
+    }
+
+    /// The declaration of the function `symbol` names: its callee's, or
+    /// with [`Self::with_declared_callees`] the program's.
+    pub fn callee_declaration(
+        &self,
+        ctx: &Context,
+        symbol: &str,
+    ) -> Option<&'a MirFunctionDeclaration> {
+        match self.callee(ctx, symbol).ok().flatten() {
+            Some(callee) => Some(&callee.declaration),
+            None if self.declared => self.declarations().function(symbol),
+            None => None,
+        }
     }
 
     /// Whether any number of readers may share `value`: a closure, a struct

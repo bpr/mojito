@@ -1,40 +1,10 @@
-//! Place-loan analysis: reaching loans, overlap checks, and
-//! load/store access validation against active loans.
+//! Place-loan analysis over MIR: the loan accesses each instruction makes,
+//! and the walks that check them against the live references' reaching
+//! loans, by the rules of `mojito_mir::mir::loan_lattice`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_mir::mir::OperandAddresses;
-
-#[derive(Clone)]
-pub(super) struct Loan {
-    place: MirPlace,
-    mutable: bool,
-    interior: Option<MirInteriorOrigin>,
-    shared: bool,
-    setup: bool,
-}
-
-/// The loan generation(s) a reference-bearing slot may currently contain.
-/// Each `EstablishLoans` marker is a reaching definition: rebinding replaces
-/// the previous generation on that path, while CFG joins retain every possible
-/// incoming generation.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(super) struct LoanGenerationState {
-    pub(super) active: BTreeMap<VarId, BTreeSet<u32>>,
-}
-
-pub(super) fn join_loan_generation_states(
-    mut left: LoanGenerationState,
-    right: &LoanGenerationState,
-) -> LoanGenerationState {
-    for (reference, generations) in &right.active {
-        left.active
-            .entry(*reference)
-            .or_default()
-            .extend(generations);
-    }
-    left
-}
 
 pub(super) fn transfer_loan_generation(
     state: &mut LoanGenerationState,
@@ -42,64 +12,37 @@ pub(super) fn transfer_loan_generation(
     generation_dests: &BTreeMap<u32, Option<MirInteriorOrigin>>,
     addresses: &OperandAddresses,
 ) {
+    let domain_of = |marker: u32| {
+        generation_dests
+            .get(&marker)
+            .and_then(Option::as_ref)
+            .map(|domain| domain.path.as_slice())
+    };
     match instruction {
         MirInstr::EstablishLoans {
             reference,
             marker,
             dest_interior,
             ..
-        } => {
-            let markers = state.active.entry(*reference).or_default();
-            match dest_interior {
-                // A root-domain generation replaces every prior generation:
-                // rebinding the whole value resets its loan picture.
-                None => *markers = BTreeSet::from([marker.0]),
-                // An interior-domain generation replaces overlapping
-                // interior domains; the root domain and disjoint sibling
-                // domains keep their own generations.
-                Some(domain) => {
-                    markers.retain(|existing| {
-                        match generation_dests
-                            .get(existing)
-                            .and_then(|dest| dest.as_ref())
-                        {
-                            Some(other) => !origin_paths_overlap(&domain.path, &other.path),
-                            None => true,
-                        }
-                    });
-                    markers.insert(marker.0);
-                }
-            }
-        }
+        } => state.establish(
+            *reference,
+            marker.0,
+            dest_interior.as_ref().map(|domain| domain.path.as_slice()),
+            domain_of,
+        ),
         // Writing through a place releases the interior-domain generations
         // it covers: the overwrite destroyed the stored aliases.
         MirInstr::Store { place, .. } | MirInstr::StoreRef { place, .. } => {
-            if !place.is_whole_root()
-                && let Some(markers) = state.active.get_mut(&place.root)
-            {
-                markers.retain(|existing| {
-                    match generation_dests
-                        .get(existing)
-                        .and_then(|dest| dest.as_ref())
-                    {
-                        Some(domain) => {
-                            !projection_covers_domain(&place.storage().proj, &domain.path)
-                        }
-                        None => true,
-                    }
-                });
-            }
+            state.release_covered(place.root, &place_path(place), domain_of);
         }
         // A definition with no following `EstablishLoans` replaces a
         // reference-bearing value with one carrying no owner dependency.
         MirInstr::DefVar { var, .. }
         | MirInstr::DropVar { var, .. }
-        | MirInstr::ConsumeVar { var } => {
-            state.active.remove(var);
-        }
+        | MirInstr::ConsumeVar { var } => state.end(*var),
         MirInstr::MethodCall { .. } | MirInstr::CallParam { .. } | MirInstr::Call { .. } => {
             if let Some(var) = instruction.consumed_receiver_slot(addresses) {
-                state.active.remove(&var);
+                state.end(var);
             }
         }
         _ => {}
@@ -123,63 +66,6 @@ pub(super) fn loan_generation_dests(f: &MirFunction) -> BTreeMap<u32, Option<Mir
         }
     });
     dests
-}
-
-/// Two interior paths overlap when one is a prefix of the other.
-pub(super) fn origin_paths_overlap(
-    left: &[mojito_types::origin::OriginSeg],
-    right: &[mojito_types::origin::OriginSeg],
-) -> bool {
-    left.iter().zip(right.iter()).all(|(a, b)| a == b)
-}
-
-/// A store's concrete field prefix covers a loan domain when it is a prefix
-/// of the domain path (`t.a = ...` covers `[a]` and everything below it).
-/// Non-field projections stay conservative (no release).
-pub(super) fn projection_covers_domain(
-    proj: &[Proj],
-    domain: &[mojito_types::origin::OriginSeg],
-) -> bool {
-    proj.len() <= domain.len()
-        && proj.iter().zip(domain.iter()).all(|(step, segment)| {
-            matches!(
-                (step, segment),
-                (Proj::Field(field), mojito_types::origin::OriginSeg::Field(name)) if field == name
-            )
-        })
-}
-
-pub(super) fn reaching_loans<'a>(
-    state: &LoanGenerationState,
-    generations: &'a BTreeMap<u32, Vec<Loan>>,
-    reference: VarId,
-) -> Vec<&'a Loan> {
-    state
-        .active
-        .get(&reference)
-        .into_iter()
-        .flatten()
-        .filter_map(|generation| generations.get(generation))
-        .flatten()
-        .collect()
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum LoanAccess {
-    Read,
-    /// A write that leaves the storage holding a value: a store, a `mut`
-    /// argument, an in-place initialization.
-    Write,
-    /// An access that ends the value in its storage and leaves it
-    /// uninitialized: a move out, a consuming (`var`/`deinit`) argument, a
-    /// destruction.
-    End,
-    /// A retained call place whose callee convention the MIR does not
-    /// record (a trait-dispatched or unresolved method, a keyword slot, an
-    /// untyped indirect callee). A place reached through a reference is not
-    /// a write through it: the checker bound that reference to the
-    /// parameter, so an immutable one reaches only a reading slot.
-    Unclassified,
 }
 
 /// Persistent local-loan checking. Reference variables participate in ordinary
@@ -227,19 +113,7 @@ pub(super) fn analyze_loans(
         } = instr
         {
             references.insert(*reference);
-            generations.insert(
-                marker.0,
-                established
-                    .iter()
-                    .map(|loan| Loan {
-                        place: loan.place.clone(),
-                        mutable: loan.mutable,
-                        interior: loan.interior.clone(),
-                        shared: loan.shared,
-                        setup: loan.setup,
-                    })
-                    .collect(),
-            );
+            generations.insert(marker.0, established.iter().map(lent).collect());
         }
     });
     if generations.is_empty() {
@@ -294,32 +168,13 @@ pub(super) fn analyze_loans(
     walk_forward(&scan, LoanGenerationState::default(), &f.body, &mut check).map(|_| ())
 }
 
-pub(super) fn mir_places_overlap(left: &MirPlace, right: &MirPlace) -> bool {
-    left.root == right.root
-        && left.steps().zip(right.steps()).all(|(a, b)| {
-            matches!((a, b), (Proj::Field(x), Proj::Field(y)) if x == y)
-                || matches!((a, b), (Proj::Index(_), Proj::Index(_)))
-                || matches!(
-                    (a, b),
-                    (Proj::Index(_), Proj::ConstIndex(_)) | (Proj::ConstIndex(_), Proj::Index(_))
-                )
-                || matches!((a, b), (Proj::ConstIndex(x), Proj::ConstIndex(y)) if x == y)
-                || matches!((a, b), (Proj::Variant(x), Proj::Variant(y)) if x.may_equal(y))
-                || matches!(
-                    (a, b),
-                    (Proj::FieldAt(_), Proj::Field(_) | Proj::FieldAt(_))
-                        | (Proj::Field(_), Proj::FieldAt(_))
-                )
-        })
-}
-
 #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
 pub(super) fn loan_accesses(
     f: &MirFunction,
     instr: &MirInstr,
     callees: &CalleeRefParams<'_>,
     (addresses, callee_slots): (&OperandAddresses, &HashMap<u32, VarId>),
-) -> Vec<(MirPlace, LoanAccess, mojito_common::token::SourceSpan)> {
+) -> Vec<(LoanPlace, LoanAccess, mojito_common::token::SourceSpan)> {
     // A call reads the storage each by-address operand's `ref.make`
     // addresses, as upstream's checking reads the `!lit.ref` operand.
     let operands = addresses.operands(instr);
@@ -402,7 +257,7 @@ pub(super) fn loan_accesses(
         );
         accesses
     };
-    match instr {
+    let accesses = match instr {
         MirInstr::UseVar {
             var, dest, mode, ..
         } => vec![(
@@ -657,44 +512,11 @@ pub(super) fn loan_accesses(
             vec![(MirPlace::root(*var, None), LoanAccess::End, fallback)]
         }
         _ => Vec::new(),
-    }
-}
-
-pub(super) fn loan_error(
-    f: &MirFunction,
-    place: &MirPlace,
-    reference: VarId,
-    span: mojito_common::token::SourceSpan,
-) -> OwnershipError {
-    OwnershipError::LoanConflict {
-        place: place_display(&f.var_names[place.root as usize], &place_path(place)),
-        loan: f.var_names[reference as usize].clone(),
-        span,
-    }
-}
-
-/// The access a retained place bound by `convention` performs: a write
-/// through a `mut` or result slot, an end through an owned one, a read
-/// through a borrowed one.
-pub(super) const fn convention_access(
-    convention: Option<mojito_ast::ast::ArgConvention>,
-) -> LoanAccess {
-    use mojito_ast::ast::ArgConvention;
-    match convention {
-        Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out) => LoanAccess::Write,
-        Some(ArgConvention::Var | ArgConvention::Deinit) => LoanAccess::End,
-        _ => LoanAccess::Read,
-    }
-}
-
-/// The access a retained place at a slot the declaration says `writes`
-/// (`FunctionDeclaration::writes`) performs; a slot the declaration does not list is unclassified.
-pub(super) const fn writes_access(writes: Option<bool>) -> LoanAccess {
-    match writes {
-        Some(false) => LoanAccess::Read,
-        Some(true) => LoanAccess::Write,
-        None => LoanAccess::Unclassified,
-    }
+    };
+    accesses
+        .into_iter()
+        .map(|(place, access, span)| (LoanPlace::of(&place), access, span))
+        .collect()
 }
 
 /// Check one instruction against the loans of the references `active` live
@@ -714,6 +536,14 @@ fn check_loans_at(
     active: &[VarId],
     instr: &MirInstr,
 ) -> Result<(), OwnershipError> {
+    let conflict = |place: &LoanPlace, reference: VarId, span| {
+        loan_conflict(
+            &f.var_names[place.root as usize],
+            &f.var_names[reference as usize],
+            place,
+            span,
+        )
+    };
     if let MirInstr::EstablishLoans {
         reference,
         loans: established,
@@ -721,94 +551,40 @@ fn check_loans_at(
         ..
     } = instr
     {
-        let span = || span_for_reg(f, *marker);
         for loan in established {
-            for other in active.iter().filter(|id| **id != *reference) {
-                let reaching = reaching_loans(state, generations, *other);
-                if loan.place.through == Some(*other) {
-                    // A reborrow derives its permission from this live
-                    // reference instead of competing with it. Mutable
-                    // capability still cannot be recovered from a shared
-                    // source reference.
-                    if loan.mutable && reaching.iter().any(|source| !source.mutable) {
-                        return Err(loan_error(f, &loan.place, *other, span()));
-                    }
-                }
+            let loan = lent(loan);
+            if let Some(other) = reborrow_conflict(state, generations, active, *reference, &loan) {
+                return Err(conflict(&loan.place, other, span_for_reg(f, *marker)));
             }
         }
         return Ok(());
     }
+    let mutable_reference = |reference: VarId| {
+        f.binds_reference(reference) && f.var_tys.get(&reference).is_some_and(mutable_reference_ty)
+    };
     for (place, access, span) in loan_accesses(f, instr, callees, (addresses, callee_slots)) {
-        // An access through a shared pointer alias (a stable-pointer
-        // dereference substitutes the owner place) never competes with
-        // another shared alias of the same storage.
-        let through_shared = place.through.is_some_and(|through| {
-            let loans = reaching_loans(state, generations, through);
-            !loans.is_empty() && loans.iter().all(|loan| loan.shared)
-        });
-        for reference in active {
-            let reference_loans = reaching_loans(state, generations, *reference);
-            if reference_loans.is_empty() {
-                continue;
-            }
-            // A capture access reached through a reference reborrowing this
-            // one's own storage (an element reference into a list of
-            // closures) holds this reference's permission, as an access
-            // through it does. A projection of the reborrowing reference
-            // itself reaches what that reference's own loans name, not what
-            // this one holds, so it is checked by overlap.
-            let reborrowed = place.through.and_then(|through| {
-                let loans = reaching_loans(state, generations, through);
-                (through != *reference
-                    && place.root != through
-                    && !loans.is_empty()
-                    && loans.iter().all(|loan| loan.place.root == *reference))
-                .then_some(loans)
-            });
-            if place.through == Some(*reference) || reborrowed.is_some() {
-                // A mutable reference's immutable setup loans only keep its
-                // accessor's receiver alive (`p[]` keeps `p`): they lend no
-                // permission, so they do not make a write through it a
-                // conflict.
-                let mutable = f.binds_reference(*reference)
-                    && matches!(
-                        f.var_tys.get(reference).map(mojito_types::types::Ty::kind),
-                        Some(mojito_types::types::TyKind::Ref(
-                            mojito_types::origin::RefTy {
-                                mutability: mojito_types::origin::Mutability::Mutable,
-                                ..
-                            }
-                        ))
-                    );
-                if matches!(access, LoanAccess::Write | LoanAccess::End)
-                    && reference_loans
-                        .iter()
-                        .chain(reborrowed.iter().flatten())
-                        .any(|loan| !(loan.mutable || mutable && loan.setup))
-                {
-                    return Err(loan_error(f, &place, *reference, span));
-                }
-                continue;
-            }
-            if access == LoanAccess::End
-                && reference_loans.iter().any(|loan| {
-                    loan.interior.is_none()
-                        && mir_places_overlap(&place, &loan.place)
-                        && if loan.setup {
-                            // A setup loan grants no access, but a shared one
-                            // keeps its storage live (a value whose type alone
-                            // names it), so its owner's value cannot end.
-                            loan.shared && place.through.is_none()
-                        } else {
-                            !(loan.shared && through_shared)
-                        }
-                })
-            {
-                return Err(loan_error(f, &place, *reference, span));
-            }
+        if let Some(reference) = access_conflict(
+            state,
+            generations,
+            active,
+            (&place, access),
+            mutable_reference,
+        ) {
+            return Err(conflict(&place, reference, span));
         }
     }
     Ok(())
+}
+
+/// The loan of the lattice MIR's `loan` is.
+fn lent(loan: &mojito_mir::mir::MirLoan) -> Loan {
+    Loan {
+        place: LoanPlace::of(&loan.place),
+        mutable: loan.mutable,
+        lends: Lends::of(loan.interior.as_ref()),
+        shared: loan.shared,
+        setup: loan.setup,
+    }
 }
 
 /// The backward liveness of reference variables the loan check reads; an
@@ -875,41 +651,4 @@ impl ForwardScan for LoanScan<'_> {
     fn enters(&self, _instr: &MirInstr) -> bool {
         true
     }
-}
-
-/// The access a call of the method `declaration` performs through the
-/// place its receiver operand, of type `receiver`, addresses: a write
-/// through a `mut`, `var`, or `deinit` receiver, or a `ref` one the
-/// operand lends mutably, as upstream reads a `ref self`'s access off the
-/// `!lit.ref` it passes; a read through any other.
-fn receiver_access(
-    declaration: &MirFunctionDeclaration,
-    receiver: Option<&mojito_types::types::Ty>,
-) -> LoanAccess {
-    use mojito_ast::ast::ArgConvention;
-    let writes = match declaration.receiver_convention {
-        Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit) => true,
-        Some(ArgConvention::Ref) => receiver
-            .and_then(mojito_mir::mir::addressed_receiver)
-            .is_some_and(|reference| {
-                reference.mutability == mojito_types::origin::Mutability::Mutable
-            }),
-        _ => false,
-    };
-    if writes {
-        LoanAccess::Write
-    } else {
-        LoanAccess::Read
-    }
-}
-
-/// Whether `ty`, through any references, is a closure's storage struct.
-fn is_closure_storage(ty: &mojito_types::types::Ty) -> bool {
-    let mut ty = ty;
-    while let mojito_types::types::TyKind::Ref(reference) = ty.kind() {
-        ty = &reference.referent;
-    }
-    ty.kind()
-        .as_non_simd_struct()
-        .is_some_and(|(name, _)| mojito_symbol::symbol::is_closure_storage_name(name))
 }

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3373**.
+Next free ID: **R3375**.
 
 ## Ordered Work
 
@@ -1246,24 +1246,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3271 The check of loans of places walks MIR**
-
-  Slice W3.8 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `loans.rs` (`crates/mojito-analysis/src/analysis`): reaching loans,
-    overlap, and access checks.
-  - Port the backward walk (`walk_backward`, `BackwardScan`,
-    `BackwardRecorder`) into
-    `crates/mojito-dialect/src/transforms/check_lifetimes/region_walk.rs`
-    beside the forward one W3.7 landed; `ReferenceLiveness` is its first
-    user.
-  - Run it behind the same switch as W3.7's check of moves
-    (`Compiler::with_ownership_on_dialects`), composed in
-    `analysis::check_ownership_program_with`.
-  - Done when the `assets/ownership_error` fixtures it owns report the same
-    words at the same locations.
-  - Depends on R3270 (W3.7).
-  - Model: Fable, Planned.
-
 - [ ] **R3272 The checks of loans in registers and of interior origins walk
   MIR**
 
@@ -1279,6 +1261,9 @@ track.
     `list_element_view_used_after_list_moved` report "use of uninitialized
     value" from the interior check's `root_moved` path, so they are this
     slice's, not W3.7's.
+  - `register_loans.rs`' generation transfers already read the shared
+    lattice (`mojito_mir::mir::loan_lattice`). Only its readers and walks
+    need a dialect copy.
   - Done when every `assets/ownership_error` fixture reports the same words
     at the same locations and every `assets/ownership_ok` one passes.
   - Depends on R3271 (W3.8).
@@ -1293,6 +1278,11 @@ track.
     upstream's `DestructorInsertion`.
   - The harness lists by name each case that needs a store, receiver, or
     copy rewrite. R3274 (W3.11) empties the list.
+  - The dialects' backward walk (`check_lifetimes/region_walk.rs`) carries
+    only what the check of loans reads. `DropLiveness` adds its hooks
+    there: a terminator's own reads, a part's entry, a loop's entry, a
+    region op's defines and uses, a region's arguments, and the per-block
+    `BlockLiveness` record.
   - Done when every `tests/mir_passes/elaborate-drops` case not on that list
     matches through the dialects.
   - Depends on R3270 (W3.7).
@@ -2286,9 +2276,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     made immutable after its check (`make_reference_immutable`,
     `checker/patterns.rs`); the `ref self` `List.__getitem__` on
     `$match<id>.l` then counts as a write through it, since
-    `loan_accesses`' `access_for_convention` (`analysis/loans.rs`) treats
-    every `ref` receiver as a write, and `check_loans_at` rejects a write
-    through an immutable reference.
+    `mir::loan_lattice::convention_access` treats every `ref` receiver as
+    a write, and `access_conflict` rejects a write through an immutable
+    reference. Both copies of the loan check (`analysis/loans.rs` and the
+    dialects' `check_lifetimes/loans.rs`) read that rule.
   - The anchor's loan itself excludes nothing since R1082, so this
     through-reference rule is the whole rejection.
   - With a `ref` binding in any case the anchor stays mutable and the same
@@ -3051,6 +3042,29 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Found while landing R2918 (2026-12-07).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3373 A move of an owner a live reference still reads reports a
+  loan conflict where the pin reports a use of the uninitialized owner**
+
+  The check of loans of places rejects the end of a value a live
+  whole-place loan keeps alive as "access to 'x' conflicts with live
+  reference 'r'". Upstream has no loan check: `CheckLifetimes` keeps a live
+  reference's origin alive, and reports the later use through it as a use
+  of the uninitialized owner.
+  - Fixture: `assets/ownership_error/capturing_lambda_display_moved_capture.mojo`.
+    Mojito says `access to 'label' conflicts with live reference
+    'measure'`. The pin says `use of uninitialized value 'label'`
+    (`conformance/assets-mojo-errors.tsv`, the rejection agrees).
+  - Probe: the program of
+    `tests/vm_test.rs::moving_an_iterable_while_its_generic_iterator_lives_rejects`,
+    which reports `access to 'items' conflicts with live reference 'it'`
+    at the move of `items`.
+  - Lever: the scan of moves (`check_lifetimes/moves.rs`) reads, at each
+    read of a reference, the owner places its whole-place loans name, as
+    upstream's origin liveness does. The end-of-value branch of
+    `access_conflict` (`mir::loan_lattice`) then goes.
+  - Depends on R3275 (one copy of the check).
+  - Model: Fable, Planned.
 
 ### Catch Up To Current Mojo: Calls, Overloads, Conversions, And Traits
 
@@ -15068,6 +15082,23 @@ follow-ups the landed producer stages filed come last.
   - Found while landing R3317 (2026-12-18).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3374 The check of loans reads `mojito.loans_establish` markers
+  where upstream derives a reference's loans from its origin**
+
+  Upstream holds no op for a loan: `CheckLifetimes` derives what a
+  reference keeps alive from the origin its `!lit.ref` type names. MIR
+  lowering emits a `loans.establish` marker per reference generation,
+  which the parametric import carries as `mojito.loans_establish`
+  (`crates/mojito-dialect/src/mojito/loan.rs`), and both copies of the
+  loan check read it.
+  - The write-through-an-immutable-reference branch of `access_conflict`
+    (`mir::loan_lattice`) is upstream's checker error `cannot write
+    through an immutable reference`, where R1240 sits.
+  - Drop elaboration and the checks of loans in registers and of interior
+    origins read the same markers.
+  - Depends on R3373 (the end-of-value branch goes first).
+  - Model: Fable, Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*
 

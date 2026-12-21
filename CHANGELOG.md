@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The check of loans of places has a port to the dialects too: its
+  backward walk of which references stay live, and its forward scan of
+  each access against the loans reaching it, with MIR's words at MIR's
+  spans. Both copies share the rules (`mojito_mir::mir::loan_lattice`).
+  `MOJITO_OWNERSHIP_DIALECTS=1` runs it after the check of moves; the
+  interior-origin check and loans held in registers still run on MIR
+  (R3271).
 - The check of initialization and moves has a port to the dialects,
   upstream's `CheckLifetimes` over the `kgen.generator` module the
   parametric import makes: its forward region walk, and its scan of each

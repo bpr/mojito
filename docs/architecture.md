@@ -6218,7 +6218,7 @@ each call's retained argument places against the callee's declaration at
 the parameter each operand binds, the slot of its position in the callee's
 layout, as upstream reads an operand's convention off the callee's type; a
 call carries no convention list of its own
-(a program-wide `CalleeRefParams` table): a place retained at a slot whose
+(a program-wide `CalleeRefParams` table, `mir::loan_lattice`): a place retained at a slot whose
 argument writes (`FunctionDeclaration::writes`) — a `mut`, `var`, or
 `deinit` parameter, or a `ref` whose declared `!lit.ref` type is statically
 mutable — is an exclusive write, while a place lent to
@@ -7207,36 +7207,59 @@ is iterated to a fixpoint, a compile-time `break` and `continue` are the
 loop's exits, and the elaborator's copies carry the destroys the analysis
 placed in the body.
 
-### The check of moves on the dialects
+### The check of moves and loans on the dialects
 
-The move/init half of the lifetime scan has a port to the dialects,
-`dialect::transforms::check_lifetimes` (`crates/mojito-dialect`), upstream's
-`LowerLIT/CheckLifetimes.cpp`. It reads the `kgen.generator` module
-`import_parametric_program` makes of the program before drop elaboration:
+The move/init half of the lifetime scan and the check of loans of places
+have a port to the dialects, `dialect::transforms::check_lifetimes`
+(`crates/mojito-dialect`), upstream's `LowerLIT/CheckLifetimes.cpp`. It
+reads the `kgen.generator` module `import_parametric_program` makes of the
+program before drop elaboration:
 
 - `check_lifetimes/region_walk.rs` is the forward walk (`walk_forward`,
   `ForwardScan`, `ForwardObserver`) over `hlcf.if`, `hlcf.loop`,
-  `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, and `lit.try`. A
-  frame is keyed by the region op a terminator's `parent_node` names, and a
-  `lit.try_raise`'s by its `matching_try`.
+  `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, and `lit.try`, and
+  the backward walk (`walk_backward`, `BackwardScan`, `BackwardRecorder`),
+  `DestructorInsertion`'s shape over the same regions. A frame is keyed by
+  the region op a terminator's `parent_node` names, and a
+  `lit.try_raise`'s by its `matching_try`. The backward walk carries only
+  what the loan check reads; drop elaboration's liveness hooks come with
+  its port (R3273).
 - `check_lifetimes/facts.rs` reads each op once into the places it reads,
   writes, moves, and defines, its place a key path read straight off its
   `lit.ref.struct.ger` and `mojito.ref_project` steps, and each span off the
-  value MIR reports at.
+  value MIR reports at. Its slot table (`Slots`) and place reader (`Body`)
+  serve the loan check too.
 - `check_lifetimes/moves.rs` is the scan and its checks, and the
   module-scope refill check of `__toplevel__`, with MIR's words at MIR's
   spans.
+- `check_lifetimes/loans.rs` is the loan check: `LoanFacts` reads each op's
+  loan accesses, the generation a `mojito.loans_establish` installs, and
+  the slots it uses and defines; `ReferenceLiveness` walks backward and
+  `LoanScan` forward, both applying only the ops outside every `lit.try`.
+  A marker is keyed by its result's register, so the two copies' states
+  agree. Its fold adaptor answers a package callee, which the parametric
+  import holds no function op for, by the program's declaration
+  (`FoldAdaptor::with_declared_callees`), as MIR's `bound_call` reads a
+  call's parameters, so an operand passing a `!lit.ref` by value is no
+  address.
 
-The lattice the two copies share (`Own`, `Key`, `Node`, `place_path`,
-`place_display`) is `mojito_mir::mir::move_lattice`.
+The rules the two copies share are in `mojito-mir`: the move lattice
+(`Own`, `Key`, `Node`, `place_path`, `place_display`) is
+`mojito_mir::mir::move_lattice`, and the loan lattice (`LoanAccess`,
+`CalleeRefParams`, `LoanPlace`, `Loan`, `Lends`, `LoanGenerationState`,
+`reborrow_conflict`, `access_conflict`, `loan_conflict`) is
+`mojito_mir::mir::loan_lattice`. Only the op readers and the walks exist
+twice.
 
 `Compiler::with_ownership_on_dialects(true)`, or
 `MOJITO_OWNERSHIP_DIALECTS=1`, runs it; it is off by default. With it on,
-`check_ownership_program_with` runs, per function in program order, the
-dialects' check of moves, then MIR's scan with its interior check alone
-(`analyze_interior`), then the loan check. The interior half joins the
-dialects' scan with the loan check (R3271, R3272), and the import moves
-above ownership with the switch gone (R3275).
+`check_ownership_program_with` takes `DialectChecks { moves, loans }` and
+runs, per function in program order, the dialects' check of moves, then
+MIR's scan with its interior check alone (`analyze_interior`), then the
+dialects' check of loans, which reads the callee table the function's
+program builds (`CalleeRefParams::of`). The interior half joins the
+dialects' scan (R3272), and the import moves above ownership with the
+switch gone (R3275).
 
 ### Persistent local loans
 
@@ -7265,6 +7288,12 @@ Statically resolvable aliases use the frozen place, while cross-call aliases
 use explicit reference operations.
 `MirPlace::through` records which reference authorized an access. The VM erases
 both loan and interior-generation metadata after checking.
+
+Upstream has no persistent-loan check: a live reference keeps its origin
+alive inside `CheckLifetimes`, which reports a later use through it as a use
+of the uninitialized owner, so this check's conflict words differ from the
+pin's (R3373), and its markers stand in for the origins upstream reads
+(R3374).
 
 Reference variables participate in backward CFG liveness. A loan is active from
 its binding through its last use, including joins and loop back-edges. While a

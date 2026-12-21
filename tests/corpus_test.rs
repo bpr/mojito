@@ -38,7 +38,7 @@
 //!   production compile through ownership analysis; every error fixture must
 //!   pin its message with `# expect:`.
 //! - `ownership_dialects::<name>` — every ownership fixture compiled with
-//!   its initialization and moves checked on the dialects
+//!   its initialization, moves, and loans of places checked on the dialects
 //!   (`Compiler::with_ownership_on_dialects`) gives the same verdict, word
 //!   for word and span for span, as MIR's check.
 //!
@@ -757,8 +757,8 @@ fn ownership_trials(trials: &mut Vec<Trial>) {
             own(&path).map_err(|error| fail(format!("expected no ownership error, got {error:?}")))
         }));
     }
-    // Every ownership fixture gets the same verdict with its moves checked
-    // on the dialects as on MIR.
+    // Every ownership fixture gets the same verdict with its moves and
+    // loans of places checked on the dialects as on MIR.
     let fixtures = labeled_fixtures("ownership_error")
         .into_iter()
         .chain(labeled_fixtures("ownership_ok"));

@@ -1311,10 +1311,11 @@ fn exported(
     })
 }
 
-/// Check `mir`'s ownership with each function's initialization and moves
-/// checked on the dialects, over the module the parametric import makes
-/// of it ([`crate::dialect::transforms::check_lifetimes`]), and its
-/// interior origins and loans on MIR.
+/// Check `mir`'s ownership with each function's initialization, moves,
+/// and loans of places checked on the dialects, over the module the
+/// parametric import makes of it
+/// ([`crate::dialect::transforms::check_lifetimes`]), and its interior
+/// origins on MIR.
 fn check_ownership_on_dialects(mir: &crate::mir::MirProgram) -> Result<(), CompilerError> {
     use crate::dialect::kgen::ops::Signature;
     use crate::dialect::transforms::check_lifetimes::LifetimeCheck;
@@ -1322,7 +1323,7 @@ fn check_ownership_on_dialects(mir: &crate::mir::MirProgram) -> Result<(), Compi
     let ctx = &mut crate::dialect::pliron::context::Context::new();
     let refused = |ctx: &crate::dialect::pliron::context::Context,
                    error: crate::dialect::pliron::result::Error| {
-        format!("the check of moves refused: {}", error.disp(ctx))
+        format!("the check of lifetimes refused: {}", error.disp(ctx))
     };
     crate::dialect::register(ctx)
         .map_err(|error| CompilerError::Verify(vec![refused(ctx, error)]))?;
@@ -1336,18 +1337,31 @@ fn check_ownership_on_dialects(mir: &crate::mir::MirProgram) -> Result<(), Compi
         .into_iter()
         .filter_map(|function| Some((Signature::of(ctx, function).ok()?.symbol, function)))
         .collect();
+    let generator = |name: &str| {
+        generators.get(name).copied().ok_or_else(|| {
+            OwnershipError::InvalidInput(format!(
+                "the check of lifetimes found no generator for `{name}`"
+            ))
+        })
+    };
     let check = LifetimeCheck::new(&mir.declarations);
     let mut moves = |name: &str| -> Result<(), OwnershipError> {
-        let Some(&function) = generators.get(name) else {
-            return Err(OwnershipError::InvalidInput(format!(
-                "the check of moves found no generator for `{name}`"
-            )));
-        };
         check
-            .check_function(ctx, function)
+            .check_function(ctx, generator(name)?)
             .unwrap_or_else(|error| Err(OwnershipError::InvalidInput(refused(ctx, error))))
     };
-    crate::analysis::check_ownership_program_with(mir, Some(&mut moves))
+    let mut loans = |name: &str,
+                     callees: &crate::mir::loan_lattice::CalleeRefParams<'_>|
+     -> Result<(), OwnershipError> {
+        check
+            .check_loans(ctx, generator(name)?, callees)
+            .unwrap_or_else(|error| Err(OwnershipError::InvalidInput(refused(ctx, error))))
+    };
+    let dialects = crate::analysis::DialectChecks {
+        moves: &mut moves,
+        loans: &mut loans,
+    };
+    crate::analysis::check_ownership_program_with(mir, Some(dialects))
         .map_err(CompilerError::Ownership)
 }
 
