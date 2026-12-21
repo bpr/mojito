@@ -36,9 +36,10 @@ keeping its slots and gets, from the dialects' copy of destructor
 insertion
 (`dialect::transforms::check_lifetimes::LifetimeCheck::insert_destructors`),
 the drops at its stores, its deaths, and its partly built receiver's
-drops; the module initializer gets the drops at its stores alone. Each is
-exported and goes through the steps after them on MIR
-(`analysis::finish_drop_elaboration`, or
+drops, then copy elision
+(`LifetimeCheck::optimize_copy_destroys`); the module initializer gets
+the drops at its stores alone. Each is exported and goes through the
+steps after them on MIR (`analysis::finish_after_copy_elision`, or
 `analysis::finish_module_initializer_drops` for the module initializer);
 the printed `functions:` section must be the same `<case>.expected`.
 The import needs each callee declared, each register a body counts

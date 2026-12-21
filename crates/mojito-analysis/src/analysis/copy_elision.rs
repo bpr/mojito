@@ -19,7 +19,7 @@
 //! copy and the source still dies, as at the pin.
 //!
 //! A copy an owned parameter or owned receiver takes is bound in place to
-//! its call-result slot ([`CALL_RESULT_SLOT`]), whose forwarding use, or
+//! its call-result slot ([`mojito_mir::mir::CALL_RESULT_SLOT`]), whose forwarding use, or
 //! for a memory-only `deinit` receiver the `ref.make` the call consumes,
 //! sits at the call's setup, after the later operands. When its source dies there
 //! and nothing from the source's death to the call can raise or names the
@@ -29,7 +29,7 @@
 //! move, as at the pin.
 //!
 //! A copy a read parameter, read receiver, or read operator operand takes
-//! is bound to its call-result slot ([`CALL_RESULT_SLOT`]), which the call
+//! is bound to its call-result slot ([`mojito_mir::mir::CALL_RESULT_SLOT`]), which the call
 //! reads once. When its source dies there and nothing evaluated between the binding and the
 //! call can raise, the source is lent instead: the construction, the
 //! binding, and the source's death go, the call reads the source where it
@@ -60,10 +60,11 @@ use super::scan::{for_each_instr_deep, var_def, var_uses, vars_moved};
 use mojito_ast::ast::ArgConvention;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::MirOp;
+use mojito_mir::mir::destructor_rules::{copy_elidable, is_call_result_slot, is_copy_initializer};
 use mojito_mir::mir::verify::instruction_operand_regs;
 use mojito_mir::mir::{
-    CALL_RESULT_SLOT, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, OperandAddresses,
-    Reg, RegisterEnds, UseMode, instruction_regions, instruction_regions_mut, operand_addresses,
+    MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, OperandAddresses, Reg,
+    RegisterEnds, UseMode, instruction_regions, instruction_regions_mut, operand_addresses,
     terminator_regs,
 };
 use mojito_types::types::Ty;
@@ -121,15 +122,10 @@ struct Elision<'a> {
 }
 
 impl Elision<'_> {
-    /// Whether a copy of type `ty` may become its dying source's move: not
-    /// when the copy runs no initializer for upstream's lifetime check to
-    /// fold with the source's destruction, which then runs as its own
-    /// (`a < b < c` destroys `b` and its copy). A copy whose source's
-    /// destruction runs no code either may go, as nothing observes it.
+    /// Whether a copy of type `ty` may become its dying source's move
+    /// ([`copy_elidable`]).
     fn elidable(&self, ty: Option<&Ty>) -> bool {
-        !ty.is_some_and(|ty| {
-            self.declarations.copy_runs_no_code(ty) && !self.declarations.drop_runs_no_code(ty)
-        })
+        copy_elidable(ty, self.declarations)
     }
 }
 
@@ -353,11 +349,7 @@ fn copy_construction(instruction: &MirInstr) -> Option<(&Reg, &Reg)> {
             let [operand] = args.as_slice() else {
                 return None;
             };
-            matches!(
-                mojito_symbol::symbol::lifecycle_constructor(&func.0),
-                Some((_, "__copyinit__"))
-            )
-            .then_some((dest, operand))
+            is_copy_initializer(&func.0).then_some((dest, operand))
         }
         MirInstr::CopyValue { dest, value, .. } => Some((dest, value)),
         _ => None,
@@ -378,7 +370,7 @@ fn forwarding_use(instrs: &[MirOp], source: DyingCopy, elision: &Elision) -> Opt
     if !elision
         .var_names
         .get(slot as usize)
-        .is_some_and(|name| name.starts_with(CALL_RESULT_SLOT))
+        .is_some_and(|name| is_call_result_slot(name))
     {
         return None;
     }
@@ -472,7 +464,7 @@ fn lending_use(
     let read_temporary = elision
         .var_names
         .get(slot as usize)
-        .is_some_and(|name| name.starts_with(CALL_RESULT_SLOT));
+        .is_some_and(|name| is_call_result_slot(name));
     if src != dest || !read_temporary {
         return None;
     }

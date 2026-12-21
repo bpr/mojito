@@ -383,7 +383,11 @@ impl Stores<'_> {
 }
 
 /// The type the slot `slot` of `body` holds.
-pub(super) fn slot_type(ctx: &Context, body: &Body<'_>, slot: VarId) -> Result<Option<Ty>> {
+pub(in super::super) fn slot_type(
+    ctx: &Context,
+    body: &Body<'_>,
+    slot: VarId,
+) -> Result<Option<Ty>> {
     let value = body
         .slots
         .values

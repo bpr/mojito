@@ -1,0 +1,26 @@
+  functions: [
+      fn {
+        name: forwards,
+        registers: 8,
+        vars: 2,
+        var_names: [a, "$call_result_tmp_r5"],
+        params: 0,
+        var_types: [var_type { var: $v0, type: struct_type { name: M, arguments: [] } }, var_type { var: $v1, type: struct_type { name: M, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: M, arguments: [] } }, reg_type { reg: %r6, type: struct_type { name: M, arguments: [] } }, reg_type { reg: %r7, type: None }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 420, end: 421, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 420, end: 421, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 420, end: 421, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 418, end: 422, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 432, end: 441, origin: present($v1) }) }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 423, end: 442, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int_literal(1), loc: loc { file: file0, start: 420, end: 421 } },
+              literal.materialize { dest: %r1, value: %r0, target: kgen_simd { dtype: int, width: 1 }, loc: loc { file: file0, start: 420, end: 421 } },
+              struct.create { dest: %r2, fields: [%r1], loc: loc { file: file0, start: 420, end: 421 } },
+              call { dest: %r3, func: "M.__init__", raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 418, end: 422 } },
+              var.store { var: $v0, src: %r3, binding_type: present(struct_type { name: M, arguments: [] }), in_place: true, loc: loc { file: file0, start: 418, end: 422 } },
+              var.use { dest: %r6, var: $v0, mode: forward, loc: loc { file: file0, start: 432, end: 441 } },
+              call { dest: %r7, func: take, raises: absent, args: [%r6], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 423, end: 442 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]

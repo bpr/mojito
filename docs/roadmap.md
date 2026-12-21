@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3381**.
+Next free ID: **R3382**.
 
 ## Ordered Work
 
@@ -1246,46 +1246,26 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3379 Copy elision rewrites MIR**
-
-  Slice W3.11a of `docs/pliron-backend-pivot-plan.md`.
-  - Copy elision is upstream's `optimizeCopyDestroys`, a step of
-    `CheckLifetimes` after the destructor insertion, and runs on MIR only
-    (`elide_dying_copies`, `crates/mojito-analysis/src/analysis/copy_elision.rs`).
-  - Port it as `LifetimeCheck::optimize_copy_destroys`, run after
-    `insert_destructors` on its output, as MIR's runs after the receiver
-    drops.
-  - It is a peephole over MIR's instruction positions. Read a block's ops
-    that stand for MIR instructions, skipping place steps and
-    `lit.var_decl`, as `destructors/stores.rs` does.
-  - Keep the fold of a `lit.ref_load` through a fresh `mojito.ref_make`
-    into a place load where no elision follows: R3274's census found 674
-    such folds against 26 elisions.
-  - A lend rewrites the load's `#mojito.span` origin and renames the lent
-    slot's `mojito.destroy`s.
-  - Probe: the 56 fixtures of `target/probes/r3274/sites-fixtures.txt`
-    hold every elision kind; extend the oracle
-    (`target/probes/r3274/oracle.patch`) with elision on both sides.
-  - Name the dialect copy in R1446 and R1144, which cite
-    `analysis/copy_elision.rs`.
-  - Done when the `dialect_drops` trials match with elision on the
-    dialects and the oracle is byte-identical over std and the 393
-    programs.
-  - Depends on R3274 (W3.11).
-  - Model: Fable, Not Planned.
-
 - [ ] **R3378 Drop elaboration's last steps still run on MIR**
 
   Slice W3.11b of `docs/pliron-backend-pivot-plan.md`.
-  - After copy elision, `analysis::finish_drop_elaboration` refines pack
-    drops, drops memory-only registers through storage, and names each
-    destructor and teardown, all on MIR.
+  - After copy elision, whose dialect port
+    (`LifetimeCheck::optimize_copy_destroys`) the trials run, MIR's tail
+    (`analysis::finish_after_copy_elision`) refines pack drops, drops
+    memory-only registers through storage, and names each destructor and
+    teardown, all on MIR.
   - Port them after the dialects' copy elision: `pack_drops.rs`,
     `destructor_calls.rs`, and `teardown_calls.rs`
     (`crates/mojito-mir/src/mir`), with `drops.rs`'s
     `drop_registers_through_storage`.
   - Only `register_region_values` among the goldens still spills a dying
     register (`$drop_r`), so check that step on the corpus oracle too.
+  - Extend R3379's oracle (`target/probes/r3379/`), which retires and
+    trims registers on both sides before destructor naming: MIR keeps the
+    number and stale span of a top register copy elision erased, and the
+    export does not, so naming numbers fresh registers differently
+    (`assets/ok/copy_construction_synthesized.mojo`'s `main`,
+    `assets/ok/try_outer_value_dies_on_raise_edge.mojo`'s `run`).
   - Done when the `dialect_drops` trials match with no drop elaboration
     step left on MIR but constructor naming and the lowering of copies and
     moves (R3380).
@@ -1819,8 +1799,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   prints `del 2` alone.
   - Copy elision already turns the copy into `t2`'s move.
   - No rule deletes a move into a slot that is destroyed before any read.
-    `delete_dead_copies` (`analysis/copy_elision.rs`) deletes only a copy
-    whose one use is the `drop.reg` right after it.
+    `delete_dead_copies` (`analysis/copy_elision.rs`, and its dialect
+    copy in `check_lifetimes/copy_destroys.rs`) deletes only a copy whose
+    one use is the `drop.reg` right after it.
   - The fix is that rule's slot form: a `var.store` of a moved value whose
     slot's next use is its drop becomes the source's own drop.
   - Found while triaging R473 (2026-10-26).
@@ -8658,8 +8639,9 @@ Track: `divergences`.
   `guard 1`.
   - The subject is bound to a hidden `$match` reference to `t`, and the
     case's `var b` copies from `t` inside the `match` region's case body.
-  - `analysis/copy_elision.rs` turns a copy into a move only when the
-    source's `DropVar` follows the construction directly, and no scan
+  - `analysis/copy_elision.rs` (and its dialect copy,
+    `check_lifetimes/copy_destroys.rs`) turns a copy into a move only when
+    the source's `DropVar` follows the construction directly, and no scan
     reaches past a region op other than `try`; `t` dies after the `match`.
   - Over a temporary subject and a plain `var u = t`, the last-use copy
     already moves as at the pin
@@ -10550,6 +10532,30 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `comptime_collections`: each function should load once.
   - Depends on R3331.
   - Model: Opus, Not Planned.
+
+- [ ] **R3381 Copy elision runs after the whole destructor insertion,
+  where upstream decides it at each op before that op's deaths go in**
+
+  Upstream's `DestructorInserter::emitDestructors` calls
+  `optimizeCopyDestroys` at each op, against the values that die there,
+  before it emits their destructors (`CheckLifetimes.cpp:3901`). Mojito's
+  copies, MIR's `analysis/copy_elision.rs` and the dialects'
+  `check_lifetimes/copy_destroys.rs`, insert every death first and then
+  remove the ones an elision subsumes, as a peephole over the run of
+  deaths after each copy.
+  - Fold the dialects' copy into `destructors::splice`, where the deaths
+    after an op and the loaded deaths before the next are known, so a
+    copy's source death is never inserted.
+  - A lend's renaming of the call-result slot's deaths, which reaches
+    across the body, becomes the insertion placing the source's death
+    there.
+  - It cannot land while MIR's elision is the oracle the dialects' copy
+    must match byte for byte; once R3275 deletes MIR's analyses, the
+    insertion's output may change.
+  - Probe: the 56 fixtures of `target/probes/r3274/sites-fixtures.txt`,
+    which hold every elision kind, keep their output.
+  - Depends on R3275.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3304 `automatic-inline` refuses an always-inline callee in the
   caller's own cycle, which upstream inlines**

@@ -39,6 +39,7 @@ use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
 
+mod copy_destroys;
 mod destructors;
 mod facts;
 mod interior;
@@ -245,6 +246,50 @@ impl LifetimeCheck {
             destructors::receiver::plan(ctx, function, &body, &moves)?
         };
         destructors::receiver::apply(ctx, receiver)
+    }
+
+    /// Elide the copies of the generator `function` whose sources die
+    /// right at them, upstream's `optimizeCopyDestroys`
+    /// (`CheckLifetimes.cpp:4270`), over the body
+    /// [`Self::insert_destructors`] left ([`copy_destroys`]). A copy
+    /// becomes its source's move, its forwarding to an owned parameter, or
+    /// its loan to a read one, and a copy only its death reads goes with
+    /// it. Its calls' places are classified by `callees`. The module
+    /// initializer's values live to the program's end, so it has none.
+    ///
+    /// Upstream decides it at each op inside `emitDestructors`, before
+    /// that op's deaths go in; this runs after the whole insertion, as
+    /// MIR's does.
+    ///
+    /// # Errors
+    ///
+    /// A body whose slots, places, or types the readers do not read, or an
+    /// op the rewrite erases while one it keeps reads it.
+    pub fn optimize_copy_destroys(
+        &self,
+        ctx: &mut Context,
+        function: Ptr<Operation>,
+        callees: &CalleeRefParams<'_>,
+    ) -> Result<()> {
+        let constants = |_: &Context, _: Value| -> Option<Const> { None };
+        let adaptor =
+            FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
+        let reader = facts::Reader {
+            types: &self.types,
+            adaptor: &adaptor,
+        };
+        let plan = {
+            let ctx: &Context = ctx;
+            let slots = facts::Slots::of(ctx, function)?;
+            if slots.symbol == MODULE_INITIALIZER {
+                return Ok(());
+            }
+            let body = facts::Body::new(ctx, &slots, &reader);
+            let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
+            let loans = loans::LoanFacts::of(ctx, function, &reader, callees)?;
+            copy_destroys::plan(ctx, function, &body, &ends, &loans)?
+        };
+        copy_destroys::apply(ctx, function, plan)
     }
 
     /// Check the loans of places of the generator `function`, its calls'

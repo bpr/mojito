@@ -3099,7 +3099,8 @@ referent), the liveness scan (`scan.rs` `instruction_uses`, behind
 `var_uses` and drop elaboration's `effects`), the move check's
 subscript-set receiver (`moves.rs` `place_uses`), the interior check
 (`interior.rs` `interior_reference_uses`), copy elision
-(`copy_elision.rs` `retained_operand_places`), and unused-parameter
+(`copy_elision.rs` `retained_operand_places`, and its dialect copy's
+`Reading::call_places`), and unused-parameter
 removal (`unused_params.rs` `SelfCall::of`, `receiver_type`) read it; a
 free call's tracked-pointer result inherits the provenance of the operands
 whose types name its origin (`RegisterLoanStep`'s `origin_operands`,
@@ -7297,10 +7298,30 @@ program before drop elaboration:
   fixture and every fixture holding a store or receiver drop (W3.11).
   Nothing calls it in production until R3275 moves the import above
   ownership; the `elaborate-drops` goldens run it as
-  `<case>::dialect_drops` (`tests/mir_passes/README.md`), MIR running the
-  steps after it (`analysis::finish_drop_elaboration`, and
+  `<case>::dialect_drops` (`tests/mir_passes/README.md`), with copy
+  elision after it, MIR running the steps after both
+  (`analysis::finish_after_copy_elision`, and
   `analysis::finish_module_initializer_drops` for the module
   initializer).
+- `check_lifetimes/copy_destroys.rs` is copy elision, upstream's
+  `optimizeCopyDestroys`, MIR's `analysis/copy_elision.rs` its oracle
+  (`LifetimeCheck::optimize_copy_destroys`), over the body
+  `insert_destructors` left. It reads a block's ops that stand for MIR
+  instructions, skipping place steps, `lit.var_decl`s, and the
+  terminator, into a view of units, each with every fact the rewrite
+  asks (its operands, the slots it reads, defines, and moves, whether it
+  raises, the receiver it consumes, the places it retains), all read
+  before the first edit, as MIR reads its facts of the function once. It
+  then runs MIR's rewrite over the view, function for function, and makes
+  the edits last: a copy becomes a `lit.load_consume` of its source, a
+  `lit.ref_load` through a fresh `mojito.ref_make` reads the place, a
+  forwarded or lent access re-roots at the source, whose span a lend
+  makes the load's origin, and a lent slot's whole `mojito.destroy`s
+  become the source's. Its rules are `destructor_rules::{copy_elidable,
+  is_copy_initializer, is_call_result_slot}`, shared with MIR. Upstream
+  decides elision at each op inside `emitDestructors`, before that op's
+  deaths go in; both copies run it after the whole insertion instead
+  (R3381). The module initializer gets none.
 
 The rules the two copies share are in `mojito-mir`: the move lattice
 (`Own`, `Key`, `Node`, `place_path`, `place_display`) is
@@ -8266,7 +8287,9 @@ current Mojo:
   owned source `v` loaded directly, not through a handle, whose `DropVar`
   comes right after it (or after its binding) becomes `v`'s move
   (`analysis/copy_elision.rs`,
-  `elide_dying_copies`, run after `elaborate_drops`), as Mojo's lifetime
+  `elide_dying_copies`, run after `elaborate_drops`; its dialect copy is
+  `check_lifetimes/copy_destroys.rs`, `LifetimeCheck::optimize_copy_destroys`,
+  run after `insert_destructors`), as Mojo's lifetime
   checker turns a copy followed by the source's destruction into a move.
   The checker binds a temporary `copy=` source as a read temporary, so it
   gets a slot and dies there too. A copy construction an owned parameter

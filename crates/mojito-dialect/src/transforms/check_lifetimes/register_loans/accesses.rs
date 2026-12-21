@@ -86,8 +86,8 @@ impl StepReader<'_> {
         let body = self.body;
         let values = self.values;
         let mut accesses = OpAccesses {
-            moved: self.moved_slots(op)?,
-            def: self.defined_slot(op)?,
+            moved: self.body.moved_slots(op)?,
+            def: self.body.defined_slot(op)?,
             ..OpAccesses::default()
         };
         if let Some(establish) = Operation::get_op::<LoansEstablishOp>(op, ctx) {

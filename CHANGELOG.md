@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Copy elision, upstream's `optimizeCopyDestroys`, now has a port to the
+  dialects (`LifetimeCheck::optimize_copy_destroys`), run after the
+  destructor insertion: a copy whose source dies at it becomes the
+  source's move, its forwarding to an owned parameter, or its loan to a
+  read one, matching MIR's byte for byte over std and the corpus. The
+  `elaborate-drops` trials run it, and three new goldens pin the lend, the
+  forwarding, and the fold of a read through a fresh reference (R3379).
+  Upstream decides elision inside the insertion itself; that move is
+  filed as R3381.
 - Drop elaboration's deaths at the writes its walk does not follow and of
   a partly built `self` at a raise, upstream's indirect `checkDef` and
   per-field destruction of `self`, now run on the dialects inside

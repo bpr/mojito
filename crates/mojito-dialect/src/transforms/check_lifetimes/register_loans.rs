@@ -54,8 +54,7 @@ use crate::kgen::call::{
     CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, RaiseEdgeInterface,
 };
 use crate::kgen::pog::OptionalType;
-use crate::lit::ownership::MarkDestroyedOp;
-use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
+use crate::lit::var::{Access, RefLoadOp, RefStoreOp};
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of, spread_position};
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
@@ -63,7 +62,6 @@ use crate::mojito::scalar::OperatorCallOp;
 use crate::mojito::slot::{PayloadIntrinsic, RefMakeOp, StorageGetOp};
 use crate::mojito::variant::constructor;
 use crate::rewriter::{operands, region_blocks};
-use crate::transforms::callees::deinit_receiver;
 
 pub mod accesses;
 
@@ -511,7 +509,7 @@ impl StepReader<'_> {
                     .map(|root| (*value, set.whole(root)))
             })
             .collect();
-        let mut ended = self.moved_slots(op)?;
+        let mut ended = self.body.moved_slots(op)?;
         ended.extend(
             self.ends
                 .consumed(op)
@@ -539,7 +537,7 @@ impl StepReader<'_> {
             by_value: self.by_value(op, &step.operands)?,
             step,
             raises,
-            defines: self.defined_slot(op)?,
+            defines: self.body.defined_slot(op)?,
         })
     }
 
@@ -760,54 +758,6 @@ impl StepReader<'_> {
         }
         arguments_by_value(self.declarations, bound, contract, offset, loaded);
         Ok(())
-    }
-
-    /// The slots `op` ends by moving them, MIR's `vars_moved`: a slot's
-    /// move, a `deinit` parameter's or pack's end before the exit, a
-    /// `deinit`-receiver call's whole receiver, a whole slot marked
-    /// destroyed, and a move of a slot's whole value not reached through a
-    /// reference, through rebinds that name the same storage.
-    fn moved_slots(&self, op: Ptr<Operation>) -> Result<Vec<VarId>> {
-        let ctx = self.ctx;
-        let body = self.body;
-        let reference = || op.deref(ctx).get_operand(0);
-        if Operation::is_op::<LoadConsumeOp>(op, ctx) {
-            return Ok(match &Access::carried(ctx, op)[..] {
-                [Access::Use(attr)] if attr.mode.export().moves() => vec![body.slot(reference())?],
-                [Access::Place(attr)] if through(attr).is_none() => {
-                    let (root, path) = body.place_keys(reference())?;
-                    path.is_empty().then_some(root).into_iter().collect()
-                }
-                _ => Vec::new(),
-            });
-        }
-        if let Some(mark) = Operation::get_op::<MarkDestroyedOp>(op, ctx) {
-            let reference = mark.get_operand(ctx);
-            if mark.place(ctx).is_none() {
-                return Ok(vec![body.slot(reference)?]);
-            }
-            let (root, path) = body.place_keys(reference)?;
-            return Ok(path.is_empty().then_some(root).into_iter().collect());
-        }
-        if let Some(receiver) = deinit_receiver(ctx, op, self.declarations)
-            && let Some(place) = body.addressed(receiver)?
-            && place.path.is_empty()
-        {
-            return Ok(vec![place.root]);
-        }
-        Ok(Vec::new())
-    }
-
-    /// The slot `op` defines whole, MIR's `var_def`: a `lit.ref.store`
-    /// into a slot.
-    fn defined_slot(&self, op: Ptr<Operation>) -> Result<Option<VarId>> {
-        let ctx = self.ctx;
-        if Operation::is_op::<RefStoreOp>(op, ctx)
-            && let [Access::Store(_)] = Access::carried(ctx, op)[..]
-        {
-            return self.body.slot(op.deref(ctx).get_operand(1)).map(Some);
-        }
-        Ok(None)
     }
 
     /// The parts a place reached by `reference`, accessed through the slot

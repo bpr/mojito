@@ -207,12 +207,27 @@ pub fn elaborate_drops_function(
 /// insertion and the drops of a partly built receiver, over their output
 /// `elaborated`.
 ///
-/// They are, over the body of the function `name`, copy elision, the pack
-/// refinement, the storage of memory-only registers' drops, destructor and
-/// constructor naming, and the lowering of copies and moves. The store
-/// drops, the insertion, and the receiver's drops before them run on MIR
-/// or on the dialects (`mojito_dialect::transforms::check_lifetimes`).
+/// They are, over the body of the function `name`, copy elision, upstream's
+/// `optimizeCopyDestroys`, then the steps after it
+/// ([`finish_after_copy_elision`]). The store drops, the insertion, the
+/// receiver's drops, and copy elision run on MIR or on the dialects
+/// (`mojito_dialect::transforms::check_lifetimes`).
 pub fn finish_drop_elaboration(
+    name: &str,
+    mut elaborated: MirFunction,
+    declarations: &MirDeclarations,
+) -> MirFunction {
+    elide_dying_copies(&mut elaborated, declarations);
+    finish_after_copy_elision(name, elaborated, declarations)
+}
+
+/// The steps of drop elaboration after copy elision, over its output
+/// `elaborated`, the body of the function `name`.
+///
+/// They are the pack refinement, the storage of memory-only registers'
+/// drops, destructor and constructor naming, and the lowering of copies
+/// and moves.
+pub fn finish_after_copy_elision(
     name: &str,
     mut elaborated: MirFunction,
     declarations: &MirDeclarations,
@@ -221,7 +236,6 @@ pub fn finish_drop_elaboration(
         .signature(name)
         .declaration()
         .and_then(mojito_mir::mir::owned_pack_slot);
-    elide_dying_copies(&mut elaborated, declarations);
     mojito_mir::mir::refine_pack_drops(&mut elaborated, pack, true, &|ty| {
         declarations.drop_runs_no_code(ty)
     });

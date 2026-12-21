@@ -506,6 +506,53 @@ impl<'a> Body<'a> {
         self.made(make).map(Some)
     }
 
+    /// The slots `op` ends by moving them, MIR's `vars_moved`: a slot's
+    /// move, a `deinit` parameter's or pack's end before the exit, a
+    /// `deinit`-receiver call's whole receiver, a whole slot marked
+    /// destroyed, and a move of a slot's whole value not reached through a
+    /// reference, through rebinds that name the same storage.
+    pub(super) fn moved_slots(&self, op: Ptr<Operation>) -> Result<Vec<VarId>> {
+        let ctx = self.ctx;
+        let reference = || op.deref(ctx).get_operand(0);
+        if Operation::is_op::<LoadConsumeOp>(op, ctx) {
+            return Ok(match &Access::carried(ctx, op)[..] {
+                [Access::Use(attr)] if attr.mode.export().moves() => vec![self.slot(reference())?],
+                [Access::Place(attr)] if through(attr).is_none() => {
+                    let (root, path) = self.place_keys(reference())?;
+                    path.is_empty().then_some(root).into_iter().collect()
+                }
+                _ => Vec::new(),
+            });
+        }
+        if let Some(mark) = Operation::get_op::<MarkDestroyedOp>(op, ctx) {
+            let reference = mark.get_operand(ctx);
+            if mark.place(ctx).is_none() {
+                return Ok(vec![self.slot(reference)?]);
+            }
+            let (root, path) = self.place_keys(reference)?;
+            return Ok(path.is_empty().then_some(root).into_iter().collect());
+        }
+        if let Some(receiver) = deinit_receiver(ctx, op, self.reader.types.declarations())
+            && let Some(place) = self.addressed(receiver)?
+            && place.path.is_empty()
+        {
+            return Ok(vec![place.root]);
+        }
+        Ok(Vec::new())
+    }
+
+    /// The slot `op` defines whole, MIR's `var_def`: a `lit.ref.store`
+    /// into a slot.
+    pub(super) fn defined_slot(&self, op: Ptr<Operation>) -> Result<Option<VarId>> {
+        let ctx = self.ctx;
+        if Operation::is_op::<RefStoreOp>(op, ctx)
+            && let [Access::Store(_)] = Access::carried(ctx, op)[..]
+        {
+            return self.slot(op.deref(ctx).get_operand(1)).map(Some);
+        }
+        Ok(None)
+    }
+
     /// Refuse a shape the readers do not read.
     pub(super) fn shape<T>(&self) -> Result<T> {
         input_err_noloc!(

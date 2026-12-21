@@ -556,6 +556,12 @@ pub fn inlined_location(ctx: &Context, own: &Location, callee: &str, call: &Loca
 /// A span's `location` ([`span_location`]) without the variable the span
 /// originates in.
 pub fn without_origin(location: Location) -> Location {
+    with_origin(location, OptionalNumber::Absent)
+}
+
+/// A span's `location` ([`span_location`]) originating in the variable
+/// `origin`, or in none.
+pub fn with_origin(location: Location, origin: OptionalNumber) -> Location {
     let Location::Fused {
         metadata: Some(metadata),
         locations,
@@ -565,7 +571,7 @@ pub fn without_origin(location: Location) -> Location {
     };
     let metadata = match metadata.downcast_ref::<SpanAttr>() {
         Some(span) => SpanAttr {
-            origin: OptionalNumber::Absent,
+            origin,
             ..span.clone()
         }
         .into(),
@@ -575,6 +581,30 @@ pub fn without_origin(location: Location) -> Location {
         metadata: Some(metadata),
         locations,
     }
+}
+
+/// Make the span of `op`'s result `index` originate in the variable
+/// `origin`, as MIR sets its register's `SpanTable` origin; a result
+/// without a span keeps none.
+pub fn set_result_origin(ctx: &Context, op: Ptr<Operation>, index: usize, origin: OptionalNumber) {
+    let Location::Fused {
+        metadata: None,
+        mut locations,
+    } = op.deref(ctx).loc().clone()
+    else {
+        return;
+    };
+    let Some(span) = locations.get_mut(index + 1) else {
+        return;
+    };
+    *span = match uniqued_copy(span) {
+        Some(copy) => uniqued(ctx, with_origin(copy.get(ctx).clone(), origin)),
+        None => with_origin(std::mem::replace(span, Location::Unknown), origin),
+    };
+    op.deref_mut(ctx).set_loc(Location::Fused {
+        metadata: None,
+        locations,
+    });
 }
 
 /// Each location a [`LocationUniquer`] built, by the offsets of its frames'

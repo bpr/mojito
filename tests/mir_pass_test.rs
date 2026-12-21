@@ -10,8 +10,8 @@
 //! MIR, and the same `<case>.expected`; and as `<case>::dialect_lit`: the
 //! whole pass on the dialects. Each `elaborate-drops` case that expects
 //! output also runs as `<case>::dialect_drops`: its destructor insertion
-//! on the dialects, the steps after it on MIR, and the same
-//! `<case>.expected`.
+//! and copy elision on the dialects, the steps after them on MIR, and the
+//! same `<case>.expected`.
 //!
 //! Only the passes that run on MIR are here: drop elaboration and
 //! `lower-lit`. Every pass after `lower-lit` runs on the dialects, and its
@@ -226,14 +226,15 @@ fn run_dialect_lit_case(path: &Path) -> Result<(), Failed> {
     Ok(())
 }
 
-/// The `elaborate-drops` case at `path` with its destructor insertion run
-/// on the dialects
-/// (`dialect::transforms::check_lifetimes::LifetimeCheck::insert_destructors`)
-/// and the rest of the pass on MIR: each body, imported keeping its slots,
-/// gets the drops at its stores, its deaths, and its partly built
-/// receiver's drops, is exported, and goes through the steps after them
-/// (`analysis::finish_drop_elaboration`). The module initializer gets the
-/// drops at its stores alone, then its own last steps
+/// The `elaborate-drops` case at `path` with its destructor insertion and
+/// copy elision run on the dialects
+/// (`dialect::transforms::check_lifetimes::LifetimeCheck::insert_destructors`
+/// and `optimize_copy_destroys`) and the rest of the pass on MIR: each
+/// body, imported keeping its slots, gets the drops at its stores, its
+/// deaths, and its partly built receiver's drops, has its dying copies
+/// elided, is exported, and goes through the steps after them
+/// (`analysis::finish_after_copy_elision`). The module initializer gets
+/// the drops at its stores alone, then its own last steps
 /// (`analysis::finish_module_initializer_drops`). The printed `functions:`
 /// section must be `<case>.expected`.
 fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
@@ -266,6 +267,9 @@ fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
         check
             .insert_destructors(&mut ctx, generator, &callees)
             .map_err(|error| shown(&ctx, error))?;
+        check
+            .optimize_copy_destroys(&mut ctx, generator, &callees)
+            .map_err(|error| shown(&ctx, error))?;
     }
     verify_operation(module.get_operation(), &ctx).map_err(|error| shown(&ctx, error))?;
     let exported = dialect::export::export_program(
@@ -280,7 +284,7 @@ fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
         let finish = if name == MODULE_INITIALIZER {
             mojito::analysis::finish_module_initializer_drops(function, &declarations)
         } else {
-            mojito::analysis::finish_drop_elaboration(&name, function, &declarations)
+            mojito::analysis::finish_after_copy_elision(&name, function, &declarations)
         };
         let slot = finished
             .functions
