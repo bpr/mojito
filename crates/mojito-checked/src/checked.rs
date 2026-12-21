@@ -1601,6 +1601,29 @@ impl CheckedExpr {
     pub fn location(&self) -> SourceSpan {
         SourceSpan::syntax(self.source.clone(), self.span, self.syntax_id)
     }
+
+    /// The instance a static call's spelled receiver names (`Pair[Int]`),
+    /// when this node is that receiver: its type, a struct other than
+    /// `SIMD` with arguments. Inside a static method of a
+    /// value-parameterized struct the receiver may spell that struct's
+    /// binders (`W[Self.k]`), which the elaborator substitutes as it does
+    /// any binder of the body.
+    pub fn static_receiver(&self) -> Option<Ty> {
+        self.ty.clone().filter(|ty| {
+            ty.kind()
+                .as_non_simd_struct()
+                .is_some_and(|(_, arguments)| !arguments.is_empty())
+        })
+    }
+
+    /// The instance a static member read as a value is a member of, when
+    /// this node is the read's object (`P[Int].st`, `Int.__add__`'s
+    /// `SIMD[DType.int, 1]`): its [`Self::static_receiver`], or its type
+    /// when that is a `SIMD`.
+    pub fn static_value_receiver(&self) -> Option<Ty> {
+        self.static_receiver()
+            .or_else(|| self.ty.clone().filter(|ty| ty.kind().is_simd()))
+    }
 }
 
 /// How an op that produces a fresh value returns it: in registers, or
@@ -2115,6 +2138,24 @@ impl CheckedOp {
             | Self::MultiIndex { selected, .. } => selected.as_deref(),
             _ => None,
         }
+    }
+
+    /// The function the op names: its selected call's target, else the
+    /// callable the check resolved it to ([`CheckedCallee::function`]).
+    pub fn callable_target(&self) -> Option<&str> {
+        self.callee()?.function()
+    }
+
+    /// The callable the check resolved the op to
+    /// ([`CheckedCallee::target`]), whether or not it selected a call.
+    pub fn resolved_callable(&self) -> Option<&str> {
+        self.callee()?.target.as_deref()
+    }
+
+    /// The call the check selected for the op
+    /// ([`CheckedCallee::contract`]).
+    pub fn selected_call(&self) -> Option<&CheckedCallContract> {
+        self.callee()?.contract.as_deref()
     }
 
     /// The callee record of an op that applies one, for the seal to fill.

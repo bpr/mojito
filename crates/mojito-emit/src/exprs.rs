@@ -8,7 +8,13 @@
 //! it as a copy that names its type's `__copyinit__`, or, through a
 //! reference parameter, a `mojito.ref_make` of its referent read and then
 //! copied, or, through a `ref` binding, a `lit.ref.load` of the place it
-//! aliases, the check's implicit copy of a name folded onto it; a transfer
+//! aliases, the check's implicit copy of a name folded onto it; a member
+//! read of a place, a `lit.ref.load` of the field's place copied, naming
+//! its type's `__copyinit__`, where the check copies it, and a pointer's
+//! `_mlir_value`, its value converted to its `!kgen.pointer`; a function
+//! read as a value, by name, as a static member, or through a bracket,
+//! the constant naming it; a parameter read through a value (`v.dtype`,
+//! `s.value`), its constant after the receiver's effects; a transfer
 //! of a whole local (`x^`), a `lit.load.consume` moving it out, or
 //! forwarding it to an owned consumer, and one out of a reference
 //! parameter or a field, a `lit.load.consume` of its place; the value a
@@ -26,7 +32,8 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_common::token::SourceSpan;
 
-use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, TransferVerdict};
+use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, MlirOpKind, TransferVerdict};
+use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::FuncSymbolAttr;
 use mojito_dialect::kgen::constant::{
@@ -45,11 +52,14 @@ use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::slots::CALL_RESULT_SLOT;
 use mojito_ir::{Const, MirLoan, MirPlace, UseMode, mir_place_handle_ty, place_holds_reference};
-use mojito_types::ct::CtValue;
+use mojito_symbol::symbol::OverloadLookup;
+use mojito_types::ct::{CtValue, MLIR_VALUE_FIELD};
 use mojito_types::origin::Mutability;
 use mojito_types::param_expr::{ParamExpr, ParamKind};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    Ty, TyKind, is_nominal_string, literal_materializes_to, simd_storage, storage_simd,
+    SimdDtype, Ty, TyKind, dtype_of_value, dtype_value, is_nominal_string, literal_materializes_to,
+    simd_length_of_image, simd_storage, storage_simd,
 };
 
 use crate::emitter::{EmitError, Emitter};
@@ -77,6 +87,22 @@ pub fn op_label(op: &CheckedOp) -> String {
         CheckedOp::Implicit { op, .. } => format!("implicit.{}", variant(format!("{op:?}"))),
         op => variant(format!("{op:?}")),
     }
+}
+
+/// The function a member or a bracket, node `node`, reads as a value, as
+/// the lowering's `access_family` finds it: one typed as a run-time
+/// function, with no call the check selected, naming the callable the
+/// check resolved it to.
+pub fn callable_value(node: &CheckedExpr) -> Option<&str> {
+    if !matches!(
+        node.op,
+        CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+    ) || !node.ty.as_ref().is_some_and(Ty::is_runtime_function)
+        || node.op.selected_call().is_some()
+    {
+        return None;
+    }
+    node.op.resolved_callable()
 }
 
 impl Emitter<'_> {
@@ -249,14 +275,6 @@ impl Emitter<'_> {
     /// binding names, one a compile-time binding denotes, and one another
     /// slot aliases are refused.
     pub fn local_slot(&mut self, node: &CheckedExpr) -> Result<VarId, EmitError> {
-        if node
-            .op
-            .callee()
-            .and_then(|callee| callee.function())
-            .is_some()
-        {
-            return self.refuse("expr.function_name");
-        }
         let Some(binding) = node.binding else {
             return self.refuse("expr.name");
         };
@@ -296,6 +314,32 @@ impl Emitter<'_> {
             }
             _ => self.refuse("expr.name"),
         }
+    }
+
+    /// The function name node `node`, written `name`, reads as a value,
+    /// as the lowering's `identifier_read` finds it: the function the
+    /// check resolved it to, else, for a name no local binding or
+    /// parameter names, its spelling when the program's overload sets
+    /// know it as a function.
+    pub fn function_name(&self, node: &CheckedExpr, name: &str) -> Option<String> {
+        if let Some(target) = node.op.callable_target() {
+            return Some(target.to_string());
+        }
+        let spelling = self
+            .cfg
+            .slots
+            .get(&node.id)
+            .and_then(|slot| self.vars.get(*slot as usize))
+            .map_or(name, String::as_str);
+        let local = node.binding.is_some_and(|binding| {
+            self.owner_slots.contains_key(&binding)
+                || self
+                    .vars
+                    .iter()
+                    .take(self.cfg.n_params)
+                    .any(|var| var == spelling)
+        });
+        (!local && self.overloads.is_function(spelling)).then(|| spelling.to_string())
     }
 
     /// `value`, a call operand at `location` taken by its consumer, as
@@ -363,10 +407,11 @@ impl Emitter<'_> {
     }
 
     /// The value of implicit operation `op`, node `node`, over `operand`,
-    /// as the lowering's `implicit_value` builds it: a copy of a slot's
-    /// value is the slot's read, which copies, and one of a parameter
-    /// constant is the constant; a literal's materialization at its
-    /// target; and a scalar's truthiness test. Any other is refused.
+    /// as the lowering's `implicit_value` builds it: a copy of a place's
+    /// value is the place's read, which copies, and one of a constant, a
+    /// callable constant, or a parameter read is the value itself; a
+    /// literal's materialization at its target; and a scalar's
+    /// truthiness test. Any other is refused.
     fn implicit_value(
         &mut self,
         ctx: &mut Context,
@@ -375,7 +420,7 @@ impl Emitter<'_> {
         uses: Uses,
     ) -> Result<Value, EmitError> {
         match op {
-            ImplicitOp::Copy if self.reads_slot(operand) => {
+            ImplicitOp::Copy if self.reads_place(operand) => {
                 self.operand(ctx, operand, Uses { copy: true, ..uses })
             }
             ImplicitOp::Copy if self.is_constant_value(operand) => self.operand(ctx, operand, uses),
@@ -420,7 +465,36 @@ impl Emitter<'_> {
                 literal_target,
                 ..
             } => self.param_constant(ctx, node, value, literal_target.as_ref()),
-            CheckedOp::Identifier(..) => self.name_read(ctx, node, uses),
+            CheckedOp::Identifier(name, _) => self.name_read(ctx, node, name, uses),
+            CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+                if let Some(function) = callable_value(node) =>
+            {
+                self.callable_constant(ctx, expression, node, function)
+            }
+            CheckedOp::Member { field, .. } => self.member_read(ctx, expression, node, field, uses),
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+                if node.op.selected_call().is_some() =>
+            {
+                self.refuse("access.accessor_call")
+            }
+            CheckedOp::Mlir {
+                op: MlirOpKind::ParamMember { value },
+                ..
+            } => {
+                self.parameter_receiver(ctx, expression)?;
+                self.param_constant(ctx, node, value, None)
+            }
+            CheckedOp::Mlir {
+                op: MlirOpKind::DtypeConstant { dtype },
+                ..
+            } => {
+                self.parameter_receiver(ctx, expression)?;
+                self.dtype_constant(ctx, node, dtype)
+            }
+            CheckedOp::Mlir {
+                op: MlirOpKind::ExternalCall { .. },
+                ..
+            } => self.refuse("expr.Mlir.external_call"),
             CheckedOp::Transfer { verdict, .. } => match expression.children.first() {
                 Some(operand) => self.transfer(ctx, node, operand, *verdict, uses),
                 None => self.refuse("expr.Transfer"),
@@ -455,14 +529,29 @@ impl Emitter<'_> {
         constant: &Const,
     ) -> Result<Value, EmitError> {
         let typed = constant.value_ty(node.ty.clone());
-        let Some(ty) = typed.clone().or_else(|| node.ty.clone()) else {
+        self.constant_at(ctx, &node.location(), (typed, node.ty.as_ref()), constant)
+    }
+
+    /// The `kgen.param_constant` of `constant` at `location`, as the
+    /// lowering's `constant_at` builds it: typed `typed`, else `fallback`,
+    /// its value's type recorded only when `typed` is.
+    fn constant_at(
+        &mut self,
+        ctx: &mut Context,
+        location: &SourceSpan,
+        (typed, fallback): (Option<Ty>, Option<&Ty>),
+        constant: &Const,
+    ) -> Result<Value, EmitError> {
+        let Some(ty) = typed.clone().or_else(|| fallback.cloned()) else {
             return self.refuse("expr.untyped");
         };
         let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let attribute =
             import_constant(ctx, constant, handle).map_err(|error| self.failed(&error))?;
         let op = ParamConstantOp::new(ctx, attribute, handle).get_operation();
-        let value = self.defined_value(ctx, op, node, None);
+        let result = self.fresh(location, None);
+        self.define(ctx, op, &[result]);
+        let value = op.deref(ctx).get_result(0);
         if let Some(ty) = typed {
             self.value_tys.insert(value, ty);
         }
@@ -482,6 +571,20 @@ impl Emitter<'_> {
         value: &ParamExpr,
         literal_target: Option<&Ty>,
     ) -> Result<Value, EmitError> {
+        let location = node.location();
+        self.param_constant_at(ctx, (&location, node.ty.as_ref()), value, literal_target)
+    }
+
+    /// [`Self::param_constant`] at `location`, typed `ty` when the value
+    /// has a checked type, as the lowering's `param_value_register_at`
+    /// builds it.
+    fn param_constant_at(
+        &mut self,
+        ctx: &mut Context,
+        (location, ty): (&SourceSpan, Option<&Ty>),
+        value: &ParamExpr,
+        literal_target: Option<&Ty>,
+    ) -> Result<Value, EmitError> {
         let constant = match value.kind() {
             ParamKind::Constant(CtValue::Int(n)) => Const::Int(*n),
             ParamKind::Constant(CtValue::IntLiteral(n)) => Const::IntLiteral(n.clone()),
@@ -497,17 +600,17 @@ impl Emitter<'_> {
             }
             _ => Const::Param(value.clone()),
         };
-        let location = node.location();
-        let mut value = self.constant(ctx, node, &constant)?;
-        if let Some(ty) = &node.ty {
-            value = self.materialize_at(ctx, value, ty, &location)?;
+        let typed = constant.value_ty(ty.cloned());
+        let mut value = self.constant_at(ctx, location, (typed, ty), &constant)?;
+        if let Some(ty) = ty {
+            value = self.materialize_at(ctx, value, ty, location)?;
         }
         let literal = self
             .value_tys
             .get(&value)
             .is_some_and(|ty| ty.kind().is_numeric_literal());
         match literal_target.filter(|_| literal) {
-            Some(target) => self.materialize(ctx, value, target, &location),
+            Some(target) => self.materialize(ctx, value, target, location),
             None => Ok(value),
         }
     }
@@ -556,48 +659,290 @@ impl Emitter<'_> {
     }
 
     /// Whether `expression`, under the copies over it, is a parameter
-    /// constant or a literal's materialization, a fresh value a copy of
-    /// which is the value itself, as the lowering's `Node::new` folds it.
+    /// constant, a literal's materialization, a callable constant, or a
+    /// parameter read through a value, a fresh value a copy of which is
+    /// the value itself, as the lowering's `Node::new` folds it and its
+    /// leaves ignore the copy.
     fn is_constant_value(&self, expression: &HirExpr) -> bool {
         self.tables
             .expression(self.held(expression).node)
             .is_some_and(|node| {
-                matches!(
-                    node.op,
-                    CheckedOp::ParamConstant { .. }
-                        | CheckedOp::Implicit {
-                            op: ImplicitOp::Materialize { .. },
-                            ..
-                        }
-                )
+                callable_value(node).is_some()
+                    || matches!(
+                        node.op,
+                        CheckedOp::ParamConstant { .. }
+                            | CheckedOp::Implicit {
+                                op: ImplicitOp::Materialize { .. },
+                                ..
+                            }
+                            | CheckedOp::Mlir {
+                                op: MlirOpKind::ParamMember { .. }
+                                    | MlirOpKind::DtypeConstant { .. },
+                                ..
+                            }
+                    )
             })
     }
 
-    /// Whether `expression` is a name or a copy of one.
-    fn reads_slot(&self, expression: &HirExpr) -> bool {
+    /// Whether `expression` is a name, a member read, or a copy of one: a
+    /// read of a place, which copies where the check copies it.
+    fn reads_place(&self, expression: &HirExpr) -> bool {
         match self.tables.expression(expression.node).map(|node| &node.op) {
-            Some(CheckedOp::Identifier(..)) => true,
+            Some(CheckedOp::Identifier(..) | CheckedOp::Member { .. }) => true,
             Some(CheckedOp::Implicit {
                 op: ImplicitOp::Copy,
                 ..
             }) => expression
                 .children
                 .first()
-                .is_some_and(|operand| self.reads_slot(operand)),
+                .is_some_and(|operand| self.reads_place(operand)),
             _ => false,
         }
     }
 
-    /// A read of the whole local slot name node `node` names, as the
-    /// lowering's `read_slot` reads it: a slot's own read, which copies,
-    /// or, through a reference parameter, its referent read through an
-    /// immutable `mojito.ref_make` of it, copied when `uses` copies it.
+    /// The node MIR's lowering handles `expression` as: the node under
+    /// the uses, temporaries, reference reads, and assertions over it.
+    fn handled<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
+        match self.tables.expression(expression.node).map(|node| &node.op) {
+            Some(CheckedOp::Implicit {
+                op:
+                    ImplicitOp::Borrow { .. }
+                    | ImplicitOp::Copy
+                    | ImplicitOp::LoadNoCopy
+                    | ImplicitOp::Retain
+                    | ImplicitOp::Read { .. }
+                    | ImplicitOp::Consume { .. }
+                    | ImplicitOp::MaterializeTemporary(_)
+                    | ImplicitOp::ReadReference { .. }
+                    | ImplicitOp::ParamAssert { .. },
+                ..
+            }) => expression
+                .children
+                .first()
+                .map_or(expression, |operand| self.handled(operand)),
+            _ => expression,
+        }
+    }
+
+    /// A member read `object.field`, node `node`, as the lowering's
+    /// `member_expr` builds it over a place: a pointer's `_mlir_value`
+    /// is the pointer's value converted to its `!kgen.pointer`; any other
+    /// member of a place is the `lit.ref.load` of the field's place,
+    /// typed as the place, then its copy, which names the type's
+    /// `__copyinit__`, when `uses` copies it. A member of a call's
+    /// result, a temporary, or a reference result is refused by
+    /// [`Self::place`].
+    fn member_read(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        field: &str,
+        uses: Uses,
+    ) -> Result<Value, EmitError> {
+        let location = node.location();
+        if field == MLIR_VALUE_FIELD
+            && let Some(object) = expression.children.first()
+            && self.pointer_valued(object)
+        {
+            let value = self.value(ctx, object)?;
+            let Some(ty) = node.ty.clone() else {
+                return self.refuse("expr.untyped");
+            };
+            let result = self.fresh(&location, None);
+            let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+            let op = pointer_conversion(ctx, value, handle);
+            self.define(ctx, op, &[result]);
+            return Ok(op.deref(ctx).get_result(0));
+        }
+        let place = self.place(expression)?;
+        let Some(ty) = place.ty.clone().or_else(|| node.ty.clone()) else {
+            return self.refuse("expr.untyped");
+        };
+        let value = self.load_place(ctx, &place, &ty, (&location, place.root))?;
+        self.value_tys.insert(value, ty.clone());
+        if !uses.copy {
+            return Ok(value);
+        }
+        self.copy_read(ctx, value, &ty, (&location, place.root))
+    }
+
+    /// The `lit.ref.load` of `place`, after its steps, typed `ty`, its
+    /// value at `location` originating in `origin`: the lowering's
+    /// `place.load`.
+    fn load_place(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        ty: &Ty,
+        (location, origin): (&SourceSpan, VarId),
+    ) -> Result<Value, EmitError> {
+        let loaded = self.fresh(location, Some(origin));
+        let (reference, attr, steps) = self.place_operand(ctx, place)?;
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let op = RefLoadOp::new(ctx, reference, Some(Access::Place(attr)), handle).get_operation();
+        self.define_after_steps(ctx, steps, op, &[loaded]);
+        Ok(op.deref(ctx).get_result(0))
+    }
+
+    /// The function `function` a member or a bracket, node `node`, reads
+    /// as a value, as the lowering's `callable_constant` builds it: the
+    /// constant naming it, at the compile-time arguments its bracket
+    /// bound and the struct instance a static read through a parametric
+    /// struct is a member of. Its object is never evaluated.
+    fn callable_constant(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        function: &str,
+    ) -> Result<Value, EmitError> {
+        let function = SymbolRef::new(function);
+        let arguments = node
+            .op
+            .callee()
+            .and_then(|callee| callee.instantiated_args.clone())
+            .unwrap_or_default();
+        let receiver = self.static_value_receiver(expression);
+        let constant = if arguments.is_empty() && receiver.is_none() {
+            Const::Function(function)
+        } else {
+            Const::FunctionInstance {
+                function,
+                arguments,
+                receiver,
+            }
+        };
+        self.constant(ctx, node, &constant)
+    }
+
+    /// The struct instance a static member read as a value through
+    /// `expression`, a member or a bracket over one, is a member of
+    /// ([`CheckedExpr::static_value_receiver`] of the member's object).
+    fn static_value_receiver(&self, expression: &HirExpr) -> Option<Ty> {
+        let node = self.tables.expression(expression.node)?;
+        let member = match node.op {
+            CheckedOp::Member { .. } => expression,
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
+                self.handled(expression.children.first()?)
+            }
+            _ => return None,
+        };
+        if !matches!(
+            self.tables.expression(member.node)?.op,
+            CheckedOp::Member { .. }
+        ) {
+            return None;
+        }
+        let object = self.handled(member.children.first()?);
+        self.tables.expression(object.node)?.static_value_receiver()
+    }
+
+    /// The receiver of a parameter read through a value or a type, the
+    /// operands of `expression`, built for its effects, as the lowering's
+    /// `lower_parameter_receiver` builds it: a value receiver
+    /// (`f().dtype`) still runs, while a name or a type operand, never
+    /// typed as a value, has none.
+    fn parameter_receiver(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+    ) -> Result<(), EmitError> {
+        for object in &expression.children {
+            let evaluated = self
+                .tables
+                .expression(self.handled(object).node)
+                .is_some_and(|node| {
+                    !matches!(node.op, CheckedOp::Identifier(..)) && node.ty.is_some()
+                });
+            if evaluated {
+                self.value(ctx, object)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The lane dtype `dtype` a SIMD type's `dtype` read, node `node`,
+    /// reads, as the lowering's `lower_dtype_constant` builds it: a known
+    /// one's constant; a symbolic one's binder read, a closed `DType`'s
+    /// constant, or the parameter constant the elaborator answers. Any
+    /// other is refused.
+    fn dtype_constant(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        dtype: &SimdDtype,
+    ) -> Result<Value, EmitError> {
+        let expr = match dtype {
+            SimdDtype::Known(dtype) => {
+                return self.constant(ctx, node, &Const::Value(dtype_value(*dtype)));
+            }
+            SimdDtype::Expr(expr) => expr,
+        };
+        let location = node.location();
+        match expr.kind() {
+            ParamKind::DeclRef(reference) => {
+                let Some(ty) = self
+                    .binders
+                    .values
+                    .iter()
+                    .rfind(|(binder, _)| binder == reference)
+                    .map(|(_, ty)| ty.clone())
+                    .or_else(|| self.binders.callable_binder(reference))
+                else {
+                    return self.refuse("dtype.unsupported");
+                };
+                self.param_constant_at(ctx, (&location, Some(&ty)), expr, None)
+            }
+            ParamKind::Constant(value) if let Some(dtype) = dtype_of_value(value) => self
+                .constant_at(
+                    ctx,
+                    &location,
+                    (Some(Ty::dtype()), None),
+                    &Const::Value(dtype_value(dtype)),
+                ),
+            ParamKind::ListGet { .. } | ParamKind::Apply { .. }
+                if let Some(ty) = expr.meta().as_value() =>
+            {
+                let ty = ty.clone();
+                self.constant_at(
+                    ctx,
+                    &location,
+                    (Some(ty), None),
+                    &Const::Param(expr.clone()),
+                )
+            }
+            _ if simd_length_of_image(expr).is_some()
+                && let Some(ty) = expr.meta().as_value() =>
+            {
+                let ty = ty.clone();
+                self.constant_at(
+                    ctx,
+                    &location,
+                    (Some(ty), None),
+                    &Const::Param(expr.clone()),
+                )
+            }
+            _ => self.refuse("dtype.unsupported"),
+        }
+    }
+
+    /// A read of name node `node`, written `name`, as the lowering's
+    /// `identifier_read` reads it: a function's name is the constant
+    /// naming it; otherwise a read of the whole local slot it names, as
+    /// `read_slot` reads it, a slot's own read, which copies, or, through
+    /// a reference parameter, its referent read through an immutable
+    /// `mojito.ref_make` of it, copied when `uses` copies it.
     fn name_read(
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
+        name: &str,
         uses: Uses,
     ) -> Result<Value, EmitError> {
+        if let Some(function) = self.function_name(node, name) {
+            return self.constant(ctx, node, &Const::Function(SymbolRef::new(function)));
+        }
         let slot = self.local_slot(node)?;
         if let Some(loan) = self.aliases.get(&slot).cloned() {
             return self.alias_read(ctx, node, (slot, loan), uses);
@@ -669,7 +1014,6 @@ impl Emitter<'_> {
         uses: Uses,
     ) -> Result<Value, EmitError> {
         let location = node.location();
-        let read = self.fresh(&location, Some(slot));
         let mut place = loan.place;
         place.through = Some(slot);
         let holds_reference =
@@ -680,11 +1024,7 @@ impl Emitter<'_> {
         }) else {
             return self.refuse("expr.untyped");
         };
-        let (reference, attr, steps) = self.place_operand(ctx, &place)?;
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let op = RefLoadOp::new(ctx, reference, Some(Access::Place(attr)), handle).get_operation();
-        self.define_after_steps(ctx, steps, op, &[read]);
-        let value = op.deref(ctx).get_result(0);
+        let value = self.load_place(ctx, &place, &ty, (&location, slot))?;
         if !uses.copy {
             return Ok(value);
         }

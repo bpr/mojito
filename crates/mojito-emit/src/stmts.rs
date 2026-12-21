@@ -23,6 +23,7 @@ use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
     AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
     CheckedStmtOp, ComptimeIteration, ComptimeSequence, ImplicitOp, InteriorInvalidation,
+    MlirOpKind,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
@@ -58,7 +59,7 @@ use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::{Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
-use crate::exprs::Uses;
+use crate::exprs::{Uses, callable_value};
 
 impl Emitter<'_> {
     /// The ops of `region`'s block into the block being built: each
@@ -80,8 +81,9 @@ impl Emitter<'_> {
     /// The loans the value of `expression` carries into the slot it is
     /// stored in, as the lowering's `aggregate_borrows` finds them of the
     /// leaves the emitter builds: a literal, a parameter constant, a
-    /// literal's materialization, a truthiness test, and a built-in
-    /// operator carry none; a slot's read, the loans its value holds,
+    /// literal's materialization, a truthiness test, a built-in operator,
+    /// a function read as a value, and a parameter read through a value
+    /// carry none; a slot's read, the loans its value holds,
     /// unless it is the referent read through a reference of a type
     /// holding no reference of its own; a transfer, its operand's; a field
     /// read, its object's when its type can hold a reference; and a
@@ -132,6 +134,18 @@ impl Emitter<'_> {
                 }
                 Ok(loans)
             }
+            CheckedOp::Identifier(name, _) if self.function_name(node, name).is_some() => {
+                Ok(Vec::new())
+            }
+            CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+                if callable_value(node).is_some() =>
+            {
+                Ok(Vec::new())
+            }
+            CheckedOp::Mlir {
+                op: MlirOpKind::ParamMember { .. } | MlirOpKind::DtypeConstant { .. },
+                ..
+            } => Ok(Vec::new()),
             CheckedOp::Identifier(..) => {
                 let slot = self.local_slot(node)?;
                 let through =

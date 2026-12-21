@@ -22,8 +22,10 @@
 //! or a copy of one holds; the leaf expressions ([`exprs`]): literals,
 //! parameter constants, a literal's materialization, a read of a whole
 //! slot, through a reference parameter or a `ref` binding included, a move
-//! or forward of one, a transfer out of a reference parameter or a field,
-//! and a reference result; and the operators ([`operators`]): built-in
+//! or forward of one, a member read of a place and its copy, a pointer's
+//! `_mlir_value`, a function read as a value, a parameter read through a
+//! value, a transfer out of a reference parameter or a field, and a
+//! reference result; and the operators ([`operators`]): built-in
 //! prefix and infix operators, `and` and `or` of a `Bool` result, a
 //! scalar's truthiness test, and conditional expressions. Each value is
 //! typed where it is built. Every other construct is refused by a stable

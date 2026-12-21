@@ -30,6 +30,7 @@ use mojito_checked::checked::{
     CheckedTables,
 };
 use mojito_checked::declarations::{Declarations, Signature as BodySignature};
+use mojito_checked::package::ProgramOverloads;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::import::register_name;
@@ -263,6 +264,9 @@ pub struct Emitter<'a> {
     pub cfg: &'a Cfg,
     pub declarations: &'a Declarations,
     pub locate: Locate<'a>,
+    /// The program's overload sets, which tell a function's name read as
+    /// a value from an unbound name.
+    pub overloads: &'a ProgramOverloads,
     /// The binders in scope: the declaration's, then the `comptime for`
     /// indices entered.
     pub binders: EnclosingBinders,
@@ -829,6 +833,7 @@ impl Frame {
                 cfg: &cfg,
                 declarations: input.declarations,
                 locate: input.locate,
+                overloads: input.checked.overloads(),
                 binders,
                 vars,
                 slots: values,

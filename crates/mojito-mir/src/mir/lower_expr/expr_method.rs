@@ -67,11 +67,7 @@ impl<'a> Flatten<'a> {
     /// spell that struct's binders (`W[Self.k]`), which the elaborator
     /// substitutes as it does any binder of the body.
     pub(super) fn static_receiver(object: Node<'a>) -> Option<Ty> {
-        object.ty().filter(|ty| {
-            ty.kind()
-                .as_non_simd_struct()
-                .is_some_and(|(_, arguments)| !arguments.is_empty())
-        })
+        object.checked.static_receiver()
     }
 
     /// The type name node `node` reads: a name the check bound to nothing

@@ -124,6 +124,14 @@ impl Emitter<'_> {
         Ok((reference, attr, steps))
     }
 
+    /// Whether `expression`, under the uses over it, is typed as a pointer.
+    pub fn pointer_valued(&self, expression: &HirExpr) -> bool {
+        self.tables
+            .expression(self.tables.held(expression.node))
+            .and_then(|node| node.ty.as_ref())
+            .is_some_and(Ty::is_pointer)
+    }
+
     /// The `mojito.loans_establish` of `loans` on slot `reference`, each
     /// loan's place reached after its steps, its marker at `site` and
     /// originating in the first loan's root.
@@ -192,13 +200,5 @@ impl Emitter<'_> {
             }
         }
         Ok(place)
-    }
-
-    /// Whether `expression`, under the uses over it, is typed as a pointer.
-    fn pointer_valued(&self, expression: &HirExpr) -> bool {
-        self.tables
-            .expression(self.tables.held(expression.node))
-            .and_then(|node| node.ty.as_ref())
-            .is_some_and(Ty::is_pointer)
     }
 }

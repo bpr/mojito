@@ -2794,19 +2794,19 @@ fn thunk_prologue(
 fn selected_call(
     op: &mojito_checked::checked::CheckedOp,
 ) -> Option<mojito_checked::checked::CheckedCallContract> {
-    op.callee()?.contract.as_deref().cloned()
+    op.selected_call().cloned()
 }
 
 /// The function an expression whose op is `op` names: its selected call's
 /// target, else the callable the check resolved it to.
 fn callable_target(op: &mojito_checked::checked::CheckedOp) -> Option<SymbolRef> {
-    op.callee()?.function().map(SymbolRef::new)
+    op.callable_target().map(SymbolRef::new)
 }
 
 /// The callable the check resolved an expression whose op is `op` to,
 /// when it records no selected call.
 fn resolved_callable(op: &mojito_checked::checked::CheckedOp) -> Option<SymbolRef> {
-    op.callee()?.target.as_deref().map(SymbolRef::new)
+    op.resolved_callable().map(SymbolRef::new)
 }
 
 /// Whether checked type `ty` is a pointer whose provenance designates a

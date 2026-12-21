@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds member reads of a place, each
+  copied by its type's `__copyinit__` where the check copies it, a
+  pointer's `_mlir_value`, a function read as a value by name, as a static
+  member, or through a bracket, and a parameter read through a value
+  (`s.dtype`). Over the corpus 4,486 bodies now emit as they lower, none
+  differing (R3280).
+
 - The emitter (`mojito-emit`) now builds literals and parameter
   constants, each typed where it is built, a literal's materialization at
   the type its binding, write, `return`, or field store takes, built-in

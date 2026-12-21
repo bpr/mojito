@@ -952,6 +952,5 @@ fn static_value_receiver(node: Node<'_>) -> Option<Ty> {
     if !matches!(member.op(), CheckedOp::Member { .. }) {
         return None;
     }
-    let object = member.object()?;
-    Flatten::static_receiver(object).or_else(|| object.ty().filter(|ty| ty.kind().is_simd()))
+    member.object()?.checked.static_value_receiver()
 }

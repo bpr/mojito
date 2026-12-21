@@ -7,9 +7,10 @@
 //! over its leaf expressions; the places: `ref` declarations, reads and
 //! writes through them, stores into field places, reference results,
 //! transfers out of a reference parameter or a field, and the loans a copy
-//! of a `ref` binding carries; and literals, parameter constants, literal
-//! materializations, built-in operators, `and`/`or`, scalar truthiness
-//! tests, and conditional expressions.
+//! of a `ref` binding carries; member reads and their copies, functions
+//! read as values, and parameters read through a value; and literals,
+//! parameter constants, literal materializations, built-in operators,
+//! `and`/`or`, scalar truthiness tests, and conditional expressions.
 
 use std::path::Path;
 
@@ -594,6 +595,162 @@ def main():
     _ = pick(M(1), M(2), True)
 ";
 
+/// Member reads: a field read copied into a binding, of an `Int` and of
+/// a `String`, which names `String.__copyinit__`; a field read returned
+/// under a read, through `self`, in a `mut self` method, two steps deep,
+/// and through a `ref` binding; and a pointer's `_mlir_value`.
+const MEMBER_READS: &str = "\
+@fieldwise_init
+struct Q(Copyable):
+    var x: Int
+    var b: Bool
+
+@fieldwise_init
+struct P(Copyable):
+    var x: Int
+    var s: String
+    var b: Bool
+    var q: Q
+
+    def get_b(self) -> Bool:
+        return self.b
+
+    def read_mut(mut self) -> Int:
+        var c = self.x
+        return c
+
+def copy_int(p: P) -> Int:
+    var c = p.x
+    return c
+
+def copy_str(p: P) -> String:
+    var c = p.s
+    return c
+
+def read_bool(p: P) -> Bool:
+    return p.b
+
+def chain(p: P) -> Int:
+    var c = p.q.x
+    return c
+
+def through_ref(p: P) -> Int:
+    ref r = p
+    var c = r.x
+    return c
+
+def addr[o: Origin](p: Pointer[Int, o]) -> Bool:
+    var address = p._mlir_value
+    return True
+
+@fieldwise_init
+struct Inner(ImplicitlyCopyable, Movable):
+    var a: Int
+    var b: Bool
+
+@fieldwise_init
+struct Outer(ImplicitlyCopyable, Movable):
+    var inner: Inner
+    var scale: Float64
+
+    def total(self) -> Float64:
+        if self.inner.b:
+            return Float64(self.inner.a) * self.scale
+        return self.scale
+
+    def flag(self) -> Bool:
+        return self.inner.b
+
+def main():
+    var p = P(1, String(\"a\"), True, Q(2, False))
+    _ = copy_int(p)
+    _ = copy_str(p)
+    _ = read_bool(p)
+    _ = chain(p)
+    _ = through_ref(p)
+    _ = p.get_b()
+    _ = p.read_mut()
+    var x = 5
+    _ = addr(Pointer(to=x))
+    var o = Outer(Inner(6, True), 2.5)
+    _ = o.total()
+    _ = o.flag()
+";
+
+/// Functions read as values: a function specialized by a bracket, a
+/// static member, a module function's name assigned and reassigned, and
+/// a static member of a parametric struct, none of them called.
+const CALLABLES: &str = "\
+@fieldwise_init
+struct P(Copyable):
+    var x: Int
+
+    @staticmethod
+    def st(a: Bool) -> Bool:
+        return a
+
+struct G[T: Copyable]:
+    @staticmethod
+    def st(x: Int) -> Int:
+        return x
+
+def cpi[n: Int](a: Bool) -> Bool:
+    return a
+
+def one() -> Int:
+    return 1
+
+def two() -> Int:
+    return 2
+
+def fname() -> Bool:
+    var f = cpi[2]
+    return True
+
+def stm() -> Bool:
+    var f = P.st
+    return True
+
+def names(c: Bool) -> Bool:
+    var f = one
+    if c:
+        f = two
+    return c
+
+def pst() -> Bool:
+    var f = G[Int].st
+    return True
+
+def call_value() -> Bool:
+    var f = P.st
+    return f(True)
+
+def main():
+    _ = fname()
+    _ = stm()
+    _ = names(True)
+    _ = pst()
+    _ = call_value()
+";
+
+/// Parameters read through a value: a string literal's `value`, a SIMD
+/// value's known and symbolic `dtype`.
+const PARAMETER_READS: &str = "\
+def name() -> __mlir_type.`!kgen.string`:
+    return \"abc\".value
+
+def dt(s: Int32) -> DType:
+    return s.dtype
+
+def dt_sym[d: DType](s: SIMD[d, 1]) -> DType:
+    return s.dtype
+
+def main():
+    _ = name()
+    _ = dt(Int32(1))
+    _ = dt_sym(Int8(1))
+";
+
 #[test]
 fn emits_frames_and_bare_returns() {
     emits_as_lowered(STATEMENTS, &["empty", "early", "__toplevel__"]);
@@ -760,6 +917,34 @@ fn emits_conditional_expressions() {
 }
 
 #[test]
+fn emits_member_reads() {
+    emits_as_lowered(
+        MEMBER_READS,
+        &[
+            "copy_int",
+            "copy_str",
+            "read_bool",
+            "chain",
+            "through_ref",
+            "P.get_b",
+            "P.read_mut",
+            "addr",
+            "Outer.flag",
+        ],
+    );
+}
+
+#[test]
+fn emits_callable_constants() {
+    emits_as_lowered(CALLABLES, &["fname", "stm", "names", "pst"]);
+}
+
+#[test]
+fn emits_parameter_reads() {
+    emits_as_lowered(PARAMETER_READS, &["name", "dt", "dt_sym"]);
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(STATEMENTS, "main", "hir.eval");
     refuses(
@@ -785,6 +970,22 @@ fn refuses_what_it_does_not_build() {
     );
     refuses(MEMBERS, "U.name", "expr.MethodCall");
     refuses(MEMBERS, "R.__init__$ov$Bool$Bool", "expr.Call");
+    refuses(CALLABLES, "call_value", "expr.Call");
+    refuses(
+        "struct S(Copyable):\n    var v: Int\n\n    def __init__(out self, v: Int):\n        self.v = v\n\n\
+         \x20   def __getitem__(self, i: Int) -> Int:\n        return self.v\n\n\
+         def subscript(s: S) -> Int:\n    return s[1]\n\n\
+         def main():\n    _ = subscript(S(1))\n",
+        "subscript",
+        "access.accessor_call",
+    );
+    refuses(
+        "from std.ffi import c_int, external_call\n\n\
+         def cl() -> c_int:\n    return external_call[\"close\", c_int](c_int(-1))\n\n\
+         def main():\n    _ = cl()\n",
+        "cl",
+        "expr.Mlir.external_call",
+    );
 }
 
 #[test]
@@ -821,6 +1022,14 @@ fn refuses_places_and_call_bound_statements() {
         "def c[n: Int]():\n    comptime k = n\n\ndef main():\n    c[3]()\n",
         "c",
         "comptime.value",
+    );
+    refuses(
+        "@fieldwise_init\nstruct P(Copyable):\n    var x: Int\n\n\
+         def make() -> P:\n    return P(1)\n\n\
+         def field() -> Int:\n    var c = make().x\n    return c\n\n\
+         def main():\n    _ = field()\n",
+        "field",
+        "place.Call",
     );
 }
 
