@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Drop elaboration's owned values and the layout of its tracked bits,
+  upstream's `ValueSet`, have a port to the dialects
+  (`check_lifetimes::{register_ends, values}`) that reads them off a
+  generator's ops and matches MIR's on std and the ownership corpus. The
+  layout's rules moved to `mojito_mir::mir::value_set`, shared by both
+  copies; nothing runs the port until drop elaboration moves to the
+  dialects (R3375).
 - The check of interior origins has a port to the dialects, in the same
   walk as the check of moves, as upstream's `CheckLifetimes` carries both:
   a use through a reference whose container was mutated, or whose root was

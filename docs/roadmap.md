@@ -1246,21 +1246,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3375 Drop elaboration's owned values and register ends walk MIR**
-
-  Slice W3.10a of `docs/pliron-backend-pivot-plan.md`. Drop elaboration
-  reads which slots, registers, and parts it owns from MIR alone.
-  - Port `drop_values.rs` (`DropValues`, upstream's `ValueSet`) from
-    `crates/mojito-analysis/src/analysis` and `register_ends.rs`
-    (`RegisterEnds`) from `crates/mojito-mir/src/mir` onto the dialects'
-    readers (`check_lifetimes/facts.rs`).
-  - Done when a temporary trace of each body's bits (slots, owned
-    registers, parts) and each op's consumed and forwarded registers
-    matches MIR's line for line over std, the ownership corpus, and every
-    10th `assets/ok` fixture.
-  - Depends on R3270 (W3.7).
-  - Model: Fable, Not Planned.
-
 - [ ] **R3376 Drop elaboration's register-loan facts walk MIR**
 
   Slice W3.10b of `docs/pliron-backend-pivot-plan.md`. The forward facts

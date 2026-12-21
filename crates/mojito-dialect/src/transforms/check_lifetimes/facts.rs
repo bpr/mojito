@@ -22,9 +22,9 @@ use pliron::result::Result;
 use pliron::value::Value;
 
 use mojito_common::token::SourceSpan;
-use mojito_mir::mir::Signature;
 use mojito_mir::mir::loan_lattice::LoanPlace;
 use mojito_mir::mir::move_lattice::{Key, field_needs_drop};
+use mojito_mir::mir::{OwnedStep, Signature};
 use mojito_types::types::TyKind;
 
 use super::interior::InteriorFacts;
@@ -343,6 +343,44 @@ impl<'a> Body<'a> {
             } else {
                 return self.shape();
             }
+            at = op.deref(ctx).get_operand(0);
+        }
+    }
+
+    /// The root slot of the place `reference` reaches, and the path of the
+    /// owned part it names directly in that slot, as MIR's
+    /// `MirPlace::owned_path` reads it: fields and closed elements, at
+    /// least one; `None` past any other step.
+    pub(super) fn owned_path(&self, reference: Value) -> Result<(VarId, Option<Vec<OwnedStep>>)> {
+        let ctx = self.ctx;
+        let mut steps = Some(Vec::new());
+        let mut at = reference;
+        loop {
+            if let Some(slot) = self.slots.values.get(&at) {
+                let path = steps.filter(|steps| !steps.is_empty()).map(|mut steps| {
+                    steps.reverse();
+                    steps
+                });
+                return Ok((*slot, path));
+            }
+            let op = at.defining_op().map_or_else(|| self.shape(), Ok)?;
+            let step = if let Some(ger) = Operation::get_op::<RefStructGerOp>(op, ctx) {
+                match ger.element(ctx).map_or_else(|| self.shape(), Ok)? {
+                    GerElement::Field(name) => Some(OwnedStep::Field(name)),
+                    GerElement::Index(GepIndex::Known(index)) => Some(OwnedStep::Element(
+                        usize::try_from(index).map_or_else(|_| self.shape(), Ok)?,
+                    )),
+                    GerElement::Index(GepIndex::Expr(_)) => None,
+                }
+            } else if Operation::is_op::<RefProjectOp>(op, ctx) {
+                None
+            } else {
+                return self.shape();
+            };
+            steps = steps.zip(step).map(|(mut steps, step)| {
+                steps.push(step);
+                steps
+            });
             at = op.deref(ctx).get_operand(0);
         }
     }

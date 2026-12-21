@@ -32,13 +32,23 @@ pub fn out_self_slot(
     function: &MirFunction,
     declarations: &MirDeclarations,
 ) -> Option<VarId> {
+    out_self_slot_of(name, function.n_params, &function.var_names, declarations)
+}
+
+/// [`out_self_slot`] of the body `name` whose first `params` slots of
+/// those named `names` are its parameters, whichever reader lists them.
+#[must_use]
+pub fn out_self_slot_of(
+    name: &str,
+    params: usize,
+    names: &[String],
+    declarations: &MirDeclarations,
+) -> Option<VarId> {
     if !mojito_symbol::symbol::is_initializer_symbol(name) {
         return None;
     }
-    let slot = function
-        .n_params
-        .checked_sub(usize::from(declarations.signature(name).byref_result()))?;
-    (function.var_names.get(slot).map(String::as_str) == Some("self"))
+    let slot = params.checked_sub(usize::from(declarations.signature(name).byref_result()))?;
+    (names.get(slot).map(String::as_str) == Some("self"))
         .then(|| VarId::try_from(slot).ok())
         .flatten()
 }

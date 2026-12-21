@@ -579,14 +579,14 @@ struct Splice<'a> {
 
 impl Splice<'_> {
     /// Whether the function drops the value in `v` whole: an owned
-    /// register, a droppable variable ([`is_droppable_root`]), an
+    /// register, a droppable variable ([`droppable_root`]), an
     /// initializer's receiver, or a parameter a whole write through its
     /// reference redefines ([`DropValues::is_rewritten`]), whose death
     /// destroys the referent.
     fn droppable(&self, v: VarId) -> bool {
         self.values.is_register_root(v)
             || self.receiver == Some(v)
-            || is_droppable_root(self.f, self.signature, v)
+            || droppable_root(self.f.n_params, &self.f.var_names, self.signature, v)
             || self.values.is_rewritten(v)
     }
 

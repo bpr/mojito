@@ -202,21 +202,14 @@ pub fn elaborate_drops_function(
     let pack = signature
         .declaration()
         .and_then(mojito_mir::mir::owned_pack_slot);
-    let parameter = |v: VarId| (v as usize) < function.n_params;
     let owned = mojito_mir::mir::RegisterEnds::new(&function, declarations).owned_registers();
-    let values = DropValues::new(
-        &function,
-        signature,
+    let rules = mojito_mir::mir::value_set::RootRules::new(
+        name,
+        function.n_params,
+        &function.var_names,
         declarations,
-        &owned,
-        |v| {
-            Some(v) != receiver
-                && Some(v) != pack
-                && (is_droppable_root(&function, signature, v)
-                    || (parameter(v) && signature.is_ref(v as usize)))
-        },
-        |v| parameter(v) && signature.is_deinit(v as usize),
     );
+    let values = DropValues::new(&function, signature, declarations, &owned, &rules);
     elaborate_store_drops(&mut function, name, declarations, &|instr, place| {
         values.defines_part(place) || values.rewrite(instr).is_some()
     });
@@ -307,8 +300,18 @@ mod constant_tuple_place_tests {
             fresh_splices: Vec::new(),
         };
 
-        assert!(!is_droppable_root(&function, Signature::undeclared(), 1));
-        assert!(is_droppable_root(&function, Signature::undeclared(), 2));
+        assert!(!droppable_root(
+            function.n_params,
+            &function.var_names,
+            Signature::undeclared(),
+            1
+        ));
+        assert!(droppable_root(
+            function.n_params,
+            &function.var_names,
+            Signature::undeclared(),
+            2
+        ));
     }
 
     #[test]
@@ -337,7 +340,12 @@ mod constant_tuple_place_tests {
         declaration.has_receiver = true;
         declaration.receiver_convention = Some(ArgConvention::Deinit);
         let droppable = |declaration: &MirFunctionDeclaration, slot| {
-            is_droppable_root(&function, Signature::of(Some(declaration)), slot)
+            droppable_root(
+                function.n_params,
+                &function.var_names,
+                Signature::of(Some(declaration)),
+                slot,
+            )
         };
         assert!(droppable(&declaration, 0));
         assert!(!droppable(&declaration, 1));

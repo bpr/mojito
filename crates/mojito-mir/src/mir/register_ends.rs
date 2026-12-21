@@ -572,6 +572,36 @@ impl ParameterContract<'_> {
             ArgumentBinding::Unbound => self.keyword_collector,
         }
     }
+
+    /// The parameter each of `count` arguments binds: the slot of its
+    /// position in the callee's layout, the spread pack at `spread` the
+    /// positional collector, and the keyword collector's operand that
+    /// collector. An operand past the layout, of a call whose overflow is
+    /// not yet collected, binds the positional collector from its first
+    /// slot on.
+    pub fn bind_arguments(&self, count: usize, spread: Option<usize>) -> Vec<ArgumentBinding> {
+        (0..count)
+            .map(|index| match self.layout.slot(index) {
+                _ if spread == Some(index) => ArgumentBinding::Collector,
+                Some(LayoutSlot::Regular(slot)) => ArgumentBinding::Slot(slot),
+                Some(LayoutSlot::Variadic) => ArgumentBinding::Collector,
+                Some(LayoutSlot::KwVariadic) => ArgumentBinding::Unbound,
+                None if self.collector.is_some_and(|collector| index >= collector) => {
+                    ArgumentBinding::Collector
+                }
+                None => ArgumentBinding::Slot(index),
+            })
+            .collect()
+    }
+
+    /// Whether the call takes ownership of an argument bound by `binding`,
+    /// passed by address when `placed`: one bound by value to an owned
+    /// parameter, or with `collectors` to an owned collector.
+    pub fn takes(&self, binding: ArgumentBinding, placed: bool, collectors: bool) -> bool {
+        !placed
+            && (collectors || matches!(binding, ArgumentBinding::Slot(_)))
+            && self.consumes_binding(binding)
+    }
 }
 
 /// A call's argument registers and the storage each by-address one
@@ -638,50 +668,28 @@ impl<'c> CallArguments<'c> {
     }
 
     /// Each argument register beside whether a retained caller place
-    /// passes it and the parameter `contract` binds it to: the slot of its
-    /// position in the callee's layout, the spread pack the positional
-    /// collector and the keyword collector's operand that collector. An
-    /// operand past the layout, of a call whose overflow is not yet
-    /// collected, binds the positional collector from its first slot on.
+    /// passes it and the parameter `contract` binds it to
+    /// ([`ParameterContract::bind_arguments`]).
     pub fn bindings(&self, contract: &ParameterContract<'_>) -> Vec<BoundArgument> {
         self.args
             .iter()
+            .zip(contract.bind_arguments(self.args.len(), self.spread))
             .enumerate()
-            .map(|(index, reg)| {
-                let binding = match contract.layout.slot(index) {
-                    _ if self.spread == Some(index) => ArgumentBinding::Collector,
-                    Some(LayoutSlot::Regular(slot)) => ArgumentBinding::Slot(slot),
-                    Some(LayoutSlot::Variadic) => ArgumentBinding::Collector,
-                    Some(LayoutSlot::KwVariadic) => ArgumentBinding::Unbound,
-                    None if contract
-                        .collector
-                        .is_some_and(|collector| index >= collector) =>
-                    {
-                        ArgumentBinding::Collector
-                    }
-                    None => ArgumentBinding::Slot(index),
-                };
-                BoundArgument {
-                    reg: *reg,
-                    placed: self.arg_places.get(index).is_some_and(Option::is_some),
-                    binding,
-                }
+            .map(|(index, (reg, binding))| BoundArgument {
+                reg: *reg,
+                placed: self.arg_places.get(index).is_some_and(Option::is_some),
+                binding,
             })
             .collect()
     }
 
-    /// The argument registers `contract` takes ownership of: those bound
-    /// by value to an owned parameter, or with `collectors` to an owned
-    /// collector.
+    /// The argument registers `contract` takes ownership of
+    /// ([`ParameterContract::takes`]).
     fn consumed(&self, contract: &ParameterContract<'_>, collectors: bool, out: &mut Vec<Reg>) {
         out.extend(
             self.bindings(contract)
                 .into_iter()
-                .filter(|argument| {
-                    !argument.placed
-                        && (collectors || matches!(argument.binding, ArgumentBinding::Slot(_)))
-                        && contract.consumes_binding(argument.binding)
-                })
+                .filter(|argument| contract.takes(argument.binding, argument.placed, collectors))
                 .map(|argument| argument.reg),
         );
     }
@@ -817,7 +825,7 @@ pub fn owned_register(ty: &Ty, declarations: &MirDeclarations) -> bool {
 }
 
 /// Whether `convention` takes ownership of its argument.
-const fn owned_convention(convention: Option<ArgConvention>) -> bool {
+pub const fn owned_convention(convention: Option<ArgConvention>) -> bool {
     matches!(convention, Some(ArgConvention::Var | ArgConvention::Deinit))
 }
 
@@ -848,6 +856,18 @@ pub fn region_argument_regs(instruction: &MirInstr) -> Vec<Reg> {
     }
 }
 
+/// The signature a call through a value of type `ty` binds: a function
+/// type, generic or not, or a type parameter's callable bound.
+pub fn callable_contract(ty: &Ty) -> Option<&FuncTy> {
+    match ty.kind() {
+        TyKind::Param {
+            callable_bound: Some(bound),
+            ..
+        } => callable_contract(bound),
+        kind => kind.callable(),
+    }
+}
+
 /// The registers `instruction` passes as compile-time arguments: a call's
 /// or a subscript call's bracket arguments.
 fn parameter_argument_regs(instruction: &MirInstr) -> impl Iterator<Item = u32> + '_ {
@@ -868,18 +888,6 @@ fn parameter_argument_regs(instruction: &MirInstr) -> impl Iterator<Item = u32> 
     arguments
         .iter()
         .filter_map(|argument| argument.value.map(|reg| reg.0))
-}
-
-/// The signature a call through a value of type `ty` binds: a function
-/// type, generic or not, or a type parameter's callable bound.
-fn callable_contract(ty: &Ty) -> Option<&FuncTy> {
-    match ty.kind() {
-        TyKind::Param {
-            callable_bound: Some(bound),
-            ..
-        } => callable_contract(bound),
-        kind => kind.callable(),
-    }
 }
 
 /// A subscript's operand registers, in its accessor's layout.

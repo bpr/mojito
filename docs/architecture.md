@@ -7250,6 +7250,14 @@ program before drop elaboration:
   (`FoldAdaptor::with_declared_callees`), as MIR's `bound_call` reads a
   call's parameters, so an operand passing a `!lit.ref` by value is no
   address.
+- `check_lifetimes/register_ends.rs` (`RegisterEnds`) and
+  `check_lifetimes/values.rs` (`DropValues`) are what drop elaboration will
+  read (`LifetimeCheck::owned_values`): the owned values in register
+  order, the operands each op and terminator take ownership of, bound
+  through `ParameterContract::{bind_arguments, takes}`, and the layout of
+  the slots and owned values over `mojito_mir::mir::value_set`. A
+  temporary trace matched MIR's copies line for line over std and the
+  ownership corpus (W3.10a); nothing calls them in production until R3273.
 
 The rules the two copies share are in `mojito-mir`: the move lattice
 (`Own`, `Key`, `Node`, `place_path`, `place_display`) is
@@ -8621,8 +8629,10 @@ the pinned Mojo destroys it at entry instead and reads the destroyed value
 (an upstream bug left unmatched, an `output-diff` row).
 
 Drop liveness is field-sensitive over the values it tracks, as upstream's
-`DestructorInsertion` is over its `ValueSet`: `analysis/drop_values.rs`
-(`DropValues`) gives every variable one bit, except a root whose owned parts
+`DestructorInsertion` is over its `ValueSet`: `mojito_mir::mir::value_set`
+(`ValueSet`, read through MIR's `analysis/drop_values.rs` `DropValues`,
+which keys it by registers, places, and instructions) gives every variable
+one bit, except a root whose owned parts
 the body stores a droppable value into (a local, a `var` parameter, a `mut`
 or `ref` parameter), and a `deinit` parameter. That root is laid out along
 the stored paths, a `deinit` parameter's along each of its fields (the
@@ -8657,6 +8667,16 @@ write (at the entry when nothing reads it, after a raising call on its
 normal path) as a `DropPlace` of the referent. The receiver of an
 initializer and an owning pack stay one bit each: their fields are refined
 by the passes after the walk.
+
+The layout reads no MIR instruction: its reader records the stored parts
+(`StoredParts`) and which roots split (`RootRules`, with `droppable_root`
+and `mir::out_self_slot_of`), and `ValueSet::new` lays them out; `reach`
+is `getValueRefsForAccess` over owned steps, and a `ValueDeath` names a
+part by its typed steps, which MIR's `Death` turns into a `DropPlace`. The
+dialects' `check_lifetimes/values.rs` (`DropValues`) reads the same layout
+off a `kgen.generator`'s ops, keyed by values, beside the dialects'
+`RegisterEnds` (`check_lifetimes/register_ends.rs`); nothing runs either
+until drop elaboration moves to the dialects (R3273).
 
 A store into a field of a root the walk does not lay out still destroys the
 value it replaces at the store, through a pass ahead of the walk

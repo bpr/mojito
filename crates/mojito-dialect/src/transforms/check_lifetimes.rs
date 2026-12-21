@@ -44,6 +44,8 @@ mod interior;
 mod loans;
 mod moves;
 pub(crate) mod region_walk;
+pub mod register_ends;
+pub mod values;
 
 /// The function whose body is a module's statements, which the
 /// module-scope refill check reads.
@@ -99,6 +101,33 @@ impl LifetimeCheck {
         let undeclared = Signature::undeclared();
         let body = facts::MoveFacts::of(ctx, function, undeclared, &reader, true)?;
         Ok(moves::check_module_scope_refills(ctx, &body))
+    }
+
+    /// The owned values of the generator `function` and the operands that
+    /// end them ([`register_ends::RegisterEnds`]), with the layout of its
+    /// slots and owned values ([`values::DropValues`]), upstream's
+    /// `ValueSet`, which drop elaboration reads.
+    ///
+    /// # Errors
+    ///
+    /// A body whose slots, places, or types the readers do not read.
+    pub fn owned_values(
+        &self,
+        ctx: &Context,
+        function: Ptr<Operation>,
+    ) -> Result<(register_ends::RegisterEnds, values::DropValues)> {
+        let constants = |_: &Context, _: Value| -> Option<Const> { None };
+        let adaptor =
+            FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
+        let reader = facts::Reader {
+            types: &self.types,
+            adaptor: &adaptor,
+        };
+        let slots = facts::Slots::of(ctx, function)?;
+        let body = facts::Body::new(ctx, &slots, &reader);
+        let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
+        let values = values::DropValues::of(ctx, function, &body, &ends)?;
+        Ok((ends, values))
     }
 
     /// Check the loans of places of the generator `function`, its calls'

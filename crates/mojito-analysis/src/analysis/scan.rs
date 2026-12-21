@@ -1,8 +1,9 @@
-//! Shared MIR scans: per-instruction variable uses/defs/moves, deep
-//! instruction walks, and droppable-root classification.
+//! Shared MIR scans: per-instruction variable uses/defs/moves and deep
+//! instruction walks.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+pub(super) use mojito_mir::mir::value_set::{DenseSet, droppable_root};
 use mojito_mir::mir::{
     OperandAddresses, call_operands, capture_accesses, instruction_regions, instruction_regions_mut,
 };
@@ -207,115 +208,6 @@ pub(super) fn for_each_instr_deep_mut(block: &mut MirBlock, visit: &mut impl FnM
         visit(instr);
         for region in instruction_regions_mut(instr) {
             for_each_instr_deep_mut(region, visit);
-        }
-    }
-}
-
-/// Whether the value in variable `v` is dropped by *this* function: locals
-/// always; a consuming `var` or `deinit` parameter — receiver included — yes,
-/// at its last use in the body (Mojo destroys an unused `deinit self`'s fields
-/// at the callee's entry); a borrowed parameter or a non-parameter `self`
-/// never (the caller owns a borrow; `self` is written back / would recurse).
-/// `signature` is `f`'s.
-pub(super) fn is_droppable_root(f: &MirFunction, signature: Signature, v: VarId) -> bool {
-    let vi = v as usize;
-    if vi < f.n_params {
-        // A consuming `var` parameter is destroyed here; a `deinit` parameter is
-        // *consumed* here (its teardown is rewritten to `ConsumeVar` below).
-        return signature.is_owned(vi) || signature.is_deinit(vi);
-    }
-    // A `self` outside the leading parameter range (generated/specialized
-    // method CFGs whose stable binding slot is not leading) is caller-owned:
-    // classifying such a receiver as a local makes drop elaboration
-    // recursively destroy borrowed fields (and, for pointer-backed
-    // collections, free the caller's allocation).
-    f.var_names.get(vi).is_none_or(|name| name != "self")
-}
-
-/// A set of small dense indices (variables or registers) as a bit vector,
-/// growing to the largest member: the liveness sets the drop analyses update
-/// at every instruction.
-#[derive(Clone, Default)]
-pub(super) struct DenseSet(Vec<u64>);
-
-impl DenseSet {
-    /// Add `index`; whether it was absent.
-    pub(super) fn insert(&mut self, index: u32) -> bool {
-        let (word, bit) = Self::position(index);
-        if word >= self.0.len() {
-            self.0.resize(word + 1, 0);
-        }
-        let absent = self.0[word] & bit == 0;
-        self.0[word] |= bit;
-        absent
-    }
-
-    /// Remove `index`; whether it was present.
-    pub(super) fn remove(&mut self, index: u32) -> bool {
-        let (word, bit) = Self::position(index);
-        self.0.get_mut(word).is_some_and(|word| {
-            let present = *word & bit != 0;
-            *word &= !bit;
-            present
-        })
-    }
-
-    pub(super) fn contains(&self, index: u32) -> bool {
-        let (word, bit) = Self::position(index);
-        self.0.get(word).is_some_and(|word| word & bit != 0)
-    }
-
-    /// Add every member of `other`.
-    pub(super) fn union(&mut self, other: &Self) {
-        if other.0.len() > self.0.len() {
-            self.0.resize(other.0.len(), 0);
-        }
-        for (word, other) in self.0.iter_mut().zip(&other.0) {
-            *word |= other;
-        }
-    }
-
-    /// The members in increasing order.
-    pub(super) fn iter(&self) -> impl Iterator<Item = u32> + '_ {
-        self.0.iter().enumerate().flat_map(|(word, bits)| {
-            let base = word as u32 * 64;
-            (0..64)
-                .filter(move |bit| bits & (1 << bit) != 0)
-                .map(move |bit| base + bit)
-        })
-    }
-
-    const fn position(index: u32) -> (usize, u64) {
-        ((index / 64) as usize, 1 << (index % 64))
-    }
-}
-
-impl PartialEq for DenseSet {
-    /// Equal members, whatever trailing empty words either holds.
-    fn eq(&self, other: &Self) -> bool {
-        let (short, long) = if self.0.len() <= other.0.len() {
-            (&self.0, &other.0)
-        } else {
-            (&other.0, &self.0)
-        };
-        short == &long[..short.len()] && long[short.len()..].iter().all(|word| *word == 0)
-    }
-}
-
-impl Eq for DenseSet {}
-
-impl FromIterator<u32> for DenseSet {
-    fn from_iter<I: IntoIterator<Item = u32>>(members: I) -> Self {
-        let mut set = Self::default();
-        set.extend(members);
-        set
-    }
-}
-
-impl Extend<u32> for DenseSet {
-    fn extend<I: IntoIterator<Item = u32>>(&mut self, members: I) {
-        for member in members {
-            self.insert(member);
         }
     }
 }

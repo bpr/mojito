@@ -160,13 +160,16 @@ pub use param_uses::{
     without_removed_forwards,
 };
 mod out_results;
-pub use out_results::{out_self_slot, returns_out_self, upgrade_initializer_results};
+pub use out_results::{
+    out_self_slot, out_self_slot_of, returns_out_self, upgrade_initializer_results,
+};
 mod pack_spreads;
 pub use pack_spreads::{SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion};
 mod register_ends;
 pub use register_ends::{
     ArgumentBinding, BoundArgument, CallArguments, CallReceiver, Callee, ParameterContract,
-    RegisterEnds, owned_register, owned_result_regs, receiver_ty, region_argument_regs,
+    RegisterEnds, callable_contract, owned_convention, owned_register, owned_result_regs,
+    receiver_ty, region_argument_regs,
 };
 mod signature;
 pub use signature::{Signature, body_slot_ty, entry_parameter_ty, signature_findings};
@@ -196,6 +199,7 @@ pub use unused_args::{
     shed_subscript_operands, used_parameters, without_removed_argument_forwards,
     without_removed_arguments,
 };
+pub mod value_set;
 pub mod variadics;
 
 /// Lower a whole HIR control-flow graph (one function body) into a
