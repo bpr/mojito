@@ -35,7 +35,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_checked::checked::CheckedResultAdapter;
-use mojito_mir::mir::{MirParamArg, MirRefinedBound, MirResultAdapter, Reg};
+use mojito_ir::{MirParamArg, MirRefinedBound, MirResultAdapter, Reg};
 use mojito_types::symbol_ref::SymbolRef;
 
 use super::OptionalName;

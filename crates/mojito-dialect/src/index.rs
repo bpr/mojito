@@ -30,7 +30,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::core::Effects;
+use mojito_ir::effects::Effects;
 use mojito_types::mlir::CmpPredicate;
 
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};

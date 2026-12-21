@@ -7,9 +7,9 @@
 
 use mojito_ast::ast::ArgConvention;
 use mojito_common::error::OwnershipError;
+use mojito_ir::{Const, LoopLabel, MirPlace, Proj, Reg, TryLabel, UseMode};
 use mojito_mir::mir::{
-    Const, LoopLabel, MirBlock, MirCase, MirHandler, MirInstr, MirPlace, MirProgram, MirTerm, Proj,
-    Reg, TryLabel, UseMode, defined_registers,
+    MirBlock, MirCase, MirHandler, MirInstr, MirProgram, MirTerm, defined_registers,
 };
 use mojito_types::types::Ty;
 
@@ -348,8 +348,9 @@ fn a_module_scope_store_refilling_a_maybe_moved_field_is_rejected() {
 /// state, and a raise into a handler.
 mod loans {
     use mojito_common::token::SourceSpan;
+    use mojito_ir::{MirInteriorOrigin, MirLoan};
+    use mojito_mir::mir::MirElif;
     use mojito_mir::mir::loan_lattice::CalleeRefParams;
-    use mojito_mir::mir::{MirElif, MirInteriorOrigin, MirLoan};
     use mojito_types::origin::{OriginSeg, ProjectionOperand};
     use pliron::operation::Operation;
 
@@ -667,7 +668,7 @@ mod loans {
 /// and the forms no corpus body reaches with a live generation.
 mod interior {
     use mojito_common::token::SourceSpan;
-    use mojito_mir::mir::{MirInteriorOrigin, MirLoan};
+    use mojito_ir::{MirInteriorOrigin, MirLoan};
     use mojito_types::origin::{OriginSeg, ProjectionOperand};
     use pliron::operation::Operation;
 

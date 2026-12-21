@@ -8,8 +8,9 @@ use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 use pliron::r#type::Typed;
 
-use mojito_mir::mir::core::Effects;
-use mojito_mir::mir::{Const, MirInstr, MirProgram, MirTerm, Reg};
+use mojito_ir::effects::Effects;
+use mojito_ir::{Const, Reg};
+use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
 use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId};
 use mojito_types::types::{ArraySize, Ty, TyKind};

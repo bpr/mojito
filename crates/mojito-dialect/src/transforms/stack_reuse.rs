@@ -58,7 +58,7 @@ use pliron::value::Value;
 use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_mir::mir::read_only_memory::promotable;
 use mojito_types::ct::CtValue;
 

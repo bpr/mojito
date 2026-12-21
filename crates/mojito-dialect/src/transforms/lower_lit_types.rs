@@ -73,9 +73,9 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_ir::{Const, MirPlace};
 use mojito_mir::mir::{
-    Const, MirPlace, ParameterBinding, addressed_operand, parameter_bindings_of,
-    place_holds_reference,
+    ParameterBinding, addressed_operand, parameter_bindings_of, place_holds_reference,
 };
 
 use mojito_checked::declarations::{Declarations, entry_parameter_ty};
@@ -1056,10 +1056,10 @@ impl Walk<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         var: usize,
-        mode: mojito_mir::mir::UseMode,
+        mode: mojito_ir::UseMode,
         constructor: Option<&str>,
     ) -> Result<()> {
-        use mojito_mir::mir::UseMode;
+        use mojito_ir::UseMode;
         let address = self.address(ctx, op, var)?;
         let (storage, storage_type) = self.slots[var].storage_ty(ctx)?;
         let result = op.deref(ctx).get_result(0);

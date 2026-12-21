@@ -1,5 +1,5 @@
 //! What an op does to memory, read from the core row of the MIR form it
-//! stands for (`mojito_mir::mir::core`), as upstream's ops declare MLIR's
+//! stands for (`mojito_ir::effects`), as upstream's ops declare MLIR's
 //! `MemoryEffectOpInterface` and `Pure`.
 //!
 //! [`MemoryEffectsInterface`] names an op's row and answers its
@@ -19,7 +19,7 @@ use pliron::opts::dce::SideEffects;
 use pliron::result::Result;
 use pliron::verify_err;
 
-use mojito_mir::mir::core::{EffectRule, Effects, core_op};
+use mojito_ir::effects::{EffectRule, Effects, core_op};
 
 use crate::hlcf::interfaces::op_name;
 use crate::kgen::variant::VariantCreateOp;

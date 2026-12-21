@@ -11,11 +11,12 @@ use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
 
-use mojito_mir::mir::core::effects;
-use mojito_mir::mir::{
-    Const, ErrorSlot, FuncRef, MirBlock, MirHandler, MirInstr, MirIntrinsicSubscript, MirPlace,
-    MirProgram, MirTerm, Proj, Raises, Reg, TryLabel, UseMode,
+use mojito_ir::{
+    Const, ErrorSlot, FuncRef, MirIntrinsicSubscript, MirPlace, Proj, Raises, Reg, TryLabel,
+    UseMode,
 };
+use mojito_mir::mir::core::effects;
+use mojito_mir::mir::{MirBlock, MirHandler, MirInstr, MirProgram, MirTerm};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, IndexAttr, Ty, TyKind};

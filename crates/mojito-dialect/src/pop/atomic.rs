@@ -41,7 +41,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
 

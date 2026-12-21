@@ -31,7 +31,7 @@ Dependency direction is enforced by Cargo. Bottom-up: `mojito-common`
 lang-item table) →
 `mojito-types` (Ty/origins/ct) → `mojito-symbol` → `mojito-checked` →
 {`mojito-lexer` → `mojito-parser` → `mojito-module`, `mojito-hir`,
-`mojito-native-core`} → `mojito-checker` → `mojito-mir` → `mojito-dialect` →
+`mojito-native-core`} → `mojito-checker` → `mojito-ir` → `mojito-mir` → `mojito-dialect` →
 `mojito-vm` → {`mojito-native` → `mojito-pliron` (feature-gated),
 `mojito-comptime`} → the root facade. Note that the crate DAG is not the
 pipeline order: `mojito-native` sits **above** the VM because the elaborator
@@ -43,13 +43,16 @@ prints), and `mojito-comptime` sits above the
 checker because it elaborates the program the check consumes. `mojito-dialect`
 sits directly above `mojito-mir` and may depend
 on `mojito-common`, `mojito-ast`, `mojito-types`, `mojito-symbol`,
-`mojito-checked`, and `mojito-mir` alone: it holds the Pliron
+`mojito-checked`, `mojito-ir`, and `mojito-mir` alone: it holds the Pliron
 dialects shaped like upstream's `hlcf`, `kgen`, `lit`, and `pop`, and
 needs `pliron` but never LLVM, so the default build holds it
 ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). A program's
 declarations (`mojito_checked::declarations::Declarations`, MIR's
-`MirDeclarations`) sit in `mojito-checked`, below both, so the dialects
-read them without MIR; what the dialects still take from `mojito-mir`
+`MirDeclarations`) sit in `mojito-checked`, below both, and the values an
+op holds (registers, constants, a call's compile-time arguments and
+contracts, places, loans, labels, source locations, and the core rows'
+effects) sit in `mojito-ir`, directly below `mojito-mir`, which re-exports
+each at its `mir::` path, so the dialects read both without MIR; what the dialects still take from `mojito-mir`
 beyond the import and export is filed on the roadmap's `waist-w4a` track. The root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron` depend on it, each edge
 required. In `mojito-pliron`, `kgen_to_llvm` lowers the concrete program's `kgen.func` ops to the
@@ -11011,8 +11014,11 @@ concrete verifier rejects a reference slot read as its handle.
 
 Upstream's elaborator, interpreter, and LLVM lowering see only the KGEN,
 POP, and HLCF ops `LowerLIT` leaves, plus `lit.try`. Mojito's list of the
-ops concrete MIR may hold is `mir::core` (`crates/mojito-mir/src/mir/core.rs`).
-Each row of `CORE_OPS` gives an op's mnemonic, the upstream op it is, its
+ops concrete MIR may hold is `mir::core`: its rows sit in `mojito-ir`
+(`crates/mojito-ir/src/effects.rs`), below both MIR and the dialects, whose
+ops' `MemoryEffectsInterface` answers from them, and
+`crates/mojito-mir/src/mir/core.rs` reads them over a MIR instruction
+(`instruction_row`, `effects`). Each row of `CORE_OPS` gives an op's mnemonic, the upstream op it is, its
 effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 `EffectRule` over the operands where they differ), and its operand typing
 (`Typing`). The core ops are:

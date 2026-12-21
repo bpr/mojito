@@ -9,8 +9,9 @@ use pliron::opts::dce::SideEffects;
 use pliron::r#type::Typed;
 
 use mojito_ast::ast::Dtype;
-use mojito_mir::mir::core::Effects;
-use mojito_mir::mir::{Const, MirInstr, MirProgram, MirTerm, Reg};
+use mojito_ir::effects::Effects;
+use mojito_ir::{Const, Reg};
+use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{
     AddressSpaceSlot, ArraySize, FieldIndex, Ty, TyKind, kgen_simd_ty, storage_ty,

@@ -11,9 +11,9 @@ use pliron::op::Op;
 use pliron::operation::{Operation, verify_operation};
 
 use mojito_checked::checked::ComptimeSequence;
+use mojito_ir::{Const, ErrorSlot, LoopLabel, Reg, TryLabel};
 use mojito_mir::mir::{
-    Const, ErrorSlot, LoopLabel, MirBlock, MirCase, MirElif, MirFunction, MirHandler, MirInstr,
-    MirProgram, MirTerm, Reg, TryLabel,
+    MirBlock, MirCase, MirElif, MirFunction, MirHandler, MirInstr, MirProgram, MirTerm,
 };
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
@@ -73,7 +73,7 @@ fn program(function: MirFunction) -> MirProgram {
     crate::kgen::call::tests::program(function, Vec::new())
 }
 
-fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {
+fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_ir::SourcePoint> {
     None
 }
 

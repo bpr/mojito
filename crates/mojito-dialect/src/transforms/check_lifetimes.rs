@@ -40,8 +40,9 @@ use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
 use mojito_checked::declarations::{Declarations, Signature};
 use mojito_common::error::OwnershipError;
+use mojito_ir::Const;
+use mojito_mir::mir::MirProgram;
 use mojito_mir::mir::loan_lattice::CalleeRefParams;
-use mojito_mir::mir::{Const, MirProgram};
 
 mod constructor_calls;
 mod copy_destroys;

@@ -49,7 +49,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::core::{EffectRule, Effects, core_op};
+use mojito_ir::effects::{EffectRule, Effects, core_op};
 use mojito_mir::mir::{fold as rules, owned_register};
 use mojito_types::types::ref_pack_pointers;
 

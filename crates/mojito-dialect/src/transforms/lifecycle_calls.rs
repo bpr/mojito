@@ -42,7 +42,8 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::{Const, addressed_operand, is_destroy_requirement};
+use mojito_ir::Const;
+use mojito_mir::mir::{addressed_operand, is_destroy_requirement};
 
 use mojito_checked::declarations::Declarations;
 use mojito_types::origin::{Mutability, Origin, RefTy};

@@ -16,7 +16,7 @@ use pliron::operation::Operation;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_types::types::TyKind;
 
 use crate::effects::op_effects;

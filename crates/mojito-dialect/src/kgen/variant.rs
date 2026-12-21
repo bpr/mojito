@@ -33,7 +33,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::core::Effects;
+use mojito_ir::effects::Effects;
 
 use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::{is_condition, new_op};

@@ -101,11 +101,12 @@ use pliron::value::Value;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
 use mojito_checked::declarations::{Signature as DeclaredSignature, entry_parameter_ty};
+use mojito_ir::{Const, SourcePoint};
 use mojito_mir::mir::inline_cost::is_address;
 use mojito_mir::mir::splice::{
     CallerInstances, EntryBinding, caller_instances, entry_bindings, stored_ty,
 };
-use mojito_mir::mir::{Const, FreshSplice, ParameterBinding, SourcePoint, parameter_bindings_of};
+use mojito_mir::mir::{FreshSplice, ParameterBinding, parameter_bindings_of};
 use mojito_types::types::{Ty, TyKind, erase_origins};
 use std::collections::HashMap;
 

@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The values an op holds now sit in a new crate, `mojito-ir`, below both
+  MIR and the dialects: registers, constants, a call's compile-time
+  arguments, witness, and result adapter, raise edges, places, use modes,
+  loans, captures, loop and `try` labels, source locations, and the core
+  rows with their effects. MIR re-exports each at its `mir::` path, and
+  the dialects name them without MIR (R3386).
+
 - A program's declarations now sit below both MIR and the dialects
   (`mojito_checked::declarations`): `Declarations`, which MIR re-exports
   as `MirDeclarations`, its package view and link, the body `Signature`,

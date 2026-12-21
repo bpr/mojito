@@ -7,7 +7,8 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
-use mojito_mir::mir::{MirInstr, MirProgram, Proj, Reg, UseMode};
+use mojito_ir::{Proj, Reg, UseMode};
+use mojito_mir::mir::{MirInstr, MirProgram};
 use mojito_types::origin::{Mutability, Origin};
 use mojito_types::types::{AddressSpaceSlot, Ty};
 

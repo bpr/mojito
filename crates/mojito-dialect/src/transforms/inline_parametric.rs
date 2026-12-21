@@ -95,13 +95,14 @@ use pliron::value::Value;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
 use mojito_checked::declarations::{Declarations, entry_parameter_ty};
+use mojito_ir::Reg;
 use mojito_mir::mir::inline_cost::INLINE_SIZE_BOUND;
 use mojito_mir::mir::instantiation::{
     Arguments, Binding, Instantiation, Owner, OwnerInstance, binding_of, call_owner, owner_instance,
 };
 use mojito_mir::mir::splice::scoped_declaration;
 use mojito_mir::mir::{
-    FreshSplice, MirInstr, Reg, as_witness_call, directly_called_method, is_initializer,
+    FreshSplice, MirInstr, as_witness_call, directly_called_method, is_initializer,
     method_call_witness, passes_receiver,
 };
 use mojito_types::param_expr::ParamId;

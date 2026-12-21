@@ -39,7 +39,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_common::token::SourceSpan;
-use mojito_mir::mir::SourcePoint;
+use mojito_ir::SourcePoint;
 use mojito_mir::mir::fold as rules;
 
 use super::OptionalName;

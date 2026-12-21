@@ -10,7 +10,8 @@ use pliron::operation::Operation;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::{MirInstr, MirInteriorOrigin, MirLoan, MirProgram, Proj, Reg, UseMode};
+use mojito_ir::{MirInteriorOrigin, MirLoan, Proj, Reg, UseMode};
+use mojito_mir::mir::{MirInstr, MirProgram};
 use mojito_types::origin::{Mutability, Origin, OriginSeg, ProjectionOperand, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 

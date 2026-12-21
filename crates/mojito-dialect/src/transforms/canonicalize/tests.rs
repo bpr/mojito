@@ -6,7 +6,8 @@ use pliron::op::Op;
 use pliron::operation::{Operation, verify_operation};
 use pliron::pass::AnalysisManager;
 
-use mojito_mir::mir::{LoopLabel, MirBlock, MirInstr, MirTerm, Reg};
+use mojito_ir::{LoopLabel, Reg};
+use mojito_mir::mir::{MirBlock, MirInstr, MirTerm};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, storage_ty};
 

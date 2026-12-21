@@ -39,7 +39,7 @@ use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 
 use mojito_common::timing;
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_types::types::{lit_lowered_type, ref_pack_pointers};
 
 use super::callees::Callees;

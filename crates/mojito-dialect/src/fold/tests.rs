@@ -10,9 +10,8 @@ use pliron::operation::{Operation, verify_operation};
 use pliron::pass::AnalysisManager;
 
 use mojito_common::token::SourceSpan;
-use mojito_mir::mir::{
-    Const, LoweredMir, MirInstr, MirProgram, MirTerm, Reg, SourcePoint, resolve_source_locations,
-};
+use mojito_ir::{Const, Reg, SourcePoint};
+use mojito_mir::mir::{LoweredMir, MirInstr, MirProgram, MirTerm, resolve_source_locations};
 use mojito_types::ct::CtValue;
 use mojito_types::types::{Ty, TyKind, nominal_type};
 

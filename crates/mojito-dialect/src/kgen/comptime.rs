@@ -253,8 +253,8 @@ fn is_message(ctx: &Context, ty: TypeHandle) -> bool {
 /// `value` with `message`.
 pub fn import_assertion(
     ctx: &Context,
-    value: &mojito_mir::mir::Const,
-    message: Option<&mojito_mir::mir::Const>,
+    value: &mojito_ir::Const,
+    message: Option<&mojito_ir::Const>,
 ) -> Result<(ParamAttr, Option<Constant>)> {
     let message = message
         .map(|message| import_constant(ctx, message, StringType::get(ctx).into()))

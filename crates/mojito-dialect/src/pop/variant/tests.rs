@@ -9,8 +9,9 @@ use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 
 use mojito_ast::ast::Dtype;
-use mojito_mir::mir::core::Effects;
-use mojito_mir::mir::{MirInstr, MirProgram, MirTerm, Reg};
+use mojito_ir::Reg;
+use mojito_ir::effects::Effects;
+use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, VariantIndex, kgen_simd_ty};
 
 use super::{VariantBitcastOp, VariantDiscrGepOp};

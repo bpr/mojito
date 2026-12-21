@@ -24,7 +24,7 @@ use pliron::value::Value;
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_mir::mir::fold::Operand;
 use mojito_types::ct::CtValue;
 use mojito_types::types::Ty;

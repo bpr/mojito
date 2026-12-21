@@ -53,7 +53,7 @@ use crate::mojito::FnDeclAttr;
 use crate::types::ExportContext;
 
 #[cfg(doc)]
-use mojito_mir::mir::core::Effects;
+use mojito_ir::effects::Effects;
 
 /// The pass's name, upstream's.
 pub const PASS_NAME: &str = "dead-argument-elimination";

@@ -75,10 +75,13 @@ use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitD
 use mojito_checked::declarations::CollectorParams;
 use mojito_checked::declarations::Declarations;
 use mojito_checked::declarations::ImportedDeclarations;
+use mojito_ir::{
+    ErrorSlot, FuncRef, MirCaptureAccess, MirInteriorOrigin, MirLoan, MirPlace, Proj, Raises, Reg,
+    SpanTable,
+};
 use mojito_mir::mir::{
-    ErrorSlot, FuncRef, MirBlock, MirCaptureAccess, MirCase, MirElif, MirFunction, MirHandler,
-    MirInstr, MirInteriorOrigin, MirLoan, MirOp, MirPlace, MirProgram, MirTerm, Proj, Raises, Reg,
-    SpanTable, signature_findings,
+    MirBlock, MirCase, MirElif, MirFunction, MirHandler, MirInstr, MirOp, MirProgram, MirTerm,
+    signature_findings,
 };
 use mojito_types::ct::ScalarConversion;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
@@ -2538,7 +2541,7 @@ impl BodyExport<'_> {
         &self,
         payloads: &[crate::mojito::call::PayloadParamArg],
         registers: Vec<Value>,
-    ) -> Result<Vec<mojito_mir::mir::MirParamArg>> {
+    ) -> Result<Vec<mojito_ir::MirParamArg>> {
         let registers = self.registers(registers.into_iter())?;
         export_param_args(self.ctx, self.params, payloads, &registers)
     }

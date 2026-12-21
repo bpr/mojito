@@ -141,12 +141,12 @@ use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, InlineLevel, StructDeclaration};
 use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
+use mojito_ir::{
+    Const, ErrorSlot, MirCaptureAccess, MirLoc, MirPlace, MirWitness, Proj, Raises, Reg,
+};
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{
-    Const, ErrorSlot, LoweredMir, MirBlock, MirCaptureAccess, MirFunction, MirInstr, MirLoc,
-    MirPlace, MirProgram, MirTerm, MirWitness, Proj, Raises, Reg,
-};
+use mojito_mir::mir::{LoweredMir, MirBlock, MirFunction, MirInstr, MirProgram, MirTerm};
 use mojito_types::ct::ScalarConversion;
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::origin::{CallableEnvironment, CaptureAccess};

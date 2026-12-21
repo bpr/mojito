@@ -12,8 +12,9 @@ use pliron::opts::dce::SideEffects;
 use pliron::r#type::Typed;
 
 use mojito_checked::declaration::StructDeclaration;
-use mojito_mir::mir::core::Effects;
-use mojito_mir::mir::{Const, MirInstr, MirProgram, MirTerm, Reg};
+use mojito_ir::effects::Effects;
+use mojito_ir::{Const, Reg};
+use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
@@ -564,8 +565,8 @@ fn a_closure_over_places_is_refused_on_import() {
     let function = &mut program.functions[0].1;
     for instruction in &mut function.body.instrs {
         if let MirInstr::MakeClosure { captures, .. } = &mut **instruction {
-            captures.push(mojito_mir::mir::MirClosureCapture {
-                place: mojito_mir::mir::MirPlace::root(0, Some(Ty::int())),
+            captures.push(mojito_ir::MirClosureCapture {
+                place: mojito_ir::MirPlace::root(0, Some(Ty::int())),
             });
         }
     }

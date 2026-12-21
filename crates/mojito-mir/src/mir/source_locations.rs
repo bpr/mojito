@@ -4,70 +4,13 @@
 //! file)` constants that site denotes, as upstream folds the op after
 //! inlining.
 
-use super::{Const, MirBlock, MirFunction, MirInstr, Reg, fresh_register, instruction_regions_mut};
+use super::{
+    Const, MirBlock, MirFunction, MirInstr, Reg, SourcePoint, fresh_register, inline_frames,
+    instruction_regions_mut,
+};
 use mojito_common::token::SourceSpan;
 use mojito_types::ct::CtValue;
 use mojito_types::types::{TyKind, tuple_elements};
-
-/// The file a site in a compile-time application reports, upstream's
-/// answer in a parameter context, beside its zero line and column.
-pub const PARAMETER_CONTEXT_FILE: &str = "<unknown location in parameter context>";
-
-/// The file a site no source text places reports, beside its zero line
-/// and column.
-pub const UNKNOWN_LOCATION_FILE: &str = "<unknown location>";
-
-/// Where a site reports: its 1-based line and byte column, and its file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourcePoint {
-    pub line: i64,
-    pub column: i64,
-    pub file: String,
-}
-
-impl SourcePoint {
-    /// The point of a site no source text places, at
-    /// [`UNKNOWN_LOCATION_FILE`].
-    pub fn unknown() -> Self {
-        Self {
-            line: 0,
-            column: 0,
-            file: UNKNOWN_LOCATION_FILE.to_string(),
-        }
-    }
-
-    /// The `(line, column, file)` tuple a `kgen.source_loc` holds.
-    pub fn value(&self) -> CtValue {
-        CtValue::Tuple(vec![
-            CtValue::Index(self.line),
-            CtValue::Index(self.column),
-            CtValue::KgenString(self.file.clone()),
-        ])
-    }
-}
-
-/// What a `kgen.source_loc` evaluated in a compile-time application holds:
-/// the pin's `<unknown location in parameter context>:0:0`.
-pub fn unknown_source_location() -> CtValue {
-    SourcePoint {
-        line: 0,
-        column: 0,
-        file: PARAMETER_CONTEXT_FILE.to_string(),
-    }
-    .value()
-}
-
-/// How many frames out along its call-site chain a `kgen.source_loc` of
-/// `inline_count` reports: none when the count is negative or not closed.
-pub fn inline_frames(inline_count: &Const) -> usize {
-    match inline_count {
-        Const::Value(CtValue::Index(count) | CtValue::Int(count)) | Const::Int(count) => {
-            usize::try_from(*count).unwrap_or(0)
-        }
-        Const::Value(CtValue::UInt(count)) => usize::try_from(*count).unwrap_or(usize::MAX),
-        _ => 0,
-    }
-}
 
 /// Fold every `kgen.source_loc` of `function` to the point of its site;
 /// returns whether it folded one.

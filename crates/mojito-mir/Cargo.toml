@@ -10,6 +10,7 @@ mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
 mojito-hir = { path = "../mojito-hir" }
+mojito-ir = { path = "../mojito-ir" }
 mojito-native-core = { path = "../mojito-native-core" }
 mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }

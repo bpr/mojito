@@ -4,7 +4,8 @@
 //! a region op's owned result carrying its own root.
 
 use mojito_ast::ast::ArgConvention;
-use mojito_mir::mir::{FuncRef, MirInstr, MirPlace, MirProgram, MirTerm, Proj, Reg};
+use mojito_ir::{FuncRef, MirPlace, Proj, Reg};
+use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 use pliron::context::{Context, Ptr};

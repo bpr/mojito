@@ -38,8 +38,8 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_mir::mir::Const;
-use mojito_mir::mir::core::{EffectRule, Effects, core_op};
+use mojito_ir::Const;
+use mojito_ir::effects::{EffectRule, Effects, core_op};
 use mojito_mir::mir::fold::recursively_empty;
 use mojito_types::mlir::AtomicOp;
 use mojito_types::types::{Ty, storage_ty};

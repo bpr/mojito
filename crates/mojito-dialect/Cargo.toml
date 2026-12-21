@@ -13,13 +13,15 @@ publish = false
 # and `mojito-common` (the literals); the module round trip (R3048) adds
 # `mojito-checked` (declarations) and `mojito-mir` (programs and text);
 # the move of the declarations below MIR (R3276) adds `mojito-symbol`, the
-# symbol vocabulary (`MODULE_INITIALIZER`, a requirement's method).
+# symbol vocabulary (`MODULE_INITIALIZER`, a requirement's method); the move
+# of the ops' values below MIR (R3386) adds `mojito-ir`.
 # `postcard` only checks, in tests, that a round trip keeps a value's
 # encoding.
 [dependencies]
 mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
+mojito-ir = { path = "../mojito-ir" }
 mojito-mir = { path = "../mojito-mir" }
 mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }

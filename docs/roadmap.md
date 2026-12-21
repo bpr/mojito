@@ -1259,41 +1259,14 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3386 The dialects' ops carry MIR's value types, so the dialects
-  cannot be built without MIR**
-
-  The rest of slice W4.1 of `docs/pliron-backend-pivot-plan.md`. R3276
-  moved the program's declarations below both crates
-  (`mojito_checked::declarations`), but the ops' attributes still hold
-  MIR's IR values, and their effects come from MIR's table.
-  - Move each below `mojito-mir` and `mojito-dialect`, as the declarations
-    moved, MIR re-exporting it until R3286 (W4.11). A crate of its own
-    between `mojito-checked` and `mojito-mir` takes them if no existing
-    crate fits; it joins the crate list in `AGENTS.md`.
-  - Probe: constants and calls in `crates/mojito-mir/src/mir/ir.rs`:
-    `Const`, `FuncRef`, `MirParamArg`, `MirWitness`, `MirRefinedBound`,
-    `MirResultAdapter`, `MirIntrinsicSubscript`, `Raises`, `ErrorSlot`.
-  - Probe: places and ownership: `MirPlace`, `Proj`, `OwnedStep`,
-    `UseMode`, `MirLoan`, `MirInteriorOrigin`, `MirClosureCapture`,
-    `MirCaptureAccess`, `TryLabel`, `LoopLabel`.
-  - Probe: locations: `SourcePoint`, `MirLoc`, `InlinedAt`, `SpanTable`,
-    `unlocated`, `inline_frames`, `resolve_source_locations`.
-  - Probe: effects: `core::{Effects, EffectRule, core_op, effects,
-    var_use_effects}` (`mir/core.rs`), which the ops'
-    `MemoryEffectsInterface` answers from.
-  - Done when no file under `crates/mojito-dialect/src` but the import,
-    the export, and their tests names one of them through `mojito_mir`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3387 The ownership rules the dialects' passes share with MIR sit
   in `mojito-mir`**
 
   Each port of a lifetime pass to the dialects kept MIR's rule as the one
   copy both read, so the rules stay in `mojito-mir`, where the dialects
   must not reach.
-  - Move each module below both crates, beside R3386's vocabulary, MIR
-    re-exporting it until R3286 (W4.11).
+  - Move each module into `mojito-ir`, beside the ops' values (R3386),
+    MIR re-exporting it until R3286 (W4.11).
   - Probe: `destructor_rules`, `move_lattice`, `loan_lattice`,
     `register_loan_lattice`, `interior_lattice`, `value_set`, and
     `pack_deaths`.
@@ -1317,7 +1290,7 @@ into two tracks so each loop run lands in a day.
 
   As R3387, for the rules of calls, the inliners, instantiation, and the
   folds.
-  - Move each below both crates, beside R3386's vocabulary, MIR
+  - Move each into `mojito-ir`, beside the ops' values (R3386), MIR
     re-exporting it until R3286 (W4.11).
   - Probe: `inline_cost`, `splice`, `aggregate_parts`, `instantiation`,
     `fold`, `read_only_memory`, `struct_reads` (`StructReads`,

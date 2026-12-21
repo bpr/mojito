@@ -33,7 +33,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_types::types::erase_origins;
 
 use crate::kgen::ops::FunctionLikeInterface;

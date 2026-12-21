@@ -77,9 +77,10 @@ use crate::types::export_type;
 use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
+use mojito_ir::MirParamArg;
 use mojito_mir::mir::{
-    ForwardedParameters, MirInstr, MirParamArg, ParameterReads, RecursiveReceiver, Removals,
-    StructReads, UnreadParameters, declaration_without_arguments, direct_call_target,
+    ForwardedParameters, MirInstr, ParameterReads, RecursiveReceiver, Removals, StructReads,
+    UnreadParameters, declaration_without_arguments, direct_call_target,
     drop_removed_argument_operands, drop_removed_parameter_arguments, is_destroy_witness,
     is_view_cast, passes_receiver, recursive_call,
 };

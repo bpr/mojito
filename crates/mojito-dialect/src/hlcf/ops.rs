@@ -32,8 +32,8 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
+use mojito_ir::{Const, LoopLabel};
 use mojito_mir::mir::fold::select_condition;
-use mojito_mir::mir::{Const, LoopLabel};
 use mojito_types::types::Ty;
 
 use super::interfaces::{

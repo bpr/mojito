@@ -15,10 +15,11 @@ use std::collections::{BTreeSet, HashSet};
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
+use mojito_ir::Reg;
 use mojito_mir::mir::text::{instruction_mnemonic, terminator_mnemonic};
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::{
-    MirBlock, MirFunction, MirInstr, MirTerm, Reg, instruction_regions, instruction_regions_mut,
+    MirBlock, MirFunction, MirInstr, MirTerm, instruction_regions, instruction_regions_mut,
     terminator_regs,
 };
 use mojito_types::types::Ty;
@@ -1547,8 +1548,8 @@ fn widen(declaration: &mut FunctionDeclaration, added: &[(u32, Ty)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_ir::{LoopLabel, Reg};
     use mojito_mir::mir::text::TERMINATOR_MNEMONICS;
-    use mojito_mir::mir::{LoopLabel, Reg};
 
     #[test]
     fn every_registered_op_names_its_entry() {
@@ -1658,7 +1659,7 @@ mod tests {
             MirTerm::MatchNext(Vec::new()),
             MirTerm::MatchComplete(Vec::new()),
             MirTerm::TryRaise {
-                label: mojito_mir::mir::TryLabel(0),
+                label: mojito_ir::TryLabel(0),
                 handler: 0,
                 values: Vec::new(),
             },

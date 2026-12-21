@@ -28,9 +28,10 @@ use pliron::value::Value;
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
+use mojito_ir::MirWitness;
 use mojito_mir::mir::call_graph::{BottomUp, bottom_up, followed_callees};
 use mojito_mir::mir::text::package::PackageBodies;
-use mojito_mir::mir::{FreshSplice, MirFunction, MirProgram, MirWitness, passes_receiver};
+use mojito_mir::mir::{FreshSplice, MirFunction, MirProgram, passes_receiver};
 use mojito_types::param_expr::ParamId;
 
 use crate::export::{export_function_declaration, export_program};
@@ -631,6 +632,6 @@ fn seam_locate(seam: Option<PackageSeam<'_>>) -> Locate<'_> {
 }
 
 /// No site is placed.
-const fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {
+const fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_ir::SourcePoint> {
     None
 }

@@ -9,7 +9,8 @@ use pliron::operation::{Operation, verify_operation};
 use pliron::printable::Printable;
 use pliron::value::Value;
 
-use mojito_mir::mir::{FuncRef, MirCaptureAccess, MirInstr, MirProgram, Reg, UseMode};
+use mojito_ir::{FuncRef, MirCaptureAccess, Reg, UseMode};
+use mojito_mir::mir::{MirInstr, MirProgram};
 use mojito_types::origin::{CaptureAccess, OriginSeg, ProjectionOperand};
 use mojito_types::types::Ty;
 

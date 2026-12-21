@@ -271,7 +271,8 @@ mod tests {
     use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
     use mojito_common::literal::IntLiteral;
     use mojito_common::token::SourceSpan;
-    use mojito_mir::mir::{ErrorSlot, MirBlock, MirFunction, MirTerm, Reg};
+    use mojito_ir::{ErrorSlot, Reg};
+    use mojito_mir::mir::{MirBlock, MirFunction, MirTerm};
     use mojito_types::types::Ty;
 
     fn declaration(name: &str, params: &[(&str, Option<CheckedConst>)]) -> FunctionDeclaration {
@@ -361,7 +362,7 @@ mod tests {
         program
     }
 
-    fn unplaced(_: &SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {
+    fn unplaced(_: &SourceSpan) -> Option<mojito_ir::SourcePoint> {
         None
     }
 
@@ -415,7 +416,7 @@ mod tests {
                     op: mojito_types::mlir::AtomicOp::Fence,
                     reference: None,
                     operands: Vec::new(),
-                    ordering: mojito_mir::mir::Const::Value(mojito_types::ct::CtValue::MlirAttr(
+                    ordering: mojito_ir::Const::Value(mojito_types::ct::CtValue::MlirAttr(
                         "#pop.atomic_ordering<seq_cst>".into(),
                     )),
                     failure_ordering: None,

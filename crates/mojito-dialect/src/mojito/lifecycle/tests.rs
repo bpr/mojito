@@ -8,8 +8,9 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 
-use mojito_mir::mir::core::Effects;
-use mojito_mir::mir::{MirInstr, MirProgram, MirTerm, Reg, UseMode};
+use mojito_ir::effects::Effects;
+use mojito_ir::{Reg, UseMode};
+use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
 use mojito_types::origin::{Mutability, Origin};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind, ref_pack_pointers};

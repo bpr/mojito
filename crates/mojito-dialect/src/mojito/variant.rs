@@ -35,7 +35,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::core::{EffectRule, Effects, core_op};
+use mojito_ir::effects::{EffectRule, Effects, core_op};
 use mojito_types::types::Ty;
 
 use crate::effects::{MemoryEffectsInterface, side_effects};

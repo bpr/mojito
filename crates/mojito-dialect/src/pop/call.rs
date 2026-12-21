@@ -32,8 +32,8 @@ use pliron::utils::apint::APInt;
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::Const;
-use mojito_mir::mir::core::Effects;
+use mojito_ir::Const;
+use mojito_ir::effects::Effects;
 use mojito_types::ct::CtValue;
 
 use super::memory::index_attr;

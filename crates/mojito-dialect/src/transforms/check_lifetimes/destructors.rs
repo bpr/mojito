@@ -27,10 +27,11 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
+use mojito_ir::ErrorSlot;
 use mojito_mir::mir::loan_lattice::LoanGenerationState;
+use mojito_mir::mir::out_self_slot_of;
 use mojito_mir::mir::register_loan_lattice::{DropLoanGeneration, RegisterUses};
 use mojito_mir::mir::value_set::{DenseSet, ValueSet};
-use mojito_mir::mir::{ErrorSlot, out_self_slot_of};
 use mojito_types::types::TyKind;
 
 use super::facts::{Body, VarId};

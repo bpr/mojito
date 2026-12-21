@@ -16,11 +16,12 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_checked::checked::{CheckedResultAdapter, ResultConvention};
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
-use mojito_mir::mir::core::effects;
-use mojito_mir::mir::{
-    ErrorSlot, FuncRef, MirBlock, MirCaptureAccess, MirFunction, MirInstr, MirParamArg, MirProgram,
-    MirRefinedBound, MirResultAdapter, MirTerm, MirWitness, Raises, Reg,
+use mojito_ir::{
+    ErrorSlot, FuncRef, MirCaptureAccess, MirParamArg, MirRefinedBound, MirResultAdapter,
+    MirWitness, Raises, Reg,
 };
+use mojito_mir::mir::core::effects;
+use mojito_mir::mir::{MirBlock, MirFunction, MirInstr, MirProgram, MirTerm};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{CallableEnvironment, CaptureAccess, Mutability, Origin, RefTy};
 use mojito_types::param_expr::{ParamContext, ParamId};
@@ -155,7 +156,7 @@ pub fn declared_body(name: &str, function: &MirFunction) -> FunctionDeclaration 
     declaration
 }
 
-pub fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {
+pub fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_ir::SourcePoint> {
     None
 }
 

@@ -71,12 +71,13 @@ use pliron::value::Value;
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
+use mojito_ir::{Const, MirParamArg};
 use mojito_mir::mir::instantiation::{
     Instantiation, adopt_callee_binders_of, closed_comptime_condition, fold_closed_value,
     fold_witness_at, forget_spelled_bound, parameter_constant, record_selecting_bound,
 };
 use mojito_mir::mir::visit::{MutTypeVisitor, ParamArgSite, TySite};
-use mojito_mir::mir::{Const, MirFunction, MirInstr, MirOp, MirParamArg};
+use mojito_mir::mir::{MirFunction, MirInstr, MirOp};
 use mojito_types::param_expr::ParamError;
 use mojito_types::types::{IndexAttr, Ty, TyArg, is_symbolic, settle_symbolic_cast_pointers};
 

@@ -28,7 +28,7 @@ use pliron::utils::apint::APInt;
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::{Const, TryLabel};
+use mojito_ir::{Const, TryLabel};
 
 use crate::hlcf::interfaces::{
     ControlFlowNode, ControlFlowTarget, ControlFlowTerminator, ReturnLikeInterface,

@@ -39,9 +39,8 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::{
-    MirPlace, PackDeath, Reg, UseMode, consumed_place_handle, owned_pack_slot, pack_deaths,
-};
+use mojito_ir::{MirPlace, Reg, UseMode};
+use mojito_mir::mir::{PackDeath, consumed_place_handle, owned_pack_slot, pack_deaths};
 use mojito_types::types::Ty;
 
 use super::MODULE_INITIALIZER;

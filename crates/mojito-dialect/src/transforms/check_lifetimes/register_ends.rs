@@ -22,8 +22,9 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
+use mojito_ir::Const;
 use mojito_mir::mir::{
-    ArgumentBinding, Callee, Const, ParameterContract, callable_contract, owned_convention,
+    ArgumentBinding, Callee, ParameterContract, callable_contract, owned_convention,
     owned_register, passes_receiver,
 };
 
@@ -290,7 +291,7 @@ impl Ends<'_> {
             let consumes = Operation::is_op::<LoadConsumeOp>(op, ctx);
             let owned = match &Access::carried(ctx, op)[..] {
                 [Access::Use(attr)] => {
-                    consumes || matches!(attr.mode.export(), mojito_mir::mir::UseMode::Copy)
+                    consumes || matches!(attr.mode.export(), mojito_ir::UseMode::Copy)
                 }
                 [Access::Place(_)] => consumes,
                 _ => false,

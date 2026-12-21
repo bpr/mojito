@@ -59,6 +59,13 @@ pub mod inline_cost;
 pub mod instantiation;
 mod ir;
 pub use ir::*;
+pub use mojito_ir::{
+    Const, ErrorSlot, FuncRef, InlinedAt, LoopLabel, MirCaptureAccess, MirClosureCapture,
+    MirInteriorOrigin, MirIntrinsicSubscript, MirLoan, MirLoc, MirParamArg, MirPlace,
+    MirRefinedBound, MirResultAdapter, MirWitness, OwnedStep, PARAMETER_CONTEXT_FILE, Proj, Raises,
+    Reg, SourcePoint, SpanTable, TryLabel, UNKNOWN_LOCATION_FILE, UseMode, inline_frames,
+    unknown_source_location, witness_arguments,
+};
 pub mod read_only_memory;
 pub mod splice;
 pub mod symbol_liveness;
@@ -171,10 +178,7 @@ pub use signature::{BodySignature, body_slot_ty, signature_findings};
 mod struct_reads;
 pub use struct_reads::{LIFECYCLE_MEMBERS, LayoutReads, StructReads, table_member};
 mod source_locations;
-pub use source_locations::{
-    PARAMETER_CONTEXT_FILE, SourcePoint, UNKNOWN_LOCATION_FILE, inline_frames,
-    resolve_source_locations, unknown_source_location,
-};
+pub use source_locations::resolve_source_locations;
 mod symbols;
 pub use symbols::{SymbolTable, replace_symbol_uses};
 mod try_finally;

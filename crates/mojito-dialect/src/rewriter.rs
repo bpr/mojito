@@ -25,7 +25,7 @@ use pliron::utils::table::HSet;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::Dtype;
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_types::ct::{CtLane, CtValue};
 
 use crate::export::value_register;

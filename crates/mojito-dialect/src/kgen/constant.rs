@@ -46,7 +46,7 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_mir::mir::{Const, SourcePoint, inline_frames};
+use mojito_ir::{Const, SourcePoint, inline_frames};
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::param_expr::ParamKind;
 use mojito_types::types::{Ty, is_nominal_instance};

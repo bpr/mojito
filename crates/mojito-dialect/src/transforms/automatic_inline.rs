@@ -55,7 +55,7 @@ use pliron::result::Result;
 
 use mojito_checked::declaration::InlineLevel;
 use mojito_common::timing;
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_mir::mir::call_graph::{BottomUp, bottom_up};
 use mojito_mir::mir::inline_cost::{OPTIMIZING_LEVEL, automatic_inline_threshold};
 

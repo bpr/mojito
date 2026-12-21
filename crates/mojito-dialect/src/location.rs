@@ -42,7 +42,7 @@ use pliron::utils::table::HMap;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_common::token::{SourceSpan, Span};
-use mojito_mir::mir::{InlinedAt, MirLoc, SourcePoint};
+use mojito_ir::{InlinedAt, MirLoc, SourcePoint};
 
 use crate::kgen::pog::OptionalNumber;
 use crate::mojito::{SpanAttr, UniquedLocAttr};

@@ -47,7 +47,7 @@ use pliron::value::Value;
 use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
-use mojito_mir::mir::Const;
+use mojito_ir::Const;
 use mojito_mir::mir::aggregate_parts::{Extract, LOOP_LIMIT, Part, Shape, shape};
 use mojito_types::ct::CtValue;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type, names_any_binder};

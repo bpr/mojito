@@ -19,7 +19,7 @@ use pliron::result::Result;
 use pliron::value::Value;
 
 use mojito_common::token::SourceSpan;
-use mojito_mir::mir::MirInteriorOrigin;
+use mojito_ir::MirInteriorOrigin;
 use mojito_mir::mir::interior_lattice::{
     InteriorGeneration, InteriorGenerations, InteriorState, first_use_per_reference,
 };

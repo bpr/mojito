@@ -17,9 +17,8 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::StructConformance;
 use mojito_checked::declaration::StructDeclaration;
-use mojito_mir::mir::{
-    Const, FuncRef, MirCaptureAccess, MirInstr, MirPlace, MirProgram, Proj, Reg, UseMode,
-};
+use mojito_ir::{Const, FuncRef, MirCaptureAccess, MirPlace, Proj, Reg, UseMode};
+use mojito_mir::mir::{MirInstr, MirProgram};
 use mojito_types::origin::{CaptureAccess, Mutability, Origin, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext as Params, ParamId};
 use mojito_types::symbol_ref::SymbolRef;

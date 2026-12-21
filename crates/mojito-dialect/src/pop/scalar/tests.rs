@@ -11,8 +11,9 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
-use mojito_mir::mir::core::Effects;
-use mojito_mir::mir::{Const, ErrorSlot, MirInstr, MirProgram, MirTerm, Raises, Reg};
+use mojito_ir::effects::Effects;
+use mojito_ir::{Const, ErrorSlot, Raises, Reg};
+use mojito_mir::mir::{MirInstr, MirProgram, MirTerm};
 use mojito_types::ct::{CtValue, ScalarConversion};
 use mojito_types::mlir::PopOp;
 use mojito_types::symbol_ref::SymbolRef;

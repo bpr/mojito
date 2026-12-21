@@ -42,7 +42,7 @@ use pliron::r#type::Typed;
 use pliron::utils::table::HMap;
 
 use mojito_common::timing;
-use mojito_mir::mir::core::Effects;
+use mojito_ir::effects::Effects;
 
 use super::callees::Callees;
 use super::trivial_types::TrivialTypes;

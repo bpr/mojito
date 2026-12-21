@@ -2026,7 +2026,7 @@ fn place_fields(place: &MirPlace) -> Option<Vec<&str>> {
         .proj
         .iter()
         .map(|proj| match proj {
-            crate::mir::ir::Proj::Field(name) => Some(name.as_str()),
+            crate::mir::Proj::Field(name) => Some(name.as_str()),
             _ => None,
         })
         .collect()

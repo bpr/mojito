@@ -1,0 +1,22 @@
+[package]
+name = "mojito-ir"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The values the dialects' ops and MIR's instructions both hold, below
+# both crates: `mojito-hir` names a slot (`VarId`), `mojito-checked` a
+# call's checked result adaptation, and `mojito-symbol` a requirement's
+# method.
+[dependencies]
+mojito-ast = { path = "../mojito-ast" }
+mojito-checked = { path = "../mojito-checked" }
+mojito-common = { path = "../mojito-common" }
+mojito-hir = { path = "../mojito-hir" }
+mojito-symbol = { path = "../mojito-symbol" }
+mojito-types = { path = "../mojito-types" }
+serde.workspace = true
+
+[lints]
+workspace = true

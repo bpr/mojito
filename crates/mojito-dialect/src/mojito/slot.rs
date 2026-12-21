@@ -52,7 +52,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::{MirIntrinsicSubscript, UseMode};
+use mojito_ir::{MirIntrinsicSubscript, UseMode};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 

@@ -12,7 +12,8 @@ use pliron::printable::Printable;
 
 use mojito_common::literal::IntLiteral;
 
-use mojito_mir::mir::{Const, MirInstr, MirProgram, Reg};
+use mojito_ir::{Const, Reg};
+use mojito_mir::mir::{MirInstr, MirProgram};
 use mojito_types::ct::ScalarConversion;
 use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;

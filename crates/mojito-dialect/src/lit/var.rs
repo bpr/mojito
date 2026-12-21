@@ -44,7 +44,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_mir::mir::core::{Effects, var_use_effects};
+use mojito_ir::effects::{Effects, var_use_effects};
 
 use crate::effects::core_effects;
 use crate::hlcf::interfaces::op_name;
