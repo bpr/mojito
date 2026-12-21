@@ -97,6 +97,18 @@ pub(super) struct OpFacts {
     pub(super) refill: Option<Use>,
 }
 
+/// What a reading of one body's move facts is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reading {
+    /// The check of moves and interior origins.
+    Check,
+    /// The module-scope refill check: the stores it reads, no interior.
+    Refills,
+    /// A replay of the moves alone, as drop elaboration's store and
+    /// receiver drops read them.
+    Replay,
+}
+
 /// What reading a module's bodies needs: its types, and the adaptor
 /// a call's parameters are read through.
 pub(super) struct Reader<'a> {
@@ -133,8 +145,7 @@ pub(super) struct MoveFacts {
 
 impl MoveFacts {
     /// The facts of the generator `function`, whose signature is
-    /// `signature`; `refills` reads the stores the module-scope refill
-    /// check reads.
+    /// `signature`, as `reading` reads them.
     ///
     /// # Errors
     ///
@@ -146,7 +157,7 @@ impl MoveFacts {
         function: Ptr<Operation>,
         signature: Signature<'_>,
         reader: &Reader<'_>,
-        refills: bool,
+        reading: Reading,
     ) -> Result<Self> {
         let slots = Slots::of(ctx, function)?;
         let parameters = |flag: &dyn Fn(usize) -> bool| -> HashSet<VarId> {
@@ -176,7 +187,7 @@ impl MoveFacts {
                     body.terminators(block)?;
                 }
             }
-            let op_facts = body.op_facts(op, &context, refills)?;
+            let op_facts = body.op_facts(op, &context, reading == Reading::Refills)?;
             if let Some((root, path, span)) = op_facts.consumed.clone() {
                 facts.consumers.push((root, path, span));
             }
@@ -187,7 +198,7 @@ impl MoveFacts {
                 facts.ops.insert(op, op_facts.facts);
             }
         }
-        if !refills {
+        if reading == Reading::Check {
             facts.interior = InteriorFacts::of(ctx, &ordered, &body)?;
         }
         Ok(facts)

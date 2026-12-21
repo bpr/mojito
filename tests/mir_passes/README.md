@@ -31,16 +31,19 @@ the exported body must print the same `<case>.expected`.
 ## Destructor insertion on the dialects
 
 Each `elaborate-drops` case with a `<case>.expected` also runs as
-`mir_pass::elaborate-drops::<case>::dialect_drops`: each body gets its
-store drops on MIR (`analysis::elaborate_store_drops_function`), is
-imported keeping its slots, gets its deaths from the dialects' copy of
-destructor insertion
+`mir_pass::elaborate-drops::<case>::dialect_drops`: each body is imported
+keeping its slots and gets, from the dialects' copy of destructor
+insertion
 (`dialect::transforms::check_lifetimes::LifetimeCheck::insert_destructors`),
-is exported, and goes through the steps after the insertion on MIR
-(`analysis::finish_drop_elaboration`); the printed `functions:` section
-must be the same `<case>.expected`. The import needs each callee
-declared, each register a body counts named, and each memory-only operand
-of a borrowing callee passed by address, as production bodies have them,
+the drops at its stores, its deaths, and its partly built receiver's
+drops; the module initializer gets the drops at its stores alone. Each is
+exported and goes through the steps after them on MIR
+(`analysis::finish_drop_elaboration`, or
+`analysis::finish_module_initializer_drops` for the module initializer);
+the printed `functions:` section must be the same `<case>.expected`.
+The import needs each callee declared, each register a body counts
+named, and each memory-only operand of a borrowing callee passed by
+address, as production bodies have them,
 so a case spells an `Int` operator as a call of a declared function
 (`int_add`) and declares each overload of `print` it calls (`print1`,
 `print2`). A memory-only value a borrowing callee reads is the

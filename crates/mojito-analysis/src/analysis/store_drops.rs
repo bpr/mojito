@@ -21,11 +21,11 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_mir::mir::destructor_rules;
 use mojito_mir::mir::{
     MirDeclarations, MirOp, OperandAddresses, instruction_regions, instruction_regions_mut,
     operand_addresses,
 };
-use mojito_types::types::{Ty, TyKind};
 
 /// Splice a `DropPlace` for every write in function `name` that overwrites
 /// an initialized droppable place, unless `walked` says drop liveness
@@ -94,51 +94,20 @@ pub(super) fn module_scope_maybe_moved_refill(
 
 /// The slot of an initializer's `out self` (a `Type.__init__`/
 /// `__copyinit__`/`__moveinit__`, [`mojito_mir::mir::out_self_slot`]) and
-/// its entry state: every declared field uninitialized, as upstream's
-/// `InitOutArg` enters with its whole-object bit live. A result whose
-/// struct declaration is unknown stays wholly uninitialized, so none of
-/// its stores destroys anything.
+/// its entry state ([`destructor_rules::receiver_entry`]).
 pub(super) fn initializer_receiver_entry(
     f: &MirFunction,
     name: &str,
     declarations: &MirDeclarations,
 ) -> Option<(VarId, Node)> {
     let slot = mojito_mir::mir::out_self_slot(name, f, declarations)?;
-    let fields = match f.var_tys.get(&slot).map(Ty::kind) {
-        Some(struct_ty) if let Some((struct_name, _)) = struct_ty.as_non_simd_struct() => {
-            declarations.structure(struct_name).map(|decl| {
-                decl.fields
-                    .iter()
-                    .map(|(field, _)| field.clone())
-                    .collect::<Vec<_>>()
-            })
-        }
-        _ => None,
-    };
-    Some((
-        slot,
-        fields.map_or_else(Node::moved, Node::with_uninitialized_fields),
-    ))
+    let fields = destructor_rules::receiver_fields(f.var_tys.get(&slot), declarations);
+    Some((slot, destructor_rules::receiver_entry(fields.as_deref())))
 }
 
-/// Every variable's state entering `f`: parameters initialized, other slots
-/// not, and an initializer's `out self` as `receiver` has it.
+/// Every variable's state entering `f` ([`destructor_rules::entry_states`]).
 pub(super) fn entry_move_states(f: &MirFunction, receiver: Option<(VarId, Node)>) -> Vec<Node> {
-    let mut entry: Vec<Node> = (0..f.n_vars)
-        .map(|var| {
-            if var < f.n_params {
-                Node::owned()
-            } else {
-                Node::moved()
-            }
-        })
-        .collect();
-    if let Some((slot, receiver)) = receiver
-        && let Some(state) = entry.get_mut(slot as usize)
-    {
-        *state = receiver;
-    }
-    entry
+    destructor_rules::entry_states(f.n_vars, f.n_params, receiver)
 }
 
 /// The place an overwriting write destroys before replacing it, if any: a
@@ -164,46 +133,38 @@ fn replaced_place<'a>(
     }
 }
 
-/// Whether a store into `place` replaces a value that must be destroyed: a
-/// static field or element of droppable type whose whole subtree is
-/// initialized on every path to it.
+/// Whether a store into `place` replaces a value that must be destroyed
+/// ([`destructor_rules::overwrites_initialized`]).
 fn overwrites_initialized(state: &[Node], place: &MirPlace) -> bool {
-    droppable_static_subplace(place)
-        && state[place.root as usize].read(&place_path(place)).0 == Own::Owned
+    destructor_rules::overwrites_initialized(
+        &state[place.root as usize],
+        &place_path(place),
+        static_subplace(place),
+        destructor_rules::droppable_store(place.ty.as_ref()),
+    )
 }
 
 /// Whether a store into `place` refills a droppable static field or element
 /// of a local root some paths to it have moved out, and others not.
 fn refills_maybe_moved(state: &[Node], place: &MirPlace) -> bool {
-    let path = place_path(place);
-    let node = &state[place.root as usize];
-    droppable_static_subplace(place)
+    static_subplace(place)
+        && destructor_rules::droppable_store(place.ty.as_ref())
         && place.through.is_none()
-        && node.read(&path).0 == Own::MaybeMoved
-        && node.base_at(&path).0 == Own::MaybeMoved
+        && destructor_rules::refills_maybe_moved(&state[place.root as usize], &place_path(place))
 }
 
-/// Whether `place` is a static field or element of droppable type.
-fn droppable_static_subplace(place: &MirPlace) -> bool {
-    let static_subplace = matches!(
+/// Whether `place` is a static field or element.
+fn static_subplace(place: &MirPlace) -> bool {
+    matches!(
         place.steps().next_back(),
         Some(Proj::Field(_) | Proj::ConstIndex(_))
-    );
-    let droppable = place
-        .ty
-        .as_ref()
-        .is_some_and(|ty| !matches!(ty.kind(), TyKind::Ref(_)) && field_needs_drop(ty));
-    static_subplace && droppable
+    )
 }
 
-/// Whether a whole-place write through a reference replaces a value that must
-/// be destroyed. Such a write has no redefining `DefVar` to end the old
-/// value's live range: the value lives in the caller's storage (a `mut`
-/// parameter or `mut self` receiver writes through its own handle) or in
-/// another slot (a place pointer's pointee, a whole-variable `ref` binding,
-/// a `ref` slot holding a call's returned reference).
-/// Only an intact subtree qualifies — dropping a partially moved value whole
-/// would free a hole, and no backend guards a drop at run time.
+/// Whether a whole-place write through a reference replaces a value that
+/// must be destroyed ([`destructor_rules::overwrites_through_reference`]):
+/// its root is reached through another slot, or is a reference parameter
+/// or a `ref` binding.
 fn overwrites_through_reference(
     state: &[Node],
     place: &MirPlace,
@@ -217,12 +178,11 @@ fn overwrites_through_reference(
     let reference_root = through != place.root
         || (root < f.n_params && signature.is_ref(root))
         || f.binds_reference(place.root);
-    reference_root
-        && place
-            .ty
-            .as_ref()
-            .is_some_and(|ty| !matches!(ty.kind(), TyKind::Ref(_)) && field_needs_drop(ty))
-        && matches!(state[root].read(&[]).0, Own::Owned)
+    destructor_rules::overwrites_through_reference(
+        &state[root],
+        reference_root,
+        destructor_rules::droppable_store(place.ty.as_ref()),
+    )
 }
 
 /// Every `MakeRef` handle's place, keyed by its destination register: a
@@ -304,7 +264,7 @@ impl InitializerOperands<'_> {
             .f
             .reg_types
             .get(&reg.0)
-            .is_some_and(|ty| ty.is_int() || ty.is_uint() || ty.is_bool() || ty.is_simd())
+            .is_some_and(destructor_rules::owns_its_bits)
         {
             return true;
         }
@@ -392,13 +352,13 @@ fn in_place_initializer<'a>(
     });
     (initializes
         && between_clear
-        && operands.operands_independent(initializer, &storage, INITIALIZER_OPERAND_DEPTH))
+        && operands.operands_independent(
+            initializer,
+            &storage,
+            destructor_rules::INITIALIZER_OPERAND_DEPTH,
+        ))
     .then_some(initializer)
 }
-
-/// How many definitions deep an initializer's operands are traced before
-/// they are taken to borrow the destination.
-const INITIALIZER_OPERAND_DEPTH: usize = 8;
 
 /// Insert each marked point's `DropPlace`s before it in `blocks`, recursing
 /// into every region op's regions. A point is looked up while it is still

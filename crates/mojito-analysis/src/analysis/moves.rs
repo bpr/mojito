@@ -5,7 +5,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 pub(super) use mojito_mir::mir::move_lattice::{
-    Key, Node, Own, field_needs_drop, join_states, place_display, place_path,
+    Key, Node, Own, join_states, place_display, place_path,
 };
 use mojito_mir::mir::{OperandAddresses, Signature, operand_addresses};
 

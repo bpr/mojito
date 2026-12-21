@@ -93,7 +93,7 @@ impl LifetimeCheck {
         let symbol = GeneratorSignature::of(ctx, function)?.symbol;
         let declarations = self.types.declarations();
         let signature = declarations.signature(&symbol);
-        let body = facts::MoveFacts::of(ctx, function, signature, &reader, false)?;
+        let body = facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Check)?;
         if let Err(error) = moves::check_lifetimes(ctx, &body) {
             return Ok(Err(error));
         }
@@ -101,7 +101,8 @@ impl LifetimeCheck {
             return Ok(Ok(()));
         }
         let undeclared = Signature::undeclared();
-        let body = facts::MoveFacts::of(ctx, function, undeclared, &reader, true)?;
+        let body =
+            facts::MoveFacts::of(ctx, function, undeclared, &reader, facts::Reading::Refills)?;
         Ok(moves::check_module_scope_refills(ctx, &body))
     }
 
@@ -168,12 +169,18 @@ impl LifetimeCheck {
     }
 
     /// Insert the deaths of the generator `function`'s values, upstream's
-    /// `DestructorInsertion` ([`destructors`]): a `mojito.destroy` of a slot
-    /// or an owned part of one, or a `mojito.drop_reg` of an owned value,
-    /// where each dies, none naming its destructor; a `deinit` parameter's
-    /// whole death its end. Its calls' places are classified by `callees`.
-    /// The module initializer's values live to the program's end, so it
-    /// gets none.
+    /// `DestructorInsertion` ([`destructors`]), none naming its destructor.
+    ///
+    /// First the old value of each write drop liveness does not follow,
+    /// before the write or its in-place initializer
+    /// ([`destructors::stores`]); then, over the body those deaths are in, a
+    /// `mojito.destroy` of a slot or an owned part of one, or a
+    /// `mojito.drop_reg` of an owned value, where each dies, a `deinit`
+    /// parameter's whole death its end; then each death of a partly built
+    /// initializer's receiver becomes its fields' ([`destructors::receiver`]).
+    /// Its calls' places are classified by `callees`. The module
+    /// initializer's values live to the program's end, so it gets the
+    /// deaths at its writes alone.
     ///
     /// # Errors
     ///
@@ -185,19 +192,40 @@ impl LifetimeCheck {
         function: Ptr<Operation>,
         callees: &CalleeRefParams<'_>,
     ) -> Result<()> {
+        let constants = |_: &Context, _: Value| -> Option<Const> { None };
+        let adaptor =
+            FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
+        let reader = facts::Reader {
+            types: &self.types,
+            adaptor: &adaptor,
+        };
+        let declarations = self.types.declarations();
+        let (stores, initializer) = {
+            let ctx: &Context = ctx;
+            let slots = facts::Slots::of(ctx, function)?;
+            let body = facts::Body::new(ctx, &slots, &reader);
+            let initializer = slots.symbol == MODULE_INITIALIZER;
+            let values = if initializer {
+                None
+            } else {
+                let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
+                Some(values::DropValues::of(ctx, function, &body, &ends)?)
+            };
+            let loans = loans::LoanFacts::of(ctx, function, &reader, callees)?;
+            let signature = declarations.signature(&slots.symbol);
+            let moves =
+                facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Replay)?;
+            let stores =
+                destructors::stores::plan(ctx, function, &body, values.as_ref(), &loans, &moves)?;
+            (stores, initializer)
+        };
+        destructors::stores::apply(ctx, stores)?;
+        if initializer {
+            return Ok(());
+        }
         let edits = {
             let ctx: &Context = ctx;
-            let constants = |_: &Context, _: Value| -> Option<Const> { None };
-            let adaptor =
-                FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
-            let reader = facts::Reader {
-                types: &self.types,
-                adaptor: &adaptor,
-            };
             let slots = facts::Slots::of(ctx, function)?;
-            if slots.symbol == MODULE_INITIALIZER {
-                return Ok(());
-            }
             let body = facts::Body::new(ctx, &slots, &reader);
             let ends = register_ends::RegisterEnds::of(ctx, function, &body)?;
             let values = values::DropValues::of(ctx, function, &body, &ends)?;
@@ -206,7 +234,17 @@ impl LifetimeCheck {
                 register_loans::DropFacts::of(ctx, function, &body, &ends, &values, &loans)?;
             destructors::plan(ctx, function, &body, &values, &facts)?
         };
-        destructors::splice::apply(ctx, function, edits)
+        destructors::splice::apply(ctx, function, edits)?;
+        let receiver = {
+            let ctx: &Context = ctx;
+            let slots = facts::Slots::of(ctx, function)?;
+            let body = facts::Body::new(ctx, &slots, &reader);
+            let signature = declarations.signature(&slots.symbol);
+            let moves =
+                facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Replay)?;
+            destructors::receiver::plan(ctx, function, &body, &moves)?
+        };
+        destructors::receiver::apply(ctx, receiver)
     }
 
     /// Check the loans of places of the generator `function`, its calls'

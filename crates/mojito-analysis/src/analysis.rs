@@ -172,9 +172,7 @@ pub fn elaborate_drops_program(prog: MirProgram) -> MirProgram {
             let elaborated = if name == "__toplevel__" {
                 let mut f = f;
                 elaborate_store_drops(&mut f, &name, &prog.declarations, &|_, _| false);
-                name_destructors(&mut f, &prog.declarations);
-                lower_copies_and_moves(&mut f, &|name| prog.declarations.function(name), true);
-                f
+                finish_module_initializer_drops(f, &prog.declarations)
             } else {
                 elaborate_drops_function(&name, f, &prog.declarations)
             };
@@ -200,32 +198,20 @@ pub fn elaborate_drops_function(
     let signature = declarations.signature(name);
     let values = drop_values(name, &function, declarations);
     store_drops(&mut function, name, declarations, &values);
-    let elaborated = elaborate_drops(function, signature, receiver, &values, declarations);
+    let mut elaborated = elaborate_drops(function, signature, receiver, &values, declarations);
+    refine_receiver_drops(&mut elaborated, name, declarations);
     finish_drop_elaboration(name, elaborated, declarations)
 }
 
-/// The drops at the stores of the function `name` alone.
-///
-/// They are the first step of [`elaborate_drops_function`], and its output
-/// is the body the destructor insertion reads, on MIR or on the dialects
-/// (`mojito_dialect::transforms::check_lifetimes`).
-pub fn elaborate_store_drops_function(
-    name: &str,
-    mut function: MirFunction,
-    declarations: &MirDeclarations,
-) -> MirFunction {
-    let values = drop_values(name, &function, declarations);
-    store_drops(&mut function, name, declarations, &values);
-    function
-}
-
 /// The steps of [`elaborate_drops_function`] after the destructor
-/// insertion, over its output `elaborated`.
+/// insertion and the drops of a partly built receiver, over their output
+/// `elaborated`.
 ///
-/// They are, over the body of the function `name`, the drops of a partly
-/// built receiver, copy elision, the pack refinement, the storage of
-/// memory-only registers' drops, destructor and constructor naming, and
-/// the lowering of copies and moves.
+/// They are, over the body of the function `name`, copy elision, the pack
+/// refinement, the storage of memory-only registers' drops, destructor and
+/// constructor naming, and the lowering of copies and moves. The store
+/// drops, the insertion, and the receiver's drops before them run on MIR
+/// or on the dialects (`mojito_dialect::transforms::check_lifetimes`).
 pub fn finish_drop_elaboration(
     name: &str,
     mut elaborated: MirFunction,
@@ -235,7 +221,6 @@ pub fn finish_drop_elaboration(
         .signature(name)
         .declaration()
         .and_then(mojito_mir::mir::owned_pack_slot);
-    refine_receiver_drops(&mut elaborated, name, declarations);
     elide_dying_copies(&mut elaborated, declarations);
     mojito_mir::mir::refine_pack_drops(&mut elaborated, pack, true, &|ty| {
         declarations.drop_runs_no_code(ty)
@@ -249,6 +234,20 @@ pub fn finish_drop_elaboration(
     // with the op defining it.
     mojito_mir::mir::retire_unnamed_registers(&mut elaborated);
     elaborated
+}
+
+/// The steps of drop elaboration over the module initializer `function`
+/// after its store drops.
+///
+/// They are destructor naming and the lowering of copies and moves. Its
+/// values live to the program's end, so it has no other death.
+pub fn finish_module_initializer_drops(
+    mut function: MirFunction,
+    declarations: &MirDeclarations,
+) -> MirFunction {
+    name_destructors(&mut function, declarations);
+    lower_copies_and_moves(&mut function, &|name| declarations.function(name), true);
+    function
 }
 
 /// The layout of the values of `function`, the body of the function

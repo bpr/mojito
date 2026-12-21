@@ -25,6 +25,7 @@ use pliron::operation::Operation;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
+use mojito_mir::mir::destructor_rules::{entry_states, refills_maybe_moved};
 use mojito_mir::mir::interior_lattice::InteriorState;
 use mojito_mir::mir::move_lattice::{Key, Node, Own, join_states, place_display};
 
@@ -99,39 +100,45 @@ pub(super) fn check_module_scope_refills(
     ctx: &Context,
     facts: &MoveFacts,
 ) -> Result<(), OwnershipError> {
-    let scan = LifetimeScan { facts };
-    let moves: Vec<Node> = (0..facts.names.len())
-        .map(|var| {
-            if var < facts.params {
-                Node::owned()
-            } else {
-                Node::moved()
-            }
-        })
-        .collect();
-    let entry = LifetimeState {
-        moves,
-        interior: InteriorState::default(),
-    };
+    let entry = entry_states(facts.names.len(), facts.params, None);
     let mut refill = None;
-    let mut observe = |state: &LifetimeState, op: Ptr<Operation>| -> Result<(), OwnershipError> {
+    observe_move_states(ctx, facts, entry, &mut |state, op| {
         if refill.is_none()
             && let Some(store) = facts.ops.get(&op).and_then(|op| op.refill.as_ref())
+            && refills_maybe_moved(&state[store.root as usize], &store.path)
         {
-            let node = &state.moves[store.root as usize];
-            if node.read(&store.path).0 == Own::MaybeMoved
-                && node.base_at(&store.path).0 == Own::MaybeMoved
-            {
-                refill = Some(OwnershipError::ConditionallyMoved {
-                    var: place_display(&facts.names[store.root as usize], &store.path),
-                    span: store.span.clone(),
-                });
-            }
+            refill = Some(OwnershipError::ConditionallyMoved {
+                var: place_display(&facts.names[store.root as usize], &store.path),
+                span: store.span.clone(),
+            });
         }
+    })?;
+    refill.map_or(Ok(()), Err)
+}
+
+/// Replay the moves of the body `facts` reads from `entry`, each slot's
+/// state entering it, handing every op and the slots' states reaching it
+/// to `observer` exactly once, as MIR's `observe_move_states` does.
+///
+/// # Errors
+///
+/// None the replay makes: the observer reports nothing.
+pub(super) fn observe_move_states(
+    ctx: &Context,
+    facts: &MoveFacts,
+    entry: Vec<Node>,
+    observer: &mut dyn FnMut(&[Node], Ptr<Operation>),
+) -> Result<(), OwnershipError> {
+    let scan = LifetimeScan { facts };
+    let entry = LifetimeState {
+        moves: entry,
+        interior: InteriorState::default(),
+    };
+    let mut observe = |state: &LifetimeState, op: Ptr<Operation>| -> Result<(), OwnershipError> {
+        observer(&state.moves, op);
         Ok(())
     };
-    walk_forward(ctx, &scan, entry, facts.entry, &mut observe)?;
-    refill.map_or(Ok(()), Err)
+    walk_forward(ctx, &scan, entry, facts.entry, &mut observe).map(|_| ())
 }
 
 /// The state one program point carries in the lifetime scan.

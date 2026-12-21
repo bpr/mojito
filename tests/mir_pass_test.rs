@@ -229,11 +229,12 @@ fn run_dialect_lit_case(path: &Path) -> Result<(), Failed> {
 /// The `elaborate-drops` case at `path` with its destructor insertion run
 /// on the dialects
 /// (`dialect::transforms::check_lifetimes::LifetimeCheck::insert_destructors`)
-/// and the rest of the pass on MIR: each body, its store drops placed on
-/// MIR (`analysis::elaborate_store_drops_function`), imported keeping its
-/// slots, gets its deaths, is exported, and goes through the steps after
-/// the insertion (`analysis::finish_drop_elaboration`). The module
-/// initializer gets no deaths and is MIR's. The printed `functions:`
+/// and the rest of the pass on MIR: each body, imported keeping its slots,
+/// gets the drops at its stores, its deaths, and its partly built
+/// receiver's drops, is exported, and goes through the steps after them
+/// (`analysis::finish_drop_elaboration`). The module initializer gets the
+/// drops at its stores alone, then its own last steps
+/// (`analysis::finish_module_initializer_drops`). The printed `functions:`
 /// section must be `<case>.expected`.
 fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
     use mojito::dialect::transforms::check_lifetimes::{LifetimeCheck, MODULE_INITIALIZER};
@@ -244,17 +245,8 @@ fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
     );
     let pass = pass_named("elaborate-drops").ok_or("`elaborate-drops` is not registered")?;
     let elaborated = opt(&input, &label, &[pass]).map_err(|error| error.to_string())?;
-    let mut program = opt(&input, &label, &[]).map_err(|error| error.to_string())?;
+    let program = opt(&input, &label, &[]).map_err(|error| error.to_string())?;
     let declarations = program.declarations.clone();
-    for (name, function) in &mut program.functions {
-        if name != MODULE_INITIALIZER {
-            *function = mojito::analysis::elaborate_store_drops_function(
-                name,
-                std::mem::take(function),
-                &declarations,
-            );
-        }
-    }
     let mut ctx = Context::new();
     let shown = |ctx: &Context, error: dialect::pliron::result::Error| {
         format!("{}: {}", error.disp(ctx), error.err)
@@ -285,10 +277,11 @@ fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
     .map_err(|error| shown(&ctx, error))?;
     let mut finished = elaborated;
     for (name, function) in exported.functions {
-        if name == MODULE_INITIALIZER {
-            continue;
-        }
-        let finish = mojito::analysis::finish_drop_elaboration(&name, function, &declarations);
+        let finish = if name == MODULE_INITIALIZER {
+            mojito::analysis::finish_module_initializer_drops(function, &declarations)
+        } else {
+            mojito::analysis::finish_drop_elaboration(&name, function, &declarations)
+        };
         let slot = finished
             .functions
             .iter_mut()

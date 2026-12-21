@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Drop elaboration's deaths at the writes its walk does not follow and of
+  a partly built `self` at a raise, upstream's indirect `checkDef` and
+  per-field destruction of `self`, now run on the dialects inside
+  `LifetimeCheck::insert_destructors`, matching MIR's byte for byte over
+  std and the corpus; their rules moved to
+  `mojito_mir::mir::destructor_rules`, shared by both copies (R3274).
+  Copy elision and the lifecycle calls after it are filed as R3379 and
+  R3380.
 - All 25 `elaborate-drops` goldens now run their destructor insertion on
   the dialects: the eight that passed a memory-only value by value to an
   undeclared callee were respelled as production passes arguments, a

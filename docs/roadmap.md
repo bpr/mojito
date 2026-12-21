@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3379**.
+Next free ID: **R3381**.
 
 ## Ordered Work
 
@@ -1246,16 +1246,33 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3274 Copy elision and the drops at stores and raises rewrite MIR**
+- [ ] **R3379 Copy elision rewrites MIR**
 
-  Slice W3.11 of `docs/pliron-backend-pivot-plan.md`.
-  - Port `copy_elision.rs`, `store_drops.rs`, and `receiver_drops.rs`
-    (`crates/mojito-analysis/src/analysis`), with `copy_calls.rs` and
-    `constructor_calls.rs` (`crates/mojito-mir/src/mir`).
-  - Done when all 26 `tests/mir_passes/elaborate-drops` cases match and the
-    chosen fixtures' lifecycle order is unchanged.
-  - Depends on R3377 (W3.10c).
-  - Model: Fable, Planned.
+  Slice W3.11a of `docs/pliron-backend-pivot-plan.md`.
+  - Copy elision is upstream's `optimizeCopyDestroys`, a step of
+    `CheckLifetimes` after the destructor insertion, and runs on MIR only
+    (`elide_dying_copies`, `crates/mojito-analysis/src/analysis/copy_elision.rs`).
+  - Port it as `LifetimeCheck::optimize_copy_destroys`, run after
+    `insert_destructors` on its output, as MIR's runs after the receiver
+    drops.
+  - It is a peephole over MIR's instruction positions. Read a block's ops
+    that stand for MIR instructions, skipping place steps and
+    `lit.var_decl`, as `destructors/stores.rs` does.
+  - Keep the fold of a `lit.ref_load` through a fresh `mojito.ref_make`
+    into a place load where no elision follows: R3274's census found 674
+    such folds against 26 elisions.
+  - A lend rewrites the load's `#mojito.span` origin and renames the lent
+    slot's `mojito.destroy`s.
+  - Probe: the 56 fixtures of `target/probes/r3274/sites-fixtures.txt`
+    hold every elision kind; extend the oracle
+    (`target/probes/r3274/oracle.patch`) with elision on both sides.
+  - Name the dialect copy in R1446 and R1144, which cite
+    `analysis/copy_elision.rs`.
+  - Done when the `dialect_drops` trials match with elision on the
+    dialects and the oracle is byte-identical over std and the 393
+    programs.
+  - Depends on R3274 (W3.11).
+  - Model: Fable, Not Planned.
 
 - [ ] **R3378 Drop elaboration's last steps still run on MIR**
 
@@ -1270,8 +1287,31 @@ track.
   - Only `register_region_values` among the goldens still spills a dying
     register (`$drop_r`), so check that step on the corpus oracle too.
   - Done when the `dialect_drops` trials match with no drop elaboration
-    step left on MIR.
-  - Depends on R3274 (W3.11).
+    step left on MIR but constructor naming and the lowering of copies and
+    moves (R3380).
+  - Depends on R3379 (W3.11a).
+  - Model: Fable, Not Planned.
+
+- [ ] **R3380 Constructor naming and the copies and moves at drop
+  elaboration's end rewrite MIR**
+
+  Slice W3.11c of `docs/pliron-backend-pivot-plan.md`.
+  - `analysis::finish_drop_elaboration` ends by naming constructors and
+    lowering copies and moves to calls on MIR (`name_constructors`,
+    `crates/mojito-mir/src/mir/constructor_calls.rs`, and
+    `lower_copies_and_moves` at `applied = true`, `copy_calls.rs`), as does
+    `analysis::finish_module_initializer_drops`.
+  - The dialects' `spliced_lifecycles::{name_constructors,
+    lower_copies_and_moves}` read only lowered bodies (`pop` forms). A
+    drop-elaborated body keeps its slots, so the slot forms are new.
+  - Probe: a `var.use copy` of a slot passing its `ref.make`.
+  - Probe: a copy through a `ref` binding's handle.
+  - Probe: a load from an unwritten place passing its reference.
+  - Probe: a move forwarding its slot as a `deinit` argument.
+  - Reuse the call builders of `lifecycle_calls.rs`.
+  - Done when the `dialect_drops` trials run no drop elaboration step on
+    MIR.
+  - Depends on R3378 (W3.11b).
   - Model: Fable, Not Planned.
 
 - [ ] **R3275 The import sits behind the ownership analyses, and the MIR
@@ -1287,7 +1327,7 @@ track.
     `MOJITO_OWNERSHIP_DIALECTS`: the dialects' check is the only one.
   - Done when nothing analyzes MIR and the whole ownership corpus agrees.
   - Depends on R3269 (W3.6), R3371 (W3.6b), R3272 (W3.9), R3378 (W3.11b),
-    R3367, R3372.
+    R3380 (W3.11c), R3367, R3372.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 1
@@ -2061,7 +2101,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   built `self` at other points than the pin, or leaks a field.
   - Drop elaboration ends an initializer's receiver as one variable
     (`drops.rs`), so it dies after its last field store, and
-    `refine_receiver_drops` destroys what it holds there.
+    `refine_receiver_drops` destroys what it holds there. The dialects'
+    copy, `check_lifetimes/destructors/receiver.rs`, must change with it.
   - Upstream's `DestructorInsertion` gives each field of `self` its own
     liveness bit beside the full-object bit, so a field no `return` reads
     dies at its own store (`CheckLifetimes.cpp`, where
@@ -2082,7 +2123,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     Inner(41)` in an initializer. The pin prints `del 40` before `first`,
     the first store dead on arrival; Mojito prints it at the second store.
     The drop walk's bits (`DropValues`) leave the receiver out, so
-    `elaborate_store_drops` still destroys it at the store.
+    `elaborate_store_drops` still destroys it at the store, as its
+    dialect copy, `check_lifetimes/destructors/stores.rs`, does.
   - Found while landing R956 (2026-10-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.

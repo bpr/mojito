@@ -13,6 +13,9 @@ use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::OneOpdInterface;
 use pliron::context::{Context, Ptr};
 use pliron::input_err_noloc;
+use pliron::irbuild::cloning::{IrMapping, clone_operation};
+use pliron::irbuild::listener::DummyListener;
+use pliron::irbuild::rewriter::IRRewriter;
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::location::Location;
 use pliron::op::Op;
@@ -174,8 +177,13 @@ pub(in super::super) struct Placed {
 }
 
 impl Placed {
+    /// The death `kill` at `location`.
+    pub(super) const fn new(kill: Kill, location: Location) -> Self {
+        Self { kill, location }
+    }
+
     /// Insert this death's ops at `at`; the last of them.
-    fn insert(&self, ctx: &mut Context, name: &str, at: At) -> Result<Ptr<Operation>> {
+    pub(super) fn insert(&self, ctx: &mut Context, name: &str, at: At) -> Result<Ptr<Operation>> {
         let ops = self.kill.ops(ctx, name)?;
         if let Some(last) = ops.last() {
             last.deref_mut(ctx).set_loc(self.location.clone());
@@ -196,7 +204,7 @@ impl Placed {
 }
 
 /// What one death destroys or ends.
-enum Kill {
+pub(super) enum Kill {
     /// A slot's value, `mojito.destroy`.
     Slot(Value),
     /// A `deinit` parameter's end, `lit.ownership.mark_destroyed` of its
@@ -209,6 +217,10 @@ enum Kill {
     /// A rewritten parameter's whole referent, `mojito.destroy` of its
     /// place through its own reference.
     Referent { slot: Value, place: PlaceAttr },
+    /// The old value of the place a write reaches through `reference`,
+    /// `mojito.destroy` of `place` after a copy of the write's own steps,
+    /// their indices its operands.
+    Stored { reference: Value, place: PlaceAttr },
 }
 
 impl Kill {
@@ -230,16 +242,59 @@ impl Kill {
             Self::Referent { slot, place } => {
                 vec![DestroyOp::new(ctx, *slot, Some(place.clone()), None).get_operation()]
             }
+            Self::Stored { reference, place } => {
+                let mut chain = Vec::new();
+                let mut at = *reference;
+                while let Some(step) = at.defining_op().filter(|op| place_step(ctx, *op)) {
+                    chain.push(step);
+                    at = step.deref(ctx).get_operand(0);
+                }
+                let mut mapping = IrMapping::new();
+                let mut ops = Vec::new();
+                for step in chain.into_iter().rev() {
+                    let made = clone_operation(
+                        step,
+                        ctx,
+                        &mut IRRewriter::<DummyListener>::default(),
+                        &mut mapping,
+                    );
+                    made.deref_mut(ctx).set_loc(Location::Unknown);
+                    at = made.deref(ctx).get_result(0);
+                    ops.push(made);
+                }
+                ops.push(DestroyOp::new(ctx, at, Some(place.clone()), None).get_operation());
+                ops
+            }
         })
     }
 }
 
 /// Where a death's ops go.
 #[derive(Clone, Copy)]
-enum At {
+pub(super) enum At {
     After(Ptr<Operation>),
     Before(Ptr<Operation>),
     End(Ptr<BasicBlock>),
+}
+
+/// The first op of `op`'s run of place steps before it, or `op` itself.
+pub(super) fn first_step(ctx: &Context, op: Ptr<Operation>) -> Ptr<Operation> {
+    let mut first = op;
+    while let Some(previous) = first.deref(ctx).get_prev()
+        && place_step(ctx, previous)
+    {
+        first = previous;
+    }
+    first
+}
+
+/// The location of a death placed after `op`: `op`'s own.
+pub(super) fn located_at(ctx: &Context, op: Ptr<Operation>) -> Location {
+    let location = match op.deref(ctx).loc().clone() {
+        Location::Named { child_loc, .. } => *child_loc,
+        location => location,
+    };
+    fused_location(&location, Vec::new())
 }
 
 /// Insert `deaths` in order at `at`.
@@ -251,17 +306,6 @@ fn insert_all(ctx: &mut Context, name: &str, deaths: &[Placed], at: At) -> Resul
     Ok(())
 }
 
-/// The first op of `op`'s run of place steps before it, or `op` itself.
-fn first_step(ctx: &Context, op: Ptr<Operation>) -> Ptr<Operation> {
-    let mut first = op;
-    while let Some(previous) = first.deref(ctx).get_prev()
-        && place_step(ctx, previous)
-    {
-        first = previous;
-    }
-    first
-}
-
 /// The terminator of `block`.
 fn terminator(ctx: &Context, block: Ptr<BasicBlock>) -> Ptr<Operation> {
     crate::rewriter::terminator(ctx, block)
@@ -270,15 +314,6 @@ fn terminator(ctx: &Context, block: Ptr<BasicBlock>) -> Ptr<Operation> {
 /// The arguments of `block`.
 fn arguments(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Value> {
     block.deref(ctx).arguments().collect()
-}
-
-/// The location of a death placed after `op`: `op`'s own.
-fn located_at(ctx: &Context, op: Ptr<Operation>) -> Location {
-    let location = match op.deref(ctx).loc().clone() {
-        Location::Named { child_loc, .. } => *child_loc,
-        location => location,
-    };
-    fused_location(&location, Vec::new())
 }
 
 /// The splice: the plan's deaths, placed in the body as edits, nested

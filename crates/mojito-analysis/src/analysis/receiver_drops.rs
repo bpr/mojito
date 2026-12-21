@@ -6,6 +6,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_mir::mir::destructor_rules::{self, ReceiverEnd};
 use mojito_mir::mir::instruction_regions_mut;
 use mojito_types::types::Ty;
 
@@ -22,14 +23,8 @@ pub(super) fn refine_receiver_drops(
     let Some((slot, receiver)) = initializer_receiver_entry(f, name, declarations) else {
         return;
     };
-    let fields = match f.var_tys.get(&slot).map(Ty::kind) {
-        Some(struct_ty) if let Some((struct_name, _)) = struct_ty.as_non_simd_struct() => {
-            declarations
-                .structure(struct_name)
-                .map_or_default(|decl| decl.fields.clone())
-        }
-        _ => Vec::new(),
-    };
+    let fields =
+        destructor_rules::receiver_fields(f.var_tys.get(&slot), declarations).unwrap_or_default();
     let root_ty = f.var_tys.get(&slot).cloned();
     let mut ends: HashMap<*const MirInstr, Vec<MirInstr>> = HashMap::new();
     let observed = observe_move_states(
@@ -52,35 +47,33 @@ pub(super) fn refine_receiver_drops(
     rewrite_blocks(&mut f.body, slot, &ends);
 }
 
-/// What ends the receiver `slot` in state `node`: itself whole, when every field is
-/// initialized; otherwise a `DropPlace` of each field it holds on every
-/// path whose type needs one, in declaration order.
+/// What ends the receiver `slot` in state `node`
+/// ([`destructor_rules::receiver_end`]): itself whole, or a `DropPlace` of
+/// each field it names.
 fn receiver_end(
     slot: VarId,
     node: &Node,
     fields: &[(String, Ty)],
     root_ty: Option<&Ty>,
 ) -> Vec<MirInstr> {
-    if node.whole().0 == Own::Owned {
-        return vec![MirInstr::DropVar {
+    match destructor_rules::receiver_end(node, fields) {
+        ReceiverEnd::Whole => vec![MirInstr::DropVar {
             var: slot,
             destructor: None,
-        }];
+        }],
+        ReceiverEnd::Fields(held) => held
+            .into_iter()
+            .map(|index| {
+                let (field, ty) = &fields[index];
+                let mut place = MirPlace::root(slot, root_ty.cloned());
+                place.project(Proj::Field(field.clone()), ty.clone());
+                MirInstr::DropPlace {
+                    place,
+                    destructor: None,
+                }
+            })
+            .collect(),
     }
-    fields
-        .iter()
-        .filter(|(field, ty)| {
-            field_needs_drop(ty) && node.read(&[Key::Field(field.clone())]).0 == Own::Owned
-        })
-        .map(|(field, ty)| {
-            let mut place = MirPlace::root(slot, root_ty.cloned());
-            place.project(Proj::Field(field.clone()), ty.clone());
-            MirInstr::DropPlace {
-                place,
-                destructor: None,
-            }
-        })
-        .collect()
 }
 
 /// Replace each drop of the receiver `slot` in `ends` by its end,

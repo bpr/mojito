@@ -7276,14 +7276,31 @@ program before drop elaboration:
   an owned value, none naming a destructor. A death after an op goes after
   the op itself and takes its location; one before it goes before its
   first place step; a death at a region's or the function's entry is
-  unlocated, the latter after the entry block's `lit.var_decl`s. Over the
-  store-dropped body (`analysis::elaborate_store_drops_function`), a
-  temporary trace matched MIR's core output byte for byte over std under a
-  fresh cache (2,268 bodies) and the ownership corpus with every 10th
-  `assets/ok` fixture (W3.10). Nothing calls it in production until R3275
-  moves the import above ownership; the `elaborate-drops` goldens run it
-  as `<case>::dialect_drops` (`tests/mir_passes/README.md`), MIR running the
-  steps after it (`analysis::finish_drop_elaboration`).
+  unlocated, the latter after the entry block's `lit.var_decl`s.
+- `check_lifetimes/destructors/stores.rs` and
+  `check_lifetimes/destructors/receiver.rs` are the deaths upstream's
+  `DestructorInsertion` places beside the walk, MIR's
+  `analysis/store_drops.rs` and `analysis/receiver_drops.rs` their oracles,
+  and `insert_destructors` runs them around it: first the old value of
+  each write the walk does not follow, a `mojito.destroy` after a copy of
+  the write's own steps (`Kill::Stored`), before the write or before the
+  in-place initializer filling its value (`Stores::in_place_initializer`);
+  then the walk over the body holding them; then each whole death of a
+  partly built initializer's receiver becomes its held fields' deaths, or
+  none. Both read a replay of moves (`moves.rs`'s `observe_move_states`
+  over `MoveFacts` read as `Reading::Replay`) from parameters initialized,
+  other slots not, and an `out self` with every field uninitialized, and
+  both decide by `mojito_mir::mir::destructor_rules`, which MIR's copies
+  share. The module initializer gets its store drops alone. A temporary
+  oracle matched MIR's store drops, insertion, and receiver drops byte for
+  byte over std and the ownership corpus with every 10th `assets/ok`
+  fixture and every fixture holding a store or receiver drop (W3.11).
+  Nothing calls it in production until R3275 moves the import above
+  ownership; the `elaborate-drops` goldens run it as
+  `<case>::dialect_drops` (`tests/mir_passes/README.md`), MIR running the
+  steps after it (`analysis::finish_drop_elaboration`, and
+  `analysis::finish_module_initializer_drops` for the module
+  initializer).
 
 The rules the two copies share are in `mojito-mir`: the move lattice
 (`Own`, `Key`, `Node`, `place_path`, `place_display`) is
@@ -8012,7 +8029,8 @@ it inside the closure's creation, so the frame only lends `x`. `canonicalize` er
 before a fold can forward the register past it. Since no drop is tested, every
 producer emits only decided drops: a store's overwrite drop only where the
 move scan's replay says the replaced value is initialized on every path
-(`analysis/store_drops.rs`), so module scope, which has no drop walk,
+(`analysis/store_drops.rs`, and on the dialects
+`check_lifetimes/destructors/stores.rs`), so module scope, which has no drop walk,
 rejects a refill of a field only some paths moved out
 (`module_scope_maybe_moved_refill`; upstream rejects every file-scope
 statement). A temporary an expression region's argument makes dies in
@@ -8707,7 +8725,9 @@ runs it in production until R3275.
 
 A store into a field of a root the walk does not lay out still destroys the
 value it replaces at the store, through a pass ahead of the walk
-(`analysis/store_drops.rs`), which splices a `DropPlace` immediately before
+(`analysis/store_drops.rs`, whose dialect copy is
+`check_lifetimes/destructors/stores.rs` inside `insert_destructors`), which
+splices a `DropPlace` immediately before
 each `Store` into a static field or constant-index element of droppable type
 whose subtree is initialized there and which the walk does not define: an
 initializer's `out self` field, and `__toplevel__`'s, which has no walk. A
@@ -8762,8 +8782,9 @@ without returning it: at a raising arm's entry, before the values dying with
 it, or after its last field store when no path returns. Upstream's
 `CheckLifetimes` marks such an error return from a partly built `self`, and
 `DestructorInsertion` destroys its live fields but not `self` as a whole.
-Here `refine_receiver_drops` (`analysis/receiver_drops.rs`), between
-`elaborate_drops` and copy elision, replays the same place-tree flow and
+Here `refine_receiver_drops` (`analysis/receiver_drops.rs`, and on the
+dialects `check_lifetimes/destructors/receiver.rs` at the end of
+`insert_destructors`), between `elaborate_drops` and copy elision, replays the same place-tree flow and
 rewrites each receiver `DropVar`. A receiver with every field set stays one
 drop, which runs its `__deinit__`. A partly built one becomes a `DropPlace`
 per field set on every path, in declaration order, and an empty one drops

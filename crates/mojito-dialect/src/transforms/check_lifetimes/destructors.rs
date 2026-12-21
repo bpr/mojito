@@ -42,7 +42,9 @@ use crate::hlcf::ops::{ReturnOp, UnreachableOp};
 use crate::lit::ops::ErrorReturnOp;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 
+pub(super) mod receiver;
 pub(super) mod splice;
+pub(super) mod stores;
 
 /// The deaths of the generator `function`, read through `body`, its owned
 /// values and their layout `values`, and its forward facts `facts`, as
