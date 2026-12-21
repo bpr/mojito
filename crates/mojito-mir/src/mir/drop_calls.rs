@@ -168,7 +168,7 @@ fn consumed_by_address(
 /// The type of the mutable reference a `deinit` call consumes `place`,
 /// of type `ty`, through; `binds_root` says whether its root is a `ref`
 /// binding.
-fn consumed_place_handle(place: &MirPlace, binds_root: bool, ty: Ty) -> Ty {
+pub fn consumed_place_handle(place: &MirPlace, binds_root: bool, ty: Ty) -> Ty {
     super::mir_place_handle_ty(
         place,
         binds_root,

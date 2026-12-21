@@ -1222,21 +1222,18 @@ fn spill_register_drops(
         function.n_vars += 1;
         function.var_names.push(format!("$drop_r{}", reg.0));
         function.var_tys.insert(slot, ty.clone());
-        block.instrs.push(
+        let spilled = [
             MirInstr::DefVar {
                 var: slot,
                 src: *reg,
                 binding_ty: Some(ty),
                 in_place: false,
-            }
-            .into(),
-        );
-        block.instrs.push(
+            },
             MirInstr::DropVar {
                 var: slot,
                 destructor: destructor.clone(),
-            }
-            .into(),
-        );
+            },
+        ];
+        block.instrs.extend(instruction.replacing(spilled));
     }
 }

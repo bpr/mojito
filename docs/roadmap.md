@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3382**.
+Next free ID: **R3384**.
 
 ## Ordered Work
 
@@ -1246,32 +1246,6 @@ A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
 
-- [ ] **R3378 Drop elaboration's last steps still run on MIR**
-
-  Slice W3.11b of `docs/pliron-backend-pivot-plan.md`.
-  - After copy elision, whose dialect port
-    (`LifetimeCheck::optimize_copy_destroys`) the trials run, MIR's tail
-    (`analysis::finish_after_copy_elision`) refines pack drops, drops
-    memory-only registers through storage, and names each destructor and
-    teardown, all on MIR.
-  - Port them after the dialects' copy elision: `pack_drops.rs`,
-    `destructor_calls.rs`, and `teardown_calls.rs`
-    (`crates/mojito-mir/src/mir`), with `drops.rs`'s
-    `drop_registers_through_storage`.
-  - Only `register_region_values` among the goldens still spills a dying
-    register (`$drop_r`), so check that step on the corpus oracle too.
-  - Extend R3379's oracle (`target/probes/r3379/`), which retires and
-    trims registers on both sides before destructor naming: MIR keeps the
-    number and stale span of a top register copy elision erased, and the
-    export does not, so naming numbers fresh registers differently
-    (`assets/ok/copy_construction_synthesized.mojo`'s `main`,
-    `assets/ok/try_outer_value_dies_on_raise_edge.mojo`'s `run`).
-  - Done when the `dialect_drops` trials match with no drop elaboration
-    step left on MIR but constructor naming and the lowering of copies and
-    moves (R3380).
-  - Depends on R3379 (W3.11a).
-  - Model: Fable, Not Planned.
-
 - [ ] **R3380 Constructor naming and the copies and moves at drop
   elaboration's end rewrite MIR**
 
@@ -1281,6 +1255,12 @@ track.
     `crates/mojito-mir/src/mir/constructor_calls.rs`, and
     `lower_copies_and_moves` at `applied = true`, `copy_calls.rs`), as does
     `analysis::finish_module_initializer_drops`.
+  - The trial's MIR tail is `analysis::finish_after_destructor_calls`, or
+    `finish_module_initializer_after_destructor_calls` for the module
+    initializer, after `LifetimeCheck::emit_destructor_calls`.
+  - The port numbers its values on from the `next` that
+    `emit_destructor_calls` leaves, MIR's count, and the trial's
+    `n_regs = max(export bound, next)` goes with it.
   - The dialects' `spliced_lifecycles::{name_constructors,
     lower_copies_and_moves}` read only lowered bodies (`pop` forms). A
     drop-elaborated body keeps its slots, so the slot forms are new.
@@ -10557,6 +10537,48 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R3275.
   - Model: Fable, Not Planned.
 
+- [ ] **R3382 Destructor calls are emitted after the whole destructor
+  insertion, where upstream emits each at its death**
+
+  Upstream's `DestructorInserter::emitDestructors` names each dying
+  value's destructor, stores a value that is no reference to a
+  `__dtor_tmp__` var, and emits the `__del__` call as it inserts that
+  death (`CheckLifetimes.cpp:3985`, `emitDestructorCall` at `:4102`).
+  Mojito's copies, MIR's `analysis::emit_destructor_calls` and the
+  dialects' `check_lifetimes/destructor_calls.rs`, insert every death
+  first, then refine pack deaths, spill memory-only registers, name, and
+  lower the calls as a post-pass after copy elision.
+  - Fold `destructor_calls.rs` into `destructors::splice`, so a death is
+    made as its call.
+  - R3381 is its copy elision twin, and the two land together or in
+    either order.
+  - It cannot land while MIR's steps are the oracle the dialects' copy
+    must match byte for byte; once R3275 deletes MIR's analyses, the
+    insertion's output may change.
+  - Probe: the `elaborate-drops` goldens and the fixtures of
+    `target/probes/r3378/oracle/list.txt` keep their output.
+  - Depends on R3275.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3383 A register-passable value's destructor takes it by value,
+  where upstream stores it to a var and passes a reference**
+
+  Upstream's `emitDestructorCall` stores every dying value that is no
+  `!lit.ref` to a fresh `__dtor_tmp__` var and calls `__del__` on a
+  mutable reference to it, refusing a `__del__` whose `self` is no
+  reference (`CheckLifetimes.cpp:4179`, `:4192`). Mojito's drop lowering
+  (`mir/drop_calls.rs`, and its dialect copy in
+  `check_lifetimes/destructor_calls.rs`) hands a register-passable slot's
+  or part's value to `__deinit__` by value, a forwarding `var.use` or a
+  `place.move`, and spills only a memory-only register.
+  - It reaches every `__deinit__` signature of a register-passable type
+    and both backends' passing of `deinit self`, so it needs a plan of its
+    own before any slice.
+  - Probe: the pin's `lit.call` of `__del__` on a register-passable
+    struct (`mojo build --emit` on a pin probe in the pixi env).
+  - Depends on R3275.
+  - Model: Fable, Not Planned.
+
 - [ ] **R3304 `automatic-inline` refuses an always-inline callee in the
   caller's own cycle, which upstream inlines**
 
@@ -11021,8 +11043,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     pack binder itself and returns `bound_variadic_pack_type`.
     `TyKind::VariadicPack` stays, as a value pack constant's type.
   - `refine_pack_drops`'s `owned_pack` parameter and reverse-order branch
-    (`pack_drops.rs`) go, with `mir::owned_pack_slot` and its callers in
-    `analysis.rs` and `specializer.rs`. The `RuntimePack` path stays.
+    (`pack_drops.rs`, `pack_deaths`) go, with `mir::owned_pack_slot` and
+    its callers in `analysis.rs`, `specializer.rs`, and the dialects'
+    `refine_packs` (`check_lifetimes/destructor_calls.rs`). The
+    `RuntimePack` path stays.
+  - The `elaborate-drops` golden `pack_drop_refined` spells an owned
+    collector's tuple, so it is respelled or removed with that branch.
   - `verify_pack_spread` (`verify/calls.rs`) drops its `VariadicPack(_)`
     and `Tuple(_)` admissions.
   - The `__RuntimeTuple(*args^)` spread arm (`lower_expr/expr_call.rs`)

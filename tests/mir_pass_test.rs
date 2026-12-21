@@ -226,17 +226,20 @@ fn run_dialect_lit_case(path: &Path) -> Result<(), Failed> {
     Ok(())
 }
 
-/// The `elaborate-drops` case at `path` with its destructor insertion and
-/// copy elision run on the dialects
-/// (`dialect::transforms::check_lifetimes::LifetimeCheck::insert_destructors`
-/// and `optimize_copy_destroys`) and the rest of the pass on MIR: each
-/// body, imported keeping its slots, gets the drops at its stores, its
-/// deaths, and its partly built receiver's drops, has its dying copies
-/// elided, is exported, and goes through the steps after them
-/// (`analysis::finish_after_copy_elision`). The module initializer gets
-/// the drops at its stores alone, then its own last steps
-/// (`analysis::finish_module_initializer_drops`). The printed `functions:`
-/// section must be `<case>.expected`.
+/// The `elaborate-drops` case at `path` with its destructor insertion,
+/// copy elision, and destructor calls run on the dialects
+/// (`dialect::transforms::check_lifetimes::LifetimeCheck::insert_destructors`,
+/// `optimize_copy_destroys`, and `emit_destructor_calls`) and the rest of
+/// the pass on MIR: each body, imported keeping its slots, gets the drops
+/// at its stores, its deaths, and its partly built receiver's drops, has
+/// its dying copies elided and its deaths' destructors called, is
+/// exported, and goes through the steps after them
+/// (`analysis::finish_after_destructor_calls`). The module initializer
+/// gets the drops at its stores and its destructor calls alone, then its
+/// own last steps
+/// (`analysis::finish_module_initializer_after_destructor_calls`). A body
+/// counts the registers MIR's does, those copy elision erased included.
+/// The printed `functions:` section must be `<case>.expected`.
 fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
     use mojito::dialect::transforms::check_lifetimes::{LifetimeCheck, MODULE_INITIALIZER};
     let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
@@ -263,13 +266,22 @@ fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
         .collect();
     let callees = mojito::mir::loan_lattice::CalleeRefParams::of(&declarations, &masks);
     let generators = dialect::transforms::lower_lit_types::module_functions(&ctx, module);
+    let mut counts = std::collections::HashMap::new();
     for generator in generators {
         check
             .insert_destructors(&mut ctx, generator, &callees)
             .map_err(|error| shown(&ctx, error))?;
+        let mut next = dialect::named_register_bound(&ctx, generator);
         check
             .optimize_copy_destroys(&mut ctx, generator, &callees)
             .map_err(|error| shown(&ctx, error))?;
+        check
+            .emit_destructor_calls(&mut ctx, generator, &mut next)
+            .map_err(|error| shown(&ctx, error))?;
+        let symbol = dialect::kgen::ops::Signature::of(&ctx, generator)
+            .map_err(|error| shown(&ctx, error))?
+            .symbol;
+        counts.insert(symbol, next);
     }
     verify_operation(module.get_operation(), &ctx).map_err(|error| shown(&ctx, error))?;
     let exported = dialect::export::export_program(
@@ -280,11 +292,17 @@ fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
     )
     .map_err(|error| shown(&ctx, error))?;
     let mut finished = elaborated;
-    for (name, function) in exported.functions {
+    for (name, mut function) in exported.functions {
+        if let Some(Some(count)) = counts.get(&name) {
+            function.n_regs = function.n_regs.max(*count);
+        }
         let finish = if name == MODULE_INITIALIZER {
-            mojito::analysis::finish_module_initializer_drops(function, &declarations)
+            mojito::analysis::finish_module_initializer_after_destructor_calls(
+                function,
+                &declarations,
+            )
         } else {
-            mojito::analysis::finish_after_copy_elision(&name, function, &declarations)
+            mojito::analysis::finish_after_destructor_calls(function, &declarations)
         };
         let slot = finished
             .functions

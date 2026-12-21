@@ -478,6 +478,14 @@ pub fn set_destructor(ctx: &Context, op: Ptr<Operation>, member: Option<FuncSymb
     }
 }
 
+/// Take `op`'s `mojito_destructor` away, if it has one.
+pub fn clear_destructor(ctx: &Context, op: Ptr<Operation>) {
+    op.deref_mut(ctx)
+        .attributes
+        .0
+        .remove(&ATTR_KEY_MOJITO_DESTRUCTOR);
+}
+
 /// `op`'s `mojito_destructor`; `None` without one.
 pub fn destructor(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
     op.deref(ctx)

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Drop elaboration's destructor calls, upstream's `emitDestructorCall`,
+  now have a port to the dialects (`LifetimeCheck::emit_destructor_calls`),
+  run after copy elision: pack deaths refined per element, dying
+  memory-only registers stored to a slot of their own, and every death
+  named and lowered to its destructor's call, matching MIR's byte for byte
+  over std and the corpus. The `elaborate-drops` trials run it, and a new
+  golden pins an owned collector's refinement (R3378). Emitting each call
+  inside the insertion, as upstream does, is filed as R3382, and passing a
+  register-passable value's destructor a reference as R3383.
+
 - Copy elision, upstream's `optimizeCopyDestroys`, now has a port to the
   dialects (`LifetimeCheck::optimize_copy_destroys`), run after the
   destructor insertion: a copy whose source dies at it becomes the

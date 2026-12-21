@@ -1,9 +1,8 @@
 //! Teardown naming: upstream's destructor insertion naming the `__del__` a
 //! library body's teardown primitive runs.
 //!
-//! A storage destroy (`unsafe_deinit_pointee`) and an owned closure
-//! capture released at the closure's death each name the `__deinit__` the
-//! value's struct records as a `destructor` operand, as a `drop.var` does,
+//! A storage destroy (`unsafe_deinit_pointee`) names the `__deinit__` its
+//! element's struct records as a `destructor` operand, as a `drop.var` does,
 //! so the symbol walk, the elaborator's respell, and
 //! `eliminate-dead-symbols` follow it as they follow a call's callee, and
 //! no backend looks the destructor up from the value's type
@@ -18,8 +17,8 @@ use crate::mir::{MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_r
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::Ty;
 
-/// Name the destructor of every storage destroy and owned closure capture
-/// in `function`, regions included.
+/// Name the destructor of every storage destroy in `function`, regions
+/// included.
 pub fn name_teardown_destructors(function: &mut MirFunction, declarations: &MirDeclarations) {
     name_in_blocks(&mut function.body, declarations);
 }

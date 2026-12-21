@@ -114,7 +114,7 @@ pub use by_type_copies::{CopyParts, copy_storage_by_parts};
 mod by_type_drops;
 pub use by_type_drops::{DropParts, destroy_storage_by_parts};
 mod drop_calls;
-pub use drop_calls::lower_drops;
+pub use drop_calls::{consumed_place_handle, lower_drops};
 mod pointer_consumes;
 pub use pointer_consumes::{
     ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, destroy_witness_call,
@@ -152,7 +152,7 @@ mod subscript_calls;
 pub use subscript_calls::call_subscript_accessors;
 mod node;
 mod pack_drops;
-pub use pack_drops::refine_pack_drops;
+pub use pack_drops::{PackDeath, pack_deaths, refine_pack_drops};
 mod param_uses;
 pub use param_uses::{
     ForwardedParameters, ParameterReads, RecursiveCall, RecursiveReceiver, Removals,

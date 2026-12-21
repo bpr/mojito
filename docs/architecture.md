@@ -7299,10 +7299,10 @@ program before drop elaboration:
   Nothing calls it in production until R3275 moves the import above
   ownership; the `elaborate-drops` goldens run it as
   `<case>::dialect_drops` (`tests/mir_passes/README.md`), with copy
-  elision after it, MIR running the steps after both
-  (`analysis::finish_after_copy_elision`, and
-  `analysis::finish_module_initializer_drops` for the module
-  initializer).
+  elision and the destructor calls after it, MIR running the steps after
+  them (`analysis::finish_after_destructor_calls`, and
+  `analysis::finish_module_initializer_after_destructor_calls` for the
+  module initializer).
 - `check_lifetimes/copy_destroys.rs` is copy elision, upstream's
   `optimizeCopyDestroys`, MIR's `analysis/copy_elision.rs` its oracle
   (`LifetimeCheck::optimize_copy_destroys`), over the body
@@ -7322,6 +7322,34 @@ program before drop elaboration:
   decides elision at each op inside `emitDestructors`, before that op's
   deaths go in; both copies run it after the whole insertion instead
   (R3381). The module initializer gets none.
+- `check_lifetimes/destructor_calls.rs` is the destructor calls, upstream's
+  `DestructorInserter::emitDestructorCall`, MIR's
+  `analysis::emit_destructor_calls` its oracle
+  (`LifetimeCheck::emit_destructor_calls`), over the body copy elision
+  left. Three walks in MIR's instruction order: each death of a concrete
+  pack aggregate naming no destructor becomes its elements' deaths and
+  its slot's end (`mojito_mir::mir::pack_deaths`, which MIR's
+  `refine_pack_drops` reads too), and each op a region holds without a
+  location, a death at a region's entry, takes its enclosing op's
+  (`location::locate_unlocated`); each `mojito.drop_reg` of a memory-only
+  value becomes a fresh `$drop_r<N>` slot's definition by the value and
+  that slot's `mojito.destroy`, at the death's location; then every death
+  and storage destroy names its type's destructor, and each death naming
+  one becomes that destructor's `kgen.call` taking its `deinit self`
+  (`lifecycle_calls::lower_drop` for a register, `lower_destroy_death`
+  for a slot or a part): a register-passable value moved out
+  (`lit.load_consume`), or a mutable `mojito.ref_make` of a memory-only
+  one's storage, typed by `mojito_mir::mir::consumed_place_handle`. Each
+  value made is named after a register numbered from MIR's count before
+  copy elision erased any, which the caller passes in, with the span of
+  the latest register originating in the dying slot, as MIR's
+  `lower_drops` numbers and spans them; MIR's tail retires the erased
+  registers' spans and types first, as the dialects erase them with their
+  ops. Upstream emits each call inside `emitDestructors`, at its death;
+  both copies run after the whole insertion (R3382), and both pass a
+  register-passable value to its destructor by value where upstream
+  stores it to a `__dtor_tmp__` var and passes a reference (R3383). The
+  module initializer gets the naming and the calls alone.
 
 The rules the two copies share are in `mojito-mir`: the move lattice
 (`Own`, `Key`, `Node`, `place_path`, `place_display`) is
@@ -7974,7 +8002,8 @@ type, names none; the elaborator names the instance's
 names another symbol than its struct's `__deinit__`, or none where the
 struct has one. Neither backend traces a synthesized destructor's drop or
 consume. Every named drop is then the call upstream leaves
-(`mir::lower_drops`, `mir/drop_calls.rs`, run by `name_destructors` and
+(`mir::lower_drops`, `mir/drop_calls.rs`, run by `name_destructors`, whose
+dialect copy is `LifetimeCheck::emit_destructor_calls`, and
 again by the elaborator once `lower_lifecycle` has named an
 instance's): drop elaboration decides each drop where it places it, since a
 value live at a point is initialized there, the move scan rejecting every
@@ -8062,10 +8091,11 @@ A storage destroy, a variant store (one
 `destructors` entry per alternative, the `__deinit__` the replaced payload
 runs under that tag, as upstream's `Variant.__del__` names each under its
 tag test), and an owned closure capture (released at the closure's death)
-name theirs the same way, from MIR lowering on
+name theirs from their types, respelled by the same `lower_lifecycle`.
+A storage destroy's is named from MIR lowering on
 (`mir::name_teardown_destructors`, `mir/teardown_calls.rs`, rerun by
-`name_destructors` and by a pass that retypes one), respelled by the same
-`lower_lifecycle`. A storage destroy, `pointer.destroy`, and a
+`name_destructors`, by its dialect copy
+`LifetimeCheck::emit_destructor_calls`, and by a pass that retypes one). A storage destroy, `pointer.destroy`, and a
 `pointer.take` are upstream's `lit.load.consume` of
 `__get_address_as_owned_value`, which `LowerLIT` makes a plain load:
 `lower-lit` lowers each to a `pointer.convert` of the address to an
@@ -8101,12 +8131,13 @@ destructor of its own either, but owns its elements: a `drop.var` or
 `drop.place` of one becomes one `drop.place` per element whose drop runs
 code, then, for a whole slot and in drop elaboration alone, a
 `consume.var` of it, which `lower-lit` erases (`mir::refine_pack_drops`,
-`mir/pack_drops.rs`), as upstream's
+`mir/pack_drops.rs`, and its dialect copy in
+`check_lifetimes/destructor_calls.rs`, both reading `mir::pack_deaths`),
+as upstream's
 `VariadicPack.__deinit__` unrolls a `comptime for` of `unsafe_deinit_pointee`,
 the collector's last to first. Drop elaboration refines a concrete pack's before
-`name_destructors`, and the elaborator an instance's before
-`lower_lifecycle`, so each element's drop names its destructor as a
-field's does. A consumed residue's fields still find their destructor
+`name_destructors`, so each element's drop names its destructor as a
+field's does; a pack whose elements are still symbolic keeps its drop. A consumed residue's fields still find their destructor
 from the type (`mir::destroyed_structs`, and the drop glue of
 `kgen_to_llvm/lower_kgen_to_llvm/drops.rs`); a named drop's fields are its
 destructor's to name.

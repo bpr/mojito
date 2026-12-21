@@ -192,6 +192,22 @@ impl<'a> PatternRewriter<'a> {
         self.name(ctx, result);
     }
 
+    /// Locate `made` at `op`, its one result with the span `span`, and name
+    /// that result, leaving `made` unlinked.
+    pub fn define_spanned(
+        &mut self,
+        ctx: &Context,
+        op: Ptr<Operation>,
+        made: Ptr<Operation>,
+        span: Location,
+    ) -> Value {
+        let location = self.location(ctx, op, vec![span]);
+        made.deref_mut(ctx).set_loc(location);
+        let result = made.deref(ctx).get_result(0);
+        self.name(ctx, result);
+        result
+    }
+
     /// Locate `made` at `op`, its one result without a span, and name that
     /// result, leaving `made` unlinked: a rewrite may name what it makes in
     /// one order and place it in another.

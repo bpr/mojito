@@ -32,6 +32,7 @@
 use pliron::builtin::op_interfaces::{OneOpdInterface, OneResultInterface};
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::LinkedList;
+use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
@@ -50,7 +51,7 @@ use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::types::RefType;
 use crate::mojito::call::CallAttr;
 use crate::mojito::constant::SourceSitesAttr;
-use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
+use crate::mojito::lifecycle::{DestroyOp, DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
@@ -111,6 +112,36 @@ pub fn lower_drop(
 ) -> Result<CallOp> {
     let site = op.get_operation();
     let value = op.get_operand(ctx);
+    let none = import_type(ctx, &Ty::none())?;
+    let call = CallOp::new(ctx, destructor, plain_gap(), vec![value], vec![none]);
+    rewriter.define_fresh(ctx, site, call.get_operation(), value);
+    SourceSitesAttr::pass_call_site(ctx, site, call.get_operation());
+    call.get_operation().insert_before(ctx, site);
+    Operation::erase(site, ctx);
+    Ok(call)
+}
+
+/// The call of `destructor` ending the slot or place `op` destroys, in
+/// place of `op`, as `lower_drops` writes a dying slot's or part's.
+///
+/// First comes `receiver`, the op handing the call its `deinit self` (a
+/// forwarding load of a register-passable value, or a mutable reference to
+/// a memory-only one's storage), its result with the span `span`, then the
+/// call, its `None` result with the receiver's span.
+///
+/// # Errors
+///
+/// When the `None` type does not import.
+pub fn lower_destroy_death(
+    ctx: &mut Context,
+    rewriter: &mut PatternRewriter<'_>,
+    op: DestroyOp,
+    destructor: FuncSymbolAttr,
+    (receiver, span): (Ptr<Operation>, Location),
+) -> Result<CallOp> {
+    let site = op.get_operation();
+    let value = rewriter.define_spanned(ctx, site, receiver, span);
+    receiver.insert_before(ctx, site);
     let none = import_type(ctx, &Ty::none())?;
     let call = CallOp::new(ctx, destructor, plain_gap(), vec![value], vec![none]);
     rewriter.define_fresh(ctx, site, call.get_operation(), value);

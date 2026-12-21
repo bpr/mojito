@@ -14,44 +14,66 @@
 //! whole slot ends after them with a `consume.var`, upstream's exit
 //! `mark_destroyed`, which destroys nothing more and which `lower-lit`
 //! erases once the lifetime check has read it; a part pack ends with its
-//! last element. A drop whose pack type is still symbolic waits for the
-//! elaborator, which refines an instance's once its elements are concrete,
-//! after `lower-lit`, so its slot ends with no marker.
+//! last element. A drop whose pack type is still symbolic, the spread of a
+//! variadic parameter, is no element list yet and stays as it is. The
+//! dialects' copy of this step reads the same rule ([`pack_deaths`]).
 
 use crate::mir::{MirBlock, MirFunction, MirInstr, MirOp, MirPlace, Proj, instruction_regions_mut};
 use mojito_hir::hir::VarId;
 use mojito_types::types::{Ty, TyKind};
 
+/// One step of a pack aggregate's death ([`pack_deaths`]).
+#[derive(Debug, Clone)]
+pub enum PackDeath {
+    /// The death of one element that runs code, its place.
+    Element(MirPlace),
+    /// The end of the whole slot holding the pack, upstream's exit
+    /// `mark_destroyed`.
+    End(VarId),
+}
+
 /// Refine every drop of a concrete pack aggregate in `function` per element.
 ///
-/// Each `drop.var` and `drop.place`, regions included, of the owning
-/// collector `owned_pack` (whose elements die last to first) or of a
-/// `RuntimePack` becomes the drops of its elements that run code
-/// (`runs_no_code` answering no), then, when `marks_ends`, a whole slot's
-/// `consume.var`. A drop of any other `Tuple` storage destroys no element:
-/// only a whole slot ends. Drop elaboration marks ends, which `lower-lit`
-/// erases; the elaborator, refining an instance after `lower-lit`, does not.
+/// Each unnamed `drop.var` and `drop.place`, regions included, of a pack
+/// aggregate becomes its [`pack_deaths`]: a `drop.place` per element, then
+/// a whole slot's `consume.var`, which `lower-lit` erases.
 pub fn refine_pack_drops(
     function: &mut MirFunction,
     owned_pack: Option<VarId>,
-    marks_ends: bool,
     runs_no_code: &dyn Fn(&Ty) -> bool,
 ) {
     let mut blocks = std::mem::take(&mut function.body);
     Refine {
         function: &*function,
         owned_pack,
-        marks_ends,
         runs_no_code,
     }
     .block(&mut blocks);
     function.body = blocks;
 }
 
+/// The deaths a drop of the pack aggregate `place` refines to; `None` when
+/// `place` is no pack aggregate whose element list is known.
+///
+/// They are one per element that runs code (`runs_no_code` answering no),
+/// each nested pack refined in turn, in the order its library destructor
+/// destroys them, then the end of the pack's slot when `place` is a whole
+/// slot. The owning collector `owned_pack`'s elements die last to first,
+/// and any other `Tuple` storage destroys none.
+pub fn pack_deaths(
+    place: &MirPlace,
+    owned_pack: Option<VarId>,
+    runs_no_code: &dyn Fn(&Ty) -> bool,
+) -> Option<Vec<PackDeath>> {
+    place.ty.as_ref().and_then(pack_elements)?;
+    let mut deaths = Vec::new();
+    push_pack_deaths(place, owned_pack, runs_no_code, &mut deaths);
+    Some(deaths)
+}
+
 struct Refine<'a> {
     function: &'a MirFunction,
     owned_pack: Option<VarId>,
-    marks_ends: bool,
     runs_no_code: &'a dyn Fn(&Ty) -> bool,
 }
 
@@ -73,7 +95,7 @@ impl Refine<'_> {
         block.instrs = refined;
     }
 
-    /// Push `instruction`, or the element drops refining it.
+    /// Push `instruction`, or the deaths refining it.
     fn instruction(&self, instruction: MirInstr, out: &mut Vec<MirInstr>) {
         let place = match &instruction {
             MirInstr::DropVar {
@@ -83,64 +105,65 @@ impl Refine<'_> {
                 .function
                 .var_tys
                 .get(var)
-                .filter(|ty| pack_elements(ty).is_some())
                 .map(|ty| MirPlace::root(*var, Some(ty.clone()))),
             MirInstr::DropPlace {
                 place,
                 destructor: None,
-            } if place.ty.as_ref().and_then(pack_elements).is_some() => Some(place.clone()),
+            } => Some(place.clone()),
             _ => None,
         };
-        match place {
-            Some(place) => self.pack_drops(&place, out),
-            None => out.push(instruction),
-        }
+        let Some(deaths) =
+            place.and_then(|place| pack_deaths(&place, self.owned_pack, self.runs_no_code))
+        else {
+            out.push(instruction);
+            return;
+        };
+        out.extend(deaths.into_iter().map(|death| match death {
+            PackDeath::Element(place) => MirInstr::DropPlace {
+                place,
+                destructor: None,
+            },
+            PackDeath::End(var) => MirInstr::ConsumeVar { var },
+        }));
     }
+}
 
-    /// Push the drops of the pack `place`'s elements that run code, each
-    /// nested pack refined in turn, in the order its library destructor
-    /// destroys them, then the end of the pack's slot when it is one.
-    fn pack_drops(&self, place: &MirPlace, out: &mut Vec<MirInstr>) {
-        let Some(ty) = place.ty.as_ref() else {
-            return;
-        };
-        let Some(elements) = pack_elements(ty) else {
-            return;
-        };
-        let owned = Some(place.root) == self.owned_pack;
-        if !owned && matches!(ty.kind(), TyKind::Tuple(_)) {
-            self.end_slot(place, out);
-            return;
-        }
+/// Push the deaths of the pack `place` ([`pack_deaths`]) onto `out`.
+fn push_pack_deaths(
+    place: &MirPlace,
+    owned_pack: Option<VarId>,
+    runs_no_code: &dyn Fn(&Ty) -> bool,
+    out: &mut Vec<PackDeath>,
+) {
+    let Some(elements) = place.ty.as_ref().and_then(pack_elements) else {
+        return;
+    };
+    let owned = Some(place.root) == owned_pack;
+    let tuple = place
+        .ty
+        .as_ref()
+        .is_some_and(|ty| matches!(ty.kind(), TyKind::Tuple(_)));
+    if owned || !tuple {
         let mut positions: Vec<usize> = (0..elements.len()).collect();
         if place.is_whole_root() && owned {
             positions.reverse();
         }
         for position in positions {
             let element = &elements[position];
-            if (self.runs_no_code)(element) {
+            if runs_no_code(element) {
                 continue;
             }
             let mut element_place = place.clone();
             element_place.project(Proj::ConstIndex(position), element.clone());
             if pack_elements(element).is_some() {
-                self.pack_drops(&element_place, out);
+                push_pack_deaths(&element_place, owned_pack, runs_no_code, out);
             } else {
-                out.push(MirInstr::DropPlace {
-                    place: element_place,
-                    destructor: None,
-                });
+                out.push(PackDeath::Element(element_place));
             }
         }
-        self.end_slot(place, out);
     }
-
-    /// Push the `consume.var` ending `place`'s slot when it is a whole slot
-    /// and this refinement marks ends.
-    fn end_slot(&self, place: &MirPlace, out: &mut Vec<MirInstr>) {
-        if self.marks_ends && place.is_whole_root() {
-            out.push(MirInstr::ConsumeVar { var: place.root });
-        }
+    if place.is_whole_root() {
+        out.push(PackDeath::End(place.root));
     }
 }
 
@@ -216,7 +239,7 @@ mod tests {
                 destructor: None,
             }],
         );
-        refine_pack_drops(&mut f, Some(0), true, &runs_no_code);
+        refine_pack_drops(&mut f, Some(0), &runs_no_code);
         assert_eq!(
             shape(&f),
             ["drop [ConstIndex(2)]", "drop [ConstIndex(0)]", "consume $0"]
@@ -236,7 +259,7 @@ mod tests {
                 destructor: None,
             }],
         );
-        refine_pack_drops(&mut f, None, true, &runs_no_code);
+        refine_pack_drops(&mut f, None, &runs_no_code);
         assert!(shape(&f).is_empty());
         let mut whole = function(
             storage,
@@ -245,7 +268,7 @@ mod tests {
                 destructor: None,
             }],
         );
-        refine_pack_drops(&mut whole, None, true, &runs_no_code);
+        refine_pack_drops(&mut whole, None, &runs_no_code);
         assert_eq!(shape(&whole), ["consume $0"]);
     }
 
@@ -259,25 +282,11 @@ mod tests {
                 destructor: None,
             }],
         );
-        refine_pack_drops(&mut f, None, true, &runs_no_code);
+        refine_pack_drops(&mut f, None, &runs_no_code);
         assert_eq!(
             shape(&f),
             ["drop [ConstIndex(0)]", "drop [ConstIndex(2)]", "consume $0"]
         );
-    }
-
-    #[test]
-    fn instance_refinement_marks_no_slot_end() {
-        let pack: Ty = TyKind::RuntimePack(vec![noisy(), Ty::int(), noisy()]).into();
-        let mut f = function(
-            pack,
-            vec![MirInstr::DropVar {
-                var: 0,
-                destructor: None,
-            }],
-        );
-        refine_pack_drops(&mut f, None, false, &runs_no_code);
-        assert_eq!(shape(&f), ["drop [ConstIndex(0)]", "drop [ConstIndex(2)]"]);
     }
 
     #[test]
@@ -299,7 +308,7 @@ mod tests {
                 destructor: None,
             }],
         );
-        refine_pack_drops(&mut f, Some(0), true, &runs_no_code);
+        refine_pack_drops(&mut f, Some(0), &runs_no_code);
         assert_eq!(shape(&f), ["drop $0"]);
     }
 }

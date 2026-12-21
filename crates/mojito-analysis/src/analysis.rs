@@ -224,28 +224,52 @@ pub fn finish_drop_elaboration(
 /// The steps of drop elaboration after copy elision, over its output
 /// `elaborated`, the body of the function `name`.
 ///
-/// They are the pack refinement, the storage of memory-only registers'
-/// drops, destructor and constructor naming, and the lowering of copies
-/// and moves.
+/// Copy elision erases the loads and references it folds, and their
+/// registers' types and spans go with them first, as MLIR erases a value's
+/// with the op defining it; the register count stays, so a register made
+/// later is numbered past every one copy elision erased. Then come the
+/// destructor calls ([`emit_destructor_calls`]) and the steps after them
+/// ([`finish_after_destructor_calls`]).
 pub fn finish_after_copy_elision(
     name: &str,
     mut elaborated: MirFunction,
     declarations: &MirDeclarations,
 ) -> MirFunction {
+    mojito_mir::mir::retire_unnamed_registers(&mut elaborated);
+    emit_destructor_calls(name, &mut elaborated, declarations);
+    finish_after_destructor_calls(elaborated, declarations)
+}
+
+/// The destructor calls of drop elaboration, upstream's
+/// `emitDestructorCall`, over `function`, the body of the function `name`
+/// after copy elision.
+///
+/// Each pack drop is refined per element, each dying memory-only register
+/// stored to a slot of its own, and every death names its destructor and
+/// is lowered to that destructor's call.
+pub fn emit_destructor_calls(
+    name: &str,
+    function: &mut MirFunction,
+    declarations: &MirDeclarations,
+) {
     let pack = declarations
         .signature(name)
         .declaration()
         .and_then(mojito_mir::mir::owned_pack_slot);
-    mojito_mir::mir::refine_pack_drops(&mut elaborated, pack, true, &|ty| {
-        declarations.drop_runs_no_code(ty)
-    });
-    drop_registers_through_storage(&mut elaborated, declarations);
-    name_destructors(&mut elaborated, declarations);
+    mojito_mir::mir::refine_pack_drops(function, pack, &|ty| declarations.drop_runs_no_code(ty));
+    drop_registers_through_storage(function, declarations);
+    name_destructors(function, declarations);
+}
+
+/// The steps of drop elaboration after its destructor calls, over their
+/// output `elaborated`: constructor naming and the lowering of copies and
+/// moves, then the retirement of the registers no op names.
+pub fn finish_after_destructor_calls(
+    mut elaborated: MirFunction,
+    declarations: &MirDeclarations,
+) -> MirFunction {
     mojito_mir::mir::name_constructors(&mut elaborated, declarations);
     lower_copies_and_moves(&mut elaborated, &|name| declarations.function(name), true);
-    // Copy elision erases the loads and references it folds: their
-    // registers' types and spans go with them, as MLIR erases a value's
-    // with the op defining it.
     mojito_mir::mir::retire_unnamed_registers(&mut elaborated);
     elaborated
 }
@@ -253,13 +277,23 @@ pub fn finish_after_copy_elision(
 /// The steps of drop elaboration over the module initializer `function`
 /// after its store drops.
 ///
-/// They are destructor naming and the lowering of copies and moves. Its
-/// values live to the program's end, so it has no other death.
+/// They are destructor naming and the steps after it
+/// ([`finish_module_initializer_after_destructor_calls`]). Its values live
+/// to the program's end, so it has no other death.
 pub fn finish_module_initializer_drops(
     mut function: MirFunction,
     declarations: &MirDeclarations,
 ) -> MirFunction {
     name_destructors(&mut function, declarations);
+    finish_module_initializer_after_destructor_calls(function, declarations)
+}
+
+/// The lowering of the copies and moves of the module initializer
+/// `function`, after its destructor naming.
+pub fn finish_module_initializer_after_destructor_calls(
+    mut function: MirFunction,
+    declarations: &MirDeclarations,
+) -> MirFunction {
     lower_copies_and_moves(&mut function, &|name| declarations.function(name), true);
     function
 }

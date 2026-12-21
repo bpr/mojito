@@ -35,11 +35,13 @@ use mojito_mir::mir::{Const, MirDeclarations, Signature};
 
 use crate::fold::FoldAdaptor;
 use crate::kgen::ops::{GeneratorOp, Signature as GeneratorSignature};
+use crate::rewriter::PatternRewriter;
 use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
 
 mod copy_destroys;
+mod destructor_calls;
 mod destructors;
 mod facts;
 mod interior;
@@ -290,6 +292,47 @@ impl LifetimeCheck {
             copy_destroys::plan(ctx, function, &body, &ends, &loans)?
         };
         copy_destroys::apply(ctx, function, plan)
+    }
+
+    /// Emit the destructor calls of the generator `function`, upstream's
+    /// `DestructorInserter::emitDestructorCall` (`CheckLifetimes.cpp:4102`),
+    /// over the body [`Self::optimize_copy_destroys`] left
+    /// ([`destructor_calls`]): each pack death refined per element, each
+    /// dying memory-only value stored to a slot of its own, and every
+    /// death naming its destructor and lowered to that destructor's call.
+    /// The module initializer gets the naming and the calls alone.
+    ///
+    /// Each value made is named after a register from `next`, MIR's count
+    /// of the body's registers before copy elision erased any, as MIR
+    /// numbers its fresh registers past the ones it erased; `None` reads
+    /// the body's own count, zero for a body naming no register yet, since
+    /// a body keeping its slots names each value after its register. On
+    /// return `next` is past the last register made.
+    ///
+    /// Upstream emits each death's call inside `emitDestructors`, at the
+    /// death; this runs after the whole insertion and copy elision, as
+    /// MIR's does.
+    ///
+    /// # Errors
+    ///
+    /// A body whose slots, places, or types the readers do not read, or a
+    /// destructor no declaration declares.
+    pub fn emit_destructor_calls(
+        &self,
+        ctx: &mut Context,
+        function: Ptr<Operation>,
+        next: &mut Option<u32>,
+    ) -> Result<()> {
+        let constants = |_: &Context, _: Value| -> Option<Const> { None };
+        let adaptor =
+            FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
+        let first = next
+            .or_else(|| crate::rewriter::named_register_bound(ctx, function))
+            .unwrap_or(0);
+        let mut rewriter = PatternRewriter::numbered_from(adaptor, Some(first));
+        destructor_calls::emit(ctx, function, &self.types, &mut rewriter)?;
+        *next = rewriter.next_register();
+        Ok(())
     }
 
     /// Check the loans of places of the generator `function`, its calls'
