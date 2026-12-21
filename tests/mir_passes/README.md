@@ -40,13 +40,13 @@ drops, then copy elision
 (`LifetimeCheck::optimize_copy_destroys`), then the destructor calls
 (`LifetimeCheck::emit_destructor_calls`: pack refinement, memory-only
 registers' drops through storage, and each death's destructor named and
-called); the module initializer gets the drops at its stores and the
-destructor calls alone. Each is exported, counts the registers MIR's
-body counts (those copy elision erased included), and goes through the
-steps after them on MIR (`analysis::finish_after_destructor_calls`, or
-`analysis::finish_module_initializer_after_destructor_calls` for the
-module initializer); the printed `functions:` section must be the same
-`<case>.expected`.
+called), then its copies and moves named and lowered to their
+constructors' calls (`LifetimeCheck::lower_copies_and_moves`); the
+module initializer gets the drops at its stores, the destructor calls,
+and the lowering of its copies and moves alone. So the whole pass runs
+on the dialects. Each is exported, counting the registers MIR's body
+counts (those copy elision erased included); the printed `functions:`
+section must be the same `<case>.expected`.
 The import needs each callee declared, each register a body counts
 named, and each memory-only operand of a borrowing callee passed by
 address, as production bodies have them,

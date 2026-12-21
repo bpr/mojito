@@ -663,10 +663,7 @@ pub fn effects<S: BuildHasher>(instruction: &MirInstr, reg_types: &HashMap<u32, 
             _ => Effects::ANY,
         },
         EffectRule::VarUse => match instruction {
-            MirInstr::UseVar {
-                mode: UseMode::Move | UseMode::Forward,
-                ..
-            } => Effects::READS.with(Effects::WRITES),
+            MirInstr::UseVar { mode, .. } => var_use_effects(*mode),
             _ => Effects::READS,
         },
         EffectRule::Constructor(effects) => {
@@ -683,6 +680,15 @@ pub fn effects<S: BuildHasher>(instruction: &MirInstr, reg_types: &HashMap<u32, 
                 effects
             }
         }
+    }
+}
+
+/// What a `var.use` in `mode` may do, by [`EffectRule::VarUse`]: a copy
+/// or a borrow reads the slot, and a move or a forward also ends it.
+pub const fn var_use_effects(mode: UseMode) -> Effects {
+    match mode {
+        UseMode::Move | UseMode::Forward => Effects::READS.with(Effects::WRITES),
+        UseMode::Copy | UseMode::BorrowShared | UseMode::BorrowMut => Effects::READS,
     }
 }
 

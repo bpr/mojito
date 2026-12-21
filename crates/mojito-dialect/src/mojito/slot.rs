@@ -41,7 +41,8 @@ use pliron::builtin::op_interfaces::{
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr, pliron_op,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
+    pliron_attr, pliron_op,
 };
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -55,6 +56,7 @@ use mojito_mir::mir::{MirIntrinsicSubscript, UseMode};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
+use crate::effects::MemoryEffectsInterface;
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
@@ -306,6 +308,14 @@ impl VarDeclareOp {
     }
 }
 
+/// MIR's `var.declare` begins the slot's scope and touches no memory.
+#[op_interface_impl]
+impl MemoryEffectsInterface for VarDeclareOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "var.declare"
+    }
+}
+
 /// VD1: the op declares a slot.
 impl Verify for VarDeclareOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
@@ -428,6 +438,14 @@ impl RefMakeOp {
             .attributes
             .get::<PlaceAttr>(&ATTR_KEY_MOJITO_PLACE)
             .cloned()
+    }
+}
+
+/// MIR's `ref.make` reads the place it lends.
+#[op_interface_impl]
+impl MemoryEffectsInterface for RefMakeOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "ref.make"
     }
 }
 

@@ -264,6 +264,9 @@ pub fn emit_destructor_calls(
 /// The steps of drop elaboration after its destructor calls, over their
 /// output `elaborated`: constructor naming and the lowering of copies and
 /// moves, then the retirement of the registers no op names.
+///
+/// The dialects' copy of the naming and the lowering is
+/// `LifetimeCheck::lower_copies_and_moves`, which this is the oracle of.
 pub fn finish_after_destructor_calls(
     mut elaborated: MirFunction,
     declarations: &MirDeclarations,
@@ -289,8 +292,9 @@ pub fn finish_module_initializer_drops(
 }
 
 /// The lowering of the copies and moves of the module initializer
-/// `function`, after its destructor naming.
-pub fn finish_module_initializer_after_destructor_calls(
+/// `function`, after its destructor naming, which the dialects'
+/// `LifetimeCheck::lower_copies_and_moves` copies.
+fn finish_module_initializer_after_destructor_calls(
     mut function: MirFunction,
     declarations: &MirDeclarations,
 ) -> MirFunction {

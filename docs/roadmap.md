@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3384**.
+Next free ID: **R3385**.
 
 ## Ordered Work
 
@@ -1245,34 +1245,6 @@ entry names its slice there.
 A MIR shape that differs from upstream's crosses as a `mojito` gap, as in the
 `dialect` track. A change that would close one goes on the `mojo-shape`
 track.
-
-- [ ] **R3380 Constructor naming and the copies and moves at drop
-  elaboration's end rewrite MIR**
-
-  Slice W3.11c of `docs/pliron-backend-pivot-plan.md`.
-  - `analysis::finish_drop_elaboration` ends by naming constructors and
-    lowering copies and moves to calls on MIR (`name_constructors`,
-    `crates/mojito-mir/src/mir/constructor_calls.rs`, and
-    `lower_copies_and_moves` at `applied = true`, `copy_calls.rs`), as does
-    `analysis::finish_module_initializer_drops`.
-  - The trial's MIR tail is `analysis::finish_after_destructor_calls`, or
-    `finish_module_initializer_after_destructor_calls` for the module
-    initializer, after `LifetimeCheck::emit_destructor_calls`.
-  - The port numbers its values on from the `next` that
-    `emit_destructor_calls` leaves, MIR's count, and the trial's
-    `n_regs = max(export bound, next)` goes with it.
-  - The dialects' `spliced_lifecycles::{name_constructors,
-    lower_copies_and_moves}` read only lowered bodies (`pop` forms). A
-    drop-elaborated body keeps its slots, so the slot forms are new.
-  - Probe: a `var.use copy` of a slot passing its `ref.make`.
-  - Probe: a copy through a `ref` binding's handle.
-  - Probe: a load from an unwritten place passing its reference.
-  - Probe: a move forwarding its slot as a `deinit` argument.
-  - Reuse the call builders of `lifecycle_calls.rs`.
-  - Done when the `dialect_drops` trials run no drop elaboration step on
-    MIR.
-  - Depends on R3378 (W3.11b).
-  - Model: Fable, Not Planned.
 
 - [ ] **R3275 The import sits behind the ownership analyses, and the MIR
   ones have no user left**
@@ -10577,6 +10549,26 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the pin's `lit.call` of `__del__` on a register-passable
     struct (`mojo build --emit` on a pin probe in the pixi env).
   - Depends on R3275.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3384 Copies and moves stay uses until drop elaboration's end,
+  where upstream emits each as its constructor's call**
+
+  Upstream's `IREmitter::emitCopyOfValue` emits a copy as the
+  `__copyinit__` `lit.call` where it lowers the copy to `lit`
+  (`IREmitter.cpp:1125`), and `CheckLifetimes`' `elideCopyInitMem`
+  retargets that call to `__moveinit__` (`CheckLifetimes.cpp:4771`).
+  Mojito keeps a copy or move as a `var.use`, `value.copy`, or
+  `value.move` until drop elaboration's end, then names and lowers it
+  (MIR's `constructor_calls.rs` and `copy_calls.rs`, and their dialect
+  copy `check_lifetimes/constructor_calls.rs`).
+  - Fix: lower each copy to its constructor's call where W4 lowers the
+    checked program to `lit`, and make copy elision retarget the call.
+  - It cannot land while MIR's steps are the oracle the dialects' copy
+    must match byte for byte.
+  - Probe: the `elaborate-drops` goldens and the fixtures of
+    `target/probes/r3378/oracle/list.txt` keep their output.
+  - Depends on R3275, R3381.
   - Model: Fable, Not Planned.
 
 - [ ] **R3304 `automatic-inline` refuses an always-inline callee in the

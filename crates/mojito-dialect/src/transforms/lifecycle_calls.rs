@@ -39,9 +39,9 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_mir::mir::{Const, addressed_operand, is_destroy_requirement};
+use mojito_mir::mir::{Const, MirDeclarations, addressed_operand, is_destroy_requirement};
 use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, TyKind, is_symbolic, lit_lowered_type};
 
 use crate::effects::op_effects;
 use crate::fold::materialize_constant;
@@ -57,7 +57,8 @@ use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::rewriter::PatternRewriter;
-use crate::types::{ExportContext, export_type, import_type, read};
+use crate::transforms::callees::declared_signature;
+use crate::types::{ExportContext, export_type, import_ty_args, import_type, read};
 
 /// What a copy constructor's call passes for the value a
 /// `mojito.value_copy` copies ([`copy_source`]).
@@ -488,6 +489,30 @@ pub fn forward(ctx: &mut Context, op: Ptr<Operation>) {
     };
     result.replace_all_uses_with(ctx, &operand);
     Operation::erase(op, ctx);
+}
+
+/// The lifecycle member `symbol` as a call's callee, typed by its
+/// declaration and passing `arguments`.
+///
+/// # Errors
+///
+/// When no declaration declares `symbol`, or an argument does not import.
+pub(crate) fn lifecycle_member(
+    ctx: &Context,
+    declarations: &MirDeclarations,
+    symbol: &str,
+    arguments: &[TyArg],
+) -> Result<FuncSymbolAttr> {
+    let Some(signature) = declared_signature(ctx, declarations, symbol)? else {
+        return pliron::input_err_noloc!(
+            "a lifecycle site names `{symbol}`, which no declaration declares"
+        );
+    };
+    Ok(FuncSymbolAttr {
+        symbol: symbol.to_string(),
+        arguments: import_ty_args(ctx, arguments)?,
+        signature,
+    })
 }
 
 /// The gap of a lifecycle member's call: no receiver, spread, or

@@ -23,6 +23,7 @@ use mojito_mir::mir::core::{EffectRule, Effects, core_op};
 
 use crate::hlcf::interfaces::op_name;
 use crate::kgen::variant::VariantCreateOp;
+use crate::lit::var::{LoadConsumeOp, RefLoadOp, RefStoreOp};
 use crate::mojito::aggregate::FieldGetOp;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::variant::VariantCopyOp;
@@ -92,6 +93,15 @@ pub fn op_effects(ctx: &Context, op: Ptr<Operation>) -> Effects {
     }
     if let Some(copy) = Operation::get_op::<ValueCopyOp>(op, ctx) {
         return copy.effects(ctx);
+    }
+    if let Some(load) = Operation::get_op::<RefLoadOp>(op, ctx) {
+        return load.effects(ctx);
+    }
+    if let Some(consume) = Operation::get_op::<LoadConsumeOp>(op, ctx) {
+        return consume.effects(ctx);
+    }
+    if let Some(store) = Operation::get_op::<RefStoreOp>(op, ctx) {
+        return store.effects(ctx);
     }
     let dynamic = Operation::get_op_dyn(op, ctx);
     op_cast::<dyn MemoryEffectsInterface>(dynamic.as_ref())

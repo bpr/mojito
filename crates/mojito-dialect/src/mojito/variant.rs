@@ -63,6 +63,14 @@ pub fn set_constructor(ctx: &Context, op: Ptr<Operation>, member: Option<FuncSym
     }
 }
 
+/// Remove `op`'s `mojito_constructor`, if any.
+pub fn clear_constructor(ctx: &Context, op: Ptr<Operation>) {
+    op.deref_mut(ctx)
+        .attributes
+        .0
+        .remove(&ATTR_KEY_MOJITO_CONSTRUCTOR);
+}
+
 /// `op`'s `mojito_constructor`; `None` without one.
 pub fn constructor(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
     op.deref(ctx)

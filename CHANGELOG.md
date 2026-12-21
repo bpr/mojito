@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- Constructor naming and the lowering of copies and moves to their
+  constructors' calls, the last steps of drop elaboration, now have a port
+  to the dialects (`LifetimeCheck::lower_copies_and_moves`), run after the
+  destructor calls: a slot's copy passes a reference to the slot, its move
+  forwards the slot, and a value's copy passes what it was read through
+  or loaded from, matching MIR's byte for byte over std and the corpus.
+  The slot ops now declare their MIR core rows' effects. The
+  `elaborate-drops` trials run the whole pass on the dialects (R3380).
+  Emitting each copy as its constructor's call where it lowers to `lit`,
+  as upstream does, is filed as R3384.
+
 - Drop elaboration's destructor calls, upstream's `emitDestructorCall`,
   now have a port to the dialects (`LifetimeCheck::emit_destructor_calls`),
   run after copy elision: pack deaths refined per element, dying

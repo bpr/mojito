@@ -9,9 +9,8 @@
 //! `<case>::dialect_ops`: its op phase on the dialects, its type phase on
 //! MIR, and the same `<case>.expected`; and as `<case>::dialect_lit`: the
 //! whole pass on the dialects. Each `elaborate-drops` case that expects
-//! output also runs as `<case>::dialect_drops`: its destructor insertion
-//! and copy elision on the dialects, the steps after them on MIR, and the
-//! same `<case>.expected`.
+//! output also runs as `<case>::dialect_drops`: the whole pass on the
+//! dialects after its import, and the same `<case>.expected`.
 //!
 //! Only the passes that run on MIR are here: drop elaboration and
 //! `lower-lit`. Every pass after `lower-lit` runs on the dialects, and its
@@ -226,22 +225,20 @@ fn run_dialect_lit_case(path: &Path) -> Result<(), Failed> {
     Ok(())
 }
 
-/// The `elaborate-drops` case at `path` with its destructor insertion,
-/// copy elision, and destructor calls run on the dialects
-/// (`dialect::transforms::check_lifetimes::LifetimeCheck::insert_destructors`,
-/// `optimize_copy_destroys`, and `emit_destructor_calls`) and the rest of
-/// the pass on MIR: each body, imported keeping its slots, gets the drops
-/// at its stores, its deaths, and its partly built receiver's drops, has
-/// its dying copies elided and its deaths' destructors called, is
-/// exported, and goes through the steps after them
-/// (`analysis::finish_after_destructor_calls`). The module initializer
-/// gets the drops at its stores and its destructor calls alone, then its
-/// own last steps
-/// (`analysis::finish_module_initializer_after_destructor_calls`). A body
-/// counts the registers MIR's does, those copy elision erased included.
-/// The printed `functions:` section must be `<case>.expected`.
+/// The `elaborate-drops` case at `path` with the whole pass run on the
+/// dialects (`dialect::transforms::check_lifetimes::LifetimeCheck`'s
+/// `insert_destructors`, `optimize_copy_destroys`, `emit_destructor_calls`,
+/// and `lower_copies_and_moves`): each body, imported keeping its slots,
+/// gets the drops at its stores, its deaths, and its partly built
+/// receiver's drops, has its dying copies elided and its deaths'
+/// destructors called, has its copies and moves named and lowered to their
+/// constructors' calls, and is exported. The module initializer gets the
+/// drops at its stores, its destructor calls, and its copies and moves
+/// alone. A body counts the registers MIR's does, those copy elision
+/// erased included. The printed `functions:` section must be
+/// `<case>.expected`.
 fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
-    use mojito::dialect::transforms::check_lifetimes::{LifetimeCheck, MODULE_INITIALIZER};
+    use mojito::dialect::transforms::check_lifetimes::LifetimeCheck;
     let input = std::fs::read(path).map_err(|error| format!("read case: {error}"))?;
     let label = format!(
         "elaborate-drops/{}",
@@ -278,6 +275,9 @@ fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
         check
             .emit_destructor_calls(&mut ctx, generator, &mut next)
             .map_err(|error| shown(&ctx, error))?;
+        check
+            .lower_copies_and_moves(&mut ctx, generator, &mut next)
+            .map_err(|error| shown(&ctx, error))?;
         let symbol = dialect::kgen::ops::Signature::of(&ctx, generator)
             .map_err(|error| shown(&ctx, error))?
             .symbol;
@@ -296,20 +296,12 @@ fn run_dialect_drops_case(path: &Path) -> Result<(), Failed> {
         if let Some(Some(count)) = counts.get(&name) {
             function.n_regs = function.n_regs.max(*count);
         }
-        let finish = if name == MODULE_INITIALIZER {
-            mojito::analysis::finish_module_initializer_after_destructor_calls(
-                function,
-                &declarations,
-            )
-        } else {
-            mojito::analysis::finish_after_destructor_calls(function, &declarations)
-        };
         let slot = finished
             .functions
             .iter_mut()
             .find(|(finished, _)| *finished == name)
             .ok_or_else(|| format!("the export holds `{name}`, which the case does not"))?;
-        slot.1 = finish;
+        slot.1 = function;
     }
     let findings = mojito::mir::verify::verify(&finished);
     if !findings.is_empty() {

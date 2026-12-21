@@ -1,0 +1,246 @@
+  functions: [
+      fn {
+        name: "Box.__init__$ov$Int",
+        registers: 1,
+        vars: 2,
+        var_names: [id, self],
+        params: 2,
+        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: struct_type { name: Box, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: Int }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 94, end: 96, origin: present($v0) }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              var.use { dest: %r0, var: $v0, mode: copy, loc: loc { file: file0, start: 94, end: 96 } },
+              place.store { place: place { root: $v1, root_type: present(struct_type { name: Box, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent }, src: %r0, loc: loc { file: file0, start: 84, end: 96 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: "Box.__copyinit__",
+        registers: 2,
+        vars: 2,
+        var_names: [copy, self],
+        params: 2,
+        var_types: [var_type { var: $v0, type: struct_type { name: Box, arguments: [] } }, var_type { var: $v1, type: struct_type { name: Box, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 159, end: 166, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 159, end: 166, origin: present($v0) }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Box, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent }, loc: loc { file: file0, start: 159, end: 166 } },
+              value.copy { dest: %r1, value: %r0, loc: loc { file: file0, start: 159, end: 166 } },
+              place.store { place: place { root: $v1, root_type: present(struct_type { name: Box, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent }, src: %r1, loc: loc { file: file0, start: 149, end: 166 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: "Box.__init__$ov$Self$kw$take",
+        registers: 2,
+        vars: 2,
+        var_names: [take, self],
+        params: 2,
+        var_types: [var_type { var: $v0, type: struct_type { name: Box, arguments: [] } }, var_type { var: $v1, type: struct_type { name: Box, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 236, end: 243, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 236, end: 243, origin: present($v0) }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Box, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent }, loc: loc { file: file0, start: 236, end: 243 } },
+              value.copy { dest: %r1, value: %r0, loc: loc { file: file0, start: 236, end: 243 } },
+              place.store { place: place { root: $v1, root_type: present(struct_type { name: Box, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent }, src: %r1, loc: loc { file: file0, start: 226, end: 243 } },
+              consume.var { var: $v0 }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: "Box.copy",
+        registers: 2,
+        vars: 1,
+        var_names: [self],
+        params: 1,
+        var_types: [var_type { var: $v0, type: struct_type { name: Box, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: struct_type { name: Box, arguments: [] } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 0, end: 243, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 0, end: 243, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              ref.make { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Box, arguments: [] }), projections: [], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 0, end: 243 } },
+              call { dest: %r1, func: "Box.__copyinit__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 0, end: 243 } }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: "Pair.__init__",
+        registers: 5,
+        vars: 3,
+        var_names: [a, b, self],
+        params: 3,
+        var_types: [var_type { var: $v0, type: struct_type { name: Box, arguments: [] } }, var_type { var: $v1, type: struct_type { name: Box, arguments: [] } }, var_type { var: $v2, type: struct_type { name: Pair, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r1, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r2, type: None }, reg_type { reg: %r3, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r4, type: struct_type { name: Box, arguments: [] } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 369, end: 371, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 389, end: 391, origin: present($v1) }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 372, end: 386, origin: present($v2) }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 369, end: 371, origin: present($v0) }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 389, end: 391, origin: present($v1) }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              var.use { dest: %r3, var: $v0, mode: forward, loc: loc { file: file0, start: 369, end: 371 } },
+              call { dest: %r0, func: "Box.__init__$ov$Self$kw$take", raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 369, end: 371 } },
+              place.store { place: place { root: $v2, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(a), type: struct_type { name: Box, arguments: [] } }], type: present(struct_type { name: Box, arguments: [] }), through: absent }, src: %r0, loc: loc { file: file0, start: 360, end: 371 } },
+              var.use { dest: %r4, var: $v1, mode: forward, loc: loc { file: file0, start: 389, end: 391 } },
+              call { dest: %r1, func: "Box.__init__$ov$Self$kw$take", raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 389, end: 391 } },
+              interiors.invalidate { base: interior_origin { root: $v2, path: [field(b)] }, except: absent, include_base_generation: false, marker: %r2, loc: loc { file: file0, start: 372, end: 386 } },
+              place.store { place: place { root: $v2, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(b), type: struct_type { name: Box, arguments: [] } }], type: present(struct_type { name: Box, arguments: [] }), through: absent }, src: %r1, loc: loc { file: file0, start: 372, end: 391 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: "Pair.copy",
+        registers: 2,
+        vars: 1,
+        var_names: [self],
+        params: 1,
+        var_types: [var_type { var: $v0, type: struct_type { name: Pair, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Pair, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: struct_type { name: Pair, arguments: [] } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 246, end: 391, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 246, end: 391, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              ref.make { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [], type: present(struct_type { name: Pair, arguments: [] }), through: absent }, loc: loc { file: file0, start: 246, end: 391 } },
+              call { dest: %r1, func: "Pair.__copyinit__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 246, end: 391 } }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: "Pair.__copyinit__",
+        registers: 6,
+        vars: 2,
+        var_names: [copy, self],
+        params: 2,
+        var_types: [var_type { var: $v0, type: struct_type { name: Pair, arguments: [] } }, var_type { var: $v1, type: struct_type { name: Pair, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r1, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r2, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r3, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r5, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(a), type: struct_type { name: Box, arguments: [] } }], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 246, end: 391 } },
+              ref.make { dest: %r4, place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(a), type: struct_type { name: Box, arguments: [] } }], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 246, end: 391 } },
+              call { dest: %r1, func: "Box.__copyinit__", raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 246, end: 391 } },
+              place.store { place: place { root: $v1, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(a), type: struct_type { name: Box, arguments: [] } }], type: present(struct_type { name: Box, arguments: [] }), through: absent }, src: %r1, loc: loc { file: file0, start: 246, end: 391 } },
+              place.load { dest: %r2, place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(b), type: struct_type { name: Box, arguments: [] } }], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 246, end: 391 } },
+              ref.make { dest: %r5, place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(b), type: struct_type { name: Box, arguments: [] } }], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 246, end: 391 } },
+              call { dest: %r3, func: "Box.__copyinit__", raises: absent, args: [%r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 246, end: 391 } },
+              place.store { place: place { root: $v1, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(b), type: struct_type { name: Box, arguments: [] } }], type: present(struct_type { name: Box, arguments: [] }), through: absent }, src: %r3, loc: loc { file: file0, start: 246, end: 391 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: show,
+        registers: 2,
+        vars: 1,
+        var_names: [b],
+        params: 1,
+        var_types: [var_type { var: $v0, type: struct_type { name: Box, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 430, end: 434, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 430, end: 434, origin: present($v0) }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Box, arguments: [] }), projections: [projection { op: field(id), type: Int }], type: present(Int), through: absent }, loc: loc { file: file0, start: 430, end: 434 } },
+              value.copy { dest: %r1, value: %r0, loc: loc { file: file0, start: 430, end: 434 } }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: first,
+        registers: 2,
+        vars: 1,
+        var_names: [p],
+        params: 1,
+        var_types: [var_type { var: $v0, type: struct_type { name: Pair, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: struct_type { name: Box, arguments: [] } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 475, end: 478, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 475, end: 485, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              ref.make { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(a), type: struct_type { name: Box, arguments: [] } }], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 475, end: 478 } },
+              call { dest: %r1, func: "Box.copy", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 475, end: 485 } }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: main,
+        registers: 25,
+        vars: 10,
+        var_names: [a, b, c, p, x, "$discard_s5", "$discard_s6", "$discard_s7", "$call_result_tmp_r11", "$call_result_tmp_r19"],
+        params: 0,
+        var_types: [var_type { var: $v0, type: struct_type { name: Box, arguments: [] } }, var_type { var: $v1, type: struct_type { name: Box, arguments: [] } }, var_type { var: $v2, type: struct_type { name: Box, arguments: [] } }, var_type { var: $v3, type: struct_type { name: Pair, arguments: [] } }, var_type { var: $v4, type: struct_type { name: Box, arguments: [] } }, var_type { var: $v5, type: Int }, var_type { var: $v6, type: Int }, var_type { var: $v7, type: Int }, var_type { var: $v8, type: struct_type { name: Box, arguments: [] } }, var_type { var: $v9, type: struct_type { name: Box, arguments: [] } }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r5, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r6, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r7, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r8, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(2))] } }, reg_type { reg: %r9, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r12, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r13, type: struct_type { name: Pair, arguments: [] } }, reg_type { reg: %r14, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r15, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r16, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r17, type: Int }, reg_type { reg: %r18, type: ref { referent: struct_type { name: Pair, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r19, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r20, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r21, type: Int }, reg_type { reg: %r22, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r23, type: Int }, reg_type { reg: %r24, type: struct_type { name: Box, arguments: [] } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 516, end: 517, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 516, end: 517, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 516, end: 517, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 512, end: 518, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 531, end: 532, origin: present($v0) }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 531, end: 539, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 552, end: 554, origin: present($v1) }) }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 572, end: 574, origin: present($v2) }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 580, end: 581, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 580, end: 581, origin: absent }) }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 580, end: 581, origin: absent }) }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 576, end: 582, origin: absent }) }, reg_loc { reg: %r12, location: present(loc { file: file0, start: 576, end: 582, origin: present($v8) }) }, reg_loc { reg: %r13, location: present(loc { file: file0, start: 567, end: 583, origin: absent }) }, reg_loc { reg: %r14, location: present(loc { file: file0, start: 596, end: 599, origin: present($v3) }) }, reg_loc { reg: %r15, location: present(loc { file: file0, start: 596, end: 606, origin: absent }) }, reg_loc { reg: %r16, location: present(loc { file: file0, start: 620, end: 621, origin: present($v4) }) }, reg_loc { reg: %r17, location: present(loc { file: file0, start: 615, end: 622, origin: absent }) }, reg_loc { reg: %r18, location: present(loc { file: file0, start: 642, end: 643, origin: present($v3) }) }, reg_loc { reg: %r19, location: present(loc { file: file0, start: 636, end: 644, origin: absent }) }, reg_loc { reg: %r20, location: present(loc { file: file0, start: 636, end: 644, origin: present($v9) }) }, reg_loc { reg: %r21, location: present(loc { file: file0, start: 631, end: 645, origin: absent }) }, reg_loc { reg: %r22, location: present(loc { file: file0, start: 659, end: 660, origin: present($v0) }) }, reg_loc { reg: %r23, location: present(loc { file: file0, start: 654, end: 661, origin: absent }) }, reg_loc { reg: %r24, location: present(loc { file: file0, start: 552, end: 554, origin: present($v1) }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int_literal(1), loc: loc { file: file0, start: 516, end: 517 } },
+              literal.materialize { dest: %r1, value: %r0, target: kgen_simd { dtype: int, width: 1 }, loc: loc { file: file0, start: 516, end: 517 } },
+              struct.create { dest: %r2, fields: [%r1], loc: loc { file: file0, start: 516, end: 517 } },
+              call { dest: %r3, func: "Box.__init__$ov$Int", raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 512, end: 518 } },
+              var.store { var: $v0, src: %r3, binding_type: present(struct_type { name: Box, arguments: [] }), in_place: true, loc: loc { file: file0, start: 512, end: 518 } },
+              ref.make { dest: %r4, place: place { root: $v0, root_type: present(struct_type { name: Box, arguments: [] }), projections: [], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 531, end: 532 } },
+              call { dest: %r5, func: "Box.copy", raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 531, end: 539 } },
+              var.store { var: $v1, src: %r5, binding_type: present(struct_type { name: Box, arguments: [] }), in_place: true, loc: loc { file: file0, start: 531, end: 539 } },
+              var.use { dest: %r24, var: $v1, mode: forward, loc: loc { file: file0, start: 552, end: 554 } },
+              call { dest: %r6, func: "Box.__init__$ov$Self$kw$take", raises: absent, args: [%r24], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 552, end: 554 } },
+              var.store { var: $v2, src: %r6, binding_type: present(struct_type { name: Box, arguments: [] }), in_place: false, loc: loc { file: file0, start: 552, end: 554 } },
+              const { dest: %r8, value: int_literal(2), loc: loc { file: file0, start: 580, end: 581 } },
+              literal.materialize { dest: %r9, value: %r8, target: kgen_simd { dtype: int, width: 1 }, loc: loc { file: file0, start: 580, end: 581 } },
+              struct.create { dest: %r10, fields: [%r9], loc: loc { file: file0, start: 580, end: 581 } },
+              call { dest: %r11, func: "Box.__init__$ov$Int", raises: absent, args: [%r10], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 576, end: 582 } },
+              var.store { var: $v8, src: %r11, binding_type: present(struct_type { name: Box, arguments: [] }), in_place: true, loc: loc { file: file0, start: 567, end: 583 } },
+              var.use { dest: %r7, var: $v2, mode: forward, loc: loc { file: file0, start: 572, end: 574 } },
+              var.use { dest: %r12, var: $v8, mode: forward, loc: loc { file: file0, start: 576, end: 582 } },
+              call { dest: %r13, func: "Pair.__init__", raises: absent, args: [%r7, %r12], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 567, end: 583 } },
+              var.store { var: $v3, src: %r13, binding_type: present(struct_type { name: Pair, arguments: [] }), in_place: true, loc: loc { file: file0, start: 567, end: 583 } },
+              ref.make { dest: %r14, place: place { root: $v3, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(a), type: struct_type { name: Box, arguments: [] } }], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 596, end: 599 } },
+              call { dest: %r15, func: "Box.copy", raises: absent, args: [%r14], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 596, end: 606 } },
+              var.store { var: $v4, src: %r15, binding_type: present(struct_type { name: Box, arguments: [] }), in_place: true, loc: loc { file: file0, start: 596, end: 606 } },
+              ref.make { dest: %r16, place: place { root: $v4, root_type: present(struct_type { name: Box, arguments: [] }), projections: [], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 620, end: 621 } },
+              call { dest: %r17, func: show, raises: absent, args: [%r16], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 615, end: 622 } },
+              drop.var { var: $v4, loc: loc { file: file0, start: 615, end: 622 } },
+              var.store { var: $v5, src: %r17, binding_type: absent, in_place: false, loc: loc { file: file0, start: 615, end: 622 } },
+              drop.var { var: $v5, loc: loc { file: file0, start: 615, end: 622 } },
+              ref.make { dest: %r18, place: place { root: $v3, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [], type: present(struct_type { name: Pair, arguments: [] }), through: absent }, loc: loc { file: file0, start: 642, end: 643 } },
+              call { dest: %r19, func: first, raises: absent, args: [%r18], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 636, end: 644 } },
+              var.store { var: $v9, src: %r19, binding_type: present(struct_type { name: Box, arguments: [] }), in_place: true, loc: loc { file: file0, start: 631, end: 645 } },
+              drop.var { var: $v3, loc: loc { file: file0, start: 631, end: 645 } },
+              ref.make { dest: %r20, place: place { root: $v9, root_type: present(struct_type { name: Box, arguments: [] }), projections: [], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 636, end: 644 } },
+              call { dest: %r21, func: show, raises: absent, args: [%r20], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 631, end: 645 } },
+              drop.var { var: $v9, loc: loc { file: file0, start: 631, end: 645 } },
+              var.store { var: $v6, src: %r21, binding_type: absent, in_place: false, loc: loc { file: file0, start: 631, end: 645 } },
+              drop.var { var: $v6, loc: loc { file: file0, start: 631, end: 645 } },
+              ref.make { dest: %r22, place: place { root: $v0, root_type: present(struct_type { name: Box, arguments: [] }), projections: [], type: present(struct_type { name: Box, arguments: [] }), through: absent }, loc: loc { file: file0, start: 659, end: 660 } },
+              call { dest: %r23, func: show, raises: absent, args: [%r22], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, loc: loc { file: file0, start: 654, end: 661 } },
+              drop.var { var: $v0, loc: loc { file: file0, start: 654, end: 661 } },
+              var.store { var: $v7, src: %r23, binding_type: absent, in_place: false, loc: loc { file: file0, start: 654, end: 661 } },
+              drop.var { var: $v7, loc: loc { file: file0, start: 654, end: 661 } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]

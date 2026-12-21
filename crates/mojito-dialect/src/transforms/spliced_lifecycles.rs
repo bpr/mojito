@@ -13,7 +13,9 @@
 //!
 //! 1. each `kgen.variant_create` names the `__moveinit__` of its payload,
 //!    and each `mojito.call_method`'s result adapter the `__copyinit__` of
-//!    the value it copies, as `name_constructors` names them;
+//!    the value it copies, or none, as `name_constructors` names them
+//!    ([`name_constructors`], which drop elaboration's constructor naming
+//!    runs too);
 //! 2. each `mojito.drop_reg` whose type names a destructor is its call
 //!    ([`lower_drop`]), as `name_destructors` lowers it;
 //! 3. each destroy through `Deinitable.__deinit__`'s witness at a closed
@@ -47,27 +49,26 @@ use mojito_mir::mir::{
     ConsumeJudge, DestroyLowering, LifecycleSite, MirDeclarations, constructor_call_arguments,
     destroy_lowering, forwards_trivially,
 };
-use mojito_types::types::{Ty, TyArg, is_symbolic};
+use mojito_types::types::{Ty, is_symbolic};
 
 use crate::export::mir_ordered_ops;
 use crate::fold::FoldAdaptor;
-use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::memory::GepIndex;
 use crate::kgen::variant::VariantCreateOp;
 use crate::mojito::call::{
     ATTR_KEY_MOJITO_METHOD_CALL, CallMethodOp, PayloadResultAdapter, optional_name,
 };
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
-use crate::mojito::variant::{constructor, set_constructor};
+use crate::mojito::variant::{clear_constructor, constructor, set_constructor};
 use crate::rewriter::{PatternRewriter, nested_ops};
-use crate::transforms::callees::{Callees, declared_signature};
+use crate::transforms::callees::Callees;
 use crate::transforms::lifecycle_calls::{
-    CopySource, Destroy, copy_source, destroy_witness, forward, lower_copy, lower_destroy,
-    lower_drop, lower_move,
+    CopySource, Destroy, copy_source, destroy_witness, forward, lifecycle_member, lower_copy,
+    lower_destroy, lower_drop, lower_move,
 };
 use crate::transforms::lower_arg_conventions::pass_result_slot;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::import_ty_args;
 
 /// Name and lower every lifecycle site of the generator `function` a splice
 /// made concrete.
@@ -142,57 +143,33 @@ pub(crate) fn pass_result_slots(
     Ok(nested_ops(ctx, function).len() != before)
 }
 
-/// The ops of `function` that are `O`s, in MIR's order.
-fn sites<O: Op>(ctx: &Context, function: Ptr<Operation>) -> Vec<O> {
-    mir_ordered_ops(ctx, function)
-        .into_iter()
-        .filter_map(|op| Operation::get_op::<O>(op, ctx))
-        .collect()
-}
-
-/// The member `symbol` as a call's callee, typed by its declaration and
-/// passing `arguments`.
-fn member(
-    ctx: &Context,
-    declarations: &MirDeclarations,
-    symbol: &str,
-    arguments: &[TyArg],
-) -> Result<FuncSymbolAttr> {
-    let Some(signature) = declared_signature(ctx, declarations, symbol)? else {
-        return pliron::input_err_noloc!(
-            "a lifecycle site names `{symbol}`, which no declaration declares"
-        );
-    };
-    Ok(FuncSymbolAttr {
-        symbol: symbol.to_string(),
-        arguments: import_ty_args(ctx, arguments)?,
-        signature,
-    })
-}
-
 /// Name the `__moveinit__` each `kgen.variant_create` of a known
 /// alternative moves its payload in by, and the `__copyinit__` each
 /// `mojito.call_method`'s result adapter copies its element by, as MIR's
-/// `name_constructors` names them.
-fn name_constructors(
+/// `name_constructors` names them: a site whose type names none, or a
+/// variant's of an alternative only an instance resolves, names none.
+pub(crate) fn name_constructors(
     ctx: &Context,
     rewriter: &PatternRewriter<'_>,
     function: Ptr<Operation>,
     declarations: &MirDeclarations,
 ) -> Result<()> {
     for create in sites::<VariantCreateOp>(ctx, function) {
-        if !matches!(create.index(ctx), Some(GepIndex::Known(_))) {
-            continue;
-        }
-        let payload = create.get_operation().deref(ctx).get_operand(0);
-        let named = rewriter.adaptor.ty(ctx, payload).and_then(|ty| {
-            declarations
-                .struct_member(&ty, "__moveinit__")
-                .map(str::to_string)
-        });
-        if let Some(symbol) = named {
-            let moved_by = member(ctx, declarations, &symbol, &[])?;
-            set_constructor(ctx, create.get_operation(), Some(moved_by));
+        let op = create.get_operation();
+        let named = matches!(create.index(ctx), Some(GepIndex::Known(_)))
+            .then(|| rewriter.adaptor.ty(ctx, op.deref(ctx).get_operand(0)))
+            .flatten()
+            .and_then(|ty| {
+                declarations
+                    .struct_member(&ty, "__moveinit__")
+                    .map(str::to_string)
+            });
+        match named {
+            Some(symbol) => {
+                let moved_by = lifecycle_member(ctx, declarations, &symbol, &[])?;
+                set_constructor(ctx, op, Some(moved_by));
+            }
+            None => clear_constructor(ctx, op),
         }
     }
     for call in sites::<CallMethodOp>(ctx, function) {
@@ -220,6 +197,14 @@ fn name_constructors(
     Ok(())
 }
 
+/// The ops of `function` that are `O`s, in MIR's order.
+fn sites<O: Op>(ctx: &Context, function: Ptr<Operation>) -> Vec<O> {
+    mir_ordered_ops(ctx, function)
+        .into_iter()
+        .filter_map(|op| Operation::get_op::<O>(op, ctx))
+        .collect()
+}
+
 /// Lower each `mojito.drop_reg` whose value's type names a destructor to
 /// that destructor's call, as MIR's `name_destructors` names and
 /// `lower_drops` lowers a dying register: the call passes no compile-time
@@ -239,7 +224,7 @@ fn lower_drops(
         let Some(destructor) = named else {
             continue;
         };
-        let callee = member(ctx, declarations, &destructor, &[])?;
+        let callee = lifecycle_member(ctx, declarations, &destructor, &[])?;
         lower_drop(ctx, rewriter, drop, callee)?;
     }
     Ok(())
@@ -293,7 +278,7 @@ fn lower_destroys(
         };
         let destroy = match (reading, destructor) {
             (Some(reading), Some(destructor)) => Destroy::Call {
-                destructor: member(ctx, declarations, destructor, &[])?,
+                destructor: lifecycle_member(ctx, declarations, destructor, &[])?,
                 reading,
             },
             _ => Destroy::Nothing,
@@ -369,7 +354,7 @@ fn lower_copies_and_moves(
                 Operation::get_opid(op, ctx)
             );
         };
-        let callee = member(ctx, declarations, &constructor, &arguments)?;
+        let callee = lifecycle_member(ctx, declarations, &constructor, &arguments)?;
         let site = match Operation::get_op::<ValueCopyOp>(op, ctx) {
             Some(copy) => Named::Copy(copy, copy_source(ctx, rewriter, copy)),
             None => match Operation::get_op::<ValueMoveOp>(op, ctx) {

@@ -40,6 +40,7 @@ use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
 
+mod constructor_calls;
 mod copy_destroys;
 mod destructor_calls;
 mod destructors;
@@ -331,6 +332,42 @@ impl LifetimeCheck {
             .unwrap_or(0);
         let mut rewriter = PatternRewriter::numbered_from(adaptor, Some(first));
         destructor_calls::emit(ctx, function, &self.types, &mut rewriter)?;
+        *next = rewriter.next_register();
+        Ok(())
+    }
+
+    /// Name the constructors of the generator `function`'s copies and
+    /// moves and lower each naming one to its call, over the body
+    /// [`Self::emit_destructor_calls`] left ([`constructor_calls`]), as
+    /// MIR's `analysis::finish_after_destructor_calls` does: a slot's copy
+    /// passes a reference to the slot and its move forwards it, a value's
+    /// copy passes what it was read through or loaded from, and a value's
+    /// move passes the value. The module initializer gets the lowering
+    /// alone.
+    ///
+    /// Each value made is named after a register from `next`, which
+    /// [`Self::emit_destructor_calls`] left, as MIR numbers on from its
+    /// count; `None` reads the body's own count. On return `next` is past
+    /// the last register made.
+    ///
+    /// # Errors
+    ///
+    /// A body whose slots, places, or types the readers do not read, or a
+    /// constructor no declaration declares.
+    pub fn lower_copies_and_moves(
+        &self,
+        ctx: &mut Context,
+        function: Ptr<Operation>,
+        next: &mut Option<u32>,
+    ) -> Result<()> {
+        let constants = |_: &Context, _: Value| -> Option<Const> { None };
+        let adaptor =
+            FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
+        let first = next
+            .or_else(|| crate::rewriter::named_register_bound(ctx, function))
+            .unwrap_or(0);
+        let mut rewriter = PatternRewriter::numbered_from(adaptor, Some(first));
+        constructor_calls::lower(ctx, function, &self.types, &mut rewriter)?;
         *next = rewriter.next_register();
         Ok(())
     }

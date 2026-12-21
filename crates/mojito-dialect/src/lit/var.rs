@@ -44,6 +44,9 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_mir::mir::core::{Effects, var_use_effects};
+
+use crate::effects::core_effects;
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
@@ -202,6 +205,12 @@ impl RefLoadOp {
         Access::set_on(access, ctx, op.get_operation());
         op
     }
+
+    /// What the load may do, by the core row of the MIR form it stands
+    /// for: a slot's `var.use`, a place's `place.load`, or a `ref.read`.
+    pub fn effects(&self, ctx: &Context) -> Effects {
+        carried_effects(ctx, self.get_operation(), "place.load", Some("ref.read"))
+    }
 }
 
 /// RL1 to RL3: the op loads through a reference, as a slot's use that
@@ -236,6 +245,12 @@ impl LoadConsumeOp {
         access.set(ctx, op.get_operation());
         op
     }
+
+    /// What the move may do, by the core row of the MIR form it stands
+    /// for: a slot's `var.use` or a place's `place.move`.
+    pub fn effects(&self, ctx: &Context) -> Effects {
+        carried_effects(ctx, self.get_operation(), "place.move", None)
+    }
 }
 
 /// LC1 to LC3: the op moves out through a reference, as a slot's use that
@@ -263,6 +278,13 @@ impl RefStoreOp {
         let op: Self = new_op(ctx, Vec::new(), vec![value, reference], 0);
         Access::set_on(access, ctx, op.get_operation());
         op
+    }
+
+    /// What the write may do, by the core row of the MIR form it stands
+    /// for: a slot's `var.store`, a place's `place.store`, or a
+    /// `ref.write`.
+    pub fn effects(&self, ctx: &Context) -> Effects {
+        carried_effects(ctx, self.get_operation(), "place.store", Some("ref.write"))
     }
 }
 
@@ -356,6 +378,24 @@ pub enum GerElement {
     /// A field or tuple element by its index, a closed one or a parameter
     /// expression ([`GepIndex`]).
     Index(GepIndex),
+}
+
+/// What the access op `op` may do, by the core row of the MIR form its
+/// access stands for: `var.use` in its mode, `var.store`, the place's row
+/// `place`, or, carrying none, the reference's row `through`.
+fn carried_effects(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    place: &str,
+    through: Option<&str>,
+) -> Effects {
+    match (&Access::carried(ctx, op)[..], through) {
+        ([Access::Use(attr)], _) => var_use_effects(attr.mode.export()),
+        ([Access::Store(_)], _) => core_effects("var.store"),
+        ([Access::Place(_)], _) => core_effects(place),
+        ([], Some(through)) => core_effects(through),
+        _ => Effects::ANY,
+    }
 }
 
 /// A load's operand is a reference, and it carries a slot's use, whose

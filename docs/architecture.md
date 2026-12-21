@@ -7299,10 +7299,8 @@ program before drop elaboration:
   Nothing calls it in production until R3275 moves the import above
   ownership; the `elaborate-drops` goldens run it as
   `<case>::dialect_drops` (`tests/mir_passes/README.md`), with copy
-  elision and the destructor calls after it, MIR running the steps after
-  them (`analysis::finish_after_destructor_calls`, and
-  `analysis::finish_module_initializer_after_destructor_calls` for the
-  module initializer).
+  elision, the destructor calls, and the copies and moves after it, so
+  the whole pass runs on the dialects there.
 - `check_lifetimes/copy_destroys.rs` is copy elision, upstream's
   `optimizeCopyDestroys`, MIR's `analysis/copy_elision.rs` its oracle
   (`LifetimeCheck::optimize_copy_destroys`), over the body
@@ -7350,6 +7348,32 @@ program before drop elaboration:
   register-passable value to its destructor by value where upstream
   stores it to a `__dtor_tmp__` var and passes a reference (R3383). The
   module initializer gets the naming and the calls alone.
+- `check_lifetimes/constructor_calls.rs` is constructor naming and the
+  lowering of copies and moves to their constructors' calls, MIR's
+  `analysis::finish_after_destructor_calls` its oracle
+  (`LifetimeCheck::lower_copies_and_moves`), over the body the destructor
+  calls left. Every slot use copying or moving (a `lit.ref_load` or
+  `lit.load_consume` carrying its `var.use`) names its slot type's
+  `__copyinit__` or `__moveinit__`, every `mojito.value_copy` and
+  `mojito.value_move` its result type's, and a variant's payload and a
+  method call's copied result as a splice names them, or none. Then each
+  site naming a constructor that takes the one value it copies or moves
+  is decided against the body as naming left it, a block's ops standing
+  for MIR instructions read in MIR's order with the reads through a
+  reference and the loads of a place kept until an op that may write
+  (`effects::op_effects`, which the slot ops answer by their core rows),
+  and lowered last: a slot's copy is a `mojito.ref_make` of the
+  slot and the call, its move a forwarding `lit.load_consume` and the
+  call, a value's copy passes its register, the reference it was read
+  through, an untracked reference to the `!kgen.pointer` it was read
+  from, or a reference to the place it was loaded from (fresh steps, a
+  `mojito.ref_make`, or the handle a `ref` binding holds), a destructor-less
+  end of that place's slot between moving after the call. A spread
+  collector's read stays a use. Upstream emits each copy as its
+  `__copyinit__` call where it lowers the copy to `lit`, and its copy
+  elision retargets that call to the `__moveinit__`; both copies keep
+  copies and moves as uses until drop elaboration's end instead (R3384).
+  The module initializer gets the lowering alone.
 
 The rules the two copies share are in `mojito-mir`: the move lattice
 (`Own`, `Key`, `Node`, `place_path`, `place_display`) is
@@ -8268,7 +8292,9 @@ a pack, `Tuple[*Ts.reverse()]`, is a list of types, and its owner's type
 binds them); a
 constructor taking anything else, or raising, or a value type applying
 fewer arguments than it restates, keeps the use. It runs where `lower_drops`
-runs: at the end of drop elaboration, after `name_constructors`; in
+runs: at the end of drop elaboration, after `name_constructors` (the
+dialects' copy, over the slot forms a drop-elaborated body keeps, is
+`LifetimeCheck::lower_copies_and_moves`); in
 `inline-parametric` after a splice names the copies it substitutes; and
 in the elaborator once `lower_lifecycle` has named an instance's
 (the template's declaration, found through the instance's key, answers

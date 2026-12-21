@@ -11,6 +11,7 @@ use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
 
+use mojito_mir::mir::core::effects;
 use mojito_mir::mir::{
     Const, ErrorSlot, FuncRef, MirBlock, MirHandler, MirInstr, MirIntrinsicSubscript, MirPlace,
     MirProgram, MirTerm, Proj, Raises, Reg, TryLabel, UseMode,
@@ -20,6 +21,7 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, IndexAttr, Ty, TyKind};
 
 use super::{LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp, VarDeclOp};
+use crate::effects::op_effects;
 use crate::export::export_program;
 use crate::import::import_parametric_program;
 use crate::kgen::call::CallOp;
@@ -29,7 +31,8 @@ use crate::kgen::ops::GeneratorOp;
 use crate::lit::ops::TryOp;
 use crate::mojito::aggregate::ATTR_KEY_FIELD;
 use crate::mojito::slot::{
-    ATTR_KEY_MOJITO_PLACE, ATTR_KEY_MOJITO_VAR, ATTR_KEY_MOJITO_VAR_USE, PayloadUseMode, VarUseAttr,
+    ATTR_KEY_MOJITO_PLACE, ATTR_KEY_MOJITO_VAR, ATTR_KEY_MOJITO_VAR_USE, PayloadUseMode, RefMakeOp,
+    VarDeclareOp, VarUseAttr,
 };
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, OptionalName,
@@ -347,6 +350,84 @@ fn edited<T: Op>(
 #[test]
 fn every_slot_and_place_form_round_trips() {
     assert!(crosses(&every_form()) > 0);
+}
+
+/// Each slot op declares the effects of the MIR instruction it stands
+/// for, by its core row: a `var.use` in each mode, `var.store`,
+/// `var.declare`, a place's `place.load`, `place.move`, and
+/// `place.store`, `ref.make`, `ref.read`, and `ref.write`.
+#[test]
+fn effects_cross_slotted() {
+    let forwarding = slotted(
+        0,
+        &[("x", Ty::int())],
+        &[(0, Ty::int()), (1, Ty::int())],
+        vec![
+            MirInstr::DeclareVar { var: 0 },
+            int(1, 3),
+            MirInstr::DefVar {
+                var: 0,
+                src: Reg(1),
+                binding_ty: None,
+                in_place: false,
+            },
+            use_var(0, 0, UseMode::Forward),
+        ],
+    );
+    let programs = [
+        every_form(),
+        forwarding,
+        crate::lit::pack::tests::every_reference_form(),
+    ];
+    let mut crossed = 0;
+    for program in &programs {
+        let (ctx, imported) = module(program);
+        let (name, function) = &program.functions[0];
+        let generator = first::<GeneratorOp>(&ctx, imported.get_operation()).expect("a generator");
+        let ops: Vec<_> = crate::export::mir_ordered_ops(&ctx, generator)
+            .into_iter()
+            .filter(|op| {
+                [
+                    Operation::is_op::<RefLoadOp>(*op, &ctx),
+                    Operation::is_op::<LoadConsumeOp>(*op, &ctx),
+                    Operation::is_op::<RefStoreOp>(*op, &ctx),
+                    Operation::is_op::<RefMakeOp>(*op, &ctx),
+                    Operation::is_op::<VarDeclareOp>(*op, &ctx),
+                ]
+                .contains(&true)
+            })
+            .collect();
+        let instructions: Vec<_> = function
+            .body
+            .instrs
+            .iter()
+            .filter(|instruction| {
+                matches!(
+                    instruction.instr,
+                    MirInstr::UseVar { .. }
+                        | MirInstr::DefVar { .. }
+                        | MirInstr::DeclareVar { .. }
+                        | MirInstr::LoadPlace { .. }
+                        | MirInstr::MovePlace { .. }
+                        | MirInstr::Store { .. }
+                        | MirInstr::MakeRef { .. }
+                        | MirInstr::ReadRef { .. }
+                        | MirInstr::WriteRef { .. }
+                )
+            })
+            .collect();
+        assert_eq!(ops.len(), instructions.len(), "`{name}`");
+        for (op, instruction) in ops.into_iter().zip(instructions) {
+            assert_eq!(
+                op_effects(&ctx, op),
+                effects(instruction, &function.reg_types),
+                "`{}` for {instruction:?}",
+                Operation::get_opid(op, &ctx)
+            );
+            crossed += 1;
+        }
+    }
+    assert!(crossed > 20);
 }
 
 #[test]
