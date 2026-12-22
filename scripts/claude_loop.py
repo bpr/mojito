@@ -36,6 +36,13 @@ Uncommitted tracked changes present when the loop starts are committed on their
 own first, so no task's commit sweeps them up, and `--no-commit` leaves
 everything uncommitted.
 
+A run moves itself into a systemd scope of its own, whose memory is capped at
+`--memory-max` (60% of RAM by default) and `SWAP_MAX` of swap. A process that
+runs away in a session or a smoke check is killed there alone: the session sees
+its command die, and the loop and the terminal it was started from carry on.
+Without the scope the terminal's unit stops whole, the loop with it, when the
+kernel kills any process in it. `--memory-max none` runs uncapped.
+
 Each task's commit takes every tracked change plus the files the session
 created, except new files at the repository root (plan files, prompts,
 `commit_msg.txt`), which stay untracked. The message is the session's
@@ -101,6 +108,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import shlex
 import shutil
@@ -127,6 +135,8 @@ API_HOST = ("api.anthropic.com", 443)
 OUTAGE_POLL = 30
 OUTAGE_MAX_WAIT = 12 * 3600
 OUTAGE_RESUMES = 20
+SWAP_MAX = "4G"
+SCOPED = "MOJITO_CLAUDE_LOOP_SCOPED"
 BUILD_FAILED = "<the build>"
 SMOKE_FIX_PROMPT = (
     "Your work on {task} is committed, and `scripts/smoke --suites` now fails "
@@ -780,11 +790,16 @@ def main() -> int:
     p.add_argument("--smoke-fix", type=int, default=1, metavar="N",
                    help="resume a task's session up to N times to fix the smoke "
                         "failures it added (default 1; 0 only reports them)")
+    p.add_argument("--memory-max", default="60%", metavar="SIZE",
+                   help="memory the run may use, sessions and smoke checks included: a "
+                        "size (18G), a share of RAM (default 60%%), or none for no cap")
     args = p.parse_args()
     if args.count is None:
         args.count = 0 if args.until or args.only else 1
     if sum(map(bool, (args.track, args.task, args.only))) > 1:
         sys.exit("claude_loop: --track, --task, and --only exclude each other")
+    if not (args.list or args.dry_run or args.memory_max == "none"):
+        enter_memory_scope(args.memory_max)
     rm = roadmap.parse()
     args.task = [rm.find(i).id for i in args.task or []]
     args.only = [rm.find(i).id for i in args.only or []]
@@ -953,6 +968,26 @@ def main() -> int:
               "afresh.", file=sys.stderr)
         return 1
     return 1 if troubled else 0
+
+
+def enter_memory_scope(memory_max: str) -> None:
+    """Re-exec this run in a memory-capped systemd scope, unless it is in one.
+
+    `OOMPolicy=continue` keeps the rest of the scope running when the kernel
+    kills a process in it."""
+    if os.environ.get(SCOPED):
+        return
+    if not shutil.which("systemd-run"):
+        sys.exit("claude_loop: systemd-run is not installed, so the run's memory cannot be "
+                 "capped; pass --memory-max none to run without a cap")
+    os.environ[SCOPED] = "1"
+    sys.stdout.flush()
+    os.execvp("systemd-run", [
+        "systemd-run", "--user", "--scope", "--quiet",
+        "-p", f"MemoryMax={memory_max}", "-p", f"MemorySwapMax={SWAP_MAX}",
+        "-p", "OOMPolicy=continue",
+        sys.executable, *sys.argv,
+    ])
 
 
 def report_unfinished(args, troubled: dict[str, Unfinished], fixed: set[str] | None,
