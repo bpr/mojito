@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds calls through a trait bound
+  (`t.m()` over `T: Tr`, `a + b` over a bound declaring `__add__`), as
+  upstream's `kgen.call_param` of the requirement's witness, constructions
+  through an initializer's witness (`T()`, `T(copy=x)`), membership tests
+  (`x in b`, `x not in l`), and an integer literal's `__mlir_index__`. The
+  witness rule moves below MIR, so the lowering and the emitter share it.
+  Over the corpus 8,402 bodies now emit as they lower, none differing
+  (R3412).
+
 - The emitter (`mojito-emit`) now builds a call's transfers of its
   arguments' loans into a destination (`b.push(p)` with a loan-carrying
   `p`, `fill(b, p)`): each a `loans.establish` on the destination's root,

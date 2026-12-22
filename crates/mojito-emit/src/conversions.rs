@@ -53,6 +53,7 @@ use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
+use crate::calls::CallTarget;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
 use crate::places::read_origin;
@@ -179,7 +180,7 @@ impl Emitter<'_> {
         }
         self.call_op(
             ctx,
-            (callee, Vec::new(), None),
+            CallTarget::function(callee),
             vec![argument],
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
@@ -533,7 +534,7 @@ impl Emitter<'_> {
         };
         let built = self.call_op(
             ctx,
-            (callee, Vec::new(), None),
+            CallTarget::function(callee),
             vec![argument],
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
@@ -615,7 +616,7 @@ impl Emitter<'_> {
         let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
         let built = self.call_op(
             ctx,
-            (callee, Vec::new(), None),
+            CallTarget::function(callee),
             vec![argument],
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
@@ -678,7 +679,7 @@ impl Emitter<'_> {
         let ty: Ty = TyKind::Struct(SymbolRef::from(LangItem::String), Vec::new()).into();
         self.call_op(
             ctx,
-            (callee, Vec::new(), None),
+            CallTarget::function(callee),
             vec![value],
             (dest, ty),
             (None, None),
@@ -709,7 +710,7 @@ impl Emitter<'_> {
         let reg = dest.0;
         let built = self.call_op(
             ctx,
-            (callee, Vec::new(), None),
+            CallTarget::function(callee),
             vec![value],
             (dest, ty.clone()),
             (None, None),

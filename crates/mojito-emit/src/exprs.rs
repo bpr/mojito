@@ -603,8 +603,9 @@ impl<'a> Emitter<'a> {
     /// The value of implicit operation `op`, node `node`, over `operand`,
     /// as the lowering's `implicit_value` builds it: a copy of a place's
     /// value is the place's read, which copies, and one of a constant, a
-    /// callable constant, a parameter read, or a temporary the check
-    /// materialized is the value itself; a temporary's materialization
+    /// callable constant, a parameter read, a temporary the check
+    /// materialized, or a call's result, which the call returns owned, is
+    /// the value itself; a temporary's materialization
     /// read as a value is its operand's value, the consumers that want its
     /// slot taking it through the table's `materialized_temporary`;
     /// a literal's materialization at its target; a scalar's truthiness
@@ -625,6 +626,7 @@ impl<'a> Emitter<'a> {
             ImplicitOp::Copy if self.tables.materialized_temporary(operand.node).is_some() => {
                 self.operand(ctx, operand, uses)
             }
+            ImplicitOp::Copy if self.calls(operand) => self.operand(ctx, operand, uses),
             ImplicitOp::MaterializeTemporary(_) => self.operand(ctx, operand, uses),
             ImplicitOp::Materialize { target } => {
                 let value = self.value(ctx, operand)?;
@@ -637,6 +639,17 @@ impl<'a> Emitter<'a> {
             ImplicitOp::Truthy(Some(_)) => self.refuse("truthy.bool_call"),
             _ => self.refuse(&format!("expr.{}", op_label(&node.op))),
         }
+    }
+
+    /// Whether `operand` is a call: a function's, a method's, or a
+    /// value's invocation.
+    fn calls(&self, operand: &HirExpr) -> bool {
+        self.tables.expression(operand.node).is_some_and(|node| {
+            matches!(
+                node.op,
+                CheckedOp::Call { .. } | CheckedOp::MethodCall { .. } | CheckedOp::Invoke { .. }
+            )
+        })
     }
 
     /// The value of `node`, which `expression` evaluates and is no
@@ -723,6 +736,17 @@ impl<'a> Emitter<'a> {
                 None => self.refuse("expr.Prefix"),
             },
             CheckedOp::Infix(op, ..) => match expression.children.as_slice() {
+                [_, container]
+                    if matches!(op, InfixOp::In | InfixOp::NotIn)
+                        && self
+                            .tables
+                            .expression(container.node)
+                            .and_then(|container| container.ty.as_ref())
+                            .and_then(mojito_types::types::nominal_parts)
+                            .is_some() =>
+                {
+                    self.contains_call(ctx, (expression, node), container, *op == InfixOp::NotIn)
+                }
                 [left, right] => self.infix(ctx, node, *op, (left, right)),
                 _ => self.refuse("expr.Infix"),
             },

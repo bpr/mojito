@@ -3,9 +3,11 @@
 //! operands in source order, its `kgen.call`, and the error region a
 //! throwing call is followed by (`addErrorRegions`); an `external_call`,
 //! its `pop.external_call` over operands bound as a call's are; a scalar's
-//! nullary construction, its zero; and a `copy=` construction, the call of
+//! nullary construction, its zero; a `copy=` construction, the call of
 //! the struct's copy initializer, or its fieldwise copy when it declares
-//! none.
+//! none; and a construction through an initializer's witness, the
+//! `kgen.call_param` of that witness ([`Emitter::initializer_witness_call`]).
+//! A call op is a `kgen.call` or a `kgen.call_param` ([`CallTarget`]).
 //!
 //! An operand is built as upstream's call emission builds it for the
 //! parameter it binds ([`OperandBinding`]): a `mut` or `ref` argument is its
@@ -50,19 +52,23 @@ use mojito_checked::checked::{
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
 use mojito_dialect::import::pointer_conversion;
-use mojito_dialect::kgen::call::{CallOp, FuncSymbolAttr};
+use mojito_dialect::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, GetWitnessAttr};
 use mojito_dialect::kgen::decl::import_declaration;
+use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::MarkInitializedOp;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
 use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::call::{
-    CallAttr, OptionalParam, PayloadParamArg, import_spread, optional_name,
+    CallAttr, CallParamAttr, OptionalConvention, OptionalParam, PayloadParamArg,
+    PayloadResultAdapter, import_spread, optional_name,
 };
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
 use mojito_dialect::pop::call::ExternalCallOp;
+use mojito_dialect::transforms::callees::witness_signature;
 use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_bindings::OperandBinding;
@@ -70,6 +76,7 @@ use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
+use mojito_ir::value::MirWitness;
 use mojito_ir::{
     Const, MirPlace, StoredHandle, UseMode, mir_place_handle_ty, place_holds_reference,
     place_value_ty, stored_handle,
@@ -205,11 +212,42 @@ pub struct FunctionCall {
     pub transfers: bool,
 }
 
+/// What a call calls, as upstream's call emission picks its op: a
+/// declared function's `kgen.call`, at its compile-time parameters
+/// `param_args`, the instance a static call's spelled type names
+/// `receiver` carried beside; or a requirement's `kgen.call_param` of a
+/// witness, through a trait bound or of an initializer, carrying `gap`.
+pub enum CallTarget {
+    Function {
+        callee: FuncSymbolAttr,
+        param_args: Vec<PayloadParamArg>,
+        receiver: Option<Ty>,
+    },
+    Witness {
+        witness: GetWitnessAttr,
+        gap: CallParamAttr,
+    },
+}
+
+impl CallTarget {
+    /// The `kgen.call` of `callee`, with no parameter arguments or static
+    /// receiver.
+    pub const fn function(callee: FuncSymbolAttr) -> Self {
+        Self::Function {
+            callee,
+            param_args: Vec::new(),
+            receiver: None,
+        }
+    }
+}
+
 impl Emitter<'_> {
     /// The direct call `node`, which `expression` evaluates, of `name`, as
     /// the lowering's `call_expr` and `direct_call` build it: a scalar's
-    /// nullary construction is its zero, and a `copy=` construction the
-    /// struct's copy ([`Self::copy_construction`]); any other
+    /// nullary construction is its zero, a `copy=` construction the
+    /// struct's copy ([`Self::copy_construction`]), and a construction
+    /// through an initializer's witness that witness's call
+    /// ([`Self::initializer_witness_call`]); any other
     /// call is its operands, the interior invalidations the call makes,
     /// its `kgen.call` of the function the check selected, and, when it
     /// raises, its error region.
@@ -249,7 +287,7 @@ impl Emitter<'_> {
             .and_then(|callee| callee.construction.as_deref())
             .is_some_and(|construction| matches!(construction, CheckedConstruction::Initializer(_)))
         {
-            return self.refuse("call.witness");
+            return self.initializer_witness_call(ctx, expression, node);
         }
         if param_args.is_empty()
             && args.is_empty()
@@ -376,11 +414,78 @@ impl Emitter<'_> {
         self.call_sites.insert(location.clone().without_syntax());
         self.call_op(
             ctx,
-            (callee, call.param_args, call.receiver),
+            CallTarget::Function {
+                callee,
+                param_args: call.param_args,
+                receiver: call.receiver,
+            },
             operands,
             (dest, ty),
             (edge.as_ref(), call.transfers.then_some((node, &roots))),
         )
+    }
+
+    /// The construction `node`, which `expression` evaluates, through the
+    /// initializer witness the check recorded (`T()`, `T(copy=x)`), as
+    /// the lowering's `initializer_witness_call` builds it: the
+    /// `kgen.call_param` of that witness, which takes no receiver, its
+    /// `out self` the result, over a `copy=` source's read
+    /// ([`Self::copy_source`]). It makes no invalidations and raises
+    /// nothing. Any other keyword, which the lowering's
+    /// `lower_call_keywords` builds, is refused.
+    pub fn initializer_witness_call(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+    ) -> Result<Value, EmitError> {
+        let (CheckedOp::Call { args, kwargs, .. } | CheckedOp::MethodCall { args, kwargs, .. }) =
+            &node.op
+        else {
+            return self.refuse("call.witness");
+        };
+        let Some(CheckedConstruction::Initializer(initializer)) = node
+            .op
+            .callee()
+            .and_then(|callee| callee.construction.as_deref())
+            .filter(|_| args.is_empty())
+        else {
+            return self.refuse("call.witness");
+        };
+        let operands = match kwargs.as_slice() {
+            [] => Vec::new(),
+            [keyword] if keyword.name == "copy" => {
+                let Some(source) = child(expression, keyword.value) else {
+                    return self.refuse("call.operand");
+                };
+                if !self.simple_place(source) {
+                    return self.refuse("call.keywords");
+                }
+                vec![self.copy_source(ctx, node, source)?.0]
+            }
+            _ => return self.refuse("call.keywords"),
+        };
+        let ty = initializer.ty.clone();
+        let witness = MirWitness {
+            ty: ty.clone(),
+            trait_name: initializer.trait_name.clone(),
+            requirement: initializer.requirement.clone(),
+        };
+        let gap = CallParamAttr {
+            receiver: false,
+            refresult: false,
+            result_adapter: PayloadResultAdapter::Absent,
+            recv_writes: false,
+            receiver_convention: OptionalConvention::Absent,
+            param_decls: import_generator(ctx, &[], NoneType::get(ctx).into())
+                .map_err(|error| self.failed(&error))?,
+            instantiated_args: Vec::new(),
+            spread: import_spread(None).map_err(|error| self.failed(&error))?,
+            param_args: Vec::new(),
+        };
+        let target = self.witness_call_target(ctx, &witness, gap)?;
+        let dest = self.fresh(&node.location(), None);
+        self.call_op(ctx, target, operands, (dest, ty), (None, None))
     }
 
     /// The callee `symbol` names at compile-time arguments `arguments`,
@@ -405,32 +510,42 @@ impl Emitter<'_> {
         })
     }
 
-    /// The `kgen.call` of `callee` over `operands`, its compile-time
-    /// parameters `param_args`, the instance a static call's spelled type
-    /// names `receiver` carried beside, defining `dest` typed `ty`, after
-    /// the flag of `edge` when it raises, then, given `transfers`, the
-    /// loans its call node transfers into the destinations at its roots
-    /// ([`Emitter::install_call_transfers`]), then its error region, as the
-    /// lowering orders them.
+    /// The `kgen.call_param` callee of `witness`, carrying `gap`: its
+    /// `#kgen.get_witness`, with the signature of the requirement it
+    /// names, as the import builds it of a `call.param`.
+    pub fn witness_call_target(
+        &self,
+        ctx: &Context,
+        witness: &MirWitness,
+        gap: CallParamAttr,
+    ) -> Result<CallTarget, EmitError> {
+        let Some(signature) = witness_signature(ctx, self.declarations, witness)
+            .map_err(|error| self.failed(&error))?
+        else {
+            return self.refuse("method.witness");
+        };
+        let witness = GetWitnessAttr {
+            type_value: import_type(ctx, &witness.ty).map_err(|error| self.failed(&error))?,
+            trait_symbol: witness.trait_name.clone(),
+            witness_name: witness.requirement.to_string(),
+            signature,
+        };
+        Ok(CallTarget::Witness { witness, gap })
+    }
+
+    /// The call op of `target` over `operands` ([`CallTarget`]), defining
+    /// `dest` typed `ty`, after the flag of `edge` when it raises, then,
+    /// given `transfers`, the loans its call node transfers into the
+    /// destinations at its roots ([`Emitter::install_call_transfers`]),
+    /// then its error region, as the lowering orders them.
     pub fn call_op(
         &mut self,
         ctx: &mut Context,
-        (callee, param_args, receiver): (FuncSymbolAttr, Vec<PayloadParamArg>, Option<Ty>),
+        target: CallTarget,
         operands: Vec<Value>,
         (dest, ty): ((u32, RegSpan), Ty),
         (edge, transfers): (Option<&RaiseEdge>, Option<(&CheckedExpr, &TransferRoots)>),
     ) -> Result<Value, EmitError> {
-        let receiver = match receiver {
-            Some(receiver) => OptionalType::Some(
-                import_type(ctx, &receiver).map_err(|error| self.failed(&error))?,
-            ),
-            None => OptionalType::Absent,
-        };
-        let gap = CallAttr {
-            receiver,
-            spread: import_spread(None).map_err(|error| self.failed(&error))?,
-            param_args,
-        };
         let result_ty = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let mut values = operands;
         let mut types = Vec::new();
@@ -442,7 +557,29 @@ impl Emitter<'_> {
         }
         types.push(result_ty);
         results.push(dest);
-        let op = CallOp::new(ctx, callee, gap, values, types).get_operation();
+        let op = match target {
+            CallTarget::Function {
+                callee,
+                param_args,
+                receiver,
+            } => {
+                let receiver = match receiver {
+                    Some(receiver) => OptionalType::Some(
+                        import_type(ctx, &receiver).map_err(|error| self.failed(&error))?,
+                    ),
+                    None => OptionalType::Absent,
+                };
+                let gap = CallAttr {
+                    receiver,
+                    spread: import_spread(None).map_err(|error| self.failed(&error))?,
+                    param_args,
+                };
+                CallOp::new(ctx, callee, gap, values, types).get_operation()
+            }
+            CallTarget::Witness { witness, gap } => {
+                CallParamOp::new(ctx, witness, gap, values, types).get_operation()
+            }
+        };
         self.define(ctx, op, &results);
         let value = op.deref(ctx).get_result(results.len() - 1);
         self.value_tys.insert(value, ty);
@@ -562,12 +699,18 @@ impl Emitter<'_> {
 
     /// Whether `value` is the result of a non-raising call that is the
     /// last op of the block, so a binding stored next is the call's result
-    /// storage, as the lowering's `produced_in_place` decides.
+    /// storage, as the lowering's `produced_in_place` decides: a
+    /// `kgen.call`, or a `kgen.call_param` through a trait bound, which
+    /// the lowering decides on while it is still a method call; an
+    /// initializer's witness call is not one.
     pub fn produced_in_place(&self, ctx: &Context, value: Value) -> bool {
         let DefiningEntity::Op(producer) = value.defining_entity() else {
             return false;
         };
-        Operation::is_op::<CallOp>(producer, ctx)
+        (Operation::is_op::<CallOp>(producer, ctx)
+            || Operation::get_op::<CallParamOp>(producer, ctx)
+                .and_then(|call| call.gap(ctx))
+                .is_some_and(|gap| gap.receiver))
             && self.block().deref(ctx).get_tail() == Some(producer)
     }
 
@@ -837,43 +980,10 @@ impl Emitter<'_> {
         let Some(ty) = node.ty.clone() else {
             return self.refuse("expr.untyped");
         };
-        let Some(value_node) = self.tables.expression(source.node) else {
-            return self.refuse("expr.unchecked");
-        };
-        if !matches!(
-            value_node.op,
-            CheckedOp::Identifier(..) | CheckedOp::Member { .. }
-        ) {
+        if !self.simple_place(source) {
             return self.refuse("call.copy_source");
         }
-        let place = self.place(source)?;
-        let by_address = matches!(
-            binding(node, CheckedCallArgumentSource::Keyword(0)),
-            Some(OperandBinding::Read { by_address: true })
-        );
-        let location = value_node.location();
-        let binds_root = self.ref_bindings.contains(&place.root);
-        let Some(place_ty) = place_value_ty(&place, binds_root)
-            .cloned()
-            .or_else(|| value_node.ty.clone())
-        else {
-            return self.refuse("expr.untyped");
-        };
-        let read = if by_address {
-            let (place, handle_ty) = if let Some(StoredHandle { place, handle }) =
-                stored_handle(&place, binds_root, Mutability::Immutable)
-            {
-                (place, handle)
-            } else {
-                let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
-                (place.clone(), handle_ty)
-            };
-            self.place_reference(ctx, &place, &handle_ty, (&location, place.root))?
-        } else {
-            let value = self.load_place(ctx, &place, &place_ty, (&location, place.root))?;
-            self.value_tys.insert(value, place_ty.clone());
-            value
-        };
+        let (read, place_ty, by_address) = self.copy_source(ctx, node, source)?;
         let call_location = node.location();
         let dest = self.fresh(&call_location, None);
         self.invalidate_argument(ctx, source)?;
@@ -933,6 +1043,62 @@ impl Emitter<'_> {
         Ok(value)
     }
 
+    /// The read of `copy=` construction `node`'s source `source`, a
+    /// simple place, as the lowering's `copy_construction_keywords` builds
+    /// it: the place's `lit.ref.load`, or, when the check binds the source
+    /// by address, its immutable reference, a `ref` binding's slot passing
+    /// the reference it holds ([`mojito_ir::stored_handle`]); with the
+    /// place's value type, and whether it is read by address.
+    fn copy_source(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        source: &HirExpr,
+    ) -> Result<(Value, Ty, bool), EmitError> {
+        let Some(value_node) = self.tables.expression(source.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let place = self.place(source)?;
+        let by_address = matches!(
+            binding(node, CheckedCallArgumentSource::Keyword(0)),
+            Some(OperandBinding::Read { by_address: true })
+        );
+        let location = value_node.location();
+        let binds_root = self.ref_bindings.contains(&place.root);
+        let Some(place_ty) = place_value_ty(&place, binds_root)
+            .cloned()
+            .or_else(|| value_node.ty.clone())
+        else {
+            return self.refuse("expr.untyped");
+        };
+        let read = if by_address {
+            let (place, handle_ty) = if let Some(StoredHandle { place, handle }) =
+                stored_handle(&place, binds_root, Mutability::Immutable)
+            {
+                (place, handle)
+            } else {
+                let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+                (place.clone(), handle_ty)
+            };
+            self.place_reference(ctx, &place, &handle_ty, (&location, place.root))?
+        } else {
+            let value = self.load_place(ctx, &place, &place_ty, (&location, place.root))?;
+            self.value_tys.insert(value, place_ty.clone());
+            value
+        };
+        Ok((read, place_ty, by_address))
+    }
+
+    /// Whether `source` is a simple place, a name or a field, as the
+    /// lowering's `copy_construction_keywords` reads a `copy=` source.
+    fn simple_place(&self, source: &HirExpr) -> bool {
+        self.tables.expression(source.node).is_some_and(|node| {
+            matches!(
+                node.op,
+                CheckedOp::Identifier(..) | CheckedOp::Member { .. }
+            )
+        })
+    }
     /// Refuse the call `node`, through `callee`, when another slice builds
     /// it: its captured accesses, its raise conversion, a reference result,
     /// and a spread argument.

@@ -232,6 +232,33 @@ impl Emitter<'_> {
         self.slot_arms(ctx, (test, &ty), (then, orelse))
     }
 
+    /// The `pop` op of prefix operator `op` over `value`, typed `ty`, its
+    /// result at node `node`.
+    pub fn unary(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        (op, value): (PrefixOp, Value),
+        ty: &Ty,
+    ) -> Result<Value, EmitError> {
+        let result = self.fresh(&node.location(), None);
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let over_index = self
+            .value_tys
+            .get(&value)
+            .is_some_and(|ty| matches!(ty.kind(), TyKind::Index));
+        let built = if op == PrefixOp::Not {
+            NotOp::new(ctx, value, handle).get_operation()
+        } else {
+            unary_op(ctx, (op, self.name), value, handle, over_index)
+                .map_err(|error| self.failed(&error))?
+        };
+        self.define(ctx, built, &[result]);
+        let value = built.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty.clone());
+        Ok(value)
+    }
+
     /// `a and b` or `a or b`, node `node`, of a `Bool` result, as the
     /// lowering's `short_circuit` builds it and upstream's `emitAndOr`:
     /// `a`'s truth, then an `hlcf.if` on it, one arm yielding it and the
@@ -270,33 +297,6 @@ impl Emitter<'_> {
         self.define(ctx, built, &[result]);
         let value = built.deref(ctx).get_result(0);
         self.value_tys.insert(value, Ty::bool());
-        Ok(value)
-    }
-
-    /// The `pop` op of prefix operator `op` over `value`, typed `ty`, its
-    /// result at node `node`.
-    fn unary(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedExpr,
-        (op, value): (PrefixOp, Value),
-        ty: &Ty,
-    ) -> Result<Value, EmitError> {
-        let result = self.fresh(&node.location(), None);
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let over_index = self
-            .value_tys
-            .get(&value)
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Index));
-        let built = if op == PrefixOp::Not {
-            NotOp::new(ctx, value, handle).get_operation()
-        } else {
-            unary_op(ctx, (op, self.name), value, handle, over_index)
-                .map_err(|error| self.failed(&error))?
-        };
-        self.define(ctx, built, &[result]);
-        let value = built.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty.clone());
         Ok(value)
     }
 

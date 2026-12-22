@@ -21,36 +21,61 @@
 //! receiver rebinds its place or its value. An owned `var` receiver is
 //! the owned operand an owned argument is, and a `deinit` one the
 //! storage the call consumes, its `DeinitMem` operand, or the value moved
-//! out of it when register-passable. A static method's call, on a type or
-//! through a value whose receiver the check elided, is the call of the
-//! declared function, the instance the spelled type names carried
-//! beside. A trait-bound and an unresolved call, and a receiver no slice
-//! builds yet, are refused by label.
+//! out of it when register-passable; a field the check copies for a `var`
+//! one, its read, copied when a struct other than `SIMD`. A static
+//! method's call, on a type or through a value whose receiver the check
+//! elided, is the call of the declared function, the instance the spelled
+//! type names carried beside.
+//!
+//! A call through a trait bound is the `kgen.call_param` of the
+//! requirement's `#kgen.get_witness`, as upstream's `emitCall` emits it at
+//! the call site, its witness found by the rule the lowering's
+//! `call_witnesses` shares ([`mojito_ir::call_contract::method_witness`]);
+//! an initializer witness's construction (`T()`, `T(copy=x)`) is one with
+//! no receiver ([`Emitter::initializer_witness_call`]). A membership test
+//! over a nominal container is the call of its `__contains__`, negated for
+//! `not in`; an integer literal's `__mlir_index__` is its `Int`'s storage
+//! cast to `index`. A `def(...)` bound's `__call__`, an unresolved call,
+//! and a receiver no slice builds yet are refused by label.
 
 use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
+use pliron::op::Op;
 use pliron::value::Value;
 
-use mojito_ast::ast::ArgConvention;
+use mojito_ast::ast::{ArgConvention, PrefixOp};
 use mojito_checked::checked::{
     CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedNodeId, CheckedOp, ImplicitOp,
 };
+use mojito_common::token::SourceSpan;
+use mojito_dialect::kgen::func::import_generator;
+use mojito_dialect::kgen::types::NoneType;
+use mojito_dialect::mojito::aggregate::FieldGetOp;
+use mojito_dialect::mojito::call::{
+    CallParamAttr, OptionalConvention, PayloadResultAdapter, import_spread,
+};
+use mojito_dialect::pop::scalar::CastToBuiltinOp;
+use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_hir::hir::HirExpr;
 use mojito_ir::call_bindings::{
     OperandBinding, lends_receiver_immutably, passes_receiver, reads_receiver_by_value,
     receiver_by_address,
 };
+use mojito_ir::call_contract::method_witness;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::slots::VIEW_RECEIVER_SLOT;
+use mojito_ir::value::MirResultAdapter;
 use mojito_ir::{MirPlace, StoredHandle, place_holds_reference, place_value_ty, stored_handle};
 use mojito_symbol::symbol::{
-    is_trait_dispatch_symbol, specialization_template, split_method_symbol,
+    is_trait_dispatch_symbol, requirement_method, specialization_template, split_method_symbol,
 };
+use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read};
+use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read, simd_storage};
 
-use crate::calls::{CallSetup, FunctionCall, child};
+use crate::calls::{CallSetup, CallTarget, FunctionCall, child};
 use crate::emitter::{EmitError, Emitter};
 
 impl Emitter<'_> {
@@ -60,9 +85,11 @@ impl Emitter<'_> {
     /// check resolved on its receiver ([`Self::member_call`]), a static
     /// method's on a type ([`Self::static_method_call`]) or through a
     /// value whose receiver the check elided
-    /// ([`Self::elided_receiver_call`]). An initializer witness's
-    /// construction, an integer literal's `__mlir_index__`, and a keyword
-    /// argument are refused.
+    /// ([`Self::elided_receiver_call`]); an initializer witness's
+    /// construction is its witness's call
+    /// ([`Self::initializer_witness_call`]), and an integer literal's
+    /// `__mlir_index__` its `Int`'s storage cast to `index`
+    /// ([`Self::literal_index`]). A keyword argument is refused.
     pub fn method_call(
         &mut self,
         ctx: &mut Context,
@@ -88,7 +115,7 @@ impl Emitter<'_> {
             .and_then(|callee| callee.construction.as_deref())
             .is_some_and(|construction| matches!(construction, CheckedConstruction::Initializer(_)))
         {
-            return self.refuse("call.witness");
+            return self.initializer_witness_call(ctx, expression, node);
         }
         let receiver_ty = self
             .tables
@@ -96,7 +123,7 @@ impl Emitter<'_> {
             .and_then(|node| node.ty.clone());
         if args.is_empty() && kwargs.is_empty() {
             if method == "__mlir_index__" && receiver_ty.as_ref().is_some_and(Ty::is_int_literal) {
-                return self.refuse("method.mlir_conversion");
+                return self.literal_index(ctx, receiver, &node.location());
             }
             if method == "copy"
                 && receiver_ty
@@ -164,8 +191,11 @@ impl Emitter<'_> {
     /// the receiver, read at the call's setup when the method reads it by
     /// value, the arguments, a reflected operator's before its receiver,
     /// then the interior invalidations the receiver's evaluation and the
-    /// call make, and the `kgen.call` of the method over the receiver and
-    /// the arguments, its error region after it when it raises.
+    /// call make, and the call over the receiver and the arguments, its
+    /// error region after it when it raises: the `kgen.call` of a declared
+    /// method, or, through a trait bound, the `kgen.call_param` of its
+    /// witness ([`Self::witness_target`]), as upstream's `emitCall` picks
+    /// the op at the call site.
     fn member_call(
         &mut self,
         ctx: &mut Context,
@@ -177,21 +207,9 @@ impl Emitter<'_> {
         let Some(contract) = node.op.selected_call() else {
             return self.refuse("method.unresolved");
         };
-        let target = self.method_target(node, contract, receiver)?;
+        let target = self.method_target(node)?;
         self.refuse_call_shapes(node, node.op.callee())?;
-        let Some(declaration) = self.declarations.function(&target) else {
-            return self.refuse("call.undeclared");
-        };
-        if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
-            return self.refuse("call.variadic");
-        }
-        if args.len() < declaration.param_names.len() {
-            return self.refuse("call.omitted");
-        }
-        if declaration.returns_reference && contract.result_adapter.is_some() {
-            return self.refuse("method.result_adapter");
-        }
-        let lends_immutably = lends_receiver_immutably(declaration, receiver_writes(contract));
+        let lends_immutably = self.method_lends(&target, contract, args.len())?;
         let by_value = reads_receiver_by_value(Some(contract));
         let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
         let mut setup = CallSetup::default();
@@ -222,32 +240,225 @@ impl Emitter<'_> {
         self.anchors_allowed = anchors;
         let (receiver_value, operands) = built?;
         self.close_setup(ctx, node, setup);
-        let arguments = if contract.param_decls.is_empty() {
-            Vec::new()
-        } else {
-            instantiated_args(node)
+        let Some(ty) = node.ty.clone() else {
+            return self.refuse("expr.untyped");
         };
-        let callee = self.callee_symbol(ctx, &target, &arguments)?;
+        let target = self.method_call_target(
+            ctx,
+            (node, contract),
+            target,
+            (receiver_value, args.len()),
+            &ty,
+        )?;
         let location = node.location();
         let dest = self.fresh(&location, None);
         self.invalidate_argument(ctx, receiver)?;
         self.call_invalidations(ctx, expression, node, args)?;
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(ctx, raised, &location)?;
-        let Some(ty) = node.ty.clone() else {
-            return self.refuse("expr.untyped");
-        };
         let roots = self.transfer_roots(expression, node, Some(receiver), args)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let operands = std::iter::once(receiver_value).chain(operands).collect();
         self.call_op(
             ctx,
-            (callee, Vec::new(), None),
+            target,
             operands,
             (dest, ty),
             (edge.as_ref(), Some((node, &roots))),
         )
+    }
+
+    /// Membership test `node`, `value in container` or, when `negated`,
+    /// `value not in container`, over a nominal container, which
+    /// `expression` evaluates, as the lowering's `contains_call` builds
+    /// it: the argument, its setup closed at once, then the receiver, the
+    /// interior invalidations the receiver's evaluation and the call make,
+    /// and the call of the container's `__contains__` the check resolved
+    /// ([`Self::method_call_target`]), with no transfers, its error region
+    /// after it when it raises, then, for `not in`, its negation.
+    pub fn contains_call(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        container: &HirExpr,
+        negated: bool,
+    ) -> Result<Value, EmitError> {
+        let CheckedOp::Infix(_, value, ..) = &node.op else {
+            return self.refuse("operator.contains");
+        };
+        let Some(contract) = node.op.selected_call() else {
+            return self.refuse("method.unresolved");
+        };
+        let target = self.method_target(node)?;
+        self.refuse_call_shapes(node, node.op.callee())?;
+        let lends_immutably = self.method_lends(&target, contract, 1)?;
+        let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
+        let mut setup = CallSetup::default();
+        let operands = self.call_operands_into(ctx, (expression, node), &[*value], &mut setup);
+        self.anchors_allowed = anchors;
+        let operands = operands?;
+        self.close_setup(ctx, node, setup);
+        let receiver_value = self.receiver(ctx, contract, container, lends_immutably)?;
+        let target = self.method_call_target(
+            ctx,
+            (node, contract),
+            target,
+            (receiver_value, 1),
+            &Ty::bool(),
+        )?;
+        let location = node.location();
+        let dest = self.fresh(&location, None);
+        self.invalidate_argument(ctx, container)?;
+        self.call_invalidations(ctx, expression, node, &[*value])?;
+        let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
+        let edge = self.raise_edge(ctx, raised, &location)?;
+        self.called.insert(node.id);
+        self.call_sites.insert(location.clone().without_syntax());
+        let operands = std::iter::once(receiver_value).chain(operands).collect();
+        let contains = self.call_op(
+            ctx,
+            target,
+            operands,
+            (dest, Ty::bool()),
+            (edge.as_ref(), None),
+        )?;
+        if negated {
+            return self.unary(ctx, node, (PrefixOp::Not, contains), &Ty::bool());
+        }
+        Ok(contains)
+    }
+
+    /// Whether a call of `target`, bound by `contract`, over `count`
+    /// arguments lends its receiver immutably: a declared method's `ref
+    /// self` the call does not write through, as `call_resolved_methods`'
+    /// `lend_immutably` retypes it; never a call through a bound, which
+    /// `call_witnesses` leaves as it is. A declared method that is
+    /// variadic, given fewer arguments than it declares, or returning a
+    /// reference its contract adapts is refused.
+    fn method_lends(
+        &self,
+        target: &MethodCallee,
+        contract: &CheckedCallContract,
+        count: usize,
+    ) -> Result<bool, EmitError> {
+        let MethodCallee::Direct(symbol) = target else {
+            return Ok(false);
+        };
+        let Some(declaration) = self.declarations.function(symbol) else {
+            return self.refuse("call.undeclared");
+        };
+        if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
+            return self.refuse("call.variadic");
+        }
+        if count < declaration.param_names.len() {
+            return self.refuse("call.omitted");
+        }
+        if declaration.returns_reference && contract.result_adapter.is_some() {
+            return self.refuse("method.result_adapter");
+        }
+        Ok(lends_receiver_immutably(
+            declaration,
+            receiver_writes(contract),
+        ))
+    }
+
+    /// What call `node`, bound by `contract`, of `target` on `receiver`
+    /// over `count` arguments, typed `ty`, calls, at the compile-time
+    /// arguments the check solved when the callee declares parameters: a
+    /// declared method's `kgen.call`, or the `kgen.call_param` of a
+    /// requirement's witness ([`Self::witness_target`]).
+    fn method_call_target(
+        &self,
+        ctx: &Context,
+        (node, contract): (&CheckedExpr, &CheckedCallContract),
+        target: MethodCallee,
+        (receiver, count): (Value, usize),
+        ty: &Ty,
+    ) -> Result<CallTarget, EmitError> {
+        let arguments = if contract.param_decls.is_empty() {
+            Vec::new()
+        } else {
+            instantiated_args(node)
+        };
+        match target {
+            MethodCallee::Direct(symbol) => Ok(CallTarget::function(
+                self.callee_symbol(ctx, &symbol, &arguments)?,
+            )),
+            MethodCallee::Bound(dispatch) => self.witness_target(
+                ctx,
+                contract,
+                (receiver, &dispatch),
+                (count, &arguments),
+                ty,
+            ),
+        }
+    }
+
+    /// The `kgen.call_param` of the witness a call bound by `contract`
+    /// calls through a trait bound, resolved to `dispatch`, on `receiver`
+    /// over `count` arguments, at compile-time arguments `arguments`,
+    /// typed `ty`, as `call_witnesses` makes it of the lowering's
+    /// `call.method`: the requirement the bound declares, looked up in
+    /// the receiver type's conformance
+    /// ([`mojito_ir::call_contract::method_witness`]), with the contract's
+    /// result adapter, its copy's constructor named as `name_constructors`
+    /// names it. A `def(...)` bound's `__call__` and a dispatch symbol no
+    /// bound declares (`method.dispatch`), a variadic requirement, and an
+    /// omitted argument are refused.
+    fn witness_target(
+        &self,
+        ctx: &Context,
+        contract: &CheckedCallContract,
+        (receiver, dispatch): (Value, &str),
+        (count, arguments): (usize, &[TyArg]),
+        ty: &Ty,
+    ) -> Result<CallTarget, EmitError> {
+        let Some(receiver_ty) = self.value_tys.get(&receiver) else {
+            return self.refuse("expr.untyped");
+        };
+        let Some(witness) = method_witness(
+            receiver_ty,
+            (requirement_method(dispatch), dispatch),
+            contract.refined_bound.as_deref(),
+            self.declarations,
+        ) else {
+            return self.refuse("method.dispatch");
+        };
+        let Some(requirement) = self
+            .declarations
+            .witness_requirement(&witness.trait_name, &witness.requirement)
+        else {
+            return self.refuse("method.witness");
+        };
+        if requirement.variadic.is_some() || requirement.kw_variadic.is_some() {
+            return self.refuse("call.variadic");
+        }
+        if count < requirement.param_names.len() {
+            return self.refuse("call.omitted");
+        }
+        let adapter = contract.result_adapter.map(|kind| {
+            let mut adapter = MirResultAdapter::new(kind);
+            adapter.constructor = self
+                .declarations
+                .struct_member(ty, "__copyinit__")
+                .map(SymbolRef::new);
+            adapter
+        });
+        let gap = CallParamAttr {
+            receiver: true,
+            refresult: contract.reference_result.is_some(),
+            result_adapter: PayloadResultAdapter::import(adapter.as_deref()),
+            recv_writes: receiver_writes(contract),
+            receiver_convention: OptionalConvention::import(contract.receiver_convention),
+            param_decls: import_generator(ctx, &contract.param_decls, NoneType::get(ctx).into())
+                .map_err(|error| self.failed(&error))?,
+            instantiated_args: import_ty_args(ctx, arguments)
+                .map_err(|error| self.failed(&error))?,
+            spread: import_spread(None).map_err(|error| self.failed(&error))?,
+            param_args: Vec::new(),
+        };
+        self.witness_call_target(ctx, &witness, gap)
     }
 
     /// The call `node`, which `expression` evaluates, of static method
@@ -322,52 +533,22 @@ impl Emitter<'_> {
             .and_then(CheckedExpr::static_receiver)
     }
 
-    /// The method `node`, bound by `contract`, calls on `receiver`, as
-    /// `call_resolved_methods` names it: its resolved symbol, a declared
-    /// method that takes its receiver. A call through a trait bound
-    /// (`method.witness`), a dispatch symbol no bound declares or a
-    /// `def(...)` bound's `__call__` (`method.dispatch`), and an
-    /// unresolved call are refused.
-    fn method_target(
-        &self,
-        node: &CheckedExpr,
-        contract: &CheckedCallContract,
-        receiver: &HirExpr,
-    ) -> Result<String, EmitError> {
+    /// The method `node` calls on its receiver, as `call_resolved_methods`
+    /// and `call_witnesses` name it: its resolved symbol, a declared
+    /// method that takes its receiver, or a requirement's dispatch symbol,
+    /// called through a bound. An unresolved call, a receiverless method,
+    /// and an undeclared one are refused.
+    fn method_target(&self, node: &CheckedExpr) -> Result<MethodCallee, EmitError> {
         let Some(target) = node.op.callable_target() else {
             return self.refuse("method.unresolved");
         };
         if is_trait_dispatch_symbol(target) {
-            let bounded = contract.refined_bound.is_some()
-                || self
-                    .tables
-                    .expression(self.handled(receiver).node)
-                    .and_then(|node| node.ty.as_ref())
-                    .is_some_and(|ty| matches!(receiver_ty(ty).kind(), TyKind::Param { .. }));
-            return self.refuse(if bounded {
-                "method.witness"
-            } else {
-                "method.dispatch"
-            });
-        }
-        let callable_bound = self
-            .tables
-            .expression(self.handled(receiver).node)
-            .and_then(|node| node.ty.as_ref())
-            .is_some_and(|ty| {
-                matches!(
-                    receiver_ty(ty).kind(),
-                    TyKind::Param {
-                        callable_bound: Some(_),
-                        ..
-                    }
-                )
-            });
-        if callable_bound {
-            return self.refuse("method.dispatch");
+            return Ok(MethodCallee::Bound(target.to_string()));
         }
         match self.declarations.function(target) {
-            Some(declaration) if passes_receiver(declaration) => Ok(target.to_string()),
+            Some(declaration) if passes_receiver(declaration) => {
+                Ok(MethodCallee::Direct(target.to_string()))
+            }
             Some(_) => self.refuse("method.receiverless"),
             None => self.refuse("call.undeclared"),
         }
@@ -376,7 +557,9 @@ impl Emitter<'_> {
     /// The receiver `receiver` of call `node`, bound by `contract`, as the
     /// lowering's `lower_setup_receiver` and `lower_open_setup_receiver`
     /// lower it ([`Self::receiver`]): an owned `var` one as the owned call
-    /// operand an owned argument is, as `lower_method_receiver` takes it;
+    /// operand an owned argument is, as `lower_method_receiver` takes it,
+    /// and a field the check copies for it as `copy_consuming_receiver`
+    /// copies it ([`Self::field_copy`]);
     /// read at `setup`, before the arguments' reads, when the method reads
     /// it `by_value` and it is a place no reference reaches; its forward
     /// out of a call-result slot when it ends in one; any other where
@@ -389,6 +572,18 @@ impl Emitter<'_> {
         (setup, by_value, lends_immutably): (&mut CallSetup, bool, bool),
     ) -> Result<Value, EmitError> {
         if contract.receiver_convention == Some(ArgConvention::Var) {
+            if let Some(copy_node) = self.tables.expression(receiver.node).filter(|node| {
+                matches!(
+                    node.op,
+                    CheckedOp::Implicit {
+                        op: ImplicitOp::Copy,
+                        ..
+                    }
+                )
+            }) && let Some(source) = self.copied_field(receiver)
+            {
+                return self.field_copy(ctx, source, copy_node);
+            }
             return self.call_operand(ctx, setup, receiver, Some(OperandBinding::Owned));
         }
         let tail = self.block().deref(ctx).get_tail();
@@ -783,25 +978,8 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let location = copy_node.location();
-        let field = copy.children.first().filter(|source| {
-            self.tables
-                .expression(source.node)
-                .is_some_and(|source| matches!(source.op, CheckedOp::Member { .. }))
-                && !self.rooted_at_temporary(source)
-        });
-        let value = match field {
-            Some(source) => {
-                let place = self.place(source)?;
-                let Some(ty) = place_value_ty(&place, self.ref_bindings.contains(&place.root))
-                    .cloned()
-                    .or_else(|| copy_node.ty.clone())
-                else {
-                    return self.refuse("expr.untyped");
-                };
-                let loaded = self.load_place(ctx, &place, &ty, (&location, place.root))?;
-                self.value_tys.insert(loaded, ty.clone());
-                self.copy_read(ctx, loaded, &ty, (&location, None))?
-            }
+        let value = match self.copied_field(copy) {
+            Some(source) => self.field_copy(ctx, source, copy_node)?,
             None => self.value(ctx, copy)?,
         };
         let Some(ty) = self
@@ -821,6 +999,75 @@ impl Emitter<'_> {
         let slot = self.call_result_slot(ctx, value, (reg, &ty))?;
         let place = MirPlace::root(slot, Some(ty));
         self.place_receiver(ctx, &place, (&location, copy_node), Some(Address::MUTABLE))
+    }
+
+    /// The field a copy `copy` the check made of a consuming receiver
+    /// copies, when it is a field of no expression temporary.
+    fn copied_field<'e>(&self, copy: &'e HirExpr) -> Option<&'e HirExpr> {
+        copy.children.first().filter(|source| {
+            self.tables
+                .expression(source.node)
+                .is_some_and(|source| matches!(source.op, CheckedOp::Member { .. }))
+                && !self.rooted_at_temporary(source)
+        })
+    }
+
+    /// The copy `copy_node` the check made of field `source`, a consuming
+    /// receiver, as the lowering's `lower_method_receiver` reads it and
+    /// `copy_consuming_receiver` copies it: the field's `lit.ref.load`,
+    /// typed as the place's value, copied when that type is a struct other
+    /// than `SIMD`.
+    fn field_copy(
+        &mut self,
+        ctx: &mut Context,
+        source: &HirExpr,
+        copy_node: &CheckedExpr,
+    ) -> Result<Value, EmitError> {
+        let location = copy_node.location();
+        let place = self.place(source)?;
+        let Some(ty) = place_value_ty(&place, self.ref_bindings.contains(&place.root))
+            .cloned()
+            .or_else(|| copy_node.ty.clone())
+        else {
+            return self.refuse("expr.untyped");
+        };
+        let loaded = self.load_place(ctx, &place, &ty, (&location, place.root))?;
+        self.value_tys.insert(loaded, ty.clone());
+        if !ty.kind().is_non_simd_struct() {
+            return Ok(loaded);
+        }
+        self.copy_read(ctx, loaded, &ty, (&location, None))
+    }
+
+    /// An integer literal `receiver`'s `__mlir_index__()` at `location`,
+    /// as the lowering's `mlir_conversion` builds it, upstream's
+    /// conversion of the literal to the builtin `index`: the literal
+    /// materialized as an `Int`, its storage's `mojito.field_get`, and
+    /// `Int.__mlir_index__`'s `pop.cast_to_builtin` of that storage.
+    fn literal_index(
+        &mut self,
+        ctx: &mut Context,
+        receiver: &HirExpr,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let value = self.value(ctx, receiver)?;
+        let int = self.materialize_at(ctx, value, &Ty::int(), location)?;
+        let Some(storage_ty) = simd_storage(&Ty::int()) else {
+            return self.refuse("method.mlir_conversion");
+        };
+        let storage_handle = import_type(ctx, &storage_ty).map_err(|error| self.failed(&error))?;
+        let storage = self.fresh(location, None);
+        let op = FieldGetOp::new(ctx, int, MLIR_VALUE_FIELD, storage_handle).get_operation();
+        self.define(ctx, op, &[storage]);
+        let field = op.deref(ctx).get_result(0);
+        self.value_tys.insert(field, storage_ty);
+        let index_handle = import_type(ctx, &Ty::index()).map_err(|error| self.failed(&error))?;
+        let dest = self.fresh(location, None);
+        let op = CastToBuiltinOp::new(ctx, vec![field], index_handle).get_operation();
+        self.define(ctx, op, &[dest]);
+        let result = op.deref(ctx).get_result(0);
+        self.value_tys.insert(result, Ty::index());
+        Ok(result)
     }
 
     /// The node receiver `receiver` computes under the uses over it, and
@@ -928,6 +1175,14 @@ impl Emitter<'_> {
     }
 }
 
+/// What a method call calls: a declared method taking its receiver, by
+/// its symbol, or a requirement through a trait bound, by its dispatch
+/// symbol.
+enum MethodCallee {
+    Direct(String),
+    Bound(String),
+}
+
 /// How a method takes its receiver by address: as mutable as
 /// `mutability` and the place allow, and, for a `ref self` the call does
 /// not write through (`lend_immutably`), a mutable reference typed
@@ -987,12 +1242,4 @@ const fn receiver_writes(contract: &CheckedCallContract) -> bool {
         contract.receiver_convention,
         Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Var | ArgConvention::Deinit)
     )
-}
-
-/// The type a receiver of type `ty` is a value of, through any reference.
-fn receiver_ty(ty: &Ty) -> &Ty {
-    match ty.kind() {
-        TyKind::Ref(reference) => &reference.referent,
-        _ => ty,
-    }
 }

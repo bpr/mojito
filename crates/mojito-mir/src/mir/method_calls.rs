@@ -28,8 +28,9 @@
 
 use crate::mir::{
     FuncRef, MirBlock, MirDeclarations, MirFunction, MirInstr, MirWitness, Reg,
-    instruction_regions_mut, passes_receiver, receiver_value_ty,
+    instruction_regions_mut, passes_receiver,
 };
+use mojito_ir::call_contract::calls_bound_callee;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
@@ -64,13 +65,14 @@ pub fn call_witnesses(function: &mut MirFunction, declarations: &MirDeclarations
     function.body = body;
 }
 
-/// The witness a `call.method` through a trait bound calls.
+/// The witness a `call.method` through a trait bound calls, by the rule
+/// the emitter shares ([`mojito_ir::call_contract::method_witness`]).
 ///
 /// It names the receiver's type through any reference, the trait
 /// declaring the requirement its dispatch symbol names among the bound it
 /// was selected through (`refined_bound`) or the receiver type
-/// parameter's own bounds, and that symbol. `None` for any other instruction, a `def(...)` bound's
-/// `__call__` among them.
+/// parameter's own bounds, and that symbol. `None` for any other
+/// instruction, a `def(...)` bound's `__call__` among them.
 #[must_use]
 pub fn method_call_witness(
     function: &MirFunction,
@@ -79,6 +81,7 @@ pub fn method_call_witness(
 ) -> Option<MirWitness> {
     let MirInstr::MethodCall {
         recv,
+        method,
         resolved: Some(dispatch),
         refined_bound,
         ..
@@ -86,23 +89,14 @@ pub fn method_call_witness(
     else {
         return None;
     };
-    if !mojito_symbol::symbol::is_trait_dispatch_symbol(dispatch)
-        || crate::mir::bound_call_contract(instruction, &function.reg_types).is_some()
-    {
-        return None;
-    }
-    let ty = receiver_value_ty(function.reg_types.get(&recv.0)?);
-    let bounds = match (refined_bound.as_deref(), ty.kind()) {
-        (Some(bound), _) => bound.traits.as_slice(),
-        (None, TyKind::Param { bounds, .. }) => bounds.as_slice(),
-        _ => return None,
-    };
-    let (trait_name, _) = declarations.declaring_trait(bounds, dispatch)?;
-    Some(MirWitness {
-        ty: ty.clone(),
-        trait_name,
-        requirement: dispatch.clone(),
-    })
+    mojito_ir::call_contract::method_witness(
+        function.reg_types.get(&recv.0)?,
+        (method, dispatch),
+        refined_bound
+            .as_deref()
+            .map(|bound| bound.traits.as_slice()),
+        declarations,
+    )
 }
 
 /// Rewrite `instruction`, a `call.method` through a trait bound, into the
@@ -163,6 +157,8 @@ pub fn directly_called_method<'d>(
     declarations: &'d MirDeclarations,
 ) -> Option<&'d crate::mir::MirFunctionDeclaration> {
     let MirInstr::MethodCall {
+        recv,
+        method,
         resolved: Some(callee),
         ..
     } = instruction
@@ -170,7 +166,10 @@ pub fn directly_called_method<'d>(
         return None;
     };
     if mojito_symbol::symbol::is_trait_dispatch_symbol(callee)
-        || crate::mir::bound_call_contract(instruction, &function.reg_types).is_some()
+        || function
+            .reg_types
+            .get(&recv.0)
+            .is_some_and(|receiver| calls_bound_callee(receiver, method, callee))
     {
         return None;
     }

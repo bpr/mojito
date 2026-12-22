@@ -22,7 +22,8 @@
 //! expression temporary projected in its storage or bound by a `ref`
 //! declaration; and method calls and operator dunders, their receivers
 //! read, lent, or passed by address, and the loans a view a method returns
-//! carries.
+//! carries; and calls through a trait bound, initializer witnesses, and
+//! membership tests.
 
 use std::path::Path;
 
@@ -2251,8 +2252,8 @@ fn emits_static_method_calls() {
 
 /// Consuming receivers: a `deinit` one transferred out of a name or a
 /// field, memory-only or register-passable, copied, or a temporary; a
-/// `var` one over a call's result or a name; and a `^` lending its place
-/// to a reading method.
+/// `var` one over a call's result, a name, or a field the check copies;
+/// and a `^` lending its place to a reading method.
 const CONSUMING_CALLS: &str = "\
 struct S(Movable):
     def __init__(out self):
@@ -2303,19 +2304,41 @@ def owned_call() -> Int:
 def owned_name(var m: M) -> Int:
     return m^.consume()
 
+@fieldwise_init
+struct C(ImplicitlyCopyable):
+    var value: Int
+
+    def spend(var self) -> Int:
+        return self.value
+
+@fieldwise_init
+struct Purse(Copyable):
+    var held: C
+
+    def total(self, coin: C) -> Int:
+        return coin.spend() + self.held.spend()
+
 def main():
     finish(S())
     _ = take(R(2))
     _ = H().close()
     _ = owned_call()
     _ = owned_name(M(2))
+    _ = Purse(C(1)).total(C(2))
 ";
 
 #[test]
 fn emits_consuming_method_calls() {
     emits_as_lowered(
         CONSUMING_CALLS,
-        &["finish", "take", "H.close", "owned_call", "owned_name"],
+        &[
+            "finish",
+            "take",
+            "H.close",
+            "owned_call",
+            "owned_name",
+            "Purse.total",
+        ],
     );
     emits_as_lowered(
         include_str!("../assets/ok/always_inline_nodebug_destructor.mojo"),
@@ -2392,6 +2415,93 @@ fn emits_call_transfers() {
     );
 }
 
+/// Calls through a trait bound and membership tests: a requirement
+/// called on a bound receiver, and `in` and `not in` over a struct
+/// declaring `__contains__` and over a `List`.
+const BOUND_CALLS: &str = "\
+trait Tr:
+    def m(self) -> Int:
+        ...
+
+struct S(Tr, Copyable):
+    def __init__(out self):
+        pass
+
+    def m(self) -> Int:
+        return 1
+
+def through[T: Tr](t: T) -> Int:
+    return t.m()
+
+@fieldwise_init
+struct Bag(Copyable):
+    var n: Int
+
+    def __contains__(self, x: Int) -> Bool:
+        return x == self.n
+
+def has(b: Bag, x: Int) -> Bool:
+    return x in b
+
+def lacks(b: Bag, x: Int) -> Bool:
+    return x not in b
+
+def in_list(l: List[Int], x: Int) -> Bool:
+    return x in l
+
+def main():
+    _ = through(S())
+    _ = has(Bag(1), 1)
+    _ = lacks(Bag(1), 1)
+    _ = in_list([1, 2], 2)
+";
+
+#[test]
+fn emits_calls_through_bounds() {
+    emits_as_lowered(BOUND_CALLS, &["through"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/destructure_sequence_targets.mojo"),
+        &["pair_sum"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/bound_operator_requirement_call.mojo"),
+        &["add2", "same", "bigger"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/copyable_iterator_reference_aggregate.mojo"),
+        &["take"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_copied_consuming_receiver.mojo"),
+        &["Purse.total"],
+    );
+}
+
+#[test]
+fn emits_initializer_witnesses() {
+    emits_as_lowered(
+        include_str!("../assets/ok/always_inline_nodebug_type_construction.mojo"),
+        &["make", "dup", "Box.__init__"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/type_param_copy_construction.mojo"),
+        &["dup"],
+    );
+}
+
+#[test]
+fn emits_literal_index_conversions() {
+    emits_as_lowered(
+        include_str!("../assets/ok/int_literal_index_constructor.mojo"),
+        &["Len.__init__$ov$IntLiteral"],
+    );
+}
+
+#[test]
+fn emits_membership_tests() {
+    emits_as_lowered(BOUND_CALLS, &["has", "lacks", "in_list"]);
+}
+
 #[test]
 fn emits_materialized_and_rebound_receivers() {
     emits_as_lowered(
@@ -2440,13 +2550,11 @@ fn refuses_what_it_does_not_build() {
         "truthy.bool_call",
     );
     refuses(
-        "trait Tr:\n    def m(self) -> Int:\n        ...\n\n\
-         struct S(Tr, Copyable):\n    def __init__(out self):\n        pass\n\n\
-         \x20   def m(self) -> Int:\n        return 1\n\n\
-         def through[T: Tr](t: T) -> Int:\n    return t.m()\n\n\
-         def main():\n    _ = through(S())\n",
-        "through",
-        "method.witness",
+        "@fieldwise_init\nstruct P(Writable):\n    var v: Int\n\n\
+         \x20   def write_to(self, mut w: Some[Writer]):\n        w.write(\"p\")\n\n\
+         def main():\n    print(P(1))\n",
+        "P.write_to$ov$Some$u5B$Writer$u5D$$Writer",
+        "call.variadic",
     );
     refuses(CALLABLES, "call_value", "call.indirect");
     refuses(
@@ -2536,12 +2644,7 @@ fn refuses_places_and_call_bound_statements() {
     refuses(
         include_str!("../assets/ok/getattr_param_member.mojo"),
         "via",
-        "expr.implicit.Copy",
-    );
-    refuses(
-        include_str!("../assets/ok/destructure_sequence_targets.mojo"),
-        "pair_sum",
-        "method.witness",
+        "method.parameterized",
     );
     refuses(
         include_str!("../assets/ok/match_sequence_fixed_length.mojo"),

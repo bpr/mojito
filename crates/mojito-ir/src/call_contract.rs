@@ -273,6 +273,48 @@ pub fn callable_bound_requirement<'t>(receiver: &'t Ty, target: &str) -> Option<
     }
 }
 
+/// Whether a call of `method`, resolved to `target`, on a receiver of
+/// type `receiver` calls a `def(...)` bound's `__call__` requirement,
+/// which its bound's signature binds rather than a trait's witness.
+pub fn calls_bound_callee(receiver: &Ty, method: &str, target: &str) -> bool {
+    method == "__call__" && callable_bound_requirement(receiver, target).is_some()
+}
+
+/// The witness a method call through a trait bound calls.
+///
+/// The call is of `method`, resolved to the requirement dispatch symbol
+/// `dispatch`, on a receiver of type `receiver`, as upstream's call
+/// through a bound is a `kgen.call_param` of `#kgen.get_witness`. It names the receiver's type through any reference, the trait
+/// declaring the requirement among the bound the call was selected
+/// through (`refined_bound`, upstream's downcast receiver) or the receiver
+/// type parameter's own bounds, and the dispatch symbol. `None` for a
+/// target that is no dispatch symbol, a `def(...)` bound's `__call__`
+/// ([`calls_bound_callee`]), and a requirement no bound declares.
+pub fn method_witness(
+    receiver: &Ty,
+    (method, dispatch): (&str, &str),
+    refined_bound: Option<&[String]>,
+    declarations: &Declarations,
+) -> Option<MirWitness> {
+    if !mojito_symbol::symbol::is_trait_dispatch_symbol(dispatch)
+        || calls_bound_callee(receiver, method, dispatch)
+    {
+        return None;
+    }
+    let ty = receiver_value_ty(receiver);
+    let bounds = match (refined_bound, ty.kind()) {
+        (Some(bound), _) => bound,
+        (None, TyKind::Param { bounds, .. }) => bounds.as_slice(),
+        _ => return None,
+    };
+    let (trait_name, _) = declarations.declaring_trait(bounds, dispatch)?;
+    Some(MirWitness {
+        ty: ty.clone(),
+        trait_name,
+        requirement: mojito_types::symbol_ref::SymbolRef::new(dispatch),
+    })
+}
+
 fn peel_refs(ty: &Ty) -> &Ty {
     match ty.kind() {
         TyKind::Ref(reference) => peel_refs(&reference.referent),
@@ -313,5 +355,84 @@ mod tests {
             &declarations
         ));
         assert!(owned_register(&struct_ty, &declarations));
+    }
+
+    fn param(bounds: &[&str], callable_bound: Option<Ty>) -> Ty {
+        Ty::new(TyKind::Param {
+            binder: mojito_types::param_expr::ParamRef::unbound("T"),
+            bounds: bounds.iter().map(ToString::to_string).collect(),
+            callable_bound,
+            trait_param: None,
+        })
+    }
+
+    fn copy_dispatch() -> String {
+        mojito_symbol::symbol::method_symbol(
+            mojito_symbol::symbol::TRAIT_DISPATCH,
+            "copy",
+            &mojito_symbol::symbol::SignatureKey::from_tys([]),
+        )
+    }
+
+    #[test]
+    fn a_call_through_a_bound_calls_its_declaring_traits_witness() {
+        let declarations = Declarations::default();
+        let dispatch = copy_dispatch();
+        let refined = vec!["ImplicitlyCopyable".to_string()];
+        let concrete = Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()));
+        let witness = method_witness(
+            &concrete,
+            ("copy", &dispatch),
+            Some(&refined),
+            &declarations,
+        )
+        .expect("the refined bound's parent declares `copy`");
+        assert_eq!(witness.trait_name, "Copyable");
+        assert_eq!(witness.ty, concrete);
+        let own = method_witness(
+            &param(&["Copyable"], None),
+            ("copy", &dispatch),
+            None,
+            &declarations,
+        )
+        .expect("the parameter's own bound declares `copy`");
+        assert_eq!(own.trait_name, "Copyable");
+        assert_eq!(own.requirement.as_str(), dispatch);
+        assert!(
+            method_witness(&concrete, ("copy", &dispatch), None, &declarations).is_none(),
+            "a concrete receiver selected through no bound has no witness"
+        );
+    }
+
+    #[test]
+    fn a_direct_target_and_a_callable_bounds_call_have_no_witness() {
+        let declarations = Declarations::default();
+        let receiver = param(&["Copyable"], None);
+        assert!(method_witness(&receiver, ("copy", "S.copy"), None, &declarations).is_none());
+        let signature = Ty::new(TyKind::Func(Box::new(FuncTy {
+            environment: mojito_types::origin::CallableEnvironment::Thin,
+            params: Vec::new(),
+            names: Vec::new(),
+            ret: Ty::none(),
+            required: Vec::new(),
+            variadic: None,
+            kw_variadic: None,
+            positional_only: None,
+            keyword_only: None,
+            raises: false,
+            error: None,
+            conventions: Vec::new(),
+            ref_params: Vec::new(),
+            ref_return: None,
+            transfers: mojito_types::types::TransferSet::default(),
+        })));
+        let callable = param(&[], Some(signature));
+        let call = mojito_symbol::symbol::method_symbol(
+            mojito_symbol::symbol::TRAIT_DISPATCH,
+            "__call__",
+            &mojito_symbol::symbol::SignatureKey::from_tys([]),
+        );
+        assert!(calls_bound_callee(&callable, "__call__", &call));
+        assert!(method_witness(&callable, ("__call__", &call), None, &declarations).is_none());
     }
 }

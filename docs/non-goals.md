@@ -674,3 +674,25 @@ its iterator's `__next__` as it would a struct's
   `while True` around `it.__next__()` in a `try` whose `except` leaves the
   loop (`tests/dialect_passes/inline-parametric/bound_iteration_own_origin.mojo`).
 - Reopen when a fixture or library body iterates such a bound.
+
+### A membership test over a parameter bounded by `__contains__` is rejected
+
+`x in t` over `t: T` with `T: Holds`, a trait declaring `__contains__`, is
+rejected with "operator 'in' is not defined for Int and T". The pin
+accepts it, calling the bound's `__contains__` as it would a struct's.
+
+- No corpus fixture or bundled library function spells one (2026-12-21):
+  a membership test's container is a concrete struct.
+- Spelling that runs: call the requirement, `t.__contains__(x)`, which the
+  check resolves through the bound.
+- Reopen when a fixture or library body tests membership in such a bound.
+
+### `f.__call__(x)` on a `def(...)` bound is rejected
+
+`f.__call__(x)` over `f: F` with `F: def(Int) -> Int` is rejected with
+"type 'F' has no method '__call__'". The pin accepts it, calling the
+bound's one requirement as `f(x)` does.
+
+- No corpus fixture or bundled library function spells one (2026-12-21).
+- Spelling that runs: `f(x)`.
+- Reopen when a fixture or library body spells the requirement's name.

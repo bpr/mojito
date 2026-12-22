@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3421**.
+Next free ID: **R3422**.
 
 ## Ordered Work
 
@@ -1288,37 +1288,15 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Probe: `refuses_what_it_does_not_build`'s `parameterized`
     (`s.get[1]()`), `always_inline_nodebug_struct_calls`'s `generic`,
     and `dtype_float_queries`'s `mantissa_of`.
+  - Probe: `refuses_places_and_call_bound_statements`' `via`
+    (`getattr_param_member`), a parameterized call through a bound
+    under a copy the emitter folds. Its instance path goes through
+    `member_call`, the one place a callee kind is picked, so it builds
+    the witness call too.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R3412 Calls through a trait bound, unresolved method calls, and
-  initializer witnesses are not emitted**
-
-  The emitter refuses a method the check reaches through a bound, a
-  dispatch symbol no bound declares, and a construction through a
-  witness.
-  - Build `kgen.call_param` over `#kgen.get_witness`
-    (`method_call_witness`, with `witness_signature`) and the
-    `mojito.call_method` gap (a dispatch symbol no bound declares,
-    `bound_call_contract`'s `def(...)` `__call__`, or an unresolved call),
-    each with `refined_bound`, its result adapter, and `recv_writes`.
-  - Also `call.witness` (`initializer_witness_call`),
-    `operator.contains` (`contains_call`), `index_of`, the
-    `__mlir_index__` of `method.mlir_conversion`, and the direct result
-    adapter (`as_call`'s `read_reference_result`, its copy's constructor
-    named at the build as `name_constructors` names it).
-  - Labels: `method.witness` (452), `call.witness` (53),
-    `method.mlir_conversion` (2), `method.dispatch`, and
-    `method.result_adapter`.
-  - Probe: `through`'s `t.m()` in `tests/emit_test.rs`,
-    `copyable_iterator_reference_aggregate`'s `take`,
-    `destructure_sequence_targets`' `pair_sum`,
-    `bound_operator_requirement_call`'s `add2`, and
-    `getattr_param_member`'s `via` (with the `Copy` fold over a call).
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3411.
-  - Model: Fable, Planned.
 
 - [ ] **R3413 Calls of a function value are not emitted**
 
@@ -1332,6 +1310,15 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Labels: `call.indirect` (135), `expr.Invoke` (4), `eval.Invoke`
     (2). A method called at explicit parameters is R3418's
     `method.parameterized`.
+  - A `def(...)` bound's `__call__` reached by `f(x)` stays a
+    `call.method` in the lowering (73 bodies): build it as the
+    `mojito.call_method` gap, a `CallMethodOp` with its `MethodCallAttr`,
+    as the import does, where `bound_call_from_indirect` builds it.
+    - `produced_in_place` (`crates/mojito-emit/src/calls.rs`) counts it,
+      as the lowering's counts a `MethodCall`.
+    - The emitter's `witness_target` (`methods.rs`) refuses a bound call
+      with no witness as `method.dispatch`; no method call reaches it, as
+      the check rejects `f.__call__(x)` (`docs/non-goals.md`).
   - Probe: `tests/emit_test.rs`'s `CALLABLES` `call_value`,
     `initializer_value`'s `run`, and `bound_call_storage_receiver_address`'s
     `twice`.
@@ -1348,6 +1335,10 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     its late registers numbered after the adapters'), each on the method
     call's receiver (`methods.rs`).
   - Label: `access.accessor_call` (70).
+  - The index of a `Pointer` or variadic-pack subscript is the
+    lowering's `index_of` (`lower_expr/entry.rs`) and `int_from_index`,
+    the only places the check records `IndexOf`
+    (`checker/indexing.rs`); build them with the subscript.
   - Probe: the `s[1]` refusal in `tests/emit_test.rs`,
     `match_sequence_fixed_length`'s `main` and `pair_sum`, and the `main`s
     of `match_sequence_custom_sized`, `match_sequence_as_register_element`,
@@ -3486,6 +3477,27 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3421 A `Pointer` subscript at a struct `Indexer` fails MIR
+  verification**
+
+  `p[o]` over `p: Pointer[Int, MutUntrackedOrigin]` and `o` a struct
+  conforming to `Indexer`, or a type parameter bound by it, stops with
+  an internal "invalid checked program" error. The pin prints `6 7` for
+  both probes, with a deprecation warning asking for `unsafe_offset=`.
+  - Probe: a memory-only `Offset` (`target/probes/r3412/indexof_mem.mojo`)
+    fails with "receiver of 'Offset.__mlir_index__' is received by
+    address but passes a Offset value", and the same for the generic
+    `I`.
+  - Probe: a `RegisterPassable` `Offset`
+    (`target/probes/r3412/indexof_rp.mojo`) fails with "pointer
+    conversion from ref[ImmUntrackedOrigin] Int to
+    `!kgen.pointer<Offset>` changes the element type" in the concrete
+    `at`.
+  - Lever: the lowering's `index_of` (`lower_expr/entry.rs`) passes the
+    index's value as `__mlir_index__`'s receiver, ignoring
+    `receiver_by_address`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 - [ ] **R2947 A bare `raise` in an `except` clause does not parse**
 
   The pin re-raises the error the enclosing handler caught
