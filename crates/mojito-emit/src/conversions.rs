@@ -46,7 +46,7 @@ use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::slots::{MATERIALIZED_SLOT, VIEW_SLOT};
-use mojito_ir::{MirLoan, MirPlace, UseMode};
+use mojito_ir::{MirLoan, MirPlace, UseMode, place_holds_reference};
 use mojito_symbol::symbol::single_nominal_string_ctor;
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::Mutability;
@@ -55,6 +55,7 @@ use mojito_types::types::{Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
+use crate::places::read_origin;
 
 /// Whether the body defines `value`, typed `ty`, fresh, as the lowering's
 /// `owned_temporary` decides: a call's result, a copy, a constant, a
@@ -120,9 +121,13 @@ impl Emitter<'_> {
         if let ConversionSource::Borrow { mutable } = conversion.source {
             return self.view_conversion(ctx, conversion, (source, &location), mutable);
         }
-        let (mut argument, unheld) = match conversion.source {
-            ConversionSource::Read => self.read_source(ctx, source)?,
-            _ => (self.value(ctx, source)?, false),
+        let (mut argument, unheld, addressed) = match conversion.source {
+            ConversionSource::Read => match self.read_source(ctx, source)? {
+                ReadSource::Reference(reference) => (reference, false, None),
+                ReadSource::Unheld(value) => (value, true, None),
+                ReadSource::Addressed(read, place) => (read, false, Some(place)),
+            },
+            _ => (self.value(ctx, source)?, false, None),
         };
         if let Some(parameter) = &conversion.source_literal {
             argument = self.materialize(ctx, argument, parameter, &location)?;
@@ -137,6 +142,10 @@ impl Emitter<'_> {
         )?;
         let dest = self.fresh(&location, None);
         let edge = self.raise_edge(ctx, conversion.raises.as_ref(), &location)?;
+        if let Some(place) = addressed {
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            argument = self.place_reference(ctx, &place, &handle_ty, (&location, place.root))?;
+        }
         if unheld {
             let ty = self
                 .value_tys
@@ -408,33 +417,36 @@ impl Emitter<'_> {
 
     /// The source of a conversion whose constructor reads it by address
     /// ([`ConversionSource::Read`]), passed as its immutable reference, as
-    /// the lowering's `read_conversion_source` passes it: a named place's,
-    /// read where it lies; a temporary's call-result slot's when its
-    /// producer returns it through memory; else the value itself, and
-    /// whether no storage holds it, which `apply_conversion` then binds to
-    /// a hidden slot ([`Self::materialize_in_slot`]) once the constructor's
-    /// result is numbered.
+    /// the lowering's `read_conversion_source` and `address_operand` pass
+    /// it ([`ReadSource`]): a named place's, read where it lies, through
+    /// the `ref` binding that reaches it; the reference a `ref` binding's
+    /// slot holds ([`Emitter::stored_handle_operand`]); a whole reference
+    /// parameter's after its referent's read; a temporary's call-result
+    /// slot's when its producer returns it through memory; else the value
+    /// itself.
     fn read_source(
         &mut self,
         ctx: &mut Context,
         source: &HirExpr,
-    ) -> Result<(Value, bool), EmitError> {
+    ) -> Result<ReadSource, EmitError> {
         let Some(node) = self.tables.expression(self.handled(source).node) else {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
         if self.names_place(source) {
             let place = self.place(source)?;
-            if place.through.is_some()
-                || self.aliases.contains_key(&place.root)
-                || self.runtime_aliases.contains(&place.root)
-            {
-                return self.refuse("conversion.read_alias");
+            if place_holds_reference(&place, self.ref_bindings.contains(&place.root)) {
+                let reference = self.stored_handle_operand(ctx, &place, &location)?;
+                return Ok(ReadSource::Reference(reference));
+            }
+            if self.whole_reference_parameter(&place) {
+                let read = self.value(ctx, self.handled(source))?;
+                return Ok(ReadSource::Addressed(read, place));
             }
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
             let reference =
-                self.place_reference(ctx, &place, &handle_ty, (&location, place.root))?;
-            return Ok((reference, false));
+                self.place_reference(ctx, &place, &handle_ty, (&location, read_origin(&place)))?;
+            return Ok(ReadSource::Reference(reference));
         }
         let value = self.value(ctx, source)?;
         if let Some(slot) = self.result_storage(ctx, source, value)? {
@@ -442,9 +454,9 @@ impl Emitter<'_> {
             let place = MirPlace::root(slot, ty);
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
             let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
-            return Ok((reference, false));
+            return Ok(ReadSource::Reference(reference));
         }
-        Ok((value, true))
+        Ok(ReadSource::Unheld(value))
     }
 
     /// The view conversion `conversion` of `source`, at `location`, whose
@@ -452,8 +464,10 @@ impl Emitter<'_> {
     /// source designates, as the lowering's `borrowed_conversion_source`
     /// and `apply_conversion` build it: the place's mutable reference,
     /// narrowed to the place's own mutability, numbered where the source is
-    /// read, or, through a reference parameter, after the referent's read
-    /// and the call's result; the constructor's call, its result
+    /// read, through the `ref` binding that reaches it; the reference a
+    /// `ref` binding's slot holds ([`Emitter::stored_handle_operand`]); or,
+    /// for a whole reference parameter, after the referent's read and the
+    /// call's result; the constructor's call, its result
     /// originating in the place's root; then the result held in a hidden
     /// slot (`$conv_view_r<N>`, or its call-result slot when the
     /// constructor returns it through memory) carrying the borrow's loan,
@@ -472,16 +486,15 @@ impl Emitter<'_> {
             return self.refuse("conversion.borrow_source");
         }
         let place = self.place(source)?;
-        if place.through.is_some() || self.aliases.contains_key(&place.root) {
-            return self.refuse("conversion.borrow_alias");
-        }
         let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
-        let at_read = if self.runtime_aliases.contains(&place.root) && place.is_whole_root() {
+        let at_read = if place_holds_reference(&place, self.ref_bindings.contains(&place.root)) {
+            Some(self.stored_handle_operand(ctx, &place, location)?)
+        } else if self.whole_reference_parameter(&place) {
             let read = self.handled(source);
             self.value(ctx, read)?;
             None
         } else {
-            Some(self.place_reference(ctx, &place, &handle_ty, (location, place.root))?)
+            Some(self.place_reference(ctx, &place, &handle_ty, (location, read_origin(&place)))?)
         };
         let callee = self.callee_symbol(
             ctx,
@@ -706,4 +719,19 @@ const fn fresh_temporary(node: &CheckedExpr) -> bool {
                 ..
             }
     )
+}
+
+/// How [`Emitter::read_source`] passes a conversion's by-address source.
+enum ReadSource {
+    /// The reference the constructor takes, built where the source is
+    /// read.
+    Reference(Value),
+    /// The source's value, which no storage holds, bound to a hidden slot
+    /// once the constructor's result is numbered.
+    Unheld(Value),
+    /// The read of a whole reference parameter's referent, and the
+    /// parameter's place, whose fresh reference follows the constructor's
+    /// result, as the lowering's `place_address` follows a read that is
+    /// not the place's own load.
+    Addressed(Value, MirPlace),
 }

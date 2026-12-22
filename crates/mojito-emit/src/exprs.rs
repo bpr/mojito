@@ -44,6 +44,7 @@ use mojito_dialect::kgen::constant::{
 };
 use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
+use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
@@ -272,6 +273,35 @@ impl<'a> Emitter<'a> {
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, handle_ty.clone());
         Ok(value)
+    }
+
+    /// The register a read of the referent of `slot`, a reference
+    /// parameter typed `slot_ty` or a `ref` binding holding a reference
+    /// typed `slot_ty`, numbers at `location`, and the handle the read goes
+    /// through, built after it, as the lowering's `read_slot` numbers
+    /// them: the `ref.make` of the slot reached through itself.
+    pub fn slot_handle(
+        &mut self,
+        ctx: &mut Context,
+        slot: VarId,
+        slot_ty: &Ty,
+        location: &SourceSpan,
+    ) -> Result<((u32, RegSpan), Value), EmitError> {
+        let read = self.fresh(location, Some(slot));
+        // The handle is typed as a reference to the slot's storage, a
+        // pointer parameter's pointer, before the place is marked as
+        // reached through the slot.
+        let mut place = MirPlace::root(slot, Some(slot_ty.clone()));
+        let Some(handle_ty) = mir_place_handle_ty(
+            &place,
+            self.ref_bindings.contains(&slot),
+            Some(Mutability::Immutable),
+        ) else {
+            return self.refuse("expr.reference_name");
+        };
+        place.through = Some(slot);
+        let handle = self.place_reference(ctx, &place, &handle_ty, (location, slot))?;
+        Ok((read, handle))
     }
 
     /// The local slot name node `node` reads, as the lowering's
@@ -1067,20 +1097,7 @@ impl<'a> Emitter<'a> {
         (slot_ty, uses): (&Ty, Uses),
     ) -> Result<Value, EmitError> {
         let location = node.location();
-        let read = self.fresh(&location, Some(slot));
-        // The handle is typed as a reference to the slot's storage, a
-        // pointer parameter's pointer, before the place is marked as
-        // reached through the slot.
-        let mut place = MirPlace::root(slot, Some(slot_ty.clone()));
-        let Some(handle_ty) = mir_place_handle_ty(
-            &place,
-            self.ref_bindings.contains(&slot),
-            Some(Mutability::Immutable),
-        ) else {
-            return self.refuse("expr.reference_name");
-        };
-        place.through = Some(slot);
-        let handle = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
+        let (read, handle) = self.slot_handle(ctx, slot, slot_ty, &location)?;
         let read_ty = node.ty.clone().unwrap_or_else(|| match slot_ty.kind() {
             TyKind::Ref(reference) => reference.referent.clone(),
             _ => slot_ty.clone(),

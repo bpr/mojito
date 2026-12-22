@@ -1260,35 +1260,6 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3408 A place a reference reaches is not passed by address or
-  retained**
-
-  The emitter (`crates/mojito-emit`) refuses a call operand whose place a
-  `ref` binding, a `mut` or `ref` parameter, or a sequence pattern's
-  `$seq` binding reaches, where a `read` parameter takes its address or a
-  `mut` or `ref` parameter retains it.
-  - Slice W4.6b′ of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `address_lowered_operand`'s stored-handle and
-    rewritten-read arms (`place_holds_reference`, `forward_stored_handle`,
-    `stored_handle`, `address_definition`) in
-    `crates/mojito-mir/src/mir/calls.rs`, as upstream passes the
-    `!lit.ref` the binding holds, or a projection of it.
-  - A whole `ref` parameter passed on is built already
-    (`Emitter::retained_operand`).
-  - Probe: `View(source, 0)` after `ref source = self.items`, and
-    `rebind[Tracked](self.v) = …` in a `mut self` method
-    (`rebind_assignment`'s `Box.reset`, `put_field`, and
-    `put_through_ref`), refused as `arg.retained_alias` (25 corpus bodies
-    in the R3405 census).
-  - Probe: `len(held)` after `ref held = self.items`, a sequence pattern's
-    `$seq` binding (`destructure_sequence_targets`' `pair_sum`), and a
-    `mut` parameter (`origin_of_argument_mut_slot`'s `viewl`), refused as
-    `arg.read_alias` (13).
-  - Done when the probes' ops export to the lowering's text
-    (`tests/emit_test.rs`).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R3409 A member of a call's owned result, and a `ref` binding of a
   temporary, are not emitted**
 
@@ -1352,6 +1323,12 @@ ops. The `waist` track's intro holds the stage's rules.
     `__getitem__` returning a value; `index_expr` and `multi_index_expr`
     with a call contract, `type_keyed_accessor_read`), refused as
     `access.accessor_call` (30 bodies in the R3280 census).
+  - Probe: the element reads of a sequence pattern's `$seq` binding,
+    whose operand R3408 builds: `destructure_sequence_targets`' and
+    `match_sequence_fixed_length`'s `pair_sum` (`expr.MethodCall`,
+    `access.accessor_call`) and the `main`s of the four
+    `match_sequence_*` fixtures (`access.accessor_call`); and
+    `copyable_iterator_reference_aggregate`'s `main` (`call.variadic`).
   - Probe: a call of a function value (`var f = P.st; f(True)`), a
     `call.indirect` through `__trait_dispatch.__call__`, refused as
     `call.indirect`; and `variant_init_with`'s factory call through a bound
@@ -1544,6 +1521,12 @@ ops. The `waist` track's intro holds the stage's rules.
     whose emitter declares as upstream's does, once no MIR lowering reads
     it; `CompiledProgram::declarations` then holds the declared value
     itself rather than MIR's.
+  - Drop the dead reads the emitter builds only to match the lowering's
+    text, which upstream emits none of: a whole reference parameter's
+    referent read before its fresh `ref.make` (`place_read`'s
+    `addressed_read`, `read_source`, `view_conversion`), and the read
+    and unread handle before a stored handle's `ref.make`
+    (`Emitter::stored_handle_operand`).
   - Done when the compiler builds no MIR and no import of any kind remains.
   - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3401, R3402,
     R3403.

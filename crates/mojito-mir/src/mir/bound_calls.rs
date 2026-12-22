@@ -266,17 +266,15 @@ fn upgrade_bound_receivers_in(
             continue;
         };
         let binds_root = function.binds_reference(place.root);
-        let stored =
-            super::call_addresses::stored_handle(&place, binds_root, Mutability::Immutable);
-        let (place, handle) =
-            if let Some(super::call_addresses::StoredHandle { place, handle }) = stored {
-                (place, handle)
-            } else {
-                let handle =
-                    super::mir_place_handle_ty(&place, binds_root, Some(Mutability::Immutable))
-                        .unwrap_or_else(Ty::error);
-                (place, handle)
-            };
+        let stored = mojito_ir::stored_handle(&place, binds_root, Mutability::Immutable);
+        let (place, handle) = if let Some(mojito_ir::StoredHandle { place, handle }) = stored {
+            (place, handle)
+        } else {
+            let handle =
+                super::mir_place_handle_ty(&place, binds_root, Some(Mutability::Immutable))
+                    .unwrap_or_else(Ty::error);
+            (place, handle)
+        };
         let defined = block.instrs[..index]
             .iter()
             .rposition(|instruction| match &**instruction {

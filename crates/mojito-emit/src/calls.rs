@@ -60,7 +60,7 @@ use mojito_dialect::mojito::call::{
     CallAttr, OptionalParam, PayloadParamArg, import_spread, optional_name,
 };
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
-use mojito_dialect::mojito::slot::{PayloadUseMode, VarStoreAttr, VarUseAttr};
+use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
 use mojito_dialect::pop::call::ExternalCallOp;
 use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_hir::hir::{HirExpr, VarId};
@@ -68,7 +68,10 @@ use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::borrowed_ref_arguments;
 use mojito_ir::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
-use mojito_ir::{Const, MirPlace, UseMode, mir_place_handle_ty};
+use mojito_ir::{
+    Const, MirPlace, StoredHandle, UseMode, mir_place_handle_ty, place_holds_reference,
+    place_value_ty, stored_handle,
+};
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_passable_leaf};
@@ -76,6 +79,7 @@ use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_pass
 use crate::conversions::owned_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
+use crate::places::read_origin;
 
 /// The reads and forwards a call's setup holds until its last operand is
 /// evaluated, as upstream's call emission reads every `read` place and
@@ -597,6 +601,50 @@ impl Emitter<'_> {
             && node.op.result() == Some(ResultConvention::Slot)
     }
 
+    /// The reference `ref` binding `place`'s slot holds, passed to a
+    /// `read` parameter at `location`, as the lowering's
+    /// `forward_stored_handle` forwards the binding's read: the read
+    /// numbered and the handle it would go through built, left unread
+    /// ([`Emitter::slot_handle`]), then the stored handle's
+    /// `ref.make` ([`mojito_ir::stored_handle`]) in the read's stead.
+    pub fn stored_handle_operand(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let (
+            Some(slot_ty),
+            Some(StoredHandle {
+                place: handle_place,
+                handle,
+            }),
+        ) = (
+            place.ty.clone(),
+            stored_handle(place, true, Mutability::Immutable),
+        )
+        else {
+            return self.refuse("arg.untyped_place");
+        };
+        let (read, _) = self.slot_handle(ctx, place.root, &slot_ty, location)?;
+        let (root, attr, steps) = self.place_operand(ctx, &handle_place)?;
+        let ty = import_type(ctx, &handle).map_err(|error| self.failed(&error))?;
+        let op = RefMakeOp::new(ctx, root, attr, ty).get_operation();
+        self.define_after_steps(ctx, steps, op, &[read]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, handle);
+        Ok(value)
+    }
+
+    /// Whether `place` is the whole of one of the frame's reference
+    /// parameters, reached through nothing.
+    pub fn whole_reference_parameter(&self, place: &MirPlace) -> bool {
+        (place.root as usize) < self.cfg.n_params
+            && place.is_whole_root()
+            && place.through.is_none()
+            && self.runtime_aliases.contains(&place.root)
+    }
+
     /// The scalar zero a nullary construction of a built-in scalar `name`,
     /// node `node`, is, as the lowering's `default_scalar_construction`
     /// builds it: `UInt`'s the literal `0` materialized: `None` for any
@@ -636,8 +684,11 @@ impl Emitter<'_> {
     /// `__copyinit__` of the value read through the reference, which is
     /// numbered after the body, or, when the struct declares a copy
     /// initializer of its own, the `kgen.call` of it over the source; a
-    /// `Pointer`'s copy is its source retyped. A source no simple place
-    /// holds is refused.
+    /// `Pointer`'s copy is its source retyped. A place a reference reaches
+    /// is read or addressed fresh, as `copy_construction_keywords` builds
+    /// it, originating in the place's root, and a `ref` binding's slot
+    /// passes the reference it holds ([`mojito_ir::stored_handle`]). A
+    /// source no simple place holds is refused.
     fn copy_construction(
         &mut self,
         ctx: &mut Context,
@@ -658,22 +709,27 @@ impl Emitter<'_> {
             return self.refuse("call.copy_source");
         }
         let place = self.place(source)?;
-        if place.through.is_some()
-            || self.aliases.contains_key(&place.root)
-            || self.runtime_aliases.contains(&place.root)
-        {
-            return self.refuse("call.copy_alias");
-        }
         let by_address = matches!(
             binding(node, CheckedCallArgumentSource::Keyword(0)),
             Some(Binding::Read { by_address: true })
         );
         let location = value_node.location();
-        let Some(place_ty) = place.ty.clone().or_else(|| value_node.ty.clone()) else {
+        let binds_root = self.ref_bindings.contains(&place.root);
+        let Some(place_ty) = place_value_ty(&place, binds_root)
+            .cloned()
+            .or_else(|| value_node.ty.clone())
+        else {
             return self.refuse("expr.untyped");
         };
         let read = if by_address {
-            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            let (place, handle_ty) = if let Some(StoredHandle { place, handle }) =
+                stored_handle(&place, binds_root, Mutability::Immutable)
+            {
+                (place, handle)
+            } else {
+                let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+                (place.clone(), handle_ty)
+            };
             self.place_reference(ctx, &place, &handle_ty, (&location, place.root))?
         } else {
             let value = self.load_place(ctx, &place, &place_ty, (&location, place.root))?;
@@ -962,7 +1018,7 @@ impl Emitter<'_> {
                 let value = self.value(ctx, operand)?;
                 setup.defer(self, ctx, before, true);
                 if matches!(binding, Some(Binding::Read { by_address: true })) {
-                    return self.refuse("arg.read_alias");
+                    return self.refuse("arg.setup_by_address");
                 }
                 Ok(value)
             }
@@ -971,11 +1027,13 @@ impl Emitter<'_> {
     }
 
     /// The operand a `mut` or `ref` argument `operand`, the caller place
-    /// the check retains, passes, as the lowering's retained arm builds it:
-    /// its place's mutable reference, a whole reference parameter's after
-    /// its referent's read, and one below a call's reference result
-    /// reached through the result's hidden slot ([`Emitter::lvalue`]). A
-    /// place another reference reaches is refused.
+    /// the check retains, passes, as the lowering's `address_operand`
+    /// passes a retained place: the reference a `ref` binding's slot holds
+    /// ([`mojito_ir::stored_handle`]); a whole reference parameter's
+    /// mutable reference after its referent's read; one below a call's
+    /// reference result reached through the result's hidden slot
+    /// ([`Emitter::lvalue`]); else the place's mutable reference, where
+    /// its read would lie ([`read_origin`]).
     fn retained_operand(
         &mut self,
         ctx: &mut Context,
@@ -988,28 +1046,57 @@ impl Emitter<'_> {
             return self.place_reference(ctx, &place, &handle_ty, (location, place.root));
         }
         let place = self.place(operand)?;
-        if self.whole_reference_parameter(&place) {
-            if let Some(name) = operand.children.first() {
-                self.value(ctx, name)?;
-            }
-        } else if place.through.is_some()
-            || self.aliases.contains_key(&place.root)
-            || self.runtime_aliases.contains(&place.root)
-            || (place.root as usize) < self.cfg.n_params
+        let binds_root = self.ref_bindings.contains(&place.root);
+        if let Some(StoredHandle {
+            place: handle_place,
+            handle,
+        }) = stored_handle(&place, binds_root, Mutability::Mutable)
         {
-            return self.refuse("arg.retained_alias");
+            return self.place_reference(ctx, &handle_place, &handle, (location, place.root));
+        }
+        if self.whole_reference_parameter(&place)
+            && let Some(name) = operand.children.first()
+        {
+            self.value(ctx, name)?;
         }
         let handle_ty = self.place_handle_ty(&place, Mutability::Mutable)?;
-        self.place_reference(ctx, &place, &handle_ty, (location, place.root))
+        self.place_reference(ctx, &place, &handle_ty, (location, read_origin(&place)))
     }
 
-    /// Whether `place` is the whole of one of the frame's reference
-    /// parameters, reached through nothing.
-    fn whole_reference_parameter(&self, place: &MirPlace) -> bool {
-        (place.root as usize) < self.cfg.n_params
-            && place.is_whole_root()
-            && place.through.is_none()
-            && self.runtime_aliases.contains(&place.root)
+    /// The immutable reference a `read` parameter takes of `place`, which
+    /// operand `read` designates at `location`, as the lowering's
+    /// `address_operand` passes the place's read as its address: the
+    /// reference a `ref` binding's slot holds
+    /// ([`Self::stored_handle_operand`]); a whole reference parameter's
+    /// fresh reference after its referent's read, as `place_address`
+    /// follows a read that is not the place's own load; else the place's
+    /// reference where its read lies, which `address_definition` makes of
+    /// the read ([`read_origin`]).
+    fn addressed_read(
+        &mut self,
+        ctx: &mut Context,
+        read: &HirExpr,
+        place: &MirPlace,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        if place_holds_reference(place, self.ref_bindings.contains(&place.root)) {
+            return self.stored_handle_operand(ctx, place, location);
+        }
+        let handle_ty = self.place_handle_ty(place, Mutability::Immutable)?;
+        if self.whole_reference_parameter(place) {
+            self.value(ctx, read)?;
+            return self.place_reference(ctx, place, &handle_ty, (location, place.root));
+        }
+        self.place_reference(ctx, place, &handle_ty, (location, read_origin(place)))
+    }
+
+    /// Whether a reference reaches `place`: a `ref` binding it is reached
+    /// through, or a root that is a `ref` binding or a reference
+    /// parameter.
+    fn reference_reaches(&self, place: &MirPlace) -> bool {
+        place.through.is_some()
+            || self.aliases.contains_key(&place.root)
+            || self.runtime_aliases.contains(&place.root)
     }
 
     /// The `read` of the place `read` designates, operand `operand` read
@@ -1017,11 +1104,13 @@ impl Emitter<'_> {
     /// `setup_read` read it: its immutable reference when it is passed
     /// `by_address`; else a whole aggregate local's `lit.ref.load`, any
     /// other place's read; each at the setup when no reference reaches the
-    /// place and the check retains none, else where it lies. A `^`
-    /// transfer the check bound to the `read` lends its operand's place,
-    /// as a plain read does. A read by address of a place a reference
-    /// reaches (a `ref` binding's, a reference parameter's, a reference
-    /// result's) is refused.
+    /// place and the check retains none, else where it lies
+    /// ([`Self::addressed_read`]). A place the check retains passes its
+    /// mutable reference ([`Self::retained_operand`]), as the lowering's
+    /// `retains_place` takes precedence over the `read`. A `^` transfer
+    /// the check bound to the `read` lends its operand's place, as a plain
+    /// read does. A copy read by address, and a place no reference reaches
+    /// read by address away from the setup, are refused.
     fn place_read(
         &mut self,
         ctx: &mut Context,
@@ -1052,30 +1141,21 @@ impl Emitter<'_> {
         let at_setup = !retained && self.call_setup_read(read);
         let before = self.block().deref(ctx).iter(ctx).count();
         let copies = self.copies(read);
-        let value = if retained && self.reaches_reference_result(read) {
+        let value = if retained {
             self.retained_operand(ctx, read, &node.location())?
         } else if by_address && !copies && self.reaches_reference_result(read) {
             let place = self.lvalue(ctx, read)?;
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
             self.place_reference(ctx, &place, &handle_ty, (&node.location(), place.root))?
         } else if by_address {
-            if !(at_setup || retained) || copies {
-                return self.refuse("arg.read_alias");
+            if copies {
+                return self.refuse("arg.read_copy");
             }
             let place = self.place(read)?;
-            if retained && self.whole_reference_parameter(&place) {
-                let value = self.retained_operand(ctx, read, &node.location())?;
-                setup.defer(self, ctx, before, false);
-                return Ok(value);
+            if !at_setup && !self.reference_reaches(&place) {
+                return self.refuse("arg.read_unreached");
             }
-            if place.through.is_some()
-                || self.aliases.contains_key(&place.root)
-                || self.runtime_aliases.contains(&place.root)
-            {
-                return self.refuse("arg.retained_alias");
-            }
-            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
-            self.place_reference(ctx, &place, &handle_ty, (&node.location(), place.root))?
+            self.addressed_read(ctx, read, &place, &node.location())?
         } else if !copies && self.aggregate_name(read) {
             let place = self.place(read)?;
             let Some(ty) = place.ty.clone().or_else(|| node.ty.clone()) else {

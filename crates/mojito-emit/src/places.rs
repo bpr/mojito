@@ -29,6 +29,15 @@ use mojito_types::types::Ty;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::op_label;
 
+/// The slot a reference to `place` that stands where the place's read
+/// stood originates in, as the lowering's `address_definition` keeps the
+/// read's register: the `ref` binding the place is reached through, else
+/// its root. A fresh reference, which follows a read or stands for none,
+/// originates in the root.
+pub fn read_origin(place: &MirPlace) -> VarId {
+    place.through.unwrap_or(place.root)
+}
+
 impl Emitter<'_> {
     /// The place `expression` designates, as the lowering's `place`
     /// builds it under the uses over it: a name's slot, or the place a

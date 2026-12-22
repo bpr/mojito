@@ -62,8 +62,8 @@ pub use location::{
 };
 pub use place::{
     LoopLabel, MirCaptureAccess, MirClosureCapture, MirInteriorOrigin, MirLoan, MirPlace,
-    OwnedStep, Proj, TryLabel, UseMode, consumed_place_handle, mir_place_handle_ty,
-    place_holds_reference, place_value_ty,
+    OwnedStep, Proj, StoredHandle, TryLabel, UseMode, consumed_place_handle, mir_place_handle_ty,
+    place_holds_reference, place_value_ty, stored_handle,
 };
 pub use value::{
     Const, ErrorSlot, FuncRef, MirIntrinsicSubscript, MirParamArg, MirRefinedBound,

@@ -1290,6 +1290,164 @@ def main():
     _ = elif_anchor(False)
 ";
 
+/// Call operands whose place a reference reaches: a place through a
+/// `ref` binding over a local or a parameter, read by address
+/// (`local_read`, `read_ref`), retained (`local_retain`), borrowed by a
+/// view conversion (`borrow_ref`, `borrow_local`), or copied
+/// (`copy_ref`); a whole `mut` parameter read by a conversion
+/// (`read_param`) or copied (`copy_param`); and the reference a `ref`
+/// binding of a call's reference result holds, read by address
+/// (`result_read`), retained (`result_retain`), borrowed (`borrow_result`),
+/// converted (`read_result`), or copied by address (`copy_result`) or by
+/// value (`copy_result_int`).
+const REFERENCE_OPERANDS: &str = "\
+@fieldwise_init
+struct Box(Copyable):
+    var items: List[Int]
+    var bytes: List[Byte]
+    var name: String
+
+
+@fieldwise_init
+struct P(Copyable):
+    var s: String
+
+
+@fieldwise_init
+struct N(Copyable):
+    var n: Int
+
+
+def get(ref b: Box) -> ref[b] List[Int]:
+    return b.items
+
+
+def bytes_of(ref b: Box) -> ref[b] List[Byte]:
+    return b.bytes
+
+
+def name_of(ref b: Box) -> ref[b] String:
+    return b.name
+
+
+def p_of(ref p: P) -> ref[p] P:
+    return p
+
+
+def int_of(ref q: N) -> ref[q] Int:
+    return q.n
+
+
+def push(mut l: List[Int]):
+    l.append(1)
+
+
+def span_mut[m: Bool, //, o: Origin[mut=m]](s: Span[Byte, o]) -> Bool:
+    return s.mut
+
+
+struct Wrapper[T: ImplicitlyCopyable & Deinitable]:
+    var tag: Int
+
+    @implicit
+    def __init__(out self, value: Self.T):
+        self.tag = 2
+
+
+def wrapped(w: Wrapper[String]) -> Int:
+    return w.tag
+
+
+def local_read() -> Int:
+    var l = List[Int]()
+    ref h = l
+    return len(h)
+
+
+def local_retain() -> Int:
+    var l = List[Int]()
+    ref h = l
+    push(h)
+    return len(l)
+
+
+def result_read(mut b: Box) -> Int:
+    ref h = get(b)
+    return len(h)
+
+
+def result_retain(mut b: Box):
+    ref h = get(b)
+    push(h)
+
+
+def borrow_ref(mut xs: List[Byte]) -> Bool:
+    ref h = xs
+    return span_mut(h)
+
+
+def borrow_local() -> Bool:
+    var xs = List[Byte]()
+    ref h = xs
+    return span_mut(h)
+
+
+def borrow_result(mut b: Box) -> Bool:
+    ref h = bytes_of(b)
+    return span_mut(h)
+
+
+def read_ref(s: String) -> Int:
+    ref h = s
+    return wrapped(h)
+
+
+def read_param(mut s: String) -> Int:
+    return wrapped(s)
+
+
+def read_result(mut b: Box) -> Int:
+    ref h = name_of(b)
+    return wrapped(h)
+
+
+def copy_ref(p: P) -> String:
+    ref h = p
+    var c = P(copy=h)
+    return c.s
+
+
+def copy_param(mut p: P) -> String:
+    var c = P(copy=p)
+    return c.s
+
+
+def copy_result(mut p: P) -> String:
+    ref h = p_of(p)
+    var c = P(copy=h)
+    return c.s
+
+
+def copy_result_int(mut q: N) -> Int:
+    ref h = int_of(q)
+    var c = Int(copy=h)
+    return c
+
+
+def main():
+    var b = Box([7], List[Byte](), String(\"a\"))
+    print(local_read(), local_retain(), result_read(b))
+    result_retain(b)
+    print(len(b.items))
+    var xs = List[Byte]()
+    print(borrow_ref(xs), borrow_local(), borrow_result(b))
+    var s = String(\"a\")
+    print(read_ref(s), read_param(s), read_result(b))
+    var p = P(String(\"z\"))
+    var q = N(7)
+    print(copy_ref(p), copy_param(p), copy_result(p), copy_result_int(q))
+";
+
 #[test]
 fn emits_frames_and_bare_returns() {
     emits_as_lowered(STATEMENTS, &["empty", "early", "__toplevel__"]);
@@ -1607,6 +1765,49 @@ fn emits_call_reference_results() {
 }
 
 #[test]
+fn emits_operands_a_reference_reaches() {
+    emits_as_lowered(
+        REFERENCE_OPERANDS,
+        &[
+            "local_read",
+            "local_retain",
+            "result_read",
+            "result_retain",
+            "borrow_ref",
+            "borrow_local",
+            "borrow_result",
+            "read_ref",
+            "read_param",
+            "read_result",
+            "copy_ref",
+            "copy_param",
+            "copy_result",
+            "copy_result_int",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/origin_of_argument_mut_slot.mojo"),
+        &["viewl", "viewref", "Box.cursor_mut", "Box.cursor_ref"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/rebind_assignment.mojo"),
+        &["Box.reset", "put_field", "put_through_ref"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_reference_local.mojo"),
+        &["Shelf.size"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_reference_argument.mojo"),
+        &["Counter.__init__", "Shelf.counted", "Shelf.counted_mut"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_view_over_loan_carrying_argument.mojo"),
+        &["Bag.view"],
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(
         "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
@@ -1724,6 +1925,16 @@ fn refuses_places_and_call_bound_statements() {
          def main():\n    _ = field()\n",
         "field",
         "place.Call",
+    );
+    refuses(
+        include_str!("../assets/ok/destructure_sequence_targets.mojo"),
+        "pair_sum",
+        "expr.MethodCall",
+    );
+    refuses(
+        include_str!("../assets/ok/match_sequence_fixed_length.mojo"),
+        "main",
+        "access.accessor_call",
     );
 }
 

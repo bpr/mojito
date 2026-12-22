@@ -45,6 +45,7 @@ use mojito_ir::call_bindings::{
     declared_call, function_signature, operand_list, operand_parameters, parameter_bindings_of,
     signature_call,
 };
+use mojito_ir::{StoredHandle, stored_handle};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -115,40 +116,6 @@ pub fn same_storage(left: &MirPlace, right: &MirPlace) -> bool {
             (Proj::Rebind, Proj::Rebind) => true,
             _ => false,
         })
-}
-
-/// How a `ref` binding lends the reference it holds ([`stored_handle`]):
-/// a `ref.make` of `place`, the binding's slot reached through itself,
-/// typed `handle` is the binding's own handle.
-#[derive(Clone, Debug)]
-pub struct StoredHandle {
-    pub place: MirPlace,
-    pub handle: Ty,
-}
-
-/// How `place` lends the reference it holds to a callee wanting it as
-/// mutable as `mutability`; `None` when `place` holds no reference.
-///
-/// Whether `place` holds one is decided from the binding
-/// ([`place_holds_reference`]): `binds_root` says whether its root is a
-/// `ref` binding, whose slot is reached through itself, as a runtime
-/// alias's read forms it, and lends its own handle as mutable as
-/// `mutability`.
-pub fn stored_handle(
-    place: &MirPlace,
-    binds_root: bool,
-    mutability: Mutability,
-) -> Option<StoredHandle> {
-    if !place_holds_reference(place, binds_root) {
-        return None;
-    }
-    let mut handle_place = place.clone();
-    handle_place.through = place.through.or(Some(place.root));
-    let handle = mir_place_handle_ty(&handle_place, binds_root, Some(mutability))?;
-    Some(StoredHandle {
-        place: handle_place,
-        handle,
-    })
 }
 
 /// Upgrade the calls of `functions`, read from an artifact written before

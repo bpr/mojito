@@ -2087,3 +2087,21 @@ fn a_placed_raise_leaves_each_nested_inlined_scope() {
         assert_eq!(execution.output, "ab\ncaught out of range\ncaught neg\n");
     }
 }
+
+#[test]
+fn copy_construction_of_a_reference_result_binding_copies_its_referent() {
+    // `T(copy=h)`, with `h` a `ref` binding of a call's reference result,
+    // copies the referent the binding's handle reaches, by address for a
+    // memory-only `T` and by value for a register-passable one.
+    assert_eq!(
+        output(
+            "@fieldwise_init\nstruct P(Copyable):\n    var s: String\n\n\
+             def p_of(ref p: P) -> ref[p] P:\n    return p\n\n\
+             def int_of(ref p: P, ref n: Int) -> ref[n] Int:\n    return n\n\n\
+             def main():\n    var p = P(String(\"z\"))\n    var n = 7\n\
+             \x20   ref h = p_of(p)\n    var c = P(copy=h)\n\
+             \x20   ref i = int_of(p, n)\n    var d = Int(copy=i)\n    print(c.s, d)\n"
+        ),
+        "z 7\n"
+    );
+}

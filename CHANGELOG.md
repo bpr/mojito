@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a call operand, conversion
+  source, or copy source whose place a reference reaches: a place
+  through a `ref` or sequence-pattern binding, or below a `mut` or `ref`
+  parameter, passed by address or retained, and the reference a `ref`
+  binding of a call's reference result holds. Over the corpus 6,165
+  bodies now emit as they lower, none differing (R3408).
+
 - The emitter (`mojito-emit`) now builds a direct call's reference
   result: its handle held in a hidden slot with the loans its origin
   names, its referent read, written, stored through, or projected, the
@@ -622,6 +629,10 @@ to evolve under the `0.x` compatibility rules.
   No program compiles differently (R3257).
 
 ### Fixed
+
+- `T(copy=h)`, with `h` a `ref` binding of a call's reference result,
+  now copies the referent the binding reaches, as the pin does, where
+  it read uninitialized or dangling memory (R3408).
 
 - At `-O0`, `run --vm-input dialects` now runs `Pointer`'s
   `unsafe_address_space_cast` to a named space such as

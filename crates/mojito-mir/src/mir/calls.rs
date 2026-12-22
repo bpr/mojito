@@ -6,8 +6,8 @@
 use super::call_results::{CValue, OperandBinding};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::mir::call_addresses::StoredHandle;
 use mojito_checked::checked::CheckedCallArgumentSource;
+use mojito_ir::StoredHandle;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::slots::ARG_LOAN_SLOT;
 use mojito_types::types::TyKind;
@@ -793,13 +793,13 @@ impl<'a> Flatten<'a> {
     }
 
     /// How `place` lends the reference it holds
-    /// ([`crate::mir::call_addresses::stored_handle`]).
+    /// ([`mojito_ir::stored_handle`]).
     fn stored_handle(
         &self,
         place: &MirPlace,
         wanted: mojito_types::origin::Mutability,
     ) -> Option<StoredHandle> {
-        crate::mir::call_addresses::stored_handle(place, self.f.binds_reference(place.root), wanted)
+        mojito_ir::stored_handle(place, self.f.binds_reference(place.root), wanted)
     }
 
     /// Emit a `ref.make` of `place` typed `handle`.
@@ -1626,9 +1626,8 @@ impl<'a> Flatten<'a> {
         let source = self.fresh_typed(
             value.location(),
             Some(place.root),
-            place
-                .ty
-                .clone()
+            self.place_value_ty(&place)
+                .cloned()
                 .or_else(|| value.ty())
                 .unwrap_or_else(Ty::error),
         );
