@@ -127,11 +127,11 @@ Commands:
 | `check` | compile as `run` does, through ownership analysis, and report `ok` or the first error |
 | `own` | `check`, naming an ownership error's source byte range |
 | `run` | compile and execute on the register VM |
-| `emit-mir` | compile and print canonical executable MIR |
+| `emit-mir` | compile and print the program's artifact: its dialect module, verified and versioned (`docs/artifact-format.md`) |
 | `emit-dialect` | compile as `emit-mir` does and print the program's Pliron dialect module, verified, its given names erased (no LLVM needed) |
 | `compile` | native-compile via the supported Pliron backend (requires the `backend-pliron` feature and LLVM 23.1) |
-| `exec` | execute a verified textual MIR artifact |
-| `opt` | run each `--pass NAME` in order, verifying after each, and print the result: over dialect text (`emit-dialect`'s form, `tests/dialect_passes`) the passes over the dialects; over a textual MIR artifact its leading artifact passes (`elaborate-drops`, `lower-lit`, each run on the dialects over the artifact's imported bodies), printing MIR, then, with a pass over the dialects after them or `--emit-dialect`, the rest over the module it imports to, printing dialect text |
+| `exec` | execute an artifact: the dialect module `emit-mir` prints, or a format 1 MIR text artifact |
+| `opt` | run each `--pass NAME` in order, verifying after each, and print the result: over dialect text that is no artifact (`emit-dialect`'s form, `tests/dialect_passes`) the passes over the dialects; over an artifact, the dialect module `emit-mir` prints or a format 1 MIR text artifact, its leading artifact passes (`elaborate-drops`, `lower-lit`, each run on the dialects over the artifact's imported bodies), printing an artifact (so `opt FILE` with no pass upgrades MIR text to the module), then, with a pass over the dialects after them or `--emit-dialect`, the rest over the module it imports to, printing dialect text |
 
 `run` and `exec` instantiate every reachable generic body before execution,
 as the native backend does: the VM runs the elaborator's `kgen.func` ops,
@@ -176,7 +176,7 @@ the first op no pass converts
 `run` executes the elaborator's `kgen.func` ops on the VM, once the rest
 of the concrete pipeline has run over them, and its compile-time
 applications run the elaborator's own instances, loaded by the VM.
-`exec` elaborates the artifact's MIR from its entry roots the same way and
+`exec` elaborates the artifact's program from its entry roots the same way and
 runs the finished `kgen.func` ops. `--timings` works with every command (the
 `elaborate` counters appear only for commands that elaborate, `run` and
 `compile`): it prints one

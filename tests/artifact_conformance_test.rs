@@ -2,7 +2,9 @@
 //! conformance case.
 
 use libtest_mimic::{Arguments, Failed, Trial};
-use mojito::mir::text::{disassemble, parse_artifact};
+use mojito::dialect::pliron::context::Context;
+use mojito::dialect::pliron::printable::Printable;
+use mojito::dialect::print::{named_text, parse_module};
 use mojito::{BackendKind, Compiler, run_artifact};
 use std::path::{Path, PathBuf};
 
@@ -62,13 +64,15 @@ fn artifact_contract(path: &Path) -> Result<(), Failed> {
         .map_err(|error| fail(format!("direct execution: {error}")))?;
     let text = compiled
         .emit_mir()
-        .map_err(|error| fail(format!("emit MIR: {error}")))?;
-    let parsed = parse_artifact(text.as_bytes(), path.display().to_string())
-        .map_err(|error| fail(format!("parse emitted MIR: {error}")))?;
+        .map_err(|error| fail(format!("emit the artifact: {error}")))?;
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).map_err(|error| fail(error.disp(&ctx).to_string()))?;
+    let module = parse_module(&mut ctx, &text)
+        .map_err(|error| fail(format!("parse the emitted artifact: {}", error.disp(&ctx))))?;
     let reprinted =
-        disassemble(&parsed.program).map_err(|error| fail(format!("re-disassemble: {error}")))?;
+        named_text(&ctx, module).map_err(|error| fail(format!("reprint: {}", error.disp(&ctx))))?;
     if text != reprinted {
-        return Err(fail("emitted MIR is not byte-stable".to_string()));
+        return Err(fail("the emitted artifact is not byte-stable".to_string()));
     }
     let artifact = run_artifact(text.as_bytes(), path.display().to_string(), BackendKind::Vm)
         .map_err(|error| fail(format!("artifact execution: {error}")))?;

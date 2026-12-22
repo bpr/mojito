@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Trim an artifact to a pass case's own program.
+
+`mojito emit-mir` prints the program's module (`docs/artifact-format.md`):
+every trait, struct, and declaration the bundled library adds beside the
+program's generators, and the bodies of the library functions the program
+reaches. A pass case under `tests/dialect_passes` needs only the generators
+it is about, the `kgen.extern_generator`s of the functions they name, and
+the `lit.struct_decl`s and `lit.trait_decl`s those name, transitively,
+which this keeps, in their order; a struct's or trait's own tables keep only
+the structs and traits they name. Given FUNCTION names, it keeps those
+generators' bodies alone and turns every other generator into its
+`kgen.extern_generator`; given none, it keeps every body. An op names
+another by quoting its `mojito_symbol`. Each path in the location aliases
+becomes its bare file name.
+
+The result is artifact text, keeping the location aliases its ops use:
+pipe it through `mojito opt -`, which verifies it and reprints it
+(`tests/dialect_passes/README.md`, "Adding a case").
+
+  scripts/trim-artifact program.mir [FUNCTION...] | mojito opt - > case.mir
+"""
+import re
+import sys
+
+SYMBOL = re.compile(r'mojito_symbol: builtin\.string "((?:[^"\\]|\\.)*)"')
+QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
+TOP_LEVEL = re.compile(r'^    \S')
+DECLS = ('    lit.struct_decl ', '    lit.trait_decl ')
+
+
+def split_module(text):
+    """The module's header lines, its top-level ops (each a list of
+    lines), and the lines from its closing brace on."""
+    lines = text.split('\n')
+    end = lines.index('}')
+    start = next(n for n in range(end) if TOP_LEVEL.match(lines[n]) and
+                 not lines[n].startswith('    ^'))
+    ops, current = [], None
+    for line in lines[start:end]:
+        if TOP_LEVEL.match(line) and line not in ('    {', '    };'):
+            current = [line]
+            ops.append(current)
+        else:
+            current.append(line)
+    return lines[:start], ops, lines[end:]
+
+
+def closing(text, i):
+    """The index past the bracket closing the one at `text[i]`; a `->`
+    and a quoted string hold no bracket."""
+    depth, quoted = 0, False
+    while True:
+        c = text[i]
+        if quoted:
+            if c == '\\':
+                i += 1
+            elif c == '"':
+                quoted = False
+        elif c == '"':
+            quoted = True
+        elif c in '<[({':
+            depth += 1
+        elif c in ']})' or (c == '>' and text[i - 1] != '-'):
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+
+
+def first_argument(text, i):
+    """The first top-level argument of the bracket at `text[i]`."""
+    j = i + 1
+    while text[j] not in ',>' or text[j - 1] == '-':
+        j = closing(text, j) if text[j] in '<[({' else j + 1
+    return text[i + 1:j]
+
+
+def attribute(header, key):
+    """The span of the attribute `key`'s value in `header`: from its first
+    character to past its bracket."""
+    at = header.find(', ' + key + ': ')
+    if at < 0:
+        sys.exit('trim-artifact: a generator carries no `' + key + '`')
+    start = at + len(key) + 4
+    return start, closing(header, header.index('<', start))
+
+
+def extern(op):
+    """The `kgen.extern_generator` a generator's declaration is: its
+    header less its `mojito_body` and its region, its `functionType` its
+    signature's values (the `builtin.function` its `funcTypeGenerator`'s
+    `kgen.func` holds)."""
+    header = op[0].replace('kgen.generator ', 'kgen.extern_generator ', 1)
+    start, end = attribute(header, 'mojito_body')
+    header = header[:start - len(', mojito_body: ')] + header[end:]
+    start, end = attribute(header, 'funcTypeGenerator')
+    generator = header[start:end]
+    func = generator.index(', kgen.func <', closing(generator, generator.index('<[') + 1))
+    values = first_argument(generator, generator.index('<', func + 2))
+    start, end = attribute(header, 'functionType')
+    header = header[:start] + 'builtin.type ' + values + header[end:]
+    return [header]
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    text = open(sys.argv[1]).read()
+    keep = set(sys.argv[2:])
+    head, ops, tail = split_module(text)
+    entries = []
+    for op in ops:
+        op[-1] = op[-1].removesuffix(';')
+        found = SYMBOL.search(op[0])
+        if not found:
+            sys.exit('trim-artifact: a top-level op carries no `mojito_symbol`: '
+                     + op[0][:80])
+        entries.append([found.group(1), op])
+    generators = {symbol for symbol, op in entries
+                  if op[0].startswith('    kgen.generator ')}
+    missing = keep - generators
+    if missing:
+        sys.exit('trim-artifact: no generator named ' + ', '.join(sorted(missing)))
+    for entry in entries:
+        symbol, op = entry
+        if symbol in generators and keep and symbol not in keep:
+            entry[1] = extern(op)
+    roots = keep or generators
+    kept = set(roots)
+    named = set()
+    work = [op for symbol, op in entries if symbol in roots]
+    by_symbol = {}
+    for symbol, op in entries:
+        by_symbol.setdefault(symbol, []).append(op)
+    declarations = {symbol for symbol, op in entries if op[0].startswith(DECLS)}
+    while work:
+        op = work.pop()
+        is_declaration = op[0].startswith(DECLS)
+        for quoted in QUOTED.findall('\n'.join(op)):
+            if (quoted, is_declaration) in named:
+                continue
+            named.add((quoted, is_declaration))
+            if (quoted in by_symbol and quoted not in kept
+                    and (not is_declaration or quoted in declarations)):
+                kept.add(quoted)
+                work.extend(by_symbol[quoted])
+    body = []
+    for symbol, op in entries:
+        if symbol in kept:
+            if body:
+                body[-1] += ';'
+            body += op
+    used = set(re.findall(r' !(\d+)\b', '\n'.join(body)))
+    tail = [re.sub(r'\["[^"]*/([^"/]*)":', r'["\1":', line) for line in tail
+            if not re.match(r'!\d+ = ', line) or line[1:line.index(' ')] in used]
+    print('\n'.join(head + body + tail), end='')
+
+
+main()

@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- An artifact is now the dialects' module of the program's generators in
+  text, artifact format 2 (`docs/artifact-format.md`): `emit-mir` writes
+  it with its declarations materialized, verified, and versioned by
+  `mojito.artifact_version<2, 0>` on the module, printed once in a fresh
+  context with its given names kept, since a value's name is its
+  register (R3455). `exec` and `opt` read it, and still read MIR text,
+  which `mojito opt FILE` upgrades. Thirteen frozen MIR text artifacts
+  and their module forms run alike. `scripts/trim-artifact` replaces
+  `scripts/trim-mir-artifact`. The read costs about three times MIR
+  text's, waiting on a Pliron bytecode (R3456), and the MIR pass goldens
+  move to the dialects next (R3454) (R3285).
+
 - The emitter (`mojito-emit`) now emits closures without storage, as
   upstream's `ClosureEmitter` does: each capture-free nested `def` or
   lambda is emitted where its declaration stands, its lifted body's

@@ -2,7 +2,7 @@
 //! under `tests/mir_passes/<pass>/` is a canonical MIR artifact, `<case>.mir`,
 //! run through the pass its directory names; the printed `functions:`
 //! section is compared with `<case>.expected` (`UPDATE_EXPECT=1` rewrites
-//! it). A case with a `<case>.error` file instead expects `opt` to fail with that
+//! it, and an input's `functions:` section that is not canonical). A case with a `<case>.error` file instead expects `opt` to fail with that
 //! report, after `mlir-opt -verify-diagnostics`.
 //!
 //! The passes are the ones `mojito opt` runs over a MIR artifact before
@@ -80,15 +80,28 @@ fn run_case(pass_name: &str, path: &Path) -> Result<(), Failed> {
     }
     let loaded = opt(&input, &label, &[]).map_err(|error| error.to_string())?;
     let canonical = disassemble_functions(&loaded).map_err(|error| error.to_string())?;
+    let mut input = input;
     if functions_section(&input) != Some(canonical.as_str()) {
-        return Err(Failed::from(
-            "input is not canonical: pass it through `mojito opt` first",
-        ));
+        let rewritten = (std::env::var_os("UPDATE_EXPECT").is_some())
+            .then(|| with_functions_section(&input, &canonical))
+            .flatten()
+            .ok_or("input is not canonical: run the trial with `UPDATE_EXPECT=1` to make it so")?;
+        std::fs::write(path, &rewritten).map_err(|error| format!("rewrite case: {error}"))?;
+        input = rewritten.into_bytes();
     }
     let program = opt(&input, &label, &[pass]).map_err(|error| error.to_string())?;
     let printed = disassemble_functions(&program).map_err(|error| error.to_string())?;
     expect_test::expect_file![path.with_extension("expected")].assert_eq(&printed);
     Ok(())
+}
+
+/// The artifact's text `input` with its `functions: [ … ]` section
+/// ([`functions_section`]) replaced by `functions`.
+fn with_functions_section(input: &[u8], functions: &str) -> Option<String> {
+    let text = std::str::from_utf8(input).ok()?;
+    let start = text.find("\n  functions: [\n")? + 1;
+    text[start..].strip_suffix("}\n")?;
+    Some(format!("{}{functions}}}\n", &text[..start]))
 }
 
 /// The `functions: [ … ]` section of an artifact's text, as

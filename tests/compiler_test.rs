@@ -1097,7 +1097,7 @@ fn compiled_program_caches_one_elaborated_backend_artifact() {
     let emitted = compiled.emit_mir().expect("emit MIR");
     let execution = compiler.execute(&compiled).expect("execute");
     assert_eq!(execution.output, "42\n");
-    assert!(emitted.starts_with("mojito-mir"));
+    assert!(emitted.starts_with("builtin.module"));
 }
 
 #[test]

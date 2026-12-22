@@ -8,7 +8,6 @@ use crate::ct::CtValue;
 use crate::dialect::transforms::finish::ConcretePipeline;
 use crate::error::{OwnershipError, ParseError, TypeError};
 use crate::mir::MirProgram;
-use crate::mir::text::disassemble;
 use crate::module::{
     LinkOptions, LinkedProgram, ModuleError, inject_prelude, inject_prelude_with_package,
     link_source_with_options, link_source_with_package, link_with_options, link_with_package,
@@ -410,16 +409,21 @@ impl CompiledProgram {
         }))
     }
 
-    /// Emit this program's artifact ([`Self::artifact_mir`]) as canonical,
-    /// executable Mojito MIR assembly.
+    /// Emit this program's artifact ([`Self::artifact_mir`]) as text: the
+    /// dialects' module of its generators and declarations, which `exec`
+    /// runs ([`crate::dialect::artifact::write_artifact`]).
     ///
     /// # Errors
     ///
-    /// When the program does not elaborate, or its artifact does not verify
-    /// or has no textual form.
+    /// When the program does not elaborate, or its artifact does not
+    /// verify or has no module.
     pub fn emit_mir(&self) -> Result<String, CompilerError> {
-        disassemble(self.artifact_mir()?)
-            .map_err(|error| CompilerError::Verify(error.findings().to_vec()))
+        let artifact = self.artifact_mir()?;
+        if !artifact.invariant_errors.is_empty() {
+            return Err(CompilerError::Verify(artifact.invariant_errors.clone()));
+        }
+        crate::dialect::artifact::write_artifact(artifact, &|span| self.source_point(span))
+            .map_err(|error| CompilerError::Verify(vec![error.to_string()]))
     }
 
     /// Refuse a program whose own bodies failed verification.

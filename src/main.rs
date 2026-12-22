@@ -16,9 +16,9 @@ use std::process::ExitCode;
 /// mojito parse [FILE]   # the parsed AST (pretty-printed)
 /// mojito check [FILE]   # compile through ownership; report ok / the error
 /// mojito run   [FILE]   # the full pipeline; print output + final bindings
-/// mojito emit-mir [FILE] # compile and print executable textual MIR
+/// mojito emit-mir [FILE] # compile and print the program's artifact module
 /// mojito emit-dialect [FILE] # print the program's Pliron dialect module
-/// mojito exec  [FILE]   # execute a verified textual MIR artifact
+/// mojito exec  [FILE]   # execute an artifact (a module, or MIR text)
 /// mojito opt [--pass NAME]... [--emit-dialect] [FILE] # run named passes, print the result
 /// mojito demo           # the built-in showcase (also the no-arg default)
 /// ```
@@ -509,8 +509,8 @@ fn run_program(file: Option<&str>, backend: BackendKind, cli: &CliArgs) -> Resul
     Ok(())
 }
 
-/// `emit-mir`: compile source through ownership analysis and print the exact
-/// post-drop artifact accepted by `exec` and future backends.
+/// `emit-mir`: compile source through ownership analysis and print the
+/// post-drop artifact, the program's dialect module, that `exec` runs.
 fn stage_emit_mir(file: Option<&str>, cli: &CliArgs) -> ExitCode {
     let compiler = cli.compiler(cli.backend);
     let result = compile_input(&compiler, file)
@@ -901,10 +901,10 @@ fn format_warning(warning: &mojito::checked::Warning, file: &str, source: &str) 
     }
 }
 
-/// `exec`: load a verified textual MIR artifact and execute it on the selected
-/// backend. Artifacts carry no imports, so the module-root options are
-/// irrelevant here; the loading gate (parse + canonical MIR verification) is
-/// the artifact's semantic gate.
+/// `exec`: read an artifact (a dialect module, or MIR text) and execute it
+/// on the selected backend. Artifacts carry no imports, so the module-root
+/// options are irrelevant here; the reader's verifiers are the artifact's
+/// semantic gate.
 fn stage_exec(file: Option<&str>, cli: &CliArgs) -> ExitCode {
     let bytes = match read_bytes(file) {
         Ok(bytes) => bytes,
@@ -958,29 +958,23 @@ fn stage_exec(file: Option<&str>, cli: &CliArgs) -> ExitCode {
 }
 
 /// `opt`, after `mlir-opt`: run the named passes over the input in order,
-/// verifying after each, and print the result. With no pass it only
-/// canonicalizes.
+/// verifying after each, and print the result.
 ///
-/// Dialect text (`emit-dialect`'s form, `tests/dialect_passes`) runs the
-/// passes over the dialects (`dialect::transforms::pass_named`). A textual
-/// MIR artifact runs its leading artifact passes
+/// Dialect text that is no artifact (`emit-dialect`'s form,
+/// `tests/dialect_passes`) runs the passes over the dialects
+/// (`dialect::transforms::pass_named`). An artifact, the dialects' module
+/// or MIR text (`dialect::artifact`), runs its leading artifact passes
 /// (`dialect::transforms::artifact_passes`: drop elaboration and
-/// `lower-lit`, on the dialects) and prints MIR; with a pass over the
-/// dialects after them, or `--emit-dialect`, it is imported, its bodies
-/// lowered by `lower-lit` first when one keeps its slots, as the pipeline
-/// lowers every body before the dialects read it, and the rest of the
-/// passes run over the module, which is printed.
+/// `lower-lit`, on the dialects) and prints an artifact, so `opt` with no
+/// pass upgrades MIR text to the module; with a pass over the dialects
+/// after them, or `--emit-dialect`, it is imported, its bodies lowered by
+/// `lower-lit` first when one keeps its slots, as the pipeline lowers
+/// every body before the dialects read it, and the rest of the passes run
+/// over the module, which is printed.
 fn stage_opt(file: Option<&str>, names: &[String], emit_dialect: bool) -> ExitCode {
     let printed = read_bytes(file)
         .map_err(|e| format!("cannot read input: {e}"))
-        .and_then(|bytes| {
-            if is_dialect_text(&bytes) {
-                let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-                opt_dialect_text(&text, names)
-            } else {
-                opt_mir(&bytes, file.unwrap_or("-"), names, emit_dialect)
-            }
-        });
+        .and_then(|bytes| opt_input(bytes, file.unwrap_or("-"), names, emit_dialect));
     match printed {
         Ok(text) => {
             print!("{text}");
@@ -991,6 +985,59 @@ fn stage_opt(file: Option<&str>, names: &[String], emit_dialect: bool) -> ExitCo
             ExitCode::FAILURE
         }
     }
+}
+
+/// `bytes` run through the passes `names`: as dialect text, or as an
+/// artifact ([`opt_artifact`]). Dialect text is parsed once, and is an
+/// artifact when its module carries an artifact version.
+fn opt_input(
+    bytes: Vec<u8>,
+    source_name: &str,
+    names: &[String],
+    emit_dialect: bool,
+) -> Result<String, String> {
+    use mojito::dialect::artifact::{artifact_version, read_module};
+    use mojito::dialect::transforms::artifact_passes::opt;
+    let (artifact_passes, rest) = split_artifact_passes(names);
+    if !is_dialect_text(&bytes) {
+        let program = opt(&bytes, source_name, &artifact_passes).map_err(|e| e.to_string())?;
+        return opt_artifact(program, rest, emit_dialect);
+    }
+    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let mut ctx = dialect_context()?;
+    let module = mojito::dialect::print::parse_module(&mut ctx, &text)
+        .map_err(|e| e.disp(&ctx).to_string())?;
+    if artifact_version(&ctx, module).is_none() {
+        let passes = dialect_passes(names)?;
+        return run_dialect_passes(&mut ctx, module, &passes);
+    }
+    let program = read_module(&ctx, module).map_err(|e| e.to_string())?;
+    let program = mojito::dialect::transforms::artifact_passes::run_artifact_passes(
+        program,
+        &artifact_passes,
+    )
+    .map_err(|e| e.to_string())?;
+    opt_artifact(program, rest, emit_dialect)
+}
+
+/// `names`' leading artifact passes, and the passes after them.
+fn split_artifact_passes(
+    names: &[String],
+) -> (
+    Vec<mojito::dialect::transforms::artifact_passes::ArtifactPass>,
+    &[String],
+) {
+    use mojito::dialect::transforms::artifact_passes::artifact_pass_named;
+    let split = names
+        .iter()
+        .position(|name| artifact_pass_named(name).is_none())
+        .unwrap_or(names.len());
+    let (artifact_names, rest) = names.split_at(split);
+    let passes = artifact_names
+        .iter()
+        .filter_map(|name| artifact_pass_named(name))
+        .collect();
+    (passes, rest)
 }
 
 /// Whether `bytes` is dialect text: a `builtin.module`.
@@ -1016,40 +1063,20 @@ fn dialect_passes(
         .collect()
 }
 
-/// The module `text` spells, run through the dialect passes `names`.
-fn opt_dialect_text(text: &str, names: &[String]) -> Result<String, String> {
-    let passes = dialect_passes(names)?;
-    let mut ctx = dialect_context()?;
-    let module = mojito::dialect::print::parse_module(&mut ctx, text)
-        .map_err(|e| e.disp(&ctx).to_string())?;
-    run_dialect_passes(&mut ctx, module, &passes)
-}
-
-/// The MIR artifact `bytes` run through its leading artifact passes of
-/// `names`, then, when a dialect pass follows or `emit_dialect` asks, its
-/// unlowered bodies lowered by the dialects' `lower-lit`, imported, and run
-/// through the rest.
-fn opt_mir(
-    bytes: &[u8],
-    source_name: &str,
+/// The artifact `program`, its artifact passes run, printed as an
+/// artifact; or, when a dialect pass `names` names follows or
+/// `emit_dialect` asks, its unlowered bodies lowered by the dialects'
+/// `lower-lit`, imported, and run through those passes.
+fn opt_artifact(
+    mut program: mojito::mir::MirProgram,
     names: &[String],
     emit_dialect: bool,
 ) -> Result<String, String> {
-    use mojito::dialect::transforms::artifact_passes::{artifact_pass_named, opt};
-    let split = names
-        .iter()
-        .position(|name| artifact_pass_named(name).is_none())
-        .unwrap_or(names.len());
-    let (artifact_names, rest) = names.split_at(split);
-    let artifact_passes: Vec<_> = artifact_names
-        .iter()
-        .filter_map(|name| artifact_pass_named(name))
-        .collect();
-    let mut program = opt(bytes, source_name, &artifact_passes).map_err(|e| e.to_string())?;
-    if rest.is_empty() && !emit_dialect {
-        return mojito::mir::text::disassemble(&program).map_err(|e| e.to_string());
+    if names.is_empty() && !emit_dialect {
+        return mojito::dialect::artifact::write_artifact(&program, &|_| None)
+            .map_err(|e| e.to_string());
     }
-    let passes = dialect_passes(rest)?;
+    let passes = dialect_passes(names)?;
     mojito::dialect::transforms::pre_elaboration::lower_lit_artifact(&mut program, &|_| None)?;
     let lowered =
         mojito::mir::LoweredMir::verified(program).map_err(|findings| findings.join("\n"))?;
@@ -1139,7 +1166,7 @@ fn print_usage() {
          \x20 --print-toolchain      report the resolved native toolchain (compile only)\n\
          \x20 --timings              print per-phase timings and counters to stderr\n\
          \x20 --pass NAME            a pass for opt to run (repeatable, in order)\n\
-         \x20 --emit-dialect         print opt's MIR input as its dialect module\n\
+         \x20 --emit-dialect         print opt's artifact input as the module the dialect passes read\n\
          \x20 -D, --define NAME[=VALUE] a compile-time define get_env reads (repeatable)\n\
 \n\
          commands:\n\
@@ -1147,12 +1174,12 @@ fn print_usage() {
          \x20 parse [FILE]   print the parsed AST\n\
          \x20 check [FILE]   compile and report ok or the first error\n\
          \x20 run   [FILE]   evaluate and print output + final bindings\n\
-         \x20 emit-mir [FILE] compile and print executable textual MIR\n\
+         \x20 emit-mir [FILE] compile and print the program's artifact (a dialect module)\n\
          \x20 emit-dialect [FILE] print the Pliron dialect module\n\
          \x20 compile [FILE] native-compile via --backend pliron\n\
          \x20 link  OBJ      link a saved object via its .link.tsv manifest (--backend pliron)\n\
-         \x20 exec  [FILE]   execute a verified textual MIR artifact\n\
-         \x20 opt   [FILE]   run the --pass passes over dialect text or textual MIR\n\
+         \x20 exec  [FILE]   execute an artifact (a dialect module, or MIR text)\n\
+         \x20 opt   [FILE]   run the --pass passes over dialect text or an artifact\n\
          \x20 precompile DIR write the bundled library DIR's package (default ./std.mojoc)\n\
          \x20 demo           run the built-in showcase (default)\n\n\
          FILE defaults to '-' (standard input).\n"

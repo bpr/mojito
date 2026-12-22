@@ -32,7 +32,8 @@
 //! ([`pop::simd`]), with MIR spans as locations ([`location`]).
 //! The closed registry ([`inventory`]) refuses every form no op holds yet
 //! by name, [`round_trip`] checks a program by decision 6, and [`print`]
-//! prints a program's module for `mojito emit-dialect`. [`measure`]
+//! prints a program's module for `mojito emit-dialect`. [`artifact`]
+//! writes and reads a program's serialized artifact. [`measure`]
 //! times the shadow a compile would add, for exit criterion 3.
 //! [`fold`] is what an op folds to, as upstream's ops declare it.
 //! [`transforms`] holds the passes that run over the concrete program's
@@ -46,6 +47,7 @@
 //! The crate never depends on LLVM, so the default build holds it: the VM
 //! runs the elaborator's `kgen.func` ops.
 
+pub mod artifact;
 pub mod dialect_legality;
 pub mod effects;
 pub mod export;

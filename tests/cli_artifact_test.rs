@@ -5,9 +5,10 @@ fn mojito() -> Command {
     Command::new(env!("CARGO_BIN_EXE_mojito"))
 }
 
-/// The artifact's first line: the textual MIR version it is written in.
+/// The artifact's first line: its module's, whose version attribute
+/// follows.
 fn header() -> String {
-    format!("{}\n", mojito::mir::text::version_header())
+    "builtin.module @main".to_string()
 }
 
 #[test]

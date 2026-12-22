@@ -1,6 +1,10 @@
-//! Execute verified textual MIR artifacts end-to-end: loading-gate
-//! composition, observable output, and equivalence with the direct VM run.
+//! Execute verified artifacts end-to-end: the reader's gate, observable
+//! output, equivalence with the direct VM run, and the frozen MIR text
+//! artifacts and their module forms running alike.
 
+use mojito::dialect::artifact::{ReadArtifact, read_artifact, write_artifact};
+use mojito::mir::text::disassemble;
+use mojito::mir::trim_registers;
 use mojito::{ArtifactRunError, BackendKind, Compiler, run_artifact};
 use std::path::Path;
 
@@ -91,6 +95,116 @@ fn corrupted_artifacts_fail_the_loading_gate() {
             );
         }
         other => panic!("expected a loading-gate failure, got {other:?}"),
+    }
+}
+
+/// Every frozen MIR text artifact, written at minors 1.0 to 1.291: the
+/// inspection snapshots, the VM op artifacts, and three real compiles
+/// trimmed to the bodies their entries reach.
+const FROZEN: &[(&str, &[u8])] = &[
+    ("minimal.mir", MINIMAL),
+    ("control_flow.mir", CONTROL_FLOW),
+    ("metadata.mir", METADATA),
+    ("exec_print.mir", EXEC_PRINT),
+    (
+        "simd_declaration.mir",
+        include_bytes!("snapshots/mir/simd_declaration.mir"),
+    ),
+    (
+        "vm_scalar_ops.mir",
+        include_bytes!("snapshots/mir/vm_scalar_ops.mir"),
+    ),
+    (
+        "vm_memory_ops.mir",
+        include_bytes!("snapshots/mir/vm_memory_ops.mir"),
+    ),
+    (
+        "vm_aggregate_ops.mir",
+        include_bytes!("snapshots/mir/vm_aggregate_ops.mir"),
+    ),
+    (
+        "vm_simd_ops.mir",
+        include_bytes!("snapshots/mir/vm_simd_ops.mir"),
+    ),
+    (
+        "vm_raise_ops.mir",
+        include_bytes!("snapshots/mir/vm_raise_ops.mir"),
+    ),
+    (
+        "frozen_hello_world.mir",
+        include_bytes!("snapshots/mir/frozen_hello_world.mir"),
+    ),
+    (
+        "frozen_walrus.mir",
+        include_bytes!("snapshots/mir/frozen_walrus.mir"),
+    ),
+    (
+        "frozen_pointer_double_free.mir",
+        include_bytes!("snapshots/mir/frozen_pointer_double_free.mir"),
+    ),
+];
+
+/// A frozen MIR text artifact and its module form, which `mojito opt`
+/// writes from it, hold the same program, each body counting the
+/// registers it names, so the elaborator imports the
+/// same generators from both, and they run to the same output or error.
+#[test]
+fn frozen_artifacts_and_their_new_forms_run_alike() {
+    for (name, frozen) in FROZEN {
+        let read = read_artifact(frozen, *name).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(matches!(read, ReadArtifact::MirText(_)), "{name}");
+        let mut old = read.program();
+        for (_, function) in &mut old.functions {
+            trim_registers(function);
+        }
+        let text =
+            write_artifact(&old, &|_| None).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let read =
+            read_artifact(text.as_bytes(), *name).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(matches!(read, ReadArtifact::Module(_)), "{name}");
+        let new = read.program();
+        assert_eq!(
+            disassemble(&new).unwrap_or_else(|error| panic!("{name}: {error}")),
+            disassemble(&old).unwrap_or_else(|error| panic!("{name}: {error}")),
+            "{name}"
+        );
+        let run = |input: &[u8]| {
+            run_artifact(input, *name, BackendKind::Vm)
+                .map(|execution| execution.output)
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(run(text.as_bytes()), run(frozen), "{name}");
+    }
+}
+
+/// A module artifact the reader refuses: one a value definition is
+/// deleted from, and one without its version.
+#[test]
+fn corrupted_new_artifacts_fail_to_read() {
+    let program = read_artifact(EXEC_PRINT, "exec_print.mir")
+        .expect("read the frozen artifact")
+        .program();
+    let text = write_artifact(&program, &|_| None).expect("write its module form");
+    let lines: Vec<&str> = text.lines().collect();
+    let definition = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("r") && line.contains(" = "))
+        .expect("a value definition");
+    let version = lines
+        .iter()
+        .position(|line| line.contains("mojito_artifact_version"))
+        .expect("the version attribute");
+    for (what, deleted) in [("definition", definition), ("version", version)] {
+        let corrupted: String = lines
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != deleted)
+            .map(|(_, line)| format!("{line}\n"))
+            .collect();
+        match run_artifact(corrupted.as_bytes(), "corrupted.mlir", BackendKind::Vm) {
+            Err(ArtifactRunError::Read(_)) => {}
+            other => panic!("expected the reader to refuse a deleted {what}, got {other:?}"),
+        }
     }
 }
 

@@ -52,16 +52,19 @@ error case under `tests/mir_passes`, since `opt` refuses it as it loads.
 
 Write it from a real compile, keeping what the case pins:
 
-1. Write a small Mojo program and print its MIR as the pre-elaboration
-   pipeline reads it: `MOJITO_PRE_ELABORATION=0 mojito emit-mir prog.mojo
-   > prog.mir`. For a pass of the concrete pipeline, print the concrete
-   program instead. The program is valid Mojo: run it at the pin too, since
-   Mojito still accepts some programs the pin rejects.
+1. Write a small Mojo program and print its artifact as the
+   pre-elaboration pipeline reads it: `MOJITO_PRE_ELABORATION=0 mojito
+   emit-mir prog.mojo > prog.mir` (`docs/artifact-format.md`). For a pass
+   of the concrete pipeline, print the concrete program instead. The
+   program is valid Mojo: run it at the pin too, since Mojito still
+   accepts some programs the pin rejects.
 2. Trim it to the functions the case is about and what they name:
-   `scripts/trim-mir-artifact prog.mir FUNCTION... > case.mir`, naming
-   each function to keep (`main` and the library bodies the program
-   reaches are dropped unless named). The script also shortens every
-   `files` path to a bare file name.
+   `scripts/trim-artifact prog.mir FUNCTION... | mojito opt - > case.mir`,
+   naming each generator to keep (`main` and the library bodies the
+   program reaches become `kgen.extern_generator`s unless named, and are
+   dropped unless a kept op names them). The script also shortens every
+   path in the location aliases to a bare file name, and `opt` verifies
+   the cut.
 3. Import it: `mojito opt --emit-dialect case.mir > <pass>/<case>.mlir`.
    A body that keeps its slots is lowered by `lower-lit` first, as the
    pipeline lowers every body before the dialects read it. The import
@@ -79,7 +82,7 @@ Write it from a real compile, keeping what the case pins:
 
 A `lower-semantic-cf` case reads a body before `lower-lit`, which step 3
 would run, so its `.mlir` is the module the parametric import makes of
-the trimmed MIR (`mojito::dialect::import::import_parametric_program`,
+the trimmed program (`mojito::dialect::import::import_parametric_program`,
 as `check-lifetimes` imports a compile's bodies), its `traits` list
 emptied, passed once through `mojito opt` to print as it reads. The MIR
 of step 1 is then the program's lowering, before drop elaboration

@@ -1,8 +1,8 @@
 # MIR pass tests
 
 `tests/mir_pass_test.rs` runs one trial per `<pass>/<case>.mir` here, after
-MLIR's `mlir-opt` golden tests, for the passes `mojito opt` runs over a
-MIR artifact before the dialects' registered passes: drop elaboration
+MLIR's `mlir-opt` golden tests, for the passes `mojito opt` runs over an
+artifact before the dialects' registered passes: drop elaboration
 (`elaborate-drops`) and `lower-lit`. Both run on the dialects since R3275;
 no pass runs on MIR. Every pass after `lower-lit` reads dialect text, and
 its cases are under `tests/dialect_passes`
@@ -62,12 +62,16 @@ are `<pass>/<case>.mir`, so the reports hold no machine path.
 2. Trim the artifact by hand to the case's own functions, their `decls`
    rows, the `structs` rows they name, and the `traits` rows their calls
    through a trait bound (`__trait_dispatch.…`) bind, with the traits those
-   refine (`scripts/trim-mir-artifact` keeps them). Rename the program's
-   own `files` path to a bare file name.
-3. Make it canonical: `mojito opt case.pre.mir > <pass>/<case>.mir`.
-4. Bless the expectation:
-   `UPDATE_EXPECT=1 cargo nextest run --test mir_pass_test`, then read the
-   new `<case>.expected` and check it shows what the case is about.
+   refine. Rename the program's own `files` path to a bare file name.
+3. Make it canonical, and bless the expectation:
+   `UPDATE_EXPECT=1 cargo nextest run --test mir_pass_test` rewrites an
+   input's `functions:` section that is not canonical, then the new
+   `<case>.expected`; read it and check it shows what the case is about.
+
+Since R3285 nothing prints MIR text, which these cases spell: `emit-mir`
+and `mojito opt` print an artifact module (`docs/artifact-format.md`). So
+a new case is written from an existing case's text, until both passes'
+cases move to `tests/dialect_passes` (R3454).
 
 `mojito opt --pass NAME [--pass NAME]… FILE` prints the whole artifact after
-the passes, for inspecting a case by hand.
+the passes, as a module, for inspecting a case by hand.

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3454**.
+Next free ID: **R3457**.
 
 ## Ordered Work
 
@@ -1483,19 +1483,6 @@ loops, augmented assignments, synthesized members). No entry here depends
 on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3285 A `.mir` artifact is MIR text, so MIR cannot be retired**
-
-  Slice W4.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Write an artifact as canonical dialect text, a clone into a fresh
-    context and then one print, and raise its schema version.
-  - Keep a reader of the old text that gives the same ops
-    (`crates/mojito-mir/src/mir/text`, `src/artifact.rs`), and freeze a set
-    of old artifacts for it.
-  - `emit-mir`, `exec`, and `opt` read and write the new form.
-  - Done when the frozen artifacts and their new forms run alike.
-  - Depends on R3284 (W4.9).
-  - Model: Fable, Planned.
-
 - [ ] **R3398 A `for` loop's iteration protocol is not emitted**
 
   The emitter (`crates/mojito-emit`) refuses `hir.get_iter`,
@@ -2120,10 +2107,29 @@ intro holds the stage's rules.
     (`demand_entry`, a callee's existence, a nested generator, a
     `_REMOVED_ARG` clone, `family`), `mono/instances.rs`,
     `mono/indirect.rs`, `mono/substitute.rs`, and `mono/seam.rs`.
+  - Probe: `exec` of an artifact module exports it to MIR
+    (`dialect::artifact::read_module`) only for the elaborator to import it
+    again. Once the specializer takes the module, `run_artifact` hands it
+    the module it read.
   - Done when `Specializer::new` takes the generator module and the
     program's `Declarations`, and no MIR body.
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3454 The `elaborate-drops` and `lower-lit` pass goldens are MIR
+  text, which nothing prints since artifacts became modules**
+
+  The 39 cases under `tests/mir_passes` are format 1 artifacts, and
+  `tests/mir_pass_test.rs` compares MIR text after each pass.
+  - `emit-mir` and `mojito opt` print an artifact module since R3285, so a
+    new case can only be copied from an old one
+    (`tests/mir_passes/README.md`).
+  - Register both passes in `transforms::pass_named`, reading the module's
+    declarations, and move the cases to `tests/dialect_passes` as W2.6
+    moved the others (`scripts/trim-artifact` cuts a case from a compile).
+  - Done when `tests/mir_pass_test.rs` is gone.
+  - Depends on nothing.
+  - Model: Opus, Planned.
 
 - [ ] **R3286 MIR has no user left but the import**
 
@@ -2154,9 +2160,16 @@ intro holds the stage's rules.
     `addressed_read`, `read_source`, `view_conversion`), and the read
     and unread handle before a stored handle's `ref.make`
     (`Emitter::stored_handle_operand`).
+  - The artifact reader exports a module to MIR for the elaborator
+    (`dialect::artifact::read_module`). Once R3389 lands it hands the
+    module over, and the export goes.
+  - A format 1 artifact (MIR text) reaches ops only through `load_artifact`
+    and the import. Keep that pair as its reader, or retire format 1 in
+    `docs/non-goals.md` with `mojito opt` as the upgrade.
   - Done when the compiler builds no MIR and no import of any kind remains.
   - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3397, R3398,
-    R3401, R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453.
+    R3401, R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453,
+    R3454.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Plan What Is Left Above `lit`
@@ -2207,6 +2220,24 @@ intro holds the stage's rules.
   - Waits on a Pliron release with a bytecode.
   - Depends on R3286 (W4.11).
   - Model: Fable, Planned.
+
+- [ ] **R3456 An artifact is read from text, which costs three times
+  format 1's read**
+
+  An artifact module is parsed by Pliron's text parser
+  (`dialect::artifact::read_artifact`), as upstream would read bytecode.
+  - In release, `exec` of hello_world's artifact takes about 0.45 s,
+    against 0.14 s for format 1. In debug, the write costs 2.0 to 2.7 s and
+    the read 2.6 to 8.2 s per fixture.
+  - The corpus `artifact::` group pays both for each of about 2,100
+    fixtures in the nightly gate.
+  - Write and read the artifact as Pliron bytecode, as R3288 will a
+    package, and raise its version.
+  - Done when `emit-mir` writes bytecode, `exec` reads it, and the time
+    of `exec` of hello_world's artifact is recorded against format 1's.
+  - Waits on a Pliron release with a bytecode.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3289 A package body is lowered from its syntax when the elaboration
   first reaches it**
@@ -15726,6 +15757,27 @@ follow-ups the landed producer stages filed come last.
     out.
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3455 A value's register rides in its given name, where MLIR's
+  value names are cosmetic**
+
+  The import names each value `r<N>`, and `value_register`
+  (`crates/mojito-dialect/src/export.rs`) reads the register back from that
+  name for the passes, `check_lifetimes`, the elaborator, the VM's loader,
+  and the export (65 callers in 31 files).
+  - So an artifact is printed with its given names kept
+    (`docs/artifact-format.md`), and text with them erased does not read
+    back.
+  - Probe: `emit-mir` of `assets/ok/hello_world.mojo` printed with
+    `print::canonical_text`, then parsed and exported, refuses with "a
+    value is named after its register".
+  - Probe: attributes name registers by number (`PayloadErrorSlot::Some`,
+    in `mojito.try_error_slots` and `mojito.body`'s `error_slot`), the
+    half R3148 owns.
+  - Done when an artifact prints with its given names erased and runs
+    alike.
+  - Depends on R3286, R3148.
+  - Model: Fable, Planned.
 
 - [ ] **R3148 A raising MIR body allocates its own error slot, where
   upstream's callee writes the caller's `byref_error` argument**

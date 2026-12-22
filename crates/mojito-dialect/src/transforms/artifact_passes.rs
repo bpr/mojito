@@ -1,4 +1,4 @@
-//! The passes `mojito opt` runs over a textual MIR artifact.
+//! The passes `mojito opt` runs over an artifact's program (`crate::artifact`).
 //!
 //! They run before the registered passes over the dialects, after MLIR's
 //! `mlir-opt`: drop elaboration (`elaborate-drops`, the half of

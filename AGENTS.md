@@ -27,9 +27,10 @@ build, and LLVM stays behind the `backend-pliron` feature. The elaborator's
 `kgen.func` ops in `mojito-dialect`, which the dialects' verifier checks, are
 the concrete program both the VM and the native lowering consume, and the VM
 remains the executable semantic oracle. MIR remains the pre-elaboration form
-the elaborator's `kgen.generator` ops are imported from, and the serialized
-backend-independent artifact (`.mir`, `exec`, `opt`), which `exec`
-elaborates as `run` does.
+the elaborator's `kgen.generator` ops are imported from. The serialized
+backend-independent artifact (`emit-mir`, `exec`, `opt`) is the dialects'
+module of those generators in text (`docs/artifact-format.md`), which `exec`
+elaborates as `run` does; MIR text artifacts are still read.
 `docs/pliron-future.md` assesses what a Pliron-centered architecture would
 cost above the waist, and `docs/pliron-backend-pivot-plan.md` stages the move
 below `CheckedProgram`, from the native lowering upward. The arrangement here

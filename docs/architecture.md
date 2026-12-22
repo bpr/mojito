@@ -666,7 +666,9 @@ per fixture.
 
 `CompiledProgram::emit_mir` serializes the artifact program
 (`artifact_mir`: the drop-elaborated program with the package bodies its
-elaboration looked up) to canonical text; elaborating the artifact from its
+elaboration looked up) as the dialects' module of its generators and
+declarations, in text (`dialect::artifact::write_artifact`,
+`docs/artifact-format.md`); elaborating the artifact from its
 entry roots looks up no other package body. Post-drop verification findings fold into its
 `invariant_errors`, which every consumer refuses when non-empty. Production
 backends therefore never re-lower checked syntax. `CompilerError` identifies
@@ -799,7 +801,7 @@ The native architecture sits below the elaborator's `kgen.func` ops:
 ```text
 source -> Compiler -> ownership-verified, post-drop verified MIR
                             |                 |
-                            |                 +-> canonical .mir artifact
+                            |                 +-> artifact: its generators' module, as text
                             v
               kgen.generator ops (mojito-dialect)
                             |
@@ -821,8 +823,9 @@ source -> Compiler -> ownership-verified, post-drop verified MIR
 Pliron is a required IR framework: `pliron` and the dialects are in the
 default build, and the elaborator's `kgen.func` ops are the concrete
 handoff the VM and the native lowering consume. MIR remains the
-pre-elaboration waist and the serialized artifact, which `exec`
-elaborates as `run` does. Moving the waist further is staged (`docs/pliron-future.md`,
+pre-elaboration waist. The serialized artifact is the dialects' module of
+the program's `kgen.generator`s (`docs/artifact-format.md`), which `exec`
+reads back across that waist and elaborates as `run` does. Moving the waist further is staged (`docs/pliron-future.md`,
 `docs/pliron-backend-pivot-plan.md`, the roadmap's `waist` track). A
 backend consumes the elaborated program; it does not import AST,
 HIR, checker, ownership, or call-binding policy. The native interface accepts a
@@ -10545,8 +10548,11 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   by name, as MLIR's pass registry does, and `mojito opt`, the `mlir-opt`
   analog, runs the named passes over a module in dialect text
   (`dialect::print::parse_module`), verifying after each, and prints it
-  (`print::named_text`); given a MIR artifact, it imports it first
-  (`--emit-dialect` prints the import alone). `tests/dialect_pass_test.rs`
+  (`print::named_text`); given an artifact (`dialect::artifact`: the
+  module `emit-mir` prints, or format 1 MIR text), it reads it, runs its
+  leading artifact passes, and prints an artifact, so `opt` with no pass
+  upgrades MIR text, or, with a pass over the dialects after them,
+  imports it first (`--emit-dialect` prints the import alone). `tests/dialect_pass_test.rs`
   pins each case under `tests/dialect_passes/<pass>/`, a module in dialect
   text, by the whole module the pass leaves. The passes `mojito opt` runs
   over a MIR artifact, drop elaboration (`elaborate-drops`, whose output
@@ -11647,6 +11653,17 @@ reimplementing every scalar/list/string/SIMD rule from scratch.
 
 The normative version-1 grammar, compatibility policy, canonical ordering, and
 serialization inventory live in [`mir-text-format.md`](mir-text-format.md).
+An artifact is written in format 2 (`docs/artifact-format.md`): the
+dialects' module of the artifact program's generators and materialized
+declarations, verified, carrying `mojito.artifact_version`, and printed
+once in a fresh context with its given names kept
+(`dialect::artifact::write_artifact`). `dialect::artifact::read_artifact`
+reads it back (parse, version, op and symbol verifiers, export, MIR
+verifier) or reads a format 1 MIR text artifact through `load_artifact`;
+nothing writes format 1 since R3285. The rest of this section describes
+MIR text, format 1, which the pass goldens and the package format's bodies
+still spell.
+
 `mir::text` owns the matching version constants, closed mnemonic vocabulary,
 and the canonical `disassemble` entry point. The printer rejects MIR invariant
 or verifier findings before emitting any text, serializes checked semantic
@@ -11668,7 +11685,8 @@ then function, then artifact-root precision) by parsing the verifier's
 canonical `MIR function '<name>' [block <n>]` message prefixes — the one
 sanctioned consumer of that spelling. `load_artifact` bundles parse-then-verify
 as the loading gate artifact execution sits behind; verification policy itself
-never moves out of `mir::verify`. `artifact::run_artifact` composes that gate
+never moves out of `mir::verify`. `artifact::run_artifact` composes the
+artifact reader, whose format 1 gate that is,
 with the elaborator, `compiler::finish_elaborated`, and `Backend::run_module`
 (the CLI `exec` subcommand's engine): the artifact is drop-elaborated MIR,
 which may be generic, and the loaded program is elaborated to the
@@ -11692,7 +11710,7 @@ serialize to long artifacts. It must support:
   `tests/corpus_test.rs`)
 - disassembly of verified in-memory programs (implemented)
 - execution by the register VM without reconstructing source AST semantics
-  (implemented: `artifact::run_artifact` composes `load_artifact` with
+  (implemented: `artifact::run_artifact` composes `read_artifact` with
   the elaborator, `compiler::finish_elaborated`, and `Backend::run_module`. The serialized program is
   already drop-elaborated — re-running drop elaboration is unsound
   because drop elaboration is not idempotent, and the pre-drop ownership
@@ -11700,7 +11718,7 @@ serialize to long artifacts. It must support:
 - consumption by future native backends (Pliron and Cranelift first)
 
 `mojito emit-mir [FILE]` exposes the producer boundary for files or standard
-input. It prints only the canonical post-drop artifact accepted by `mojito
+input. It prints only the post-drop artifact, in format 2, accepted by `mojito
 exec`, so the two commands compose directly in a pipe. Every shared runnable
 conformance case executes both from the cached compiler MIR and after textual
 serialization/loading; output and observable bindings must agree.
