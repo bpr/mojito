@@ -50,7 +50,7 @@ use mojito_ir::binders::{EnclosingBinders, value_and_type_binders};
 use mojito_ir::call_bindings::lends_parameter_immutably;
 use mojito_ir::declare::body_parameter_ty;
 use mojito_ir::origin_loans::TransferDomains;
-use mojito_ir::slots::BINDING_SLOT_TAG;
+use mojito_ir::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
 use mojito_ir::{MirLoan, MirLoc, TryLabel};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{Mutability, OwnerId};
@@ -354,9 +354,18 @@ pub struct Emitter<'a> {
     /// order the walk reaches them, which are numbered after the body's.
     pub pending_exits: Vec<Value>,
     /// The values a copy construction reads its source through, in the
-    /// order the walk reaches them, numbered after the exits', as
-    /// `name_constructors` numbers them after the lowering.
+    /// order the walk reaches them, numbered after the exits' and the
+    /// argument fill's, as `name_constructors` numbers them after the
+    /// lowering.
     pub pending_reads: Vec<Value>,
+    /// The values the argument fill's defaults define, by reservation
+    /// ([`Self::reserve_filled`]), in the order the fill allocates their
+    /// registers, numbered after the exits' and before the copy reads', as
+    /// the lowering's fill numbers them once the body is lowered.
+    pending_fill: Vec<Option<Value>>,
+    /// The slots the argument fill binds its defaults to, declared after
+    /// every other slot ([`Self::filled_slot`]).
+    pending_slots: Vec<PendingSlot>,
     /// Whether the call whose operands are being built anchors a
     /// loan-carrying temporary argument, as the lowering's
     /// `allow_argument_anchors` decides: not a construction of its own
@@ -401,12 +410,63 @@ impl Emitter<'_> {
         }
     }
 
-    /// The reference slot `var` is.
+    /// The reference slot `var` is: a slot the walk declared, or one the
+    /// argument fill binds ([`Self::filled_slot`]).
     pub fn slot(&self, var: VarId) -> Result<Value, EmitError> {
-        match self.slots.get(var as usize) {
-            Some(value) => Ok(*value),
+        let declared = match var.checked_sub(PENDING_SLOT_BASE) {
+            Some(pending) => self
+                .pending_slots
+                .get(pending as usize)
+                .map(|slot| slot.value),
+            None => self.slots.get(var as usize).copied(),
+        };
+        match declared {
+            Some(value) => Ok(value),
             None => self.refuse("slot.undeclared"),
         }
+    }
+
+    /// A slot holding a default the argument fill binds, typed `ty`, named
+    /// `$call_result_tmp_r<N>` after the register of the value reserved as
+    /// `named_by` once that value is numbered: declared after every other
+    /// slot, as the lowering's fill adds it once the body is lowered.
+    pub fn filled_slot(
+        &mut self,
+        ctx: &mut Context,
+        ty: &Ty,
+        named_by: usize,
+    ) -> Result<VarId, EmitError> {
+        let handle = slot_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let payload = PayloadVar {
+            name: CALL_RESULT_SLOT.to_string(),
+            ref_binding: false,
+        };
+        let decl = VarDeclOp::new(ctx, VarAttr(payload), handle).get_operation();
+        let head = self.entry.deref(ctx).get_head();
+        match (self.pending_slots.last(), self.last_decl, head) {
+            (Some(last), ..) => decl.insert_after(ctx, last.decl),
+            (None, Some(last), _) => decl.insert_after(ctx, last),
+            (None, None, Some(first)) => decl.insert_before(ctx, first),
+            (None, None, None) => decl.insert_at_back(self.entry, ctx),
+        }
+        let slot = PENDING_SLOT_BASE + self.pending_slots.len() as VarId;
+        self.pending_slots.push(PendingSlot {
+            decl,
+            value: decl.deref(ctx).get_result(0),
+            ty: ty.clone(),
+            named_by,
+        });
+        Ok(slot)
+    }
+
+    /// Reserve a value the argument fill defines at `span`, with no
+    /// origin, numbered once the body is built ([`Self::pending_fill`]).
+    pub fn reserve_filled(&mut self, span: &SourceSpan) -> (usize, RegSpan) {
+        self.pending_fill.push(None);
+        (
+            self.pending_fill.len() - 1,
+            (span.clone().without_syntax(), None),
+        )
     }
 
     /// The slot named `name`, declared after the body's other slots when
@@ -525,18 +585,29 @@ impl Emitter<'_> {
     /// result's span or else the construct's, each result named after its
     /// register.
     pub fn define(&mut self, ctx: &Context, op: Ptr<Operation>, results: &[(u32, RegSpan)]) {
-        let spans: Vec<Option<&RegSpan>> = results.iter().map(|(_, span)| Some(span)).collect();
-        let location = arguments_location(ctx, self.locate, &spans);
-        op.deref_mut(ctx).set_loc(location);
-        for (index, (reg, span)) in results.iter().enumerate() {
+        for (index, (reg, _)) in results.iter().enumerate() {
             let result = op.deref(ctx).get_result(index);
             result.set_name(ctx, Some(register_name(*reg)));
-            self.value_spans.insert(result, span.clone());
             self.value_regs.insert(result, *reg);
         }
-        let own = self.own_location(results);
-        locate_op(ctx, self.locate, op, own.as_ref());
-        op.insert_at_back(self.block, ctx);
+        let spans: Vec<&RegSpan> = results.iter().map(|(_, span)| span).collect();
+        self.append_defined(ctx, op, &spans);
+    }
+
+    /// Append `op`, whose results define the values reserved as `results`
+    /// ([`Self::reserve_filled`]), as [`Self::define`] appends it, each
+    /// result named only once the body is built.
+    pub fn define_filled(
+        &mut self,
+        ctx: &Context,
+        op: Ptr<Operation>,
+        results: &[(usize, RegSpan)],
+    ) {
+        for (index, (reservation, _)) in results.iter().enumerate() {
+            self.pending_fill[*reservation] = Some(op.deref(ctx).get_result(index));
+        }
+        let spans: Vec<&RegSpan> = results.iter().map(|(_, span)| span).collect();
+        self.append_defined(ctx, op, &spans);
     }
 
     /// Append `steps`, then `op`, whose results define `results`, as
@@ -550,7 +621,7 @@ impl Emitter<'_> {
         op: Ptr<Operation>,
         results: &[(u32, RegSpan)],
     ) {
-        let own = self.own_location(results);
+        let own = self.own_location(results.first().map(|(_, span)| span));
         for step in steps {
             locate_op(ctx, self.locate, step, own.as_ref());
             step.insert_at_back(self.block, ctx);
@@ -636,14 +707,78 @@ impl Emitter<'_> {
         value
     }
 
-    /// The location an op defining `results` takes as its own: its first
-    /// result's span, else the construct's.
-    fn own_location(&self, results: &[(u32, RegSpan)]) -> Option<MirLoc> {
-        results
-            .first()
-            .map(|(_, (span, _))| span.clone())
+    /// Append `op`, whose results span `spans`, to the block: located by
+    /// those spans, after its own location ([`Self::own_location`]).
+    fn append_defined(&mut self, ctx: &Context, op: Ptr<Operation>, spans: &[&RegSpan]) {
+        let located: Vec<Option<&RegSpan>> = spans.iter().copied().map(Some).collect();
+        let location = arguments_location(ctx, self.locate, &located);
+        op.deref_mut(ctx).set_loc(location);
+        for (index, span) in spans.iter().enumerate() {
+            let result = op.deref(ctx).get_result(index);
+            self.value_spans.insert(result, (*span).clone());
+        }
+        let own = self.own_location(spans.first().copied());
+        locate_op(ctx, self.locate, op, own.as_ref());
+        op.insert_at_back(self.block, ctx);
+    }
+
+    /// The location an op whose first result spans `first` takes as its
+    /// own: that span, else the construct's.
+    fn own_location(&self, first: Option<&RegSpan>) -> Option<MirLoc> {
+        first
+            .map(|(span, _)| span.clone())
             .or_else(|| self.loc.clone())
             .map(MirLoc::from)
+    }
+
+    /// Number the values the walk left pending once the body is built,
+    /// after the body's: the exits', the argument fill's, then the copy
+    /// reads', as the lowering numbers them after its body; then declare
+    /// the fill's slots after every other, each named after its value's
+    /// register.
+    fn number_pending(&mut self, ctx: &Context) -> Result<(), EmitError> {
+        for value in std::mem::take(&mut self.pending_exits) {
+            self.number(ctx, value);
+        }
+        let mut filled = Vec::with_capacity(self.pending_fill.len());
+        for value in std::mem::take(&mut self.pending_fill) {
+            let Some(value) = value else {
+                return self.refuse("fill.undefined");
+            };
+            filled.push(self.number(ctx, value));
+        }
+        for value in std::mem::take(&mut self.pending_reads) {
+            self.number(ctx, value);
+        }
+        for pending in std::mem::take(&mut self.pending_slots) {
+            let slot = self.vars.len() as VarId;
+            let name = format!("{CALL_RESULT_SLOT}{}", filled[pending.named_by]);
+            let payload = PayloadVar {
+                name: name.clone(),
+                ref_binding: false,
+            };
+            pending
+                .decl
+                .deref_mut(ctx)
+                .attributes
+                .set(ATTR_KEY_MOJITO_VAR.clone(), VarAttr(payload));
+            let label =
+                Identifier::try_from(format!("v{slot}")).map_err(|error| self.failed(&error))?;
+            pending.value.set_name(ctx, Some(label));
+            self.vars.push(name);
+            self.slots.push(pending.value);
+            self.slot_tys.insert(slot, pending.ty);
+        }
+        Ok(())
+    }
+
+    /// Name `value` after the next register, and return that register.
+    fn number(&mut self, ctx: &Context, value: Value) -> u32 {
+        let reg = self.next_reg;
+        self.next_reg += 1;
+        value.set_name(ctx, Some(register_name(reg)));
+        self.value_regs.insert(value, reg);
+        reg
     }
 }
 
@@ -673,6 +808,20 @@ impl TryTarget {
         Some((handler, *self.slots.get(handler as usize)?))
     }
 }
+
+/// A slot the argument fill binds a default to, declared by `decl`,
+/// whose reference is `value`, typed `ty`, and named after the value
+/// reserved as `named_by` ([`Emitter::filled_slot`]).
+struct PendingSlot {
+    decl: Ptr<Operation>,
+    value: Value,
+    ty: Ty,
+    named_by: usize,
+}
+
+/// The first `VarId` of the slots the argument fill binds, which are
+/// numbered only once the body is built.
+const PENDING_SLOT_BASE: VarId = 1 << 30;
 
 /// The frame of one body: its symbol, its HIR, its entry slots' types,
 /// its binders, the error it raises, its `ref` parameters, its named
@@ -998,6 +1147,8 @@ impl Frame {
                     .map(|result| (result.slot, result.ty.clone())),
                 pending_exits: Vec::new(),
                 pending_reads: Vec::new(),
+                pending_fill: Vec::new(),
+                pending_slots: Vec::new(),
                 anchors_allowed: false,
                 pending_anchors: Vec::new(),
                 awaited_setup: None,
@@ -1009,13 +1160,7 @@ impl Frame {
                 block,
             };
             emitter.region(ctx, &cfg.root)?;
-            let pending = std::mem::take(&mut emitter.pending_exits)
-                .into_iter()
-                .chain(std::mem::take(&mut emitter.pending_reads));
-            for value in pending {
-                value.set_name(ctx, Some(register_name(emitter.next_reg)));
-                emitter.next_reg += 1;
-            }
+            emitter.number_pending(ctx)?;
             for (slot, value) in emitter.slots.iter().enumerate().skip(params.len()) {
                 let Some(ty) = emitter.slot_tys.get(&(slot as VarId)) else {
                     return emitter.refuse("slot.untyped");

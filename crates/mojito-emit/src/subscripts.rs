@@ -41,10 +41,11 @@ use mojito_hir::hir::HirExpr;
 use mojito_ir::MirParamArg;
 use mojito_ir::call_bindings::reads_receiver_by_value;
 use mojito_ir::call_contract::{Callee, IndexParameter, index_parameter};
-use mojito_ir::call_shape::{Unplaced, place_operands, resolve_callee, subscript_keyword_names};
-use mojito_types::types::{ParamDecl, Ty, has_free_parameters, literal_materializes_to};
+use mojito_ir::call_shape::{resolve_callee, subscript_keyword_names};
+use mojito_types::types::{ParamDecl, Ty, TyArg, has_free_parameters, literal_materializes_to};
 
 use crate::calls::{CallSetup, CallTarget, binding, child};
+use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
 
@@ -124,8 +125,14 @@ impl Emitter<'_> {
         }
         self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
         let target = self.method_target(node)?;
-        let placed = self.place_subscript_operands(&target, receiver, contract, &sources)?;
-        let lends_immutably = self.method_lends(&target, contract, placed.len())?;
+        let arguments = if contract.param_decls.is_empty() {
+            Vec::new()
+        } else {
+            instantiated_args(node)
+        };
+        let filled =
+            self.place_subscript_operands(&target, receiver, contract, &sources, &arguments)?;
+        let lends_immutably = self.method_lends(&target, contract, filled.placed.len())?;
         let by_value = reads_receiver_by_value(Some(contract));
         let mut setup = CallSetup::default();
         let receiver_value = self.setup_receiver(
@@ -143,15 +150,24 @@ impl Emitter<'_> {
             operands.push(self.call_operand(ctx, &mut setup, operand, bound)?);
         }
         self.close_setup(ctx, node, setup);
-        let mut operands: Vec<Value> = placed.iter().map(|&index| operands[index]).collect();
+        let written = operands;
+        let mut operands: Vec<Value> = filled
+            .placed
+            .iter()
+            .filter_map(|&index| written.get(index).copied())
+            .collect();
         let compile_time = matches!(node.op, CheckedOp::Index { .. })
             && self.takes_no_index(&target, receiver_value, contract);
         let param_args = self.subscript_param_args(ctx, node, contract, (&indexes, &operands))?;
         let unpassed = if compile_time {
+            if !filled.defaults.is_empty() {
+                return self.refuse("call.omitted");
+            }
             std::mem::take(&mut operands)
         } else {
             Vec::new()
         };
+        let count = if compile_time { 0 } else { filled.placed.len() };
         let Some(ty) = result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
@@ -159,9 +175,9 @@ impl Emitter<'_> {
         let edge = self.raise_edge(ctx, contract.raises.as_ref(), &location)?;
         let mut target = self.method_call_target(
             ctx,
-            (contract, &instantiated_args(node)),
+            (contract, &arguments),
             target,
-            (receiver_value, operands.len()),
+            (receiver_value, count),
             &ty,
         )?;
         match &mut target {
@@ -176,6 +192,12 @@ impl Emitter<'_> {
         }
         let own = node.effects.invalidations.clone();
         self.invalidate(ctx, &own, &location, None)?;
+        let defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
+        let operands = if compile_time {
+            operands
+        } else {
+            filled.operands(&written, &defaults)
+        };
         let operands = std::iter::once(receiver_value).chain(operands).collect();
         let value = self.call_op(ctx, target, operands, (dest, ty), (edge.as_ref(), None))?;
         if let DefiningEntity::Op(call) = value.defining_entity() {
@@ -188,41 +210,53 @@ impl Emitter<'_> {
     }
 
     /// The order a subscript of `target` on `receiver`, bound by
-    /// `contract`, passes its written operands in, by their indexes in
-    /// source order, each serving its argument source among `sources`:
-    /// as written when none is a keyword, else each keyword operand at the
-    /// parameter its contract binds that keyword to
+    /// `contract`, at compile-time arguments `arguments`, passes its
+    /// written operands in, by their indexes in source order, each serving
+    /// its argument source among `sources`, and the defaults it fills
+    /// ([`Emitter::place_filled`]): each keyword operand at the parameter
+    /// its contract binds that keyword to
     /// ([`mojito_ir::call_shape::subscript_keyword_names`]), as the
-    /// lowering's fill places it ([`Emitter::place_written`]).
+    /// lowering's fill places it. A subscript without keywords of an
+    /// accessor that does not resolve, or a variadic one, passes them as
+    /// written; one with keywords is refused (`call.keywords`,
+    /// `call.variadic`).
     fn place_subscript_operands(
         &self,
         target: &MethodCallee,
         receiver: &HirExpr,
         contract: &CheckedCallContract,
         sources: &[CheckedCallArgumentSource],
-    ) -> Result<Vec<usize>, EmitError> {
+        arguments: &[TyArg],
+    ) -> Result<FilledCall, EmitError> {
         let keywords = sources
             .iter()
             .filter(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)))
             .count();
-        if keywords == 0 {
-            return Ok((0..sources.len()).collect());
-        }
+        let unplaced = |construct: &str| {
+            if keywords == 0 {
+                Ok(FilledCall {
+                    placed: (0..sources.len()).collect(),
+                    defaults: Vec::new(),
+                })
+            } else {
+                self.refuse(construct)
+            }
+        };
         let (MethodCallee::Direct(name) | MethodCallee::Bound(name)) = target;
         let receiver_ty = self
             .tables
             .expression(self.handled(receiver).node)
             .and_then(|node| node.ty.as_ref());
-        let Some((_, callee)) = resolve_callee(
+        let Some((resolved, callee)) = resolve_callee(
             name,
             receiver_ty,
             contract.refined_bound.as_deref(),
             self.declarations,
         ) else {
-            return self.refuse("call.keywords");
+            return unplaced("call.keywords");
         };
         if callee.variadic().is_some() || callee.kw_variadic().is_some() {
-            return self.refuse("call.variadic");
+            return unplaced("call.variadic");
         }
         let Some(names) = subscript_keyword_names(&contract.arguments, callee, keywords) else {
             return self.refuse("call.keywords");
@@ -232,20 +266,16 @@ impl Emitter<'_> {
         for (index, source) in sources.iter().enumerate() {
             match source {
                 CheckedCallArgumentSource::Keyword(keyword) => {
-                    named.push((names[*keyword].clone(), index));
+                    named.push((names[*keyword].as_str(), index));
                 }
                 _ => positional.push(index),
             }
         }
-        let named: Vec<(&str, usize)> = named
-            .iter()
-            .map(|(name, index)| (name.as_str(), *index))
-            .collect();
-        match place_operands(&callee.shape(), 0, &positional, &named) {
-            Ok(placed) => Ok(placed),
-            Err(Unplaced::LeftOut) => self.refuse("call.omitted"),
-            Err(Unplaced::Unbound(_)) => self.refuse("call.keywords"),
-        }
+        self.place_filled(
+            callee,
+            || self.callee_bindings((&resolved, callee), receiver_ty, arguments),
+            (positional, named),
+        )
     }
 
     /// Type-keyed subscript read `node`, `object[T]`, which `expression`

@@ -1420,6 +1420,10 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Probe: `simd_arithmetic_dunders`' `scaled`,
     `bound_operator_requirement_call`'s `arith`, and
     `template_method_reflected_operator`'s `Gauge.doubled`.
+  - Probe: `raise_borrowed_string_parameter`'s `boom`,
+    `comptime_value_materialized_without_constructor`'s `check`, and
+    `raising_iter_call_edge`'s `Bag.__iter__$ov$SelfRef`, each passing
+    `"…" + s` (`String.__radd__`) to `Error`'s initializer.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
   - Model: Fable, Not Planned.
@@ -1476,48 +1480,6 @@ omitted arguments, converting raises, and nested functions are emitted,
 loops, augmented assignments, synthesized members). No entry here depends
 on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3433 An omitted argument's default is not emitted**
-
-  The emitter (`crates/mojito-emit`) refuses a call that leaves a
-  parameter to its default, which the lowering's argument fill writes into
-  the call after the whole body is lowered.
-  - Slice W4.8b of `docs/pliron-backend-pivot-plan.md`.
-  - Labels: `call.omitted` (86 bodies in the R3283 census, keyword calls
-    that omit one among them) and `conversion.omitted` (1).
-  - Counterpart of `omitted_arguments`, `omitted_argument`,
-    `evaluate_default`, `evaluate_constant`, `materialize`,
-    `bind_temporary`, `bindings_of`, `passed_bindings`,
-    `requirement_self_bindings`, `scope_binders`, `default_application`,
-    and `widen_index` (`crates/mojito-mir/src/mir/call_defaults.rs`).
-  - Move the pure rules below MIR beside `mojito_ir::call_shape`, whose
-    `place_operands` reports the omission (`Unplaced::LeftOut`); the
-    emitter builds each default's ops at the call, right before the call
-    op, as the fill places them and as upstream fills them while it emits
-    the call.
-  - The fill numbers a default's registers, and declares its
-    `$call_result_tmp_r<N>` slot, after the whole body's: name them as
-    `pending_exits` and `pending_reads` are named
-    (`crates/mojito-emit/src/emitter.rs`), between the two, and declare the
-    slot after every other.
-  - Probe: `copyinit_moveinit`'s `Buf.__init__` (`alloc`'s evaluated
-    alignment), `error_heap_message_drop`'s `g` and `f` (`Error`'s
-    `depth`, the second through an `@implicit` conversion),
-    `default_argument_owned_linear`'s `make` (an owned memory-only
-    default), and `converting_default_reads_erased_struct_parameter`'s
-    `main` (a conversion default).
-  - Probe: `template_method_defaulted_argument`'s `Named.*` (a method),
-    `template_method_bound_defaulted_argument`'s `Holder.keywords_swapped`
-    (keywords and an omission through a bound), and
-    `bound_requirement_default_at_call`'s `subscript` and `called` (a
-    bound's requirement, an accessor's).
-  - Probe: `tempfile_mkdtemp`'s `fail_inside` (a direct call with
-    keywords and an omission), and `string_span_methods`' `main` once its
-    `print`s are removed.
-  - Plan: `R3283-omitted-arguments-lower-to-mir-and-plan.md`.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
 
 - [ ] **R3417 A variadic callee's collectors are not emitted**
 

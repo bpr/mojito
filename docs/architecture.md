@@ -98,7 +98,10 @@ the rule the lowering's `record_index_parameter` shares,
 accessor or a method returns (its call typed as the reference, read
 through its bare handle or, when its origin borrows an argument or its
 consumer's setup reads it, through a hidden slot holding its loans, as
-the lowering's `reference_result_value` picks), and refuses every other
+the lowering's `reference_result_value` picks), and each argument a
+call leaves to its default (built right before the call op by the rules
+the lowering's argument fill shares, `mojito_ir::call_defaults`), and
+refuses every other
 construct by a stable label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
 the emitter shadows it, checked by `tests/emit_test.rs` and the heavy
@@ -3006,7 +3009,13 @@ call binds; the callee's instances are keyed without a binder only its
 default reads, as upstream's callee names no default. A nested `def`'s
 default reading an enclosing value parameter reads it as a parameter, as
 its body does. The checker rejects a default naming runtime storage, as the
-pin does.
+pin does. What each omitted argument takes, the bindings its default
+closes over, and whether it goes positionally or by name are rules the
+fill shares with the emitter (`mojito_ir::call_defaults`); the emitter
+builds each default right before its call op, as upstream fills it while
+it emits the call, its values numbered after the body's and the exits'
+and its slot declared after every other, as the fill numbers and
+declares them once the body is lowered.
 
 A call argument the checker bound to a `mut` or `ref` parameter
 (`RetainCallPlace`) is lowered as its place's address, a `ref.make`, as

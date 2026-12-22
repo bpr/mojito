@@ -3190,6 +3190,56 @@ def main():
     print(tracked_move(Tracked(1, \"x\")), flag_or(Flag(0), Flag(2)), same(String(\"q\")))
 ";
 
+const OMITTED_DEFAULTS: &str = "\
+def blend(a: Int, b: Int = 10, c: Int = 100) -> Int:
+    return a + b + c
+
+
+def scale(x: Float64, factor: Float64 = 0.5) -> Float64:
+    return x * factor
+
+
+def first(a: Int, b: Int = 2, /) -> Int:
+    return a + b
+
+
+def label(s: String = \"x\") -> Int:
+    return s.byte_length()
+
+
+def omitted() -> Int:
+    var total = blend(1)
+    total = total + blend(2, 3)
+    if scale(4.0) == 2.0:
+        total = total + first(1)
+    return total
+
+
+def keywords() -> Int:
+    return blend(c=3, a=1)
+
+
+def by_address() -> Int:
+    return label()
+
+
+struct Counter:
+    @staticmethod
+    def start(base: Int = 7) -> Int:
+        return base
+
+
+def static_default() -> Int:
+    return Counter.start()
+
+
+def main():
+    print(omitted())
+    print(keywords())
+    print(by_address())
+    print(static_default())
+";
+
 const KEYWORD_CALLS: &str = "\
 def kw(a: Int, b: Int) -> Int:
     return a * 10 + b
@@ -3307,6 +3357,38 @@ def main():
     var l: List[Int] = [1, 2]
     print(view_read(l)[1], byte_slice(String(\"xy\")), keyword_subscript(), bound_keywords(D()))
 ";
+
+#[test]
+fn emits_omitted_defaults() {
+    emits_as_lowered(
+        OMITTED_DEFAULTS,
+        &["omitted", "keywords", "by_address", "static_default"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/error_heap_message_drop.mojo"),
+        &["f", "g"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/converting_default_reads_erased_struct_parameter.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/default_argument_owned_linear.mojo"),
+        &["make"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_defaulted_argument.mojo"),
+        &["Named.position", "Named.reaped", "Named.tag_twice"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_bound_defaulted_argument.mojo"),
+        &["Holder.one_default", "Holder.keywords_swapped"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/bound_requirement_default_at_call.mojo"),
+        &["subscript", "called"],
+    );
+}
 
 #[test]
 fn emits_keyword_calls() {
@@ -3469,13 +3551,6 @@ fn refuses_what_it_does_not_build() {
         "method.parameterized",
     );
     refuses(
-        "def f(a: Int, b: Int = 2) -> Int:\n    return a\n\n\
-         def omitted() -> Int:\n    return f(1)\n\n\
-         def main():\n    _ = omitted()\n",
-        "omitted",
-        "call.omitted",
-    );
-    refuses(
         "def p():\n    print(1)\n\ndef main():\n    p()\n",
         "p",
         "call.variadic",
@@ -3488,12 +3563,6 @@ fn refuses_what_it_does_not_build() {
          def main() raises:\n    conv()\n",
         "conv",
         "call.raise_conversion",
-    );
-    refuses(
-        "def raise_string(s: String) raises:\n    raise s\n\n\
-         def main() raises:\n    raise_string(String(\"a\"))\n",
-        "raise_string",
-        "conversion.omitted",
     );
 }
 

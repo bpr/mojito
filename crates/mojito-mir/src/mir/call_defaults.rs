@@ -1,5 +1,9 @@
 //! Omitted arguments, written into the call.
 //!
+//! What each omitted argument takes, and the bindings it closes over, are
+//! rules the emitter shares ([`mojito_ir::call_defaults`]); this module
+//! builds the fill's instructions.
+//!
 //! Upstream's call binding writes every argument a call leaves out into the
 //! call, as the callee's default attribute evaluated in the caller: an
 //! evaluated default is its compile-time application, which the elaborator
@@ -34,9 +38,9 @@ use crate::mir::variadics::{
 use crate::mir::verify::instruction_result_regs;
 use crate::mir::{
     CALL_RESULT_SLOT, Const, FuncRef, LoweredCall, MirBlock, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirSubscriptArg, Proj, Reg, UseMode,
-    callable_targets, fresh_register, instruction_regions, instruction_regions_mut,
-    instruction_slots, mir_place_handle_ty, nested_instructions, terminator_regs_mut,
+    MirInstr, MirParamArg, MirPlace, MirSubscriptArg, Proj, Reg, UseMode, callable_targets,
+    fresh_register, instruction_regions, instruction_regions_mut, instruction_slots,
+    mir_place_handle_ty, nested_instructions, terminator_regs_mut,
 };
 use crate::mir::{MirOp, OpBuilder};
 use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
@@ -45,23 +49,23 @@ use mojito_ast::call::{
 };
 use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedConst};
-use mojito_checked::declaration::TraitRequirement;
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
+use mojito_ir::call_defaults::{
+    DefaultBindings, Omitted, OmittedDefault, bindings_of, close_parameter_type,
+    constructed_arguments, literal_constant, literal_type, omits_any, omitted_arguments,
+    passed_bindings, passes_positionally, requirement_self_bindings,
+};
 use mojito_ir::call_shape::{
     CallShape, ShapedCallee, place_operands, resolve_callee, subscript_keyword_names,
 };
-use mojito_ir::declare::replace_abstract_self;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Mutability;
-use mojito_types::param_expr::{
-    MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamKind,
-};
+use mojito_types::param_expr::ParamKind;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    ParamDecl, Ty, TyArg, TyKind, default_literal, mentions, names_binder,
-    replace_argument_parameters, replace_parameters, struct_template,
+    ParamDecl, Ty, TyArg, TyKind, default_literal, names_binder, struct_template,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -223,6 +227,31 @@ struct Caller<'a> {
     constants: HashMap<u32, CtValue>,
 }
 
+impl Caller<'_> {
+    /// The compile-time argument a call passing `passed` passes for the
+    /// declared parameter at an index of its callee's own parameters: the
+    /// expression over the caller's binders the call records, or the
+    /// constant its register holds.
+    fn passed<'a>(
+        &'a self,
+        passed: &'a [MirParamArg],
+    ) -> impl Fn(&[ParamDecl], usize) -> Option<TyArg> + 'a {
+        move |decls, index| {
+            passed
+                .iter()
+                .find(|argument| argument.declaration_index(decls) == Some(index))
+                .and_then(|argument| {
+                    argument.expr.clone().map(TyArg::expr).or_else(|| {
+                        self.constants
+                            .get(&argument.value?.0)
+                            .cloned()
+                            .map(TyArg::value)
+                    })
+                })
+        }
+    }
+}
+
 /// The call being filled: its operand lists, taken from the instruction
 /// and stored back once filled ([`Site::store`]).
 struct Site {
@@ -232,8 +261,10 @@ struct Site {
     args: Vec<Reg>,
     kwargs: Vec<(String, Reg)>,
     /// The call's bindings of the callee's binders and those in scope
-    /// around it.
-    bound: Vec<(ParamDecl, TyArg)>,
+    /// around it, and the receiver's value type at a call of a
+    /// requirement, whose parameter types are spelled over the abstract
+    /// `Self` it closes.
+    bindings: DefaultBindings,
     /// The position in `args` of the positional collector the call builds
     /// ([`build_collector`]).
     spread: Option<usize>,
@@ -241,32 +272,6 @@ struct Site {
     /// passes ahead of `args`: the declaration lists no slot for it, so it
     /// binds none of the callee's parameters.
     receiver: Option<Reg>,
-    /// The receiver's value type at a call of a requirement, whose
-    /// parameter types are spelled over the abstract `Self` it closes.
-    self_type: Option<Ty>,
-}
-
-/// One omitted argument, bound: the parameter it fills and the value its
-/// default takes.
-struct Omitted {
-    slot: usize,
-    name: String,
-    ty: Ty,
-    owned: bool,
-    /// The callee's declared parameter takes the argument's storage
-    /// ([`mojito_ir::call_bindings::by_address_parameter`]), so the call passes the address of the
-    /// temporary the default is bound to.
-    by_address: bool,
-    default: OmittedDefault,
-}
-
-/// The value an omitted argument's default takes.
-enum OmittedDefault {
-    /// A compile-time application the elaborator evaluates once per
-    /// instance, materialized at the call.
-    Applied(ParamExpr),
-    /// A literal, or a recorded conversion of one.
-    Constant(CheckedConst),
 }
 
 fn fill_blocks(
@@ -426,7 +431,13 @@ fn fill_call(
         .0
         .get(&site.dest.0)
         .map(|(span, _)| span.clone());
-    let omitted = match omitted_arguments(&site, callee, declarations) {
+    let keywords: Vec<&str> = site.kwargs.iter().map(|(name, _)| name.as_str()).collect();
+    let omitted = match omitted_arguments(
+        callee,
+        &site.bindings,
+        (site.leading, site.args.len(), &keywords),
+        declarations,
+    ) {
         Ok(omitted) => omitted,
         Err(error) => {
             invariant_errors.push(format!(
@@ -436,16 +447,9 @@ fn fill_call(
             return instruction;
         }
     };
-    let leading = site.leading;
-    let declared = callee.param_names().len();
-    let positional_limit = callee.keyword_only().unwrap_or(declared).min(declared);
     let mut sources = Vec::new();
     for default in omitted {
-        let positional = default.slot == leading + site.args.len()
-            && default.slot < positional_limit
-            && callee
-                .variadic_index()
-                .is_none_or(|collector| default.slot < collector);
+        let positional = passes_positionally(callee, site.leading, site.args.len(), default.slot);
         let value = evaluate_default(function, &default, location.as_ref(), declarations, prelude);
         let argument = if declarations.register_passable(&default.ty) && !default.by_address {
             value
@@ -657,10 +661,9 @@ fn collect_through_contract(
             .cloned()
             .zip(kwargs.iter().copied())
             .collect(),
-        bound: Vec::new(),
+        bindings: DefaultBindings::default(),
         spread: None,
         receiver: None,
-        self_type: None,
     };
     let location = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
     let built = build_keyword_collector(
@@ -901,11 +904,15 @@ fn keyword_collector_type(
     let unbound = |closed: &Ty| {
         mojito_types::types::mentions(closed, &|ty| matches!(ty.kind(), TyKind::SelfType))
             || param_decls.iter().any(|decl| {
-                !site.bound.iter().any(|(own, _)| own.id() == decl.id())
+                !site
+                    .bindings
+                    .bound
+                    .iter()
+                    .any(|(own, _)| own.id() == decl.id())
                     && names_binder(closed, &decl.binder())
             })
     };
-    if let Some(closed) = close_parameter_type(element, &site.bound)
+    if let Some(closed) = close_parameter_type(element, &site.bindings.bound)
         && !unbound(&closed)
     {
         return Some(collector(closed));
@@ -1200,6 +1207,7 @@ fn concatenated_collector(
         return None;
     };
     let list_ty = site
+        .bindings
         .bound
         .iter()
         .find_map(|(decl, argument)| match argument {
@@ -1963,11 +1971,15 @@ fn collector_type(
     let unbound = |closed: &Ty| {
         mojito_types::types::mentions(closed, &|ty| matches!(ty.kind(), TyKind::SelfType))
             || param_decls.iter().any(|decl| {
-                !site.bound.iter().any(|(own, _)| own.id() == decl.id())
+                !site
+                    .bindings
+                    .bound
+                    .iter()
+                    .any(|(own, _)| own.id() == decl.id())
                     && names_binder(closed, &decl.binder())
             })
     };
-    if let Some(closed) = close_parameter_type(&slot, &site.bound)
+    if let Some(closed) = close_parameter_type(&slot, &site.bindings.bound)
         && !unbound(&closed)
     {
         return Some(closed);
@@ -1988,29 +2000,6 @@ fn collector_type(
             .next()
             .map(|first| Ty::new(TyKind::VariadicPack(first)))
     }
-}
-
-/// Whether a call of `callee` passing `positional` arguments and the
-/// `keywords` leaves a slot out.
-fn omits_any(callee: ShapedCallee<'_>, positional: usize, keywords: &[&str]) -> bool {
-    match_call_slots(
-        callee.param_names(),
-        callee.required(),
-        callee.positional_only(),
-        callee.keyword_only(),
-        positional,
-        keywords,
-        CallVariadics {
-            positional: callee.variadic().is_some(),
-            keyword: callee.kw_variadic().is_some(),
-        },
-    )
-    .is_ok_and(|matched| {
-        matched
-            .slots
-            .iter()
-            .any(|slot| matches!(slot, ArgSlot::Default))
-    })
 }
 
 /// `instruction`, an `Index`, as the `MultiIndex` of its one operand, which
@@ -2089,8 +2078,7 @@ impl Site {
                     let mut bound = passed_bindings(
                         &requirement.param_decls,
                         instantiated_args,
-                        param_arg_regs,
-                        &caller.constants,
+                        &caller.passed(param_arg_regs),
                     );
                     bound.extend(requirement_self_bindings(
                         requirement,
@@ -2104,10 +2092,12 @@ impl Site {
                             leading: 0,
                             args,
                             kwargs,
-                            bound,
+                            bindings: DefaultBindings {
+                                bound,
+                                self_type: Some(crate::mir::receiver_value_ty(receiver).clone()),
+                            },
                             spread: *spread,
                             receiver: None,
-                            self_type: Some(crate::mir::receiver_value_ty(receiver).clone()),
                         },
                         resolved,
                     ));
@@ -2214,9 +2204,10 @@ impl Site {
         let bound = bindings_of(
             &callee,
             declaration,
-            (instantiated, passed),
+            (instantiated, &caller.passed(passed)),
             receiver.as_ref(),
-            caller,
+            caller.name,
+            declarations,
         );
         Some((
             Self {
@@ -2225,10 +2216,12 @@ impl Site {
                 leading,
                 args,
                 kwargs,
-                bound,
+                bindings: DefaultBindings {
+                    bound,
+                    self_type: None,
+                },
                 spread,
                 receiver: passed_receiver,
-                self_type: None,
             },
             ShapedCallee::Declared(declaration),
         ))
@@ -2262,16 +2255,16 @@ impl Site {
             ShapedCallee::Declared(declaration) => bindings_of(
                 &callee,
                 declaration,
-                (&call.instantiated_args, &[]),
+                (&call.instantiated_args, &|_, _| None),
                 receiver.as_ref(),
-                caller,
+                caller.name,
+                declarations,
             ),
             ShapedCallee::Required(requirement) => {
                 let mut bound = passed_bindings(
                     &requirement.param_decls,
                     &call.instantiated_args,
-                    &[],
-                    &caller.constants,
+                    &|_, _| None,
                 );
                 bound.extend(requirement_self_bindings(
                     requirement,
@@ -2291,24 +2284,15 @@ impl Site {
                 leading: 0,
                 args: operands,
                 kwargs: names.into_iter().zip(keyword_operands).collect(),
-                bound,
+                bindings: DefaultBindings {
+                    bound,
+                    self_type: receiver.filter(|_| matches!(resolved, ShapedCallee::Required(_))),
+                },
                 spread: None,
                 receiver: None,
-                self_type: receiver.filter(|_| matches!(resolved, ShapedCallee::Required(_))),
             },
             resolved,
         ))
-    }
-
-    /// `ty`, a parameter type of the callee, under the call's bindings
-    /// ([`close_parameter_type`]), a requirement's abstract `Self` the
-    /// receiver's type.
-    fn close_parameter_type(&self, ty: &Ty) -> Option<Ty> {
-        let ty = match &self.self_type {
-            Some(receiver) => replace_abstract_self(ty, receiver)?,
-            None => ty.clone(),
-        };
-        close_parameter_type(&ty, &self.bound)
     }
 
     /// Store the filled operand lists back into `instruction`; a subscript
@@ -2366,50 +2350,6 @@ fn name_filled_slots(
     }
 }
 
-/// The arguments a call binds the callee's own binders `decls` to: its
-/// `instantiated` arguments when it records them, else, as a call through
-/// a bound does, each compile-time argument it `passed`, as the expression
-/// over the caller's binders the call records or the constant its register
-/// holds (`constants`), else the binder's own default.
-fn passed_bindings(
-    decls: &[ParamDecl],
-    instantiated: &[TyArg],
-    passed: &[MirParamArg],
-    constants: &HashMap<u32, CtValue>,
-) -> Vec<(ParamDecl, TyArg)> {
-    if !instantiated.is_empty() {
-        return decls
-            .iter()
-            .cloned()
-            .zip(instantiated.iter().cloned())
-            .collect();
-    }
-    let mut bound: Vec<(ParamDecl, TyArg)> = Vec::new();
-    for (index, decl) in decls.iter().enumerate() {
-        let argument = passed
-            .iter()
-            .find(|argument| argument.declaration_index(decls) == Some(index))
-            .and_then(|argument| {
-                argument
-                    .expr
-                    .clone()
-                    .map(TyArg::expr)
-                    .or_else(|| constants.get(&argument.value?.0).cloned().map(TyArg::value))
-            })
-            .or_else(|| match decl {
-                ParamDecl::Value {
-                    default: Some(default),
-                    ..
-                } => substitute_argument(&TyArg::expr(default.clone()), &bound).ok(),
-                _ => None,
-            });
-        if let Some(argument) = argument {
-            bound.push((decl.clone(), argument));
-        }
-    }
-    bound
-}
-
 /// The closed scalar each register `function`'s body defines as a
 /// constant holds, a literal materialized or built into its storage as
 /// the literal: the value a compile-time argument's register carries when
@@ -2445,320 +2385,6 @@ fn register_constants(function: &MirFunction) -> HashMap<u32, CtValue> {
         }
     }
     constants
-}
-
-/// The arguments the call binds `callee`'s binders to
-/// ([`passed_bindings`]), then those of the scopes around it: a method's
-/// struct's from `receiver`, the receiver instance's type (`Self`'s
-/// binders standing for themselves), a trait member's trait's `_Self` from
-/// it, and a nested body's enclosing declarations', standing for
-/// themselves inside the function declaring them.
-fn bindings_of(
-    callee: &str,
-    declaration: &MirFunctionDeclaration,
-    (instantiated, passed): (&[TyArg], &[MirParamArg]),
-    receiver: Option<&Ty>,
-    caller: &Caller<'_>,
-) -> Vec<(ParamDecl, TyArg)> {
-    let declarations = caller.declarations;
-    let mut bound = passed_bindings(
-        &declaration.param_decls,
-        instantiated,
-        passed,
-        &caller.constants,
-    );
-    if let Some(enclosing) = declaration.enclosing.as_deref()
-        && declared_within(caller.name, enclosing, declarations)
-    {
-        bound.extend(
-            scope_binders(callee, declaration, declarations)
-                .into_iter()
-                .map(|decl| {
-                    let argument = decl.own_argument();
-                    (decl, argument)
-                }),
-        );
-    }
-    if let Some((name, arguments)) = receiver.and_then(|ty| ty.kind().as_non_simd_struct())
-        && let Some(owner) = declarations.structure(name)
-    {
-        let view = owner.argument_view();
-        bound.extend(
-            ParamDecl::aligned_pairs(&view, &owner.view_arguments(arguments))
-                .map(|(decl, argument)| (decl.clone(), argument.clone())),
-        );
-    }
-    // A trait member's receiver binds its trait's `_Self`, which its
-    // defaults read as a method's read its struct's binders.
-    if let Some(receiver) = receiver
-        && let Some(owner) = mojito_symbol::symbol::split_method_symbol(callee)
-            .and_then(|(owner, _)| declarations.trait_declaration(owner))
-    {
-        bound.extend(owner.param_decls.iter().map(|decl| {
-            (
-                decl.clone(),
-                TyArg::Ty(crate::mir::receiver_value_ty(receiver).clone()),
-            )
-        }));
-    }
-    bound
-}
-
-/// The binding of the `_Self` of the trait declaring `requirement` to
-/// `receiver`'s value type, which the requirement's lifted defaults read
-/// as their `Self`, as a trait member's receiver binds its trait's
-/// ([`bindings_of`]).
-fn requirement_self_bindings(
-    requirement: &TraitRequirement,
-    receiver: &Ty,
-    declarations: &MirDeclarations,
-) -> Vec<(ParamDecl, TyArg)> {
-    let receiver = crate::mir::receiver_value_ty(receiver);
-    declarations
-        .trait_declarations()
-        .find(|declaration| {
-            declaration
-                .requirements
-                .iter()
-                .any(|own| std::ptr::eq(own, requirement))
-        })
-        .map_or_default(|declaration| {
-            declaration
-                .param_decls
-                .iter()
-                .map(|decl| (decl.clone(), TyArg::Ty(receiver.clone())))
-                .collect()
-        })
-}
-
-/// The binders in scope around `callee`, the function `name`, beside its
-/// own: its struct's, for a method, and for a nested function each
-/// enclosing function's and its struct's, innermost first.
-fn scope_binders(
-    name: &str,
-    callee: &MirFunctionDeclaration,
-    declarations: &MirDeclarations,
-) -> Vec<ParamDecl> {
-    let mut binders = Vec::new();
-    let mut scope = Some((name, callee));
-    while let Some((name, declaration)) = scope {
-        if !std::ptr::eq(declaration, callee) {
-            binders.extend(declaration.argument_binders().cloned());
-        }
-        if let Some(owner) = mojito_symbol::symbol::split_method_symbol(name)
-            .and_then(|(owner, _)| declarations.structure(owner))
-        {
-            binders.extend(owner.argument_binders().cloned());
-        }
-        scope = declaration.enclosing.as_deref().and_then(|enclosing| {
-            declarations
-                .function(enclosing)
-                .map(|declaration| (enclosing, declaration))
-        });
-    }
-    binders
-}
-
-/// Whether `caller` is the function `enclosing` or a body nested under it,
-/// where `enclosing`'s binders stand for themselves.
-fn declared_within(caller: &str, enclosing: &str, declarations: &MirDeclarations) -> bool {
-    let mut scope = Some(caller);
-    while let Some(name) = scope {
-        if name == enclosing {
-            return true;
-        }
-        scope = declarations
-            .function(name)
-            .and_then(|declaration| declaration.enclosing.as_deref());
-    }
-    false
-}
-
-/// The arguments `site` leaves out of `callee`, in slot order, each with
-/// the default it takes; an error names the first slot the call cannot
-/// fill.
-fn omitted_arguments(
-    site: &Site,
-    callee: ShapedCallee<'_>,
-    declarations: &MirDeclarations,
-) -> Result<Vec<Omitted>, String> {
-    let skip = site.leading;
-    let keywords: Vec<&str> = site.kwargs.iter().map(|(name, _)| name.as_str()).collect();
-    let matched = match_call_slots(
-        callee.param_names().get(skip..).unwrap_or_default(),
-        callee.required().get(skip..).unwrap_or_default(),
-        callee
-            .positional_only()
-            .and_then(|limit| limit.checked_sub(skip)),
-        callee
-            .keyword_only()
-            .and_then(|limit| limit.checked_sub(skip)),
-        site.args.len(),
-        &keywords,
-        CallVariadics {
-            positional: callee.variadic().is_some(),
-            keyword: callee.kw_variadic().is_some(),
-        },
-    )
-    .map_err(|error| format!("{error:?}"))?;
-    matched
-        .slots
-        .iter()
-        .enumerate()
-        .filter(|(_, kind)| matches!(kind, ArgSlot::Default))
-        .map(|(slot, _)| omitted_argument(site, callee, slot + skip, declarations))
-        .collect()
-}
-
-/// The default `callee` declares at `slot`, bound by `site`.
-fn omitted_argument(
-    site: &Site,
-    callee: ShapedCallee<'_>,
-    slot: usize,
-    declarations: &MirDeclarations,
-) -> Result<Omitted, String> {
-    let name = callee
-        .param_names()
-        .get(slot)
-        .cloned()
-        .ok_or_else(|| format!("slot {slot} names no parameter"))?;
-    let Some(Some(default)) = callee.defaults().get(slot) else {
-        return Err(format!("parameter '{name}' declares no lowered default"));
-    };
-    let convention = callee.param_conventions().get(slot).copied().flatten();
-    if ArgConvention::is_reference(convention) || matches!(convention, Some(ArgConvention::Out)) {
-        return Err(format!(
-            "parameter '{name}' is passed by reference, which no default fills"
-        ));
-    }
-    let default = match default {
-        CheckedConst::Evaluate {
-            function,
-            arguments,
-        } => {
-            let thunk = declarations
-                .function(function)
-                .ok_or_else(|| format!("default function '{function}' is not declared"))?;
-            if thunk.raises {
-                return Err(format!("the default of '{name}' raises"));
-            }
-            let closed = if arguments.is_empty() {
-                thunk
-                    .application_view()
-                    .iter()
-                    .map(|decl| {
-                        site.bound
-                            .iter()
-                            .find(|(own, _)| own.id() == decl.id())
-                            .map(|(_, argument)| argument.clone())
-                            .ok_or_else(|| {
-                                format!(
-                                    "the default of '{name}' reads `{}`, which the call binds no argument for",
-                                    decl.name()
-                                )
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-            } else {
-                arguments
-                    .iter()
-                    .map(|argument| substitute_argument(argument, &site.bound))
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            let ty = callee
-                .param_types()
-                .get(slot)
-                .and_then(|ty| site.close_parameter_type(ty))
-                .ok_or_else(|| {
-                    format!("the type of '{name}' names a binder the call binds no argument for")
-                })?;
-            OmittedDefault::Applied(default_application(function, &closed, &ty).map_err(
-                |error| format!("the default of '{name}' applies to no argument: {error}"),
-            )?)
-        }
-        CheckedConst::Construct {
-            target,
-            arg,
-            parameter,
-            instantiated_args,
-        } => OmittedDefault::Constant(CheckedConst::Construct {
-            target: target.clone(),
-            arg: arg.clone(),
-            instantiated_args: instantiated_args
-                .iter()
-                .map(|argument| substitute_argument(argument, &site.bound))
-                .collect::<Result<Vec<_>, _>>()?,
-            parameter: parameter
-                .as_ref()
-                .map(|parameter| {
-                    site.close_parameter_type(parameter).ok_or_else(|| {
-                        format!(
-                            "the default of '{name}' converts at a parameter naming a binder the call binds no argument for"
-                        )
-                    })
-                })
-                .transpose()?,
-        }),
-        default => OmittedDefault::Constant(default.clone()),
-    };
-    let ty = callee
-        .param_types()
-        .get(slot)
-        .ok_or_else(|| format!("parameter '{name}' has no type"))
-        .and_then(|ty| {
-            site.close_parameter_type(ty).ok_or_else(|| {
-                format!("the type of '{name}' names a binder the call binds no argument for")
-            })
-        })?;
-    if mentions(&ty, &|inner| matches!(inner.kind(), TyKind::SelfType)) {
-        return Err(format!("the type of '{name}' names `Self`"));
-    }
-    Ok(Omitted {
-        slot,
-        name,
-        owned: matches!(convention, Some(ArgConvention::Var | ArgConvention::Deinit)),
-        by_address: callee.by_address(slot, &ty, declarations),
-        ty,
-        default,
-    })
-}
-
-/// The bindings `bound` spells as replacement bindings.
-fn param_bindings(bound: &[(ParamDecl, TyArg)]) -> (ParamContext, ParamBindings) {
-    let context = ParamContext::detached();
-    let mut bindings = ParamBindings::new();
-    for (decl, argument) in bound {
-        match argument {
-            TyArg::Ty(argument) => bindings.bind_type(decl.id().clone(), argument.clone()),
-            TyArg::Val(_) => {
-                if let Some(value) = argument.value_expr() {
-                    bindings.bind(decl.id().clone(), value);
-                }
-            }
-            TyArg::Origin(..) => {}
-        }
-    }
-    (context, bindings)
-}
-
-/// `argument`, an application a wrapper's declaration recorded over its own
-/// binders, under the call's `bound` arguments.
-fn substitute_argument(argument: &TyArg, bound: &[(ParamDecl, TyArg)]) -> Result<TyArg, String> {
-    let (context, bindings) = param_bindings(bound);
-    replace_argument_parameters(&context, argument, &bindings)
-        .map_err(|error| format!("a default's argument does not close: {error}"))
-}
-
-/// `ty`, a parameter type of the callee, under the call's `bound`
-/// arguments; `None` when it still names a binder they bind to anything but
-/// itself.
-fn close_parameter_type(ty: &Ty, bound: &[(ParamDecl, TyArg)]) -> Option<Ty> {
-    let (context, bindings) = param_bindings(bound);
-    let closed = replace_parameters(&context, ty, &bindings, 0).ok()?;
-    (!bound.iter().any(|(decl, argument)| {
-        *argument != decl.own_argument() && names_binder(&closed, &decl.binder())
-    }))
-    .then_some(closed)
 }
 
 /// Emit the value `default` takes onto `prelude`: a literal's constant
@@ -2843,51 +2469,6 @@ fn evaluate_constant(
                 k: literal_constant(literal),
             });
             materialize(function, value, &literal_ty, ty, location, prelude)
-        }
-    }
-}
-
-/// The compile-time application of the lifted default function `thunk` to
-/// `arguments`, the closed arguments of its binders, typed at the
-/// parameter type `ty`: the value the elaborator evaluates once per
-/// instance and each call materializes, as upstream's call binding writes
-/// the default's parameter expression into the call.
-fn default_application(thunk: &str, arguments: &[TyArg], ty: &Ty) -> Result<ParamExpr, String> {
-    let context = ParamContext::detached();
-    let applied = arguments
-        .iter()
-        .map(|argument| match argument {
-            TyArg::Ty(ty) => Ok(context.type_shape(ty.clone())),
-            TyArg::Val(_) => argument
-                .value_expr()
-                .ok_or_else(|| ParamError::NotConstant(argument.to_string()).to_string()),
-            TyArg::Origin(..) => Err("an origin binder, which no application binds".to_string()),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(context.apply(thunk, &applied, MetaTy::value(ty.clone())))
-}
-
-/// The type a literal default's constant has before conversion.
-fn literal_type(literal: &CheckedConst) -> Ty {
-    match literal {
-        CheckedConst::Int(value) => Ty::int_literal_of(value),
-        CheckedConst::Float(value) => Ty::float_literal_of(value),
-        CheckedConst::Bool(_) => Ty::bool(),
-        CheckedConst::String(text) => Ty::string_literal_of(text),
-        CheckedConst::None => Ty::none(),
-        CheckedConst::Construct { .. } | CheckedConst::Evaluate { .. } => Ty::error(),
-    }
-}
-
-/// The constant a literal default's `Const` writes.
-fn literal_constant(literal: &CheckedConst) -> Const {
-    match literal {
-        CheckedConst::Int(value) => Const::IntLiteral(value.clone()),
-        CheckedConst::Float(value) => Const::FloatLiteral(value.clone()),
-        CheckedConst::Bool(value) => Const::Bool(*value),
-        CheckedConst::String(value) => Const::Str(value.clone()),
-        CheckedConst::None | CheckedConst::Construct { .. } | CheckedConst::Evaluate { .. } => {
-            Const::None
         }
     }
 }
@@ -3146,19 +2727,6 @@ fn erase_slice(
         }
         !serves
     });
-}
-
-/// The arguments a call of `constructor` binds when it builds `ty`, an
-/// instance of its struct: a value for each declared parameter
-/// ([`ParamDecl::constructor_call_arguments`]).
-fn constructed_arguments(constructor: &str, ty: &Ty, declarations: &MirDeclarations) -> Vec<TyArg> {
-    let Some((_, arguments)) = ty.kind().as_non_simd_struct() else {
-        return Vec::new();
-    };
-    declarations.function(constructor).map_or_else(
-        || arguments.clone(),
-        |declaration| ParamDecl::constructor_call_arguments(&declaration.param_decls, arguments),
-    )
 }
 
 /// The registers a subscript's bracket operands are, in order.

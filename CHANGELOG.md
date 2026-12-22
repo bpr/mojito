@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds each argument a call leaves to
+  its default (`blend(1)`, `blend(c=3, a=1)`, a static method's, a
+  method's, one through a bound or a subscript, and `raise s` through
+  `Error`'s `@implicit` initializer), right before the call op and
+  passed at its parameter, as upstream fills it while it emits the call:
+  a literal materialized at its parameter, a conversion's constructor
+  call, or the lifted default's compile-time application, a memory-only
+  one bound to its call-result slot. Its values are numbered, and its
+  slot declared, after the body's, as the lowering's argument fill
+  builds them; the fill's rules move below MIR
+  (`mojito_ir::call_defaults`) so both share them. Over the corpus 9,239
+  bodies now emit as they lower, none differing (R3433).
+
 - The emitter (`mojito-emit`) now builds a call's keyword arguments
   (`kw(b=1, a=2)`, `Pointer(to=x)`, `Self(copy=self)`, `m.own2(y=y,
   x=x)`, a call through a bound, `s[byte=0:1]`), evaluated in source

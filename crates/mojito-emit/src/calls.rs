@@ -43,9 +43,10 @@
 //! in parameter order, each keyword operand at the parameter it names, as
 //! upstream's call emission passes them and the lowering's argument fill
 //! places them ([`mojito_ir::call_shape`]); the setup ranks its reads and
-//! forwards by parameter ([`CallSetup::rank`]). An omitted default, a
-//! variadic callee, a captured access, and a raise conversion are refused
-//! by label.
+//! forwards by parameter ([`CallSetup::rank`]). Each default a call leaves
+//! out is built right before its call op and passed at its parameter
+//! ([`crate::defaults`]). A variadic callee, a captured access, and a raise
+//! conversion are refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -81,7 +82,7 @@ use mojito_dialect::transforms::callees::witness_signature;
 use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_bindings::OperandBinding;
-use mojito_ir::call_shape::{CallShape, Unplaced, place_operands};
+use mojito_ir::call_shape::ShapedCallee;
 use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::anchors_call_arguments;
@@ -428,12 +429,12 @@ impl Emitter<'_> {
     /// and its argument fill places it: its operands in source order, the
     /// positional ones' arguments anchored when `call` allows it, read at
     /// a setup ranked by parameter, then passed in parameter order, each
-    /// keyword operand at the parameter it names
-    /// ([`mojito_ir::call_shape::place_operands`]); the interior
-    /// invalidations the call makes, its `kgen.call` at `call`'s
-    /// compile-time arguments, parameter arguments, and static receiver,
-    /// and, when it raises, its error region. A variadic callee and an
-    /// omitted default are refused.
+    /// keyword operand at the parameter it names, each default it leaves
+    /// out built right before its call op ([`Emitter::place_filled`],
+    /// [`Emitter::filled_defaults`]); the interior invalidations the call
+    /// makes, its `kgen.call` at `call`'s compile-time arguments, parameter
+    /// arguments, and static receiver, and, when it raises, its error
+    /// region. A variadic callee is refused.
     pub fn function_call(
         &mut self,
         ctx: &mut Context,
@@ -449,8 +450,12 @@ impl Emitter<'_> {
             return self.refuse("call.variadic");
         }
         let written = written(args, &call.keywords);
-        let placed =
-            self.place_written(&CallShape::from(declaration), args.len(), &call.keywords)?;
+        let callee = ShapedCallee::Declared(declaration);
+        let filled = self.place_filled_call(
+            callee,
+            || self.callee_bindings((target, callee), call.receiver.as_ref(), &call.arguments),
+            (args.len(), &call.keywords),
+        )?;
         let mut setup = CallSetup::default();
         let anchors = std::mem::replace(&mut self.anchors_allowed, call.anchors);
         let positional = self.call_operands_into(ctx, (expression, node), args, &mut setup);
@@ -463,8 +468,10 @@ impl Emitter<'_> {
             &mut setup,
         )?);
         self.close_setup(ctx, node, setup);
-        let operands = placed.iter().map(|&index| operands[index]).collect();
-        let placed: Vec<CheckedNodeId> = placed.iter().map(|&index| written[index]).collect();
+        let placed: Vec<Option<CheckedNodeId>> = filled.operands(
+            &written.iter().copied().map(Some).collect::<Vec<_>>(),
+            &vec![None; filled.defaults.len()],
+        );
         let callee = self.callee_symbol(ctx, target, &call.arguments)?;
         let location = node.location();
         let dest = self.fresh(&location, None);
@@ -480,6 +487,8 @@ impl Emitter<'_> {
         };
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
+        let defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
+        let operands = filled.operands(&operands, &defaults);
         self.call_op(
             ctx,
             CallTarget::Function {
@@ -491,31 +500,6 @@ impl Emitter<'_> {
             (dest, ty),
             (edge.as_ref(), call.transfers.then_some((node, &roots))),
         )
-    }
-
-    /// The order a call of `shape` passes its written operands in, its
-    /// `positional` ones then its `keywords`, by their indexes among them,
-    /// as upstream's call passes one per declared parameter
-    /// ([`mojito_ir::call_shape::place_operands`]). A slot the call leaves
-    /// to its default (`call.omitted`) and operands that do not bind
-    /// (`call.keywords`) are refused.
-    pub fn place_written(
-        &self,
-        shape: &CallShape<'_>,
-        positional: usize,
-        keywords: &[CheckedKwArg],
-    ) -> Result<Vec<usize>, EmitError> {
-        let positions: Vec<usize> = (0..positional).collect();
-        let keywords: Vec<(&str, usize)> = keywords
-            .iter()
-            .enumerate()
-            .map(|(index, keyword)| (keyword.name.as_str(), positional + index))
-            .collect();
-        match place_operands(shape, 0, &positions, &keywords) {
-            Ok(placed) => Ok(placed),
-            Err(Unplaced::LeftOut) => self.refuse("call.omitted"),
-            Err(Unplaced::Unbound(_)) => self.refuse("call.keywords"),
-        }
     }
 
     /// The operands of call `node`'s keyword arguments `keywords`, which
@@ -753,7 +737,8 @@ impl Emitter<'_> {
             .map_err(|error| self.failed(&error))?
             .get_operation();
         self.define(ctx, op, dest.as_slice());
-        let roots = self.transfer_roots(expression, node, None, args)?;
+        let arguments: Vec<Option<CheckedNodeId>> = args.iter().copied().map(Some).collect();
+        let roots = self.transfer_roots(expression, node, None, &arguments)?;
         self.install_call_transfers(ctx, node, &roots)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());

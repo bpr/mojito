@@ -1,0 +1,399 @@
+//! Omitted arguments, the counterpart of upstream's call binding filling
+//! each argument a call leaves out with the callee's default attribute,
+//! evaluated in the caller while it emits the call.
+//!
+//! A call that leaves a slot to its default places the default's operand
+//! where the slot goes, positionally or by name as the lowering's argument
+//! fill places it ([`Emitter::place_filled`], over
+//! [`mojito_ir::call_defaults`]'s rules). The default's ops are built at
+//! the call, right before its call op ([`Emitter::filled_defaults`]): a
+//! literal's constant, materialized at the parameter type as a written
+//! literal is; a recorded conversion of one, its constructor's call; or
+//! the `kgen.param_constant` of the compile-time application of the lifted
+//! default function. A memory-only default, or one its parameter takes by
+//! address, is bound to a call-result slot of its own, which a borrowed
+//! parameter reads, or lends by address, and an owned one takes. Every
+//! value is numbered after the body's and the exits', and every slot
+//! declared after the others, as the lowering's fill numbers and declares
+//! them once the body is lowered ([`Emitter::reserve_filled`],
+//! [`Emitter::filled_slot`]).
+
+use pliron::context::Context;
+use pliron::op::Op;
+use pliron::value::Value;
+
+use mojito_checked::checked::{CheckedConst, CheckedKwArg};
+use mojito_checked::declarations::receiver_value_ty;
+use mojito_common::token::SourceSpan;
+use mojito_dialect::kgen::aggregate::StructCreateOp;
+use mojito_dialect::kgen::call::CallOp;
+use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
+use mojito_dialect::mojito::call::{CallAttr, import_spread, optional_name};
+use mojito_dialect::mojito::constant::LiteralMaterializeOp;
+use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
+use mojito_dialect::types::import_type;
+use mojito_ir::call_defaults::{
+    DefaultBindings, Omitted, OmittedDefault, bindings_of, constructed_arguments, literal_constant,
+    literal_type, omitted_arguments, passed_bindings, passes_positionally,
+    requirement_self_bindings,
+};
+use mojito_ir::call_shape::{ShapedCallee, Unplaced, place_operands};
+use mojito_ir::{Const, MirPlace, UseMode, mir_place_handle_ty};
+use mojito_types::origin::Mutability;
+use mojito_types::types::{Ty, TyArg, literal_materializes_to, simd_storage};
+
+use crate::emitter::{EmitError, Emitter};
+
+/// Where a call passes each operand, by index: a written operand's among
+/// the call's positional operands then its keyword ones, and, after them,
+/// each default it fills, in slot order ([`FilledCall::defaults`]).
+pub struct FilledCall {
+    pub placed: Vec<usize>,
+    pub defaults: Vec<Omitted>,
+}
+
+impl FilledCall {
+    /// The call's operands in its callee's layout: each written operand
+    /// among `written`, and each default among `defaults`, built in
+    /// [`Self::defaults`]' order ([`Emitter::filled_defaults`]).
+    pub fn operands<T: Copy>(&self, written: &[T], defaults: &[T]) -> Vec<T> {
+        self.placed
+            .iter()
+            .map(|&index| {
+                written
+                    .get(index)
+                    .copied()
+                    .unwrap_or_else(|| defaults[index - written.len()])
+            })
+            .collect()
+    }
+}
+
+impl Emitter<'_> {
+    /// The order a call of `callee` passes its written operands in, its
+    /// `positions` and its keyword operands `named` by their indexes among
+    /// them, and the defaults it fills for the slots it leaves out, under
+    /// the call's `bindings`, as upstream's call passes one per declared
+    /// parameter and the lowering's fill places them: a default goes
+    /// positionally when every earlier slot is filled by position, else by
+    /// name ([`mojito_ir::call_defaults::passes_positionally`]). A call
+    /// without keywords whose operands do not bind passes them as written;
+    /// a call leaving out a slot it cannot fill (`call.omitted`) and
+    /// keyword operands that do not bind (`call.keywords`) are refused.
+    pub fn place_filled(
+        &self,
+        callee: ShapedCallee<'_>,
+        bindings: impl FnOnce() -> DefaultBindings,
+        (mut positions, mut named): (Vec<usize>, Vec<(&str, usize)>),
+    ) -> Result<FilledCall, EmitError> {
+        let shape = callee.shape();
+        let defaults = match place_operands(&shape, 0, &positions, &named) {
+            Ok(placed) => {
+                return Ok(FilledCall {
+                    placed,
+                    defaults: Vec::new(),
+                });
+            }
+            // A call without keywords its callee's layout does not bind
+            // passes its operands as written, as the fill leaves it.
+            Err(Unplaced::Unbound(_)) if named.is_empty() => {
+                return Ok(FilledCall {
+                    placed: positions,
+                    defaults: Vec::new(),
+                });
+            }
+            Err(Unplaced::Unbound(_)) => return self.refuse("call.keywords"),
+            Err(Unplaced::LeftOut) => {
+                let keywords: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
+                let Ok(defaults) = omitted_arguments(
+                    callee,
+                    &bindings(),
+                    (0, positions.len(), &keywords),
+                    self.declarations,
+                ) else {
+                    return self.refuse("call.omitted");
+                };
+                defaults
+            }
+        };
+        let written = positions.len() + named.len();
+        for (index, default) in defaults.iter().enumerate() {
+            if passes_positionally(callee, 0, positions.len(), default.slot) {
+                positions.push(written + index);
+            } else {
+                named.push((default.name.as_str(), written + index));
+            }
+        }
+        match place_operands(&shape, 0, &positions, &named) {
+            Ok(placed) => Ok(FilledCall { placed, defaults }),
+            Err(Unplaced::LeftOut) => self.refuse("call.omitted"),
+            Err(Unplaced::Unbound(_)) => self.refuse("call.keywords"),
+        }
+    }
+
+    /// [`Self::place_filled`] over `positional` operands, then one per
+    /// keyword argument among `keywords`, in source order.
+    pub fn place_filled_call(
+        &self,
+        callee: ShapedCallee<'_>,
+        bindings: impl FnOnce() -> DefaultBindings,
+        (positional, keywords): (usize, &[CheckedKwArg]),
+    ) -> Result<FilledCall, EmitError> {
+        let named = keywords
+            .iter()
+            .enumerate()
+            .map(|(index, keyword)| (keyword.name.as_str(), positional + index))
+            .collect();
+        self.place_filled(callee, bindings, ((0..positional).collect(), named))
+    }
+
+    /// The bindings a call of `callee`, resolved as `name`, at compile-time
+    /// arguments `instantiated`, on a receiver of type `receiver` when it
+    /// has one, closes its defaults over, as the lowering's fill binds them
+    /// ([`mojito_ir::call_defaults::bindings_of`]): a declared callee's own
+    /// binders and those in scope around it; a requirement's, with its
+    /// trait's `_Self` and its abstract `Self` the receiver's value type. A
+    /// call passes no compile-time argument the instantiated ones do not
+    /// carry.
+    pub fn callee_bindings(
+        &self,
+        (name, callee): (&str, ShapedCallee<'_>),
+        receiver: Option<&Ty>,
+        instantiated: &[TyArg],
+    ) -> DefaultBindings {
+        let receiver = receiver.map(receiver_value_ty);
+        match callee {
+            ShapedCallee::Declared(declaration) => DefaultBindings {
+                bound: bindings_of(
+                    name,
+                    declaration,
+                    (instantiated, &|_, _| None),
+                    receiver,
+                    self.name,
+                    self.declarations,
+                ),
+                self_type: None,
+            },
+            ShapedCallee::Required(requirement) => {
+                let mut bound =
+                    passed_bindings(&requirement.param_decls, instantiated, &|_, _| None);
+                if let Some(receiver) = receiver {
+                    bound.extend(requirement_self_bindings(
+                        requirement,
+                        receiver,
+                        self.declarations,
+                    ));
+                }
+                DefaultBindings {
+                    bound,
+                    self_type: receiver.cloned(),
+                }
+            }
+        }
+    }
+
+    /// The operands of `defaults`, built at the call at `location`, right
+    /// before its call op, as the lowering's fill builds each
+    /// (`evaluate_default`, `bind_temporary`): the default's value, passed
+    /// as it is when register-passable and not taken by address, else bound
+    /// to its call-result slot, which the parameter reads, lends, or takes.
+    pub fn filled_defaults(
+        &mut self,
+        ctx: &mut Context,
+        defaults: &[Omitted],
+        location: &SourceSpan,
+    ) -> Result<Vec<Value>, EmitError> {
+        self.at(Some(location.clone()), |this| {
+            let mut operands = Vec::with_capacity(defaults.len());
+            for default in defaults {
+                let (value, reservation) = this.evaluate_default(ctx, default, location)?;
+                let operand =
+                    if this.declarations.register_passable(&default.ty) && !default.by_address {
+                        value
+                    } else {
+                        this.bind_default(ctx, (value, reservation), default, location)?
+                    };
+                operands.push(operand);
+            }
+            Ok(operands)
+        })
+    }
+
+    /// The value `default` takes at `location`, and its reservation: a
+    /// literal's constant materialized at the parameter type, a recorded
+    /// conversion's constructor run on its literal, or the compile-time
+    /// value of the lifted default function under the call's bindings.
+    fn evaluate_default(
+        &mut self,
+        ctx: &mut Context,
+        default: &Omitted,
+        location: &SourceSpan,
+    ) -> Result<(Value, usize), EmitError> {
+        match &default.default {
+            OmittedDefault::Applied(application) => self.filled_constant(
+                ctx,
+                (&default.ty, &Const::Param(application.clone())),
+                location,
+            ),
+            OmittedDefault::Constant(constant) => {
+                self.evaluate_constant(ctx, constant, &default.ty, location)
+            }
+        }
+    }
+
+    /// `default`, a literal or a recorded conversion of one, evaluated at
+    /// the parameter type `ty` at `location`, as the lowering's
+    /// `evaluate_constant` builds it: a conversion's argument, then its
+    /// constructor's `kgen.call` under the call's bindings, or, for a
+    /// default no checked conversion recorded, at the arguments of the type
+    /// it builds; a literal's constant, then its materialization.
+    fn evaluate_constant(
+        &mut self,
+        ctx: &mut Context,
+        default: &CheckedConst,
+        ty: &Ty,
+        location: &SourceSpan,
+    ) -> Result<(Value, usize), EmitError> {
+        let CheckedConst::Construct {
+            target,
+            arg,
+            parameter,
+            instantiated_args,
+        } = default
+        else {
+            let literal_ty = literal_type(default);
+            let literal =
+                self.filled_constant(ctx, (&literal_ty, &literal_constant(default)), location)?;
+            return self.materialize_filled(ctx, literal, (&literal_ty, ty), location);
+        };
+        let at = parameter.clone().unwrap_or_else(|| literal_type(arg));
+        let (argument, _) = self.evaluate_constant(ctx, arg, &at, location)?;
+        let result = self.reserve_filled(location);
+        let arguments = if instantiated_args.is_empty() {
+            constructed_arguments(target, ty, self.declarations)
+        } else {
+            instantiated_args.clone()
+        };
+        let callee = self.callee_symbol(ctx, target, &arguments)?;
+        let gap = CallAttr {
+            receiver: OptionalType::Absent,
+            spread: import_spread(None).map_err(|error| self.failed(&error))?,
+            param_args: Vec::new(),
+        };
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let op = CallOp::new(ctx, callee, gap, vec![argument], vec![handle]).get_operation();
+        let reservation = result.0;
+        self.define_filled(ctx, op, &[result]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty.clone());
+        Ok((value, reservation))
+    }
+
+    /// The `kgen.param_constant` of `constant` typed `ty` at `location`,
+    /// and its reservation.
+    fn filled_constant(
+        &mut self,
+        ctx: &mut Context,
+        (ty, constant): (&Ty, &Const),
+        location: &SourceSpan,
+    ) -> Result<(Value, usize), EmitError> {
+        let result = self.reserve_filled(location);
+        let op = self.param_constant_op(ctx, ty, constant)?;
+        let reservation = result.0;
+        self.define_filled(ctx, op, &[result]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty.clone());
+        Ok((value, reservation))
+    }
+
+    /// `literal`, of type `found`, materialized at the parameter type
+    /// `target` at `location`, as the lowering's fill materializes it: a
+    /// `SIMD`'s `!kgen.simd` storage's `mojito.literal_materialize` and the
+    /// struct created over it, the struct's value reserved before the
+    /// storage's; any other literal as it is.
+    fn materialize_filled(
+        &mut self,
+        ctx: &mut Context,
+        (literal, reservation): (Value, usize),
+        (found, target): (&Ty, &Ty),
+        location: &SourceSpan,
+    ) -> Result<(Value, usize), EmitError> {
+        let Some(storage_ty) =
+            simd_storage(target).filter(|_| literal_materializes_to(found, target))
+        else {
+            return Ok((literal, reservation));
+        };
+        let created = self.reserve_filled(location);
+        let storage = self.reserve_filled(location);
+        let storage_handle = import_type(ctx, &storage_ty).map_err(|error| self.failed(&error))?;
+        let op = LiteralMaterializeOp::new(ctx, literal, storage_handle).get_operation();
+        self.define_filled(ctx, op, &[storage]);
+        let field = op.deref(ctx).get_result(0);
+        self.value_tys.insert(field, storage_ty);
+        let handle = import_type(ctx, target).map_err(|error| self.failed(&error))?;
+        let op = StructCreateOp::new(ctx, vec![field], handle).get_operation();
+        let reservation = created.0;
+        self.define_filled(ctx, op, &[created]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, target.clone());
+        Ok((value, reservation))
+    }
+
+    /// Bind `value`, `default`'s value reserved as `reservation`, to its
+    /// call-result slot at `location`, as the lowering's `bind_temporary`
+    /// binds it, and return the operand: an owned parameter takes the
+    /// slot's value, one taking its argument by address the slot's
+    /// immutable reference, and any other reads it.
+    fn bind_default(
+        &mut self,
+        ctx: &mut Context,
+        (value, reservation): (Value, usize),
+        default: &Omitted,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let ty = &default.ty;
+        let slot = self.filled_slot(ctx, ty, reservation)?;
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        // A conversion's constructor call writes the slot in place; a
+        // materialized compile-time value is bound as a written one is.
+        let access = Access::Store(VarStoreAttr {
+            binding_ty: OptionalType::Some(handle),
+            in_place: !matches!(default.default, OmittedDefault::Applied(_)),
+        });
+        let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        let result = self.reserve_filled(location);
+        if default.owned {
+            let access = Access::Use(VarUseAttr {
+                mode: PayloadUseMode::import(UseMode::Forward),
+                constructor: optional_name(None),
+            });
+            let op = LoadConsumeOp::new(ctx, self.slot(slot)?, access, handle).get_operation();
+            self.define_filled(ctx, op, &[result]);
+            let taken = op.deref(ctx).get_result(0);
+            self.value_tys.insert(taken, ty.clone());
+            return Ok(taken);
+        }
+        let place = MirPlace::root(slot, Some(ty.clone()));
+        let (root, attr, steps) = self.place_operand(ctx, &place)?;
+        if !steps.is_empty() {
+            return self.refuse("call.omitted");
+        }
+        if default.by_address {
+            let handle_ty = mir_place_handle_ty(&place, false, Some(Mutability::Immutable))
+                .unwrap_or_else(Ty::error);
+            let reference = import_type(ctx, &handle_ty).map_err(|error| self.failed(&error))?;
+            let op = RefMakeOp::new(ctx, root, attr, reference).get_operation();
+            self.define_filled(ctx, op, &[result]);
+            let address = op.deref(ctx).get_result(0);
+            self.value_tys.insert(address, handle_ty);
+            return Ok(address);
+        }
+        let op = RefLoadOp::new(ctx, root, Some(Access::Place(attr)), handle).get_operation();
+        self.define_filled(ctx, op, &[result]);
+        let read = op.deref(ctx).get_result(0);
+        self.value_tys.insert(read, ty.clone());
+        Ok(read)
+    }
+}

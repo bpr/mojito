@@ -50,7 +50,10 @@
 //! a method's, and any other call's; and the `@implicit` conversions
 //! ([`conversions`]): an owned, read, or borrowed source's constructor
 //! call, a view's result held with its loan, and the hidden slot a
-//! temporary takes where its reference is wanted. Each value is
+//! temporary takes where its reference is wanted; and each argument a
+//! call leaves out ([`defaults`]), its default built right before the call
+//! op and numbered after the body's values, as the lowering's argument
+//! fill builds it. Each value is
 //! typed where it is built. Every other construct is refused by a stable
 //! label ([`EmitError::Refused`]), and no production pipeline reads its
 //! ops yet: the MIR lowering stays the program's, imported, and the
@@ -59,6 +62,7 @@
 
 mod calls;
 mod conversions;
+mod defaults;
 mod emitter;
 mod exprs;
 mod loans;

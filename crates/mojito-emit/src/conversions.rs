@@ -16,10 +16,10 @@
 //! its call-result slot) carrying the borrow's loan. A temporary the check
 //! materialized for its conversion or its call is stored once in its
 //! owner's slot, which the conversion or the call borrows. Then comes the
-//! constructor's `kgen.call`, typed as the conversion's target, and its
-//! error region when it raises. A variadic constructor, and one whose
-//! run-time parameters the conversion does not all pass, are refused by
-//! label.
+//! constructor's `kgen.call`, typed as the conversion's target, over the
+//! source and each default its further parameters take, built right
+//! before it ([`crate::defaults`]), and its error region when it raises. A
+//! variadic constructor is refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -43,6 +43,7 @@ use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
+use mojito_ir::call_shape::ShapedCallee;
 use mojito_ir::lifecycle_rules::use_constructor_member;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::slots::{MATERIALIZED_SLOT, VIEW_SLOT};
@@ -172,10 +173,11 @@ impl Emitter<'_> {
                 argument = self.materialize_in_slot(ctx, source, argument, &ty)?;
             }
         }
+        let operands = self.constructor_operands(ctx, conversion, argument, &location)?;
         self.call_op(
             ctx,
             CallTarget::function(callee),
-            vec![argument],
+            operands,
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
         )
@@ -214,10 +216,11 @@ impl Emitter<'_> {
         )?;
         let dest = self.fresh(location, None);
         let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
+        let operands = self.constructor_operands(ctx, conversion, argument, location)?;
         self.call_op(
             ctx,
             CallTarget::function(callee),
-            vec![argument],
+            operands,
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
         )
@@ -482,8 +485,7 @@ impl Emitter<'_> {
     }
 
     /// Refuse a conversion whose constructor is variadic
-    /// (`conversion.variadic`) or declares run-time parameters the
-    /// conversion does not all pass (`conversion.omitted`).
+    /// (`conversion.variadic`).
     fn constructor_shape(&self, conversion: &ImplicitConstruct) -> Result<(), EmitError> {
         let Some(declaration) = self.declarations.function(conversion.constructor.as_str()) else {
             return Ok(());
@@ -491,10 +493,34 @@ impl Emitter<'_> {
         if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
             return self.refuse("conversion.variadic");
         }
-        if declaration.param_names.len() > 1 {
-            return self.refuse("conversion.omitted");
-        }
         Ok(())
+    }
+
+    /// The operands of `conversion`'s constructor call on `argument` at
+    /// `location`: the argument, then each default the constructor's
+    /// further parameters take, built right before the call
+    /// ([`Emitter::filled_defaults`]), as the lowering's fill fills the
+    /// call it records of the conversion, bound by the conversion's
+    /// compile-time arguments.
+    fn constructor_operands(
+        &mut self,
+        ctx: &mut Context,
+        conversion: &ImplicitConstruct,
+        argument: Value,
+        location: &SourceSpan,
+    ) -> Result<Vec<Value>, EmitError> {
+        let constructor = conversion.constructor.as_str();
+        let Some(declaration) = self.declarations.function(constructor) else {
+            return Ok(vec![argument]);
+        };
+        let callee = ShapedCallee::Declared(declaration);
+        let filled = self.place_filled(
+            callee,
+            || self.callee_bindings((constructor, callee), None, &conversion.instantiated_args),
+            (vec![0], Vec::new()),
+        )?;
+        let defaults = self.filled_defaults(ctx, &filled.defaults, location)?;
+        Ok(filled.operands(&[argument], &defaults))
     }
 
     /// The result `value`, register `reg`, of conversion `conversion`,
@@ -626,10 +652,11 @@ impl Emitter<'_> {
             Some(reference) => reference,
             None => self.place_reference(ctx, &place, &handle_ty, (location, place.root))?,
         };
+        let operands = self.constructor_operands(ctx, conversion, argument, location)?;
         let built = self.call_op(
             ctx,
             CallTarget::function(callee),
-            vec![argument],
+            operands,
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
         )?;
@@ -708,10 +735,11 @@ impl Emitter<'_> {
         let dest = self.fresh(location, Some(slot));
         let reg = dest.0;
         let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
+        let operands = self.constructor_operands(ctx, conversion, argument, location)?;
         let built = self.call_op(
             ctx,
             CallTarget::function(callee),
-            vec![argument],
+            operands,
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
         )?;

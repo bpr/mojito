@@ -500,10 +500,7 @@ impl<'a> Emitter<'a> {
         let Some(ty) = typed.clone().or_else(|| fallback.cloned()) else {
             return self.refuse("expr.untyped");
         };
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let attribute =
-            import_constant(ctx, constant, handle).map_err(|error| self.failed(&error))?;
-        let op = ParamConstantOp::new(ctx, attribute, handle).get_operation();
+        let op = self.param_constant_op(ctx, &ty, constant)?;
         let result = self.fresh(location, None);
         self.define(ctx, op, &[result]);
         let value = op.deref(ctx).get_result(0);
@@ -511,6 +508,20 @@ impl<'a> Emitter<'a> {
             self.value_tys.insert(value, ty);
         }
         Ok(value)
+    }
+
+    /// The `kgen.param_constant` of `constant` typed `ty`, not yet
+    /// appended.
+    pub fn param_constant_op(
+        &self,
+        ctx: &mut Context,
+        ty: &Ty,
+        constant: &Const,
+    ) -> Result<Ptr<Operation>, EmitError> {
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let attribute =
+            import_constant(ctx, constant, handle).map_err(|error| self.failed(&error))?;
+        Ok(ParamConstantOp::new(ctx, attribute, handle).get_operation())
     }
 
     /// Literal `value` materialized at `target`, at `location`, as the

@@ -262,15 +262,16 @@ impl Emitter<'_> {
 
     /// The roots of the destinations call `node`'s transfers name: the
     /// root of the place of its receiver `receiver`, or of its positional
-    /// argument among `args`, under the uses over it. A destination without
-    /// a place of its own, such as one reached through a call's reference
-    /// result, is refused as `call.transfer_destination`.
+    /// argument among `args`, under the uses over it, `None` for a default
+    /// the call fills. A destination without a place of its own, such as
+    /// one reached through a call's reference result or a filled default,
+    /// is refused as `call.transfer_destination`.
     pub fn transfer_roots(
         &mut self,
         expression: &HirExpr,
         node: &CheckedExpr,
         receiver: Option<&HirExpr>,
-        args: &[CheckedNodeId],
+        args: &[Option<CheckedNodeId>],
     ) -> Result<TransferRoots, EmitError> {
         let mut roots = TransferRoots {
             receiver: None,
@@ -279,9 +280,10 @@ impl Emitter<'_> {
         for transfer in &node.call_transfers {
             let (operand, root) = match transfer.dest {
                 CheckedTransferDest::Receiver => (receiver, &mut roots.receiver),
-                CheckedTransferDest::Argument(index) if index < args.len() => {
-                    (child(expression, args[index]), &mut roots.arguments[index])
-                }
+                CheckedTransferDest::Argument(index) if index < args.len() => (
+                    args[index].and_then(|argument| child(expression, argument)),
+                    &mut roots.arguments[index],
+                ),
                 CheckedTransferDest::Argument(_) | CheckedTransferDest::Owner(_) => continue,
             };
             let Some(operand) = operand else {
