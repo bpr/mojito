@@ -4919,7 +4919,8 @@ the address rules, and `Mutability::known` the static permission. A union
 origin argument over concrete members (`origin_of(x, y)`) is read as the
 `Origin::Union` value: its loans are each place member's
 (`Flatten::construction_origin_loans` for a construction,
-`Flatten::pointer_origin_loans` for a method's pointer result), its
+`mojito_ir::origin_loans::pointer_origin_loans` for a method's pointer
+result), its
 coercion is `origin::provenance_coerces`'s, which accepts a field or
 element projection of the expected storage (`Pointer(to=b.items)` is a
 `Pointer[List[Int], origin_of(b)]`), a union binds a struct's
@@ -5034,7 +5035,8 @@ call's type, not an adjustment; the `_mlir_value` field read lowers to
 Borrowed views (`Span`, `StringSpan`) are pointer-plus-length structs over
 that capability. A construction (a `T.__init__*` call, or a static call
 whose callee records `borrowed_arguments`) lends the storage its result type's origins
-name (`Flatten::construction_origin_loans` over `named_origins`), as
+name (`Flatten::construction_origin_loans`, and the emitter's
+`Emitter::call_loans`, over `origin_loans::construction_origin_places`), as
 upstream keeps an origin's memory live while a value whose type names it
 is; one rule covers `Pointer(to=)`, `Span(list)`, and a user view alike. A
 place an argument lends is loaned shared at that argument's place, field

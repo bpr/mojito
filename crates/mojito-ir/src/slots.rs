@@ -1,6 +1,6 @@
 //! The slots a body's lowering names by convention: a call result's,
-//! a binding's spelling, an initializer's `out self`, and the owned
-//! variadic pack.
+//! an argument anchor's, a binding's spelling, an initializer's
+//! `out self`, and the owned variadic pack.
 
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
@@ -20,6 +20,16 @@ use mojito_hir::hir::VarId;
 /// definition. When the result is a copy whose source dies there, copy
 /// elision forwards or lends the source's storage instead.
 pub const CALL_RESULT_SLOT: &str = "$call_result_tmp_r";
+
+/// The prefix of a register-passable argument anchor's slot
+/// (`$arg_loan_r<N>`).
+///
+/// A loan-carrying temporary a call reads in registers is stored there,
+/// named after the register holding it, holding its loans, and read back
+/// as the operand; a `lifetime.keep_alive` of the slot after the
+/// consuming statement keeps the storage it borrows live across the call.
+/// A temporary returned through memory anchors in its call-result slot.
+pub const ARG_LOAN_SLOT: &str = "$arg_loan_r";
 
 /// The prefix of a materialized temporary's hidden slot (`$mat_r<N>`).
 ///

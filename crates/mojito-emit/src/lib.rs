@@ -30,9 +30,12 @@
 //! scalar's truthiness test, and conditional expressions; and the calls
 //! ([`calls`]): a direct call of the function the check selected, its
 //! operands as the parameters they bind take them, its result held in a
-//! call-result slot when it returns through memory, and its error region
-//! when it raises, an expression statement's call, a `copy=`
-//! construction, and an `external_call`; and the `@implicit` conversions
+//! call-result slot when it returns through memory, its loan-carrying
+//! temporary arguments anchored for the call, and its error region when
+//! it raises, an expression statement's call, a `copy=` construction, and
+//! an `external_call`; the loans a value carries into its storage
+//! ([`loans`]): a construction's, a view's, an origin-bearing pointer's,
+//! and any other call's; and the `@implicit` conversions
 //! ([`conversions`]): an owned, read, or borrowed source's constructor
 //! call, a view's result held with its loan, and the hidden slot a
 //! temporary takes where its reference is wanted. Each value is
@@ -46,6 +49,7 @@ mod calls;
 mod conversions;
 mod emitter;
 mod exprs;
+mod loans;
 mod operators;
 mod places;
 mod stmts;

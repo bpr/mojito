@@ -9,6 +9,9 @@ use mojito_checked::checked::{
     AddressOp, CheckedOp, ConversionSource, ImplicitConstruct, ImplicitOp, ResultConvention,
     VariantOp,
 };
+use mojito_ir::origin_loans::{
+    self, borrowed_ref_arguments, is_construction, place_fields, source_within,
+};
 use mojito_ir::type_facts::carries_references;
 use mojito_types::types::TyKind;
 
@@ -371,7 +374,7 @@ impl<'a> Node<'a> {
         .into_iter()
         .collect();
         if let Some(reference) = self.read_reference() {
-            collect_origin_places(&reference.origin, &mut places);
+            origin_loans::origin_places(&reference.origin, &mut places);
         }
         places.sort();
         places.dedup();
@@ -540,7 +543,7 @@ impl<'a> Node<'a> {
     /// there adds a conflicting duplicate borrow. (A plain call additionally
     /// excludes constructions; a method or callable value is never one.)
     pub(super) fn call_anchors_arguments(self) -> bool {
-        self.checked.call_transfers.is_empty() && borrowed_ref_arguments(self).is_none()
+        self.checked.call_transfers.is_empty() && borrowed_ref_arguments(&self.checked.op).is_none()
     }
 
     /// `place`, the place of this `rebind[dest](e)` node's operand, followed by a
@@ -950,13 +953,7 @@ impl<'a> Flatten<'a> {
         origin: &mojito_types::origin::Origin,
         mutable: bool,
     ) -> Option<Vec<MirLoan>> {
-        use mojito_types::origin::Origin;
-        matches!(origin.uncast(), Origin::Place(_) | Origin::Union(_)).then(|| {
-            origin
-                .places()
-                .flat_map(|place| self.pointer_place_loan(place, mutable, None, true))
-                .collect()
-        })
+        origin_loans::pointer_origin_loans((&mut self.owner_vars, &self.var_types), origin, mutable)
     }
 
     /// The loan an origin-bearing pointer's concrete place induces: rooted at
@@ -973,28 +970,13 @@ impl<'a> Flatten<'a> {
         source: Option<MirPlace>,
         shared: bool,
     ) -> Vec<MirLoan> {
-        let Some(root) = self.owner_vars.get(&place.root).copied() else {
-            return Vec::new();
-        };
-        let mir_place = source
-            .filter(|source| source.root == root)
-            .unwrap_or_else(|| MirPlace::root(root, self.var_types.get(&root).cloned()));
-        let interior = matches!(
-            place.path.last(),
-            Some(
-                mojito_types::origin::OriginSeg::Interior(_)
-                    | mojito_types::origin::OriginSeg::Subtree
-            )
-        )
-        .then(|| self.mir_interior_origin(place, Some(root)))
-        .flatten();
-        vec![MirLoan {
-            place: mir_place,
+        origin_loans::pointer_place_loan(
+            (&mut self.owner_vars, &self.var_types),
+            place,
             mutable,
-            interior,
+            source,
             shared,
-            setup: false,
-        }]
+        )
     }
 
     /// The loans a construction's result holds on the storage the origins
@@ -1009,52 +991,14 @@ impl<'a> Flatten<'a> {
     /// grants no access. An origin binder names the storage of the `ref`
     /// arguments bound to it. `None` when the type names no tracked storage.
     fn construction_origin_loans(&mut self, node: Node<'a>) -> Option<Vec<MirLoan>> {
-        use mojito_types::origin::{Origin, OriginPlace, OriginSeg};
-        // Each place an origin names, with a cast's mutability; `None` for
-        // an origin binder or the receiver, which names the storage the
-        // `ref` arguments bound to it reach.
-        fn places(
-            origin: &Origin,
-            cast: Option<bool>,
-            out: &mut Vec<(Option<OriginPlace>, Option<bool>)>,
-        ) {
-            match origin {
-                Origin::Place(place) => out.push((Some(place.clone()), cast)),
-                Origin::Param(_) | Origin::Of(_) | Origin::SelfParam | Origin::Projected(..) => {
-                    out.push((None, cast));
-                }
-                Origin::Union(members) => {
-                    for member in members {
-                        places(member, cast, out);
-                    }
-                }
-                Origin::MutCast(inner, _) => {
-                    places(inner, origin.static_mutability().or(cast), out);
-                }
-                Origin::Static
-                | Origin::Untracked { .. }
-                | Origin::UnsafeAny { .. }
-                | Origin::Unbound => {}
-            }
-        }
+        use mojito_types::origin::OriginSeg;
         let ty = node.ty()?;
-        let mut named = Vec::new();
-        for origin in mojito_types::types::named_origins(&ty) {
-            places(&origin, None, &mut named);
-        }
-        let binders = named.iter().any(|(place, _)| place.is_none());
-        let named: Vec<(OriginPlace, Option<bool>)> = named
-            .into_iter()
-            .filter_map(|(place, cast)| place.map(|place| (place, cast)))
-            .collect();
-        if named.is_empty() && !binders {
-            return None;
-        }
+        let (named, binders) = origin_loans::construction_origin_places(&ty)?;
         let result_mutable = ty
             .kind()
             .pointer_or_lit_ref()
             .and_then(|reference| reference.mutability.known());
-        let recorded = borrowed_ref_arguments(node)
+        let recorded = borrowed_ref_arguments(&node.checked.op)
             .into_iter()
             .flatten()
             .filter_map(|&(source, mutable)| {
@@ -1163,7 +1107,10 @@ impl<'a> Flatten<'a> {
             }
         }
         if binders {
-            for &(source, mutable) in borrowed_ref_arguments(node).into_iter().flatten() {
+            for &(source, mutable) in borrowed_ref_arguments(&node.checked.op)
+                .into_iter()
+                .flatten()
+            {
                 let Some(argument) = node.argument_at(source) else {
                     continue;
                 };
@@ -1548,7 +1495,7 @@ impl<'a> Flatten<'a> {
                 // A construction lends the storage its result type's
                 // origins name, as upstream keeps an origin's memory live
                 // while a value whose type names it is.
-                if is_construction(node)
+                if is_construction(&node.checked.op)
                     && let Some(loans) = self.construction_origin_loans(node)
                 {
                     return loans;
@@ -1683,7 +1630,7 @@ impl<'a> Flatten<'a> {
                 // recorded them, as for a view construction) lends what its
                 // result type's origins name, as a construction does.
                 if method_object.is_some()
-                    && borrowed_ref_arguments(node).is_some()
+                    && borrowed_ref_arguments(&node.checked.op).is_some()
                     && let Some(loans) = self.construction_origin_loans(node)
                 {
                     return loans;
@@ -1868,37 +1815,11 @@ impl<'a> Flatten<'a> {
         ty: &Ty,
         receiver: Option<VarId>,
     ) -> Vec<MirLoan> {
-        let mut places = Vec::new();
-        for origin in mojito_types::types::named_origins(ty) {
-            collect_origin_places(&origin, &mut places);
-        }
-        places
-            .into_iter()
-            .filter(|place| {
-                place.path.iter().any(|segment| {
-                    matches!(
-                        segment,
-                        mojito_types::origin::OriginSeg::Interior(_)
-                            | mojito_types::origin::OriginSeg::Subtree
-                    )
-                })
-            })
-            .filter_map(|place| self.mir_interior_origin(&place, receiver))
-            .fold(Vec::new(), |mut interiors, interior| {
-                if !interiors.contains(&interior) {
-                    interiors.push(interior);
-                }
-                interiors
-            })
-            .into_iter()
-            .map(|interior| MirLoan {
-                place: MirPlace::root(interior.root, self.var_types.get(&interior.root).cloned()),
-                mutable: false,
-                interior: Some(interior),
-                shared: false,
-                setup: false,
-            })
-            .collect()
+        origin_loans::view_type_interior_loans(
+            (&mut self.owner_vars, &self.var_types),
+            ty,
+            receiver,
+        )
     }
 
     /// The interior loans the view-typed result `node` takes
@@ -1906,24 +1827,6 @@ impl<'a> Flatten<'a> {
     fn node_interior_loans(&mut self, node: Node<'a>, receiver: Option<VarId>) -> Vec<MirLoan> {
         node.ty()
             .map_or_default(|ty| self.view_type_interior_loans(&ty, receiver))
-    }
-}
-
-/// The places `origin` names: itself, a union's members, or a mutability
-/// cast's operand.
-fn collect_origin_places(
-    origin: &mojito_types::origin::Origin,
-    places: &mut Vec<mojito_types::origin::OriginPlace>,
-) {
-    match origin {
-        mojito_types::origin::Origin::Place(place) => places.push(place.clone()),
-        mojito_types::origin::Origin::Union(members) => {
-            for member in members {
-                collect_origin_places(member, places);
-            }
-        }
-        mojito_types::origin::Origin::MutCast(inner, _) => collect_origin_places(inner, places),
-        _ => {}
     }
 }
 
@@ -1957,25 +1860,6 @@ fn field_interior(place: &MirPlace, named: &[String]) -> Option<MirInteriorOrigi
     })
 }
 
-/// The `ref [origin]` arguments the checker recorded call `node` lending,
-/// with each one's mutability.
-fn borrowed_ref_arguments(
-    node: Node<'_>,
-) -> Option<&[(mojito_checked::checked::CheckedCallArgumentSource, bool)]> {
-    node.selected_callee()?.borrowed_arguments.as_deref()
-}
-
-/// Whether call `node` builds a value: its callable target is a
-/// `T.__init__*` method, or the checker recorded the `ref [origin]`
-/// arguments it lends ([`borrowed_ref_arguments`]).
-fn is_construction(node: Node<'_>) -> bool {
-    borrowed_ref_arguments(node).is_some()
-        || super::callable_target(&node.checked.op).is_some_and(|target| {
-            mojito_symbol::symbol::split_method_symbol(&target)
-                .is_some_and(|(_, member)| member.starts_with("__init__"))
-        })
-}
-
 /// Whether `node` is a place spelled by fields alone from a name, which
 /// lowers without evaluating an operand.
 fn field_path(node: Node<'_>) -> bool {
@@ -1984,19 +1868,6 @@ fn field_path(node: Node<'_>) -> bool {
         CheckedOp::Member { .. } => node.object().is_some_and(field_path),
         _ => false,
     }
-}
-
-/// The field steps of `place` from its root, `None` once a step is not a
-/// field.
-fn place_fields(place: &MirPlace) -> Option<Vec<&str>> {
-    place
-        .proj
-        .iter()
-        .map(|proj| match proj {
-            crate::mir::Proj::Field(name) => Some(name.as_str()),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The owner a subscripted place expression is rooted at.
@@ -2011,23 +1882,4 @@ fn subscript_root(node: Node<'_>) -> Option<mojito_types::origin::OwnerId> {
             .and_then(|(_, storage)| subscript_root(storage)),
         _ => None,
     }
-}
-
-/// Whether an argument place of field steps `fields` lends the storage an
-/// origin of place path `path` names: its field steps are a prefix of the
-/// origin's leading field steps, so it does not name narrower or sibling
-/// storage. A place with a subscript step (`None`) is taken as it stands.
-fn source_within(fields: Option<&[&str]>, path: &[mojito_types::origin::OriginSeg]) -> bool {
-    let Some(fields) = fields else {
-        return true;
-    };
-    let origin_fields = path.iter().map_while(|segment| match segment {
-        mojito_types::origin::OriginSeg::Field(name) => Some(name.as_str()),
-        _ => None,
-    });
-    fields.len() <= origin_fields.clone().count()
-        && fields
-            .iter()
-            .zip(origin_fields)
-            .all(|(field, origin)| *field == origin)
 }

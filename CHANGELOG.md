@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds the loans a call's result
+  carries: a construction's on the storage its type's origins name, a
+  view-returning call's on the places its arguments lend, and an
+  origin-bearing pointer's on the place its origin names. A temporary
+  argument borrowing caller storage is anchored until the construct
+  consuming it ends. The loan rules the MIR lowering and the emitter
+  share now live below MIR (`mojito_ir::origin_loans`). Over the corpus
+  6,108 bodies now emit as they lower, none differing (R3407).
+
 - The emitter (`mojito-emit`) now builds `@implicit` conversions: the
   constructor's call on an owned source, on the place or slot a source
   read by address lies in, on the place a view constructor borrows, its

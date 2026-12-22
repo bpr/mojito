@@ -120,9 +120,9 @@ impl Emitter<'_> {
         if let ConversionSource::Borrow { mutable } = conversion.source {
             return self.view_conversion(ctx, conversion, (source, &location), mutable);
         }
-        let mut argument = match conversion.source {
+        let (mut argument, unheld) = match conversion.source {
             ConversionSource::Read => self.read_source(ctx, source)?,
-            _ => self.value(ctx, source)?,
+            _ => (self.value(ctx, source)?, false),
         };
         if let Some(parameter) = &conversion.source_literal {
             argument = self.materialize(ctx, argument, parameter, &location)?;
@@ -137,6 +137,16 @@ impl Emitter<'_> {
         )?;
         let dest = self.fresh(&location, None);
         let edge = self.raise_edge(ctx, conversion.raises.as_ref(), &location)?;
+        if unheld {
+            let ty = self
+                .value_tys
+                .get(&argument)
+                .cloned()
+                .or_else(|| source_node.ty.clone());
+            if let Some(ty) = ty.filter(|_| self.materializable(ctx, source, argument)) {
+                argument = self.materialize_in_slot(ctx, source, argument, &ty)?;
+            }
+        }
         self.call_op(
             ctx,
             (callee, Vec::new()),
@@ -266,7 +276,7 @@ impl Emitter<'_> {
     /// Bind `value`, typed `ty`, to a fresh hidden slot named `name`, not
     /// in place, as the lowering's `temporary_storage` binds a temporary
     /// no call-result slot holds.
-    fn hidden_slot(
+    pub fn hidden_slot(
         &mut self,
         ctx: &mut Context,
         value: Value,
@@ -286,7 +296,7 @@ impl Emitter<'_> {
     /// Whether `expression`, under the uses over it, names a place a view
     /// can borrow, as the lowering's `Node::names_place` decides of the
     /// places the emitter builds: a name of a local, or a field read.
-    fn names_place(&self, expression: &HirExpr) -> bool {
+    pub fn names_place(&self, expression: &HirExpr) -> bool {
         self.tables
             .expression(self.handled(expression).node)
             .is_some_and(|node| match &node.op {
@@ -398,12 +408,17 @@ impl Emitter<'_> {
 
     /// The source of a conversion whose constructor reads it by address
     /// ([`ConversionSource::Read`]), passed as its immutable reference, as
-    /// the lowering's `read_conversion_source` and `apply_conversion` pass
-    /// it: a named place's, read where it lies; a temporary's call-result
-    /// slot's when its producer returns it through memory; else a hidden
-    /// slot's ([`Self::materialize_in_slot`]) when the temporary is one a
-    /// slot may own; else the value itself.
-    fn read_source(&mut self, ctx: &mut Context, source: &HirExpr) -> Result<Value, EmitError> {
+    /// the lowering's `read_conversion_source` passes it: a named place's,
+    /// read where it lies; a temporary's call-result slot's when its
+    /// producer returns it through memory; else the value itself, and
+    /// whether no storage holds it, which `apply_conversion` then binds to
+    /// a hidden slot ([`Self::materialize_in_slot`]) once the constructor's
+    /// result is numbered.
+    fn read_source(
+        &mut self,
+        ctx: &mut Context,
+        source: &HirExpr,
+    ) -> Result<(Value, bool), EmitError> {
         let Some(node) = self.tables.expression(self.handled(source).node) else {
             return self.refuse("expr.unchecked");
         };
@@ -417,26 +432,19 @@ impl Emitter<'_> {
                 return self.refuse("conversion.read_alias");
             }
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
-            return self.place_reference(ctx, &place, &handle_ty, (&location, place.root));
+            let reference =
+                self.place_reference(ctx, &place, &handle_ty, (&location, place.root))?;
+            return Ok((reference, false));
         }
         let value = self.value(ctx, source)?;
         if let Some(slot) = self.result_storage(ctx, source, value)? {
             let ty = self.slot_tys.get(&slot).cloned();
             let place = MirPlace::root(slot, ty);
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
-            return self.place_reference(ctx, &place, &handle_ty, (&location, slot));
+            let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
+            return Ok((reference, false));
         }
-        let ty = self
-            .value_tys
-            .get(&value)
-            .cloned()
-            .or_else(|| node.ty.clone());
-        match ty {
-            Some(ty) if self.materializable(ctx, source, value) => {
-                self.materialize_in_slot(ctx, source, value, &ty)
-            }
-            _ => Ok(value),
-        }
+        Ok((value, true))
     }
 
     /// The view conversion `conversion` of `source`, at `location`, whose

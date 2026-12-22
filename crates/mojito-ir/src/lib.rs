@@ -8,7 +8,8 @@
 //! lowering names by convention ([`slots`]), the parameters a call binds
 //! ([`call_contract`]), the lattices of moves, loans, interior origins,
 //! and owned values ([`move_lattice`], [`loan_lattice`],
-//! [`register_loan_lattice`], [`interior_lattice`], [`value_set`]),
+//! [`register_loan_lattice`], [`interior_lattice`], [`value_set`]), the
+//! loans an origin a type names keeps live ([`origin_loans`]),
 //! destructor insertion's rules ([`destructor_rules`], [`pack_deaths`]),
 //! copy and move insertion's ([`lifecycle_rules`]), and a consuming
 //! load's lowering ([`consumes`]).
@@ -39,6 +40,7 @@ pub mod loan_lattice;
 pub mod location;
 pub mod memory_rules;
 pub mod move_lattice;
+pub mod origin_loans;
 pub mod pack_deaths;
 pub mod pack_spreads;
 pub mod parameter_rules;

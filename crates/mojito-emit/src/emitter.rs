@@ -345,6 +345,15 @@ pub struct Emitter<'a> {
     /// order the walk reaches them, numbered after the exits', as
     /// `name_constructors` numbers them after the lowering.
     pub pending_reads: Vec<Value>,
+    /// Whether the call whose operands are being built anchors a
+    /// loan-carrying temporary argument, as the lowering's
+    /// `allow_argument_anchors` decides: not a construction of its own
+    /// type's, nor a call whose recorded `ref` arguments carry the loans.
+    pub anchors_allowed: bool,
+    /// The `$arg_loan_r<N>` slots anchored since the last flush, each kept
+    /// alive when the construct consuming it ends, as the lowering's
+    /// `pending_argument_anchors`.
+    pub pending_anchors: Vec<VarId>,
     /// The calls whose interior invalidations are made, by node.
     pub called: HashSet<CheckedNodeId>,
     /// The locations of the calls whose interior invalidations are made.
@@ -567,7 +576,8 @@ impl Emitter<'_> {
     }
 
     /// Emit `emit` into a new block at the end of region `index` of `op`,
-    /// a block with no arguments.
+    /// a block with no arguments. The argument anchors pending outside it
+    /// stay pending past it, as the lowering's `region` keeps them.
     pub fn in_region<T>(
         &mut self,
         ctx: &mut Context,
@@ -578,7 +588,9 @@ impl Emitter<'_> {
         block.deref_mut(ctx).set_loc(Location::Unknown);
         block.insert_at_back(op.deref(ctx).get_region(index), ctx);
         let outer = std::mem::replace(&mut self.block, block);
+        let anchors = std::mem::take(&mut self.pending_anchors);
         let value = emit(self, ctx);
+        self.pending_anchors = anchors;
         self.block = outer;
         value
     }
@@ -936,6 +948,8 @@ impl Frame {
                     .map(|result| (result.slot, result.ty.clone())),
                 pending_exits: Vec::new(),
                 pending_reads: Vec::new(),
+                anchors_allowed: false,
+                pending_anchors: Vec::new(),
                 called: HashSet::new(),
                 call_sites: HashSet::new(),
                 next_reg: 0,

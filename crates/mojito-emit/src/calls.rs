@@ -21,10 +21,14 @@
 //! by-address `read` of a temporary no storage holds passes a hidden
 //! `$mat_r<N>` slot's reference, and of a loan-carrying result its
 //! call-result slot's, which holds the loans; a temporary the check
-//! materialized passes its owner's slot. A keyword argument, an omitted
-//! default, a variadic callee, a captured access, a raise conversion, a
-//! call's loan transfers, a call result whose type names an origin, and a
-//! reference result are refused by label.
+//! materialized passes its owner's slot. A temporary borrowing caller
+//! storage is anchored for the call ([`Emitter::flush_anchors`]): in its
+//! call-result slot when it returns through memory, else in a hidden
+//! `$arg_loan_r<N>` slot holding its loans, kept alive until the
+//! construct consuming it ends, as upstream keeps a temporary argument
+//! live until its call returns. A keyword argument, an omitted default, a
+//! variadic callee, a captured access, a raise conversion, a call's loan
+//! transfers, and a reference result are refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -35,7 +39,7 @@ use pliron::value::{DefiningEntity, Value};
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallee, CheckedConstruction, CheckedExpr, CheckedNodeId,
-    CheckedOp, ImplicitOp, ResultConvention, TransferVerdict,
+    CheckedOp, ImplicitOp, ResultConvention, TransferVerdict, VariantOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
@@ -57,7 +61,8 @@ use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::slots::CALL_RESULT_SLOT;
+use mojito_ir::origin_loans::borrowed_ref_arguments;
+use mojito_ir::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
 use mojito_ir::{Const, MirPlace, UseMode, mir_place_handle_ty};
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::origin::Mutability;
@@ -200,7 +205,18 @@ impl Emitter<'_> {
         if args.len() < declaration.param_names.len() {
             return self.refuse("call.omitted");
         }
-        let operands = self.call_operands(ctx, expression, node, args)?;
+        let constructs_own_type = node
+            .ty
+            .as_ref()
+            .and_then(|ty| ty.kind().as_non_simd_struct())
+            .is_some_and(|(constructed, _)| constructed == name);
+        let anchors = std::mem::replace(
+            &mut self.anchors_allowed,
+            !constructs_own_type && borrowed_ref_arguments(&node.op).is_none(),
+        );
+        let operands = self.call_operands(ctx, expression, node, args);
+        self.anchors_allowed = anchors;
+        let operands = operands?;
         let arguments = callee
             .and_then(|callee| callee.instantiated_args.clone())
             .unwrap_or_default();
@@ -309,7 +325,13 @@ impl Emitter<'_> {
         if !node.call_transfers.is_empty() {
             return self.refuse("call.transfers");
         }
-        let operands = self.call_operands(ctx, expression, node, args)?;
+        let anchors = std::mem::replace(
+            &mut self.anchors_allowed,
+            borrowed_ref_arguments(&node.op).is_none(),
+        );
+        let operands = self.call_operands(ctx, expression, node, args);
+        self.anchors_allowed = anchors;
+        let operands = operands?;
         let Some(ty) = node.ty.clone() else {
             return self.refuse("expr.untyped");
         };
@@ -461,6 +483,33 @@ impl Emitter<'_> {
         match mir_place_handle_ty(place, binds_root, Some(mutability)) {
             Some(ty) => Ok(ty),
             None => self.refuse("arg.untyped_place"),
+        }
+    }
+
+    /// Whether the check keeps `expression` at its caller place, a `mut`
+    /// or `ref` argument, under the uses over it.
+    pub fn retains(&self, expression: &HirExpr) -> bool {
+        match self.tables.expression(expression.node).map(|node| &node.op) {
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Retain,
+                ..
+            }) => true,
+            Some(CheckedOp::Implicit {
+                op:
+                    ImplicitOp::Borrow { .. }
+                    | ImplicitOp::Copy
+                    | ImplicitOp::LoadNoCopy
+                    | ImplicitOp::Read { .. }
+                    | ImplicitOp::Consume { .. }
+                    | ImplicitOp::MaterializeTemporary(_)
+                    | ImplicitOp::ReadReference { .. }
+                    | ImplicitOp::ParamAssert { .. },
+                ..
+            }) => expression
+                .children
+                .first()
+                .is_some_and(|operand| self.retains(operand)),
+            _ => false,
         }
     }
 
@@ -900,7 +949,8 @@ impl Emitter<'_> {
     /// The temporary operand `operand`, whose value `value` evaluates, as
     /// the lowering's `temporary_operand` builds it: its value, held in a
     /// call-result slot when it needs storage
-    /// ([`Self::result_storage`]), which a `read` parameter reads, by its
+    /// ([`Self::result_storage`]), else anchored with the loans it carries
+    /// ([`Self::anchor`]), which a `read` parameter reads, by its
     /// reference when it binds `by_address`, and an owning one takes, at
     /// the setup after every read; a transfer forwarded to an owning
     /// parameter, at the setup.
@@ -917,17 +967,23 @@ impl Emitter<'_> {
         };
         let location = node.location();
         let before = self.block().deref(ctx).iter(ctx).count();
-        if self.anchors(value)? {
-            return self.refuse("arg.anchor");
-        }
         let uses = Uses {
             owned: binding == Some(Binding::Owned),
             ..Uses::default()
         };
         let built = self.operand(ctx, value, uses)?;
+        let reads = match binding {
+            Some(Binding::Owned) => false,
+            Some(Binding::Read { .. }) => self.binds_temporary(value),
+            None => false,
+        };
         let stored = match self.result_storage(ctx, value, built)? {
             Some(slot) => Some(slot),
-            None => self.loaned_call_result(ctx, value, built)?,
+            None => match self.anchor(ctx, value, built, reads && by_address)? {
+                Some(Anchor::Slot(slot)) => Some(slot),
+                Some(Anchor::Read(read)) => return Ok(read),
+                None => self.loaned_call_result(ctx, value, built)?,
+            },
         };
         let Some(slot) = stored else {
             if by_address {
@@ -937,11 +993,6 @@ impl Emitter<'_> {
             return Ok(built);
         };
         let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
-        let reads = match binding {
-            Some(Binding::Owned) => false,
-            Some(Binding::Read { .. }) => self.binds_temporary(value),
-            None => false,
-        };
         let place = MirPlace::root(slot, Some(ty.clone()));
         let taken = if !reads {
             if by_address {
@@ -957,6 +1008,110 @@ impl Emitter<'_> {
         self.value_tys.entry(taken).or_insert(ty);
         setup.defer(self, ctx, before, false);
         Ok(taken)
+    }
+
+    /// The anchor of `value`, the temporary call operand `expression`
+    /// evaluated, when it borrows caller storage, as the lowering's
+    /// `anchor_temporary_argument` and `anchor_borrowing_argument` hold
+    /// it: a call's, an address builtin's, or a variant storage op's
+    /// struct result (when the call being built anchors its arguments), or
+    /// a subscript's view, carrying loans no conversion's slot holds. One
+    /// returned through memory is bound to its call-result slot, which
+    /// holds the loans; any other is stored in a hidden `$arg_loan_r<N>`
+    /// slot holding them, read back as the operand, or passed as the
+    /// slot's immutable reference when its parameter reads it by address
+    /// (`addressed`), and kept alive until the construct consuming it ends
+    /// ([`Self::flush_anchors`]).
+    fn anchor(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        value: Value,
+        addressed: bool,
+    ) -> Result<Option<Anchor>, EmitError> {
+        let Some(node) = self.tables.expression(self.handled(expression).node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let source = self
+            .converted(expression)
+            .map_or(expression, |(_, source)| source);
+        let source = self.handled(source);
+        let Some(core) = self.tables.expression(source.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let subscript_view = matches!(
+            core.op,
+            CheckedOp::Index { .. }
+                | CheckedOp::MultiIndex { .. }
+                | CheckedOp::Variant {
+                    op: VariantOp::Project { .. },
+                    ..
+                }
+        );
+        let call_temporary = self.anchors_allowed
+            && matches!(
+                core.op,
+                CheckedOp::Call { .. }
+                    | CheckedOp::MethodCall { .. }
+                    | CheckedOp::Address { .. }
+                    | CheckedOp::Variant {
+                        op: VariantOp::Make { .. } | VariantOp::MakeInitWith { .. },
+                        ..
+                    }
+            );
+        let anchored_by_conversion = self.converts(expression)
+            && (self
+                .tables
+                .materialized_temporary(expression.node)
+                .is_some()
+                || self
+                    .conversion_view_loans
+                    .contains_key(&self.handled(expression).node));
+        if !(call_temporary || subscript_view)
+            || anchored_by_conversion
+            || !node
+                .ty
+                .as_ref()
+                .is_some_and(|ty| ty.kind().is_non_pointer_struct())
+        {
+            return Ok(None);
+        }
+        let loans = self.aggregate_borrows(expression)?;
+        if loans.is_empty() {
+            return Ok(None);
+        }
+        let location = node.location();
+        let Some(reg) = self.value_regs.get(&value).copied() else {
+            return self.refuse("expr.unnumbered");
+        };
+        let Some(ty) = self
+            .value_tys
+            .get(&value)
+            .cloned()
+            .or_else(|| node.ty.clone())
+        else {
+            return self.refuse("expr.untyped");
+        };
+        if self.indirect_result(expression) {
+            let slot = self.call_result_slot(ctx, value, (reg, &ty))?;
+            self.establish_loans(ctx, slot, &loans, &location)?;
+            self.aggregate_loans.insert(slot, loans);
+            return Ok(Some(Anchor::Slot(slot)));
+        }
+        let slot = self.hidden_slot(ctx, value, (&format!("{ARG_LOAN_SLOT}{reg}"), &ty))?;
+        self.establish_loans(ctx, slot, &loans, &location)?;
+        self.aggregate_loans.insert(slot, loans);
+        let place = MirPlace::root(slot, Some(ty.clone()));
+        let read = if addressed {
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            self.place_reference(ctx, &place, &handle_ty, (&location, slot))?
+        } else {
+            let read = self.load_place(ctx, &place, &ty, (&location, slot))?;
+            self.value_tys.insert(read, ty);
+            read
+        };
+        self.pending_anchors.push(slot);
+        Ok(Some(Anchor::Read(read)))
     }
 
     /// The call-result slot of `value`, call operand `expression`, when
@@ -1210,33 +1365,6 @@ impl Emitter<'_> {
         })
     }
 
-    /// Whether the check keeps `expression` at its caller place, a `mut`
-    /// or `ref` argument, under the uses over it.
-    fn retains(&self, expression: &HirExpr) -> bool {
-        match self.tables.expression(expression.node).map(|node| &node.op) {
-            Some(CheckedOp::Implicit {
-                op: ImplicitOp::Retain,
-                ..
-            }) => true,
-            Some(CheckedOp::Implicit {
-                op:
-                    ImplicitOp::Borrow { .. }
-                    | ImplicitOp::Copy
-                    | ImplicitOp::LoadNoCopy
-                    | ImplicitOp::Read { .. }
-                    | ImplicitOp::Consume { .. }
-                    | ImplicitOp::MaterializeTemporary(_)
-                    | ImplicitOp::ReadReference { .. }
-                    | ImplicitOp::ParamAssert { .. },
-                ..
-            }) => expression
-                .children
-                .first()
-                .is_some_and(|operand| self.retains(operand)),
-            _ => false,
-        }
-    }
-
     /// Whether `expression` is a copy the check makes of a place.
     fn copies(&self, expression: &HirExpr) -> bool {
         matches!(
@@ -1267,24 +1395,6 @@ impl Emitter<'_> {
             })
     }
 
-    /// Whether the temporary `expression` evaluates carries loans an
-    /// argument anchor would hold, as the lowering's
-    /// `anchor_temporary_argument` decides: a call's struct result
-    /// carrying loans.
-    fn anchors(&mut self, expression: &HirExpr) -> Result<bool, EmitError> {
-        let call = self.handled_call(expression);
-        let temporary = self.tables.expression(call.node).is_some_and(|node| {
-            matches!(
-                node.op,
-                CheckedOp::Call { .. } | CheckedOp::Invoke { .. } | CheckedOp::MethodCall { .. }
-            ) && node
-                .ty
-                .as_ref()
-                .is_some_and(|ty| ty.kind().is_non_pointer_struct())
-        });
-        Ok(temporary && !self.aggregate_borrows(call)?.is_empty())
-    }
-
     /// The node `expression` evaluates under the uses over it.
     fn handled_call<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
         match self.tables.expression(expression.node).map(|node| &node.op) {
@@ -1298,6 +1408,18 @@ impl Emitter<'_> {
             _ => expression,
         }
     }
+}
+
+/// The child of `expression` evaluating node `id`.
+pub fn child(expression: &HirExpr, id: CheckedNodeId) -> Option<&HirExpr> {
+    expression.children.iter().find(|child| child.node == id)
+}
+
+/// Where an argument anchor holds a temporary: the call-result slot the
+/// operand is then taken from, or the hidden slot's read the operand is.
+enum Anchor {
+    Slot(VarId),
+    Read(Value),
 }
 
 /// How a call operand binds the parameter its call's callee declares for
@@ -1340,11 +1462,6 @@ fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<Bind
         .iter()
         .find(|argument| argument.source == source)
         .and_then(|argument| Binding::of(argument.convention, argument.by_address))
-}
-
-/// The child of `expression` evaluating node `id`.
-fn child(expression: &HirExpr, id: CheckedNodeId) -> Option<&HirExpr> {
-    expression.children.iter().find(|child| child.node == id)
 }
 
 /// Whether `value` is defined by an op of `T`.

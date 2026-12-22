@@ -11,7 +11,10 @@
 //! test and arm, then its `else`; a `try`'s body, handlers, `else`, and
 //! `finally`), which numbers their values, and placed by the op's region
 //! order. A frame's exits inside a `try` part stay as they are, as the
-//! lowering rewrites no exit inside a `Try` region.
+//! lowering rewrites no exit inside a `Try` region. The argument anchors
+//! an instruction's calls make are kept alive at its end, before its
+//! store, after its condition, and after a terminator's operand, as the
+//! lowering's `flush_argument_anchors` keeps them.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -19,11 +22,9 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::value::Value;
 
-use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
-    AddressOp, CheckedExpr, CheckedNodeId, CheckedOp, CheckedRaiseRoute, CheckedStmt,
-    CheckedStmtId, CheckedStmtOp, ComptimeIteration, ComptimeSequence, ConversionSource,
-    ImplicitOp, InteriorInvalidation, MlirOpKind,
+    AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
+    CheckedStmtOp, ComptimeIteration, ComptimeSequence, InteriorInvalidation, MlirOpKind,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
@@ -51,15 +52,14 @@ use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator, VarId};
 use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::type_facts::carries_references;
 use mojito_ir::{Const, LoopLabel, MirLoan, MirPlace, TryLabel, UseMode, mir_place_handle_ty};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{Ty, TyKind, named_origins};
+use mojito_types::types::{Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
-use crate::exprs::{Uses, callable_value, op_label};
+use crate::exprs::{Uses, op_label};
 
 impl Emitter<'_> {
     /// The ops of `region`'s block into the block being built: each
@@ -78,174 +78,23 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The loans the value of `expression` carries into the slot it is
-    /// stored in, as the lowering's `aggregate_borrows` finds them of the
-    /// leaves the emitter builds: a literal, a parameter constant, a
-    /// literal's materialization, a truthiness test, a built-in operator,
-    /// a function read as a value, and a parameter read through a value
-    /// carry none; a slot's read, the loans its value holds,
-    /// unless it is the referent read through a reference of a type
-    /// holding no reference of its own; a transfer, its operand's; a field
-    /// read, its object's when its type can hold a reference; and a
-    /// conditional expression or a value-returning `and`/`or` whose type
-    /// can, both arms'; an `@implicit` conversion, the loans recorded for
-    /// it, else a view constructor's loan of the place it borrows, else its
-    /// source's; and a materialized temporary, a loan of its owner's slot.
-    /// A borrow is refused.
-    pub fn aggregate_borrows(&mut self, expression: &HirExpr) -> Result<Vec<MirLoan>, EmitError> {
-        if self.tables.expression(expression.node).is_some_and(|node| {
-            matches!(
-                node.op,
-                CheckedOp::Implicit {
-                    op: ImplicitOp::Materialize { .. } | ImplicitOp::Truthy(_),
-                    ..
-                }
-            )
-        }) {
-            return Ok(Vec::new());
+    /// The `lit.ownership.use` of each argument anchor pending, in the
+    /// order they were made, ending their temporaries' lifetime here, as
+    /// the lowering's `flush_argument_anchors` does once the consuming
+    /// call has returned.
+    pub fn flush_anchors(&mut self, ctx: &mut Context) -> Result<(), EmitError> {
+        for var in std::mem::take(&mut self.pending_anchors) {
+            self.keep_alive(ctx, var)?;
         }
-        if let Some((conversion, source)) = self.converted(expression) {
-            if let Some(loans) = self
-                .conversion_view_loans
-                .get(&self.handled(expression).node)
-            {
-                return Ok(loans.clone());
-            }
-            return match conversion.source {
-                ConversionSource::Borrow { mutable } => self.view_loans(source, mutable),
-                _ => self.aggregate_borrows(source),
-            };
-        }
-        if let Some(temporary) = self.tables.materialized_temporary(expression.node)
-            && let Some(slot) = self.owner_slots.get(&temporary.owner).copied()
-        {
-            return Ok(vec![MirLoan {
-                place: MirPlace::root(slot, self.slot_tys.get(&slot).cloned()),
-                mutable: temporary.mutable,
-                interior: None,
-                shared: false,
-                setup: false,
-            }]);
-        }
-        let (used, borrow) = self.used(expression, "bind")?;
-        let Some(node) = self.tables.expression(used.node) else {
-            return self.refuse("expr.unchecked");
-        };
-        if borrow.is_some() {
-            return self.refuse("bind.aggregate_borrow");
-        }
-        let holds_references = node.ty.as_ref().is_some_and(carries_references);
-        match &node.op {
-            CheckedOp::Bool(_)
-            | CheckedOp::Int(_)
-            | CheckedOp::Float(_)
-            | CheckedOp::Str(_)
-            | CheckedOp::None
-            | CheckedOp::EmptySubscript
-            | CheckedOp::IsRunInComptimeInterpreter
-            | CheckedOp::ParamConstant { .. }
-            | CheckedOp::Prefix(..) => Ok(Vec::new()),
-            CheckedOp::Infix(..) | CheckedOp::IfExpr { .. } => {
-                let arms = match &node.op {
-                    CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) => &used.children[..],
-                    CheckedOp::IfExpr { .. } => used.children.get(1..).unwrap_or_default(),
-                    _ => &[],
-                };
-                if !holds_references {
-                    return Ok(Vec::new());
-                }
-                let mut loans = Vec::new();
-                for arm in arms {
-                    loans.extend(self.aggregate_borrows(arm)?);
-                }
-                Ok(loans)
-            }
-            CheckedOp::Identifier(name, _) if self.function_name(node, name).is_some() => {
-                Ok(Vec::new())
-            }
-            CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-                if callable_value(node).is_some() =>
-            {
-                Ok(Vec::new())
-            }
-            CheckedOp::Mlir {
-                op: MlirOpKind::ParamMember { .. } | MlirOpKind::DtypeConstant { .. },
-                ..
-            } => Ok(Vec::new()),
-            CheckedOp::Call { .. }
-            | CheckedOp::Mlir {
-                op: MlirOpKind::ExternalCall { .. },
-                ..
-            } => self.call_loans(used, node),
-            CheckedOp::Identifier(..) => {
-                let slot = self.local_slot(node)?;
-                let through =
-                    self.aliases.contains_key(&slot) || self.runtime_aliases.contains(&slot);
-                Ok(self
-                    .aggregate_loans
-                    .get(&slot)
-                    .filter(|_| !through || holds_references)
-                    .cloned()
-                    .unwrap_or_default())
-            }
-            CheckedOp::Transfer { .. } | CheckedOp::Member { .. } => match used.children.first() {
-                Some(operand)
-                    if holds_references || matches!(node.op, CheckedOp::Transfer { .. }) =>
-                {
-                    self.aggregate_borrows(operand)
-                }
-                Some(_) => Ok(Vec::new()),
-                None => self.refuse("bind.aggregate_borrow"),
-            },
-            _ => self.refuse("bind.aggregate_borrow"),
-        }
+        Ok(())
     }
 
-    /// The loans the result of call `node`, which `expression` evaluates,
-    /// carries, as the lowering's `aggregate_borrows` finds a call's: none
-    /// when its type carries no reference, else those its arguments carry.
-    /// A result whose type names an origin, a view, and an origin-bearing
-    /// pointer are refused.
-    pub fn call_loans(
-        &mut self,
-        expression: &HirExpr,
-        node: &CheckedExpr,
-    ) -> Result<Vec<MirLoan>, EmitError> {
-        let Some(ty) = node.ty.as_ref() else {
-            return self.refuse("expr.untyped");
-        };
-        if !named_origins(ty).is_empty()
-            || node
-                .op
-                .callee()
-                .is_some_and(|callee| callee.view_result.is_some())
-            || ty.pointer_lit_ref().is_some()
-        {
-            return self.refuse("bind.call_loans");
-        }
-        if !carries_references(ty) {
-            return Ok(Vec::new());
-        }
-        let arguments: Vec<CheckedNodeId> = match &node.op {
-            CheckedOp::Call { args, kwargs, .. } => args
-                .iter()
-                .copied()
-                .chain(kwargs.iter().map(|keyword| keyword.value))
-                .collect(),
-            CheckedOp::Mlir { operands, .. } => operands.clone(),
-            _ => Vec::new(),
-        };
-        let mut loans = Vec::new();
-        for argument in arguments {
-            if let Some(argument) = expression
-                .children
-                .iter()
-                .find(|child| child.node == argument)
-            {
-                loans.extend(self.aggregate_borrows(argument)?);
-            }
-        }
-        Ok(loans)
+    /// `lit.ownership.use` of slot `var`, keeping it live here.
+    pub fn keep_alive(&mut self, ctx: &mut Context, var: VarId) -> Result<(), EmitError> {
+        let slot = self.slot(var)?;
+        let op = OwnershipUseOp::new(ctx, slot).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(())
     }
 
     /// The `mojito.interiors_invalidate` of each of `invalidations`, at
@@ -369,7 +218,13 @@ impl Emitter<'_> {
                 .and_then(|statement| self.tables.statement(statement))
                 .map(CheckedStmt::location)
         });
-        self.at(location, |this| this.dispatch(ctx, instruction))
+        let anchors = std::mem::take(&mut self.pending_anchors);
+        let built = self.at(location, |this| {
+            this.dispatch(ctx, instruction)?;
+            this.flush_anchors(ctx)
+        });
+        self.pending_anchors = anchors;
+        built
     }
 
     /// The location of the expression `instruction` evaluates or tests,
@@ -445,6 +300,7 @@ impl Emitter<'_> {
                 orelse,
             } => {
                 let cond = self.condition(ctx, cond)?;
+                self.flush_anchors(ctx)?;
                 let op = IfOp::new(ctx, cond, Vec::new(), elifs.len()).get_operation();
                 self.in_region(ctx, (op, 0), |this, ctx| this.region(ctx, then))?;
                 for (index, elif) in elifs.iter().enumerate() {
@@ -571,6 +427,7 @@ impl Emitter<'_> {
                     .as_ref()
                     .map(|value| self.return_value(ctx, value))
                     .transpose()?;
+                self.flush_anchors(ctx)?;
                 self.exit(ctx, value)?
             }
             // The value is read before the loops' iterators are kept live
@@ -581,6 +438,7 @@ impl Emitter<'_> {
                     .as_ref()
                     .map(|value| self.return_value(ctx, value))
                     .transpose()?;
+                self.flush_anchors(ctx)?;
                 for var in cleanup {
                     self.keep_alive(ctx, *var)?;
                 }
@@ -588,6 +446,7 @@ impl Emitter<'_> {
             }
             Terminator::ElifCond(cond) => {
                 let cond = self.condition(ctx, cond)?;
+                self.flush_anchors(ctx)?;
                 new_op::<IfElifCondYieldOp>(ctx, Vec::new(), vec![cond], 0).get_operation()
             }
             Terminator::Break(label) | Terminator::Continue(label) => {
@@ -609,6 +468,7 @@ impl Emitter<'_> {
             Terminator::Unreachable => terminator_op::<UnreachableOp>(ctx),
             Terminator::Raise(value, raised) => {
                 let value = self.value(ctx, value)?;
+                self.flush_anchors(ctx)?;
                 self.raise_exit(ctx, value, raised.as_ref())?
             }
         })
@@ -677,14 +537,6 @@ impl Emitter<'_> {
             Some(value) => Ok(value),
             None => self.refuse("comptime.unrecorded"),
         }
-    }
-
-    /// `lit.ownership.use` of slot `var`, keeping it live here.
-    fn keep_alive(&mut self, ctx: &mut Context, var: VarId) -> Result<(), EmitError> {
-        let slot = self.slot(var)?;
-        let op = OwnershipUseOp::new(ctx, slot).get_operation();
-        self.define(ctx, op, &[]);
-        Ok(())
     }
 
     /// The `comptime` binding of `name`, checked binding `binding`, to
@@ -964,6 +816,7 @@ impl Emitter<'_> {
         if let Some(ty) = &core.ty {
             src = self.materialize_at(ctx, src, ty, &location)?;
         }
+        self.flush_anchors(ctx)?;
         let invalidations = core.effects.invalidations.clone();
         self.invalidate(ctx, &invalidations, &core.location(), None)?;
         let place = self.place(target)?;
@@ -1038,6 +891,7 @@ impl Emitter<'_> {
         if let Some(target) = binding_ty {
             value = self.materialize_at(ctx, value, target, &location)?;
         }
+        self.flush_anchors(ctx)?;
         let through_reference =
             self.aliases.contains_key(&dest) || self.runtime_aliases.contains(&dest);
         let typed_argument =
@@ -1222,7 +1076,9 @@ impl Emitter<'_> {
         let runtime_aliases = self.runtime_aliases.clone();
         let aliases = self.aliases.clone();
         let aggregate_loans = self.aggregate_loans.clone();
+        let anchors_allowed = std::mem::replace(&mut self.anchors_allowed, false);
         let built = self.in_region(ctx, region, |this, ctx| this.region(ctx, part));
+        self.anchors_allowed = anchors_allowed;
         self.runtime_aliases = runtime_aliases;
         self.aliases = aliases;
         self.aggregate_loans = aggregate_loans;

@@ -9,6 +9,7 @@ use super::*;
 use crate::mir::call_addresses::StoredHandle;
 use mojito_checked::checked::CheckedCallArgumentSource;
 use mojito_ir::move_lattice::owns_droppable_storage;
+use mojito_ir::slots::ARG_LOAN_SLOT;
 use mojito_types::types::TyKind;
 
 /// A call's keyword registers and, aligned with them, the retained caller
@@ -2829,12 +2830,12 @@ impl<'a> Flatten<'a> {
         reads: bool,
     ) -> (Reg, Option<MirPlace>) {
         if expression.indirect_result() {
-            let slot = self.temporary_storage(expression, value, true, "$arg_loan_r");
+            let slot = self.temporary_storage(expression, value, true, ARG_LOAN_SLOT);
             self.establish_storage_loans(expression, slot, loans);
             return self.operand_c(expression, CValue::Slot(slot), reads);
         }
         let (read, place) =
-            self.anchor_borrowing_temporary(expression, value, loans, "$arg_loan_r");
+            self.anchor_borrowing_temporary(expression, value, loans, ARG_LOAN_SLOT);
         self.pending_argument_anchors
             .extend(place.as_ref().map(|place| place.root));
         (
@@ -2923,12 +2924,7 @@ impl<'a> Flatten<'a> {
         origin: &mojito_types::origin::OriginPlace,
         fallback: Option<VarId>,
     ) -> Option<MirInteriorOrigin> {
-        let root = self.owner_vars.get(&origin.root).copied().or(fallback)?;
-        self.owner_vars.entry(origin.root).or_insert(root);
-        Some(MirInteriorOrigin {
-            root,
-            path: origin.path.clone(),
-        })
+        mojito_ir::origin_loans::interior_origin(&mut self.owner_vars, origin, fallback)
     }
 
     /// Canonical interior origin for a loan established directly through

@@ -1260,36 +1260,6 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into two tracks so each loop run lands in a day.
 
-- [ ] **R3407 The loans a construction's, a view's, or a pointer's call
-  result carries are not emitted**
-
-  The emitter (`crates/mojito-emit`) refuses a call result whose type
-  names an origin, a view-returning call's result, and an origin-bearing
-  pointer's, which the lowering binds with the loans upstream's origins
-  keep live on the storage they name.
-  - Slice W4.6a′ of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `construction_origin_loans`, `pointer_origin_loans`,
-    `pointer_place_loan`, `node_interior_loans`, `result_argument_borrows`,
-    and the view arm of `aggregate_borrows_unmaterialized`'s call case
-    (`facts.rs`), which the emitter's `call_loans` refuses.
-  - Also `anchor_temporary_argument`, `anchor_borrowing_argument`, and
-    `anchor_borrowing_temporary`, with the `$arg_loan_r` slot and
-    `pending_argument_anchors` (`calls.rs`), refused as `arg.anchor`.
-  - Move the pure helpers below MIR rather than copying them:
-    `borrowed_ref_arguments`, `is_construction`, `place_fields`, and
-    `source_within` (`facts.rs`).
-  - Probe: `var v = StringSpan(s)` over `s: String` (`view_of` of
-    `tests/emit_test.rs`; `bind.call_loans`, 72 corpus bodies, among them
-    `assign_plain_named_view_over_source`'s `main`).
-  - Probe: a view-returning call bound to a name
-    (`pointer_field_view_returned`'s `main`).
-  - Probe: `construction_lent_mut_converts_to_immutable`'s `Box.mutated`
-    and `Box.read`, whose `Read` conversion's slot holds a construction's
-    loans.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R3405 A call's reference result is not emitted**
 
   The emitter (`crates/mojito-emit`) refuses every call returning a
@@ -1383,8 +1353,8 @@ ops. The `waist` track's intro holds the stage's rules.
     `conversion.variadic`, 2).
   - Probe: the loans a method call's result carries into a binding or an
     argument (`takes(s.rstrip())`, `assign_interior_view_to_other_local`
-    and `os_dir_operations`, `bind.aggregate_borrow`, 10), the method
-    arm of `aggregate_borrows`.
+    and `os_dir_operations`, 10, refused first as `expr.MethodCall`), the
+    method arm of `aggregate_borrows` (`bind.aggregate_borrow`).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3405 (W4.6b), R3407 (W4.6a′).
   - Model: Fable, Planned.
@@ -1644,7 +1614,8 @@ and `waist-w4b`. The `waist` track's intro holds the stage's rules.
     (`Proj::Variant`); `place_operand`'s index closure becomes a lookup
     of the index's value.
   - Build interior-origin loans (`PayloadLoan.interior`,
-    `LoansAttr.dest_interior`) through `mir_interior_origin` and
+    `LoansAttr.dest_interior`) through
+    `mojito_ir::origin_loans::interior_origin`, already below MIR, and
     `direct_borrow_interior`, moved below MIR.
   - Name at the build what `name_teardown_destructors` names after the
     lowering: `mojito.variant_make`'s payload `__moveinit__` and

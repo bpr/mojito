@@ -14,7 +14,9 @@
 //! direct calls, their operands and error regions, `copy=` constructions,
 //! and `external_call`s; and `@implicit` conversions, of an owned, read,
 //! borrowed, or materialized source, and the hidden slots temporaries take
-//! where a reference to them is wanted.
+//! where a reference to them is wanted; and the loans a construction's, a
+//! view's, or a pointer's call result carries, and the anchor a
+//! loan-carrying temporary argument takes.
 
 use std::path::Path;
 
@@ -988,6 +990,151 @@ def main():
     _ = dt_sym(Int8(1))
 ";
 
+/// The loans a call result carries: a construction whose type names
+/// places no argument lends (`type_only`), a view constructor's
+/// (`view_of`), a view-returning call's (`bound`), and an origin-bearing
+/// pointer's (`held`); and the anchor a loan-carrying temporary argument
+/// takes, in its call-result slot when it returns through memory
+/// (`mem_anchor`), else in an `$arg_loan_r` slot kept alive past its
+/// statement, binding, store, condition, or arm consuming it
+/// (`reg_anchor`, `stmt_anchor`, `bind_anchor`, `store_anchor`,
+/// `cond_anchor`, `elif_anchor`, `arm_anchor`, and `and_anchor`), passed
+/// by its reference to a generic `read` (`addr_anchor`).
+const CALL_LOANS: &str = "\
+struct D(Movable):
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+struct T[o: Origin](Movable):
+    var k: Int
+
+    def __init__(out self, k: Int):
+        self.k = k
+
+def type_only() -> Int:
+    var a = D(1)
+    var b = D(2)
+    var t = T[origin_of(a, b)](7)
+    return t.k
+
+def view_of(s: String):
+    var v = StringSpan(s)
+    _ = v
+
+def get[o: Origin](ref [o] x: Int) -> Pointer[Int, o]:
+    return Pointer(to=x)
+
+def read_through(p: Pointer[Int, _]) -> Int:
+    return p[]
+
+def held() -> Int:
+    var n = 4
+    var p = get(n)
+    return read_through(p)
+
+@fieldwise_init
+struct V[o: ImmOrigin](TrivialRegisterPassable):
+    var p: Pointer[Int, Self.o]
+
+@fieldwise_init
+struct W[o: ImmOrigin](Copyable):
+    var p: Pointer[Int, Self.o]
+
+def view(ref x: Int) -> V[ImmOrigin(origin_of(x))]:
+    return V[ImmOrigin(origin_of(x))](Pointer(to=x))
+
+def wview(ref x: Int) -> W[ImmOrigin(origin_of(x))]:
+    return W[ImmOrigin(origin_of(x))](Pointer(to=x))
+
+def use(v: V) -> Int:
+    return v.p[]
+
+def wuse(w: W) -> Int:
+    return w.p[]
+
+def bound() -> Int:
+    var n = 3
+    var v = view(n)
+    return use(v)
+
+def reg_anchor() -> Int:
+    var n = 1
+    return use(view(n))
+
+def mem_anchor() -> Int:
+    var n = 2
+    return wuse(wview(n))
+
+def stmt_anchor():
+    var n = 5
+    _ = use(view(n))
+
+def bind_anchor() -> Int:
+    var n = 6
+    var r = use(view(n))
+    return r
+
+def positive(v: V) -> Bool:
+    return True
+
+def cond_anchor() -> Int:
+    var n = 7
+    if positive(view(n)):
+        return 1
+    return 0
+
+def show[T: AnyType](x: T):
+    pass
+
+def addr_anchor():
+    var n = 8
+    show(view(n))
+
+def arm_anchor(c: Bool) -> Int:
+    var n = 9
+    return use(view(n)) if c else 0
+
+def and_anchor(c: Bool) -> Bool:
+    var n = 10
+    return c and positive(view(n))
+
+@fieldwise_init
+struct H(Copyable):
+    var x: Int
+
+def store_anchor() -> Int:
+    var n = 11
+    var h = H(0)
+    h.x = use(view(n))
+    return h.x
+
+def elif_anchor(c: Bool) -> Int:
+    var n = 12
+    if c:
+        return 0
+    elif positive(view(n)):
+        return 1
+    return 2
+
+def main():
+    _ = type_only()
+    view_of(String(\"a\"))
+    _ = held()
+    _ = bound()
+    _ = reg_anchor()
+    _ = mem_anchor()
+    stmt_anchor()
+    _ = bind_anchor()
+    _ = cond_anchor()
+    addr_anchor()
+    _ = arm_anchor(True)
+    _ = and_anchor(True)
+    _ = store_anchor()
+    _ = elif_anchor(False)
+";
+
 #[test]
 fn emits_frames_and_bare_returns() {
     emits_as_lowered(STATEMENTS, &["empty", "early", "__toplevel__"]);
@@ -1238,6 +1385,33 @@ fn emits_implicit_conversions() {
 }
 
 #[test]
+fn emits_call_result_loans() {
+    emits_as_lowered(
+        CALL_LOANS,
+        &[
+            "type_only",
+            "view_of",
+            "held",
+            "bound",
+            "mem_anchor",
+            "reg_anchor",
+            "stmt_anchor",
+            "bind_anchor",
+            "cond_anchor",
+            "addr_anchor",
+            "arm_anchor",
+            "and_anchor",
+            "store_anchor",
+            "elif_anchor",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/construction_lent_mut_converts_to_immutable.mojo"),
+        &["Box.read", "Box.mutated"],
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(
         "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
@@ -1309,12 +1483,6 @@ fn refuses_what_it_does_not_build() {
          def main() raises:\n    raise_string(String(\"a\"))\n",
         "raise_string",
         "conversion.omitted",
-    );
-    refuses(
-        "def view_of(s: String):\n    var v = StringSpan(s)\n    _ = v\n\n\
-         def main():\n    view_of(String(\"a\"))\n",
-        "view_of",
-        "bind.call_loans",
     );
 }
 

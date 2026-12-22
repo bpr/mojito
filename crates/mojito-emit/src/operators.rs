@@ -191,6 +191,7 @@ impl Emitter<'_> {
             for (index, arm) in [then, orelse].into_iter().enumerate() {
                 self.in_region(ctx, (op, index), |this, ctx| {
                     let value = this.value(ctx, arm)?;
+                    this.flush_anchors(ctx)?;
                     test.yield_values(this, ctx, vec![value]);
                     Ok::<_, EmitError>(())
                 })?;
@@ -206,6 +207,7 @@ impl Emitter<'_> {
         for (index, arm) in [then, orelse].into_iter().enumerate() {
             self.in_region(ctx, (op, index), |this, ctx| {
                 this.move_into_slot(ctx, arm, slot)?;
+                this.flush_anchors(ctx)?;
                 test.yield_values(this, ctx, Vec::new());
                 Ok::<_, EmitError>(())
             })?;
@@ -253,6 +255,7 @@ impl Emitter<'_> {
         });
         self.in_region(ctx, (built, evaluates_right), |this, ctx| {
             let value = this.value(ctx, right)?;
+            this.flush_anchors(ctx)?;
             let yielded = new_op::<YieldOp>(ctx, Vec::new(), vec![value], 0).get_operation();
             this.terminate(ctx, yielded);
             Ok::<_, EmitError>(())
