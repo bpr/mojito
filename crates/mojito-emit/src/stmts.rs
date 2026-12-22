@@ -365,6 +365,9 @@ impl Emitter<'_> {
                         ),
                         _ => self.refuse("stmt.Comptime"),
                     },
+                    CheckedStmtOp::Def(_) => {
+                        self.closure_declaration(ctx, statement.node, node.binding)
+                    }
                     other => self.refuse(&format!("stmt.{}", other.kind_name())),
                 }
             }

@@ -359,12 +359,16 @@ impl<'a> Emitter<'a> {
 
     /// The function name node `node`, written `name`, reads as a value,
     /// as the lowering's `identifier_read` finds it: the function the
-    /// check resolved it to, else, for a name no local binding or
-    /// parameter names, its spelling when the program's overload sets
-    /// know it as a function.
+    /// check resolved it to; else none for a closure's name, which reads
+    /// its closure ([`Self::closure_value`]); else, for a name no local
+    /// binding or parameter names, its spelling when the program's
+    /// overload sets know it as a function.
     pub fn function_name(&self, node: &CheckedExpr, name: &str) -> Option<String> {
         if let Some(target) = node.op.callable_target() {
             return Some(target.to_string());
+        }
+        if self.closure(node.binding).is_some() {
+            return None;
         }
         let spelling = self
             .cfg
@@ -699,11 +703,25 @@ impl<'a> Emitter<'a> {
                 ..
             } => self.param_constant(ctx, node, value, literal_target.as_ref()),
             CheckedOp::Identifier(name, _) => self.name_read(ctx, node, name, uses),
+            CheckedOp::Member { object, .. }
+            | CheckedOp::Index { object, .. }
+            | CheckedOp::MultiIndex { object, .. }
+                if callable_value(node).is_some()
+                    && let Some(info) = self.nested_bracket(node, *object) =>
+            {
+                let arguments = node
+                    .op
+                    .callee()
+                    .and_then(|callee| callee.instantiated_args.clone())
+                    .unwrap_or_default();
+                self.closure_value(ctx, node, &info, (arguments, node.ty.clone()))
+            }
             CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
                 if let Some(function) = callable_value(node) =>
             {
                 self.callable_constant(ctx, expression, node, function)
             }
+            CheckedOp::Lambda { def } => self.lambda_value(ctx, node, *def),
             CheckedOp::Member { field, .. } => self.member_read(ctx, expression, node, field, uses),
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
                 if node.op.selected_call().is_some() =>
@@ -1164,6 +1182,11 @@ impl<'a> Emitter<'a> {
         name: &str,
         uses: Uses,
     ) -> Result<Value, EmitError> {
+        if node.op.callable_target().is_none()
+            && let Some(info) = self.closure(node.binding).cloned()
+        {
+            return self.closure_value(ctx, node, &info, (Vec::new(), None));
+        }
         if let Some(function) = self.function_name(node, name) {
             return self.constant(ctx, node, &Const::Function(SymbolRef::new(function)));
         }

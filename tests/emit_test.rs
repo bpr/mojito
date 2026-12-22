@@ -35,7 +35,10 @@ use mojito::dialect::export::export_body;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::types::ExportContext;
-use mojito::emit::{EmitError, EmitInput, emit_module_initializer, emit_unit, unit_bodies};
+use mojito::emit::{
+    EmitError, EmitInput, emit_module_initializer, emit_module_initializer_with_closures,
+    emit_unit, emit_unit_with_closures, unit_bodies,
+};
 use mojito::mir::MirProgram;
 use mojito::mir::text::disassemble_functions;
 use mojito::token::SourceSpan;
@@ -3818,6 +3821,103 @@ fn refuses_places_and_call_bound_statements() {
 }
 
 #[test]
+fn emits_nested_functions() {
+    let source = r"
+def outer(x: Int) -> Int:
+    def inner(y: Int) -> Int:
+        return y + 1
+
+    return inner(x)
+
+
+def held() -> Int:
+    def inner(y: Int) -> Int:
+        return y * 2
+
+    var g = inner
+    _ = g
+    return 3
+
+
+def bracket() -> Int:
+    def pick[n: Int](y: Int) -> Int:
+        return y + n
+
+    var f = pick[2]
+    _ = f
+    return pick[3](4)
+
+
+def thin() -> Int:
+    var f = lambda (x: Int) -> Int: x + 1
+    _ = f
+    return 5
+
+
+def main():
+    print(outer(1), held(), bracket(), thin())
+";
+    let lambda = compile(source)
+        .mir()
+        .functions
+        .iter()
+        .map(|(name, _)| name.clone())
+        .find(|name| name.starts_with("thin$$lambda$"))
+        .expect("the lambda is lifted");
+    emits_as_lowered(
+        source,
+        &[
+            "outer",
+            "outer$inner",
+            "held",
+            "held$inner",
+            "bracket",
+            "bracket$pick",
+            "thin",
+            &lambda,
+        ],
+    );
+}
+
+#[test]
+fn emits_closures_where_declared() {
+    emits_as_lowered(
+        include_str!("../assets/ok/comptime_for_nested_sibling_call_instances.mojo"),
+        &[
+            "deeper$top",
+            "deeper$mid",
+            "deeper$leaf",
+            "generic_param$mid",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/nested_callable_symbol_enclosing_binders.mojo"),
+        &["mixed", "mixed$k", "pack$k"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/comptime_if_nested_def_call.mojo"),
+        &["Box.run", "Box.run$helper", "outer$inside", "main$inner"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/thin_nested_def_reads_value_parameter.mojo"),
+        &["nested$middle", "nested$middle$inner", "Holder.get$inner"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/nested_callable_parameter_symbol.mojo"),
+        &["main", "main$seven", "outer$step"],
+    );
+}
+
+#[test]
+fn refuses_closure_storage() {
+    refuses(
+        "def outer() -> Int:\n    var y = 1\n\n    def inner() {var y} -> Int:\n        return y\n\n    return inner()\n\n\ndef main():\n    print(outer())\n",
+        "outer",
+        "closure.storage",
+    );
+}
+
+#[test]
 fn refuses_synthesized_members() {
     let compiled = compile(
         "@fieldwise_init\nstruct F(Copyable):\n    var s: String\n\ndef main():\n    _ = F(\"a\")\n",
@@ -3846,8 +3946,9 @@ fn compile(source: &str) -> CompiledProgram {
         .expect("the probe compiles")
 }
 
-/// Emit `body` of `compiled`: a lowering unit's body, or the module
-/// initializer, into `ctx`, exported.
+/// Emit `body` of `compiled`: a lowering unit's body, the module
+/// initializer, or a closure's lifted body, which the walk of the body
+/// declaring it emits, into `ctx`, exported.
 fn emitted(compiled: &CompiledProgram, ctx: &mut Context, body: &str) -> Result<String, EmitError> {
     let locate = |span: &SourceSpan| compiled.source_point(span);
     let input = EmitInput {
@@ -3855,14 +3956,22 @@ fn emitted(compiled: &CompiledProgram, ctx: &mut Context, body: &str) -> Result<
         declarations: compiled.declarations(),
         locate: &locate,
     };
+    let units = unit_bodies(compiled.checked());
     let op = if body == mojito::mir::MODULE_INITIALIZER {
         emit_module_initializer(ctx, &input)?
+    } else if let Some((_, unit)) = units.iter().find(|(name, _)| name == body) {
+        emit_unit(ctx, &input, *unit)?
     } else {
-        let (_, unit) = unit_bodies(compiled.checked())
-            .into_iter()
+        std::iter::once(emit_module_initializer_with_closures(ctx, &input))
+            .chain(
+                units
+                    .iter()
+                    .map(|(_, unit)| emit_unit_with_closures(ctx, &input, *unit)),
+            )
+            .flat_map(|emitted| emitted.closures)
             .find(|(name, _)| name == body)
-            .unwrap_or_else(|| panic!("no unit lowers to `{body}`"));
-        emit_unit(ctx, &input, unit)?
+            .unwrap_or_else(|| panic!("no walk reaches the closure `{body}`"))
+            .1?
     };
     let (name, function, _) = export_body(ctx, &ExportContext::default(), op)
         .unwrap_or_else(|error| panic!("`{body}` does not export: {}", error.disp(ctx)));

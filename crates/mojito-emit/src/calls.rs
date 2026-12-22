@@ -61,8 +61,9 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedCallee, CheckedConstruction,
-    CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp, CheckedTables, ConversionMaterialization,
-    ImplicitOp, MlirOpKind, ResultConvention, TransferVerdict, VariantOp,
+    CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp, CheckedParameter, CheckedTables,
+    ConversionMaterialization, ImplicitOp, MlirOpKind, ResultConvention, TransferVerdict,
+    VariantOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
@@ -367,6 +368,9 @@ impl Emitter<'_> {
         {
             return self.initializer_witness_call(ctx, expression, node);
         }
+        if let Some(info) = self.closure(node.binding).cloned() {
+            return self.nested_call(ctx, (expression, node), &info, result);
+        }
         if param_args.is_empty()
             && args.is_empty()
             && kwargs.is_empty()
@@ -416,16 +420,7 @@ impl Emitter<'_> {
             .as_ref()
             .and_then(|ty| ty.kind().as_non_simd_struct())
             .is_some_and(|(constructed, _)| constructed == name);
-        let param_args = param_args
-            .iter()
-            .flat_map(|parameter| {
-                parameter.arguments.iter().map(|_| PayloadParamArg {
-                    name: optional_name(parameter.declaration.as_deref()),
-                    value: false,
-                    expr: OptionalParam::Absent,
-                })
-            })
-            .collect();
+        let param_args = unnamed_param_args(param_args);
         self.function_call(
             ctx,
             (expression, node),
@@ -2368,6 +2363,22 @@ pub fn written(args: &[CheckedNodeId], keywords: &[CheckedKwArg]) -> Vec<Checked
     args.iter()
         .copied()
         .chain(keywords.iter().map(|keyword| keyword.value))
+        .collect()
+}
+
+/// The `kgen.call` parameter arguments of a call's compile-time
+/// arguments `param_args`: each argument a parameter declaration binds,
+/// unvalued, as the lowering's `param_arg_regs` records them.
+pub fn unnamed_param_args(param_args: &[CheckedParameter]) -> Vec<PayloadParamArg> {
+    param_args
+        .iter()
+        .flat_map(|parameter| {
+            parameter.arguments.iter().map(|_| PayloadParamArg {
+                name: optional_name(parameter.declaration.as_deref()),
+                value: false,
+                expr: OptionalParam::Absent,
+            })
+        })
         .collect()
 }
 

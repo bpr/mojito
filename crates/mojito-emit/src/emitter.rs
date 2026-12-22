@@ -26,7 +26,7 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_checked::checked::{
-    CheckedNodeId, CheckedProgram, CheckedRaiseRoute, CheckedSignature, CheckedStmtId,
+    CheckedDef, CheckedNodeId, CheckedProgram, CheckedRaiseRoute, CheckedSignature, CheckedStmtId,
     CheckedStmtOp, CheckedTables,
 };
 use mojito_checked::declarations::{Declarations, Signature as BodySignature};
@@ -57,6 +57,7 @@ use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
 
 use crate::calls::AwaitedSetup;
+use crate::closures::ClosureScope;
 
 /// What a body's ops are emitted from: the checked program, the
 /// program's declarations, and where a span's start is placed.
@@ -118,92 +119,40 @@ pub fn emit_unit(
     input: &EmitInput<'_>,
     unit: LoweringUnit<'_>,
 ) -> Result<Ptr<Operation>, EmitError> {
-    let checked = input.checked;
-    let tables = checked.tables();
-    let label = unit_label(checked, &unit);
-    let failed = |message: &str| EmitError::Failed {
-        body: label.clone(),
-        message: message.to_string(),
-    };
-    let node = |root: CheckedStmtId| {
-        tables
-            .statement(root)
-            .map(|node| &node.op)
-            .ok_or_else(|| failed("names no statement"))
-    };
-    let owner = unit.owner(checked);
-    match unit {
-        LoweringUnit::Function { root } => {
-            let CheckedStmtOp::Def(def) = node(root)? else {
-                return Err(failed("is no `def`"));
-            };
-            Callable {
-                symbol: &def.symbol,
-                signature: &def.signature,
-                params: &def.params,
-                receiver: None,
-                owner: None,
-                statements: &def.body,
-                captures: !def.captures.is_empty(),
-            }
-            .emit(ctx, input)
+    emit_unit_with_closures(ctx, input, unit).body
+}
+
+/// [`emit_unit`]'s generator, with the generator of each closure its walk
+/// reached ([`EmittedUnit::closures`]).
+pub fn emit_unit_with_closures(
+    ctx: &mut Context,
+    input: &EmitInput<'_>,
+    unit: LoweringUnit<'_>,
+) -> EmittedUnit {
+    unit_frame(ctx, input, unit).unwrap_or_else(EmittedUnit::refused)
+}
+
+/// A body's `kgen.generator`, or why it was not emitted, and those of the
+/// closures it declares, as upstream's `ClosureEmitter` emits each where
+/// its declaration stands.
+pub struct EmittedUnit {
+    pub body: Result<Ptr<Operation>, EmitError>,
+    /// Each closure the body declares, by the symbol of its lifted body:
+    /// its generator, or why it was not emitted, in the order the walk
+    /// reached their declarations, each closure's own after it, then
+    /// those the walk did not reach ([`Emitter::emit_unreached_closures`]).
+    /// A closure's refusal never refuses the body declaring it, nor does
+    /// the body's refusal refuse its closures.
+    pub closures: Vec<(String, Result<Ptr<Operation>, EmitError>)>,
+}
+
+impl EmittedUnit {
+    /// A body refused or failed before its walk began, with no closure.
+    pub const fn refused(error: EmitError) -> Self {
+        Self {
+            body: Err(error),
+            closures: Vec::new(),
         }
-        LoweringUnit::Method { root, member, .. } => {
-            let CheckedStmtOp::Struct(declaration) = node(root)? else {
-                return Err(failed("is no `struct`"));
-            };
-            let method = declaration
-                .methods
-                .get(member)
-                .ok_or_else(|| failed("names no method"))?;
-            Callable {
-                symbol: &method.symbol,
-                signature: &method.signature,
-                params: &method.params,
-                receiver: method.has_self.then_some(Receiver(method.self_convention)),
-                owner,
-                statements: &method.body,
-                captures: false,
-            }
-            .emit(ctx, input)
-        }
-        LoweringUnit::Wrapper { wrapper, index, .. } => Callable {
-            symbol: &wrapper.lowered_name,
-            signature: &wrapper.signature,
-            params: &wrapper.params,
-            receiver: Some(Receiver(wrapper.self_convention)),
-            owner,
-            statements: tables.wrapper_roots(index),
-            captures: false,
-        }
-        .emit(ctx, input),
-        LoweringUnit::TraitMember { root, member, .. } => {
-            let CheckedStmtOp::Trait(declaration) = node(root)? else {
-                return Err(failed("is no `trait`"));
-            };
-            let method = declaration
-                .methods
-                .get(member)
-                .ok_or_else(|| failed("names no method"))?;
-            let Some(default) = &method.default else {
-                return Err(refused(&label, "frame.thunk"));
-            };
-            Callable {
-                symbol: &method.symbol,
-                signature: &method.signature,
-                params: &method.params,
-                receiver: Some(Receiver(method.self_convention)),
-                owner,
-                statements: &default.body,
-                captures: false,
-            }
-            .emit(ctx, input)
-        }
-        LoweringUnit::Constant { .. } => Err(refused(&label, "frame.thunk")),
-        LoweringUnit::FieldwiseConstructor { .. }
-        | LoweringUnit::CopyConstructor { .. }
-        | LoweringUnit::MoveConstructor { .. }
-        | LoweringUnit::Destructor { .. } => Err(refused(&label, "frame.synthesized")),
     }
 }
 
@@ -218,6 +167,15 @@ pub fn emit_module_initializer(
     ctx: &mut Context,
     input: &EmitInput<'_>,
 ) -> Result<Ptr<Operation>, EmitError> {
+    emit_module_initializer_with_closures(ctx, input).body
+}
+
+/// [`emit_module_initializer`]'s generator, with the generator of each
+/// closure its walk reached ([`EmittedUnit::closures`]).
+pub fn emit_module_initializer_with_closures(
+    ctx: &mut Context,
+    input: &EmitInput<'_>,
+) -> EmittedUnit {
     let tables = input.checked.tables();
     let statements: Vec<CheckedStmtId> = tables
         .roots()
@@ -235,11 +193,21 @@ pub fn emit_module_initializer(
             })
         })
         .collect();
+    let scope = match ClosureScope::of_unit(input.checked, &statements, EnclosingBinders::default())
+    {
+        Ok(scope) => scope,
+        Err(message) => {
+            return EmittedUnit::refused(EmitError::Failed {
+                body: MODULE_INITIALIZER.to_string(),
+                message,
+            });
+        }
+    };
     let frame = Frame {
         name: MODULE_INITIALIZER.to_string(),
         cfg: Cfg::build_checked_fn(input.checked, &[], &statements),
         params: Vec::new(),
-        binders: EnclosingBinders::default(),
+        scope,
         error: None,
         reference_params: HashSet::new(),
         read_params: HashSet::new(),
@@ -264,6 +232,29 @@ pub fn unit_bodies(checked: &CheckedProgram) -> Vec<(String, LoweringUnit<'_>)> 
         .collect()
 }
 
+/// The generator of the closure without storage `def`, whose lifted body
+/// is `symbol`, framed in `scope`, and those of the closures it declares
+/// ([`crate::closures`]): the caller's parameters, then its named
+/// result, as `lower_nested_node` frames a body without storage.
+pub fn emit_closure_body(
+    ctx: &mut Context,
+    input: &EmitInput<'_>,
+    (symbol, def): (&str, &CheckedDef),
+    scope: ClosureScope,
+) -> EmittedUnit {
+    Callable {
+        symbol,
+        signature: &def.signature,
+        params: &def.params,
+        receiver: None,
+        owner: None,
+        statements: &def.body,
+        captures: false,
+        scope: Some(scope),
+    }
+    .emit(ctx, input)
+}
+
 /// The builder's state over one body.
 pub struct Emitter<'a> {
     pub name: &'a str,
@@ -277,6 +268,14 @@ pub struct Emitter<'a> {
     /// The binders in scope: the declaration's, then the `comptime for`
     /// indices entered.
     pub binders: EnclosingBinders,
+    /// The program, whose closures the walk emits where their
+    /// declarations stand ([`Self::emit_closure`]).
+    pub program: &'a CheckedProgram,
+    /// The closures in scope and those of the body's own not emitted yet.
+    pub scope: ClosureScope,
+    /// The generator of each closure the walk emitted, or why it was not
+    /// emitted ([`EmittedUnit::closures`]).
+    pub closures: Vec<(String, Result<Ptr<Operation>, EmitError>)>,
     /// Each slot's name, by its `VarId`: HIR's, then the error slot's,
     /// then each slot the walk interns ([`Self::intern_slot`]).
     pub vars: Vec<String>,
@@ -905,13 +904,13 @@ struct PendingSlot {
 const PENDING_SLOT_BASE: VarId = 1 << 30;
 
 /// The frame of one body: its symbol, its HIR, its entry slots' types,
-/// its binders, the error it raises, its `ref` parameters, its named
+/// its binders and closures, the error it raises, its `ref` parameters, its named
 /// result, and whether it returns a reference.
 struct Frame {
     name: String,
     cfg: Cfg,
     params: Vec<Ty>,
-    binders: EnclosingBinders,
+    scope: ClosureScope,
     error: Option<Ty>,
     reference_params: HashSet<VarId>,
     read_params: HashSet<VarId>,
@@ -941,8 +940,8 @@ struct Receiver(Option<ArgConvention>);
 
 /// What a body is framed from: its symbol, its checked signature and
 /// declared parameters, its receiver's convention when it has `self`,
-/// the struct or trait it is a member of, its statements, and whether it
-/// captures.
+/// the struct or trait it is a member of, its statements, whether it
+/// captures, and, for a closure, the scope its declaration frames it in.
 struct Callable<'a, P> {
     symbol: &'a str,
     signature: &'a CheckedSignature,
@@ -951,6 +950,7 @@ struct Callable<'a, P> {
     owner: Option<MemberOwner<'a>>,
     statements: &'a [CheckedStmtId],
     captures: bool,
+    scope: Option<ClosureScope>,
 }
 
 impl<P: DeclaredParam> Callable<'_, P> {
@@ -960,8 +960,18 @@ impl<P: DeclaredParam> Callable<'_, P> {
     /// collector's slot typed as its body binds it (`body_parameter_ty`),
     /// then the named result; the owner's binders before the callable's.
     /// A handle binder is a regular parameter's, counted over regular
-    /// parameters only.
-    fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Result<Ptr<Operation>, EmitError> {
+    /// parameters only. A closure's binders and closures are its
+    /// declaration's scope's; any other body's are its owner's, then its
+    /// own, and those of the closures it declares.
+    fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> EmittedUnit {
+        match self.frame(input) {
+            Ok(frame) => frame.emit(ctx, input),
+            Err(error) => EmittedUnit::refused(error),
+        }
+    }
+
+    /// The body's frame ([`Self::emit`]).
+    fn frame(self, input: &EmitInput<'_>) -> Result<Frame, EmitError> {
         let Self {
             symbol,
             signature,
@@ -970,14 +980,14 @@ impl<P: DeclaredParam> Callable<'_, P> {
             owner,
             statements,
             captures,
+            scope,
         } = self;
         let refuse = |construct: &str| Err(refused(symbol, construct));
         let Some(effect) = signature.effect.as_ref() else {
             return refuse("frame.unchecked");
         };
-        let tables = input.checked.tables();
-        if captures || !tables.nested_defs(statements).is_empty() {
-            return refuse("frame.nested");
+        if captures {
+            return refuse("frame.captures");
         }
         let owner_binders = owner.map_or_else(Vec::new, |owner| owner.binders(input.checked));
         let convention = receiver.and_then(|Receiver(convention)| convention);
@@ -1083,14 +1093,26 @@ impl<P: DeclaredParam> Callable<'_, P> {
                 })
             }
         };
-        let frame = Frame {
+        let scope = match scope {
+            Some(scope) => scope,
+            None => ClosureScope::of_unit(
+                input.checked,
+                statements,
+                EnclosingBinders::of(
+                    value_and_type_binders(&owner_binders)
+                        .chain(value_and_type_binders(&signature.parameters)),
+                ),
+            )
+            .map_err(|message| EmitError::Failed {
+                body: symbol.to_string(),
+                message,
+            })?,
+        };
+        Ok(Frame {
             name: symbol.to_string(),
             cfg: Cfg::build_checked_fn(input.checked, &names, statements),
             params: entry,
-            binders: EnclosingBinders::of(
-                value_and_type_binders(&owner_binders)
-                    .chain(value_and_type_binders(&signature.parameters)),
-            ),
+            scope,
             error: effect
                 .raises
                 .then(|| effect.error.clone().unwrap_or_else(Ty::error)),
@@ -1099,20 +1121,32 @@ impl<P: DeclaredParam> Callable<'_, P> {
             handle_binders,
             named_result,
             returns_reference: effect.returns_reference,
-        };
-        frame.emit(ctx, input)
+        })
     }
 }
 
 impl Frame {
     /// The body's generator, as `lower_cfg_nested` frames it and the
-    /// import builds it.
-    fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Result<Ptr<Operation>, EmitError> {
+    /// import builds it, and those of the closures its walk reached.
+    fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> EmittedUnit {
+        let mut closures = Vec::new();
+        let body = self.build(ctx, input, &mut closures);
+        EmittedUnit { body, closures }
+    }
+
+    /// The body's generator ([`Self::emit`]), each closure its walk
+    /// reached pushed onto `closures`.
+    fn build(
+        self,
+        ctx: &mut Context,
+        input: &EmitInput<'_>,
+        closures: &mut Vec<(String, Result<Ptr<Operation>, EmitError>)>,
+    ) -> Result<Ptr<Operation>, EmitError> {
         let Self {
             name,
             cfg,
             params,
-            binders,
+            scope,
             error,
             reference_params,
             read_params,
@@ -1193,7 +1227,10 @@ impl Frame {
                 declarations: input.declarations,
                 locate: input.locate,
                 overloads: input.checked.overloads(),
-                binders,
+                binders: scope.binders.clone(),
+                program: input.checked,
+                scope,
+                closures: Vec::new(),
                 vars,
                 slots: values,
                 last_decl,
@@ -1242,7 +1279,10 @@ impl Frame {
                 loc: None,
                 block,
             };
-            emitter.region(ctx, &cfg.root)?;
+            let walked = emitter.region(ctx, &cfg.root);
+            emitter.emit_unreached_closures(ctx);
+            closures.append(&mut emitter.closures);
+            walked?;
             emitter.number_pending(ctx)?;
             for (slot, value) in emitter.slots.iter().enumerate().skip(params.len()) {
                 let Some(ty) = emitter.slot_tys.get(&(slot as VarId)) else {
@@ -1284,6 +1324,106 @@ fn refused(body: &str, construct: &str) -> EmitError {
     EmitError::Refused {
         body: body.to_string(),
         construct: construct.to_string(),
+    }
+}
+
+/// Lowering unit `unit`'s own body, framed; `Err` for a unit
+/// [`emit_unit`] does not frame.
+fn unit_frame(
+    ctx: &mut Context,
+    input: &EmitInput<'_>,
+    unit: LoweringUnit<'_>,
+) -> Result<EmittedUnit, EmitError> {
+    let checked = input.checked;
+    let tables = checked.tables();
+    let label = unit_label(checked, &unit);
+    let failed = |message: &str| EmitError::Failed {
+        body: label.clone(),
+        message: message.to_string(),
+    };
+    let node = |root: CheckedStmtId| {
+        tables
+            .statement(root)
+            .map(|node| &node.op)
+            .ok_or_else(|| failed("names no statement"))
+    };
+    let owner = unit.owner(checked);
+    match unit {
+        LoweringUnit::Function { root } => {
+            let CheckedStmtOp::Def(def) = node(root)? else {
+                return Err(failed("is no `def`"));
+            };
+            Ok(Callable {
+                symbol: &def.symbol,
+                signature: &def.signature,
+                params: &def.params,
+                receiver: None,
+                owner: None,
+                statements: &def.body,
+                captures: !def.captures.is_empty(),
+                scope: None,
+            }
+            .emit(ctx, input))
+        }
+        LoweringUnit::Method { root, member, .. } => {
+            let CheckedStmtOp::Struct(declaration) = node(root)? else {
+                return Err(failed("is no `struct`"));
+            };
+            let method = declaration
+                .methods
+                .get(member)
+                .ok_or_else(|| failed("names no method"))?;
+            Ok(Callable {
+                symbol: &method.symbol,
+                signature: &method.signature,
+                params: &method.params,
+                receiver: method.has_self.then_some(Receiver(method.self_convention)),
+                owner,
+                statements: &method.body,
+                captures: false,
+                scope: None,
+            }
+            .emit(ctx, input))
+        }
+        LoweringUnit::Wrapper { wrapper, index, .. } => Ok(Callable {
+            symbol: &wrapper.lowered_name,
+            signature: &wrapper.signature,
+            params: &wrapper.params,
+            receiver: Some(Receiver(wrapper.self_convention)),
+            owner,
+            statements: tables.wrapper_roots(index),
+            captures: false,
+            scope: None,
+        }
+        .emit(ctx, input)),
+        LoweringUnit::TraitMember { root, member, .. } => {
+            let CheckedStmtOp::Trait(declaration) = node(root)? else {
+                return Err(failed("is no `trait`"));
+            };
+            let method = declaration
+                .methods
+                .get(member)
+                .ok_or_else(|| failed("names no method"))?;
+            let Some(default) = &method.default else {
+                return Err(refused(&label, "frame.thunk"));
+            };
+            Ok(Callable {
+                symbol: &method.symbol,
+                signature: &method.signature,
+                params: &method.params,
+                receiver: Some(Receiver(method.self_convention)),
+                owner,
+                statements: &default.body,
+                captures: false,
+                scope: None,
+            }
+            .emit(ctx, input))
+        }
+        LoweringUnit::Constant { .. } => Err(refused(&label, "frame.thunk")),
+        LoweringUnit::FieldwiseConstructor { .. }
+        | LoweringUnit::CopyConstructor { .. }
+        | LoweringUnit::MoveConstructor { .. }
+        | LoweringUnit::Destructor { .. } => Err(refused(&label, "frame.synthesized")),
     }
 }
 

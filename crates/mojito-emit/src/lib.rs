@@ -55,7 +55,12 @@
 //! op and numbered after the body's values, as the lowering's argument
 //! fill builds it, and the `VariadicPack` a direct, method, or witness
 //! call or a conversion's constructor passes its callee's `read` `*args`
-//! ([`collectors`]). Each value is
+//! ([`collectors`]); and the closures a body declares ([`closures`]),
+//! each nested `def` or lambda without storage emitted where its
+//! declaration stands, as upstream's `ClosureEmitter` emits it, its
+//! lifted body's generator built beside the body's
+//! ([`emit_unit_with_closures`]), and called by name or read as its
+//! `mojito.closure_make`. Each value is
 //! typed where it is built. Every other construct is refused by a stable
 //! label ([`EmitError::Refused`]), and no production pipeline reads its
 //! ops yet: the MIR lowering stays the program's, imported, and the
@@ -63,6 +68,7 @@
 //! (`tests/emit_test.rs`).
 
 mod calls;
+mod closures;
 mod collectors;
 mod conversions;
 mod defaults;
@@ -76,4 +82,7 @@ mod references;
 mod stmts;
 mod subscripts;
 
-pub use emitter::{EmitError, EmitInput, emit_module_initializer, emit_unit, unit_bodies};
+pub use emitter::{
+    EmitError, EmitInput, EmittedUnit, emit_module_initializer,
+    emit_module_initializer_with_closures, emit_unit, emit_unit_with_closures, unit_bodies,
+};

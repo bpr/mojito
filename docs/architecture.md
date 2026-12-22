@@ -105,8 +105,17 @@ the lowering's argument fill shares, `mojito_ir::call_defaults`), and the
 element's address, or a value bound to a slot of the call's, gathered in
 a `lit.ref.pack.create` right after the defaults, its referents kept live
 after the call op, by the rules the fill shares,
-`mojito_ir::collectors`), and refuses every other
-construct by a stable label. Until the stage's last
+`mojito_ir::collectors`), and the closures a body declares: as
+upstream's `ClosureEmitter` emits a closure where its declaration
+stands, the walk emits each nested `def` or lambda without storage
+there, its lifted body's generator framed in the scope its declaration
+sees and returned beside the body's (`emit_unit_with_closures`), and
+builds a call of it by name and its value as a `mojito.closure_make`,
+over the closure analysis it shares with the lowering
+(`mojito_ir::closures`). A closure the walk never evaluates, a lambda
+in a compile-time argument, is emitted once the walk ends. It refuses
+every other construct, a closure's storage among them, by a stable
+label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
 the emitter shadows it, checked by `tests/emit_test.rs` and the heavy
 sweep `tests/heavy/emit.rs`, each emitted body exporting to the MIR
@@ -983,7 +992,10 @@ policy or data-model responsibilities to focused children:
   directory modules split by responsibility. See `docs/symbol-map.md` for
   the per-file responsibility map.
 - `mir/mod.rs` lowers ordinary code; `mir/ir.rs` defines the MIR data model and
-  `mir/nested.rs` owns capture analysis and nested-function lifting. A
+  `mir/nested.rs` owns nested-function lifting, over the analysis of a
+  body's closures below MIR (`mojito_ir::closures`: its nested
+  declarations, their captures and storages, and the registry a body
+  resolves a closure through), which the emitter reads too. A
   lifted function without storage (a capture-free `def`) is a generator over its enclosing declarations'
   binders: its declaration names the declaration it is nested in
   (`MirFunctionDeclaration::enclosing`), whose binders the verifier's scope

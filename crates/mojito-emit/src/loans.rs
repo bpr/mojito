@@ -118,7 +118,21 @@ impl Emitter<'_> {
                 }
                 Ok(loans)
             }
-            CheckedOp::Identifier(name, _) if self.function_name(node, name).is_some() => {
+            CheckedOp::Lambda { def }
+                if self
+                    .tables
+                    .statement(*def)
+                    .and_then(|statement| self.closure(statement.binding))
+                    .is_some_and(|info| info.storage.is_none()) =>
+            {
+                Ok(Vec::new())
+            }
+            CheckedOp::Identifier(name, _)
+                if self.function_name(node, name).is_some()
+                    || self
+                        .closure(node.binding)
+                        .is_some_and(|info| info.storage.is_none()) =>
+            {
                 Ok(Vec::new())
             }
             CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }

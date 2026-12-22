@@ -16,6 +16,10 @@
 //! copy and move insertion's ([`lifecycle_rules`]), and a consuming
 //! load's lowering ([`consumes`]).
 //!
+//! A body's nested declarations, their captures, and the registry a body
+//! resolves a closure through ([`closures`]) are analyzed here, since
+//! both MIR's lowering and the emitter read them.
+//!
 //! A program's declarations are built here too, from its checked program
 //! before any body is lowered ([`declare`]), since both MIR's lowering and
 //! the emitter read them.
@@ -31,6 +35,7 @@ pub mod call_contract;
 pub mod call_defaults;
 pub mod call_order;
 pub mod call_shape;
+pub mod closures;
 pub mod collectors;
 pub mod consumes;
 pub mod declare;

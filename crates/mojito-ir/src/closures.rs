@@ -1,0 +1,519 @@
+//! A body's nested declarations, the closures it declares.
+//!
+//! Each `def` statement and lambda of a body, the captures the check
+//! resolved for it, the storage struct the check declared for a capturing
+//! one, and the registry a body resolves a nested binding through, as
+//! upstream's `ClosureEmitter` reads a closure's declaration where its
+//! body is emitted. Both MIR's lowering and the emitter read them.
+
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+
+use mojito_ast::ast::CaptureKind;
+use mojito_checked::checked::{
+    CheckedClosureStorage, CheckedDef, CheckedFnParam, CheckedNodeId, CheckedProgram,
+    CheckedStmtId, CheckedStmtOp,
+};
+use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
+use mojito_types::origin::{Mutability, Origin, OriginParamId, OwnerId, RefTy};
+use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::{AddressSpaceSlot, ParamDecl, Ty, TyArg, TyKind};
+
+/// A nested `def` lifted to a top-level function: the mangled name it
+/// becomes and the enclosing locals it captures.
+///
+/// A statement-declared body takes its
+/// closure's storage ([`Self::storage`]); a lambda's takes its captures as
+/// leading reference parameters, its closure value's environment.
+#[derive(Clone)]
+pub struct NestedInfo {
+    pub binding: OwnerId,
+    pub source_name: String,
+    /// The lifted body every call and closure names: its storage's method
+    /// when it has storage ([`ClosureStorage::method`]), else the generator
+    /// nested in its enclosing declaration.
+    pub mangled: String,
+    /// True when this declaration belongs to the function currently being
+    /// lowered, so its statement builds the storage or slot later uses
+    /// read. An inherited entry is reached through a capture of it, as its
+    /// declaration's slot lives in an outer frame.
+    pub materialized_here: bool,
+    /// True when the declaration has no storage and a sibling captures
+    /// it: its statement stores its closure in a slot of its own, which
+    /// the sibling's capture names.
+    pub slotted: bool,
+    /// The storage struct a capture-list `def` declared by a statement
+    /// builds in its slot, as upstream's `ClosureEmitter::emitClosure`
+    /// builds `fn::__storage`: the lifted body is its method, taking it as
+    /// its `read` `self`, as upstream's `liftClosureIntoMethod` makes it,
+    /// and reads each capture through a reference to the field keeping
+    /// it. A call by name, or through a sibling capturing it, calls the
+    /// method on the storage, and a first-class use makes a closure
+    /// capturing it by reference.
+    pub storage: Option<ClosureStorage>,
+    /// Captured enclosing-local names, in a deterministic (sorted) order shared by
+    /// the lifted function's parameter list and every rewritten call site.
+    pub captures: Vec<NestedCapture>,
+    /// The checker's exact type for the nested `def`'s value, used to type
+    /// its slot and closure-value registers: its storage struct when it
+    /// has one. `None` only on unchecked paths.
+    pub callable_ty: Option<Ty>,
+    /// The closure's function type, whose signature a call binds: the
+    /// closure trait its storage conforms to
+    /// (`CheckedClosureStorage::contract`), else `callable_ty`.
+    pub contract: Option<Ty>,
+}
+
+/// The `__storage` struct of a capture-list closure.
+///
+/// It holds one field per capture, in capture order, an owned value for a `var` or moved capture
+/// and a `ref` for a reference capture, whose referent a captured
+/// sibling's storage is when it has one.
+#[derive(Clone)]
+pub struct ClosureStorage {
+    /// The struct's own `Self` type, `Struct(<lifted>$__storage, binders ++
+    /// origins)` with the name the check gave it
+    /// (`CheckedClosureStorage::name`): each enclosing binder, then each
+    /// origin parameter a reference field refers through, as itself. Its
+    /// members take it.
+    pub ty: Ty,
+    /// The closure's value at its declaration: `ty` with each origin
+    /// parameter applied to the origin it captures
+    /// (`CheckedClosureStorage::origin_arguments`), as upstream's
+    /// `emitClosureInstance` applies the promoted origins.
+    pub instance_ty: Ty,
+    pub fields: Vec<(String, Ty)>,
+    /// The struct's declared list, `ty`'s arguments: the enclosing binders
+    /// the closure names, in its fields, its signature, or its body, as the
+    /// check collected them (`CheckedClosureUses::binders`), which
+    /// `own_storage_binders` (`mir/nested.rs`) declares as its own once its
+    /// members are lowered, then the origin parameter each reference field
+    /// refers through, already its own.
+    pub param_decls: Vec<ParamDecl>,
+    /// `param_decls` declared as the struct's own
+    /// (`CheckedClosureUses::parameters`).
+    pub parameters: Vec<ParamDecl>,
+    /// The body as the struct's `read`-self method
+    /// ([`mojito_symbol::symbol::closure_method_name`]), as upstream's
+    /// `liftClosureIntoMethod` makes every closure body.
+    pub method: String,
+    /// The declaration the check made: whether a call writes it, its
+    /// copyability, and its passability (a call passes a register-passable
+    /// storage by value, else by address).
+    pub declared: CheckedClosureStorage,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct NestedCapture {
+    pub name: String,
+    pub binding: OwnerId,
+    pub ty: Ty,
+    pub kind: CaptureKind,
+    /// The captured binding is a `ref` declaration
+    /// ([`mojito_checked::checked::CheckedCapture::binds_reference`]).
+    pub binds_reference: bool,
+}
+
+/// One declaration in the lexical closure tree. Checked capture facts already
+/// include any ancestor forwarding required across intermediate functions.
+pub struct NestedNode {
+    pub node: CheckedStmtId,
+    /// The indices of the `comptime for` loops of the parent's body that
+    /// enclose the declaration, outermost first: the binders of the regions
+    /// it is declared in.
+    pub loop_indices: Vec<LoopIndex>,
+    pub binding: OwnerId,
+    pub source_name: String,
+    /// The checked symbol.
+    pub mangled: String,
+    pub captures: Vec<NestedCapture>,
+    pub callable_ty: Option<Ty>,
+    /// The closure's function type ([`NestedInfo::contract`]).
+    pub contract: Option<Ty>,
+    /// The storage struct the check declared for its closure
+    /// ([`CheckedDef::storage`]).
+    ///
+    /// [`CheckedDef::storage`]: CheckedDef::storage
+    pub storage: Option<CheckedClosureStorage>,
+    /// Each parameter's checked default node.
+    pub defaults: Vec<Option<CheckedNodeId>>,
+    pub children: Vec<Self>,
+}
+
+impl NestedNode {
+    /// The binders of the regions the declaration is declared in.
+    pub fn region_binders(&self) -> Vec<ParamDecl> {
+        self.loop_indices
+            .iter()
+            .map(|index| index.declaration.clone())
+            .collect()
+    }
+
+    /// The checked default node of the parameter at `index`.
+    pub fn default(&self, index: usize) -> Option<CheckedNodeId> {
+        self.defaults.get(index).copied().flatten()
+    }
+}
+
+/// The declarations a function lowers whose body's statement nodes are
+/// `ids`.
+///
+/// A function returning a checked expression, one the check lifted
+/// or an evaluated default, declares the lambdas of that expression alone
+/// ([`CheckedTables::lifted_lambda_defs`]): those of the owner's
+/// evaluated bindings its prologue reads are the owner's.
+///
+/// [`CheckedTables::lifted_lambda_defs`]: mojito_checked::checked::CheckedTables::lifted_lambda_defs
+pub fn analyze_root_children(
+    checked: &CheckedProgram,
+    ids: &[CheckedStmtId],
+    returned: Option<CheckedNodeId>,
+) -> Vec<NestedNode> {
+    let direct = match returned {
+        None => checked.tables().nested_defs(ids),
+        Some(returned) => checked
+            .tables()
+            .lifted_lambda_defs(returned)
+            .into_iter()
+            .map(|node| NestedDefSite {
+                node,
+                loops: Vec::new(),
+            })
+            .collect(),
+    };
+    direct
+        .into_iter()
+        .map(|site| analyze_node(checked, site))
+        .collect()
+}
+
+/// Build the callable registry visible in one lexical function, whose
+/// direct nested declarations are `children`.
+///
+/// Direct declarations and inherited
+/// callables are keyed by checked identity, so same-spelled bindings
+/// coexist without shadow-removal heuristics. Every direct declaration
+/// with a non-empty capture list, and every capturing lambda with or
+/// without one, builds its storage struct ([`NestedInfo::storage`]), as
+/// upstream's `constructClosure` and `resolveAnonymousClosure` emit a
+/// closure instance for every one, and its body is the storage's method
+/// ([`ClosureStorage::method`]); one without storage a sibling
+/// captures keeps its closure in a slot ([`NestedInfo::slotted`]). A body
+/// without storage takes its captures, if any, as leading reference
+/// parameters (R1946). A declaration whose storage
+/// the check recorded no uses for, one naming a binder no enclosing
+/// declaration binds or one no lowering unit reaches, is an invariant
+/// failure, recorded in `invariant_errors`.
+pub fn scope_registry<S: BuildHasher + Clone>(
+    children: &[NestedNode],
+    inherited: &HashMap<OwnerId, NestedInfo, S>,
+    invariant_errors: &mut Vec<String>,
+) -> HashMap<OwnerId, NestedInfo, S> {
+    let mut registry = inherited.clone();
+    for info in registry.values_mut() {
+        info.materialized_here = false;
+    }
+    // A sibling's storage is the referent of a field capturing it, and a
+    // body captures only siblings declared before it.
+    for child in children {
+        let captured_by_sibling = children.iter().any(|sibling| {
+            sibling.binding != child.binding
+                && sibling
+                    .captures
+                    .iter()
+                    .any(|capture| capture.binding == child.binding)
+        });
+        let storage = child
+            .storage
+            .as_ref()
+            .and_then(|declared| closure_storage(child, declared, &registry));
+        if child.storage.is_some() && storage.is_none() {
+            invariant_errors.push(format!(
+                "nested def `{}`: the check recorded no enclosing binders for its closure storage",
+                child.source_name
+            ));
+        }
+        let mangled = storage
+            .as_ref()
+            .map_or_else(|| child.mangled.clone(), |storage| storage.method.clone());
+        registry.insert(
+            child.binding,
+            NestedInfo {
+                binding: child.binding,
+                source_name: child.source_name.clone(),
+                mangled,
+                materialized_here: true,
+                slotted: captured_by_sibling && storage.is_none(),
+                storage,
+                captures: child.captures.clone(),
+                callable_ty: child.callable_ty.clone(),
+                contract: child.contract.clone(),
+            },
+        );
+    }
+    registry
+}
+
+/// `RuntimePack` distinguishes per-position variadic checking but is not a
+/// runtime value type.
+///
+/// A nested direct call is lowered through a closure-value
+/// register, so erase that declaration-only discriminator to the Tuple storage
+/// actually carried by the lifted function's single collector slot.
+pub fn nested_callable_ty(mut ty: Ty) -> Ty {
+    if let Some(TyKind::RuntimePack(elements)) = ty
+        .callable()
+        .and_then(|func| func.variadic.as_ref())
+        .map(Ty::kind)
+    {
+        let storage = Ty::new(TyKind::Tuple(elements.clone()));
+        ty.update(|kind| {
+            if let Some(func) = kind.callable_mut() {
+                func.variadic = Some(storage);
+            }
+        });
+    }
+    ty
+}
+
+/// The `def` of the nested declaration at statement node `node`.
+pub fn def_of(checked: &CheckedProgram, node: CheckedStmtId) -> &CheckedDef {
+    match checked.tables().statement(node).map(|node| &node.op) {
+        Some(CheckedStmtOp::Def(def)) => def,
+        _ => unreachable!("nested tree contains only def statements"),
+    }
+}
+
+/// The type each of `captures` takes as a leading parameter of a body
+/// without storage (R1946), whose captured siblings `registry`
+/// registers, and whether a call of the body may write it.
+///
+/// A reference capture of a
+/// reference binding (a loop's reference target) is a reference
+/// parameter, typed by its referent as any is, and a capture of a sibling
+/// closure with storage names that storage. An `imm` capture is an
+/// immutable borrow at the call; a `mut` or `ref` one may write its place,
+/// and so may a call of a captured sibling through storage it writes.
+pub fn capture_parameters<S: BuildHasher>(
+    captures: &[NestedCapture],
+    registry: &HashMap<OwnerId, NestedInfo, S>,
+) -> (Vec<Ty>, Vec<bool>) {
+    captures
+        .iter()
+        .map(|capture| match captured_storage(registry, capture) {
+            Some(storage) => (storage.instance_ty.clone(), storage.declared.writes),
+            None => (
+                match capture.kind {
+                    CaptureKind::Imm | CaptureKind::Mut | CaptureKind::Ref => {
+                        capture_referent(capture)
+                    }
+                    _ => nested_callable_ty(capture.ty.clone()),
+                },
+                capture.kind != CaptureKind::Imm,
+            ),
+        })
+        .unzip()
+}
+
+/// The leading parameter of a body taking its closure's `storage`, whose
+/// `captures` its fields hold.
+///
+/// It is its name, `self` as upstream's lifted method spells it unless a
+/// capture is, its type, and whether a call writes it, which only a body
+/// owning a moved capture can.
+pub fn storage_parameter(
+    storage: &ClosureStorage,
+    captures: &[NestedCapture],
+) -> (Vec<String>, Vec<Ty>, Vec<bool>) {
+    let name = if captures.iter().any(|capture| capture.name == "self") {
+        "__closure_self"
+    } else {
+        "self"
+    };
+    let writes = captures
+        .iter()
+        .any(|capture| capture.kind == CaptureKind::Move);
+    (
+        vec![name.to_string()],
+        vec![storage.ty.clone()],
+        vec![writes],
+    )
+}
+
+/// The mutability each slot's `ref` handle of a nested function has, its
+/// `leading` captures or storage first: that of the `!lit.ref` type
+/// `arguments`, aligned with `regular`, declares it at.
+pub fn nested_handle_binders(
+    leading: usize,
+    caller_params: &[(usize, &CheckedFnParam)],
+    regular: &[(usize, &CheckedFnParam)],
+    arguments: &[Option<RefTy>],
+) -> Vec<Option<Mutability>> {
+    std::iter::repeat_n(None, leading)
+        .chain(caller_params.iter().map(|(_, parameter)| {
+            regular
+                .iter()
+                .position(|(_, candidate)| std::ptr::eq(*candidate, *parameter))
+                .and_then(|position| arguments.get(position).cloned().flatten())
+                .map(|reference| reference.mutability)
+        }))
+        .collect()
+}
+
+/// The declared list of the generic callable `callable`, or of the one a
+/// reference to it (a captured callable) refers to.
+pub fn generic_callable_param_decls(callable: &Ty) -> Vec<ParamDecl> {
+    match callable.kind() {
+        TyKind::GenericFunc(generic) => generic.decls.clone(),
+        TyKind::Param {
+            callable_bound: Some(bound),
+            ..
+        } => generic_callable_param_decls(bound),
+        TyKind::Ref(reference) => generic_callable_param_decls(&reference.referent),
+        _ => Vec::new(),
+    }
+}
+
+/// The declaration at `site`, named as the check named it.
+fn analyze_node(checked: &CheckedProgram, site: NestedDefSite) -> NestedNode {
+    let NestedDefSite { node, loops } = site;
+    let statement = checked
+        .tables()
+        .statement(node)
+        .expect("a nested def names a node of its tables");
+    let def = def_of(checked, node);
+    let name = &def.name;
+    let binding = statement
+        .binding
+        .expect("checked nested function has no value binding");
+
+    let captures = analyze_captures(def);
+    let children = analyze_root_children(checked, &def.body, None);
+    let callable_ty = checked
+        .function_type(statement)
+        .cloned()
+        .map(nested_callable_ty);
+
+    NestedNode {
+        node,
+        loop_indices: loops
+            .iter()
+            .filter_map(|id| checked.tables().comptime_loop_index(*id))
+            .collect(),
+        binding,
+        source_name: name.clone(),
+        mangled: def.symbol.clone(),
+        captures,
+        contract: def
+            .storage
+            .as_ref()
+            .map(|storage| nested_callable_ty(storage.contract.clone()))
+            .or_else(|| callable_ty.clone()),
+        callable_ty,
+        storage: def.storage.clone(),
+        defaults: def.params.iter().map(|param| param.default).collect(),
+        children,
+    }
+}
+
+/// Copy the checker-resolved capture environment. This includes unused explicit
+/// entries and any ancestor forwarding selected by enclosing capture policies.
+fn analyze_captures(def: &CheckedDef) -> Vec<NestedCapture> {
+    def.captures
+        .iter()
+        .map(|capture| NestedCapture {
+            name: capture.name.clone(),
+            binding: capture.binding,
+            ty: capture.ty.clone(),
+            kind: capture.kind,
+            binds_reference: capture.binds_reference,
+        })
+        .collect()
+}
+
+/// The storage struct of the capture-list `def` or capturing lambda
+/// `child`, lowered from the declaration the check made (`declared`),
+/// whose captured siblings `registry` registers: a reference field to a
+/// captured sibling refers to its storage struct, and the struct is applied
+/// to the enclosing binders the check collected
+/// ([`CheckedClosureStorage::uses`]), as upstream's `emitClosureInstance`
+/// applies it; [`own_storage_binders`] declares them as the storage's own
+/// once its members are lowered. `None` for one the check recorded no uses
+/// for.
+///
+/// [`CheckedClosureStorage::uses`]: CheckedClosureStorage::uses
+fn closure_storage<S: BuildHasher>(
+    child: &NestedNode,
+    declared: &CheckedClosureStorage,
+    registry: &HashMap<OwnerId, NestedInfo, S>,
+) -> Option<ClosureStorage> {
+    let uses = declared.uses.as_ref()?;
+    // The origin parameters follow the binders among the struct's
+    // parameters, which number them.
+    let origin_param = |origin: OriginParamId| OriginParamId(uses.binders.len() as u32 + origin.0);
+    let fields: Vec<(String, Ty)> = declared
+        .fields
+        .iter()
+        .zip(&child.captures)
+        .map(|(field, capture)| {
+            let ty = match field.reference.clone() {
+                None => nested_callable_ty(field.ty.clone()),
+                Some(reference) => {
+                    let referent = captured_storage(registry, capture)
+                        .map_or_else(|| field.ty.clone(), |storage| storage.instance_ty.clone());
+                    TyKind::Ref(RefTy {
+                        referent,
+                        origin: Origin::Param(origin_param(reference.origin)),
+                        mutability: reference.mutability,
+                        address_space: AddressSpaceSlot::GENERIC,
+                    })
+                    .into()
+                }
+            };
+            (field.name.clone(), ty)
+        })
+        .collect();
+    let param_decls: Vec<ParamDecl> = uses
+        .binders
+        .iter()
+        .chain(&uses.parameters[uses.binders.len()..])
+        .cloned()
+        .collect();
+    let binders = || uses.binders.iter().map(ParamDecl::own_argument);
+    Some(ClosureStorage {
+        ty: TyKind::Struct(
+            SymbolRef::new(declared.name.clone()),
+            param_decls.iter().map(ParamDecl::own_argument).collect(),
+        )
+        .into(),
+        instance_ty: TyKind::Struct(
+            SymbolRef::new(declared.name.clone()),
+            binders()
+                .chain(declared.origin_arguments.iter().cloned().map(TyArg::origin))
+                .collect(),
+        )
+        .into(),
+        fields,
+        param_decls,
+        parameters: uses.parameters.clone(),
+        method: mojito_symbol::symbol::closure_method_name(&child.mangled, &child.source_name),
+        declared: declared.clone(),
+    })
+}
+
+/// The storage of the sibling closure `capture` captures, if it has one.
+fn captured_storage<'r, S: BuildHasher>(
+    registry: &'r HashMap<OwnerId, NestedInfo, S>,
+    capture: &NestedCapture,
+) -> Option<&'r ClosureStorage> {
+    registry.get(&capture.binding)?.storage.as_ref()
+}
+
+/// The type a reference capture names: the referent of a captured `ref`
+/// binding (a loop's reference target), else the capture's own.
+fn capture_referent(capture: &NestedCapture) -> Ty {
+    match capture.ty.kind() {
+        TyKind::Ref(reference) if capture.binds_reference => reference.referent.clone(),
+        _ => nested_callable_ty(capture.ty.clone()),
+    }
+}

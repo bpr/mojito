@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3448**.
+Next free ID: **R3454**.
 
 ## Ordered Work
 
@@ -1328,8 +1328,9 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Counterparts: `invoke_expr`, `call_through_value`, `field_invocation`,
     `emit_indirect_invocation`, `bound_call_from_indirect`
     (`kgen.call_indirect`, or `__call__` on a callable bound),
-    `address_bound_callee`, and `callable_receiver_place`. A lambda callee
-    stays refused for R3284.
+    `address_bound_callee`, and `callable_receiver_place`. An immediately
+    invoked lambda without storage is this entry's; one with storage is
+    R3448's.
   - Labels: `call.indirect` (135), `expr.Invoke` (4), `eval.Invoke`
     (2). A method called at explicit parameters is R3418's
     `method.parameterized`.
@@ -1475,26 +1476,12 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
 Track: `waist-w4b`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, its second part: calls,
-omitted arguments, converting raises, and nested functions are emitted,
+omitted arguments, converting raises, and nested functions are emitted
+(closure storages are the `waist-w4b-closures` track's),
 `.mir` artifacts end, and then the statements built on those calls (`for`
 loops, augmented assignments, synthesized members). No entry here depends
 on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
-
-- [ ] **R3284 Nested functions and their captures lower to MIR, and their
-  ops are imported from it**
-
-  Slice W4.9 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `nested.rs` and `callable_values.rs` in
-    `crates/mojito-mir/src/mir`, built straight from the checked nodes as the
-    ops the import makes of it (`lit`, `hlcf`, `kgen`, `pop`, and the `mojito`
-    gap ops).
-  - Also a nested `def` read as a value (`nested_bracket_callable`,
-    `load_nested_closure`, `closure_storage_read`), which the emitter's
-    `callable_constant` and `name_read` leave to it.
-  - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3433 (W4.8b).
-  - Model: Fable, Planned.
 
 - [ ] **R3285 A `.mir` artifact is MIR text, so MIR cannot be retired**
 
@@ -1590,6 +1577,154 @@ intro holds the stage's rules.
     lower.
   - Depends on R3284 (nested functions), R3391 (member frames).
   - Model: Fable, Planned.
+
+### Move The Waist: Lower The Checked Program To `lit`, Part 2c: Closures
+
+Track: `waist-w4b-closures`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, the closures R3284 left
+(slices W4.9a to W4.9f): since R3284 (2026-12-22) the emitter emits each
+closure without storage where its declaration stands, as upstream's
+`ClosureEmitter` does (`crates/mojito-emit/src/closures.rs`), its lifted
+body beside the enclosing one (`emit_unit_with_closures`), and calls it by
+name or reads it as its `mojito.closure_make`. The analysis both read is
+`mojito_ir::closures`. What a capturing closure builds, its storage, is
+refused by `closure.*` labels. The R3284 census is
+`target/probes/r3284x/c2.tsv`.
+
+- [ ] **R3452 An inflated function value is not emitted**
+
+  The emitter refuses `expr.implicit.Inflate` and `place.implicit.Inflate`:
+  a function or nested `def` passed where a `def(...)` bound is wanted
+  (`apply(inner, a)`).
+  - Counterpart of `implicit_value`'s `ImplicitOp::Inflate` arm
+    (`lower_expr/entry.rs`), an empty `struct.create` of the inflated
+    type, and of the place a by-address `read` argument takes of it.
+  - Probe: `callable_bound_inflated_function.mojo`, and
+    `callable_contract_forwarded_pack_element.mojo`'s `through_function`.
+  - Probe: `nested_callable_parameter_symbol.mojo`'s `outer` and
+    `callable_bound_function_value_address.mojo`'s `main`
+    (`place.implicit.Inflate`).
+  - The R3284 census refuses 31 bodies first here (21
+    `expr.implicit.Inflate`, 10 `place.implicit.Inflate`).
+  - Done when the probes' ops export to the MIR lowering's text
+    (`tests/emit_test.rs`).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3448 A closure's storage is not built in the enclosing body**
+
+  The emitter refuses a capturing `def`'s declaration (`closure.storage`),
+  a call of it by name (`closure.storage_call`), a read of it
+  (`closure.storage_read`), a capturing lambda (`closure.lambda_storage`),
+  and a call carrying capture accesses (`call.captures`).
+  - Counterpart of `build_closure_storage`: the storage's `__init__` call
+    over each capture, a reference capture its place's address, a
+    by-address `read` a load then its address, a move a forward, and a
+    copy a load.
+  - Counterpart of `lower_closure_storage_value`, `lambda_storage_slot`,
+    `lambda_storage_value`, and `closure_storage_read`.
+  - Counterpart of `lower_direct_nested_call`'s storage arm: a method
+    call on the storage, by value when register-passable and by address
+    otherwise, writing it for a moved capture (`recv_writes`).
+  - Counterpart of `emit_capture_keepalives`,
+    `collect_capture_keepalives`, and
+    `emit_nested_closure_argument_keepalives`, which every call kind runs,
+    and of `expr_call.rs`'s immediately invoked storage lambda.
+  - Capture accesses at every call site that runs `refuse_call_shapes`
+    (`calls.rs`, `methods.rs`, `subscripts.rs`, and `Emitter::nested_call`
+    in `closures.rs`): root slot operands and a `CapturesAttr`, as the
+    import's `captures` builds them from `call_capture_accesses`.
+  - Probe: `closure_storage_values.mojo`'s `bound_and_passed` and
+    `stored`, and `capturing_lambda_storage.mojo`'s `text`.
+  - Probe: a closure without storage a sibling's storage captures, refused
+    as `closure.slotted` (`lower_slotted_nested_def`; no corpus site).
+  - The R3284 census refuses 86 bodies first at `closure.storage`, 15 at
+    `closure.lambda_storage`, and 2 at `call.captures`.
+  - Done when the probes' ops export to the MIR lowering's text.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3449 A closure storage's method is not framed**
+
+  The emitter refuses the lifted body of a capturing closure, its
+  storage's method, as `closure.method` (173 lifted bodies in the R3284
+  census).
+  - Counterpart of `lower_nested_node`'s storage path, framed by
+    `emit_closure_body`: the `self` parameter (`__closure_self` when a
+    capture is `self`, `storage_parameter`), then the capture locals after
+    the parameters and named result.
+  - Counterpart of `Flatten::capture_storage_prologue`: each capture's
+    field reference of `self`, a reference field's stored handle read,
+    and its `ref_bindings`.
+  - The captured bindings map to their slots (`capture_slots`' owners
+    into `owner_slots`), the immutable captures are the shadow set of
+    `Cfg::build_checked_fn_with_captures` (`capture_parameters`), and a
+    captured sibling's storage is called through its capture's slot
+    (`storage_place`).
+  - The closures nested in a storage's method are reached once it is
+    framed (`capturing_lambda_storage.mojo`'s
+    `inside$outer$__storage.outer$$lambda$…`).
+  - Covers storages whose binders need no move; R3450 moves the rest.
+  - Probe: `closure_storage_values.mojo`'s `stored$a$__storage.a`, and
+    `nested_def_capture_storage.mojo`.
+  - Depends on R3448.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3450 A closure storage's enclosing binders are not moved to its
+  own in emitted ops**
+
+  Upstream's `liftClosure` declares the storage's parameters and replaces
+  every use of the enclosing binders once the body is emitted; the
+  emitter applies no such move, so 62 storages whose binders move
+  (`own_storage_binders`, `param_decls != parameters`) emit their
+  enclosing binders.
+  - Move `StorageBinders`' type rule below MIR (`moved`, `moved_expr`,
+    `move_decls`, `move_constraint`, `own_parameter_bindings`' use),
+    leaving MIR's `MutTypeVisitor` impl a thin adapter.
+  - Apply it over every emitted generator of the storage's scope with the
+    replacer `transforms::instantiation` runs, over value types and
+    attributes; a method call of a moved declaration takes its new
+    `param_decls` (`follow_moved_contracts`).
+  - Probe: `generic_nested_def_captures.mojo`'s storages.
+  - Depends on R3449.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3453 Nested functions and closure storages are declared while
+  bodies lower**
+
+  `nested.rs`'s `lower_nested_node` declares each lifted body, its
+  defaults' `$default$` thunks, and a closure's storage struct, members,
+  conformances, and `__call__` witness while the enclosing body lowers,
+  where upstream declares them before any body; the emitter reads them
+  only because `CompiledProgram::declarations` is MIR's.
+  - Move those declarations into `mojito_ir::declare`'s
+    `declare_program`, over `mojito_ir::closures`, with the declaration
+    half of `own_storage_binders`; the lowering then reads them, as
+    R3393 made it read unit frames.
+  - Keep reading `initializer_byref_result` before the storage is
+    declared: R3393 found a package unit's scratch declarations sensitive
+    to that order.
+  - Done when `emit-mir` of every `assets` fixture is byte-identical.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3451 A closure storage's synthesized members and `__call__`
+  witness are not emitted**
+
+  The census reaches no storage's `__init__`, `__deinit__`,
+  `__moveinit__`, `__copyinit__`, or `__call__` (`UNREACHED` in the R3284
+  census).
+  - `lower_closure_storage`'s fieldwise `__init__` and lifecycle members,
+    framed by R3394's synthesized-member emission and emitted beside the
+    storage's method by `Emitter::emit_closure`.
+  - `lower_storage_call_witness`, upstream's `emitStorageCallWitness`:
+    the always-inline forward to the method, each parameter forwarded by
+    value, by address, or owned, a collector as the spread pack, and its
+    error region.
+  - Probe: `nested_def_capture_storage.mojo`'s storages' members.
+  - Depends on R3450, R3394.
+  - Model: Fable, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2b: Variadic Collectors
 
@@ -1915,8 +2050,9 @@ intro holds the stage's rules.
     (`takes(s.rstrip())`, `loan.interior`, 28 bodies in the R3282 census,
     among them `assign_interior_view_to_other_local`'s `main` and
     `os_dir_operations`' `_touch`).
-  - The corpus `init_with` probe's `main` also needs R3284 for its lambda,
-    so pin a crafted probe without one.
+  - The corpus `init_with` probe's `main` also needs R3452 for its
+    inflated lambda (`place.implicit.Inflate`), so pin a crafted probe
+    without one.
   - Depends on R3401, R3283 (the `init_with=` keyword), R3413
     (`bound_call_from_indirect`).
   - Model: Fable, Planned.
@@ -2020,7 +2156,7 @@ intro holds the stage's rules.
     (`Emitter::stored_handle_operand`).
   - Done when the compiler builds no MIR and no import of any kind remains.
   - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3397, R3398,
-    R3401, R3402, R3403, R3406.
+    R3401, R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Plan What Is Left Above `lit`
@@ -13915,6 +14051,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `emit_nested_closure` puts on a `closure.make`.
   - Make `mir::verify` reject a `closure.make` with captures, replacing
     `capture_binds` (`mir/verify/instr.rs`).
+  - The emitter refuses the same shape as
+    `closure.captures_without_storage` (`crates/mojito-emit/src/closures.rs`)
+    and builds no capture of it: delete those refusals with the rest.
   - Probe: a `closure.make` with captures after lowering any program
     (none should remain); `assets/ok/closure_storage_values.mojo`,
     `nested_def_capture_storage.mojo`, and

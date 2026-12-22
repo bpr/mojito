@@ -41,6 +41,11 @@ use mojito_common::timing;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_hir::hir::{self, Cfg, HirInstr, Terminator, VarId};
 use mojito_ir::binders::{EnclosingBinders, comptime_binding_value};
+use mojito_ir::closures::{
+    ClosureStorage, NestedCapture, NestedInfo, NestedNode, analyze_root_children,
+    capture_parameters, def_of, generic_callable_param_decls, nested_handle_binders,
+    scope_registry, storage_parameter,
+};
 pub use mojito_ir::declare::{Declared, declare_program};
 use mojito_ir::declare::{
     DefaultSite, FieldwiseParameter, ParameterDefault, StructMember, SynthesizedMember, UnitFrame,
@@ -3475,87 +3480,6 @@ impl<'a> Flatten<'a> {
     }
 }
 
-/// A nested `def` lifted to a top-level function: the mangled name it becomes and
-/// the enclosing locals it captures. A statement-declared body takes its
-/// closure's storage ([`Self::storage`]); a lambda's takes its captures as
-/// leading reference parameters, its closure value's environment.
-#[derive(Clone)]
-struct NestedInfo {
-    binding: mojito_types::origin::OwnerId,
-    source_name: String,
-    /// The lifted body every call and closure names: its storage's method
-    /// when it has storage ([`ClosureStorage::method`]), else the generator
-    /// nested in its enclosing declaration.
-    mangled: String,
-    /// True when this declaration belongs to the function currently being
-    /// lowered, so its statement builds the storage or slot later uses
-    /// read. An inherited entry is reached through a capture of it, as its
-    /// declaration's slot lives in an outer frame.
-    materialized_here: bool,
-    /// True when the declaration has no storage and a sibling captures
-    /// it: its statement stores its closure in a slot of its own, which
-    /// the sibling's capture names.
-    slotted: bool,
-    /// The storage struct a capture-list `def` declared by a statement
-    /// builds in its slot, as upstream's `ClosureEmitter::emitClosure`
-    /// builds `fn::__storage`: the lifted body is its method, taking it as
-    /// its `read` `self`, as upstream's `liftClosureIntoMethod` makes it,
-    /// and reads each capture through a reference to the field keeping
-    /// it. A call by name, or through a sibling capturing it, calls the
-    /// method on the storage, and a first-class use makes a closure
-    /// capturing it by reference.
-    storage: Option<ClosureStorage>,
-    /// Captured enclosing-local names, in a deterministic (sorted) order shared by
-    /// the lifted function's parameter list and every rewritten call site.
-    captures: Vec<NestedCapture>,
-    /// The checker's exact type for the nested `def`'s value, used to type
-    /// its slot and closure-value registers: its storage struct when it
-    /// has one. `None` only on unchecked paths.
-    callable_ty: Option<Ty>,
-    /// The closure's function type, whose signature a call binds: the
-    /// closure trait its storage conforms to
-    /// (`CheckedClosureStorage::contract`), else `callable_ty`.
-    contract: Option<Ty>,
-}
-
-/// The `__storage` struct of a capture-list closure: one field per
-/// capture, in capture order, an owned value for a `var` or moved capture
-/// and a `ref` for a reference capture, whose referent a captured
-/// sibling's storage is when it has one.
-#[derive(Clone)]
-struct ClosureStorage {
-    /// The struct's own `Self` type, `Struct(<lifted>$__storage, binders ++
-    /// origins)` with the name the check gave it
-    /// (`CheckedClosureStorage::name`): each enclosing binder, then each
-    /// origin parameter a reference field refers through, as itself. Its
-    /// members take it.
-    ty: Ty,
-    /// The closure's value at its declaration: `ty` with each origin
-    /// parameter applied to the origin it captures
-    /// (`CheckedClosureStorage::origin_arguments`), as upstream's
-    /// `emitClosureInstance` applies the promoted origins.
-    instance_ty: Ty,
-    fields: Vec<(String, Ty)>,
-    /// The struct's declared list, `ty`'s arguments: the enclosing binders
-    /// the closure names, in its fields, its signature, or its body, as the
-    /// check collected them (`CheckedClosureUses::binders`), which
-    /// `own_storage_binders` (`mir/nested.rs`) declares as its own once its
-    /// members are lowered, then the origin parameter each reference field
-    /// refers through, already its own.
-    param_decls: Vec<ParamDecl>,
-    /// `param_decls` declared as the struct's own
-    /// (`CheckedClosureUses::parameters`).
-    parameters: Vec<ParamDecl>,
-    /// The body as the struct's `read`-self method
-    /// ([`mojito_symbol::symbol::closure_method_name`]), as upstream's
-    /// `liftClosureIntoMethod` makes every closure body.
-    method: String,
-    /// The declaration the check made: whether a call writes it, its
-    /// copyability, and its passability (a call passes a register-passable
-    /// storage by value, else by address).
-    declared: mojito_checked::checked::CheckedClosureStorage,
-}
-
 /// The frame slots a lifted nested body binds its captures to: each
 /// capture's checked binding and the slot spelling it, a leading reference
 /// parameter of a lambda's body, or a local of a body taking its
@@ -3739,31 +3663,6 @@ fn lower_cfg_nested(
     } // `fl` (the &mut borrow of `mir`) ends here
 
     mir
-}
-
-/// The declared list of the generic callable `callable`, or of the one a
-/// reference to it (a captured callable) refers to.
-fn generic_callable_param_decls(callable: &Ty) -> Vec<ParamDecl> {
-    match callable.kind() {
-        TyKind::GenericFunc(generic) => generic.decls.clone(),
-        TyKind::Param {
-            callable_bound: Some(bound),
-            ..
-        } => generic_callable_param_decls(bound),
-        TyKind::Ref(reference) => generic_callable_param_decls(&reference.referent),
-        _ => Vec::new(),
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct NestedCapture {
-    name: String,
-    binding: mojito_types::origin::OwnerId,
-    ty: Ty,
-    kind: mojito_ast::ast::CaptureKind,
-    /// The captured binding is a `ref` declaration
-    /// ([`mojito_checked::checked::CheckedCapture::binds_reference`]).
-    binds_reference: bool,
 }
 
 /// The runtime spelling of name node `node`: the slot HIR resolved it to,

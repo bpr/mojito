@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits closures without storage, as
+  upstream's `ClosureEmitter` does: each capture-free nested `def` or
+  lambda is emitted where its declaration stands, its lifted body's
+  generator built beside the enclosing body's in the scope its
+  declaration sees, and a call of it by name, a read of it, a bracket
+  over it, or a lambda is the direct call of its lifted body or its
+  `mojito.closure_make`. The closure analysis moves below MIR
+  (`mojito_ir::closures`) so both read it. Over the corpus 12,041 unit
+  bodies and 268 lifted bodies now emit as they lower, none differing;
+  a closure's storage is filed as R3448 to R3453 (R3284).
+
 - The emitter (`mojito-emit`) now builds a converting raise: a call
   whose error the check converts to its context's error type, and a
   `try`'s re-raise past its `finally`, convert the error in the error
