@@ -29,8 +29,8 @@ dialects and a lowering from them to LLVM. Stages A2 to A7 below
 `CheckedProgram` are replaced by W1 to W5 ("Staged migration"), which add the
 parametric layer A2 to A7 lacked and use upstream's dialects in place of
 `mojito.semantic`, `mojito.core`, and `mojito.abi`. Their slices are the
-roadmap's `waist` track (W1 to W3), `waist-w4a`, `waist-w4b`, and
-`waist-w4c` (W4), and `waist-w5` (W5). The three questions that plan had to answer:
+roadmap's `waist` track (W1 to W3), `waist-w4a` to `waist-w4d` (W4), and
+`waist-w5` (W5). The three questions that plan had to answer:
 
 | Question | Answer |
 |---|---|

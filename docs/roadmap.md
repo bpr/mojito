@@ -1258,7 +1258,7 @@ dialects stop depending on MIR (R3386, R3387, R3390), and statements,
 control flow, assignments,
 expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
-into three tracks so each loop run lands in a day.
+into four tracks so each loop run lands in a day.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2
 
@@ -1493,9 +1493,8 @@ Track: `waist-w4c`.
 
 Stage W4 of `docs/pliron-backend-pivot-plan.md`, its third part, after
 `waist-w4b`: the ops only the library spells are emitted, the passes and
-the elaborator stop reading MIR, MIR is retired, and the checked program
-moves toward upstream's `lit` ops. The `waist` track's intro holds the
-stage's rules.
+the elaborator stop reading MIR, and MIR is retired. The `waist` track's
+intro holds the stage's rules.
 
 - [ ] **R3401 The emitter's oracle reaches no library body, so the ops only
   the library spells are never checked**
@@ -1692,6 +1691,15 @@ stage's rules.
     R3401, R3402, R3403, R3406.
   - Model: Opus, Not Planned.
 
+### Move The Waist: Plan What Is Left Above `lit`
+
+Track: `waist-w4d`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, its last slice, after
+`waist-w4c`: plan what the checked program and its types still hold
+beside `lit`. It is a track of its own because its plan files new stages.
+The `waist` track's intro holds the stage's rules.
+
 - [ ] **R3287 The checked program is tables of Rust values, where upstream's
   parser emits `lit` ops and its types and parameters are attributes**
 
@@ -1705,6 +1713,8 @@ stage's rules.
     separates Mojito's checked nodes from ops.
   - This entry is the planning alone: write the stages that close both gaps,
     and file each as entries of one session each.
+  - File each stage in a track of its own, at most eight entries to a
+    track (`AGENTS.md`, "Size every track").
   - Done when the plan is written and its stages are filed.
   - Depends on R3286 (W4.11).
   - Model: Fable, Planned.
