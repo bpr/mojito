@@ -17,7 +17,8 @@
 //! temporary its producer returns through memory, or a constant owning
 //! droppable storage, is held in a call-result slot
 //! (`$call_result_tmp_r<N>`, upstream's `__call_result_tmp__`) that a
-//! `read` parameter reads and an owning one takes; a `^` transfer of a
+//! `read` parameter reads, or lends when it takes the temporary by
+//! address, and an owning one takes; a `^` transfer of a
 //! whole local is forwarded at the setup, after every read. An
 //! `@implicit` conversion is its temporary ([`crate::conversions`]); a
 //! by-address `read` of a temporary no storage holds passes a hidden
@@ -35,7 +36,14 @@
 //! ([`AwaitedSetup`]), and a place below one is retained or passed by
 //! address through its handle. A call's transfers of its arguments' loans
 //! into a destination follow its `kgen.call`, before its error region
-//! ([`Emitter::call_op`]). A keyword argument, an omitted default, a
+//! ([`Emitter::call_op`]).
+//!
+//! A call's written arguments are evaluated in source order, a keyword
+//! one after the positional ones, and passed one per declared parameter
+//! in parameter order, each keyword operand at the parameter it names, as
+//! upstream's call emission passes them and the lowering's argument fill
+//! places them ([`mojito_ir::call_shape`]); the setup ranks its reads and
+//! forwards by parameter ([`CallSetup::rank`]). An omitted default, a
 //! variadic callee, a captured access, and a raise conversion are refused
 //! by label.
 
@@ -46,8 +54,9 @@ use pliron::operation::Operation;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_checked::checked::{
-    CheckedCallArgumentSource, CheckedCallee, CheckedConstruction, CheckedExpr, CheckedNodeId,
-    CheckedOp, ImplicitOp, ResultConvention, TransferVerdict, VariantOp,
+    CheckedCallArgumentSource, CheckedCallContract, CheckedCallee, CheckedConstruction,
+    CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp, ImplicitOp, ResultConvention,
+    TransferVerdict, VariantOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
@@ -72,6 +81,7 @@ use mojito_dialect::transforms::callees::witness_signature;
 use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_bindings::OperandBinding;
+use mojito_ir::call_shape::{CallShape, Unplaced, place_operands};
 use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::anchors_call_arguments;
@@ -95,14 +105,23 @@ use crate::places::read_origin;
 /// evaluated, as upstream's call emission reads every `read` place and
 /// takes every owned operand at the call: a read of a place no reference
 /// reaches, and the forward of an operand the call consumes, which every
-/// read precedes.
+/// read precedes. Each is held with the argument source it serves
+/// ([`CallSetup::serve`]), `None` for a receiver's or an operator's
+/// operand, by which a call's setup ranks them ([`Emitter::close_setup`]).
 #[derive(Default)]
 pub struct CallSetup {
-    reads: Vec<Ptr<Operation>>,
-    forwards: Vec<Ptr<Operation>>,
+    reads: Vec<(Option<CheckedCallArgumentSource>, Ptr<Operation>)>,
+    forwards: Vec<(Option<CheckedCallArgumentSource>, Ptr<Operation>)>,
+    serving: Option<CheckedCallArgumentSource>,
 }
 
 impl CallSetup {
+    /// Hold what is deferred from now on as serving the argument
+    /// `source`, `None` for a receiver's or an operator's operand.
+    pub const fn serve(&mut self, source: Option<CheckedCallArgumentSource>) {
+        self.serving = source;
+    }
+
     /// Move the ops `emitter` appended to its block after its first
     /// `before` ops to the setup: every one of them when the operand is
     /// read at the setup (`read`), else its last when it forwards a slot's
@@ -113,10 +132,11 @@ impl CallSetup {
             for op in &ops {
                 op.unlink(ctx);
             }
-            self.reads.extend(ops);
+            self.reads
+                .extend(ops.into_iter().map(|op| (self.serving, op)));
         } else if let Some(last) = ops.last().filter(|last| forwards_slot(ctx, **last)) {
             last.unlink(ctx);
-            self.forwards.push(*last);
+            self.forwards.push((self.serving, *last));
         }
     }
 
@@ -143,10 +163,11 @@ impl CallSetup {
             .filter(|last| Some(*last) != after && forwards_slot(ctx, *last))
         {
             last.unlink(ctx);
-            receiver.forwards.push(last);
+            receiver.forwards.push((None, last));
         }
         receiver.reads.append(&mut self.reads);
         receiver.forwards.append(&mut self.forwards);
+        receiver.serving = self.serving;
         *self = receiver;
     }
 
@@ -170,12 +191,32 @@ impl CallSetup {
         for op in &ops {
             op.unlink(ctx);
         }
-        self.reads.extend(ops);
+        self.reads
+            .extend(ops.into_iter().map(|op| (self.serving, op)));
+    }
+
+    /// Rank the setup's reads and its forwards each by the parameter order
+    /// `contract` binds the arguments they serve in, a receiver's first, as
+    /// upstream's call setup reads its operands and its call consumes them;
+    /// the sort is stable, and an argument `contract` names no parameter
+    /// for goes last.
+    pub fn rank(&mut self, contract: &CheckedCallContract) {
+        let rank = |source: &Option<CheckedCallArgumentSource>| {
+            source.map_or(0, |source| {
+                contract
+                    .arguments
+                    .iter()
+                    .position(|argument| argument.source == source)
+                    .map_or(usize::MAX, |slot| slot + 1)
+            })
+        };
+        self.reads.sort_by_key(|(source, _)| rank(source));
+        self.forwards.sort_by_key(|(source, _)| rank(source));
     }
 
     /// Append the setup's reads, then its forwards, to `emitter`'s block.
     pub fn close(self, emitter: &Emitter<'_>, ctx: &Context) {
-        for op in self.reads.into_iter().chain(self.forwards) {
+        for (_, op) in self.reads.into_iter().chain(self.forwards) {
             op.insert_at_back(emitter.block(), ctx);
         }
     }
@@ -205,14 +246,18 @@ pub struct RaiseEdge {
     ty: Ty,
 }
 
-/// What a call of a declared function carries beside its operands
-/// ([`Emitter::function_call`]): its compile-time arguments, its
-/// parameter arguments, the instance a static call's spelled type names,
-/// the type its result is read as when not the node's, whether its
-/// arguments may anchor the temporaries borrowing caller storage, and
-/// whether it installs the loan transfers its check recorded, which a
-/// static method call's lowering does not.
+/// What a call of a declared function carries beside its positional
+/// operands ([`Emitter::function_call`]): its keyword arguments, whether
+/// a lone `copy=` keyword over a simple place is read as a copy
+/// construction's source ([`Emitter::copy_source`]), its compile-time
+/// arguments, its parameter arguments, the instance a static call's
+/// spelled type names, the type its result is read as when not the
+/// node's, whether its positional arguments may anchor the temporaries
+/// borrowing caller storage, and whether it installs the loan transfers
+/// its check recorded, which a static method call's lowering does not.
 pub struct FunctionCall {
+    pub keywords: Vec<CheckedKwArg>,
+    pub copies: bool,
     pub arguments: Vec<TyArg>,
     pub param_args: Vec<PayloadParamArg>,
     pub receiver: Option<Ty>,
@@ -334,9 +379,6 @@ impl Emitter<'_> {
         {
             return self.copy_construction(ctx, node, name, source);
         }
-        if !kwargs.is_empty() {
-            return self.refuse("call.keywords");
-        }
         self.refuse_call_shapes(node, callee, result.as_ref())?;
         let target = match node.op.callable_target() {
             Some(target) => target.to_string(),
@@ -366,6 +408,8 @@ impl Emitter<'_> {
             args,
             &target,
             FunctionCall {
+                keywords: kwargs.clone(),
+                copies: args.is_empty() && constructs_itself,
                 arguments: callee
                     .and_then(|callee| callee.instantiated_args.clone())
                     .unwrap_or_default(),
@@ -379,12 +423,17 @@ impl Emitter<'_> {
     }
 
     /// The call `node`, which `expression` evaluates, of declared function
-    /// `target` over the positional `args`, as the lowering's `direct_call`
-    /// and `static_method_call` build it: its operands, their arguments
-    /// anchored when `call` allows it, the interior invalidations the call
-    /// makes, its `kgen.call` at `call`'s compile-time arguments, parameter
-    /// arguments, and static receiver, and, when it raises, its error
-    /// region. A variadic callee and an omitted default are refused.
+    /// `target` over the positional `args` and `call`'s keyword arguments,
+    /// as the lowering's `direct_call` and `static_method_call` build it
+    /// and its argument fill places it: its operands in source order, the
+    /// positional ones' arguments anchored when `call` allows it, read at
+    /// a setup ranked by parameter, then passed in parameter order, each
+    /// keyword operand at the parameter it names
+    /// ([`mojito_ir::call_shape::place_operands`]); the interior
+    /// invalidations the call makes, its `kgen.call` at `call`'s
+    /// compile-time arguments, parameter arguments, and static receiver,
+    /// and, when it raises, its error region. A variadic callee and an
+    /// omitted default are refused.
     pub fn function_call(
         &mut self,
         ctx: &mut Context,
@@ -399,23 +448,33 @@ impl Emitter<'_> {
         if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
             return self.refuse("call.variadic");
         }
-        if args.len() < declaration.param_names.len() {
-            return self.refuse("call.omitted");
-        }
+        let written = written(args, &call.keywords);
+        let placed =
+            self.place_written(&CallShape::from(declaration), args.len(), &call.keywords)?;
+        let mut setup = CallSetup::default();
         let anchors = std::mem::replace(&mut self.anchors_allowed, call.anchors);
-        let operands = self.call_operands(ctx, expression, node, args);
+        let positional = self.call_operands_into(ctx, (expression, node), args, &mut setup);
         self.anchors_allowed = anchors;
-        let operands = operands?;
+        let mut operands = positional?;
+        operands.extend(self.keyword_operands(
+            ctx,
+            (expression, node),
+            (&call.keywords, call.copies),
+            &mut setup,
+        )?);
+        self.close_setup(ctx, node, setup);
+        let operands = placed.iter().map(|&index| operands[index]).collect();
+        let placed: Vec<CheckedNodeId> = placed.iter().map(|&index| written[index]).collect();
         let callee = self.callee_symbol(ctx, target, &call.arguments)?;
         let location = node.location();
         let dest = self.fresh(&location, None);
-        self.call_invalidations(ctx, expression, node, args)?;
+        self.call_invalidations(ctx, expression, node, &written)?;
         let edge = self.raise_edge(ctx, node.effects.raises.as_ref(), &location)?;
         let Some(ty) = call.result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
         let roots = if call.transfers {
-            self.transfer_roots(expression, node, None, args)?
+            self.transfer_roots(expression, node, None, &placed)?
         } else {
             TransferRoots::default()
         };
@@ -432,6 +491,68 @@ impl Emitter<'_> {
             (dest, ty),
             (edge.as_ref(), call.transfers.then_some((node, &roots))),
         )
+    }
+
+    /// The order a call of `shape` passes its written operands in, its
+    /// `positional` ones then its `keywords`, by their indexes among them,
+    /// as upstream's call passes one per declared parameter
+    /// ([`mojito_ir::call_shape::place_operands`]). A slot the call leaves
+    /// to its default (`call.omitted`) and operands that do not bind
+    /// (`call.keywords`) are refused.
+    pub fn place_written(
+        &self,
+        shape: &CallShape<'_>,
+        positional: usize,
+        keywords: &[CheckedKwArg],
+    ) -> Result<Vec<usize>, EmitError> {
+        let positions: Vec<usize> = (0..positional).collect();
+        let keywords: Vec<(&str, usize)> = keywords
+            .iter()
+            .enumerate()
+            .map(|(index, keyword)| (keyword.name.as_str(), positional + index))
+            .collect();
+        match place_operands(shape, 0, &positions, &keywords) {
+            Ok(placed) => Ok(placed),
+            Err(Unplaced::LeftOut) => self.refuse("call.omitted"),
+            Err(Unplaced::Unbound(_)) => self.refuse("call.keywords"),
+        }
+    }
+
+    /// The operands of call `node`'s keyword arguments `keywords`, which
+    /// `expression` evaluates, built in source order into `setup` after
+    /// its positional ones, each as the parameter it binds takes it, as the
+    /// lowering's `lower_call_keywords` builds them; when `copies`, a lone
+    /// `copy=` keyword over a simple place the check does not convert is
+    /// read as the source of a copy construction, outside the setup, as
+    /// `copy_construction_keywords` reads it ([`Self::copy_source`]).
+    pub fn keyword_operands(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        (keywords, copies): (&[CheckedKwArg], bool),
+        setup: &mut CallSetup,
+    ) -> Result<Vec<Value>, EmitError> {
+        if copies
+            && let [keyword] = keywords
+            && keyword.name == "copy"
+            && let Some(source) = child(expression, keyword.value)
+            && self.simple_place(source)
+            && !self.converts(source)
+        {
+            return Ok(vec![self.copy_source(ctx, node, source)?.0]);
+        }
+        let mut operands = Vec::with_capacity(keywords.len());
+        for (index, keyword) in keywords.iter().enumerate() {
+            let Some(operand) = child(expression, keyword.value) else {
+                return self.refuse("call.operand");
+            };
+            let source = CheckedCallArgumentSource::Keyword(index);
+            setup.serve(Some(source));
+            let built = self.call_operand(ctx, setup, operand, binding(node, source));
+            setup.serve(None);
+            operands.push(built?);
+        }
+        Ok(operands)
     }
 
     /// The construction `node`, which `expression` evaluates, through the
@@ -1187,21 +1308,34 @@ impl Emitter<'_> {
             let Some(operand) = child(expression, *argument) else {
                 return self.refuse("call.operand");
             };
-            let binding = binding(node, CheckedCallArgumentSource::Positional(position));
-            operands.push(self.call_operand(ctx, setup, operand, binding)?);
+            let source = CheckedCallArgumentSource::Positional(position);
+            setup.serve(Some(source));
+            let built = self.call_operand(ctx, setup, operand, binding(node, source));
+            setup.serve(None);
+            operands.push(built?);
         }
         Ok(operands)
     }
 
     /// Close call `node`'s setup `setup`, its reads, then its forwards,
-    /// after its last operand; a direct call's reference result its
+    /// after its last operand, each ranked by the parameter order its
+    /// checked contract binds the arguments in ([`CallSetup::rank`]), as
+    /// the lowering's `close_call_setup` ranks them; a subscript's keeps
+    /// source order, as the lowering closes it. A direct call's reference result its
     /// consumer's setup awaits begins its read after them, as the
     /// lowering's `close_call_setup` begins it. An accessor's or a
     /// method's begins after its slot's loans
     /// ([`Self::reference_result_place`]).
-    pub fn close_setup(&mut self, ctx: &Context, node: &CheckedExpr, setup: CallSetup) {
+    pub fn close_setup(&mut self, ctx: &Context, node: &CheckedExpr, mut setup: CallSetup) {
         if matches!(node.op, CheckedOp::Call { .. }) {
             self.begin_awaited_setup_read(ctx, node.id);
+        }
+        if !matches!(
+            node.op,
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+        ) && let Some(contract) = node.op.selected_call()
+        {
+            setup.rank(contract);
         }
         setup.close(self, ctx);
     }
@@ -1311,7 +1445,9 @@ impl Emitter<'_> {
     /// of a place read where it lies, at the setup when
     /// no reference reaches it, or its immutable reference when the check
     /// judged it by address; any other value its temporary, held in its
-    /// call-result slot when it needs storage.
+    /// call-result slot when it needs storage, and passed by address when
+    /// the parameter's binding takes it so, as `temporary_operand` reads
+    /// the binding before the temporary's own read.
     fn call_operand_at(
         &mut self,
         ctx: &mut Context,
@@ -1374,8 +1510,10 @@ impl Emitter<'_> {
                 let Some(read) = operand.children.first() else {
                     return self.refuse("expr.implicit.Read");
                 };
-                let by_address = !reads_by_value(node)
-                    || matches!(binding, Some(OperandBinding::Read { by_address: true }));
+                let by_address = match binding {
+                    Some(OperandBinding::Read { by_address }) => by_address,
+                    _ => !reads_by_value(node),
+                };
                 self.temporary_operand(ctx, setup, (operand, read), binding, by_address)
             }
             CheckedOp::Implicit {
@@ -1403,7 +1541,10 @@ impl Emitter<'_> {
                 }
                 Ok(value)
             }
-            _ => self.temporary_operand(ctx, setup, (operand, operand), binding, false),
+            _ => {
+                let by_address = matches!(binding, Some(OperandBinding::Read { by_address: true }));
+                self.temporary_operand(ctx, setup, (operand, operand), binding, by_address)
+            }
         }
     }
 
@@ -2020,6 +2161,15 @@ impl Emitter<'_> {
             _ => expression,
         }
     }
+}
+
+/// A call's written arguments in source order: its positional ones
+/// `args`, then the values of its `keywords`.
+pub fn written(args: &[CheckedNodeId], keywords: &[CheckedKwArg]) -> Vec<CheckedNodeId> {
+    args.iter()
+        .copied()
+        .chain(keywords.iter().map(|keyword| keyword.value))
+        .collect()
 }
 
 /// The child of `expression` evaluating node `id`.

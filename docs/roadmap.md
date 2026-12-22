@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3433**.
+Next free ID: **R3435**.
 
 ## Ordered Work
 
@@ -1477,36 +1477,47 @@ loops, augmented assignments, synthesized members). No entry here depends
 on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3283 Omitted arguments lower to MIR, and their ops are imported
-  from it**
+- [ ] **R3433 An omitted argument's default is not emitted**
 
-  Slice W4.8 of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `call_defaults.rs` in `crates/mojito-mir/src/mir`, built
-    straight from the checked nodes as the ops the import makes of it (`lit`,
-    `hlcf`, `kgen`, `pop`, and the `mojito` gap ops).
-  - Probe: a keyword argument (`f(1, b=3)`, `call.keywords`, 416 corpus
-    bodies, among them
-    `construction_unread_struct_parameter_instances`' `dup`) and an
-    omitted default (`f(1)`, `call.omitted`, 43), which the fill writes
-    into the call.
-  - Probe: an `@implicit` conversion through a constructor with a
-    defaulted parameter (`raise s` over `s: String`, `Error`'s `depth`;
-    `error_heap_message_drop`'s `f`, `conversion.omitted`, 1).
-  - Also a method call with keywords or an omitted default
-    (`call.keywords`, 483, and `call.omitted`, 56, after R3282).
-  - Also a keyword subscript (`s[byte=0:1]`, `c[at=0]`,
-    `call.keywords`), which the fill places, and a `ContiguousSlice` the
-    lowering builds for `l[0 : len(l)]` with keywords (13 bodies after
-    R3414).
-    - Probe: `nominal_string_keyword_slices`' `main`,
-      `pliron_multiindex_kw`'s `main`, `string_span_methods`' `main`,
-      `view_copy_at_last_use`'s `through_slice`, and
-      `def_interior_view_result`'s `view_read`.
-  - Also an accessor's omitted default
-    (`bound_requirement_default_at_call`'s `subscript`, `call.omitted`).
-  - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3416 (W4.7f) and R3430 (W4.7f′).
-  - Model: Fable, Planned.
+  The emitter (`crates/mojito-emit`) refuses a call that leaves a
+  parameter to its default, which the lowering's argument fill writes into
+  the call after the whole body is lowered.
+  - Slice W4.8b of `docs/pliron-backend-pivot-plan.md`.
+  - Labels: `call.omitted` (86 bodies in the R3283 census, keyword calls
+    that omit one among them) and `conversion.omitted` (1).
+  - Counterpart of `omitted_arguments`, `omitted_argument`,
+    `evaluate_default`, `evaluate_constant`, `materialize`,
+    `bind_temporary`, `bindings_of`, `passed_bindings`,
+    `requirement_self_bindings`, `scope_binders`, `default_application`,
+    and `widen_index` (`crates/mojito-mir/src/mir/call_defaults.rs`).
+  - Move the pure rules below MIR beside `mojito_ir::call_shape`, whose
+    `place_operands` reports the omission (`Unplaced::LeftOut`); the
+    emitter builds each default's ops at the call, right before the call
+    op, as the fill places them and as upstream fills them while it emits
+    the call.
+  - The fill numbers a default's registers, and declares its
+    `$call_result_tmp_r<N>` slot, after the whole body's: name them as
+    `pending_exits` and `pending_reads` are named
+    (`crates/mojito-emit/src/emitter.rs`), between the two, and declare the
+    slot after every other.
+  - Probe: `copyinit_moveinit`'s `Buf.__init__` (`alloc`'s evaluated
+    alignment), `error_heap_message_drop`'s `g` and `f` (`Error`'s
+    `depth`, the second through an `@implicit` conversion),
+    `default_argument_owned_linear`'s `make` (an owned memory-only
+    default), and `converting_default_reads_erased_struct_parameter`'s
+    `main` (a conversion default).
+  - Probe: `template_method_defaulted_argument`'s `Named.*` (a method),
+    `template_method_bound_defaulted_argument`'s `Holder.keywords_swapped`
+    (keywords and an omission through a bound), and
+    `bound_requirement_default_at_call`'s `subscript` and `called` (a
+    bound's requirement, an accessor's).
+  - Probe: `tempfile_mkdtemp`'s `fail_inside` (a direct call with
+    keywords and an omission), and `string_span_methods`' `main` once its
+    `print`s are removed.
+  - Plan: `R3283-omitted-arguments-lower-to-mir-and-plan.md`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3417 A variadic callee's collectors are not emitted**
 
@@ -1529,7 +1540,8 @@ intro holds the stage's rules.
   - If it runs long, split the homogeneous `VariadicList` from the
     heterogeneous `VariadicPack` and file the second as its own entry.
   - Done when the probes' ops export to the lowering's text.
-  - Depends on R3283.
+  - Depends on R3433 (a collector's callee omits defaults, `print`'s
+    `sep` and `end`).
   - Model: Fable, Planned.
 
 - [ ] **R3406 A converting raise is not emitted**
@@ -1563,7 +1575,7 @@ intro holds the stage's rules.
     `load_nested_closure`, `closure_storage_read`), which the emitter's
     `callable_constant` and `name_read` leave to it.
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3283 (W4.8).
+  - Depends on R3433 (W4.8b).
   - Model: Fable, Planned.
 
 - [ ] **R3285 A `.mir` artifact is MIR text, so MIR cannot be retired**
@@ -1630,7 +1642,7 @@ intro holds the stage's rules.
     `main`s.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
-  - Depends on R3283 (omitted arguments), R3396 (places).
+  - Depends on R3433 (omitted arguments), R3396 (places).
   - Model: Fable, Planned.
 
 - [ ] **R3394 Synthesized members, fieldwise constructors, requirement
@@ -3493,6 +3505,28 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `access_conflict` (`mir::loan_lattice`) then goes.
   - Depends on R3275 (one copy of the check).
   - Model: Fable, Planned.
+
+- [ ] **R3434 A loan transferred into an argument passed by keyword is
+  not installed**
+
+  The check names a transfer's destination by parameter
+  (`CheckedTransferDest::Argument`, from `SigOrigin::Param`), and the
+  lowering's `install_call_transfers`
+  (`crates/mojito-mir/src/mir/lower_expr/ctrl.rs`) indexes the call's
+  positional argument places by it, dropping the keyword ones, so a
+  keyword-bound destination gets no loans.
+  - The emitter roots transfers by parameter over the placed operands
+    (`Emitter::transfer_roots`, since R3283), as the check means them.
+  - No corpus call reaches it: no keyword call carries an argument
+    transfer.
+  - Probe: a `def stash(mut out: List[Span[Int, o]], s: Span[Int, o])`
+    called `stash(s=…, out=…)`, then a mutation of the source while `out`
+    is live. The check's aliasing rule rejects the obvious spellings, so
+    the probe needs an immutable origin.
+  - Done when the lowering places the keyword places before indexing
+    them, and a `tests/mir_test.rs` test pins the installed loan.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 ### Catch Up To Current Mojo: Calls, Overloads, Conversions, And Traits
 

@@ -26,7 +26,6 @@
 //! `_insert` per collected keyword, and the filled collector passed as the
 //! call's one `**` operand.
 
-use crate::mir::requirement_by_address_parameter;
 use crate::mir::type_construction::storage_construction;
 use crate::mir::variadics::{
     FrameTables, ListElement, PackSegment, build_concatenated_pack, build_variadic_list,
@@ -36,9 +35,8 @@ use crate::mir::verify::instruction_result_regs;
 use crate::mir::{
     CALL_RESULT_SLOT, Const, FuncRef, LoweredCall, MirBlock, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirSubscriptArg, Proj, Reg, UseMode,
-    by_address_parameter, callable_targets, fresh_register, instruction_regions,
-    instruction_regions_mut, instruction_slots, mir_place_handle_ty, nested_instructions,
-    terminator_regs_mut,
+    callable_targets, fresh_register, instruction_regions, instruction_regions_mut,
+    instruction_slots, mir_place_handle_ty, nested_instructions, terminator_regs_mut,
 };
 use crate::mir::{MirOp, OpBuilder};
 use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
@@ -50,6 +48,9 @@ use mojito_checked::checked::{CheckedCallArgumentSource, CheckedConst};
 use mojito_checked::declaration::TraitRequirement;
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
+use mojito_ir::call_shape::{
+    CallShape, ShapedCallee, place_operands, resolve_callee, subscript_keyword_names,
+};
 use mojito_ir::declare::replace_abstract_self;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 use mojito_types::ct::CtValue;
@@ -253,7 +254,7 @@ struct Omitted {
     ty: Ty,
     owned: bool,
     /// The callee's declared parameter takes the argument's storage
-    /// ([`by_address_parameter`]), so the call passes the address of the
+    /// ([`mojito_ir::call_bindings::by_address_parameter`]), so the call passes the address of the
     /// temporary the default is bound to.
     by_address: bool,
     default: OmittedDefault,
@@ -574,7 +575,7 @@ fn name_by_position(call: &mut crate::mir::MirSubscriptCall, layout: CallLayout)
 fn collect_contract_arguments(
     call: &mut crate::mir::MirSubscriptCall,
     position: usize,
-    callee: DefaultedCallee<'_>,
+    callee: ShapedCallee<'_>,
     function: &MirFunction,
     collector: Reg,
 ) {
@@ -595,161 +596,6 @@ fn collect_contract_arguments(
             by_address: false,
         },
     );
-}
-
-/// What a call binds its arguments by: its callee's declared parameters
-/// and collectors, or, for a call through a bound whose requirement has no
-/// body, the requirement's.
-struct CallShape<'a> {
-    param_names: &'a [String],
-    required: &'a [bool],
-    positional_only: Option<usize>,
-    keyword_only: Option<usize>,
-    variadic: Option<&'a Ty>,
-    variadic_convention: Option<ArgConvention>,
-    kw_variadic: Option<&'a Ty>,
-    /// The callee's own compile-time parameters a call binds by position.
-    param_decls: std::borrow::Cow<'a, [ParamDecl]>,
-    /// The operand layout the filled call passes.
-    layout: CallLayout,
-}
-
-impl<'a> From<&'a MirFunctionDeclaration> for CallShape<'a> {
-    fn from(declaration: &'a MirFunctionDeclaration) -> Self {
-        Self {
-            param_names: &declaration.param_names,
-            required: &declaration.required,
-            positional_only: declaration.positional_only,
-            keyword_only: declaration.keyword_only,
-            variadic: declaration.variadic.as_ref(),
-            variadic_convention: declaration.variadic_convention,
-            kw_variadic: declaration.kw_variadic.as_ref(),
-            param_decls: declaration.argument_view(),
-            layout: declaration.call_layout(),
-        }
-    }
-}
-
-/// The declaration a call binds its arguments against and takes each
-/// omitted one's default from: its callee's, or, for a call through a bound
-/// whose requirement has no body, the requirement's, as upstream's
-/// requirement function type declares its parameters and their default
-/// attributes.
-#[derive(Clone, Copy)]
-enum DefaultedCallee<'a> {
-    Declared(&'a MirFunctionDeclaration),
-    Required(&'a TraitRequirement),
-}
-
-impl<'a> DefaultedCallee<'a> {
-    fn shape(self) -> CallShape<'a> {
-        match self {
-            Self::Declared(declaration) => CallShape::from(declaration),
-            Self::Required(requirement) => CallShape {
-                param_names: &requirement.param_names,
-                required: &requirement.required,
-                positional_only: requirement.positional_only,
-                keyword_only: requirement.keyword_only,
-                variadic: requirement.variadic.as_ref(),
-                variadic_convention: requirement.variadic_convention,
-                kw_variadic: requirement.kw_variadic.as_ref(),
-                param_decls: ParamDecl::argument_view(&requirement.param_decls),
-                layout: requirement.call_layout(),
-            },
-        }
-    }
-
-    fn param_names(self) -> &'a [String] {
-        match self {
-            Self::Declared(declaration) => &declaration.param_names,
-            Self::Required(requirement) => &requirement.param_names,
-        }
-    }
-
-    fn required(self) -> &'a [bool] {
-        match self {
-            Self::Declared(declaration) => &declaration.required,
-            Self::Required(requirement) => &requirement.required,
-        }
-    }
-
-    /// The value type of each regular parameter
-    /// ([`MirFunctionDeclaration::value_ty`]).
-    fn param_types(self) -> std::borrow::Cow<'a, [Ty]> {
-        match self {
-            Self::Declared(declaration) => std::borrow::Cow::Owned(declaration.value_types()),
-            Self::Required(requirement) => std::borrow::Cow::Borrowed(&requirement.param_types),
-        }
-    }
-
-    fn defaults(self) -> &'a [Option<CheckedConst>] {
-        match self {
-            Self::Declared(declaration) => &declaration.defaults,
-            Self::Required(requirement) => &requirement.defaults,
-        }
-    }
-
-    fn param_conventions(self) -> &'a [Option<ArgConvention>] {
-        match self {
-            Self::Declared(declaration) => &declaration.param_conventions,
-            Self::Required(requirement) => &requirement.param_conventions,
-        }
-    }
-
-    const fn positional_only(self) -> Option<usize> {
-        match self {
-            Self::Declared(declaration) => declaration.positional_only,
-            Self::Required(requirement) => requirement.positional_only,
-        }
-    }
-
-    const fn keyword_only(self) -> Option<usize> {
-        match self {
-            Self::Declared(declaration) => declaration.keyword_only,
-            Self::Required(requirement) => requirement.keyword_only,
-        }
-    }
-
-    const fn variadic(self) -> Option<&'a Ty> {
-        match self {
-            Self::Declared(declaration) => declaration.variadic.as_ref(),
-            Self::Required(requirement) => requirement.variadic.as_ref(),
-        }
-    }
-
-    const fn kw_variadic(self) -> Option<&'a Ty> {
-        match self {
-            Self::Declared(declaration) => declaration.kw_variadic.as_ref(),
-            Self::Required(requirement) => requirement.kw_variadic.as_ref(),
-        }
-    }
-
-    const fn variadic_index(self) -> Option<usize> {
-        match self {
-            Self::Declared(declaration) => declaration.variadic_index,
-            Self::Required(requirement) => requirement.variadic_index,
-        }
-    }
-
-    const fn variadic_convention(self) -> Option<ArgConvention> {
-        match self {
-            Self::Declared(declaration) => declaration.variadic_convention,
-            Self::Required(requirement) => requirement.variadic_convention,
-        }
-    }
-
-    /// Whether the parameter at `slot` takes its argument's storage, the
-    /// value of type `ty` at the call ([`by_address_parameter`]).
-    fn by_address(self, slot: usize, ty: &Ty, declarations: &MirDeclarations) -> bool {
-        match self {
-            Self::Declared(declaration) => {
-                by_address_parameter(declaration, declarations, slot).is_some()
-            }
-            Self::Required(requirement) => {
-                requirement_by_address_parameter(requirement, slot, ty, declarations).is_some()
-            }
-        }
-    }
 }
 
 /// Build the keyword collector of a call through a function value whose
@@ -861,37 +707,26 @@ fn is_struct_named_copy(
 /// every slot so.
 fn place_positionally(site: &mut Site, shape: &CallShape<'_>) -> Result<(), String> {
     let skip = site.leading;
-    let keywords: Vec<&str> = site.kwargs.iter().map(|(name, _)| name.as_str()).collect();
-    let matched = match_call_slots(
-        shape.param_names.get(skip..).unwrap_or_default(),
-        shape.required.get(skip..).unwrap_or_default(),
-        shape
-            .positional_only
-            .and_then(|limit| limit.checked_sub(skip)),
-        shape.keyword_only.and_then(|limit| limit.checked_sub(skip)),
-        site.args.len(),
-        &keywords,
-        CallVariadics {
-            positional: shape.variadic.is_some(),
-            keyword: shape.kw_variadic.is_some(),
-        },
-    )
-    .map_err(|error| format!("{error:?}"))?;
+    let keywords: Vec<(&str, Reg)> = site
+        .kwargs
+        .iter()
+        .map(|(name, register)| (name.as_str(), *register))
+        .collect();
+    let names: Vec<&str> = keywords.iter().map(|(name, _)| *name).collect();
+    let matched = shape.match_slots(skip, site.args.len(), &names)?;
     if let Some(spread) = site.spread {
         bind_spread(&matched, spread).map_err(|error| format!("{error:?}"))?;
     }
     let layout = shape.layout.after(skip);
-    let keyword_operands: Vec<Reg> = site.kwargs.iter().map(|(_, register)| *register).collect();
     // A call without keywords of a callee without collectors passes its
     // operands in order already, short of any trailing default it leaves
     // to the callee (through a function value whose target it does not
     // hold).
-    if keyword_operands.is_empty() && layout.len() == layout.regular {
+    if keywords.is_empty() && layout.len() == layout.regular {
         return Ok(());
     }
-    let placed = layout
-        .place(&matched, &site.args, &keyword_operands)
-        .ok_or_else(|| "a slot is left out, or a collector is not passed whole".to_string())?;
+    let placed =
+        place_operands(shape, skip, &site.args, &keywords).map_err(|error| error.to_string())?;
     site.spread = layout.position(LayoutSlot::Variadic);
     site.args = placed;
     site.kwargs.clear();
@@ -2157,7 +1992,7 @@ fn collector_type(
 
 /// Whether a call of `callee` passing `positional` arguments and the
 /// `keywords` leaves a slot out.
-fn omits_any(callee: DefaultedCallee<'_>, positional: usize, keywords: &[&str]) -> bool {
+fn omits_any(callee: ShapedCallee<'_>, positional: usize, keywords: &[&str]) -> bool {
     match_call_slots(
         callee.param_names(),
         callee.required(),
@@ -2207,7 +2042,7 @@ impl Site {
         record: &LoweredCall,
         function: &MirFunction,
         caller: &Caller<'a>,
-    ) -> Option<(Self, DefaultedCallee<'a>)> {
+    ) -> Option<(Self, ShapedCallee<'a>)> {
         let declarations = caller.declarations;
         let mut leading = record.leading;
         let mut passed_receiver = None;
@@ -2250,7 +2085,7 @@ impl Site {
                     refined_bound.as_ref().map(|bound| bound.traits.as_slice()),
                     declarations,
                 )?;
-                if let DefaultedCallee::Required(requirement) = resolved {
+                if let ShapedCallee::Required(requirement) = resolved {
                     let mut bound = passed_bindings(
                         &requirement.param_decls,
                         instantiated_args,
@@ -2395,7 +2230,7 @@ impl Site {
                 receiver: passed_receiver,
                 self_type: None,
             },
-            DefaultedCallee::Declared(declaration),
+            ShapedCallee::Declared(declaration),
         ))
     }
 
@@ -2411,7 +2246,7 @@ impl Site {
         record: &LoweredCall,
         function: &MirFunction,
         caller: &Caller<'a>,
-    ) -> Option<(Self, DefaultedCallee<'a>)> {
+    ) -> Option<(Self, ShapedCallee<'a>)> {
         let declarations = caller.declarations;
         // A receiver lowering left untyped binds no struct binder; only a
         // default spelling one needs them.
@@ -2424,14 +2259,14 @@ impl Site {
             declarations,
         )?;
         let bound = match resolved {
-            DefaultedCallee::Declared(declaration) => bindings_of(
+            ShapedCallee::Declared(declaration) => bindings_of(
                 &callee,
                 declaration,
                 (&call.instantiated_args, &[]),
                 receiver.as_ref(),
                 caller,
             ),
-            DefaultedCallee::Required(requirement) => {
+            ShapedCallee::Required(requirement) => {
                 let mut bound = passed_bindings(
                     &requirement.param_decls,
                     &call.instantiated_args,
@@ -2447,15 +2282,7 @@ impl Site {
             }
         };
         let keywords = call.keyword_operands();
-        let mut names = vec![None; keywords];
-        for (slot, argument) in call.arguments.iter().enumerate() {
-            if let CheckedCallArgumentSource::Keyword(index) = argument.source
-                && let Some(name) = names.get_mut(index)
-            {
-                *name = resolved.param_names().get(slot).cloned();
-            }
-        }
-        let names = names.into_iter().collect::<Option<Vec<_>>>()?;
+        let names = subscript_keyword_names(&call.arguments, resolved, keywords)?;
         let keyword_operands = operands.split_off(operands.len().checked_sub(keywords)?);
         Some((
             Self {
@@ -2467,7 +2294,7 @@ impl Site {
                 bound,
                 spread: None,
                 receiver: None,
-                self_type: receiver.filter(|_| matches!(resolved, DefaultedCallee::Required(_))),
+                self_type: receiver.filter(|_| matches!(resolved, ShapedCallee::Required(_))),
             },
             resolved,
         ))
@@ -2537,31 +2364,6 @@ fn name_filled_slots(
             argument.source = *source;
         }
     }
-}
-
-/// The callee a call of `name` over a receiver of type `receiver` binds
-/// its omitted arguments against, and the name it fills them as: `name`'s
-/// declaration; for a call through a trait bound (`__trait_dispatch.…`),
-/// its trait's member when the requirement has a body
-/// ([`requirement_member`]), else the requirement the bound declares
-/// ([`MirDeclarations::call_requirement`]), whose defaults run whatever the
-/// witness declares.
-fn resolve_callee<'a>(
-    name: &str,
-    receiver: Option<&Ty>,
-    refined_bound: Option<&[String]>,
-    declarations: &'a MirDeclarations,
-) -> Option<(String, DefaultedCallee<'a>)> {
-    if let Some(declaration) = declarations.function(name) {
-        return Some((name.to_string(), DefaultedCallee::Declared(declaration)));
-    }
-    if let Some(member) = requirement_member(name, declarations) {
-        let declaration = declarations.function(&member)?;
-        return Some((member, DefaultedCallee::Declared(declaration)));
-    }
-    declarations
-        .call_requirement(name, receiver, refined_bound)
-        .map(|requirement| (name.to_string(), DefaultedCallee::Required(requirement)))
 }
 
 /// The arguments a call binds the callee's own binders `decls` to: its
@@ -2643,24 +2445,6 @@ fn register_constants(function: &MirFunction) -> HashMap<u32, CtValue> {
         }
     }
     constants
-}
-
-/// The lowered body of the trait member whose requirement dispatches as
-/// `dispatch` (`__trait_dispatch.f$…`), when the member has one: the
-/// trait's method `Trait.member`.
-fn requirement_member(dispatch: &str, declarations: &MirDeclarations) -> Option<String> {
-    declarations.trait_declarations().find_map(|declaration| {
-        declaration
-            .requirements
-            .iter()
-            .find(|requirement| requirement.dispatch == dispatch)
-            .map(|requirement| format!("{}.{}", declaration.name, requirement.name))
-            .filter(|member| {
-                declarations
-                    .function(member)
-                    .is_some_and(|declaration| declaration.has_receiver)
-            })
-    })
 }
 
 /// The arguments the call binds `callee`'s binders to
@@ -2795,7 +2579,7 @@ fn declared_within(caller: &str, enclosing: &str, declarations: &MirDeclarations
 /// fill.
 fn omitted_arguments(
     site: &Site,
-    callee: DefaultedCallee<'_>,
+    callee: ShapedCallee<'_>,
     declarations: &MirDeclarations,
 ) -> Result<Vec<Omitted>, String> {
     let skip = site.leading;
@@ -2829,7 +2613,7 @@ fn omitted_arguments(
 /// The default `callee` declares at `slot`, bound by `site`.
 fn omitted_argument(
     site: &Site,
-    callee: DefaultedCallee<'_>,
+    callee: ShapedCallee<'_>,
     slot: usize,
     declarations: &MirDeclarations,
 ) -> Result<Omitted, String> {

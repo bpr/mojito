@@ -6,7 +6,8 @@
 //! Beside them sit the ownership rules MIR's lifetime passes and the
 //! dialects' `check-lifetimes` and `lower-lit` both read: the slots a
 //! lowering names by convention ([`slots`]), the parameters a call binds
-//! ([`call_contract`]), the lattices of moves, loans, interior origins,
+//! ([`call_contract`]) and what it binds its written arguments against
+//! and where each goes ([`call_shape`]), the lattices of moves, loans, interior origins,
 //! and owned values ([`move_lattice`], [`loan_lattice`],
 //! [`register_loan_lattice`], [`interior_lattice`], [`value_set`]), the
 //! loans an origin a type names keeps live ([`origin_loans`]),
@@ -27,6 +28,7 @@ pub mod binders;
 pub mod call_bindings;
 pub mod call_contract;
 pub mod call_order;
+pub mod call_shape;
 pub mod consumes;
 pub mod declare;
 pub mod destructor_rules;

@@ -20,10 +20,12 @@
 //! a subscript's result is never produced in place
 //! ([`Emitter::subscript_calls`]), and a compile-time index whose
 //! evaluation has an effect is still evaluated. Both are divergences on
-//! `docs/roadmap.md`'s `mojo-shape` track. A subscript writing its result
-//! back, a keyword subscript, and a compile-time index the check recorded
-//! no argument for, which the lowering rebuilds from its binders, are
-//! refused by label.
+//! `docs/roadmap.md`'s `mojo-shape` track. A keyword subscript
+//! (`s[byte=0:1]`) evaluates its arguments in source order and passes
+//! each keyword one at the parameter its contract binds it to, as the
+//! lowering's fill places it. A subscript writing its result back and a
+//! compile-time index the check recorded no argument for, which the
+//! lowering rebuilds from its binders, are refused by label.
 
 use pliron::context::Context;
 use pliron::operation::Operation;
@@ -39,6 +41,7 @@ use mojito_hir::hir::HirExpr;
 use mojito_ir::MirParamArg;
 use mojito_ir::call_bindings::reads_receiver_by_value;
 use mojito_ir::call_contract::{Callee, IndexParameter, index_parameter};
+use mojito_ir::call_shape::{Unplaced, place_operands, resolve_callee, subscript_keyword_names};
 use mojito_types::types::{ParamDecl, Ty, has_free_parameters, literal_materializes_to};
 
 use crate::calls::{CallSetup, CallTarget, binding, child};
@@ -50,17 +53,18 @@ impl Emitter<'_> {
     /// accessor the check selected, as the lowering's `index_expr` and
     /// `multi_index_expr` build it and `call_subscript_accessors` makes it
     /// a call: the receiver, read at the call's setup when the accessor
-    /// reads it by value; the indexes, each as the parameter it binds
-    /// takes it; the call's raise flag, numbered before its result; each
-    /// index's interior invalidations, then the subscript's; and the call
+    /// reads it by value; the indexes in source order, each as the
+    /// parameter it binds takes it, a keyword one passed at its parameter
+    /// ([`Self::place_subscript_operands`]); the call's raise flag,
+    /// numbered before its result; each index's interior invalidations,
+    /// keyword ones included, then the subscript's; and the call
     /// of the accessor over the receiver and the indexes, with no
     /// transfers, its error region after it when it raises. An accessor
     /// taking no run-time index is passed none
     /// ([`Self::compile_time_index`]). A type-keyed read (`v[T]`, or a
     /// literal compile-time index the check closed) is
     /// [`Self::type_keyed_read`]'s. A subscript writing its result back
-    /// (`access.write_back`) and a keyword argument (`call.keywords`) are
-    /// refused.
+    /// (`access.write_back`) is refused.
     pub fn subscript_call(
         &mut self,
         ctx: &mut Context,
@@ -84,7 +88,7 @@ impl Emitter<'_> {
         let Some(contract) = node.op.selected_call() else {
             return self.refuse("access.accessor_call");
         };
-        let (object, indexes) = match &node.op {
+        let (object, indexes, sources) = match &node.op {
             CheckedOp::Index {
                 object,
                 index: CheckedParamArg::Attribute { .. },
@@ -93,18 +97,18 @@ impl Emitter<'_> {
                 return self.type_keyed_read(ctx, (expression, node), (*object, contract), result);
             }
             CheckedOp::Index { object, index, .. } => match index_value(index) {
-                Some(value) => (*object, vec![value]),
+                Some(value) => (
+                    *object,
+                    vec![value],
+                    vec![CheckedCallArgumentSource::Positional(0)],
+                ),
                 None => return self.refuse("access.accessor_call"),
             },
-            CheckedOp::MultiIndex { object, args, .. } => {
-                if args.iter().any(CheckedSubscriptArg::is_keyword) {
-                    return self.refuse("call.keywords");
-                }
-                (
-                    *object,
-                    args.iter().map(CheckedSubscriptArg::value).collect(),
-                )
-            }
+            CheckedOp::MultiIndex { object, args, .. } => (
+                *object,
+                args.iter().map(CheckedSubscriptArg::value).collect(),
+                argument_sources(args),
+            ),
             _ => return self.refuse("access.accessor_call"),
         };
         let Some(receiver) = child(expression, object) else {
@@ -120,7 +124,8 @@ impl Emitter<'_> {
         }
         self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
         let target = self.method_target(node)?;
-        let lends_immutably = self.method_lends(&target, contract, indexes.len())?;
+        let placed = self.place_subscript_operands(&target, receiver, contract, &sources)?;
+        let lends_immutably = self.method_lends(&target, contract, placed.len())?;
         let by_value = reads_receiver_by_value(Some(contract));
         let mut setup = CallSetup::default();
         let receiver_value = self.setup_receiver(
@@ -130,14 +135,15 @@ impl Emitter<'_> {
             (&mut setup, by_value, lends_immutably),
         )?;
         let mut operands = Vec::new();
-        for (position, index) in indexes.iter().enumerate() {
+        for (index, source) in indexes.iter().zip(&sources) {
             let Some(operand) = child(expression, *index) else {
                 return self.refuse("call.operand");
             };
-            let bound = binding(node, CheckedCallArgumentSource::Positional(position));
+            let bound = binding(node, *source);
             operands.push(self.call_operand(ctx, &mut setup, operand, bound)?);
         }
         self.close_setup(ctx, node, setup);
+        let mut operands: Vec<Value> = placed.iter().map(|&index| operands[index]).collect();
         let compile_time = matches!(node.op, CheckedOp::Index { .. })
             && self.takes_no_index(&target, receiver_value, contract);
         let param_args = self.subscript_param_args(ctx, node, contract, (&indexes, &operands))?;
@@ -179,6 +185,67 @@ impl Emitter<'_> {
             self.retire_unpassed(ctx, index);
         }
         Ok(value)
+    }
+
+    /// The order a subscript of `target` on `receiver`, bound by
+    /// `contract`, passes its written operands in, by their indexes in
+    /// source order, each serving its argument source among `sources`:
+    /// as written when none is a keyword, else each keyword operand at the
+    /// parameter its contract binds that keyword to
+    /// ([`mojito_ir::call_shape::subscript_keyword_names`]), as the
+    /// lowering's fill places it ([`Emitter::place_written`]).
+    fn place_subscript_operands(
+        &self,
+        target: &MethodCallee,
+        receiver: &HirExpr,
+        contract: &CheckedCallContract,
+        sources: &[CheckedCallArgumentSource],
+    ) -> Result<Vec<usize>, EmitError> {
+        let keywords = sources
+            .iter()
+            .filter(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)))
+            .count();
+        if keywords == 0 {
+            return Ok((0..sources.len()).collect());
+        }
+        let (MethodCallee::Direct(name) | MethodCallee::Bound(name)) = target;
+        let receiver_ty = self
+            .tables
+            .expression(self.handled(receiver).node)
+            .and_then(|node| node.ty.as_ref());
+        let Some((_, callee)) = resolve_callee(
+            name,
+            receiver_ty,
+            contract.refined_bound.as_deref(),
+            self.declarations,
+        ) else {
+            return self.refuse("call.keywords");
+        };
+        if callee.variadic().is_some() || callee.kw_variadic().is_some() {
+            return self.refuse("call.variadic");
+        }
+        let Some(names) = subscript_keyword_names(&contract.arguments, callee, keywords) else {
+            return self.refuse("call.keywords");
+        };
+        let mut positional = Vec::new();
+        let mut named = Vec::new();
+        for (index, source) in sources.iter().enumerate() {
+            match source {
+                CheckedCallArgumentSource::Keyword(keyword) => {
+                    named.push((names[*keyword].clone(), index));
+                }
+                _ => positional.push(index),
+            }
+        }
+        let named: Vec<(&str, usize)> = named
+            .iter()
+            .map(|(name, index)| (name.as_str(), *index))
+            .collect();
+        match place_operands(&callee.shape(), 0, &positional, &named) {
+            Ok(placed) => Ok(placed),
+            Err(Unplaced::LeftOut) => self.refuse("call.omitted"),
+            Err(Unplaced::Unbound(_)) => self.refuse("call.keywords"),
+        }
     }
 
     /// Type-keyed subscript read `node`, `object[T]`, which `expression`
@@ -373,6 +440,24 @@ fn index_value(argument: &CheckedParamArg) -> Option<CheckedNodeId> {
         CheckedParamArg::Named { value, .. } => index_value(value),
         CheckedParamArg::Attribute { .. } => None,
     }
+}
+
+/// The argument source each of a subscript's bracket arguments `args`
+/// serves, in source order: its positional ones and its keyword ones each
+/// numbered apart, as the check binds them.
+fn argument_sources(args: &[CheckedSubscriptArg]) -> Vec<CheckedCallArgumentSource> {
+    let (mut positional, mut keyword) = (0, 0);
+    args.iter()
+        .map(|argument| {
+            if argument.is_keyword() {
+                keyword += 1;
+                CheckedCallArgumentSource::Keyword(keyword - 1)
+            } else {
+                positional += 1;
+                CheckedCallArgumentSource::Positional(positional - 1)
+            }
+        })
+        .collect()
 }
 
 /// Whether subscript `node` writes its getter's result back through its

@@ -3190,6 +3190,147 @@ def main():
     print(tracked_move(Tracked(1, \"x\")), flag_or(Flag(0), Flag(2)), same(String(\"q\")))
 ";
 
+const KEYWORD_CALLS: &str = "\
+def kw(a: Int, b: Int) -> Int:
+    return a * 10 + b
+
+def mixed(a: Int, b: Int, c: Int) -> Int:
+    return a * 100 + b * 10 + c
+
+def ko(a: Int, *, k: Int) -> Int:
+    return a - k
+
+def text(a: Int, s: String) -> Int:
+    return a + s.byte_length()
+
+def reordered() -> Int:
+    return kw(b=1, a=2)
+
+def mixed_order() -> Int:
+    return mixed(1, c=3, b=2)
+
+def keyword_only() -> Int:
+    return ko(1, k=2)
+
+def places() -> Int:
+    var x = 4
+    var y = 5
+    return kw(b=x, a=y)
+
+def by_address() -> Int:
+    var s = String(\"abc\")
+    return text(s=s, a=1)
+
+def pointer_to() -> Int:
+    var x = 7
+    var p = Pointer(to=x)
+    return p[]
+
+struct C(Copyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __init__(out self, *, copy: Self):
+        self.v = copy.v + 1
+
+    def dup(self) -> Self:
+        return Self(copy=self)
+
+struct G[n: Int](Copyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __init__(out self, *, copy: Self):
+        self.v = copy.v + Self.n
+
+def generic_copy[n: Int](c: G[n]) -> Int:
+    return G[n](copy=c).v
+
+struct M:
+    @staticmethod
+    def make(a: Int, b: Int) -> Int:
+        return a - b
+
+    def __init__(out self):
+        pass
+
+    def own2(self, x: Int, y: Int) -> Int:
+        return x * 10 + y
+
+def static_keywords() -> Int:
+    return M.make(b=1, a=3)
+
+def method_keywords() -> Int:
+    var m = M()
+    var x = 1
+    var y = 2
+    return m.own2(y=y, x=x)
+
+def view_read(l: List[Int]) -> Span[Int, origin_of(l)._get_owned_interior[\"element\"]]:
+    return l[0 : len(l)]
+
+def byte_slice(s: String) -> Int:
+    return s[byte=0:1].byte_length()
+
+struct Grid:
+    def __init__(out self):
+        pass
+
+    def __getitem__(self, i: Int, *, at: Int) -> Int:
+        return i * 10 + at
+
+def keyword_subscript() -> Int:
+    var g = Grid()
+    return g[1, at=2]
+
+trait Diff:
+    def h(self, a: Int, b: Int) -> Int:
+        ...
+
+struct D(Diff):
+    def __init__(out self):
+        pass
+
+    def h(self, a: Int, b: Int) -> Int:
+        return a - b
+
+def bound_keywords[X: Diff](x: X) -> Int:
+    return x.h(b=1, a=3)
+
+def main():
+    print(reordered(), mixed_order(), keyword_only(), places(), by_address(), pointer_to())
+    print(C(1).dup().v, generic_copy(G[3](4)), static_keywords(), method_keywords())
+    var l: List[Int] = [1, 2]
+    print(view_read(l)[1], byte_slice(String(\"xy\")), keyword_subscript(), bound_keywords(D()))
+";
+
+#[test]
+fn emits_keyword_calls() {
+    emits_as_lowered(
+        KEYWORD_CALLS,
+        &[
+            "reordered",
+            "mixed_order",
+            "keyword_only",
+            "places",
+            "by_address",
+            "pointer_to",
+            "C.dup",
+            "generic_copy",
+            "static_keywords",
+            "method_keywords",
+            "view_read",
+            "byte_slice",
+            "keyword_subscript",
+            "bound_keywords",
+        ],
+    );
+}
+
 #[test]
 fn emits_chained_comparisons() {
     emits_as_lowered(
@@ -3326,14 +3467,6 @@ fn refuses_what_it_does_not_build() {
          def main():\n    _ = parameterized(S())\n",
         "parameterized",
         "method.parameterized",
-    );
-    refuses(
-        "def f(a: Int, b: Int = 2) -> Int:\n    return a\n\n\
-         def kw() -> Int:\n    return f(1, b=3)\n\n\
-         def omitted() -> Int:\n    return f(1)\n\n\
-         def main():\n    _ = kw()\n    _ = omitted()\n",
-        "kw",
-        "call.keywords",
     );
     refuses(
         "def f(a: Int, b: Int = 2) -> Int:\n    return a\n\n\

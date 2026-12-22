@@ -48,7 +48,7 @@ use pliron::value::Value;
 
 use mojito_ast::ast::{ArgConvention, PrefixOp};
 use mojito_checked::checked::{
-    CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedNodeId, CheckedOp,
+    CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
     CheckedTruthinessCall, ImplicitOp,
 };
 use mojito_common::token::SourceSpan;
@@ -66,6 +66,7 @@ use mojito_ir::call_bindings::{
     receiver_by_address,
 };
 use mojito_ir::call_contract::method_witness;
+use mojito_ir::call_shape::resolve_callee;
 use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::slots::VIEW_RECEIVER_SLOT;
@@ -79,7 +80,7 @@ use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read, simd_storage};
 
-use crate::calls::{AwaitedStart, CallSetup, CallTarget, FunctionCall, child};
+use crate::calls::{AwaitedStart, CallSetup, CallTarget, FunctionCall, child, written};
 use crate::emitter::{EmitError, Emitter};
 
 impl Emitter<'_> {
@@ -93,7 +94,8 @@ impl Emitter<'_> {
     /// construction is its witness's call
     /// ([`Self::initializer_witness_call`]), and an integer literal's
     /// `__mlir_index__` its `Int`'s storage cast to `index`
-    /// ([`Self::literal_index`]). A keyword argument is refused.
+    /// ([`Self::literal_index`]). Keyword arguments are passed at the
+    /// parameters they name.
     pub fn method_call(
         &mut self,
         ctx: &mut Context,
@@ -153,22 +155,30 @@ impl Emitter<'_> {
                 return self.refuse("method.builtin_copy");
             }
         }
-        if !kwargs.is_empty() {
-            return self.refuse("call.keywords");
-        }
         if let Some(type_name) = self.type_receiver(receiver) {
             let target = node
                 .op
                 .callable_target()
                 .map_or_else(|| format!("{type_name}.{method}"), str::to_string);
-            return self.static_method_call(ctx, (expression, node), receiver, args, &target);
+            return self.static_method_call(
+                ctx,
+                (expression, node),
+                receiver,
+                (args, kwargs),
+                &target,
+            );
         }
         if let Some(contract) = node
             .op
             .selected_call()
             .filter(|contract| contract.receiver_elided)
         {
-            return self.elided_receiver_call(ctx, (expression, node), (receiver, contract), args);
+            return self.elided_receiver_call(
+                ctx,
+                (expression, node),
+                (receiver, contract),
+                (args, kwargs),
+            );
         }
         self.member_call(ctx, (expression, node), (receiver, args), (false, result))
     }
@@ -205,17 +215,20 @@ impl Emitter<'_> {
     }
 
     /// The call `node`, which `expression` evaluates, of the method the
-    /// check resolved on `receiver` over `args`, as the lowering's
-    /// `ordinary_method_call`, `reflected_operator_call`, and
-    /// `emit_method_call` build it and `call_resolved_methods` names it:
-    /// the receiver, read at the call's setup when the method reads it by
-    /// value, the arguments, a reflected operator's before its receiver,
-    /// then the interior invalidations the receiver's evaluation and the
-    /// call make, and the call over the receiver and the arguments, its
-    /// error region after it when it raises: the `kgen.call` of a declared
-    /// method, or, through a trait bound, the `kgen.call_param` of its
-    /// witness ([`Self::witness_target`]), as upstream's `emitCall` picks
-    /// the op at the call site; its result typed `result` when given.
+    /// check resolved on `receiver` over `args` and its keyword arguments,
+    /// as the lowering's `ordinary_method_call`, `reflected_operator_call`,
+    /// and `emit_method_call` build it, `call_resolved_methods` names it,
+    /// and its argument fill places it: the receiver, read at the call's
+    /// setup when the method reads it by value, the arguments in source
+    /// order, a reflected operator's before its receiver, each keyword
+    /// operand passed at the parameter it names
+    /// ([`Emitter::place_written`]), then the interior invalidations the
+    /// receiver's evaluation and the call make, and the call over the
+    /// receiver and the arguments, its error region after it when it
+    /// raises: the `kgen.call` of a declared method, or, through a trait
+    /// bound, the `kgen.call_param` of its witness
+    /// ([`Self::witness_target`]), as upstream's `emitCall` picks the op at
+    /// the call site; its result typed `result` when given.
     fn member_call(
         &mut self,
         ctx: &mut Context,
@@ -228,7 +241,12 @@ impl Emitter<'_> {
         };
         let target = self.method_target(node)?;
         self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
-        let lends_immutably = self.method_lends(&target, contract, args.len())?;
+        let keywords = match &node.op {
+            CheckedOp::MethodCall { kwargs, .. } => kwargs.as_slice(),
+            _ => &[],
+        };
+        let placed = self.place_method_operands(&target, receiver, contract, (args, keywords))?;
+        let lends_immutably = self.method_lends(&target, contract, placed.len())?;
         let by_value = reads_receiver_by_value(Some(contract));
         let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
         let mut setup = CallSetup::default();
@@ -257,8 +275,17 @@ impl Emitter<'_> {
             })
         };
         self.anchors_allowed = anchors;
-        let (receiver_value, operands) = built?;
+        let (receiver_value, mut operands) = built?;
+        operands.extend(self.keyword_operands(
+            ctx,
+            (expression, node),
+            (keywords, false),
+            &mut setup,
+        )?);
         self.close_setup(ctx, node, setup);
+        let written = written(args, keywords);
+        let operands: Vec<Value> = placed.iter().map(|&index| operands[index]).collect();
+        let placed: Vec<CheckedNodeId> = placed.iter().map(|&index| written[index]).collect();
         let Some(ty) = result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
@@ -266,16 +293,16 @@ impl Emitter<'_> {
             ctx,
             (contract, &instantiated_args(node)),
             target,
-            (receiver_value, args.len()),
+            (receiver_value, operands.len()),
             &ty,
         )?;
         let location = node.location();
         let dest = self.fresh(&location, None);
         self.invalidate_argument(ctx, receiver)?;
-        self.call_invalidations(ctx, expression, node, args)?;
+        self.call_invalidations(ctx, expression, node, &written)?;
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(ctx, raised, &location)?;
-        let roots = self.transfer_roots(expression, node, Some(receiver), args)?;
+        let roots = self.transfer_roots(expression, node, Some(receiver), &placed)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let operands = std::iter::once(receiver_value).chain(operands).collect();
@@ -286,6 +313,44 @@ impl Emitter<'_> {
             (dest, ty),
             (edge.as_ref(), Some((node, &roots))),
         )
+    }
+
+    /// The order a method call of `target` on `receiver`, bound by
+    /// `contract`, passes its written operands in, its positional `args`
+    /// then its `keywords`, by their indexes among them
+    /// ([`Emitter::place_written`]): against the declared method, the
+    /// trait member a requirement with a body dispatches to, or the
+    /// requirement the bound declares
+    /// ([`mojito_ir::call_shape::resolve_callee`]), as the lowering's fill
+    /// places it. A call without keywords passes them as written; a
+    /// variadic callee is refused (`call.variadic`).
+    fn place_method_operands(
+        &self,
+        target: &MethodCallee,
+        receiver: &HirExpr,
+        contract: &CheckedCallContract,
+        (args, keywords): (&[CheckedNodeId], &[CheckedKwArg]),
+    ) -> Result<Vec<usize>, EmitError> {
+        if keywords.is_empty() {
+            return Ok((0..args.len()).collect());
+        }
+        let (MethodCallee::Direct(name) | MethodCallee::Bound(name)) = target;
+        let receiver_ty = self
+            .tables
+            .expression(self.handled(receiver).node)
+            .and_then(|node| node.ty.as_ref());
+        let Some((_, callee)) = resolve_callee(
+            name,
+            receiver_ty,
+            contract.refined_bound.as_deref(),
+            self.declarations,
+        ) else {
+            return self.refuse("call.keywords");
+        };
+        if callee.variadic().is_some() || callee.kw_variadic().is_some() {
+            return self.refuse("call.variadic");
+        }
+        self.place_written(&callee.shape(), args.len(), keywords)
     }
 
     /// Membership test `node`, `value in container` or, when `negated`,
@@ -758,7 +823,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
         receiver: &HirExpr,
-        args: &[CheckedNodeId],
+        (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
         target: &str,
     ) -> Result<Value, EmitError> {
         self.refuse_call_shapes(node, node.op.callee(), None)?;
@@ -770,6 +835,8 @@ impl Emitter<'_> {
             Vec::new()
         };
         let call = FunctionCall {
+            keywords: kwargs.to_vec(),
+            copies: false,
             arguments,
             param_args: Vec::new(),
             receiver: self.static_receiver(receiver),
@@ -792,11 +859,13 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
         (receiver, contract): (&HirExpr, &CheckedCallContract),
-        args: &[CheckedNodeId],
+        (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
     ) -> Result<Value, EmitError> {
         self.refuse_call_shapes(node, node.op.callee(), None)?;
         self.receiver(ctx, contract, receiver, false)?;
         let call = FunctionCall {
+            keywords: kwargs.to_vec(),
+            copies: false,
             arguments: if contract.param_decls.is_empty() {
                 Vec::new()
             } else {

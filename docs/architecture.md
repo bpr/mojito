@@ -948,7 +948,13 @@ policy or data-model responsibilities to focused children:
   clears, and only a subscript (`index.multi`, `index.multi_set`) still
   carries keyword operands to the matcher; the fill places them, and the
   subscript then ends as its accessor's call
-  (`mir::call_subscript_accessors`). A
+  (`mir::call_subscript_accessors`). Where each operand goes is one rule
+  the fill and the emitter share (`mojito_ir::call_shape::place_operands`,
+  over the callee `resolve_callee` finds): the emitter evaluates a call's
+  keyword operands in source order after its positional ones and passes
+  them at the parameters they name, as upstream's call emission does,
+  its setup's reads and forwards ranked by parameter as the lowering's
+  `close_call_setup` ranks them. A
   compile-time bracket list binds through its `match_parameter_slots`, as
   Mojo binds one: positional arguments first, each to the next parameter
   that is not infer-only (a pack takes the rest), then each keyword by

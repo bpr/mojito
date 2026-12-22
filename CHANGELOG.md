@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a call's keyword arguments
+  (`kw(b=1, a=2)`, `Pointer(to=x)`, `Self(copy=self)`, `m.own2(y=y,
+  x=x)`, a call through a bound, `s[byte=0:1]`), evaluated in source
+  order and passed at the parameters they name, its setup reading them
+  in parameter order, as upstream's call emission passes them. The
+  placement rule moves below MIR (`mojito_ir::call_shape`), shared with
+  the lowering's argument fill; a temporary bound to a by-address `read`
+  parameter is now passed by address whatever its own read says, as the
+  lowering passes it; and the lowering now makes a keyword subscript
+  argument's interior invalidations as it makes a positional one's. Over
+  the corpus 9,196 bodies now emit as they lower, none differing. An
+  omitted default is left to R3433 (R3283).
+
 - The emitter (`mojito-emit`) now builds a chained comparison
   (`a < b <= c`, a reflected link, a `mut` or `ref` operand, a link
   through a bound) as nested `hlcf.if`s over its links' method calls,

@@ -348,9 +348,7 @@ impl<'a> Flatten<'a> {
         let call = self.subscript_call_contract(e, &evaluated);
         let dest = self.fresh(e.location(), None);
         for argument in args {
-            if let CheckedSubscriptArg::Index(value) = argument {
-                self.emit_interior_invalidations(operand(*value), None);
-            }
+            self.emit_interior_invalidations(operand(argument.value()), None);
         }
         self.emit_interior_invalidations(e, None);
         self.record_call(dest, call.as_ref().map(|call| call.target.clone()), 0);
