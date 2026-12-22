@@ -28,6 +28,7 @@
 //! lowering rebuilds from its binders, are refused by label.
 
 use pliron::context::Context;
+use pliron::linked_list::ContainsLinkedList;
 use pliron::operation::Operation;
 use pliron::value::{DefiningEntity, Value};
 
@@ -35,6 +36,7 @@ use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedExpr, CheckedNodeId, CheckedOp,
     CheckedParamArg, CheckedSubscriptArg, CheckedSubscriptLValue,
 };
+use mojito_common::token::SourceSpan;
 use mojito_dialect::effects::would_be_trivially_dead;
 use mojito_dialect::mojito::call::{PayloadParamArg, import_param_args};
 use mojito_hir::hir::HirExpr;
@@ -48,6 +50,51 @@ use crate::calls::{CallSetup, CallTarget, binding, child, raise_conversion};
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
+
+/// How an accessor call's result register is reserved
+/// ([`Emitter::accessor`]).
+pub enum ResultRegister {
+    /// Fresh at the call's location, before the call's invalidations, as
+    /// a read numbers it.
+    Fresh,
+    /// Fresh at the call's location, after the call's invalidations, as a
+    /// store's getter numbers it.
+    Bounded,
+    /// Numbered after the body's values at a span of its own
+    /// ([`Emitter::late`]), as `call_subscript_accessors` numbers a
+    /// store's setter call at its receiver's span.
+    Late(SourceSpan),
+}
+
+/// A subscript's accessor call built from its operands
+/// ([`Emitter::accessor`]): the contract the check selected, the callee
+/// it calls, where it passes the written operands, the receiver, and the
+/// written operands, its indexes in source order, then a setter's value.
+pub struct AccessorCall<'c> {
+    pub contract: &'c CheckedCallContract,
+    pub callee: MethodCallee,
+    pub filled: FilledCall,
+    pub receiver: Value,
+    pub written: Vec<Value>,
+}
+
+/// The compile-time arguments the check solved for accessor `contract`
+/// of subscript `node`, none when the accessor declares no parameters.
+pub fn accessor_arguments(node: &CheckedExpr, contract: &CheckedCallContract) -> Vec<TyArg> {
+    if contract.param_decls.is_empty() {
+        Vec::new()
+    } else {
+        instantiated_args(node)
+    }
+}
+
+/// Whether subscript `node` writes its getter's result back through its
+/// setter.
+pub fn writes_back(node: &CheckedExpr) -> bool {
+    node.op
+        .subscript_lvalue()
+        .is_some_and(|lvalue| matches!(lvalue, CheckedSubscriptLValue::WriteBack(_)))
+}
 
 impl Emitter<'_> {
     /// Subscript read `node`, which `expression` evaluates, through the
@@ -86,89 +133,74 @@ impl Emitter<'_> {
         node: &CheckedExpr,
         result: Option<Ty>,
     ) -> Result<Value, EmitError> {
-        let Some(contract) = node.op.selected_call() else {
-            return self.refuse("access.accessor_call");
-        };
-        let (object, indexes, sources) = match &node.op {
-            CheckedOp::Index {
-                object,
-                index: CheckedParamArg::Attribute { .. },
-                ..
-            } => {
-                return self.type_keyed_read(ctx, (expression, node), (*object, contract), result);
-            }
-            CheckedOp::Index { object, index, .. } => match index_value(index) {
-                Some(value) => (
-                    *object,
-                    vec![value],
-                    vec![CheckedCallArgumentSource::Positional(0)],
-                ),
-                None => return self.refuse("access.accessor_call"),
-            },
-            CheckedOp::MultiIndex { object, args, .. } => (
-                *object,
-                args.iter().map(CheckedSubscriptArg::value).collect(),
-                argument_sources(args),
-            ),
-            _ => return self.refuse("access.accessor_call"),
-        };
+        self.accessor_call(ctx, (expression, node), result)
+    }
+
+    /// The callee accessor `contract` of subscript `node`, which
+    /// `expression` evaluates, calls, and where it passes the written
+    /// operands serving `sources` ([`Self::place_subscript_operands`]); a
+    /// subscript whose receiver writes its result back
+    /// (`access.write_back`) is refused.
+    pub fn accessor_shape(
+        &self,
+        expression: &HirExpr,
+        (node, contract): (&CheckedExpr, &CheckedCallContract),
+        sources: &[CheckedCallArgumentSource],
+    ) -> Result<(MethodCallee, FilledCall), EmitError> {
+        let (object, _, _) = self.subscript_operands(node)?;
         let Some(receiver) = child(expression, object) else {
             return self.refuse("call.operand");
         };
-        let keyed = sources
-            .iter()
-            .any(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)));
-        if keyed
-            && indexes
-                .iter()
-                .filter_map(|index| child(expression, *index))
-                .any(|index| self.reads_method_reference(index))
-        {
-            return self.refuse("access.keyword_reference_index");
-        }
-        if writes_back(node)
-            || self
-                .tables
-                .expression(self.handled(receiver).node)
-                .is_some_and(writes_back)
+        if self
+            .tables
+            .expression(self.handled(receiver).node)
+            .is_some_and(writes_back)
         {
             return self.refuse("access.write_back");
         }
-        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
-        let target = self.method_target(node)?;
-        let arguments = if contract.param_decls.is_empty() {
-            Vec::new()
-        } else {
-            instantiated_args(node)
-        };
+        let callee = self.method_callee(&contract.target)?;
+        let arguments = accessor_arguments(node, contract);
         let filled =
-            self.place_subscript_operands(&target, receiver, contract, &sources, &arguments)?;
-        let lends_immutably = self.method_lends(&target, contract, (filled.placed.len(), false))?;
-        let by_value = reads_receiver_by_value(Some(contract));
-        let mut setup = CallSetup::default();
-        let receiver_value = self.setup_receiver(
-            ctx,
+            self.place_subscript_operands(&callee, receiver, contract, sources, &arguments)?;
+        Ok((callee, filled))
+    }
+
+    /// The call `call` of an accessor of subscript `node`, typed `ty`, its
+    /// result reserved by `result`, as the lowering's `index_expr`,
+    /// `multi_index_expr`, and subscript stores build it and
+    /// `call_subscript_accessors` makes it a call: the compile-time
+    /// arguments it carries; its raise flag, numbered before its result;
+    /// the invalidations `invalidate` makes; the defaults it fills, a
+    /// setter's spanned at its value's span and located at the store, as
+    /// the fill builds a store's; then
+    /// the call over the receiver and the operands, with no transfers,
+    /// its error region after it when it raises. An accessor taking no
+    /// run-time index is passed none ([`Self::compile_time_index`]).
+    pub fn accessor(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        call: AccessorCall<'_>,
+        (result, ty): (ResultRegister, Ty),
+        invalidate: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
+    ) -> Result<Value, EmitError> {
+        let AccessorCall {
             contract,
+            callee,
+            filled,
             receiver,
-            (&mut setup, by_value, lends_immutably),
-        )?;
-        let mut operands = Vec::new();
-        for (index, source) in indexes.iter().zip(&sources) {
-            let Some(operand) = child(expression, *index) else {
-                return self.refuse("call.operand");
-            };
-            let bound = binding(node, *source);
-            operands.push(self.call_operand(ctx, &mut setup, operand, bound)?);
-        }
-        self.close_setup(ctx, node, setup);
-        let written = operands;
+            written,
+        } = call;
+        let (_, indexes, _) = self.subscript_operands(node)?;
+        let arguments = accessor_arguments(node, contract);
         let mut operands: Vec<Value> = filled
             .placed
             .iter()
             .filter_map(|&index| written.get(index).copied())
             .collect();
         let compile_time = matches!(node.op, CheckedOp::Index { .. })
-            && self.takes_no_index(&target, receiver_value, contract);
+            && written.len() == 1
+            && self.takes_no_index(&callee, receiver, contract);
         let param_args = self.subscript_param_args(ctx, node, contract, (&indexes, &operands))?;
         let unpassed = if compile_time {
             if !filled.defaults.is_empty() {
@@ -179,9 +211,6 @@ impl Emitter<'_> {
             Vec::new()
         };
         let count = if compile_time { 0 } else { filled.placed.len() };
-        let Some(ty) = result.or_else(|| node.ty.clone()) else {
-            return self.refuse("expr.untyped");
-        };
         let location = node.location();
         let edge = self.raise_edge(
             ctx,
@@ -191,37 +220,83 @@ impl Emitter<'_> {
         let mut target = self.method_call_target(
             ctx,
             (contract, &arguments),
-            target,
-            (receiver_value, count, None),
+            callee,
+            (receiver, count, None),
             &ty,
         )?;
         match &mut target {
             CallTarget::Function { param_args: at, .. } => *at = param_args,
             CallTarget::Witness { gap, .. } => gap.param_args = param_args,
         }
-        let dest = self.fresh(&location, None);
-        for index in &indexes {
-            if let Some(operand) = child(expression, *index) {
-                self.interior_invalidations(ctx, operand)?;
+        let dest = match &result {
+            ResultRegister::Fresh => Some(self.fresh(&location, None)),
+            ResultRegister::Bounded => None,
+            ResultRegister::Late(span) => Some(Self::late(span)),
+        };
+        invalidate(self, ctx)?;
+        let dest = dest.unwrap_or_else(|| self.fresh(&location, None));
+        let stored = written
+            .last()
+            .and_then(|value| self.value_spans.get(value))
+            .map(|(span, _)| span.clone());
+        let defaults = match (&result, stored) {
+            (ResultRegister::Late(_), Some(span)) => {
+                let mark = self.block().deref(ctx).get_tail();
+                let defaults = self.filled_defaults_spanned(ctx, &filled.defaults, &span)?;
+                self.locate_appended(ctx, mark);
+                defaults
             }
-        }
-        let own = node.effects.invalidations.clone();
-        self.invalidate(ctx, &own, &location, None)?;
-        let defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
+            _ => self.filled_defaults(ctx, &filled.defaults, &location)?,
+        };
         let operands = if compile_time {
             operands
         } else {
             filled.operands(&written, &defaults)
         };
-        let operands = std::iter::once(receiver_value).chain(operands).collect();
+        let operands = std::iter::once(receiver).chain(operands).collect();
         let value = self.call_op(ctx, target, operands, (dest, ty), (edge.as_ref(), None))?;
         if let DefiningEntity::Op(call) = value.defining_entity() {
             self.subscript_calls.insert(call);
+        }
+        if matches!(result, ResultRegister::Late(_)) {
+            self.define_late(ctx, value);
         }
         for index in unpassed {
             self.retire_unpassed(ctx, index);
         }
         Ok(value)
+    }
+
+    /// The receiver, the index nodes, and the argument sources they serve
+    /// of subscript `node`, an index or a multi-index; one whose index is
+    /// an attribute is refused.
+    pub fn subscript_operands(
+        &self,
+        node: &CheckedExpr,
+    ) -> Result<
+        (
+            CheckedNodeId,
+            Vec<CheckedNodeId>,
+            Vec<CheckedCallArgumentSource>,
+        ),
+        EmitError,
+    > {
+        match &node.op {
+            CheckedOp::Index { object, index, .. } => match index_value(index) {
+                Some(value) => Ok((
+                    *object,
+                    vec![value],
+                    vec![CheckedCallArgumentSource::Positional(0)],
+                )),
+                None => self.refuse("access.accessor_call"),
+            },
+            CheckedOp::MultiIndex { object, args, .. } => Ok((
+                *object,
+                args.iter().map(CheckedSubscriptArg::value).collect(),
+                argument_sources(args),
+            )),
+            _ => self.refuse("access.accessor_call"),
+        }
     }
 
     /// The order a subscript of `target` on `receiver`, bound by
@@ -235,7 +310,7 @@ impl Emitter<'_> {
     /// accessor that does not resolve, or a variadic one, passes them as
     /// written; one with keywords is refused (`call.keywords`,
     /// `call.variadic`).
-    fn place_subscript_operands(
+    pub fn place_subscript_operands(
         &self,
         target: &MethodCallee,
         receiver: &HirExpr,
@@ -292,6 +367,87 @@ impl Emitter<'_> {
             || self.callee_bindings((&resolved, callee), receiver_ty, arguments),
             (positional, named),
         )
+    }
+
+    /// [`Self::subscript_call_returning`]'s call: the receiver, read at
+    /// the call's setup when the accessor reads it by value; the indexes
+    /// as call operands; then [`Self::accessor`] making each index's
+    /// interior invalidations and the subscript's own.
+    fn accessor_call(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        result: Option<Ty>,
+    ) -> Result<Value, EmitError> {
+        let Some(contract) = node.op.selected_call() else {
+            return self.refuse("access.accessor_call");
+        };
+        if let CheckedOp::Index {
+            object,
+            index: CheckedParamArg::Attribute { .. },
+            ..
+        } = &node.op
+        {
+            return self.type_keyed_read(ctx, (expression, node), (*object, contract), result);
+        }
+        let (object, indexes, sources) = self.subscript_operands(node)?;
+        let Some(receiver) = child(expression, object) else {
+            return self.refuse("call.operand");
+        };
+        let keyed = sources
+            .iter()
+            .any(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)));
+        if keyed
+            && indexes
+                .iter()
+                .filter_map(|index| child(expression, *index))
+                .any(|index| self.reads_method_reference(index))
+        {
+            return self.refuse("access.keyword_reference_index");
+        }
+        if writes_back(node) {
+            return self.refuse("access.write_back");
+        }
+        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
+        let (callee, filled) = self.accessor_shape(expression, (node, contract), &sources)?;
+        let lends_immutably = self.method_lends(&callee, contract, (filled.placed.len(), false))?;
+        let by_value = reads_receiver_by_value(Some(contract));
+        let mut setup = CallSetup::default();
+        let receiver_value = self.setup_receiver(
+            ctx,
+            contract,
+            receiver,
+            (&mut setup, by_value, lends_immutably),
+        )?;
+        let mut written = Vec::new();
+        for (index, source) in indexes.iter().zip(&sources) {
+            let Some(operand) = child(expression, *index) else {
+                return self.refuse("call.operand");
+            };
+            let bound = binding(node, *source);
+            written.push(self.call_operand(ctx, &mut setup, operand, bound)?);
+        }
+        self.close_setup(ctx, node, setup);
+        let Some(ty) = result.or_else(|| node.ty.clone()) else {
+            return self.refuse("expr.untyped");
+        };
+        let call = AccessorCall {
+            contract,
+            callee,
+            filled,
+            receiver: receiver_value,
+            written,
+        };
+        let location = node.location();
+        let own = node.effects.invalidations.clone();
+        self.accessor(ctx, node, call, (ResultRegister::Fresh, ty), |this, ctx| {
+            for index in &indexes {
+                if let Some(operand) = child(expression, *index) {
+                    this.interior_invalidations(ctx, operand)?;
+                }
+            }
+            this.invalidate(ctx, &own, &location, None)
+        })
     }
 
     /// Type-keyed subscript read `node`, `object[T]`, which `expression`
@@ -520,12 +676,4 @@ fn argument_sources(args: &[CheckedSubscriptArg]) -> Vec<CheckedCallArgumentSour
             }
         })
         .collect()
-}
-
-/// Whether subscript `node` writes its getter's result back through its
-/// setter.
-fn writes_back(node: &CheckedExpr) -> bool {
-    node.op
-        .subscript_lvalue()
-        .is_some_and(|lvalue| matches!(lvalue, CheckedSubscriptLValue::WriteBack(_)))
 }

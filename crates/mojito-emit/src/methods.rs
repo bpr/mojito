@@ -667,6 +667,70 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// The receiver the place `place`, at `location` for node `node`,
+    /// passes, as [`Self::receiver`] passes a place: its reference, as
+    /// mutable as `wanted`, when the call takes it by address, else its
+    /// read.
+    pub fn receiver_of_place(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        (location, node): (&SourceSpan, &CheckedExpr),
+        wanted: Option<Mutability>,
+    ) -> Result<Value, EmitError> {
+        let wanted = wanted.map(|mutability| Address {
+            mutability,
+            lend_immutably: false,
+        });
+        self.place_receiver(ctx, place, (location, node), wanted)
+    }
+
+    /// The receiver `receiver` the setter `setter` of an augmented
+    /// subscript store takes, its getter having taken it as `raw`, read
+    /// from `place`, as the lowering's `setter_receiver` builds it: the
+    /// place's reference afresh when the setter takes it by address, else
+    /// `raw` read again from its place when the getter may have rebound it
+    /// (`getter_mutates`) or `raw` is a reference, else `raw` itself.
+    pub fn setter_receiver(
+        &mut self,
+        ctx: &mut Context,
+        setter: &CheckedCallContract,
+        receiver: &HirExpr,
+        (raw, place): (Value, Option<&MirPlace>),
+        getter_mutates: bool,
+    ) -> Result<Value, EmitError> {
+        let (_, uses) = self.receiver_core(receiver)?;
+        let Some(node) = self.tables.expression(receiver.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = node.location();
+        if let Some(place) = place.filter(|place| place.ty.is_some())
+            && let Some(mutability) = receiver_by_address(setter, uses.by_value)
+        {
+            let wanted = Address {
+                mutability,
+                lend_immutably: false,
+            };
+            return self.place_receiver(ctx, place, (&location, node), Some(wanted));
+        }
+        let reload = getter_mutates
+            || self
+                .value_tys
+                .get(&raw)
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)));
+        match place.filter(|_| reload) {
+            Some(place) => {
+                let Some(ty) = place.ty.clone() else {
+                    return self.refuse("expr.untyped");
+                };
+                let value = self.load_place(ctx, place, &ty, (&location, place.root))?;
+                self.value_tys.insert(value, ty);
+                Ok(value)
+            }
+            None => Ok(raw),
+        }
+    }
+
     /// Whether a call of `target`, bound by `contract`, over `count`
     /// arguments lends its receiver immutably: a declared method's `ref
     /// self` the call does not write through, as `call_resolved_methods`'

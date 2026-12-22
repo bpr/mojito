@@ -18,7 +18,7 @@ use pliron::basic_block::BasicBlock;
 use pliron::builtin::types::FunctionType;
 use pliron::context::{Context, Ptr};
 use pliron::identifier::{Identifier, Legaliser};
-use pliron::linked_list::ContainsLinkedList;
+use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -357,6 +357,11 @@ pub struct Emitter<'a> {
     /// argument fill's, as `name_constructors` numbers them after the
     /// lowering.
     pub pending_reads: Vec<Value>,
+    /// The results of the setter calls subscript stores make, in the
+    /// order the walk reaches them, numbered after every other value, as
+    /// `call_subscript_accessors` numbers each store's call once the fill
+    /// and `name_constructors` have run ([`Self::define_late`]).
+    pending_stores: Vec<Value>,
     /// The values the argument fill's defaults define, by reservation
     /// ([`Self::reserve_filled`]), in the order the fill allocates their
     /// registers, numbered after the exits' and before the copy reads', as
@@ -537,6 +542,37 @@ impl Emitter<'_> {
         self.pending_fill.push(Some(value));
     }
 
+    /// A result whose register [`Self::define_late`] numbers after every
+    /// other value, at `span` with no origin.
+    pub fn late(span: &SourceSpan) -> (u32, RegSpan) {
+        (LATE_REG, (span.clone().without_syntax(), None))
+    }
+
+    /// Number `value`, the result of an op built at [`Self::late`]'s
+    /// register, after every other value of the body
+    /// ([`Self::pending_stores`]), the op located at the construct, as
+    /// the store it stands for is.
+    pub fn define_late(&mut self, ctx: &Context, value: Value) {
+        if let DefiningEntity::Op(op) = value.defining_entity() {
+            self.locate_at_construct(ctx, op);
+        }
+        self.pending_stores.push(value);
+    }
+
+    /// Locate each op appended to the current block after `mark`, else
+    /// every op of it, at the construct, its results keeping their spans,
+    /// as the fill locates the ops it builds for a store at the store.
+    pub fn locate_appended(&self, ctx: &Context, mark: Option<Ptr<Operation>>) {
+        let mut next = match mark {
+            Some(op) => op.deref(ctx).get_next(),
+            None => self.block.deref(ctx).get_head(),
+        };
+        while let Some(op) = next {
+            self.locate_at_construct(ctx, op);
+            next = op.deref(ctx).get_next();
+        }
+    }
+
     /// The slot named `name`, declared after the body's other slots when
     /// the walk first names it, as the lowering interns a slot it adds
     /// (`$try_error<N>`, a `comptime` binding's): typed once its body is
@@ -661,9 +697,12 @@ impl Emitter<'_> {
     /// Append `op`, whose results define `results`, to the block: located
     /// by its results' spans, after its own location, which is its first
     /// result's span or else the construct's, each result named after its
-    /// register.
+    /// register, unless it is a [`Self::late`] one.
     pub fn define(&mut self, ctx: &Context, op: Ptr<Operation>, results: &[(u32, RegSpan)]) {
         for (index, (reg, _)) in results.iter().enumerate() {
+            if *reg == LATE_REG {
+                continue;
+            }
             let result = op.deref(ctx).get_result(index);
             result.set_name(ctx, Some(register_name(*reg)));
             self.value_regs.insert(result, *reg);
@@ -800,6 +839,19 @@ impl Emitter<'_> {
         op.insert_at_back(self.block, ctx);
     }
 
+    /// Locate `op` at the construct, its results keeping their spans.
+    fn locate_at_construct(&self, ctx: &Context, op: Ptr<Operation>) {
+        let spans: Vec<Option<&RegSpan>> = op
+            .deref(ctx)
+            .results()
+            .map(|result| self.value_spans.get(&result))
+            .collect();
+        let location = arguments_location(ctx, self.locate, &spans);
+        op.deref_mut(ctx).set_loc(location);
+        let own = self.loc.clone().map(MirLoc::from);
+        locate_op(ctx, self.locate, op, own.as_ref());
+    }
+
     /// The location an op whose first result spans `first` takes as its
     /// own: that span, else the construct's.
     fn own_location(&self, first: Option<&RegSpan>) -> Option<MirLoc> {
@@ -826,6 +878,9 @@ impl Emitter<'_> {
             filled.push(self.number(ctx, value));
         }
         for value in std::mem::take(&mut self.pending_reads) {
+            self.number(ctx, value);
+        }
+        for value in std::mem::take(&mut self.pending_stores) {
             self.number(ctx, value);
         }
         for pending in std::mem::take(&mut self.pending_slots) {
@@ -915,6 +970,10 @@ struct PendingSlot {
 /// The first `VarId` of the slots the argument fill binds, which are
 /// numbered only once the body is built.
 const PENDING_SLOT_BASE: VarId = 1 << 30;
+
+/// The register a [`Emitter::late`] result holds until the body is
+/// numbered.
+const LATE_REG: u32 = u32::MAX;
 
 /// The frame of one body: its symbol, its HIR, its entry slots' types,
 /// its binders and closures, the error it raises, its `ref` parameters, its named
@@ -1278,6 +1337,7 @@ impl Frame {
                     .map(|result| (result.slot, result.ty.clone())),
                 pending_exits: Vec::new(),
                 pending_reads: Vec::new(),
+                pending_stores: Vec::new(),
                 pending_fill: Vec::new(),
                 pending_slots: Vec::new(),
                 anchors_allowed: false,

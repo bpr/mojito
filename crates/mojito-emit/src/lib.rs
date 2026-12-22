@@ -46,7 +46,13 @@
 //! address, or a temporary held in its call-result or `$view_recv_r<N>`
 //! slot; the subscript reads ([`subscripts`]): the call of the accessor
 //! the check selected, as the method call `a.__getitem__(i)` is, a
-//! compile-time index carried as its parameter; the loans a value carries into its storage
+//! compile-time index carried as its parameter; the stores through an
+//! accessor or an in-place dunder ([`stores`]), built as upstream's
+//! `emitAugAssign` and `SubscriptDLValue` build them: an augmented
+//! assignment's in-place dunder called on its place, and a subscript
+//! store, plain or augmented, through its getter's reference or a value
+//! getter and its setter, the setter's call numbered after the body's
+//! values; the loans a value carries into its storage
 //! ([`loans`]): a construction's, a view's, an origin-bearing pointer's,
 //! a method's, and any other call's; and the `@implicit` conversions
 //! ([`conversions`]): an owned, read, or borrowed source's constructor
@@ -82,6 +88,7 @@ mod operators;
 mod places;
 mod references;
 mod stmts;
+mod stores;
 mod subscripts;
 
 pub use emitter::{

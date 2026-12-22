@@ -1582,8 +1582,10 @@ impl Emitter<'_> {
     /// judged it by address; any other value its temporary, held in its
     /// call-result slot when it needs storage, and passed by address when
     /// the parameter's binding takes it so, as `temporary_operand` reads
-    /// the binding before the temporary's own read.
-    fn call_operand_at(
+    /// the binding before the temporary's own read. A call's reference
+    /// result is read where its call returns it, as an operand no call's
+    /// setup awaits.
+    pub fn call_operand_at(
         &mut self,
         ctx: &mut Context,
         setup: &mut CallSetup,
@@ -1651,7 +1653,7 @@ impl Emitter<'_> {
                     }
                     bound => *by_address || bound == Some(true),
                 };
-                self.place_read(ctx, setup, (operand, read), by_address)
+                self.place_read(ctx, setup, (operand, read), (by_address, bound))
             }
             CheckedOp::Implicit {
                 op: ImplicitOp::Read { .. },
@@ -1782,13 +1784,15 @@ impl Emitter<'_> {
     /// `retains_place` takes precedence over the `read`. A `^` transfer
     /// the check bound to the `read` lends its operand's place, as a plain
     /// read does. A copy read by address, and a place no reference reaches
-    /// read by address away from the setup, are refused.
+    /// read by address away from the setup, are refused. `bound` is the
+    /// callee's binding of the operand, by address or not, when it binds
+    /// it as a read.
     fn place_read(
         &mut self,
         ctx: &mut Context,
         setup: &mut CallSetup,
         (operand, read): (&HirExpr, &HirExpr),
-        by_address: bool,
+        (by_address, bound): (bool, Option<bool>),
     ) -> Result<Value, EmitError> {
         let Some(mut node) = self.tables.expression(operand.node) else {
             return self.refuse("expr.unchecked");
@@ -1817,7 +1821,7 @@ impl Emitter<'_> {
             self.retained_operand(ctx, read, &node.location())?
         } else if by_address && !copies && self.reaches_reference_result(read) {
             let at = self
-                .projects_temporary_reference(read)
+                .projects_reference(read, bound != Some(true))
                 .then(|| node.location());
             let place = self.at(at, |this| this.lvalue(ctx, read))?;
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
@@ -1831,6 +1835,8 @@ impl Emitter<'_> {
                 return self.refuse("arg.read_unreached");
             }
             self.addressed_read(ctx, read, &place, &node.location())?
+        } else if !copies && self.borrows_reference_result(read) {
+            self.uncopied_reference_value(ctx, read)?
         } else if !copies && self.aggregate_name(read) {
             let place = self.place(read)?;
             let Some(ty) = place.ty.clone().or_else(|| node.ty.clone()) else {
@@ -1870,7 +1876,7 @@ impl Emitter<'_> {
     /// reference when it binds `by_address`, and an owning one takes, at
     /// the setup after every read; a transfer forwarded to an owning
     /// parameter, at the setup.
-    fn temporary_operand(
+    pub fn temporary_operand(
         &mut self,
         ctx: &mut Context,
         setup: &mut CallSetup,
@@ -2190,6 +2196,22 @@ impl Emitter<'_> {
         self.invalidate(ctx, &own, &node.location(), None)
     }
 
+    /// The interior invalidations the boundary of a call bound by
+    /// `contract` at `site` makes, as the lowering's
+    /// `emit_checked_call_boundary` emits them: each argument's at its
+    /// value, then the call's own at `site`.
+    pub fn call_boundary(
+        &mut self,
+        ctx: &mut Context,
+        contract: &CheckedCallContract,
+        site: &SourceSpan,
+    ) -> Result<(), EmitError> {
+        for argument in &contract.boundary.arguments {
+            self.invalidate(ctx, &argument.invalidations, &argument.value_source, None)?;
+        }
+        self.invalidate(ctx, &contract.boundary.invalidations, site, None)
+    }
+
     /// The interior invalidations of argument `operand`'s core, at the
     /// argument, unless the core is a call that has made its own.
     pub fn invalidate_argument(
@@ -2436,6 +2458,23 @@ impl Emitter<'_> {
         })
     }
 
+    /// Whether `read` reads the reference an accessor or a call returns
+    /// whose declared referent may own droppable storage or depends on a
+    /// parameter, which the lowering's `lower_borrowed_reference_result`
+    /// reads where it lies, uncopied.
+    fn borrows_reference_result(&self, read: &HirExpr) -> bool {
+        self.used(read, "arg").is_ok_and(|(used, _)| {
+            self.read_reference(used)
+                .and_then(|(_, call)| self.tables.expression(call.node))
+                .and_then(|call| call.op.selected_call())
+                .and_then(|contract| contract.reference_result.as_ref())
+                .is_some_and(|reference| {
+                    owns_droppable_storage(&reference.referent)
+                        || matches!(reference.referent.kind(), TyKind::Dependent(_))
+                })
+        })
+    }
+
     /// Whether `operand` reads a parameter member of a folded constant,
     /// which the lowering anchors in a call-result slot.
     fn reads_mlir_result(&self, operand: &HirExpr) -> bool {
@@ -2459,15 +2498,16 @@ impl Emitter<'_> {
     }
 
     /// Whether `read` projects a field out of a call's reference result
-    /// whose receiver chain reads a temporary the check materialized, a
-    /// read the lowering lowers as the projection's own expression, at
-    /// its location.
-    fn projects_temporary_reference(&mut self, read: &HirExpr) -> bool {
+    /// whose receiver chain reads a temporary the check materialized, or
+    /// out of `any_root`'s, a read the lowering lowers as the
+    /// projection's own expression, at its location: an operand its
+    /// callee does not bind by address, as a collector's element.
+    fn projects_reference(&mut self, read: &HirExpr, any_root: bool) -> bool {
         let mut expression = read;
         let mut projected = false;
         loop {
             if let Some((_, call)) = self.read_reference(expression) {
-                return projected && !self.chain_root_reads_place(call);
+                return projected && (any_root || !self.chain_root_reads_place(call));
             }
             let Ok((used, _)) = self.used(expression, "arg") else {
                 return false;

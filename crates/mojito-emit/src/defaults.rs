@@ -320,19 +320,32 @@ impl Emitter<'_> {
         location: &SourceSpan,
     ) -> Result<Vec<Value>, EmitError> {
         self.at(Some(location.clone()), |this| {
-            let mut operands = Vec::with_capacity(defaults.len());
-            for default in defaults {
-                let (value, reservation) = this.evaluate_default(ctx, default, location)?;
-                let operand =
-                    if this.declarations.register_passable(&default.ty) && !default.by_address {
-                        value
-                    } else {
-                        this.bind_default(ctx, (value, reservation), default, location)?
-                    };
-                operands.push(operand);
-            }
-            Ok(operands)
+            this.filled_defaults_spanned(ctx, defaults, location)
         })
+    }
+
+    /// [`Self::filled_defaults`] with each op at the current location and
+    /// each register spanned at `span`, as the fill builds a store's
+    /// defaults at its setter's location, their registers at its value's
+    /// span.
+    pub fn filled_defaults_spanned(
+        &mut self,
+        ctx: &mut Context,
+        defaults: &[Omitted],
+        span: &SourceSpan,
+    ) -> Result<Vec<Value>, EmitError> {
+        let mut operands = Vec::with_capacity(defaults.len());
+        for default in defaults {
+            let (value, reservation) = self.evaluate_default(ctx, default, span)?;
+            let operand = if self.declarations.register_passable(&default.ty) && !default.by_address
+            {
+                value
+            } else {
+                self.bind_default(ctx, (value, reservation), default, span)?
+            };
+            operands.push(operand);
+        }
+        Ok(operands)
     }
 
     /// The value `default` takes at `location`, and its reservation: a

@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now emits augmented assignments and
+  subscript stores as upstream's `emitAugAssign` and `SubscriptDLValue`
+  build them: the in-place dunder called on the place, on a getter's
+  referent, or on a value getter's result before its setter takes it,
+  each index evaluated once; a store written through a getter's
+  reference, the old element destroyed first, or passed to the setter,
+  whose call is numbered after the body's values; and a compile-time
+  `Tuple` element updated in place. Over the corpus 13,013 bodies emit
+  identically (12,399 before); write-backs (R3458) and destructuring
+  (R3459) follow (R3397).
+
 - The emitter (`mojito-emit`) now emits a `for` loop's iteration
   protocol as upstream's `emitForStmt` does: the iterable's `__iter__`
   called once and the iterator's raising `__next__` each time round, both

@@ -26,7 +26,9 @@
 //! membership tests; and converting raises, a call's error and a `try`'s
 //! re-raised one converted to the error type its context propagates; and
 //! `for` loops, their iteration protocol's `__iter__` and `__next__` calls
-//! and the binding of each element.
+//! and the binding of each element; and augmented assignments, their
+//! in-place dunder called on the place, and subscript stores, plain and
+//! augmented, through a getter's reference or a value getter and a setter.
 
 use std::path::Path;
 
@@ -2141,6 +2143,7 @@ fn emits_call_reference_results() {
             "cons_rr",
             "scopy",
             "sstore",
+            "swrite",
         ],
     );
     emits_as_lowered(
@@ -3587,6 +3590,14 @@ fn emits_read_packs() {
         include_str!("../assets/ok/conditional_expression_transfer.mojo"),
         &["main"],
     );
+    emits_as_lowered(
+        include_str!("../assets/ok/one_field_register_struct_value.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/nested_copy_lifecycle.mojo"),
+        &["main"],
+    );
 }
 
 #[test]
@@ -3838,6 +3849,158 @@ fn emits_for_loops() {
     );
 }
 
+/// Probe programs: augmented assignments through an in-place dunder over
+/// a local, a parameter, and a field; and subscript stores, plain and
+/// augmented, through a getter's reference or a value getter and a setter,
+/// with one index or two.
+const STORES: &str = "\
+struct Box(Copyable):
+    var items: List[Int]
+
+    def __init__(out self):
+        self.items = [1, 2]
+
+    def __getitem__(self, i: Int) -> Int:
+        return self.items[i]
+
+    def __setitem__(mut self, i: Int, v: Int):
+        self.items[i] = v
+
+
+struct Grid(Copyable):
+    var items: List[Int]
+
+    def __init__(out self):
+        self.items = [1, 2, 3, 4]
+
+    def __getitem__(self, i: Int, j: Int) -> Int:
+        return self.items[i * 2 + j]
+
+    def __setitem__(mut self, i: Int, j: Int, v: Int):
+        self.items[i * 2 + j] = v
+
+
+struct Pt(Copyable):
+    var x: Int
+
+    def __init__(out self, x: Int):
+        self.x = x
+
+
+def aug():
+    var a = True
+    a ^= True
+
+
+def aug_int(mut n: Int, mut p: Pt):
+    n += 2
+    p.x *= 3
+
+
+def lst(mut l: List[Int]):
+    l[0] = 1
+
+
+def lst_aug(mut l: List[Int]):
+    l[0] += 1
+
+
+def strs(mut l: List[String]):
+    l[0] = \"x\"
+
+
+def boxed(mut b: Box):
+    b[0] = 5
+
+
+def boxed2(mut b: Box) -> Int:
+    b[0] = 5
+    b[1] = 6
+    var k = 3
+    return k
+
+
+def boxed_aug(mut b: Box):
+    b[1] += 5
+
+
+def grid(mut g: Grid):
+    g[0, 1] = 7
+    g[1, 0] += 2
+
+
+def main():
+    aug()
+    var n = 1
+    var p = Pt(2)
+    aug_int(n, p)
+    var l: List[Int] = [1, 2]
+    lst(l)
+    lst_aug(l)
+    var s: List[String] = [\"a\"]
+    strs(s)
+    var b = Box()
+    boxed(b)
+    _ = boxed2(b)
+    boxed_aug(b)
+    var g = Grid()
+    grid(g)
+    print(n, p.x, l[0], s[0], b[0], b[1], g[0, 1], g[1, 0])
+";
+
+#[test]
+fn emits_augmented_assignments() {
+    emits_as_lowered(STORES, &["aug", "aug_int", "lst_aug", "boxed_aug"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/guard_statement.mojo"),
+        &["var_guard"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/inplace_subscript_ref.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/inplace_subscript_multi.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/inplace_subscript_once.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/inplace_subscript_raises_try.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/keyword_subscript_ref_store.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(include_str!("../assets/ok/unsafe_pointer.mojo"), &["main"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/augmented_store_copies_nothing.mojo"),
+        &["accumulate"],
+    );
+}
+
+#[test]
+fn emits_subscript_stores() {
+    emits_as_lowered(STORES, &["lst", "strs", "boxed", "boxed2", "grid"]);
+    emits_as_lowered(
+        "def st(mut l: List[Bool]):\n    l[0] = True\n\n\
+         def main():\n    var l = List[Bool]()\n    l.append(False)\n    st(l)\n",
+        &["st"],
+    );
+    emits_as_lowered(include_str!("../assets/ok/dunder_setitem.mojo"), &["main"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/subscript_store_setter_by_element_type.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/pointer_augmented_literal_offset.mojo"),
+        &["main"],
+    );
+}
+
 #[test]
 fn refuses_what_it_does_not_build() {
     refuses(
@@ -3891,23 +4054,6 @@ fn refuses_what_it_does_not_build() {
 
 #[test]
 fn refuses_places_and_call_bound_statements() {
-    refuses(
-        "def st(mut l: List[Bool]):\n    l[0] = True\n\n\
-         def main():\n    var l = List[Bool]()\n    l.append(False)\n    st(l)\n",
-        "st",
-        "store.setter",
-    );
-    refuses(
-        include_str!("../assets/ok/guard_statement.mojo"),
-        "var_guard",
-        "stmt.AugAssign",
-    );
-    refuses(CALL_REFERENCES, "swrite", "bind.destroy_pointee");
-    refuses(
-        "def aug():\n    var a = True\n    a ^= True\n\ndef main():\n    aug()\n",
-        "aug",
-        "stmt.AugAssign",
-    );
     refuses(
         "def d(t: Tuple[Bool, Bool]):\n    var a: Bool\n    var b: Bool\n    a, b = t\n\n\
          def main():\n    d((True, False))\n",

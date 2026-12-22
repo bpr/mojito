@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3458**.
+Next free ID: **R3461**.
 
 ## Ordered Work
 
@@ -1479,7 +1479,7 @@ Stage W4 of `docs/pliron-backend-pivot-plan.md`, its second part: calls,
 omitted arguments, converting raises, and nested functions are emitted
 (closure storages are the `waist-w4b-closures` track's),
 `.mir` artifacts end, and then the statements and expressions built on
-those calls (comprehensions, augmented assignments, synthesized members). No entry here depends
+those calls (comprehensions, write-backs, destructuring, synthesized members). No entry here depends
 on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
 
@@ -1498,43 +1498,69 @@ intro holds the stage's rules.
   - Probe: `[x for x in l]` over a `List[Int]` parameter.
   - Probe: a filtered `[x for x in l if x > 1]`.
   - Probe: a dictionary comprehension.
-  - A destructuring clause builds R3397's destructure.
+  - A destructuring clause builds R3459's destructure.
   - R1227 (a comprehension lowered as nested `for` statements through
     HIR) would move it onto the statement path; it is related, not a
     prerequisite.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
-  - Depends on R3397 (a destructuring clause).
+  - Depends on R3459 (a destructuring clause).
   - Model: Fable, Not Planned.
 
-- [ ] **R3397 Augmented assignments, subscript stores and write-backs, and
-  destructuring are not emitted**
+- [ ] **R3458 A written-back subscript is not emitted**
 
-  The emitter (`crates/mojito-emit`) refuses `stmt.AugAssign`,
-  `stmt.Destructure`, and a `stmt.SetPlace` through a setter or a getter's
-  reference, each of which the lowering builds as calls.
-  - Counterpart of `lower_augmented_in_place` and the destructure arm of
-    `lower_stmt.rs`, `write_back.rs`, and `subscript_calls.rs` in
-    `crates/mojito-mir/src/mir`.
-  - Emit `call_subscript_accessors` directly as the accessor's call, as
-    upstream's `SubscriptDLValue` does, after omitted arguments are
-    filled (`fill_omitted_arguments`).
-  - Probe: `var a = True; a ^= True` (a `Bool.__ixor__` call).
-  - Probe: `a, b = t` over `t: Tuple[Bool, Bool]` (two
-    `Tuple.__getitem_param__` calls).
-  - Probe: `l[0] = 1` over a `List[Int]`, and a write-back through a
-    struct's `__getitem__` and `__setitem__`.
-  - Probe: a subscript read that writes its result back, or whose
-    receiver is one (`s[0].bump()`, `access.write_back`), in
-    `subscript_write_back_lifecycle`'s and `sliced_subscript_write_back`'s
-    `main`s.
-  - Probe: `typed_raise_converts_to_context_error`'s `subscript`, a
-    raising getter whose error converts: each getter and setter edge
-    passes its node's conversion to `Emitter::raise_edge`, as the
-    lowering's `convert_raised` sites in `lower_stmt.rs` do.
+  The emitter refuses a subscript whose value getter's result is used as
+  a mutable place (`access.write_back`, and `place.Index` over one): the
+  getter into a temporary, the operation on it, then `__setitem__`.
+  - Counterpart of `write_back.rs` (`materialize_write_back_place`,
+    `with_write_backs`, `flush_write_backs`, `emit_write_back`) in
+    `crates/mojito-mir/src/mir`, as upstream loads and stores a
+    `SubscriptDLValue`.
+  - Reached from `place`'s write-back arm (a field store's base,
+    `s[0].x = 9`, and a nested setter's receiver, `s[0][1] = 7`),
+    `lower_setup_receiver_with`'s write-back receiver (`s[0].bump()`),
+    and a call operand's (`bump(s[0])`).
+  - Pending setters flush after each statement instruction and around
+    each call, method call, inline MLIR op, address builtin, and variant
+    op, as `lower_instr` and `lower_expr` wrap them.
+  - Each setter is the accessor call `Emitter::accessor` builds with a
+    late result (`ResultRegister::Late`), as `crates/mojito-emit/src/stores.rs`'
+    setter stores are.
+  - Probe: `s[0].bump(); s[0].x = 9` over a value getter
+    (`/home/bpr/claude/probes/r3397/p2.mojo`'s `wb`).
+  - Probe: `subscript_write_back_lifecycle`'s, `sliced_subscript_write_back`'s,
+    and `inplace_subscript_value`'s `main`s.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
-  - Depends on R3433 (omitted arguments), R3396 (places).
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3459 A destructuring assignment is not emitted**
+
+  The emitter refuses `stmt.Destructure` (32 corpus bodies), each
+  element of which the lowering reads through `Tuple.__getitem_param__`.
+  - Counterpart of `lower_destructure`, `lower_destructure_elements`,
+    `destructured_base`, `take_destructured_element`,
+    `destructured_reference_place`, `bind_destructured_reference`, and
+    `establish_destructured_loans` in
+    `crates/mojito-mir/src/mir/lower_stmt.rs`, upstream's tuple
+    unpacking with `TupleNode::getConsumedElements`.
+  - Each element's index is a constant the accessor call does not pass,
+    retired as `retire_dropped_indexes` retires it
+    (`subscripts.rs`' `retire_unpassed`).
+  - A subscript leaf stores through `Emitter::subscript_store`
+    (`stores.rs`).
+  - Probe: `a, b = t` over `Tuple[Bool, Bool]`, `var a, b = t` over
+    `Tuple[Int, String]`, a consumed temporary `var a, b = (1,
+    String("x"))`, and a nested `var a, (b, c) = t`
+    (`/home/bpr/claude/probes/r3397/probes.mojo` and `p2.mojo`).
+  - Probe: `destructure_nested_targets`, `destructure_swap_and_places`,
+    `destructure_subscript_targets`, and `destructure_rvalue_tuple_moves`.
+  - A target without an accessor or a `Sequence` target is refused by
+    label: no corpus program spells either.
+  - Done when the probes' ops export to the MIR lowering's text
+    (`tests/emit_test.rs`).
+  - Depends on nothing.
   - Model: Fable, Planned.
 
 - [ ] **R3394 Synthesized members, fieldwise constructors, requirement
@@ -2015,17 +2041,13 @@ intro holds the stage's rules.
     `Emitter::establish_loans_into` already builds interior loans and an
     interior destination as the import does (R3411).
   - Name at the build what `name_teardown_destructors` names after the
-    lowering: `mojito.variant_make`'s payload `__moveinit__` and
-    `mojito.pointer_destroy`'s element destructor.
+    lowering: `mojito.variant_make`'s payload `__moveinit__`
+    (`Emitter::destroy_pointee` already names `mojito.pointer_destroy`'s
+    element destructor).
   - Probe: a reference an address builtin (`__get_litref_as_mvalue`) or
     `field_ref` returns, refused as `reference.address` (7,
     `pointer_address_builtins`' `look`); it takes the reference result's
     `$call_ref_r` path, as `reference_result_value`'s `Address` arm does.
-  - Probe: a write through a `ref` binding of a reference result whose
-    referent is not trivially register-passable (`ref r = sbump(s); r =
-    String("b")`, `tests/emit_test.rs`'s `swrite`), refused as
-    `bind.destroy_pointee`: its `pointer.storage_destroy` names the
-    element's destructor.
   - Probe: `lit_ref_of_reference_result`'s `first`,
     `rebind_reference_across_mut_argument`'s `rebind_ref`,
     `pointer_uninit_lvalue`, `reflection_field_ref`, and
@@ -2167,9 +2189,9 @@ intro holds the stage's rules.
     and the import. Keep that pair as its reader, or retire format 1 in
     `docs/non-goals.md` with `mojito opt` as the upgrade.
   - Done when the compiler builds no MIR and no import of any kind remains.
-  - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3397, R3398,
-    R3401, R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453,
-    R3454, R3457.
+  - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3398, R3401,
+    R3402, R3403, R3406, R3448, R3449, R3450, R3451, R3452, R3453, R3454,
+    R3457, R3458, R3459.
   - Model: Opus, Not Planned.
 
 ### Move The Waist: Plan What Is Left Above `lit`

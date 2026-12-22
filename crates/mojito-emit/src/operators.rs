@@ -212,7 +212,7 @@ impl<'a> Emitter<'a> {
             return Ok(value);
         }
         let slot = self.slot_arms(ctx, (test, &ty), (then, orelse))?;
-        self.forward_slot(ctx, slot, ty, &node.location())
+        self.forward_slot(ctx, slot, ty, (&node.location(), None))
     }
 
     /// The result slot of conditional expression `then if cond else
@@ -311,6 +311,30 @@ impl<'a> Emitter<'a> {
             rest: operands,
         };
         self.chain_link(ctx, &chain, 0, None)
+    }
+
+    /// The value of type `ty` forwarded out of result slot `slot` at
+    /// `location`, its register spanned with `origin`, as a consumer
+    /// receives a conditional result and an owned parameter takes a
+    /// call-result slot's value.
+    pub fn forward_slot(
+        &mut self,
+        ctx: &mut Context,
+        slot: VarId,
+        ty: Ty,
+        (location, origin): (&SourceSpan, Option<VarId>),
+    ) -> Result<Value, EmitError> {
+        let result = self.fresh(location, origin);
+        let access = Access::Use(VarUseAttr {
+            mode: PayloadUseMode::import(UseMode::Forward),
+            constructor: optional_name(None),
+        });
+        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let op = LoadConsumeOp::new(ctx, self.slot(slot)?, access, handle).get_operation();
+        self.define(ctx, op, &[result]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty);
+        Ok(value)
     }
 
     /// `a and b` or `a or b`, node `node`, as the lowering's
@@ -456,7 +480,7 @@ impl<'a> Emitter<'a> {
             Ok::<_, EmitError>(())
         })?;
         self.define(ctx, built, &[]);
-        self.forward_slot(ctx, slot, ty.clone(), &node.location())
+        self.forward_slot(ctx, slot, ty.clone(), (&node.location(), None))
     }
 
     /// Hold `value`, the owned value of tested operand `tested`, of type
@@ -799,28 +823,6 @@ impl<'a> Emitter<'a> {
             self.aggregate_loans.insert(slot, loans);
         }
         Ok(())
-    }
-
-    /// The value of type `ty` forwarded out of result slot `slot` at
-    /// `location`, as a consumer receives a conditional result.
-    fn forward_slot(
-        &mut self,
-        ctx: &mut Context,
-        slot: VarId,
-        ty: Ty,
-        location: &SourceSpan,
-    ) -> Result<Value, EmitError> {
-        let result = self.fresh(location, None);
-        let access = Access::Use(VarUseAttr {
-            mode: PayloadUseMode::import(UseMode::Forward),
-            constructor: optional_name(None),
-        });
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let op = LoadConsumeOp::new(ctx, self.slot(slot)?, access, handle).get_operation();
-        self.define(ctx, op, &[result]);
-        let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty);
-        Ok(value)
     }
 
     /// The `Bool` of scalar `value` at `location`, its

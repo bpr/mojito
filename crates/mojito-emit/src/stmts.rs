@@ -61,11 +61,12 @@ use mojito_ir::{Const, LoopLabel, MirLoan, MirPlace, TryLabel, UseMode, mir_plac
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{Ty, TyKind, trivially_register_passable_leaf};
+use mojito_types::types::{Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;
 use crate::operators::contracted;
+use crate::stores::element_store;
 
 impl Emitter<'_> {
     /// The ops of `region`'s block into the block being built: each
@@ -369,6 +370,14 @@ impl Emitter<'_> {
                     },
                     CheckedStmtOp::Def(_) => {
                         self.closure_declaration(ctx, statement.node, node.binding)
+                    }
+                    CheckedStmtOp::AugAssign { inplace, .. } => {
+                        match statement.expressions.as_slice() {
+                            [place, value] => {
+                                self.augmented_assignment(ctx, place, inplace.as_deref(), value)
+                            }
+                            _ => self.refuse("stmt.AugAssign"),
+                        }
                     }
                     other => self.refuse(&format!("stmt.{}", other.kind_name())),
                 }
@@ -978,16 +987,20 @@ impl Emitter<'_> {
         target: &HirExpr,
         value: &HirExpr,
     ) -> Result<(), EmitError> {
-        let (designated, _) = self.used(target, "store")?;
+        let (designated, borrow) = self.used(target, "store")?;
         let Some(core) = self.tables.expression(designated.node) else {
             return self.refuse("expr.unchecked");
         };
-        if core.op.subscript_lvalue().is_some()
-            || core
+        let element = element_store(core);
+        if core.op.subscript_lvalue().is_some() && element.is_none() {
+            return self.subscript_store(ctx, (designated, core), value);
+        }
+        if element.is_none()
+            && (core
                 .op
                 .callee()
                 .is_some_and(|callee| callee.contract.is_some())
-            || matches!(core.op, CheckedOp::MultiIndex { .. })
+                || matches!(core.op, CheckedOp::MultiIndex { .. }))
         {
             return self.refuse("store.setter");
         }
@@ -1027,7 +1040,12 @@ impl Emitter<'_> {
             .unwrap_or(core);
         let invalidations = evaluated.effects.invalidations.clone();
         self.invalidate(ctx, &invalidations, &evaluated.location(), None)?;
-        let place = self.lvalue(ctx, target)?;
+        let place = match element {
+            Some(plan) => {
+                self.element_place(ctx, (designated, core), plan, borrow == Some(true))?
+            }
+            None => self.lvalue(ctx, target)?,
+        };
         if !place.is_whole_root() && self.slot_tys.get(&place.root).is_some_and(Ty::is_pointer) {
             return self.refuse("store.pointee");
         }
@@ -1147,11 +1165,10 @@ impl Emitter<'_> {
         }
         if through_reference {
             let slot_ty = self.slot_tys.get(&dest).cloned();
-            if let Some(TyKind::Ref(reference)) = slot_ty.as_ref().map(Ty::kind)
-                && !trivially_register_passable_leaf(reference.referent.kind())
-            {
-                return self.refuse("bind.destroy_pointee");
-            }
+            let referent = match slot_ty.as_ref().map(Ty::kind) {
+                Some(TyKind::Ref(reference)) => Some(reference.referent.clone()),
+                _ => None,
+            };
             let mut place = MirPlace::root(dest, slot_ty);
             let Some(handle_ty) = mir_place_handle_ty(
                 &place,
@@ -1162,6 +1179,9 @@ impl Emitter<'_> {
             };
             place.through = Some(dest);
             let handle = self.place_reference(ctx, &place, &handle_ty, (&location, dest))?;
+            if let Some(referent) = &referent {
+                self.destroy_pointee(ctx, handle, referent, &location)?;
+            }
             let op = RefStoreOp::new(ctx, value, handle, None).get_operation();
             self.define(ctx, op, &[]);
             return Ok(());

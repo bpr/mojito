@@ -169,8 +169,31 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unchecked");
         };
         let awaited = !matches!(node.op, CheckedOp::Call { .. }) && self.awaits_setup_read(node.id);
-        let setup = setup || awaited;
         let handle = self.reference_handle(ctx, call, reference)?;
+        self.held_reference_place(
+            ctx,
+            (call, node),
+            (reference, handle),
+            (setup, written, awaited),
+        )
+    }
+
+    /// The place of the referent the reference `handle`, typed `reference`,
+    /// that `call`, node `node`, returned designates, as the lowering's
+    /// `materialize_call_reference_place` holds it: the handle stored in
+    /// a hidden `$call_ref_r<N>` slot, bound as a reference, with the loans
+    /// [`Self::reference_result_place`] names, setup ones when the read is
+    /// the call's setup's or its consumer's setup `awaited` it, then the
+    /// slot's root place, typed as the referent and reached through the
+    /// slot.
+    pub fn held_reference_place(
+        &mut self,
+        ctx: &mut Context,
+        (call, node): (&HirExpr, &CheckedExpr),
+        (reference, handle): (&RefTy, Value),
+        (setup, written, awaited): (bool, bool, bool),
+    ) -> Result<MirPlace, EmitError> {
+        let setup = setup || awaited;
         let Some(reg) = self.value_regs.get(&handle).copied() else {
             return self.refuse("expr.unnumbered");
         };
@@ -276,12 +299,10 @@ impl<'a> Emitter<'a> {
             || setup
             || self.awaits_setup_read(node.id);
         let (read, ty) = if placed {
-            let written = self.used(expression, "expr")?.1 == Some(true);
-            let place = self.reference_result_place(ctx, expression, (setup, written))?;
-            let Some(ty) = place.ty.clone().or_else(|| node.ty.clone()) else {
+            let read = self.placed_reference_read(ctx, expression, setup)?;
+            let Some(ty) = self.value_tys.get(&read).cloned() else {
                 return self.refuse("expr.untyped");
             };
-            let read = self.load_place(ctx, &place, &ty, (&location, place.root))?;
             (read, ty)
         } else {
             let Some((reference, _)) = self.read_reference(expression) else {
@@ -300,6 +321,43 @@ impl<'a> Emitter<'a> {
             return Ok(read);
         }
         self.copy_read(ctx, read, &ty, (&location, None))
+    }
+
+    /// The referent the reference `expression` reads, read where it lies
+    /// with no copy, as the lowering's `lower_borrowed_reference_result`
+    /// reads a borrowed reference result through `lower_call_receiver`.
+    pub fn uncopied_reference_value(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+    ) -> Result<Value, EmitError> {
+        self.placed_reference_read(ctx, expression, false)
+    }
+
+    /// The `lit.ref.load` of the place of the referent the reference
+    /// `expression` reads ([`Self::reference_result_place`]), typed as the
+    /// place, else as the call.
+    pub fn placed_reference_read(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        setup: bool,
+    ) -> Result<Value, EmitError> {
+        let Some((_, call)) = self.read_reference(expression) else {
+            return self.refuse("expr.reference_result");
+        };
+        let Some(node) = self.tables.expression(call.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = node.location();
+        let written = self.used(expression, "expr")?.1 == Some(true);
+        let place = self.reference_result_place(ctx, expression, (setup, written))?;
+        let Some(ty) = place.ty.clone().or_else(|| node.ty.clone()) else {
+            return self.refuse("expr.untyped");
+        };
+        let read = self.load_place(ctx, &place, &ty, (&location, place.root))?;
+        self.value_tys.insert(read, ty);
+        Ok(read)
     }
 
     /// The `ref` binding of slot `reference` to the bare reference result
