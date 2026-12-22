@@ -79,8 +79,9 @@ builds the frame of every lowering unit the program spells (a top-level
 wrapper of one a struct inherits, with its receiver and its named
 result) and of the module initializer, the statements and structured
 control flow, places, leaf expressions, operators, and direct calls
-(their operands, call-result slots, and error regions, `copy=`
-constructions, and `external_call`s), and refuses every other construct
+(their operands, call-result slots, error regions, and transfers of
+their arguments' loans, `copy=` constructions, and `external_call`s),
+method calls, and refuses every other construct
 by a stable label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
 the emitter shadows it, checked by `tests/emit_test.rs` and the heavy
@@ -3761,7 +3762,9 @@ other families match the op too. Calls, callable-value invocations, method
 calls, and callable type applications dispatch the same way
 (`Flatten::call_family`): the op decides, the entry points read the callee,
 the method, and every adjustment from the node, and a call's loans
-transferred to its arguments are the node's own `call_transfers`. Member
+transferred to its arguments are the node's own `call_transfers`, which
+the emitter installs in the call's own emission (`Emitter::call_op`),
+after the call and before its error region, as the lowering does. Member
 reads, subscripts, slices, multi-subscripts, and `Variant` projections
 dispatch the same way (`Flatten::access_family`), reading the field name,
 the subscript arguments' kinds and keywords, and every adjustment from the

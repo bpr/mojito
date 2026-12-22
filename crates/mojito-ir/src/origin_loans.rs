@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
-use mojito_checked::checked::{CheckedCallArgumentSource, CheckedOp};
+use mojito_checked::checked::{
+    CheckedCallArgumentSource, CheckedCallTransfer, CheckedExpr, CheckedOp, CheckedTransferDest,
+};
 use mojito_hir::hir::VarId;
 use mojito_types::origin::{Mutability, Origin, OriginPlace, OriginSeg, OwnerId, RefTy};
 use mojito_types::types::{Ty, named_origins};
@@ -24,12 +26,100 @@ use crate::place::{MirInteriorOrigin, MirLoan, MirPlace, Proj};
 /// it reach.
 pub type ConstructionPlaces = (Vec<(OriginPlace, Option<bool>)>, bool);
 
+/// The loans a call's transfers gave each interior destination domain,
+/// keyed by its root slot and its path below that root.
+///
+/// A whole destination's loans are its aggregate loans instead. Sibling
+/// domains of one root keep independent generations.
+pub type TransferDomains = HashMap<(VarId, Vec<OriginSeg>), Vec<MirLoan>>;
+
 /// The `ref [origin]` arguments the check recorded the call `op` lending.
 ///
 /// Each comes with its mutability.
 #[must_use]
 pub fn borrowed_ref_arguments(op: &CheckedOp) -> Option<&[(CheckedCallArgumentSource, bool)]> {
     op.callee()?.borrowed_arguments.as_deref()
+}
+
+/// Whether call `node`'s argument list may anchor the loan-carrying
+/// temporaries its arguments build.
+///
+/// It may unless another channel already carries their loans: the call's
+/// recorded loan transfers, or a checker-selected `ref` argument it lends,
+/// either of which would make the anchor a conflicting duplicate borrow.
+#[must_use]
+pub fn anchors_call_arguments(node: &CheckedExpr) -> bool {
+    node.call_transfers.is_empty() && borrowed_ref_arguments(&node.op).is_none()
+}
+
+/// The slot a call's transfer into `dest` installs its loans on.
+///
+/// The receiver's or argument's root among `roots` (the call's receiver
+/// root and its argument roots), or a captured owner's slot in `owners`.
+/// `None` when no slot of this frame holds the destination: a captured
+/// owner of an ancestor frame, whose verbatim-propagated effect installs
+/// it where the storage lives. `None` too for a root among the frame's
+/// first `params` slots, its parameters: the enclosing callable's own
+/// effect installs the loan at its caller, where the storage lives, and
+/// installing here would read source slots the callee may have moved.
+#[must_use]
+pub fn transfer_destination<S: BuildHasher>(
+    dest: CheckedTransferDest,
+    (receiver, arguments): (Option<VarId>, &[Option<VarId>]),
+    owners: &HashMap<OwnerId, VarId, S>,
+    params: usize,
+) -> Option<VarId> {
+    let root = match dest {
+        CheckedTransferDest::Receiver => receiver,
+        CheckedTransferDest::Argument(index) => arguments.get(index).copied().flatten(),
+        CheckedTransferDest::Owner(owner) => owners.get(&owner).copied(),
+    }?;
+    ((root as usize) >= params).then_some(root)
+}
+
+/// The loans `held`, a destination domain's loans, with the loans
+/// `transfer` adds.
+///
+/// Each place its sources name ([`origin_places`]) resolves to its owner's
+/// slot in `owners` ([`interior_origin`]) and adds one loan, typed by
+/// `types`, unless the domain already lends that root whole or on the same
+/// path: a second transfer (a loop iteration, another append) extends the
+/// domain's generation rather than replacing it. A path reaching into an
+/// owned interior becomes the loan's interior domain ([`interior_path`]).
+/// `None` when the transfer adds no loan.
+pub fn transferred_loans<S: BuildHasher, T: BuildHasher>(
+    (owners, types): (&mut HashMap<OwnerId, VarId, S>, &HashMap<VarId, Ty, T>),
+    transfer: &CheckedCallTransfer,
+    held: Vec<MirLoan>,
+) -> Option<Vec<MirLoan>> {
+    let mut places = Vec::new();
+    for origin in &transfer.sources {
+        origin_places(origin, &mut places);
+    }
+    let mut loans = held;
+    let before = loans.len();
+    for place in places {
+        let Some(canonical) = interior_origin(owners, &place, None) else {
+            continue;
+        };
+        if loans.iter().any(|loan| {
+            loan.place.root == canonical.root
+                && loan
+                    .interior
+                    .as_ref()
+                    .is_none_or(|interior| interior.path == canonical.path)
+        }) {
+            continue;
+        }
+        loans.push(MirLoan {
+            place: MirPlace::root(canonical.root, types.get(&canonical.root).cloned()),
+            mutable: transfer.mutable,
+            interior: interior_path(&canonical),
+            shared: false,
+            setup: false,
+        });
+    }
+    (loans.len() > before).then_some(loans)
 }
 
 /// Whether the call `op` builds a value.

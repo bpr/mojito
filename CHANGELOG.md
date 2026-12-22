@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a call's transfers of its
+  arguments' loans into a destination (`b.push(p)` with a loan-carrying
+  `p`, `fill(b, p)`): each a `loans.establish` on the destination's root,
+  after the call and before its error region, as the lowering installs
+  them. Over the corpus 8,086 bodies now emit as they lower, none
+  differing (R3411).
+
 - The emitter (`mojito-emit`) now builds static method calls
   (`E.s(True)`, `T[Int].make()`), a static method reached through a
   value, consuming receivers (`s^.done()` over `deinit self`,

@@ -182,7 +182,7 @@ impl Emitter<'_> {
             (callee, Vec::new(), None),
             vec![argument],
             (dest, conversion.ty.clone()),
-            edge.as_ref(),
+            (edge.as_ref(), None),
         )
     }
 
@@ -536,7 +536,7 @@ impl Emitter<'_> {
             (callee, Vec::new(), None),
             vec![argument],
             (dest, conversion.ty.clone()),
-            edge.as_ref(),
+            (edge.as_ref(), None),
         )?;
         let loans = vec![MirLoan {
             place,
@@ -618,7 +618,7 @@ impl Emitter<'_> {
             (callee, Vec::new(), None),
             vec![argument],
             (dest, conversion.ty.clone()),
-            edge.as_ref(),
+            (edge.as_ref(), None),
         )?;
         let mutable = match conversion.source {
             ConversionSource::Borrow { mutable }
@@ -681,7 +681,7 @@ impl Emitter<'_> {
             (callee, Vec::new(), None),
             vec![value],
             (dest, ty),
-            None,
+            (None, None),
         )
     }
 
@@ -712,7 +712,7 @@ impl Emitter<'_> {
             (callee, Vec::new(), None),
             vec![value],
             (dest, ty.clone()),
-            None,
+            (None, None),
         )?;
         if !materialization.reads || !owns_droppable_storage(&ty) {
             return Ok(built);

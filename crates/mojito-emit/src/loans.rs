@@ -5,27 +5,42 @@
 //! borrows; a construction's, the storage its result type's origins name;
 //! a view result's, the places its arguments lend it; an origin-bearing
 //! pointer's, the place its origin names; and any other call's, its
-//! arguments'. The rules that read only the owner-to-slot and slot-type
-//! tables are shared with the lowering ([`mojito_ir::origin_loans`]).
+//! arguments'. A call's transfers of its arguments' loans into a
+//! destination extend the loans its destination's root holds
+//! ([`Emitter::install_call_transfers`]). The rules that read only the
+//! owner-to-slot and slot-type tables are shared with the lowering
+//! ([`mojito_ir::origin_loans`]).
 
 use mojito_ast::ast::InfixOp;
+use pliron::context::Context;
+
 use mojito_checked::checked::{
-    CheckedCallArgumentSource, CheckedExpr, CheckedNodeId, CheckedOp, ConversionSource, ImplicitOp,
-    MlirOpKind, ValueCategory, VariantOp,
+    CheckedCallArgumentSource, CheckedExpr, CheckedNodeId, CheckedOp, CheckedTransferDest,
+    ConversionSource, ImplicitOp, MlirOpKind, ValueCategory, VariantOp,
 };
-use mojito_hir::hir::HirExpr;
+use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::origin_loans::{
     borrowed_ref_arguments, construction_origin_places, is_construction, place_fields,
-    pointer_origin_loans, pointer_place_loan, source_within, view_type_interior_loans,
+    pointer_origin_loans, pointer_place_loan, source_within, transfer_destination,
+    transferred_loans, view_type_interior_loans,
 };
 use mojito_ir::type_facts::carries_references;
-use mojito_ir::{MirLoan, MirPlace};
+use mojito_ir::{MirInteriorOrigin, MirLoan, MirPlace};
 use mojito_types::origin::{OriginSeg, OwnerId};
 use mojito_types::types::Ty;
 
 use crate::calls::child;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
+
+/// The roots of a call's transfer destinations: its receiver's, and each
+/// argument's by position, as the places the lowering's operand builders
+/// return root them. A root no transfer reaches stays `None`.
+#[derive(Default)]
+pub struct TransferRoots {
+    receiver: Option<VarId>,
+    arguments: Vec<Option<VarId>>,
+}
 
 impl Emitter<'_> {
     /// The loans the value of `expression` carries into the slot it is
@@ -194,6 +209,93 @@ impl Emitter<'_> {
             loans.extend(self.aggregate_borrows(argument)?);
         }
         Ok(loans)
+    }
+
+    /// The roots of the destinations call `node`'s transfers name: the
+    /// root of the place of its receiver `receiver`, or of its positional
+    /// argument among `args`, under the uses over it. A destination without
+    /// a place of its own, such as one reached through a call's reference
+    /// result, is refused as `call.transfer_destination`.
+    pub fn transfer_roots(
+        &mut self,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+        receiver: Option<&HirExpr>,
+        args: &[CheckedNodeId],
+    ) -> Result<TransferRoots, EmitError> {
+        let mut roots = TransferRoots {
+            receiver: None,
+            arguments: vec![None; args.len()],
+        };
+        for transfer in &node.call_transfers {
+            let (operand, root) = match transfer.dest {
+                CheckedTransferDest::Receiver => (receiver, &mut roots.receiver),
+                CheckedTransferDest::Argument(index) if index < args.len() => {
+                    (child(expression, args[index]), &mut roots.arguments[index])
+                }
+                CheckedTransferDest::Argument(_) | CheckedTransferDest::Owner(_) => continue,
+            };
+            let Some(operand) = operand else {
+                return self.refuse("call.transfer_destination");
+            };
+            match self.place(operand) {
+                Ok(place) => *root = Some(place.root),
+                Err(_) => return self.refuse("call.transfer_destination"),
+            }
+        }
+        Ok(roots)
+    }
+
+    /// The loans call `node`'s transfers move into their destinations at
+    /// `roots`, as the lowering's `install_call_transfers` installs them:
+    /// each a `mojito.loans_establish` on the destination's root
+    /// ([`transfer_destination`]) of the loans its domain, the root whole
+    /// or the interior path below it, held with the ones the transfer adds
+    /// ([`transferred_loans`]), its marker at the call and originating in
+    /// that root. A transfer adding no loan installs nothing.
+    pub fn install_call_transfers(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        roots: &TransferRoots,
+    ) -> Result<(), EmitError> {
+        let site = node.location();
+        for transfer in &node.call_transfers {
+            let Some(root) = transfer_destination(
+                transfer.dest,
+                (roots.receiver, &roots.arguments),
+                &self.owner_slots,
+                self.cfg.n_params,
+            ) else {
+                continue;
+            };
+            let domain = (!transfer.dest_path.is_empty()).then(|| MirInteriorOrigin {
+                root,
+                path: transfer.dest_path.clone(),
+            });
+            let held = match &domain {
+                Some(domain) => self
+                    .transfer_domain_loans
+                    .get(&(root, domain.path.clone()))
+                    .cloned(),
+                None => self.aggregate_loans.get(&root).cloned(),
+            };
+            let Some(loans) = transferred_loans(
+                (&mut self.owner_slots, &self.slot_tys),
+                transfer,
+                held.unwrap_or_default(),
+            ) else {
+                continue;
+            };
+            match &domain {
+                Some(domain) => self
+                    .transfer_domain_loans
+                    .insert((root, domain.path.clone()), loans.clone()),
+                None => self.aggregate_loans.insert(root, loans.clone()),
+            };
+            self.establish_loans_into(ctx, root, &loans, (&site, root), domain.as_ref())?;
+        }
+        Ok(())
     }
 
     /// The loans the result of method call `node`, which `expression`

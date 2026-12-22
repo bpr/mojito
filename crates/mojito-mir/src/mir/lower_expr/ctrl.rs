@@ -9,6 +9,7 @@ use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCompareLink, CheckedComprehensionClause, CheckedConstruction,
     CheckedExpr, CheckedOp, ImplicitOp,
 };
+use mojito_ir::origin_loans::{transfer_destination, transferred_loans};
 use mojito_types::origin::Mutability;
 
 /// The construction the checker selected for comprehension `node`.
@@ -489,69 +490,33 @@ impl<'a> Flatten<'a> {
     /// Install the caller-side loans a callee's transfer effects imply at
     /// this call. The checker recorded the substituted sources per
     /// occurrence; the destination actual's root var receives the merged
-    /// `EstablishLoans`, so ownership analysis sees mutation conflicts and
-    /// the drops pass keeps the loan roots alive while the carrier lives.
+    /// `EstablishLoans` ([`transferred_loans`]), so ownership analysis sees
+    /// mutation conflicts and the drops pass keeps the loan roots alive
+    /// while the carrier lives.
     pub(in crate::mir) fn install_call_transfers(
         &mut self,
         call: Node<'a>,
         recv_place: Option<&MirPlace>,
         arg_places: &[Option<MirPlace>],
     ) {
-        fn flatten(
-            origin: &mojito_types::origin::Origin,
-            out: &mut Vec<mojito_types::origin::OriginPlace>,
-        ) {
-            match origin {
-                mojito_types::origin::Origin::Place(place) => out.push(place.clone()),
-                mojito_types::origin::Origin::Union(origins) => {
-                    for origin in origins {
-                        flatten(origin, out);
-                    }
-                }
-                mojito_types::origin::Origin::MutCast(inner, _) => flatten(inner, out),
-                _ => {}
-            }
-        }
-
+        let arguments: Vec<Option<VarId>> = arg_places
+            .iter()
+            .map(|place| place.as_ref().map(|place| place.root))
+            .collect();
         for transfer in &call.checked.call_transfers {
-            let dest_root = match transfer.dest {
-                mojito_checked::checked::CheckedTransferDest::Receiver => {
-                    recv_place.map(|place| place.root)
-                }
-                mojito_checked::checked::CheckedTransferDest::Argument(index) => arg_places
-                    .get(index)
-                    .and_then(|place| place.as_ref())
-                    .map(|place| place.root),
-                // A captured owner resolves only in the frame that owns the
-                // storage; elsewhere the verbatim-propagated effect covers it.
-                mojito_checked::checked::CheckedTransferDest::Owner(owner) => {
-                    self.owner_vars.get(&owner).copied()
-                }
-            };
-            let Some(dest_root) = dest_root else {
+            let Some(dest_root) = transfer_destination(
+                transfer.dest,
+                (recv_place.map(|place| place.root), &arguments),
+                &self.owner_vars,
+                self.f.n_params,
+            ) else {
                 continue;
             };
-            // A destination rooted at one of THIS function's parameters is
-            // covered transitively: the enclosing callable's derived effect
-            // installs the loan at ITS caller, where the storage actually
-            // lives. Installing here would also read source vars the callee
-            // may already have moved.
-            if (dest_root as usize) < self.f.n_params {
-                continue;
-            }
-            let mut places = Vec::new();
-            for origin in &transfer.sources {
-                flatten(origin, &mut places);
-            }
-            // Merge with the destination DOMAIN's existing loans: a second
-            // transfer (a loop iteration, another append) extends that
-            // generation's loan set rather than replacing it, while sibling
-            // interior domains keep independent generations.
             let dest_interior = (!transfer.dest_path.is_empty()).then(|| MirInteriorOrigin {
                 root: dest_root,
                 path: transfer.dest_path.clone(),
             });
-            let mut loans = match &dest_interior {
+            let held = match &dest_interior {
                 Some(domain) => self
                     .transfer_domain_loans
                     .get(&(dest_root, domain.path.clone()))
@@ -563,45 +528,11 @@ impl<'a> Flatten<'a> {
                     .cloned()
                     .unwrap_or_default(),
             };
-            let before = loans.len();
-            for origin in places {
-                let Some(canonical) = self.mir_interior_origin(&origin, None) else {
-                    continue;
-                };
-                if loans.iter().any(|loan| {
-                    loan.place.root == canonical.root
-                        && loan.interior.as_ref().map(|interior| &interior.path)
-                            == Some(&canonical.path)
-                }) || loans
-                    .iter()
-                    .any(|loan| loan.place.root == canonical.root && loan.interior.is_none())
-                {
-                    continue;
-                }
-                let place =
-                    MirPlace::root(canonical.root, self.var_types.get(&canonical.root).cloned());
-                let interior = canonical
-                    .path
-                    .iter()
-                    .any(|segment| {
-                        matches!(
-                            segment,
-                            mojito_types::origin::OriginSeg::Interior(_)
-                                | mojito_types::origin::OriginSeg::Subtree
-                        )
-                    })
-                    .then_some(canonical);
-                loans.push(MirLoan {
-                    place,
-                    mutable: transfer.mutable,
-                    interior,
-                    shared: false,
-                    setup: false,
-                });
-            }
-            if loans.is_empty() || loans.len() == before {
+            let Some(loans) =
+                transferred_loans((&mut self.owner_vars, &self.var_types), transfer, held)
+            else {
                 continue;
-            }
+            };
             let marker = self.fresh_typed(call.location(), Some(dest_root), Ty::none());
             match &dest_interior {
                 Some(domain) => {

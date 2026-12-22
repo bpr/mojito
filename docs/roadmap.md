@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3420**.
+Next free ID: **R3421**.
 
 ## Ordered Work
 
@@ -1292,23 +1292,6 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R3411 A call's transfer of its arguments' loans into a destination
-  is not emitted**
-
-  The emitter (`crates/mojito-emit/src/calls.rs`) refuses a direct or
-  method call whose check recorded transfers (`call_transfers`), such as a
-  loan-carrying argument appended into a local collection.
-  - Counterpart of `install_call_transfers` (`lower_expr/ctrl.rs`), which
-    every call lowering runs after its call over the receiver's and the
-    arguments' places.
-  - Label: `call.transfers` (45 bodies, reached once method calls emit).
-  - Probe: `element_store_from_same_list`'s `Shelf.add`,
-    `immutable_origin_struct_argument_exclusivity`'s `Bag.push`, and
-    `bundled_instance_loan_carrying_argument`'s `run`.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3410.
-  - Model: Fable, Planned.
-
 - [ ] **R3412 Calls through a trait bound, unresolved method calls, and
   initializer witnesses are not emitted**
 
@@ -1667,10 +1650,10 @@ intro holds the stage's rules.
     `Proj::ConstIndex` for tuple storage) and the payload step
     (`Proj::Variant`); `place_operand`'s index closure becomes a lookup
     of the index's value.
-  - Build interior-origin loans (`PayloadLoan.interior`,
-    `LoansAttr.dest_interior`) through
-    `mojito_ir::origin_loans::interior_origin`, already below MIR, and
-    `direct_borrow_interior`, moved below MIR.
+  - Build the interior loan `lent_to_view` names (`loan.interior`,
+    `loans.rs`) and `direct_borrow_interior`, moved below MIR;
+    `Emitter::establish_loans_into` already builds interior loans and an
+    interior destination as the import does (R3411).
   - Name at the build what `name_teardown_destructors` names after the
     lowering: `mojito.variant_make`'s payload `__moveinit__` and
     `mojito.pointer_destroy`'s element destructor.
@@ -8476,6 +8459,31 @@ Track: `divergences`.
   - Mojito does not identify `origin_of(o)` with `o` for a `ref[o]`
     argument's own origin.
   - Found in the 2026-12-08 origins gate triage.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3420 A copy of a list element appended to another list keeps a
+  loan on the first list's elements**
+
+  `b.append(a[0])` over two `List[Int]`s, then `a.append(3)` and a read of
+  `b`, is rejected with "use of invalidated interior reference
+  'a["element"]'". The pin runs it and prints `1 1 3`.
+  - The check records a transfer from `a[0]` into `b` (`call_transfers`),
+    though `append` takes a copy and `Int` names no origin.
+  - The lowering's `install_call_transfers` then gives `b` an interior
+    loan on `a`'s elements, which `a.append` invalidates. The emitter
+    reproduces it, since the lowering is its oracle.
+  - Cause unverified: the transfer's sources appear to come from the
+    argument's place rather than from the origins its type names
+    (`crates/mojito-checker/src/checker/origins/transfer.rs`, where
+    `call_transfers` is built).
+  - Probe: `var a: List[Int] = [1, 2]; var b = List[Int]();
+    b.append(a[0]); a.append(3); print(len(b), b[0], len(a))`.
+  - Probe: the same with `String` elements and `a.clear()`.
+  - Probe: a loop binding appended, `loop_binding_consuming_copy`'s
+    `b.append(element)` and `operator_operand_borrow`'s `out.append(x)`,
+    which install the same interior loan.
+  - Found while planning R3411 (2026-12-21).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

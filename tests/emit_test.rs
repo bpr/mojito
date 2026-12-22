@@ -2336,6 +2336,62 @@ fn emits_consuming_method_calls() {
     emits_as_lowered(include_str!("../assets/ok/lane_keyed_hash.mojo"), &["fnv"]);
 }
 
+/// A call's transfers of its arguments' loans: `filled` transfers into an
+/// argument, `pushed` into its receiver's interior domain, its second
+/// `push` adding no loan, so installing nothing.
+const CALL_TRANSFERS: &str = "\
+struct Bag[T: Copyable & Deinitable](Movable):
+    var items: List[Self.T]
+
+    def __init__(out self):
+        self.items = List[Self.T]()
+
+    def push(mut self, var value: Self.T):
+        self.items.append(value^)
+
+def fill[T: Copyable & Deinitable](mut b: Bag[T], var value: T):
+    b.push(value^)
+
+def filled() -> Int:
+    var xs = List[Int]()
+    var b = Bag[Span[Int, ImmOrigin(origin_of(xs))]]()
+    var p: Span[Int, ImmOrigin(origin_of(xs))] = Span(xs)
+    fill(b, p)
+    return 1
+
+def pushed() -> Int:
+    var xs = List[Int]()
+    var b = Bag[Span[Int, ImmOrigin(origin_of(xs))]]()
+    var p: Span[Int, ImmOrigin(origin_of(xs))] = Span(xs)
+    b.push(p)
+    b.push(p)
+    return 1
+
+def main():
+    print(filled(), pushed())
+";
+
+#[test]
+fn emits_call_transfers() {
+    emits_as_lowered(CALL_TRANSFERS, &["filled", "pushed"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/element_store_from_same_list.mojo"),
+        &["Shelf.add"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/immutable_origin_struct_argument_exclusivity.mojo"),
+        &["Bag.push"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/transferred_view_loan_stays_shared.mojo"),
+        &["from_read_parameter"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_served_loan_carrying_instance.mojo"),
+        &["Bag.push", "Cell.put", "fill"],
+    );
+}
+
 #[test]
 fn emits_materialized_and_rebound_receivers() {
     emits_as_lowered(

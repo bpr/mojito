@@ -2174,10 +2174,10 @@ struct Flatten<'a> {
     /// for it, which the call records before its operands are lowered
     /// ([`Flatten::bind_call_operands`]).
     operand_bindings: HashMap<usize, call_results::OperandBinding>,
-    /// Accumulated transferred loans per interior destination domain
-    /// (`(root, path)`), so repeated transfers into one domain merge while
-    /// sibling domains keep independent generations.
-    transfer_domain_loans: HashMap<(VarId, Vec<mojito_types::origin::OriginSeg>), Vec<MirLoan>>,
+    /// Accumulated transferred loans per interior destination domain, so
+    /// repeated transfers into one domain merge while sibling domains keep
+    /// independent generations.
+    transfer_domain_loans: mojito_ir::origin_loans::TransferDomains,
     /// The enclosing struct's binders, then the function's own: a bracket
     /// argument forwarding a type binder (`hash[Self.H](key)`) records the
     /// binder it names, and one built from value binders (`f[1 + n]()`) the

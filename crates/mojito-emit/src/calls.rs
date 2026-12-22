@@ -31,9 +31,11 @@
 //! [`crate::references`] holds; a reference result read as a value is
 //! read at its consumer's setup, after the setup's other reads
 //! ([`AwaitedSetup`]), and a place below one is retained or passed by
-//! address through its handle. A keyword argument, an omitted default, a
-//! variadic callee, a captured access, a raise conversion, and a call's
-//! loan transfers are refused by label.
+//! address through its handle. A call's transfers of its arguments' loans
+//! into a destination follow its `kgen.call`, before its error region
+//! ([`Emitter::call_op`]). A keyword argument, an omitted default, a
+//! variadic callee, a captured access, and a raise conversion are refused
+//! by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -66,7 +68,7 @@ use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_bindings::OperandBinding;
 use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
-use mojito_ir::origin_loans::borrowed_ref_arguments;
+use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
 use mojito_ir::{
     Const, MirPlace, StoredHandle, UseMode, mir_place_handle_ty, place_holds_reference,
@@ -79,6 +81,7 @@ use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_pass
 use crate::conversions::owned_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
+use crate::loans::TransferRoots;
 use crate::places::read_origin;
 
 /// The reads and forwards a call's setup holds until its last operand is
@@ -189,14 +192,17 @@ pub struct RaiseEdge {
 /// What a call of a declared function carries beside its operands
 /// ([`Emitter::function_call`]): its compile-time arguments, its
 /// parameter arguments, the instance a static call's spelled type names,
-/// the type its result is read as when not the node's, and whether its
-/// arguments may anchor the temporaries borrowing caller storage.
+/// the type its result is read as when not the node's, whether its
+/// arguments may anchor the temporaries borrowing caller storage, and
+/// whether it installs the loan transfers its check recorded, which a
+/// static method call's lowering does not.
 pub struct FunctionCall {
     pub arguments: Vec<TyArg>,
     pub param_args: Vec<PayloadParamArg>,
     pub receiver: Option<Ty>,
     pub result: Option<Ty>,
     pub anchors: bool,
+    pub transfers: bool,
 }
 
 impl Emitter<'_> {
@@ -319,7 +325,8 @@ impl Emitter<'_> {
                 param_args,
                 receiver: None,
                 result,
-                anchors: !constructs_own_type && borrowed_ref_arguments(&node.op).is_none(),
+                anchors: !constructs_own_type && anchors_call_arguments(node),
+                transfers: true,
             },
         )
     }
@@ -360,6 +367,11 @@ impl Emitter<'_> {
         let Some(ty) = call.result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
+        let roots = if call.transfers {
+            self.transfer_roots(expression, node, None, args)?
+        } else {
+            TransferRoots::default()
+        };
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         self.call_op(
@@ -367,7 +379,7 @@ impl Emitter<'_> {
             (callee, call.param_args, call.receiver),
             operands,
             (dest, ty),
-            edge.as_ref(),
+            (edge.as_ref(), call.transfers.then_some((node, &roots))),
         )
     }
 
@@ -396,14 +408,17 @@ impl Emitter<'_> {
     /// The `kgen.call` of `callee` over `operands`, its compile-time
     /// parameters `param_args`, the instance a static call's spelled type
     /// names `receiver` carried beside, defining `dest` typed `ty`, after
-    /// the flag of `edge` when it raises, then its error region.
+    /// the flag of `edge` when it raises, then, given `transfers`, the
+    /// loans its call node transfers into the destinations at its roots
+    /// ([`Emitter::install_call_transfers`]), then its error region, as the
+    /// lowering orders them.
     pub fn call_op(
         &mut self,
         ctx: &mut Context,
         (callee, param_args, receiver): (FuncSymbolAttr, Vec<PayloadParamArg>, Option<Ty>),
         operands: Vec<Value>,
         (dest, ty): ((u32, RegSpan), Ty),
-        edge: Option<&RaiseEdge>,
+        (edge, transfers): (Option<&RaiseEdge>, Option<(&CheckedExpr, &TransferRoots)>),
     ) -> Result<Value, EmitError> {
         let receiver = match receiver {
             Some(receiver) => OptionalType::Some(
@@ -431,6 +446,9 @@ impl Emitter<'_> {
         self.define(ctx, op, &results);
         let value = op.deref(ctx).get_result(results.len() - 1);
         self.value_tys.insert(value, ty);
+        if let Some((node, roots)) = transfers {
+            self.install_call_transfers(ctx, node, roots)?;
+        }
         if let Some(edge) = edge {
             let flag = op.deref(ctx).get_result(0);
             self.value_tys.insert(flag, Ty::bool());
@@ -442,8 +460,9 @@ impl Emitter<'_> {
     /// The `external_call` `node`, of `symbol`, which `expression`
     /// evaluates, as the lowering's `lower_external_call` builds it: its
     /// operands bound as a call's, the interior invalidations the call
-    /// makes, and the `pop.external_call`, its result typed as the node, or
-    /// a `None` constant after it when the node is `None`.
+    /// makes, and the `pop.external_call`, its result typed as the node,
+    /// then the loans the call transfers into its arguments, and a `None`
+    /// constant when the node is `None`.
     pub fn external_call(
         &mut self,
         ctx: &mut Context,
@@ -451,13 +470,7 @@ impl Emitter<'_> {
         node: &CheckedExpr,
         (symbol, args): (&str, &[CheckedNodeId]),
     ) -> Result<Value, EmitError> {
-        if !node.call_transfers.is_empty() {
-            return self.refuse("call.transfers");
-        }
-        let anchors = std::mem::replace(
-            &mut self.anchors_allowed,
-            borrowed_ref_arguments(&node.op).is_none(),
-        );
+        let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
         let operands = self.call_operands(ctx, expression, node, args);
         self.anchors_allowed = anchors;
         let operands = operands?;
@@ -473,6 +486,8 @@ impl Emitter<'_> {
             .map_err(|error| self.failed(&error))?
             .get_operation();
         self.define(ctx, op, dest.as_slice());
+        let roots = self.transfer_roots(expression, node, None, args)?;
+        self.install_call_transfers(ctx, node, &roots)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         if returns {
@@ -919,9 +934,8 @@ impl Emitter<'_> {
     }
 
     /// Refuse the call `node`, through `callee`, when another slice builds
-    /// it: its captured accesses, its raise
-    /// conversion, its loan transfers, a reference result, and a spread
-    /// argument.
+    /// it: its captured accesses, its raise conversion, a reference result,
+    /// and a spread argument.
     pub fn refuse_call_shapes(
         &self,
         node: &CheckedExpr,
@@ -937,9 +951,6 @@ impl Emitter<'_> {
         }
         if callee.is_some_and(|callee| callee.raise_conversion.is_some()) {
             return self.refuse("call.raise_conversion");
-        }
-        if !node.call_transfers.is_empty() {
-            return self.refuse("call.transfers");
         }
         if node
             .op

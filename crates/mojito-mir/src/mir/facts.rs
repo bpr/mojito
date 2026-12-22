@@ -526,15 +526,12 @@ impl<'a> Node<'a> {
             && (self.conversion().is_some() || self.constant_param_value() || !place)
     }
 
-    /// Whether a callable-value (indirect) or method call's argument list
-    /// may anchor loan-carrying temporaries — the same rule as a plain
-    /// function call (see `allow_argument_anchors`): a callee borrowing
-    /// through checker-selected `ref` arguments or recorded transfer effects
-    /// carries a temporary's loans through that channel already, so anchoring
-    /// there adds a conflicting duplicate borrow. (A plain call additionally
-    /// excludes constructions; a method or callable value is never one.)
+    /// Whether this call's argument list may anchor loan-carrying
+    /// temporaries ([`origin_loans::anchors_call_arguments`]). A plain call
+    /// additionally excludes constructions; a method or callable value is
+    /// never one.
     pub(super) fn call_anchors_arguments(self) -> bool {
-        self.checked.call_transfers.is_empty() && borrowed_ref_arguments(&self.checked.op).is_none()
+        origin_loans::anchors_call_arguments(self.checked)
     }
 
     /// `place`, the place of this `rebind[dest](e)` node's operand, followed by a

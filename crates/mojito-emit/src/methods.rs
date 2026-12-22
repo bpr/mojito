@@ -41,6 +41,7 @@ use mojito_ir::call_bindings::{
     receiver_by_address,
 };
 use mojito_ir::move_lattice::owns_droppable_storage;
+use mojito_ir::origin_loans::anchors_call_arguments;
 use mojito_ir::slots::VIEW_RECEIVER_SLOT;
 use mojito_ir::{MirPlace, StoredHandle, place_holds_reference, place_value_ty, stored_handle};
 use mojito_symbol::symbol::{
@@ -192,7 +193,7 @@ impl Emitter<'_> {
         }
         let lends_immutably = lends_receiver_immutably(declaration, receiver_writes(contract));
         let by_value = reads_receiver_by_value(Some(contract));
-        let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_arguments(node));
+        let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
         let mut setup = CallSetup::default();
         let built = if reflected {
             self.call_operands_into(ctx, (expression, node), args, &mut setup)
@@ -236,6 +237,7 @@ impl Emitter<'_> {
         let Some(ty) = node.ty.clone() else {
             return self.refuse("expr.untyped");
         };
+        let roots = self.transfer_roots(expression, node, Some(receiver), args)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let operands = std::iter::once(receiver_value).chain(operands).collect();
@@ -244,7 +246,7 @@ impl Emitter<'_> {
             (callee, Vec::new(), None),
             operands,
             (dest, ty),
-            edge.as_ref(),
+            (edge.as_ref(), Some((node, &roots))),
         )
     }
 
@@ -275,7 +277,8 @@ impl Emitter<'_> {
             param_args: Vec::new(),
             receiver: self.static_receiver(receiver),
             result: None,
-            anchors: anchors_arguments(node),
+            anchors: anchors_call_arguments(node),
+            transfers: false,
         };
         self.function_call(ctx, (expression, node), args, target, call)
     }
@@ -305,7 +308,8 @@ impl Emitter<'_> {
             param_args: Vec::new(),
             receiver: self.static_receiver(receiver),
             result: None,
-            anchors: anchors_arguments(node),
+            anchors: anchors_call_arguments(node),
+            transfers: false,
         };
         self.function_call(ctx, (expression, node), args, &contract.target, call)
     }
@@ -973,15 +977,6 @@ fn instantiated_args(node: &CheckedExpr) -> Vec<TyArg> {
         .callee()
         .and_then(|callee| callee.instantiated_args.clone())
         .unwrap_or_default()
-}
-
-/// Whether method call `node`'s arguments may anchor the temporaries
-/// borrowing caller storage, as the lowering's `call_anchors_arguments`
-/// decides: a call recording no loan transfers and borrowing through no
-/// checker-selected `ref` argument.
-fn anchors_arguments(node: &CheckedExpr) -> bool {
-    node.call_transfers.is_empty()
-        && mojito_ir::origin_loans::borrowed_ref_arguments(&node.op).is_none()
 }
 
 /// Whether the call bound by `contract` writes through its receiver, as

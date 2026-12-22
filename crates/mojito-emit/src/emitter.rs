@@ -48,6 +48,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirInstr, VarId};
 use mojito_ir::binders::{EnclosingBinders, value_and_type_binders};
 use mojito_ir::call_bindings::lends_parameter_immutably;
+use mojito_ir::origin_loans::TransferDomains;
 use mojito_ir::slots::BINDING_SLOT_TAG;
 use mojito_ir::{MirLoan, MirLoc, TryLabel};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
@@ -303,6 +304,9 @@ pub struct Emitter<'a> {
     pub aliases: HashMap<VarId, MirLoan>,
     /// The loans each slot's value holds, which a copy of it carries.
     pub aggregate_loans: HashMap<VarId, Vec<MirLoan>>,
+    /// The loans the body's calls transferred into each interior
+    /// destination domain, which a later transfer into it extends.
+    pub transfer_domain_loans: TransferDomains,
     /// The loans each conversion of a materialized temporary holds on the
     /// slot the temporary was stored in, by the conversion's node.
     pub conversion_view_loans: HashMap<CheckedNodeId, Vec<MirLoan>>,
@@ -952,6 +956,7 @@ impl Frame {
                 handle_binders,
                 aliases: HashMap::new(),
                 aggregate_loans: HashMap::new(),
+                transfer_domain_loans: HashMap::new(),
                 conversion_view_loans: HashMap::new(),
                 ref_bindings,
                 returns_reference,

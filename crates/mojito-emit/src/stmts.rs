@@ -43,7 +43,6 @@ use mojito_dialect::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp, try_label_name,
 };
-use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::lit::ownership::OwnershipUseOp;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
@@ -128,15 +127,8 @@ impl Emitter<'_> {
                 .and_then(|owner| self.owner_slots.get(&owner).copied())
                 .map(|slot| self.slot(slot))
                 .transpose()?;
-            let path = invalidation
-                .base
-                .path
-                .iter()
-                .map(|segment| PayloadSeg::import(ctx, segment))
-                .collect::<pliron::result::Result<Vec<_>>>()
-                .map_err(|error| self.failed(&error))?;
             let attr = InvalidateAttr {
-                path,
+                path: self.payload_path(ctx, &invalidation.base.path)?,
                 include_base_generation: invalidation.include_base_generation,
             };
             let marker = self.fresh(site, Some(root));
@@ -1162,12 +1154,14 @@ impl Emitter<'_> {
         let runtime_aliases = self.runtime_aliases.clone();
         let aliases = self.aliases.clone();
         let aggregate_loans = self.aggregate_loans.clone();
+        let transfer_domain_loans = self.transfer_domain_loans.clone();
         let anchors_allowed = std::mem::replace(&mut self.anchors_allowed, false);
         let built = self.in_region(ctx, region, |this, ctx| this.region(ctx, part));
         self.anchors_allowed = anchors_allowed;
         self.runtime_aliases = runtime_aliases;
         self.aliases = aliases;
         self.aggregate_loans = aggregate_loans;
+        self.transfer_domain_loans = transfer_domain_loans;
         built
     }
 

@@ -21,13 +21,15 @@ use pliron::value::Value;
 use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, ResultConvention};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::import::place_reference;
+use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::mojito::loan::{LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan};
 use mojito_dialect::mojito::slot::PlaceAttr;
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::slots::MATERIALIZED_SLOT;
-use mojito_ir::{MirLoan, MirPlace, Proj};
+use mojito_ir::{MirInteriorOrigin, MirLoan, MirPlace, Proj};
 use mojito_types::ct::MLIR_VALUE_FIELD;
+use mojito_types::origin::OriginSeg;
 use mojito_types::types::Ty;
 
 use crate::conversions::fresh_temporary;
@@ -176,7 +178,7 @@ impl Emitter<'_> {
 
     /// The `mojito.loans_establish` of `loans` on slot `reference`, each
     /// loan's place reached after its steps, its marker at `site` and
-    /// originating in the first loan's root.
+    /// originating in the first loan's root ([`Self::establish_loans_into`]).
     pub fn establish_loans(
         &mut self,
         ctx: &mut Context,
@@ -187,15 +189,31 @@ impl Emitter<'_> {
         let Some(first) = loans.first() else {
             return Ok(());
         };
-        let marker = self.fresh(site, Some(first.place.root));
-        let (mut places, mut steps, mut payloads) = (Vec::new(), Vec::new(), Vec::new());
+        let origin = first.place.root;
+        self.establish_loans_into(ctx, reference, loans, (site, origin), None)
+    }
+
+    /// The `mojito.loans_establish` of `loans` on slot `reference`, into
+    /// its interior domain `dest_interior` when given, as the import builds
+    /// it: each loan's place reached after its steps, each interior loan's
+    /// root slot and then the domain's root slot as its root operands, and
+    /// its marker at `site`, originating in slot `origin`.
+    pub fn establish_loans_into(
+        &mut self,
+        ctx: &mut Context,
+        reference: VarId,
+        loans: &[MirLoan],
+        (site, origin): (&SourceSpan, VarId),
+        dest_interior: Option<&MirInteriorOrigin>,
+    ) -> Result<(), EmitError> {
+        let marker = self.fresh(site, Some(origin));
+        let (mut places, mut roots, mut steps, mut payloads) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for loan in loans {
-            if loan.interior.is_some() {
-                return self.refuse("loan.interior");
-            }
             let (place, attr, place_steps) = self.place_operand(ctx, &loan.place)?;
             places.push(place);
             steps.extend(place_steps);
+            let interior = self.interior_operand(ctx, loan.interior.as_ref(), &mut roots)?;
             payloads.push(PayloadLoan {
                 mutable: loan.mutable,
                 shared: loan.shared,
@@ -203,18 +221,30 @@ impl Emitter<'_> {
                 root_ty: attr.root_ty,
                 ty: attr.ty,
                 through: attr.through,
-                interior: OptionalPath::Absent,
+                interior,
             });
         }
         let attr = LoansAttr {
             loans: payloads,
-            dest_interior: OptionalPath::Absent,
+            dest_interior: self.interior_operand(ctx, dest_interior, &mut roots)?,
         };
         let ty = import_type(ctx, &Ty::none()).map_err(|error| self.failed(&error))?;
         let reference = self.slot(reference)?;
-        let op = LoansEstablishOp::new(ctx, reference, places, Vec::new(), attr, ty);
+        let op = LoansEstablishOp::new(ctx, reference, places, roots, attr, ty);
         self.define_after_steps(ctx, steps, op.get_operation(), &[marker]);
         Ok(())
+    }
+
+    /// The payload segments of origin path `path`.
+    pub fn payload_path(
+        &self,
+        ctx: &Context,
+        path: &[OriginSeg],
+    ) -> Result<Vec<PayloadSeg>, EmitError> {
+        path.iter()
+            .map(|segment| PayloadSeg::import(ctx, segment))
+            .collect::<pliron::result::Result<Vec<_>>>()
+            .map_err(|error| self.failed(&error))
     }
 
     /// The place `expression` designates, the ops reaching a call's
@@ -384,5 +414,21 @@ impl Emitter<'_> {
             }
         }
         Ok(place)
+    }
+
+    /// The payload path of interior domain `interior` when given, its root
+    /// slot pushed onto `roots`.
+    fn interior_operand(
+        &self,
+        ctx: &Context,
+        interior: Option<&MirInteriorOrigin>,
+        roots: &mut Vec<Value>,
+    ) -> Result<OptionalPath, EmitError> {
+        let Some(interior) = interior else {
+            return Ok(OptionalPath::Absent);
+        };
+        roots.push(self.slot(interior.root)?);
+        self.payload_path(ctx, &interior.path)
+            .map(OptionalPath::Some)
     }
 }
