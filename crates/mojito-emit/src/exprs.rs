@@ -40,6 +40,7 @@ use mojito_checked::checked::{
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::FuncSymbolAttr;
+use mojito_dialect::kgen::comptime::RebindOp;
 use mojito_dialect::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, import_constant,
 };
@@ -427,6 +428,33 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
+    /// `rebind[dest](e)` read as a value, `value` the operand read at its
+    /// own type, `operand` when it records none, as the lowering's
+    /// `rebind_value` builds it: `value` when that type is `dest`, else
+    /// its `kgen.rebind` to `dest` at `location`.
+    pub fn rebound_value(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        (operand, dest): (&Ty, &Ty),
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let source = self
+            .value_tys
+            .entry(value)
+            .or_insert_with(|| operand.clone());
+        if source == dest {
+            return Ok(value);
+        }
+        let rebound = self.fresh(location, None);
+        let handle = import_type(ctx, dest).map_err(|error| self.failed(&error))?;
+        let op = RebindOp::new(ctx, value, handle).get_operation();
+        self.define(ctx, op, &[rebound]);
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, dest.clone());
+        Ok(value)
+    }
+
     /// `value` materialized at `target` at `location` when it is a literal
     /// that materializes there, as the lowering's `materialize_register`
     /// converts it; otherwise `value`.
@@ -706,7 +734,7 @@ impl<'a> Emitter<'a> {
                 }
                 _ => self.refuse("expr.IfExpr"),
             },
-            op => self.refuse(&format!("expr.{}", op_label(op))),
+            _ => self.refuse(&self.unbuilt_label("expr", node)),
         }
     }
 
@@ -871,6 +899,22 @@ impl<'a> Emitter<'a> {
                 .map_or(expression, |operand| self.handled(operand)),
             _ => expression,
         }
+    }
+
+    /// The label expression `node` is refused by under `prefix` when no
+    /// slice builds it: a call of a method at explicit parameters
+    /// (`recv.m[P](args)`, an `Invoke` of a member), `method.parameterized`;
+    /// any other, its op's label under `prefix`.
+    pub fn unbuilt_label(&self, prefix: &str, node: &CheckedExpr) -> String {
+        if let CheckedOp::Invoke { callee, .. } = &node.op
+            && self
+                .tables
+                .expression(self.tables.held(*callee))
+                .is_some_and(|callee| matches!(callee.op, CheckedOp::Member { .. }))
+        {
+            return "method.parameterized".to_string();
+        }
+        format!("{prefix}.{}", op_label(&node.op))
     }
 
     /// A member read `object.field`, node `node`, as the lowering's
@@ -1261,7 +1305,7 @@ impl<'a> Emitter<'a> {
     /// The value at `place` moved out by transfer node `node`, as the
     /// lowering's `place.move` takes it: a `lit.load.consume` of the place
     /// after its steps, typed as the place.
-    fn move_place(
+    pub fn move_place(
         &mut self,
         ctx: &mut Context,
         place: &MirPlace,

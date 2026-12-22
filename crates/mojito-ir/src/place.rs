@@ -102,6 +102,18 @@ impl MirPlace {
         self.ty = Some(ty);
     }
 
+    /// This place followed by a [`Proj::Rebind`] step to `dest`, unless it
+    /// is already at `dest`: the same storage, read and written at the
+    /// type a `rebind[dest](e)` names, as upstream's reference overload
+    /// rebinds the pointer it returns.
+    #[must_use]
+    pub fn rebound(mut self, dest: &Ty) -> Self {
+        if self.ty.as_ref() != Some(dest) {
+            self.project(Proj::Rebind, dest.clone());
+        }
+        self
+    }
+
     pub const fn is_typed(&self) -> bool {
         self.root_ty.is_some() && self.ty.is_some() && self.proj.len() == self.projection_tys.len()
     }

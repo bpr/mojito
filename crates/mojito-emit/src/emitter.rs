@@ -47,6 +47,7 @@ use mojito_dialect::mojito::{
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirInstr, VarId};
 use mojito_ir::binders::{EnclosingBinders, value_and_type_binders};
+use mojito_ir::call_bindings::lends_parameter_immutably;
 use mojito_ir::slots::BINDING_SLOT_TAG;
 use mojito_ir::{MirLoan, MirLoc, TryLabel};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
@@ -770,7 +771,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
         let mut convention_of = |slot: VarId, convention: Option<ArgConvention>, index: usize| {
             if ArgConvention::is_reference(convention) {
                 reference_params.insert(slot);
-            } else if matches!(convention, None | Some(ArgConvention::Imm)) {
+            } else if lends_parameter_immutably(convention) {
                 read_params.insert(slot);
             }
             if let Some(mutability) = handle_binder(index) {

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3418**.
+Next free ID: **R3420**.
 
 ## Ordered Work
 
@@ -1271,28 +1271,26 @@ check resolved, its operator dunders included, as the `kgen.call`
 and counts below are the R3282 census's, over 14,741 corpus bodies. The
 `waist` track's intro holds the stage's rules.
 
-- [ ] **R3410 Static, elided-receiver, and consuming method calls, and a
-  materialized or rebound receiver, are not emitted**
+- [ ] **R3418 Parameterized method calls are not emitted**
 
   The emitter (`crates/mojito-emit/src/methods.rs`) refuses a method
-  called on its type, one whose receiver the check elided, and one that
-  takes its receiver owned.
-  - Counterparts: `static_method_call`, `lower_elided_receiver_call`,
-    `lower_receiver_value`'s `copy_consuming_receiver`, `consumed_copy`,
-    and `consume_receiver`, and `lower_method_receiver`'s `^` arms.
-  - Also a receiver the check materialized (`MaterializeTemporary`),
-    one under a `rebind`, and a field of an expression temporary.
-  - Labels: `method.static` (92), `method.consuming` (57),
-    `receiver.materialized` (17), `receiver.rebind` (10),
-    `method.elided` (3), `receiver.temporary_field` (1).
-  - Probe: `E.s(True)` in `tests/emit_test.rs`'s `MEMBERS` `main`, and
-    `finish`'s `s^.done()` over a `deinit self` method.
-  - Probe: `always_inline_nodebug_destructor`'s `Holder.renew`,
-    `comptime_alias_ref_receiver`'s `f`, `conditional_type_converts_to_arm`'s
-    `take`, and `template_method_variadic_struct`'s `Bag.twice`.
+  called at explicit compile-time parameters, `recv.m[P](args)` or
+  `T.m[P](args)`: an `Invoke` whose callee is a member.
+  - Counterpart: `parameterized_method_call`
+    (`lower_expr/expr_call.rs`).
+  - Its static path is `static_method_call` with param args:
+    `Emitter::static_method_call` over `Emitter::function_call`, given
+    the `param_args`.
+  - Its instance path is `member_call` with `param_arg_regs`, and with
+    `instantiated_args` when the contract's `param_decls` is non-empty.
+  - Label: `method.parameterized` (145 bodies, about 16 of them static
+    and 2 an unresolved member).
+  - Probe: `refuses_what_it_does_not_build`'s `parameterized`
+    (`s.get[1]()`), `always_inline_nodebug_struct_calls`'s `generic`,
+    and `dtype_float_queries`'s `mantissa_of`.
   - Done when the probes' ops export to the lowering's text.
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3411 A call's transfer of its arguments' loans into a destination
   is not emitted**
@@ -1348,8 +1346,9 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     (`kgen.call_indirect`, or `__call__` on a callable bound),
     `address_bound_callee`, and `callable_receiver_place`. A lambda callee
     stays refused for R3284.
-  - Labels: `call.indirect` (135), `expr.Invoke` (128), `eval.Invoke`
-    (23).
+  - Labels: `call.indirect` (135), `expr.Invoke` (4), `eval.Invoke`
+    (2). A method called at explicit parameters is R3418's
+    `method.parameterized`.
   - Probe: `tests/emit_test.rs`'s `CALLABLES` `call_value`,
     `initializer_value`'s `run`, and `bound_call_storage_receiver_address`'s
     `twice`.
@@ -10878,6 +10877,24 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
+
+- [ ] **R3419 A reference to a `deinit` parameter's storage is typed
+  immutable, which upstream may type mutable**
+
+  Whether this differs from upstream is unverified: a `deinit` method
+  that passes its `self`, or a field of it, on to another consuming call
+  makes an immutable `!lit.ref` of that storage.
+  - Cause: the MIR lowering's `read_parameters` (`mir.rs`) excludes only
+    `var` parameters (`is_owned`, `mir/ir.rs`), and the emitter matches
+    it through `lends_parameter_immutably` (`mojito_ir::call_bindings`).
+  - Upstream treats a `deinit` argument as owned storage the body may
+    consume. If the pin passes a mutable reference, retype both, through
+    the one predicate.
+  - Probe: `trait_default_wrapper_conventions`'s `S.take`, and
+    `Ledger.close` in `explicit_destroy_consumed_field_droppable` and
+    `template_method_explicit_destroy_call`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3399 A `return` inside a `try` part traps when the function returns
   its named result by value**

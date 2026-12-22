@@ -179,7 +179,7 @@ impl Emitter<'_> {
         }
         self.call_op(
             ctx,
-            (callee, Vec::new()),
+            (callee, Vec::new(), None),
             vec![argument],
             (dest, conversion.ty.clone()),
             edge.as_ref(),
@@ -340,34 +340,12 @@ impl Emitter<'_> {
             })
     }
 
-    /// Whether `value`, which operand `expression` evaluated to, is a
-    /// temporary a hidden slot may own and destroy, as the lowering's
-    /// `materializable` decides: a value, not a reference to one, that is
-    /// a fresh temporary, a transfer, or a value the body defines fresh
-    /// ([`owned_temporary`]).
-    fn materializable(&self, ctx: &Context, expression: &HirExpr, value: Value) -> bool {
-        let Some(node) = self.tables.expression(self.handled(expression).node) else {
-            return false;
-        };
-        let addressed = self.value_tys.get(&value).is_some_and(|ty| {
-            matches!(ty.kind(), TyKind::Ref(_))
-                && !node
-                    .ty
-                    .as_ref()
-                    .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-        });
-        !addressed
-            && (fresh_temporary(node)
-                || matches!(node.op, CheckedOp::Transfer { .. })
-                || owned_temporary(ctx, value, self.value_tys.get(&value)))
-    }
-
     /// The slot of `temporary`, whose value `value` operand `inner`
     /// evaluated, as the lowering's `materialize_borrow_slot` binds it once
     /// per owner: its call-result slot when its producer returns it through
     /// memory, else a `$mat_r<N>` slot, carrying the loans the temporary
     /// holds, at `location`.
-    fn materialized_slot(
+    pub fn materialized_slot(
         &mut self,
         ctx: &mut Context,
         (inner, value): (&HirExpr, Value),
@@ -400,6 +378,28 @@ impl Emitter<'_> {
             self.aggregate_loans.insert(slot, loans);
         }
         Ok(slot)
+    }
+
+    /// Whether `value`, which operand `expression` evaluated to, is a
+    /// temporary a hidden slot may own and destroy, as the lowering's
+    /// `materializable` decides: a value, not a reference to one, that is
+    /// a fresh temporary, a transfer, or a value the body defines fresh
+    /// ([`owned_temporary`]).
+    fn materializable(&self, ctx: &Context, expression: &HirExpr, value: Value) -> bool {
+        let Some(node) = self.tables.expression(self.handled(expression).node) else {
+            return false;
+        };
+        let addressed = self.value_tys.get(&value).is_some_and(|ty| {
+            matches!(ty.kind(), TyKind::Ref(_))
+                && !node
+                    .ty
+                    .as_ref()
+                    .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+        });
+        !addressed
+            && (fresh_temporary(node)
+                || matches!(node.op, CheckedOp::Transfer { .. })
+                || owned_temporary(ctx, value, self.value_tys.get(&value)))
     }
 
     /// The result `value`, register `reg`, of conversion `conversion`,
@@ -533,7 +533,7 @@ impl Emitter<'_> {
         };
         let built = self.call_op(
             ctx,
-            (callee, Vec::new()),
+            (callee, Vec::new(), None),
             vec![argument],
             (dest, conversion.ty.clone()),
             edge.as_ref(),
@@ -615,7 +615,7 @@ impl Emitter<'_> {
         let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
         let built = self.call_op(
             ctx,
-            (callee, Vec::new()),
+            (callee, Vec::new(), None),
             vec![argument],
             (dest, conversion.ty.clone()),
             edge.as_ref(),
@@ -676,7 +676,13 @@ impl Emitter<'_> {
         )?;
         let dest = self.fresh(location, None);
         let ty: Ty = TyKind::Struct(SymbolRef::from(LangItem::String), Vec::new()).into();
-        self.call_op(ctx, (callee, Vec::new()), vec![value], (dest, ty), None)
+        self.call_op(
+            ctx,
+            (callee, Vec::new(), None),
+            vec![value],
+            (dest, ty),
+            None,
+        )
     }
 
     /// `value`, a `@__nonmaterializable` source, materialized to its
@@ -703,7 +709,7 @@ impl Emitter<'_> {
         let reg = dest.0;
         let built = self.call_op(
             ctx,
-            (callee, Vec::new()),
+            (callee, Vec::new(), None),
             vec![value],
             (dest, ty.clone()),
             None,

@@ -16,9 +16,16 @@
 //! as the place allows, and immutable for a `ref self` the call does not
 //! write through). A temporary receiver is held in its call-result slot
 //! when it returns through memory, and one carrying loans is anchored in
-//! a hidden `$view_recv_r<N>` slot holding them. A static, an
-//! elided-receiver, a consuming, a trait-bound, and an unresolved call,
-//! and a receiver no slice builds yet, are refused by label.
+//! a hidden `$view_recv_r<N>` slot holding them; a temporary the check
+//! materialized is held in its owner's slot, and a `rebind` over a
+//! receiver rebinds its place or its value. An owned `var` receiver is
+//! the owned operand an owned argument is, and a `deinit` one the
+//! storage the call consumes, its `DeinitMem` operand, or the value moved
+//! out of it when register-passable. A static method's call, on a type or
+//! through a value whose receiver the check elided, is the call of the
+//! declared function, the instance the spelled type names carried
+//! beside. A trait-bound and an unresolved call, and a receiver no slice
+//! builds yet, are refused by label.
 
 use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
@@ -30,25 +37,31 @@ use mojito_checked::checked::{
 };
 use mojito_hir::hir::HirExpr;
 use mojito_ir::call_bindings::{
-    lends_receiver_immutably, passes_receiver, reads_receiver_by_value, receiver_by_address,
+    OperandBinding, lends_receiver_immutably, passes_receiver, reads_receiver_by_value,
+    receiver_by_address,
 };
+use mojito_ir::move_lattice::owns_droppable_storage;
 use mojito_ir::slots::VIEW_RECEIVER_SLOT;
 use mojito_ir::{MirPlace, StoredHandle, place_holds_reference, place_value_ty, stored_handle};
-use mojito_symbol::symbol::is_trait_dispatch_symbol;
+use mojito_symbol::symbol::{
+    is_trait_dispatch_symbol, specialization_template, split_method_symbol,
+};
 use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyKind, builtin_copy_is_value_read};
+use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read};
 
-use crate::calls::{CallSetup, child};
+use crate::calls::{CallSetup, FunctionCall, child};
 use crate::emitter::{EmitError, Emitter};
 
 impl Emitter<'_> {
     /// Method call `node`, which `expression` evaluates, as the lowering's
     /// `method_call_expr` builds it: a built-in copyable value's `copy()`
     /// is its receiver's value; any other is the call of the method the
-    /// check resolved on its receiver ([`Self::member_call`]). An
-    /// initializer witness's construction, an integer literal's
-    /// `__mlir_index__`, a static method's call, an elided receiver's, and
-    /// a keyword argument are refused.
+    /// check resolved on its receiver ([`Self::member_call`]), a static
+    /// method's on a type ([`Self::static_method_call`]) or through a
+    /// value whose receiver the check elided
+    /// ([`Self::elided_receiver_call`]). An initializer witness's
+    /// construction, an integer literal's `__mlir_index__`, and a keyword
+    /// argument are refused.
     pub fn method_call(
         &mut self,
         ctx: &mut Context,
@@ -92,18 +105,22 @@ impl Emitter<'_> {
                 return self.refuse("method.builtin_copy");
             }
         }
-        if self.type_receiver(receiver) {
-            return self.refuse("method.static");
-        }
-        if node
-            .op
-            .selected_call()
-            .is_some_and(|contract| contract.receiver_elided)
-        {
-            return self.refuse("method.elided");
-        }
         if !kwargs.is_empty() {
             return self.refuse("call.keywords");
+        }
+        if let Some(type_name) = self.type_receiver(receiver) {
+            let target = node
+                .op
+                .callable_target()
+                .map_or_else(|| format!("{type_name}.{method}"), str::to_string);
+            return self.static_method_call(ctx, (expression, node), receiver, args, &target);
+        }
+        if let Some(contract) = node
+            .op
+            .selected_call()
+            .filter(|contract| contract.receiver_elided)
+        {
+            return self.elided_receiver_call(ctx, (expression, node), (receiver, contract), args);
         }
         self.member_call(ctx, (expression, node), receiver, args, false)
     }
@@ -175,11 +192,7 @@ impl Emitter<'_> {
         }
         let lends_immutably = lends_receiver_immutably(declaration, receiver_writes(contract));
         let by_value = reads_receiver_by_value(Some(contract));
-        let anchors = std::mem::replace(
-            &mut self.anchors_allowed,
-            node.call_transfers.is_empty()
-                && mojito_ir::origin_loans::borrowed_ref_arguments(&node.op).is_none(),
-        );
+        let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_arguments(node));
         let mut setup = CallSetup::default();
         let built = if reflected {
             self.call_operands_into(ctx, (expression, node), args, &mut setup)
@@ -211,10 +224,7 @@ impl Emitter<'_> {
         let arguments = if contract.param_decls.is_empty() {
             Vec::new()
         } else {
-            node.op
-                .callee()
-                .and_then(|callee| callee.instantiated_args.clone())
-                .unwrap_or_default()
+            instantiated_args(node)
         };
         let callee = self.callee_symbol(ctx, &target, &arguments)?;
         let location = node.location();
@@ -231,11 +241,81 @@ impl Emitter<'_> {
         let operands = std::iter::once(receiver_value).chain(operands).collect();
         self.call_op(
             ctx,
-            (callee, Vec::new()),
+            (callee, Vec::new(), None),
             operands,
             (dest, ty),
             edge.as_ref(),
         )
+    }
+
+    /// The call `node`, which `expression` evaluates, of static method
+    /// `target` on the type `receiver` names, over `args`, as the
+    /// lowering's `static_method_call` builds it: a call of the declared
+    /// function, the instance the spelled type names carried beside, at
+    /// the callee's compile-time arguments when its template serves it,
+    /// else at none, a per-call clone having baked them.
+    fn static_method_call(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        receiver: &HirExpr,
+        args: &[CheckedNodeId],
+        target: &str,
+    ) -> Result<Value, EmitError> {
+        self.refuse_call_shapes(node, node.op.callee())?;
+        let served = split_method_symbol(target)
+            .is_some_and(|(_, method)| specialization_template(method).is_none());
+        let arguments = if served {
+            instantiated_args(node)
+        } else {
+            Vec::new()
+        };
+        let call = FunctionCall {
+            arguments,
+            param_args: Vec::new(),
+            receiver: self.static_receiver(receiver),
+            result: None,
+            anchors: anchors_arguments(node),
+        };
+        self.function_call(ctx, (expression, node), args, target, call)
+    }
+
+    /// The call `node`, which `expression` evaluates, of a static method
+    /// reached through the value `receiver`, its receiver elided by
+    /// `contract`, over `args`, as the lowering's
+    /// `lower_elided_receiver_call` builds it: the receiver evaluated for
+    /// its effect alone, then the call of the static method, the instance
+    /// the receiver's type names carried beside, at the callee's
+    /// compile-time arguments when it declares parameters of its own.
+    fn elided_receiver_call(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        (receiver, contract): (&HirExpr, &CheckedCallContract),
+        args: &[CheckedNodeId],
+    ) -> Result<Value, EmitError> {
+        self.refuse_call_shapes(node, node.op.callee())?;
+        self.receiver(ctx, contract, receiver, false)?;
+        let call = FunctionCall {
+            arguments: if contract.param_decls.is_empty() {
+                Vec::new()
+            } else {
+                instantiated_args(node)
+            },
+            param_args: Vec::new(),
+            receiver: self.static_receiver(receiver),
+            result: None,
+            anchors: anchors_arguments(node),
+        };
+        self.function_call(ctx, (expression, node), args, &contract.target, call)
+    }
+
+    /// The instance a static call's spelled receiver `receiver` names, as
+    /// the lowering's `static_receiver` reads it.
+    fn static_receiver(&self, receiver: &HirExpr) -> Option<Ty> {
+        self.tables
+            .expression(self.handled(receiver).node)
+            .and_then(CheckedExpr::static_receiver)
     }
 
     /// The method `node`, bound by `contract`, calls on `receiver`, as
@@ -284,17 +364,19 @@ impl Emitter<'_> {
         }
         match self.declarations.function(target) {
             Some(declaration) if passes_receiver(declaration) => Ok(target.to_string()),
-            Some(_) => self.refuse("method.static"),
+            Some(_) => self.refuse("method.receiverless"),
             None => self.refuse("call.undeclared"),
         }
     }
 
     /// The receiver `receiver` of call `node`, bound by `contract`, as the
     /// lowering's `lower_setup_receiver` and `lower_open_setup_receiver`
-    /// lower it ([`Self::receiver`]): read at `setup`, before the
-    /// arguments' reads, when the method reads it `by_value` and it is a
-    /// place no reference reaches; its forward out of a call-result slot
-    /// when it ends in one; any other where written.
+    /// lower it ([`Self::receiver`]): an owned `var` one as the owned call
+    /// operand an owned argument is, as `lower_method_receiver` takes it;
+    /// read at `setup`, before the arguments' reads, when the method reads
+    /// it `by_value` and it is a place no reference reaches; its forward
+    /// out of a call-result slot when it ends in one; any other where
+    /// written.
     fn setup_receiver(
         &mut self,
         ctx: &mut Context,
@@ -302,6 +384,9 @@ impl Emitter<'_> {
         receiver: &HirExpr,
         (setup, by_value, lends_immutably): (&mut CallSetup, bool, bool),
     ) -> Result<Value, EmitError> {
+        if contract.receiver_convention == Some(ArgConvention::Var) {
+            return self.call_operand(ctx, setup, receiver, Some(OperandBinding::Owned));
+        }
         let tail = self.block().deref(ctx).get_tail();
         let value = self.receiver(ctx, contract, receiver, lends_immutably)?;
         if by_value {
@@ -321,8 +406,13 @@ impl Emitter<'_> {
     /// `$view_recv_r<N>` slot, else held in its call-result slot when it
     /// returns through memory, then read there, or passed by its
     /// reference; a register temporary taken by address materialized in a
-    /// hidden `$mat_r<N>` slot. A consuming receiver, a copied one, and a
-    /// receiver no slice builds yet are refused.
+    /// hidden `$mat_r<N>` slot; a temporary the check materialized, its
+    /// owner's slot; a field of an expression temporary, its value; a
+    /// `rebind`'s receiver ([`Self::rebound_receiver`]); a `^` lending its
+    /// place to a reading method, its operand's; a `deinit` receiver,
+    /// what the call consumes ([`Self::consuming_receiver`]). A copy under
+    /// a convention that does not consume, and a receiver no slice builds
+    /// yet, are refused.
     fn receiver(
         &mut self,
         ctx: &mut Context,
@@ -330,15 +420,14 @@ impl Emitter<'_> {
         receiver: &HirExpr,
         lends_immutably: bool,
     ) -> Result<Value, EmitError> {
-        if matches!(
-            contract.receiver_convention,
-            Some(ArgConvention::Var | ArgConvention::Deinit)
-        ) {
-            return self.refuse("method.consuming");
+        match contract.receiver_convention {
+            Some(ArgConvention::Deinit) => return self.consuming_receiver(ctx, receiver),
+            Some(ArgConvention::Var) => return self.refuse("method.consuming"),
+            _ => {}
         }
         let (core, uses) = self.receiver_core(receiver)?;
         if uses.copy {
-            return self.refuse("method.consuming");
+            return self.refuse("receiver.copy");
         }
         let Some(core_node) = self.tables.expression(core.node) else {
             return self.refuse("expr.unchecked");
@@ -348,6 +437,9 @@ impl Emitter<'_> {
             lend_immutably: lends_immutably,
         });
         let location = core_node.location();
+        if let Some(rebind) = uses.rebind {
+            return self.rebound_receiver(ctx, (core, core_node), rebind, wanted);
+        }
         if matches!(
             core_node.op,
             CheckedOp::ParamConstant { .. }
@@ -365,20 +457,41 @@ impl Emitter<'_> {
                     return self.refuse("receiver.reference");
                 }
                 if self.rooted_at_temporary(core) {
-                    return self.refuse("receiver.temporary_field");
+                    let value = self.value(ctx, core)?;
+                    return self.addressed_value(ctx, core, value, wanted);
                 }
                 let place = self.place(core)?;
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Implicit {
-                op: ImplicitOp::MaterializeTemporary(_),
+                op: ImplicitOp::MaterializeTemporary(temporary),
                 ..
-            } => self.refuse("receiver.materialized"),
+            } => {
+                let inner = self.handled(core);
+                let value = self.value(ctx, inner)?;
+                let slot = self.materialized_slot(ctx, (inner, value), *temporary, &location)?;
+                if self
+                    .value_tys
+                    .get(&value)
+                    .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+                {
+                    return Ok(value);
+                }
+                let Some(ty) = self.slot_tys.get(&slot).cloned() else {
+                    return self.refuse("slot.untyped");
+                };
+                let place = MirPlace::root(slot, Some(ty));
+                self.place_receiver(ctx, &place, (&location, core_node), wanted)
+            }
             CheckedOp::Implicit {
                 op: ImplicitOp::ReadReference { .. },
                 ..
             } => self.refuse("receiver.reference"),
-            CheckedOp::Transfer { .. } => self.refuse("method.consuming"),
+            CheckedOp::Transfer { .. } if uses.in_place => match core.children.first() {
+                Some(operand) => self.receiver(ctx, contract, operand, lends_immutably),
+                None => self.refuse("expr.unchecked"),
+            },
+            CheckedOp::Transfer { .. } => self.refuse("receiver.transfer"),
             _ => self.temporary_receiver(ctx, (core, core_node), (receiver, true), wanted),
         }
     }
@@ -492,6 +605,57 @@ impl Emitter<'_> {
         }
     }
 
+    /// The receiver `core`, node `core_node`, under `rebind[dest]` node
+    /// `rebind`, passes, as the lowering's `lower_call_receiver` builds it
+    /// through `Node::rebound_place` and `rebind_value`: a name's or
+    /// field's place followed by a rebind step to `dest`; a call's result,
+    /// typed as the rebind's operand, rebound to `dest`, then held in its
+    /// call-result slot when it returns through memory. The method takes
+    /// either by address when `wanted`. Any other rebound receiver is
+    /// refused.
+    fn rebound_receiver(
+        &mut self,
+        ctx: &mut Context,
+        (core, core_node): (&HirExpr, &CheckedExpr),
+        rebind: CheckedNodeId,
+        wanted: Option<Address>,
+    ) -> Result<Value, EmitError> {
+        let Some(rebind) = self.tables.expression(rebind) else {
+            return self.refuse("expr.unchecked");
+        };
+        let CheckedOp::Implicit {
+            op: ImplicitOp::Rebind { dest, operand },
+            ..
+        } = &rebind.op
+        else {
+            return self.refuse("receiver.rebind");
+        };
+        let location = core_node.location();
+        match &core_node.op {
+            CheckedOp::Identifier(..) | CheckedOp::Member { .. } => {
+                if self.reaches_reference_result(core) || self.rooted_at_temporary(core) {
+                    return self.refuse("receiver.rebind");
+                }
+                let place = self.place(core)?.rebound(dest);
+                self.place_receiver(ctx, &place, (&location, core_node), wanted)
+            }
+            CheckedOp::Call { name, .. } => {
+                let value =
+                    self.call_returning(ctx, core, core_node, (name, Some(operand.clone())))?;
+                let value = self.rebound_value(ctx, value, (operand, dest), &rebind.location())?;
+                match self.result_storage(ctx, core, value)? {
+                    Some(slot) => {
+                        let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
+                        let place = MirPlace::root(slot, Some(ty));
+                        self.place_receiver(ctx, &place, (&location, core_node), wanted)
+                    }
+                    None => self.addressed_value(ctx, core, value, wanted),
+                }
+            }
+            _ => self.refuse("receiver.rebind"),
+        }
+    }
+
     /// `value`, the value of receiver `expression`, passed by address when
     /// `wanted`: the lowering's `materialize_operand` of a temporary no
     /// storage holds, in a hidden `$mat_r<N>` slot passed as its reference.
@@ -523,10 +687,143 @@ impl Emitter<'_> {
         }
     }
 
+    /// The receiver `receiver` a `deinit` method consumes, as the
+    /// lowering's `lower_receiver_value` passes it under `deinit`
+    /// (`consume_receiver`, `copy_consuming_receiver`, `consumed_copy`),
+    /// as upstream's call takes a `DeinitMem` operand: a copy the check
+    /// made, its value, held in a call-result slot passed as its mutable
+    /// reference when it is a memory-only struct owning droppable storage;
+    /// a name or field, its place's mutable reference when its type is
+    /// memory-only, else its value moved out of that place; a temporary,
+    /// its value, held as a memory-only temporary receiver is.
+    fn consuming_receiver(
+        &mut self,
+        ctx: &mut Context,
+        receiver: &HirExpr,
+    ) -> Result<Value, EmitError> {
+        let mut expression = receiver;
+        let mut by_value = false;
+        loop {
+            let Some(node) = self.tables.expression(expression.node) else {
+                return self.refuse("expr.unchecked");
+            };
+            match &node.op {
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Consume { by_address },
+                    ..
+                } => by_value |= !*by_address,
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Copy,
+                    ..
+                } => return self.consumed_copy(ctx, expression, by_value),
+                CheckedOp::Transfer { .. } => {}
+                _ => break,
+            }
+            let Some(operand) = expression.children.first() else {
+                return self.refuse("expr.unchecked");
+            };
+            expression = operand;
+        }
+        let Some(core_node) = self.tables.expression(expression.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = core_node.location();
+        if !matches!(
+            core_node.op,
+            CheckedOp::Identifier(..) | CheckedOp::Member { .. }
+        ) {
+            if by_value {
+                return self.value(ctx, expression);
+            }
+            return self.temporary_receiver(
+                ctx,
+                (expression, core_node),
+                (receiver, true),
+                Some(Address::MUTABLE),
+            );
+        }
+        if self.reaches_reference_result(expression) {
+            return self.refuse("receiver.reference");
+        }
+        if self.rooted_at_temporary(expression) {
+            return self.refuse("receiver.consumed_temporary_field");
+        }
+        let place = self.place(expression)?;
+        if !by_value {
+            return self.place_receiver(
+                ctx,
+                &place,
+                (&location, core_node),
+                Some(Address::MUTABLE),
+            );
+        }
+        if place.proj.is_empty() && place.through.is_none() {
+            return self.slot_forward(ctx, place.root, &location);
+        }
+        self.move_place(ctx, &place, core_node)
+    }
+
+    /// The copy `copy` the check made of a `deinit` receiver, as the
+    /// lowering's `copy_consuming_receiver` and `consumed_copy` pass it:
+    /// a field's read then copied, any other copy's value; held in a
+    /// call-result slot passed as its mutable reference when it is a
+    /// memory-only (not `by_value`) struct owning droppable storage, else
+    /// passed as the value.
+    fn consumed_copy(
+        &mut self,
+        ctx: &mut Context,
+        copy: &HirExpr,
+        by_value: bool,
+    ) -> Result<Value, EmitError> {
+        let Some(copy_node) = self.tables.expression(copy.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = copy_node.location();
+        let field = copy.children.first().filter(|source| {
+            self.tables
+                .expression(source.node)
+                .is_some_and(|source| matches!(source.op, CheckedOp::Member { .. }))
+                && !self.rooted_at_temporary(source)
+        });
+        let value = match field {
+            Some(source) => {
+                let place = self.place(source)?;
+                let Some(ty) = place_value_ty(&place, self.ref_bindings.contains(&place.root))
+                    .cloned()
+                    .or_else(|| copy_node.ty.clone())
+                else {
+                    return self.refuse("expr.untyped");
+                };
+                let loaded = self.load_place(ctx, &place, &ty, (&location, place.root))?;
+                self.value_tys.insert(loaded, ty.clone());
+                self.copy_read(ctx, loaded, &ty, (&location, None))?
+            }
+            None => self.value(ctx, copy)?,
+        };
+        let Some(ty) = self
+            .value_tys
+            .get(&value)
+            .cloned()
+            .or_else(|| copy_node.ty.clone())
+        else {
+            return self.refuse("expr.untyped");
+        };
+        if by_value || !ty.kind().is_non_simd_struct() || !owns_droppable_storage(&ty) {
+            return Ok(value);
+        }
+        let Some(reg) = self.value_regs.get(&value).copied() else {
+            return self.refuse("expr.unnumbered");
+        };
+        let slot = self.call_result_slot(ctx, value, (reg, &ty))?;
+        let place = MirPlace::root(slot, Some(ty));
+        self.place_receiver(ctx, &place, (&location, copy_node), Some(Address::MUTABLE))
+    }
+
     /// The node receiver `receiver` computes under the uses over it, and
-    /// those uses: whether the check copies it, and whether it reads it by
-    /// value. A borrow, a load with no copy, a consume, an assertion, and
-    /// a `rebind` over it are refused.
+    /// those uses: whether the check copies it, whether it reads it by
+    /// value or lends a `^` in place, and the `rebind` over it. A borrow,
+    /// a load with no copy, a consume, and an assertion over it are
+    /// refused.
     fn receiver_core<'e>(
         &self,
         receiver: &'e HirExpr,
@@ -543,15 +840,19 @@ impl Emitter<'_> {
             };
             match op {
                 ImplicitOp::Copy => uses.copy = true,
-                ImplicitOp::Read { by_address, .. } => {
+                ImplicitOp::Read {
+                    by_address,
+                    in_place,
+                } => {
                     read = read.or(Some(!*by_address));
+                    uses.in_place |= *in_place;
                 }
                 ImplicitOp::Retain => {}
                 ImplicitOp::Borrow { .. } => return self.refuse("receiver.borrow"),
                 ImplicitOp::LoadNoCopy => return self.refuse("receiver.load_no_copy"),
-                ImplicitOp::Consume { .. } => return self.refuse("method.consuming"),
+                ImplicitOp::Consume { .. } => return self.refuse("receiver.consume"),
                 ImplicitOp::ParamAssert { .. } => return self.refuse("receiver.assert"),
-                ImplicitOp::Rebind { .. } => return self.refuse("receiver.rebind"),
+                ImplicitOp::Rebind { .. } => uses.rebind = uses.rebind.or(Some(node.id)),
                 _ => break,
             }
             let Some(operand) = expression.children.first() else {
@@ -563,35 +864,42 @@ impl Emitter<'_> {
         Ok((expression, uses))
     }
 
-    /// Whether `receiver`, under the uses over it, is a type rather than a
-    /// value, as the lowering's `type_receiver_name` decides: a bracket
-    /// over a type, `type_of(operand)`, or a name the check bound to
-    /// nothing that is no binder of the enclosing declaration.
-    fn type_receiver(&self, receiver: &HirExpr) -> bool {
+    /// The struct `receiver`, under the uses over it, names when it is a
+    /// type rather than a value, as the lowering's `type_receiver_name`
+    /// names it: a bracket's base type name, `type_of(operand)`'s instance,
+    /// or a name the check bound to nothing that is no binder of the
+    /// enclosing declaration.
+    fn type_receiver(&self, receiver: &HirExpr) -> Option<String> {
         let receiver = self.handled(receiver);
-        let Some(node) = self.tables.expression(receiver.node) else {
-            return false;
-        };
+        let node = self.tables.expression(receiver.node)?;
         match &node.op {
             CheckedOp::Call { name, .. } if name == "type_of" => node
                 .ty
                 .as_ref()
                 .and_then(mojito_types::types::nominal_parts)
-                .is_some(),
-            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => receiver
-                .children
-                .first()
-                .is_some_and(|base| self.type_receiver(base)),
-            CheckedOp::Identifier(name, _) => {
-                node.binding.is_none()
-                    && !self
-                        .binders
-                        .values
-                        .iter()
-                        .any(|(binder, _)| binder.name.as_ref() == name.as_str())
+                .map(|(name, _)| name.to_string()),
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
+                let base = self.handled(receiver.children.first()?);
+                self.type_name(self.tables.expression(base.node)?)
             }
-            _ => false,
+            _ => self.type_name(node),
         }
+    }
+
+    /// The type name node `node` reads, as the lowering's `type_name`
+    /// reads it: a name the check bound to nothing that is no binder of
+    /// the enclosing declaration.
+    fn type_name(&self, node: &CheckedExpr) -> Option<String> {
+        let CheckedOp::Identifier(name, _) = &node.op else {
+            return None;
+        };
+        (node.binding.is_none()
+            && !self
+                .binders
+                .values
+                .iter()
+                .any(|(binder, _)| binder.name.as_ref() == name.as_str()))
+        .then(|| name.clone())
     }
 
     /// Whether name node `node` reads a compile-time binding's value, a
@@ -626,6 +934,14 @@ struct Address {
     lend_immutably: bool,
 }
 
+impl Address {
+    /// A consumed receiver's address: as mutable as its place allows.
+    const MUTABLE: Self = Self {
+        mutability: Mutability::Mutable,
+        lend_immutably: false,
+    };
+}
+
 /// `handle`, a reference to a receiver, typed immutable when the call
 /// lends it immutably and it is mutable.
 fn lent(handle: Ty, lend_immutably: bool) -> Ty {
@@ -640,11 +956,32 @@ fn lent(handle: Ty, lend_immutably: bool) -> Ty {
 }
 
 /// The uses over a method call's receiver: whether the check copies it,
-/// and whether it reads it by value, its type proven register-passable.
+/// whether it reads it by value, its type proven register-passable,
+/// whether a `^` under it lends its place to a reading method, and the
+/// `rebind` over it.
 #[derive(Clone, Copy, Default)]
 struct ReceiverUses {
     copy: bool,
     by_value: bool,
+    in_place: bool,
+    rebind: Option<CheckedNodeId>,
+}
+
+/// The compile-time arguments the check solved for call `node`'s callee.
+fn instantiated_args(node: &CheckedExpr) -> Vec<TyArg> {
+    node.op
+        .callee()
+        .and_then(|callee| callee.instantiated_args.clone())
+        .unwrap_or_default()
+}
+
+/// Whether method call `node`'s arguments may anchor the temporaries
+/// borrowing caller storage, as the lowering's `call_anchors_arguments`
+/// decides: a call recording no loan transfers and borrowing through no
+/// checker-selected `ref` argument.
+fn anchors_arguments(node: &CheckedExpr) -> bool {
+    node.call_transfers.is_empty()
+        && mojito_ir::origin_loans::borrowed_ref_arguments(&node.op).is_none()
 }
 
 /// Whether the call bound by `contract` writes through its receiver, as

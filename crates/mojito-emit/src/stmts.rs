@@ -60,7 +60,7 @@ use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::{Ty, TyKind, trivially_register_passable_leaf};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
-use crate::exprs::{Uses, op_label};
+use crate::exprs::Uses;
 use crate::operators::contracted;
 
 impl Emitter<'_> {
@@ -932,7 +932,7 @@ impl Emitter<'_> {
                     }
             )
         {
-            return self.refuse(&format!("eval.{}", op_label(&node.op)));
+            return self.refuse(&self.unbuilt_label("eval", node));
         }
         if node
             .op

@@ -19,15 +19,6 @@ use mojito_types::types::TyKind;
 /// evaluated from.
 pub(super) type SubscriptOperand = (SourceSpan, MirSubscriptArg);
 
-/// `place` followed by a [`Proj::Rebind`] step to `dest`, unless it is
-/// already at `dest` ([`Node::rebound_place`]).
-pub(super) fn rebound(mut place: MirPlace, dest: &Ty) -> MirPlace {
-    if place.ty.as_ref() != Some(dest) {
-        place.project(Proj::Rebind, dest.clone());
-    }
-    place
-}
-
 impl<'a> Node<'a> {
     /// Whether this is a name node.
     pub(super) const fn is_name(self) -> bool {
@@ -552,7 +543,7 @@ impl<'a> Node<'a> {
     /// the pointer it returns. A later projection addresses `dest`.
     pub(super) fn rebound_place(self, place: MirPlace) -> MirPlace {
         match self.rebind() {
-            Some((dest, _)) => rebound(place, dest),
+            Some((dest, _)) => place.rebound(dest),
             None => place,
         }
     }

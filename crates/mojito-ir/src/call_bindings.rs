@@ -147,6 +147,18 @@ pub fn lends_receiver_immutably(declaration: &FunctionDeclaration, receiver_writ
     !receiver_writes && declaration.receiver_convention == Some(ArgConvention::Ref)
 }
 
+/// Whether a parameter declared with `convention` is lent to its body
+/// immutably: neither a written-back reference (`mut`/`ref`) nor an owned
+/// `var` one, so a `read`, an unspelled, and a `deinit` parameter.
+///
+/// A reference to such a parameter's storage is immutable, the rule the
+/// MIR lowering's `read_parameters` implements from its parameters'
+/// reference and owned flags, and the emitter's from their conventions.
+#[must_use]
+pub const fn lends_parameter_immutably(convention: Option<ArgConvention>) -> bool {
+    !ArgConvention::is_reference(convention) && !matches!(convention, Some(ArgConvention::Var))
+}
+
 /// Whether a `call` of `declaration` passes its receiver as operand 0.
 ///
 /// A `call` of a function that declares a receiver, other than an

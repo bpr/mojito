@@ -186,6 +186,19 @@ pub struct RaiseEdge {
     ty: Ty,
 }
 
+/// What a call of a declared function carries beside its operands
+/// ([`Emitter::function_call`]): its compile-time arguments, its
+/// parameter arguments, the instance a static call's spelled type names,
+/// the type its result is read as when not the node's, and whether its
+/// arguments may anchor the temporaries borrowing caller storage.
+pub struct FunctionCall {
+    pub arguments: Vec<TyArg>,
+    pub param_args: Vec<PayloadParamArg>,
+    pub receiver: Option<Ty>,
+    pub result: Option<Ty>,
+    pub anchors: bool,
+}
+
 impl Emitter<'_> {
     /// The direct call `node`, which `expression` evaluates, of `name`, as
     /// the lowering's `call_expr` and `direct_call` build it: a scalar's
@@ -279,31 +292,11 @@ impl Emitter<'_> {
             }
             None => name.to_string(),
         };
-        let Some(declaration) = self.declarations.function(&target) else {
-            return self.refuse("call.undeclared");
-        };
-        if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
-            return self.refuse("call.variadic");
-        }
-        if args.len() < declaration.param_names.len() {
-            return self.refuse("call.omitted");
-        }
         let constructs_own_type = node
             .ty
             .as_ref()
             .and_then(|ty| ty.kind().as_non_simd_struct())
             .is_some_and(|(constructed, _)| constructed == name);
-        let anchors = std::mem::replace(
-            &mut self.anchors_allowed,
-            !constructs_own_type && borrowed_ref_arguments(&node.op).is_none(),
-        );
-        let operands = self.call_operands(ctx, expression, node, args);
-        self.anchors_allowed = anchors;
-        let operands = operands?;
-        let arguments = callee
-            .and_then(|callee| callee.instantiated_args.clone())
-            .unwrap_or_default();
-        let callee_attr = self.callee_symbol(ctx, &target, &arguments)?;
         let param_args = param_args
             .iter()
             .flat_map(|parameter| {
@@ -314,18 +307,64 @@ impl Emitter<'_> {
                 })
             })
             .collect();
+        self.function_call(
+            ctx,
+            (expression, node),
+            args,
+            &target,
+            FunctionCall {
+                arguments: callee
+                    .and_then(|callee| callee.instantiated_args.clone())
+                    .unwrap_or_default(),
+                param_args,
+                receiver: None,
+                result,
+                anchors: !constructs_own_type && borrowed_ref_arguments(&node.op).is_none(),
+            },
+        )
+    }
+
+    /// The call `node`, which `expression` evaluates, of declared function
+    /// `target` over the positional `args`, as the lowering's `direct_call`
+    /// and `static_method_call` build it: its operands, their arguments
+    /// anchored when `call` allows it, the interior invalidations the call
+    /// makes, its `kgen.call` at `call`'s compile-time arguments, parameter
+    /// arguments, and static receiver, and, when it raises, its error
+    /// region. A variadic callee and an omitted default are refused.
+    pub fn function_call(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        args: &[CheckedNodeId],
+        target: &str,
+        call: FunctionCall,
+    ) -> Result<Value, EmitError> {
+        let Some(declaration) = self.declarations.function(target) else {
+            return self.refuse("call.undeclared");
+        };
+        if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
+            return self.refuse("call.variadic");
+        }
+        if args.len() < declaration.param_names.len() {
+            return self.refuse("call.omitted");
+        }
+        let anchors = std::mem::replace(&mut self.anchors_allowed, call.anchors);
+        let operands = self.call_operands(ctx, expression, node, args);
+        self.anchors_allowed = anchors;
+        let operands = operands?;
+        let callee = self.callee_symbol(ctx, target, &call.arguments)?;
         let location = node.location();
         let dest = self.fresh(&location, None);
         self.call_invalidations(ctx, expression, node, args)?;
         let edge = self.raise_edge(ctx, node.effects.raises.as_ref(), &location)?;
-        let Some(ty) = result.or_else(|| node.ty.clone()) else {
+        let Some(ty) = call.result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         self.call_op(
             ctx,
-            (callee_attr, param_args),
+            (callee, call.param_args, call.receiver),
             operands,
             (dest, ty),
             edge.as_ref(),
@@ -355,18 +394,25 @@ impl Emitter<'_> {
     }
 
     /// The `kgen.call` of `callee` over `operands`, its compile-time
-    /// parameters `param_args`, defining `dest` typed `ty`, after the flag
-    /// of `edge` when it raises, then its error region.
+    /// parameters `param_args`, the instance a static call's spelled type
+    /// names `receiver` carried beside, defining `dest` typed `ty`, after
+    /// the flag of `edge` when it raises, then its error region.
     pub fn call_op(
         &mut self,
         ctx: &mut Context,
-        (callee, param_args): (FuncSymbolAttr, Vec<PayloadParamArg>),
+        (callee, param_args, receiver): (FuncSymbolAttr, Vec<PayloadParamArg>, Option<Ty>),
         operands: Vec<Value>,
         (dest, ty): ((u32, RegSpan), Ty),
         edge: Option<&RaiseEdge>,
     ) -> Result<Value, EmitError> {
+        let receiver = match receiver {
+            Some(receiver) => OptionalType::Some(
+                import_type(ctx, &receiver).map_err(|error| self.failed(&error))?,
+            ),
+            None => OptionalType::Absent,
+        };
         let gap = CallAttr {
-            receiver: OptionalType::Absent,
+            receiver,
             spread: import_spread(None).map_err(|error| self.failed(&error))?,
             param_args,
         };
@@ -971,7 +1017,7 @@ impl Emitter<'_> {
     /// reference result read as a value is read at the call's setup, from
     /// its own call's setup on, after the reads of the operands before it,
     /// as the lowering's `defer_to_setup` reads a setup reference.
-    fn call_operand(
+    pub fn call_operand(
         &mut self,
         ctx: &mut Context,
         setup: &mut CallSetup,

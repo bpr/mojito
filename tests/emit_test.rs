@@ -2229,6 +2229,143 @@ fn emits_method_calls() {
 }
 
 #[test]
+fn emits_static_method_calls() {
+    emits_as_lowered(MEMBERS, &["main"]);
+    emits_as_lowered(
+        include_str!("../assets/ok/comptime_if_inferred_static_method.mojo"),
+        &["S.count", "S.relay"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/contextual_member_static.mojo"),
+        &["make"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/int_literal_index_constructor.mojo"),
+        &["shifted"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/static_method_reads_struct_value_parameter.mojo"),
+        &["W.st", "W.plus"],
+    );
+}
+
+/// Consuming receivers: a `deinit` one transferred out of a name or a
+/// field, memory-only or register-passable, copied, or a temporary; a
+/// `var` one over a call's result or a name; and a `^` lending its place
+/// to a reading method.
+const CONSUMING_CALLS: &str = "\
+struct S(Movable):
+    def __init__(out self):
+        pass
+
+    def done(deinit self):
+        pass
+
+def finish(var s: S):
+    s^.done()
+
+struct R(RegisterPassable, Movable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def done(deinit self) -> Int:
+        return self.v
+
+struct H(Movable):
+    var r: R
+
+    def __init__(out self):
+        self.r = R(1)
+
+    def close(deinit self) -> Int:
+        return self.r^.done()
+
+def take(var r: R) -> Int:
+    return r^.done()
+
+struct M(Movable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def consume(var self) -> Int:
+        return self.v
+
+def mk() -> M:
+    return M(1)
+
+def owned_call() -> Int:
+    return mk().consume()
+
+def owned_name(var m: M) -> Int:
+    return m^.consume()
+
+def main():
+    finish(S())
+    _ = take(R(2))
+    _ = H().close()
+    _ = owned_call()
+    _ = owned_name(M(2))
+";
+
+#[test]
+fn emits_consuming_method_calls() {
+    emits_as_lowered(
+        CONSUMING_CALLS,
+        &["finish", "take", "H.close", "owned_call", "owned_name"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/always_inline_nodebug_destructor.mojo"),
+        &["Holder.renew"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_copied_consuming_receiver.mojo"),
+        &["Shelf.pick", "Shelf.count", "Shelf.capped"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/trait_default_wrapper_conventions.mojo"),
+        &["S.take"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_explicit_destroy_call.mojo"),
+        &["Desk.lease"],
+    );
+    emits_as_lowered(include_str!("../assets/ok/lane_keyed_hash.mojo"), &["fnv"]);
+}
+
+#[test]
+fn emits_materialized_and_rebound_receivers() {
+    emits_as_lowered(
+        include_str!("../assets/ok/comptime_alias_ref_receiver.mojo"),
+        &["f", "h"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/static_string_parameter.mojo"),
+        &["width"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/static_string_parameter_equality.mojo"),
+        &["same"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/conditional_type_converts_to_arm.mojo"),
+        &[
+            "take",
+            "use_result",
+            "Dispatch.call",
+            "Dispatch.call_after_assert",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/template_method_variadic_struct.mojo"),
+        &["Bag.twice"],
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(
         "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
@@ -2246,7 +2383,6 @@ fn refuses_what_it_does_not_build() {
         "f",
         "truthy.bool_call",
     );
-    refuses(MEMBERS, "main", "method.static");
     refuses(
         "trait Tr:\n    def m(self) -> Int:\n        ...\n\n\
          struct S(Tr, Copyable):\n    def __init__(out self):\n        pass\n\n\
@@ -2256,15 +2392,15 @@ fn refuses_what_it_does_not_build() {
         "through",
         "method.witness",
     );
-    refuses(
-        "struct S(Movable):\n    def __init__(out self):\n        pass\n\n\
-         \x20   def done(deinit self):\n        pass\n\n\
-         def finish(var s: S):\n    s^.done()\n\n\
-         def main():\n    finish(S())\n",
-        "finish",
-        "method.consuming",
-    );
     refuses(CALLABLES, "call_value", "call.indirect");
+    refuses(
+        "struct S(Copyable):\n    def __init__(out self):\n        pass\n\n\
+         \x20   def get[n: Int](self) -> Int:\n        return n\n\n\
+         def parameterized(s: S) -> Int:\n    return s.get[1]()\n\n\
+         def main():\n    _ = parameterized(S())\n",
+        "parameterized",
+        "method.parameterized",
+    );
     refuses(
         "struct S(Copyable):\n    var v: Int\n\n    def __init__(out self, v: Int):\n        self.v = v\n\n\
          \x20   def __getitem__(self, i: Int) -> Int:\n        return self.v\n\n\

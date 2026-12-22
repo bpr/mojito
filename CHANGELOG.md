@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds static method calls
+  (`E.s(True)`, `T[Int].make()`), a static method reached through a
+  value, consuming receivers (`s^.done()` over `deinit self`,
+  `mk().consume()` over `var self`), and a receiver the check
+  materialized, rebound, or projected from a temporary. Over the corpus
+  8,049 bodies now emit as they lower, none differing (R3410).
+
 - The emitter (`mojito-emit`) now builds method calls and the operator
   dunders a struct declares (`e.flip(True)`, `mk().get()`, `a + b`, a
   reflected `1 + m`): the receiver read, passed by its reference, or held

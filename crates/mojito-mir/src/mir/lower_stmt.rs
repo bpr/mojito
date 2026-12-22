@@ -656,7 +656,7 @@ impl<'a> Flatten<'a> {
             .rev()
             .find(|(address, _)| *address == e.address())
         {
-            Some((_, dest)) => super::facts::rebound(place, dest),
+            Some((_, dest)) => place.rebound(dest),
             None => place,
         }
     }
