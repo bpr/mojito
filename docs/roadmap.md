@@ -1258,16 +1258,18 @@ dialects stop depending on MIR (R3386, R3387, R3390), and statements,
 control flow, assignments,
 expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
-into two tracks so each loop run lands in a day.
+into three tracks so each loop run lands in a day.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2
 
 Track: `waist-w4b`.
 
-Stage W4 of `docs/pliron-backend-pivot-plan.md`, its second half: calls,
-omitted arguments, and nested functions lower to `lit`, `.mir` artifacts
-end, MIR is retired, and the checked program moves toward upstream's `lit`
-ops. The `waist` track's intro holds the stage's rules.
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, its second part: calls,
+omitted arguments, converting raises, and nested functions are emitted,
+`.mir` artifacts end, and then the statements built on those calls (`for`
+loops, augmented assignments, synthesized members). No entry here depends
+on `waist-w4c`, so a run of this track stays in it. The `waist` track's
+intro holds the stage's rules.
 
 - [ ] **R3282 Method, trait, and variadic calls lower to MIR, and their ops
   are imported from it**
@@ -1413,6 +1415,181 @@ ops. The `waist` track's intro holds the stage's rules.
   - Depends on R3284 (W4.9).
   - Model: Fable, Planned.
 
+- [ ] **R3398 A `for` loop's iteration protocol is not emitted**
+
+  The emitter (`crates/mojito-emit`) refuses `hir.get_iter`,
+  `hir.call_next`, `hir.bind_iteration`, and `hir.borrow_iter`: the
+  `__iter__` and `__next__` calls and the binding of each element.
+  - Counterpart of `normalize_iterator`, `call_iter`,
+    `call_raising_next`, `bind_iteration_result`, and
+    `borrow_iteration_source` in `crates/mojito-mir/src/mir/lower_stmt.rs`,
+    as upstream's `emitForStmt`.
+  - Probe: `for i in range(3): pass`.
+  - Probe: `for ref x in l: var y = x` over a `List[Int]` parameter.
+  - Probe: a comprehension (`[x for x in l]`), which iterates as a `for`
+    does, refused as `expr.Comprehension` (10 bodies in the R3280
+    census).
+  - A `for ref` target stores a handle, so `ref y = x` of one takes the
+    forwarded-handle branch (`ref.forwarded_handle`).
+  - A loop's iterable is bound to `$iter<N>` under a
+    `MaterializeTemporary` ahead of `hir.get_iter`. Of the 81 corpus
+    bodies the R3405 census refused there, the R3409 census refuses 69
+    first as `hir.get_iter`, 9 as `expr.MethodCall`, 2 as
+    `operator.dunder`, and 1 as `call.variadic`.
+  - Done when the probes' ops export to the MIR lowering's text
+    (`tests/emit_test.rs`).
+  - Depends on R3282 (method calls), R3396 (places).
+  - Model: Fable, Planned.
+
+- [ ] **R3397 Augmented assignments, subscript stores and write-backs, and
+  destructuring are not emitted**
+
+  The emitter (`crates/mojito-emit`) refuses `stmt.AugAssign`,
+  `stmt.Destructure`, and a `stmt.SetPlace` through a setter or a getter's
+  reference, each of which the lowering builds as calls.
+  - Counterpart of `lower_augmented_in_place` and the destructure arm of
+    `lower_stmt.rs`, `write_back.rs`, and `subscript_calls.rs` in
+    `crates/mojito-mir/src/mir`.
+  - Emit `call_subscript_accessors` directly as the accessor's call, as
+    upstream's `SubscriptDLValue` does, after omitted arguments are
+    filled (`fill_omitted_arguments`).
+  - Probe: `var a = True; a ^= True` (a `Bool.__ixor__` call).
+  - Probe: `a, b = t` over `t: Tuple[Bool, Bool]` (two
+    `Tuple.__getitem_param__` calls).
+  - Probe: `l[0] = 1` over a `List[Int]`, and a write-back through a
+    struct's `__getitem__` and `__setitem__`.
+  - Done when the probes' ops export to the MIR lowering's text
+    (`tests/emit_test.rs`).
+  - Depends on R3283 (omitted arguments), R3396 (places).
+  - Model: Fable, Planned.
+
+- [ ] **R3394 Synthesized members, fieldwise constructors, requirement
+  defaults, and compile-time thunks are not emitted**
+
+  The emitter (`crates/mojito-emit`) builds the frames of bodies the
+  program spells, and none the compiler synthesizes.
+  - Counterpart of `lower_synthesized_member`,
+    `lower_fieldwise_members`, `lower_requirement_defaults`,
+    `ComptimeThunks::lower`, and `lower_default` in
+    `crates/mojito-mir/src/mir.rs`.
+  - Probe: the comptime thunk a `comptime for` names
+    (`$comptime$ct_for$c0` of the R3277 probe `ct_for`), a parameter
+    default's thunk, and a struct's synthesized `__copyinit__`.
+  - `emit_unit` refuses these units as `frame.synthesized` and
+    `frame.thunk`, and `unit_bodies` (`crates/mojito-emit/src/emitter.rs`)
+    must list them.
+  - Probe: a `comptime` value binding of anything but a `Bool` literal
+    (`comptime k = n`), whose later reads are the value
+    `ComptimeThunks::bind_value` records, refused as `comptime.value`
+    (117 corpus bodies in the R3279 census).
+  - Done when the heavy sweep (`tests/heavy/emit.rs`) emits them as they
+    lower.
+  - Depends on R3284 (nested functions), R3391 (member frames).
+  - Model: Fable, Planned.
+
+### Move The Waist: Lower The Checked Program To `lit`, Part 3
+
+Track: `waist-w4c`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, its third part, after
+`waist-w4b`: the ops only the library spells are emitted, the passes and
+the elaborator stop reading MIR, MIR is retired, and the checked program
+moves toward upstream's `lit` ops. The `waist` track's intro holds the
+stage's rules.
+
+- [ ] **R3401 The emitter's oracle reaches no library body, so the ops only
+  the library spells are never checked**
+
+  `tests/emit_test.rs` and `tests/heavy/emit.rs` emit a program's own
+  bodies only. Every library body is a package unit lowered when
+  elaboration reaches it (`PackageBodies::lower`), so nothing compares
+  the emitter with the lowering on the atomics, `pop.global_constant`,
+  `kgen.source_loc`, `kgen.struct.extract`, the ownership marks,
+  `__VariantStorage`'s ops, or most address builtins.
+  - Factor out of `PackageBodies::lower`
+    (`crates/mojito-mir/src/mir/text/package.rs`) the decoded
+    `UnitProgram` of a function row with the package view's
+    declarations, which `lower` keeps using.
+  - `tests/heavy/emit.rs` gains a sweep over every package unit: each
+    emitted through `emit_unit` with that program, those declarations,
+    and `locations::package_locate`, compared with
+    `lower_package_unit`'s text, under a `LIBRARY_EMITTED` ratchet.
+  - Record the library's first refusals in the pivot plan's W4.5a row.
+  - Done when the sweep runs over the library with no body differing.
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3402 Inline MLIR ops are not emitted**
+
+  The emitter refuses every `__mlir_op` but a parameter read through a
+  value (`expr.Mlir`), as upstream's `IREmitter` builds each one where it
+  parses it.
+  - Counterpart of `lower_expr/mlir_op.rs` but `lower_external_call`
+    (the emitter's `external_call`), with `rebind_value` (`lower_expr/entry.rs`) for
+    `kgen.rebind` and an `ImplicitOp::Rebind` of no call, and
+    `located_expr_op`'s `kgen.param_assert` ahead of a builtin.
+  - Make the import's arms public builders, as R3279 made `binary_op`
+    public: `import_simd_instruction`'s, `import_scalar_instruction`'s
+    `Pop`, `BuiltinCast`, and `Select`, `import_atomic`,
+    `import_foreign_call`'s intrinsic half, `import_array_instruction`,
+    `import_memory_instruction`'s `PointerBitcast`, `ArrayGep`, and
+    `GlobalConstant`, the `SourceLoc` arm, `StructExtract`,
+    `LoadIndirect`, the ownership marks, and `Rebind`.
+  - Probe: the 33 corpus bodies refused as `expr.Mlir` in the R3280
+    census (`mlir_pop_ops`, `mlir_index_ops`, `mlir_pop_array_*`,
+    `mlir_op_pointer_ops`, `mlir_simd_lane_ops`, `mlir_pop_simd_shuffle*`,
+    `llvm_intrinsic`, `bool_storage_primitives`, `builtin_rebind_param_list`),
+    and the 5 refused as `expr.implicit.Rebind`.
+  - R3401's sweep covers the library-only kinds.
+  - Done when the probes and the library bodies holding them export to
+    the lowering's text.
+  - Depends on R3401.
+  - Model: Fable, Planned.
+
+- [ ] **R3403 Address builtins, variant storage ops, walrus reads, and
+  places with a subscript or payload step are not emitted**
+
+  The emitter refuses `expr.Address`, `expr.Variant`, `expr.FieldRef`, a
+  copy of a walrus (`expr.implicit.Copy` over `Named`), `place.Index`,
+  `place.Variant`, and `loan.interior`, each a reference into storage
+  upstream's emitter builds as `lit` ops.
+  - Counterpart of `lower_expr/address_op.rs` with
+    `write_uninit_lvalue`'s store, `lower_expr/variant_op.rs` but
+    `variant_init_with` (R3282), `expr_access.rs`'s
+    `variant_payload_read`, `storage_element_read`, `copy_boundary`, and
+    intrinsic `Index` (`mojito.storage_get`), `reference_handle`'s
+    `FieldRef`, and the walrus (`walrus_read`, `lower_walrus_store`,
+    `walrus_destination`).
+  - `Emitter::place` gains `try_place`'s subscript steps (`Proj::Index`,
+    `Proj::ConstIndex` for tuple storage) and the payload step
+    (`Proj::Variant`); `place_operand`'s index closure becomes a lookup
+    of the index's value.
+  - Build interior-origin loans (`PayloadLoan.interior`,
+    `LoansAttr.dest_interior`) through
+    `mojito_ir::origin_loans::interior_origin`, already below MIR, and
+    `direct_borrow_interior`, moved below MIR.
+  - Name at the build what `name_teardown_destructors` names after the
+    lowering: `mojito.variant_make`'s payload `__moveinit__` and
+    `mojito.pointer_destroy`'s element destructor.
+  - Probe: a reference an address builtin (`__get_litref_as_mvalue`) or
+    `field_ref` returns, refused as `reference.address` (7,
+    `pointer_address_builtins`' `look`); it takes the reference result's
+    `$call_ref_r` path, as `reference_result_value`'s `Address` arm does.
+  - Probe: a write through a `ref` binding of a reference result whose
+    referent is not trivially register-passable (`ref r = sbump(s); r =
+    String("b")`, `tests/emit_test.rs`'s `swrite`), refused as
+    `bind.destroy_pointee`: its `pointer.storage_destroy` names the
+    element's destructor.
+  - Probe: `lit_ref_of_reference_result`'s `first`,
+    `rebind_reference_across_mut_argument`'s `rebind_ref`,
+    `pointer_uninit_lvalue`, `reflection_field_ref`, and
+    `walrus_place_targets`' `P.bump`; R3401's sweep covers
+    `__VariantStorage`'s bodies.
+  - Done when the probes and the library's variant bodies export to the
+    lowering's text.
+  - Depends on R3401.
+  - Model: Fable, Planned.
+
 - [ ] **R3388 Passes on the dialects compute rules by exporting ops to MIR
   instructions**
 
@@ -1511,8 +1688,8 @@ ops. The `waist` track's intro holds the stage's rules.
     and unread handle before a stored handle's `ref.make`
     (`Emitter::stored_handle_operand`).
   - Done when the compiler builds no MIR and no import of any kind remains.
-  - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3401, R3402,
-    R3403.
+  - Depends on R3285 (W4.10), R3388, R3389, R3393, R3394, R3397, R3398,
+    R3401, R3402, R3403, R3406.
   - Model: Opus, Not Planned.
 
 - [ ] **R3287 The checked program is tables of Rust values, where upstream's
@@ -1530,179 +1707,6 @@ ops. The `waist` track's intro holds the stage's rules.
     and file each as entries of one session each.
   - Done when the plan is written and its stages are filed.
   - Depends on R3286 (W4.11).
-  - Model: Fable, Planned.
-
-### Move The Waist: Lower The Checked Program To `lit`, Part 3
-
-Track: `waist-w4c`.
-
-Stage W4 of `docs/pliron-backend-pivot-plan.md`: the frames and the
-call-bound statements the emitter builds after the slices of `waist-w4a`
-and `waist-w4b`. The `waist` track's intro holds the stage's rules.
-
-- [ ] **R3401 The emitter's oracle reaches no library body, so the ops only
-  the library spells are never checked**
-
-  `tests/emit_test.rs` and `tests/heavy/emit.rs` emit a program's own
-  bodies only. Every library body is a package unit lowered when
-  elaboration reaches it (`PackageBodies::lower`), so nothing compares
-  the emitter with the lowering on the atomics, `pop.global_constant`,
-  `kgen.source_loc`, `kgen.struct.extract`, the ownership marks,
-  `__VariantStorage`'s ops, or most address builtins.
-  - Factor out of `PackageBodies::lower`
-    (`crates/mojito-mir/src/mir/text/package.rs`) the decoded
-    `UnitProgram` of a function row with the package view's
-    declarations, which `lower` keeps using.
-  - `tests/heavy/emit.rs` gains a sweep over every package unit: each
-    emitted through `emit_unit` with that program, those declarations,
-    and `locations::package_locate`, compared with
-    `lower_package_unit`'s text, under a `LIBRARY_EMITTED` ratchet.
-  - Record the library's first refusals in the pivot plan's W4.5a row.
-  - Done when the sweep runs over the library with no body differing.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
-- [ ] **R3402 Inline MLIR ops are not emitted**
-
-  The emitter refuses every `__mlir_op` but a parameter read through a
-  value (`expr.Mlir`), as upstream's `IREmitter` builds each one where it
-  parses it.
-  - Counterpart of `lower_expr/mlir_op.rs` but `lower_external_call`
-    (the emitter's `external_call`), with `rebind_value` (`lower_expr/entry.rs`) for
-    `kgen.rebind` and an `ImplicitOp::Rebind` of no call, and
-    `located_expr_op`'s `kgen.param_assert` ahead of a builtin.
-  - Make the import's arms public builders, as R3279 made `binary_op`
-    public: `import_simd_instruction`'s, `import_scalar_instruction`'s
-    `Pop`, `BuiltinCast`, and `Select`, `import_atomic`,
-    `import_foreign_call`'s intrinsic half, `import_array_instruction`,
-    `import_memory_instruction`'s `PointerBitcast`, `ArrayGep`, and
-    `GlobalConstant`, the `SourceLoc` arm, `StructExtract`,
-    `LoadIndirect`, the ownership marks, and `Rebind`.
-  - Probe: the 33 corpus bodies refused as `expr.Mlir` in the R3280
-    census (`mlir_pop_ops`, `mlir_index_ops`, `mlir_pop_array_*`,
-    `mlir_op_pointer_ops`, `mlir_simd_lane_ops`, `mlir_pop_simd_shuffle*`,
-    `llvm_intrinsic`, `bool_storage_primitives`, `builtin_rebind_param_list`),
-    and the 5 refused as `expr.implicit.Rebind`.
-  - R3401's sweep covers the library-only kinds.
-  - Done when the probes and the library bodies holding them export to
-    the lowering's text.
-  - Depends on R3401.
-  - Model: Fable, Planned.
-
-- [ ] **R3403 Address builtins, variant storage ops, walrus reads, and
-  places with a subscript or payload step are not emitted**
-
-  The emitter refuses `expr.Address`, `expr.Variant`, `expr.FieldRef`, a
-  copy of a walrus (`expr.implicit.Copy` over `Named`), `place.Index`,
-  `place.Variant`, and `loan.interior`, each a reference into storage
-  upstream's emitter builds as `lit` ops.
-  - Counterpart of `lower_expr/address_op.rs` with
-    `write_uninit_lvalue`'s store, `lower_expr/variant_op.rs` but
-    `variant_init_with` (R3282), `expr_access.rs`'s
-    `variant_payload_read`, `storage_element_read`, `copy_boundary`, and
-    intrinsic `Index` (`mojito.storage_get`), `reference_handle`'s
-    `FieldRef`, and the walrus (`walrus_read`, `lower_walrus_store`,
-    `walrus_destination`).
-  - `Emitter::place` gains `try_place`'s subscript steps (`Proj::Index`,
-    `Proj::ConstIndex` for tuple storage) and the payload step
-    (`Proj::Variant`); `place_operand`'s index closure becomes a lookup
-    of the index's value.
-  - Build interior-origin loans (`PayloadLoan.interior`,
-    `LoansAttr.dest_interior`) through
-    `mojito_ir::origin_loans::interior_origin`, already below MIR, and
-    `direct_borrow_interior`, moved below MIR.
-  - Name at the build what `name_teardown_destructors` names after the
-    lowering: `mojito.variant_make`'s payload `__moveinit__` and
-    `mojito.pointer_destroy`'s element destructor.
-  - Probe: a reference an address builtin (`__get_litref_as_mvalue`) or
-    `field_ref` returns, refused as `reference.address` (7,
-    `pointer_address_builtins`' `look`); it takes the reference result's
-    `$call_ref_r` path, as `reference_result_value`'s `Address` arm does.
-  - Probe: a write through a `ref` binding of a reference result whose
-    referent is not trivially register-passable (`ref r = sbump(s); r =
-    String("b")`, `tests/emit_test.rs`'s `swrite`), refused as
-    `bind.destroy_pointee`: its `pointer.storage_destroy` names the
-    element's destructor.
-  - Probe: `lit_ref_of_reference_result`'s `first`,
-    `rebind_reference_across_mut_argument`'s `rebind_ref`,
-    `pointer_uninit_lvalue`, `reflection_field_ref`, and
-    `walrus_place_targets`' `P.bump`; R3401's sweep covers
-    `__VariantStorage`'s bodies.
-  - Done when the probes and the library's variant bodies export to the
-    lowering's text.
-  - Depends on R3401.
-  - Model: Fable, Planned.
-
-- [ ] **R3398 A `for` loop's iteration protocol is not emitted**
-
-  The emitter (`crates/mojito-emit`) refuses `hir.get_iter`,
-  `hir.call_next`, `hir.bind_iteration`, and `hir.borrow_iter`: the
-  `__iter__` and `__next__` calls and the binding of each element.
-  - Counterpart of `normalize_iterator`, `call_iter`,
-    `call_raising_next`, `bind_iteration_result`, and
-    `borrow_iteration_source` in `crates/mojito-mir/src/mir/lower_stmt.rs`,
-    as upstream's `emitForStmt`.
-  - Probe: `for i in range(3): pass`.
-  - Probe: `for ref x in l: var y = x` over a `List[Int]` parameter.
-  - Probe: a comprehension (`[x for x in l]`), which iterates as a `for`
-    does, refused as `expr.Comprehension` (10 bodies in the R3280
-    census).
-  - A `for ref` target stores a handle, so `ref y = x` of one takes the
-    forwarded-handle branch (`ref.forwarded_handle`).
-  - A loop's iterable is bound to `$iter<N>` under a
-    `MaterializeTemporary` ahead of `hir.get_iter`. Of the 81 corpus
-    bodies the R3405 census refused there, the R3409 census refuses 69
-    first as `hir.get_iter`, 9 as `expr.MethodCall`, 2 as
-    `operator.dunder`, and 1 as `call.variadic`.
-  - Done when the probes' ops export to the MIR lowering's text
-    (`tests/emit_test.rs`).
-  - Depends on R3282 (method calls), R3396 (places).
-  - Model: Fable, Planned.
-
-- [ ] **R3397 Augmented assignments, subscript stores and write-backs, and
-  destructuring are not emitted**
-
-  The emitter (`crates/mojito-emit`) refuses `stmt.AugAssign`,
-  `stmt.Destructure`, and a `stmt.SetPlace` through a setter or a getter's
-  reference, each of which the lowering builds as calls.
-  - Counterpart of `lower_augmented_in_place` and the destructure arm of
-    `lower_stmt.rs`, `write_back.rs`, and `subscript_calls.rs` in
-    `crates/mojito-mir/src/mir`.
-  - Emit `call_subscript_accessors` directly as the accessor's call, as
-    upstream's `SubscriptDLValue` does, after omitted arguments are
-    filled (`fill_omitted_arguments`).
-  - Probe: `var a = True; a ^= True` (a `Bool.__ixor__` call).
-  - Probe: `a, b = t` over `t: Tuple[Bool, Bool]` (two
-    `Tuple.__getitem_param__` calls).
-  - Probe: `l[0] = 1` over a `List[Int]`, and a write-back through a
-    struct's `__getitem__` and `__setitem__`.
-  - Done when the probes' ops export to the MIR lowering's text
-    (`tests/emit_test.rs`).
-  - Depends on R3283 (omitted arguments), R3396 (places).
-  - Model: Fable, Planned.
-
-- [ ] **R3394 Synthesized members, fieldwise constructors, requirement
-  defaults, and compile-time thunks are not emitted**
-
-  The emitter (`crates/mojito-emit`) builds the frames of bodies the
-  program spells, and none the compiler synthesizes.
-  - Counterpart of `lower_synthesized_member`,
-    `lower_fieldwise_members`, `lower_requirement_defaults`,
-    `ComptimeThunks::lower`, and `lower_default` in
-    `crates/mojito-mir/src/mir.rs`.
-  - Probe: the comptime thunk a `comptime for` names
-    (`$comptime$ct_for$c0` of the R3277 probe `ct_for`), a parameter
-    default's thunk, and a struct's synthesized `__copyinit__`.
-  - `emit_unit` refuses these units as `frame.synthesized` and
-    `frame.thunk`, and `unit_bodies` (`crates/mojito-emit/src/emitter.rs`)
-    must list them.
-  - Probe: a `comptime` value binding of anything but a `Bool` literal
-    (`comptime k = n`), whose later reads are the value
-    `ComptimeThunks::bind_value` records, refused as `comptime.value`
-    (117 corpus bodies in the R3279 census).
-  - Done when the heavy sweep (`tests/heavy/emit.rs`) emits them as they
-    lower.
-  - Depends on R3284 (nested functions), R3391 (member frames).
   - Model: Fable, Planned.
 
 ### Move The Waist: Packages Hold A `lit.package`
