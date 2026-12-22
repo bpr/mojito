@@ -24,7 +24,8 @@
 //! passes: a heterogeneous collector's `VariadicPack` over references to
 //! the call's overflow operands, or a homogeneous collector's
 //! `VariadicList` over pointers to them ([`crate::mir::variadics`]),
-//! passed as one operand. It
+//! passed as one operand, by the rules it shares with the emitter
+//! ([`mojito_ir::collectors`]). It
 //! builds the keyword collector a callee's `**kwargs` takes as upstream's
 //! call builds the dictionary: the collector's empty constructor, one
 //! `_insert` per collected keyword, and the filled collector passed as the
@@ -33,7 +34,7 @@
 use crate::mir::type_construction::storage_construction;
 use crate::mir::variadics::{
     FrameTables, ListElement, PackSegment, build_concatenated_pack, build_variadic_list,
-    build_variadic_pack, element_lit_ref_type, element_origin,
+    build_variadic_pack,
 };
 use crate::mir::verify::instruction_result_regs;
 use crate::mir::{
@@ -44,9 +45,7 @@ use crate::mir::{
 };
 use crate::mir::{MirOp, OpBuilder};
 use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
-use mojito_ast::call::{
-    ArgSlot, CallLayout, CallVariadics, LayoutSlot, bind_spread, match_call_slots,
-};
+use mojito_ast::call::{CallLayout, CallVariadics, LayoutSlot, bind_spread, match_call_slots};
 use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedConst};
 use mojito_common::token::SourceSpan;
@@ -58,6 +57,9 @@ use mojito_ir::call_defaults::{
 };
 use mojito_ir::call_shape::{
     CallShape, ShapedCallee, place_operands, resolve_callee, subscript_keyword_names,
+};
+use mojito_ir::collectors::{
+    Bound, CollectedOperands, CollectorKind, collector_type, element_lit_ref_type, element_origin,
 };
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 use mojito_types::ct::CtValue;
@@ -1002,25 +1004,18 @@ fn build_collector(
     let Some(matched) = matched else {
         return;
     };
-    let limit = shape
-        .keyword_only
-        .and_then(|limit| limit.checked_sub(skip))
-        .unwrap_or(names.len())
-        .min(names.len());
-    let mut args = Vec::with_capacity(limit + 1);
-    let mut moved = HashSet::new();
-    for slot in &matched.slots[..limit] {
-        match *slot {
-            ArgSlot::Positional(index) => {
-                args.push(site.args[index]);
-            }
-            ArgSlot::Keyword(index) => {
-                args.push(site.kwargs[index].1);
-                moved.insert(index);
-            }
-            ArgSlot::Default => return,
-        }
-    }
+    let Some(collected) = CollectedOperands::of(&matched, shape, skip) else {
+        return;
+    };
+    let args: Vec<Reg> = collected
+        .regular
+        .iter()
+        .map(|slot| match *slot {
+            Bound::Keyword(index) => site.kwargs[index].1,
+            Bound::Positional(index) => site.args[index],
+        })
+        .collect();
+    let moved: HashSet<usize> = collected.moved().into_iter().collect();
     let elements: Vec<Reg> = matched
         .positional_overflow
         .iter()
@@ -1047,25 +1042,23 @@ fn build_collector(
         place_collector(site, args, &moved, built.list);
         return;
     }
-    let Some(ty) = collector_type(
-        &shape.param_decls,
-        element,
-        (&elements, prelude),
-        site,
-        function,
-    ) else {
+    let operand_types = || {
+        elements
+            .iter()
+            .map(|register| {
+                addressed_place(prelude, *register)
+                    .and_then(|place| place.ty.clone())
+                    .or_else(|| function.reg_types.get(&register.0).map(default_literal))
+            })
+            .collect()
+    };
+    let Some(kind) = collector_type(&shape.param_decls, element, &site.bindings, operand_types)
+        .as_ref()
+        .and_then(CollectorKind::of)
+    else {
         return;
     };
-    let homogeneous = match ty.kind() {
-        TyKind::VariadicPack(element)
-            if mojito_types::types::pack_spread(std::slice::from_ref(element)).is_none() =>
-        {
-            Some(element.clone())
-        }
-        TyKind::Tuple(_) | TyKind::VariadicPack(_) => None,
-        _ => return,
-    };
-    let collector = if let Some(element) = homogeneous {
+    let collector = if let CollectorKind::List(element) = kind {
         let owned = shape.variadic_convention == Some(ArgConvention::Var);
         let elements = elements
             .into_iter()
@@ -1100,7 +1093,7 @@ fn build_collector(
         postlude.extend(built.after);
         built.list
     } else {
-        let TyKind::Tuple(element_types) = ty.kind() else {
+        let CollectorKind::Pack(element_types) = &kind else {
             return;
         };
         let owned = shape.variadic_convention == Some(ArgConvention::Var);
@@ -1946,59 +1939,6 @@ impl FrameTables for CallFrame<'_, '_> {
         self.function.var_names.push(name);
         self.function.var_tys.insert(slot, ty);
         slot
-    }
-}
-
-/// The type of the collector a call of a callee collecting `element`s
-/// builds from `elements`, in the caller's binder scope:
-/// `VariadicPack(element)` under the call's bindings, which a bound
-/// type pack turns into its elements' tuple, and whose closed element is a
-/// homogeneous collector's `VariadicList`'s. A binder of the callee's own
-/// `param_decls` the call binds no argument for, or one of the trait a
-/// requirement is spelled over, is read off the operands instead, as the
-/// elaborator infers it: a type pack is the tuple of their types, a
-/// homogeneous element the first one's, each literal materialized. An
-/// operand `prelude` addresses (`ref.make`, as a conversion reading its
-/// source by address passes it) is its place's type.
-fn collector_type(
-    param_decls: &[ParamDecl],
-    element: &Ty,
-    (elements, prelude): (&[Reg], &[MirOp]),
-    site: &Site,
-    function: &MirFunction,
-) -> Option<Ty> {
-    let slot = Ty::new(TyKind::VariadicPack(element.clone()));
-    let unbound = |closed: &Ty| {
-        mojito_types::types::mentions(closed, &|ty| matches!(ty.kind(), TyKind::SelfType))
-            || param_decls.iter().any(|decl| {
-                !site
-                    .bindings
-                    .bound
-                    .iter()
-                    .any(|(own, _)| own.id() == decl.id())
-                    && names_binder(closed, &decl.binder())
-            })
-    };
-    if let Some(closed) = close_parameter_type(&slot, &site.bindings.bound)
-        && !unbound(&closed)
-    {
-        return Some(closed);
-    }
-    let types = elements
-        .iter()
-        .map(|register| {
-            addressed_place(prelude, *register)
-                .and_then(|place| place.ty.clone())
-                .or_else(|| function.reg_types.get(&register.0).map(default_literal))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    if mojito_types::types::pack_spread(std::slice::from_ref(element)).is_some() {
-        Some(Ty::new(TyKind::Tuple(types)))
-    } else {
-        types
-            .into_iter()
-            .next()
-            .map(|first| Ty::new(TyKind::VariadicPack(first)))
     }
 }
 

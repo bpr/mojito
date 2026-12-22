@@ -391,7 +391,16 @@ impl Emitter<'_> {
             return Ok(loans);
         }
         let Some(named) = callee.and_then(|callee| callee.view_result.clone()) else {
-            return Ok(Vec::new());
+            if self.type_receiver(object).is_none()
+                || !node.ty.as_ref().is_none_or(carries_references)
+            {
+                return Ok(Vec::new());
+            }
+            let mut loans = Vec::new();
+            for argument in positional_then_keyword(expression, node) {
+                loans.extend(self.aggregate_borrows(argument)?);
+            }
+            return Ok(loans);
         };
         let mut loans = self.lent_to_view(object, &named)?;
         for argument in ids_children(expression, args.iter().copied()) {

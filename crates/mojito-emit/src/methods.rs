@@ -166,7 +166,7 @@ impl Emitter<'_> {
                 (expression, node),
                 receiver,
                 (args, kwargs),
-                &target,
+                (&target, result),
             );
         }
         if let Some(contract) = node
@@ -179,6 +179,7 @@ impl Emitter<'_> {
                 (expression, node),
                 (receiver, contract),
                 (args, kwargs),
+                result,
             );
         }
         self.member_call(ctx, (expression, node), (receiver, args), (false, result))
@@ -350,6 +351,7 @@ impl Emitter<'_> {
         let as_written = || FilledCall {
             placed: (0..args.len()).collect(),
             defaults: Vec::new(),
+            collected: None,
         };
         let (MethodCallee::Direct(name) | MethodCallee::Bound(name)) = target;
         let receiver_ty = self
@@ -591,6 +593,11 @@ impl Emitter<'_> {
                     return self.place_receiver(ctx, &place, (&location, core_node), wanted);
                 }
                 if self.rooted_at_temporary(core) {
+                    if wanted.is_some() {
+                        let at = Some(location.clone());
+                        let place = self.at(at, |this| this.lvalue(ctx, core))?;
+                        return self.place_receiver(ctx, &place, (&location, core_node), wanted);
+                    }
                     let value = self.value(ctx, core)?;
                     return self.addressed_value(ctx, core, value, wanted);
                 }
@@ -710,6 +717,27 @@ impl Emitter<'_> {
         operand: &HirExpr,
     ) -> Result<Value, EmitError> {
         let contract = &*truthiness.call;
+        let by_value = self.tables.expression(operand.node).is_some_and(|node| {
+            matches!(
+                node.op,
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Read {
+                        by_address: false,
+                        ..
+                    },
+                    ..
+                }
+            )
+        });
+        if by_value
+            && (self.tables.materialized_temporary(operand.node).is_some()
+                || self
+                    .tables
+                    .materialized_temporary(self.handled(operand).node)
+                    .is_some())
+        {
+            return self.refuse("truthiness.materialized");
+        }
         let callee = self.method_callee(&contract.target)?;
         let lends_immutably = self.method_lends(&callee, contract, 0)?;
         let receiver = self.receiver(ctx, contract, operand, lends_immutably)?;
@@ -848,16 +876,17 @@ impl Emitter<'_> {
     /// lowering's `static_method_call` builds it: a call of the declared
     /// function, the instance the spelled type names carried beside, at
     /// the callee's compile-time arguments when its template serves it,
-    /// else at none, a per-call clone having baked them.
+    /// else at none, a per-call clone having baked them; its result typed
+    /// `result` when given, a reference result's handle.
     fn static_method_call(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
         receiver: &HirExpr,
         (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
-        target: &str,
+        (target, result): (&str, Option<Ty>),
     ) -> Result<Value, EmitError> {
-        self.refuse_call_shapes(node, node.op.callee(), None)?;
+        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
         let served = split_method_symbol(target)
             .is_some_and(|(_, method)| specialization_template(method).is_none());
         let arguments = if served {
@@ -871,7 +900,7 @@ impl Emitter<'_> {
             arguments,
             param_args: Vec::new(),
             receiver: self.static_receiver(receiver),
-            result: None,
+            result,
             anchors: anchors_call_arguments(node),
             transfers: false,
         };
@@ -884,15 +913,17 @@ impl Emitter<'_> {
     /// `lower_elided_receiver_call` builds it: the receiver evaluated for
     /// its effect alone, then the call of the static method, the instance
     /// the receiver's type names carried beside, at the callee's
-    /// compile-time arguments when it declares parameters of its own.
+    /// compile-time arguments when it declares parameters of its own; its
+    /// result typed `result` when given.
     fn elided_receiver_call(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
         (receiver, contract): (&HirExpr, &CheckedCallContract),
         (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
+        result: Option<Ty>,
     ) -> Result<Value, EmitError> {
-        self.refuse_call_shapes(node, node.op.callee(), None)?;
+        self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
         self.receiver(ctx, contract, receiver, false)?;
         let call = FunctionCall {
             keywords: kwargs.to_vec(),
@@ -904,7 +935,7 @@ impl Emitter<'_> {
             },
             param_args: Vec::new(),
             receiver: self.static_receiver(receiver),
-            result: None,
+            result,
             anchors: anchors_call_arguments(node),
             transfers: false,
         };
@@ -941,8 +972,10 @@ impl Emitter<'_> {
         }) = wanted
         else {
             let Some(ty) = place_value_ty(place, binds_root)
+                .filter(|ty| !ty.is_pointer())
+                .or(node.ty.as_ref())
+                .or_else(|| place_value_ty(place, binds_root))
                 .cloned()
-                .or_else(|| node.ty.clone())
             else {
                 return self.refuse("expr.untyped");
             };

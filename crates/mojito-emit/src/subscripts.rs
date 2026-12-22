@@ -115,6 +115,17 @@ impl Emitter<'_> {
         let Some(receiver) = child(expression, object) else {
             return self.refuse("call.operand");
         };
+        let keyed = sources
+            .iter()
+            .any(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)));
+        if keyed
+            && indexes
+                .iter()
+                .filter_map(|index| child(expression, *index))
+                .any(|index| self.reads_method_reference(index))
+        {
+            return self.refuse("access.keyword_reference_index");
+        }
         if writes_back(node)
             || self
                 .tables
@@ -237,6 +248,7 @@ impl Emitter<'_> {
                 Ok(FilledCall {
                     placed: (0..sources.len()).collect(),
                     defaults: Vec::new(),
+                    collected: None,
                 })
             } else {
                 self.refuse(construct)
@@ -459,6 +471,22 @@ impl Emitter<'_> {
             }
             Operation::erase(op, ctx);
         }
+    }
+}
+
+impl Emitter<'_> {
+    /// Whether `expression` reads, anywhere within it, the reference a
+    /// method call returns.
+    fn reads_method_reference(&self, expression: &HirExpr) -> bool {
+        let reads = self
+            .read_reference(expression)
+            .and_then(|(_, call)| self.tables.expression(call.node))
+            .is_some_and(|node| matches!(node.op, CheckedOp::MethodCall { .. }));
+        reads
+            || expression
+                .children
+                .iter()
+                .any(|child| self.reads_method_reference(child))
     }
 }
 

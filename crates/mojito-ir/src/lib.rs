@@ -31,6 +31,7 @@ pub mod call_contract;
 pub mod call_defaults;
 pub mod call_order;
 pub mod call_shape;
+pub mod collectors;
 pub mod consumes;
 pub mod declare;
 pub mod destructor_rules;

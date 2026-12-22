@@ -641,9 +641,18 @@ impl<'a> Emitter<'a> {
         setup: &mut CallSetup,
     ) -> Result<Value, EmitError> {
         let before = self.block().deref(ctx).iter(ctx).count();
-        let value = self.operator_operand(ctx, operand)?;
-        let read = self.setup_read(operand);
-        setup.defer(self, ctx, before, read);
+        let (value, start) = match self.setup_reference(operand, None) {
+            Some(call) => self.awaiting_setup(call, |this| this.operator_operand(ctx, operand))?,
+            None => (self.operator_operand(ctx, operand)?, AwaitedStart::Unbuilt),
+        };
+        match start {
+            AwaitedStart::Head => setup.defer_after(self, ctx, None),
+            AwaitedStart::After(after) => setup.defer_after(self, ctx, Some(after)),
+            AwaitedStart::Unbuilt => {
+                let read = self.setup_read(operand);
+                setup.defer(self, ctx, before, read);
+            }
+        }
         Ok(value)
     }
 

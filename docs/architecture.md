@@ -100,8 +100,12 @@ through its bare handle or, when its origin borrows an argument or its
 consumer's setup reads it, through a hidden slot holding its loans, as
 the lowering's `reference_result_value` picks), and each argument a
 call leaves to its default (built right before the call op by the rules
-the lowering's argument fill shares, `mojito_ir::call_defaults`), and
-refuses every other
+the lowering's argument fill shares, `mojito_ir::call_defaults`), and the
+`read` `VariadicPack` a direct call passes its callee's `*args` (each
+element's address, or a value bound to a slot of the call's, gathered in
+a `lit.ref.pack.create` right after the defaults, its referents kept live
+after the call op, by the rules the fill shares,
+`mojito_ir::collectors`), and refuses every other
 construct by a stable label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
 the emitter shadows it, checked by `tests/emit_test.rs` and the heavy

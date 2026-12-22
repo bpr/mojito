@@ -745,6 +745,12 @@ impl Emitter<'_> {
         {
             return self.refuse("ref.interior_loans");
         }
+        if matches!(
+            core.op,
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+        ) {
+            return self.refuse("ref.materialized_subscript");
+        }
         self.materialized_operand(ctx, value, temporary, Some(Mutability::Mutable))?;
         let (_, borrow) = self.used(value, "ref")?;
         let place = self.place(value)?;
@@ -1039,6 +1045,9 @@ impl Emitter<'_> {
         });
         let op = RefStoreOp::new(ctx, value, slot, Some(access)).get_operation();
         self.define(ctx, op, &[]);
+        if in_place {
+            self.bind_ahead_of_postlude(ctx, value, op);
+        }
         if loans.is_empty() {
             self.aggregate_loans.remove(&dest);
         } else {

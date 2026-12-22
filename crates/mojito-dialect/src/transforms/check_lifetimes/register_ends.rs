@@ -217,6 +217,85 @@ pub(super) fn region_arguments(ctx: &Context, op: Ptr<Operation>) -> Vec<Value> 
         .collect()
 }
 
+/// Which results of an op are fresh owned values ([`owned_results_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnedResults {
+    All,
+    Last,
+    None,
+    /// A `kgen.param_constant`'s, unless it names a function.
+    Constant,
+}
+
+/// Which results of `op` are fresh owned values.
+///
+/// Some later operand consumes each, or drop elaboration destroys it:
+/// a call's or a resolved operator's value result, a copy, a slot's
+/// copying, moving, or forwarding use, a moved place, a constructed
+/// aggregate, variant, or closure, a `pop` array op's value, a payload
+/// taken out of storage or a variant, a constant, a region op's result,
+/// and a rebind. A shallow read and a reference are not owned.
+pub fn owned_results_of(ctx: &Context, op: Ptr<Operation>) -> OwnedResults {
+    if Operation::is_op::<CallOp>(op, ctx) || Operation::is_op::<CallIndirectOp>(op, ctx) {
+        return OwnedResults::Last;
+    }
+    let returns_reference = Operation::get_op::<CallMethodOp>(op, ctx)
+        .map(|call| call.gap(ctx).is_some_and(|gap| gap.refresult))
+        .or_else(|| {
+            Operation::get_op::<CallParamOp>(op, ctx)
+                .map(|call| call.gap(ctx).is_some_and(|gap| gap.refresult))
+        });
+    if let Some(returns_reference) = returns_reference {
+        return if returns_reference {
+            OwnedResults::None
+        } else {
+            OwnedResults::Last
+        };
+    }
+    if Operation::is_op::<ParamConstantOp>(op, ctx) {
+        return OwnedResults::Constant;
+    }
+    if Operation::is_op::<RefLoadOp>(op, ctx) || Operation::is_op::<LoadConsumeOp>(op, ctx) {
+        let consumes = Operation::is_op::<LoadConsumeOp>(op, ctx);
+        let owned = match &Access::carried(ctx, op)[..] {
+            [Access::Use(attr)] => {
+                consumes || matches!(attr.mode.export(), mojito_ir::UseMode::Copy)
+            }
+            [Access::Place(_)] => consumes,
+            _ => false,
+        };
+        return if owned {
+            OwnedResults::All
+        } else {
+            OwnedResults::None
+        };
+    }
+    let owning = Operation::is_op::<ValueCopyOp>(op, ctx)
+        || Operation::is_op::<ValueMoveOp>(op, ctx)
+        || Operation::is_op::<VariantCopyOp>(op, ctx)
+        || Operation::is_op::<VariantCreateOp>(op, ctx)
+        || Operation::is_op::<VariantTakeOp>(op, ctx)
+        || Operation::is_op::<ClosureMakeOp>(op, ctx)
+        || Operation::is_op::<ArrayRepeatOp>(op, ctx)
+        || Operation::is_op::<ArrayGetOp>(op, ctx)
+        || Operation::is_op::<ArrayReplaceOp>(op, ctx)
+        || Operation::is_op::<PointerTakeOp>(op, ctx)
+        || Operation::is_op::<RebindOp>(op, ctx)
+        || Operation::is_op::<OperatorCallOp>(op, ctx)
+        || pack(ctx, op)
+        || Operation::is_op::<IfOp>(op, ctx)
+        || Operation::is_op::<LoopOp>(op, ctx)
+        || Operation::is_op::<ComptimeIfOp>(op, ctx)
+        || Operation::is_op::<ComptimeForOp>(op, ctx)
+        || Operation::is_op::<MatchOp>(op, ctx)
+        || Operation::is_op::<TryOp>(op, ctx);
+    if owning {
+        OwnedResults::All
+    } else {
+        OwnedResults::None
+    }
+}
+
 /// The reader of one body's ends.
 struct Ends<'a> {
     ctx: &'a Context,
@@ -241,83 +320,34 @@ impl Ends<'_> {
         Ok(self.body.addressed(value)?.is_some())
     }
 
-    /// The results of `op` that are fresh owned values.
-    ///
-    /// Some later operand consumes each, or drop elaboration destroys it:
-    /// a call's or a resolved operator's value result, a copy, a slot's
-    /// copying, moving, or forwarding use, a moved place, a constructed
-    /// aggregate, variant, or closure, a `pop` array op's value, a payload
-    /// taken out of storage or a variant, a constant, a region op's
-    /// result, and a rebind. A shallow read and a reference are not owned,
-    /// nor is a callable binder's parameter constant, which names the
-    /// function it is bound to, as upstream destroys no
-    /// `kgen.param.constant`.
+    /// The results of `op` that are fresh owned values
+    /// ([`owned_results_of`]); a callable binder's parameter constant,
+    /// which names the function it is bound to, is not one, as upstream
+    /// destroys no `kgen.param.constant`.
     fn owned_results(&self, op: Ptr<Operation>) -> Result<Vec<Value>> {
         let ctx = self.ctx;
         let results = || op.deref(ctx).results().collect::<Vec<_>>();
-        let last = || results().last().copied().into_iter().collect::<Vec<_>>();
-        if Operation::is_op::<CallOp>(op, ctx) || Operation::is_op::<CallIndirectOp>(op, ctx) {
-            return Ok(last());
-        }
-        if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
-            return Ok(if call.gap(ctx).is_some_and(|gap| gap.refresult) {
-                Vec::new()
-            } else {
-                last()
-            });
-        }
-        if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
-            return Ok(if call.gap(ctx).is_some_and(|gap| gap.refresult) {
-                Vec::new()
-            } else {
-                last()
-            });
-        }
-        if let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx) {
-            let result = op.deref(ctx).get_result(0);
-            if self.owned_typed(result)?
-                && let Some(k) = constant.constant(ctx)
-                && let Const::Param(value) = export_constant(ctx, self.reader.types.params(), &k)?
-                && value
-                    .meta()
-                    .as_value()
-                    .is_some_and(|ty| matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)))
-            {
-                return Ok(Vec::new());
-            }
-            return Ok(vec![result]);
-        }
-        if Operation::is_op::<RefLoadOp>(op, ctx) || Operation::is_op::<LoadConsumeOp>(op, ctx) {
-            let consumes = Operation::is_op::<LoadConsumeOp>(op, ctx);
-            let owned = match &Access::carried(ctx, op)[..] {
-                [Access::Use(attr)] => {
-                    consumes || matches!(attr.mode.export(), mojito_ir::UseMode::Copy)
+        Ok(match owned_results_of(ctx, op) {
+            OwnedResults::All => results(),
+            OwnedResults::Last => results().last().copied().into_iter().collect(),
+            OwnedResults::None => Vec::new(),
+            OwnedResults::Constant => {
+                let result = op.deref(ctx).get_result(0);
+                if self.owned_typed(result)?
+                    && let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx)
+                    && let Some(k) = constant.constant(ctx)
+                    && let Const::Param(value) =
+                        export_constant(ctx, self.reader.types.params(), &k)?
+                    && value.meta().as_value().is_some_and(|ty| {
+                        matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
+                    })
+                {
+                    Vec::new()
+                } else {
+                    vec![result]
                 }
-                [Access::Place(_)] => consumes,
-                _ => false,
-            };
-            return Ok(if owned { results() } else { Vec::new() });
-        }
-        let owning = Operation::is_op::<ValueCopyOp>(op, ctx)
-            || Operation::is_op::<ValueMoveOp>(op, ctx)
-            || Operation::is_op::<VariantCopyOp>(op, ctx)
-            || Operation::is_op::<VariantCreateOp>(op, ctx)
-            || Operation::is_op::<VariantTakeOp>(op, ctx)
-            || Operation::is_op::<ClosureMakeOp>(op, ctx)
-            || Operation::is_op::<ArrayRepeatOp>(op, ctx)
-            || Operation::is_op::<ArrayGetOp>(op, ctx)
-            || Operation::is_op::<ArrayReplaceOp>(op, ctx)
-            || Operation::is_op::<PointerTakeOp>(op, ctx)
-            || Operation::is_op::<RebindOp>(op, ctx)
-            || Operation::is_op::<OperatorCallOp>(op, ctx)
-            || pack(ctx, op)
-            || Operation::is_op::<IfOp>(op, ctx)
-            || Operation::is_op::<LoopOp>(op, ctx)
-            || Operation::is_op::<ComptimeIfOp>(op, ctx)
-            || Operation::is_op::<ComptimeForOp>(op, ctx)
-            || Operation::is_op::<MatchOp>(op, ctx)
-            || Operation::is_op::<TryOp>(op, ctx);
-        Ok(if owning { results() } else { Vec::new() })
+            }
+        })
     }
 
     /// The operands `op` takes ownership of ([`RegisterEnds::consumed`]).

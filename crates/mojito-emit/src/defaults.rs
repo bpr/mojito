@@ -22,6 +22,7 @@ use pliron::context::Context;
 use pliron::op::Op;
 use pliron::value::Value;
 
+use mojito_ast::call::ArgSlot;
 use mojito_checked::checked::{CheckedConst, CheckedKwArg};
 use mojito_checked::declarations::receiver_value_ty;
 use mojito_common::token::SourceSpan;
@@ -39,24 +40,45 @@ use mojito_ir::call_defaults::{
     requirement_self_bindings,
 };
 use mojito_ir::call_shape::{ShapedCallee, Unplaced, place_operands};
+use mojito_ir::collectors::{Bound, CollectedOperands};
 use mojito_ir::{Const, MirPlace, UseMode, mir_place_handle_ty};
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyArg, literal_materializes_to, simd_storage};
 
-use crate::emitter::{EmitError, Emitter};
+use crate::emitter::{EmitError, Emitter, SlotName};
 
 /// Where a call passes each operand, by index: a written operand's among
 /// the call's positional operands then its keyword ones, and, after them,
-/// each default it fills, in slot order ([`FilledCall::defaults`]).
+/// each default it fills, in slot order ([`FilledCall::defaults`]), then
+/// the collector of a variadic callee's `*args` ([`Collected`]).
 pub struct FilledCall {
     pub placed: Vec<usize>,
     pub defaults: Vec<Omitted>,
+    pub collected: Option<Collected>,
+}
+
+/// The collector a call passes its callee's `*args`: the written operands
+/// it gathers, in order, and the index it is passed as, after the
+/// defaults.
+pub struct Collected {
+    pub operands: Vec<usize>,
+    pub index: usize,
 }
 
 impl FilledCall {
+    /// The position of the collector among the placed operands, when the
+    /// call passes one.
+    pub fn collector_position(&self) -> Option<usize> {
+        let collected = self.collected.as_ref()?;
+        self.placed
+            .iter()
+            .position(|&index| index == collected.index)
+    }
+
     /// The call's operands in its callee's layout: each written operand
     /// among `written`, and each default among `defaults`, built in
-    /// [`Self::defaults`]' order ([`Emitter::filled_defaults`]).
+    /// [`Self::defaults`]' order ([`Emitter::filled_defaults`]), the
+    /// collector, when the call passes one, after them.
     pub fn operands<T: Copy>(&self, written: &[T], defaults: &[T]) -> Vec<T> {
         self.placed
             .iter()
@@ -88,11 +110,15 @@ impl Emitter<'_> {
         (mut positions, mut named): (Vec<usize>, Vec<(&str, usize)>),
     ) -> Result<FilledCall, EmitError> {
         let shape = callee.shape();
+        if shape.variadic.is_some() {
+            return self.place_collected(callee, bindings, (positions, named));
+        }
         let defaults = match place_operands(&shape, 0, &positions, &named) {
             Ok(placed) => {
                 return Ok(FilledCall {
                     placed,
                     defaults: Vec::new(),
+                    collected: None,
                 });
             }
             // A call without keywords its callee's layout does not bind
@@ -101,6 +127,7 @@ impl Emitter<'_> {
                 return Ok(FilledCall {
                     placed: positions,
                     defaults: Vec::new(),
+                    collected: None,
                 });
             }
             Err(Unplaced::Unbound(_)) => return self.refuse("call.keywords"),
@@ -126,7 +153,11 @@ impl Emitter<'_> {
             }
         }
         match place_operands(&shape, 0, &positions, &named) {
-            Ok(placed) => Ok(FilledCall { placed, defaults }),
+            Ok(placed) => Ok(FilledCall {
+                placed,
+                defaults,
+                collected: None,
+            }),
             Err(Unplaced::LeftOut) => self.refuse("call.omitted"),
             Err(Unplaced::Unbound(_)) => self.refuse("call.keywords"),
         }
@@ -146,6 +177,90 @@ impl Emitter<'_> {
             .map(|(index, keyword)| (keyword.name.as_str(), positional + index))
             .collect();
         self.place_filled(callee, bindings, ((0..positional).collect(), named))
+    }
+
+    /// [`Self::place_filled`] for a callee collecting its positional
+    /// overflow in `*args`, as the lowering's fill places a collector
+    /// (`build_collector`): the defaults the call leaves out filled first,
+    /// then each regular parameter's operand, a keyword one moved to its
+    /// position, the collector of the rest after them, and the keyword
+    /// operands left by name. A regular parameter left to its default, which
+    /// the fill passes no collector for, is refused (`call.variadic.unfilled`).
+    fn place_collected(
+        &self,
+        callee: ShapedCallee<'_>,
+        bindings: impl FnOnce() -> DefaultBindings,
+        (mut positions, mut named): (Vec<usize>, Vec<(&str, usize)>),
+    ) -> Result<FilledCall, EmitError> {
+        let shape = callee.shape();
+        let written = positions.len() + named.len();
+        let keywords: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
+        let Ok(matched) = shape.match_slots(0, positions.len(), &keywords) else {
+            return self.refuse("call.keywords");
+        };
+        let defaults = if matched
+            .slots
+            .iter()
+            .any(|slot| matches!(slot, ArgSlot::Default))
+        {
+            let Ok(defaults) = omitted_arguments(
+                callee,
+                &bindings(),
+                (0, positions.len(), &keywords),
+                self.declarations,
+            ) else {
+                return self.refuse("call.omitted");
+            };
+            defaults
+        } else {
+            Vec::new()
+        };
+        for (index, default) in defaults.iter().enumerate() {
+            if passes_positionally(callee, 0, positions.len(), default.slot) {
+                positions.push(written + index);
+            } else {
+                named.push((default.name.as_str(), written + index));
+            }
+        }
+        let keywords: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
+        let Some(collected) = shape
+            .match_slots(0, positions.len(), &keywords)
+            .ok()
+            .and_then(|matched| CollectedOperands::of(&matched, &shape, 0))
+        else {
+            return self.refuse("call.variadic.unfilled");
+        };
+        let index = written + defaults.len();
+        let mut regular: Vec<usize> = collected
+            .regular
+            .iter()
+            .map(|bound| match *bound {
+                Bound::Positional(operand) => positions[operand],
+                Bound::Keyword(operand) => named[operand].1,
+            })
+            .collect();
+        regular.push(index);
+        let moved = collected.moved();
+        let rest: Vec<(&str, usize)> = named
+            .iter()
+            .enumerate()
+            .filter(|(keyword, _)| !moved.contains(keyword))
+            .map(|(_, named)| *named)
+            .collect();
+        let operands = collected
+            .overflow
+            .iter()
+            .map(|&operand| positions[operand])
+            .collect();
+        match place_operands(&shape, 0, &regular, &rest) {
+            Ok(placed) => Ok(FilledCall {
+                placed,
+                defaults,
+                collected: Some(Collected { operands, index }),
+            }),
+            Err(Unplaced::LeftOut) => self.refuse("call.omitted"),
+            Err(Unplaced::Unbound(_)) => self.refuse("call.keywords"),
+        }
     }
 
     /// The bindings a call of `callee`, resolved as `name`, at compile-time
@@ -353,7 +468,7 @@ impl Emitter<'_> {
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let ty = &default.ty;
-        let slot = self.filled_slot(ctx, ty, reservation)?;
+        let slot = self.filled_slot(ctx, ty, SlotName::CallResult(reservation))?;
         let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         // A conversion's constructor call writes the slot in place; a
         // materialized compile-time value is bound as a written one is.

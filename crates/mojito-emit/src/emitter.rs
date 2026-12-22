@@ -388,6 +388,14 @@ pub struct Emitter<'a> {
     /// never produces in place, where a method call's are (a divergence
     /// on `docs/roadmap.md`'s `mojo-shape` track).
     pub subscript_calls: HashSet<Ptr<Operation>>,
+    /// The last op of the postlude following each call passing a
+    /// collector ([`crate::collectors`]), past which the call still
+    /// produces its result in place.
+    pub postludes: HashMap<Ptr<Operation>, Ptr<Operation>>,
+    /// The values `copy=` constructions copy, which the lowering builds as
+    /// calls until after its argument fill, as `name_constructors` makes
+    /// them copies once it has run.
+    pub constructed_copies: HashSet<Value>,
     next_reg: u32,
     /// The location of the construct being emitted, which an op without a
     /// result takes.
@@ -426,15 +434,30 @@ impl Emitter<'_> {
         }
     }
 
-    /// A slot holding a default the argument fill binds, typed `ty`, named
-    /// `$call_result_tmp_r<N>` after the register of the value reserved as
-    /// `named_by` once that value is numbered: declared after every other
-    /// slot, as the lowering's fill adds it once the body is lowered.
+    /// The slot whose reference `value` is: a slot the walk declared, or
+    /// one the argument fill binds.
+    pub fn slot_var(&self, value: Value) -> Option<VarId> {
+        self.slots
+            .iter()
+            .position(|slot| *slot == value)
+            .map(|slot| slot as VarId)
+            .or_else(|| {
+                self.pending_slots
+                    .iter()
+                    .position(|slot| slot.value == value)
+                    .map(|slot| PENDING_SLOT_BASE + slot as VarId)
+            })
+    }
+
+    /// A slot the argument fill binds a default or a collected value to,
+    /// typed `ty`, named once the body is numbered ([`SlotName`]):
+    /// declared after every other slot, as the lowering's fill adds it once
+    /// the body is lowered.
     pub fn filled_slot(
         &mut self,
         ctx: &mut Context,
         ty: &Ty,
-        named_by: usize,
+        named_by: SlotName,
     ) -> Result<VarId, EmitError> {
         let handle = slot_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let payload = PayloadVar {
@@ -467,6 +490,14 @@ impl Emitter<'_> {
             self.pending_fill.len() - 1,
             (span.clone().without_syntax(), None),
         )
+    }
+
+    /// Number `value`, an op's result built already, with the argument
+    /// fill's values, here in their order ([`Self::pending_fill`]), as the
+    /// lowering's fill numbers a collector's element address it makes of a
+    /// read the body built.
+    pub fn number_late(&mut self, value: Value) {
+        self.pending_fill.push(Some(value));
     }
 
     /// The slot named `name`, declared after the body's other slots when
@@ -752,7 +783,12 @@ impl Emitter<'_> {
         }
         for pending in std::mem::take(&mut self.pending_slots) {
             let slot = self.vars.len() as VarId;
-            let name = format!("{CALL_RESULT_SLOT}{}", filled[pending.named_by]);
+            let name = match pending.named_by {
+                SlotName::CallResult(reservation) => {
+                    format!("{CALL_RESULT_SLOT}{}", filled[reservation])
+                }
+                SlotName::Element { prefix, register } => format!("{prefix}{register}"),
+            };
             let payload = PayloadVar {
                 name: name.clone(),
                 ref_binding: false,
@@ -809,14 +845,24 @@ impl TryTarget {
     }
 }
 
-/// A slot the argument fill binds a default to, declared by `decl`,
-/// whose reference is `value`, typed `ty`, and named after the value
-/// reserved as `named_by` ([`Emitter::filled_slot`]).
+/// What names a slot the argument fill binds ([`Emitter::filled_slot`]).
+#[derive(Clone, Copy)]
+pub enum SlotName {
+    /// A default's call-result slot, `$call_result_tmp_r<N>` after the
+    /// register of the value reserved as this.
+    CallResult(usize),
+    /// A collected value's slot, `prefix` then the value's register
+    /// (`$pack_element_r<N>`).
+    Element { prefix: &'static str, register: u32 },
+}
+
+/// A slot the argument fill binds, declared by `decl`, whose reference is
+/// `value`, typed `ty`, and named by `named_by` ([`Emitter::filled_slot`]).
 struct PendingSlot {
     decl: Ptr<Operation>,
     value: Value,
     ty: Ty,
-    named_by: usize,
+    named_by: SlotName,
 }
 
 /// The first `VarId` of the slots the argument fill binds, which are
@@ -1155,6 +1201,8 @@ impl Frame {
                 called: HashSet::new(),
                 call_sites: HashSet::new(),
                 subscript_calls: HashSet::new(),
+                postludes: HashMap::new(),
+                constructed_copies: HashSet::new(),
                 next_reg: 0,
                 loc: None,
                 block,

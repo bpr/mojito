@@ -2,6 +2,10 @@
 //! `VariadicList` of a homogeneous one and the `VariadicPack` of a
 //! heterogeneous one, after upstream's `std/builtin/variadics.mojo`.
 //!
+//! Which operands a collector takes, its type, and the order its borrowed
+//! places are kept live are the rules the emitter shares
+//! ([`mojito_ir::collectors`]); this module builds the fill's instructions.
+//!
 //! For a homogeneous `*xs: T`, upstream's call addresses each element where
 //! it lies, gathers the element references in a `!pop.array` in the
 //! caller's frame, and passes the `VariadicList` its `@implicit`
@@ -34,6 +38,8 @@ use crate::mir::{FuncRef, MirInstr, MirPlace, Reg};
 use mojito_ast::lang_items::LangMethod;
 pub use mojito_checked::declarations::ListDecls;
 use mojito_hir::hir::VarId;
+use mojito_ir::collectors::kept_order;
+pub use mojito_ir::collectors::{element_lit_ref_type, element_origin};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, variadic_list_type};
@@ -76,30 +82,6 @@ pub struct VariadicListConstruction {
     pub list: Reg,
     pub ended: Vec<MirInstr>,
     pub after: Vec<MirInstr>,
-}
-
-/// The type of one element reference of a list or pack of `element`s.
-///
-/// A list gathers it in its `!pop.array`, a pack in its
-/// `lit.ref.pack.create`: upstream's
-/// `Pointer[T, origin]._mlir_lit_ref`, its origin untracked,
-/// mutable for an owned list. That origin is the list's or pack's own
-/// `origin`, so the list's `_EltPointerType._mlir_lit_ref` is the array's
-/// element type, as upstream's constructor argument check fixes it.
-pub fn element_lit_ref_type(element: &Ty, owned: bool) -> Ty {
-    Ty::lit_ref(RefTy {
-        referent: element.clone(),
-        origin: element_origin(owned),
-        mutability: Mutability::of(owned),
-        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-    })
-}
-
-/// The origin of a list's or pack's element references, and so of the
-/// collector over them: untracked, mutable for an owned list or a `mut`
-/// pack.
-pub const fn element_origin(mutable: bool) -> Origin {
-    Origin::Untracked { mutable }
 }
 
 /// The `VariadicList[element, owned]` over `elements`, in order, its
@@ -414,19 +396,7 @@ impl PackConstruction {
             dest: pack,
             fields: vec![refs],
         });
-        // A whole slot is kept alive; a part of one is referenced again, so
-        // its other parts die where they are last used.
-        let mut lived: Vec<(VarId, Option<MirPlace>)> = kept
-            .into_iter()
-            .map(|place| {
-                let part = !place.proj.is_empty();
-                (place.root, part.then_some(place))
-            })
-            .chain(self.slots.into_iter().map(|slot| (slot, None)))
-            .collect();
-        lived.sort_by_key(|(var, _)| std::cmp::Reverse(*var));
-        lived.dedup_by(|left, right| left.0 == right.0 && left.1.is_none() && right.1.is_none());
-        let after = lived
+        let after = kept_order(kept, self.slots)
             .into_iter()
             .map(|(var, place)| match place {
                 Some(place) => {

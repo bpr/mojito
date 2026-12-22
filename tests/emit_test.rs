@@ -3528,18 +3528,55 @@ fn emits_truthiness_and_value_and_or() {
 }
 
 #[test]
+fn emits_read_packs() {
+    emits_as_lowered(
+        "@fieldwise_init\nstruct P(Copyable, Writable):\n    var x: Int\n    var s: String\n\n\
+         def mk() -> String:\n    return \"m\"\n\n\
+         def local_int():\n    var x = 1\n    print(x)\n\n\
+         def local_str():\n    var s = String(\"a\")\n    print(s)\n\n\
+         def field(p: P):\n    print(p.x, p.s)\n\n\
+         def elem(l: List[Int]):\n    print(l[0])\n\n\
+         def refb():\n    var s = String(\"a\")\n    ref r = s\n    print(r)\n\n\
+         def value():\n    print(mk())\n\n\
+         def param_int(n: Int, t: String):\n    print(n, t, 1)\n\n\
+         def inplace(x: String) -> String:\n    var s = String(x, 1)\n    return s\n\n\
+         def risky[*Ts: Writable](*args: *Ts) raises:\n    pass\n\n\
+         def raising(s: String) raises:\n    risky(s, 1)\n\n\
+         def main() raises:\n    print(1)\n    local_int()\n    _ = inplace(\"a\")\n",
+        &[
+            "local_int",
+            "local_str",
+            "field",
+            "elem",
+            "refb",
+            "value",
+            "param_int",
+            "inplace",
+            "raising",
+            "main",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/static_reference_result_argument.mojo"),
+        &["main"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/construction_lent_mut_converts_to_immutable.mojo"),
+        &["main"],
+    );
+    refuses(
+        include_str!("../assets/ok/conditional_expression_transfer.mojo"),
+        "main",
+        "hir.get_iter",
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(
         "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
         "bare",
         "eval.Identifier",
-    );
-    refuses(
-        "@fieldwise_init\nstruct P(Writable):\n    var v: Int\n\n\
-         \x20   def write_to(self, mut w: Some[Writer]):\n        w.write(\"p\")\n\n\
-         def main():\n    print(P(1))\n",
-        "P.write_to$ov$Some$u5B$Writer$u5D$$Writer",
-        "call.variadic",
     );
     refuses(CALLABLES, "call_value", "call.indirect");
     refuses(
@@ -3551,9 +3588,37 @@ fn refuses_what_it_does_not_build() {
         "method.parameterized",
     );
     refuses(
-        "def p():\n    print(1)\n\ndef main():\n    p()\n",
-        "p",
+        "@fieldwise_init\nstruct P(Writable):\n    var v: Int\n\n\
+         \x20   def write_to(self, mut w: Some[Writer]):\n        w.write(\"p\")\n\n\
+         def main():\n    print(P(1))\n",
+        "P.write_to$ov$Some$u5B$Writer$u5D$$Writer",
         "call.variadic",
+    );
+    refuses(
+        "def total(*xs: Int) -> Int:\n    return len(xs)\n\n\
+         def homog(a: Int) -> Int:\n    return total(a, 2)\n\n\
+         def main():\n    _ = homog(1)\n",
+        "homog",
+        "call.variadic.list",
+    );
+    refuses(
+        "def take[*Ts: Movable](var *args: *Ts):\n    pass\n\n\
+         def owned_pack(var s: String):\n    take(s^, 1)\n\n\
+         def main():\n    owned_pack(\"a\")\n",
+        "owned_pack",
+        "call.variadic.owned_pack",
+    );
+    refuses(
+        "def inner[*Ts: Writable](*args: *Ts):\n    print(*args)\n\n\
+         def main():\n    inner(1, \"a\")\n",
+        "inner",
+        "call.variadic.spread",
+    );
+    refuses(
+        "def named(var **kwargs: Int) -> Int:\n    return len(kwargs)\n\n\
+         def main():\n    _ = named(a=1, b=2)\n",
+        "main",
+        "call.variadic.keywords",
     );
     refuses(
         "@fieldwise_init\nstruct MyErr(Writable):\n    var code: Int\n\n\
@@ -3604,7 +3669,7 @@ fn refuses_places_and_call_bound_statements() {
     refuses(
         include_str!("../assets/ok/match_sequence_fixed_length.mojo"),
         "main",
-        "call.variadic",
+        "call.display",
     );
     refuses(
         include_str!("../assets/ok/subscript_write_back_lifecycle.mojo"),

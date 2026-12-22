@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds the `read` `VariadicPack` a
+  direct call passes its callee's `*args` (`print(x, s)`, `risky(s, 1)`,
+  `String(x, 1)`), as upstream's call emission gathers the remaining
+  positional operands: each element's address where it lies, or a value
+  bound to a slot of the call's, packed right after the call's defaults,
+  and what the pack borrows kept live right after the call op. The
+  fill's collector rules move below MIR (`mojito_ir::collectors`) so both
+  share them. Over the corpus 11,780 bodies now emit as they lower, none
+  differing (R3417).
+
 - The emitter (`mojito-emit`) now builds each argument a call leaves to
   its default (`blend(1)`, `blend(c=3, a=1)`, a static method's, a
   method's, one through a bound or a subscript, and `raise s` through

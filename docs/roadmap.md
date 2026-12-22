@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3435**.
+Next free ID: **R3448**.
 
 ## Ordered Work
 
@@ -1481,30 +1481,26 @@ loops, augmented assignments, synthesized members). No entry here depends
 on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3417 A variadic callee's collectors are not emitted**
+- [ ] **R3435 A variadic method's, witness's, or conversion's `read` pack
+  is not emitted**
 
-  The emitter refuses a call whose callee takes `*args` or `**kwargs`, or
-  whose arguments spread a pack, and a display construction.
-  - Counterpart of `call_defaults.rs`'s `build_collector`,
-    `place_collector`, `concatenated_collector`, `unpacked_pack_value`,
-    `convert_forwarded_pack`, and `build_keyword_collector`, built at the
-    call from the checked arguments rather than matched from MIR
-    preludes, in the shapes of `variadics.rs`'s `build_variadic_list`,
-    `build_variadic_pack`, and `build_concatenated_pack`.
-  - Also `__RuntimeTuple` (`call.runtime_tuple`, no corpus site) and an
-    `@implicit` conversion through a variadic constructor
-    (`conversion.variadic`, 2).
-  - Labels: `call.variadic` (3,030), `call.display` (225).
-  - Probe: `print(1)` in `tests/emit_test.rs`, a display construction
-    (`[1, 2, 3]` as `List`'s `__list_literal__` initializer over its
-    `VariadicList`), and `typed_raise_converts_to_context_error`'s
-    `raise_int`.
-  - If it runs long, split the homogeneous `VariadicList` from the
-    heterogeneous `VariadicPack` and file the second as its own entry.
+  The emitter builds the `read` `VariadicPack` of a direct, static, or
+  elided-receiver call (`crates/mojito-emit/src/collectors.rs`), but
+  refuses one passed to a declared method, through a bound's witness, or
+  to an `@implicit` conversion's constructor.
+  - Counterpart of the same `build_collector` fill, reached from
+    `place_method_operands`, `method_lends`, and `witness_target`
+    (`methods.rs`), and `constructor_shape` (`conversions.rs`).
+  - Wire `Emitter::collector` and `Emitter::postlude` into those sites,
+    as `Emitter::function_call` does.
+  - Labels: `call.variadic` (141 bodies in the R3417 census), mostly
+    `w.write(...)` in a `write_to`, and `conversion.variadic` (3).
+  - Probe: `refuses_what_it_does_not_build`'s `P.write_to` in
+    `tests/emit_test.rs`, and `typed_raise_converts_to_context_error`'s
+    `raise_int` (`raise 3`).
   - Done when the probes' ops export to the lowering's text.
-  - Depends on R3433 (a collector's callee omits defaults, `print`'s
-    `sep` and `end`).
-  - Model: Fable, Planned.
+  - Depends on R3417 (the direct call's `read` pack).
+  - Model: Opus, Not Planned.
 
 - [ ] **R3406 A converting raise is not emitted**
 
@@ -1522,7 +1518,8 @@ intro holds the stage's rules.
     (`try.reraise_conversion`, 1).
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3417 (`Error`'s `Writable` pack initializer is a pack
-    collector).
+    collector), R3435 (the initializer is reached as a conversion's
+    constructor).
   - Model: Fable, Not Planned.
 
 - [ ] **R3284 Nested functions and their captures lower to MIR, and their
@@ -1630,6 +1627,221 @@ intro holds the stage's rules.
     lower.
   - Depends on R3284 (nested functions), R3391 (member frames).
   - Model: Fable, Planned.
+
+### Move The Waist: Lower The Checked Program To `lit`, Part 2b: Variadic Collectors
+
+Track: `waist-w4b-collectors`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`, the collectors R3417
+left: since R3417 (2026-12-22) the emitter builds the `read`
+`VariadicPack` a direct call passes its callee's `*args`
+(`crates/mojito-emit/src/collectors.rs`), over the rules it shares with
+the lowering's fill (`mojito_ir::collectors`). The labels and counts below
+are the R3417 census's, over 14,741 corpus bodies. The `waist` track's
+intro holds the stage's rules.
+
+- [ ] **R3436 An owned or `mut` `VariadicPack` is not emitted**
+
+  The emitter refuses a collector whose `*args: *Ts` is owned (`var`) or
+  `mut`, which a tuple display's `Tuple.__init__` takes.
+  - Counterpart of `build_variadic_pack`'s owned and `mut` branch
+    (`crates/mojito-mir/src/mir/variadics.rs`).
+  - Each element's slot is taken over, a `^` transfer forwarded where the
+    lowering forwards it, and marked destroyed (`ownership.mark_destroyed`)
+    before the call, with no keep-alive after it.
+  - Label: `call.variadic.owned_pack` (155 bodies).
+  - Probe: `refuses_what_it_does_not_build`'s `owned_pack` in
+    `tests/emit_test.rs`, and `access_beside_live_ref_binding`'s
+    `tuple_elements` (`var t = (1, 2)`).
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3417 (the `read` pack and its postlude).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3437 A homogeneous `VariadicList` is not emitted**
+
+  The emitter refuses a collector of a homogeneous `*xs: T`.
+  - Counterpart of `build_variadic_list` (`variadics.rs`): the element
+    references in an `!pop.array` (`array.create`), its
+    `__passed_varargs__` slot, and the `VariadicList.__init__` call at its
+    instantiated arguments.
+  - A `read` list's elements are addressed as a pack's are, and an owned
+    list's are slots, marked destroyed.
+  - Also the variadic subscript accessor (`place_subscript_operands`,
+    `variadic_subscript_collector`).
+  - Label: `call.variadic.list` (161 bodies).
+  - Probe: `refuses_what_it_does_not_build`'s `homog` in
+    `tests/emit_test.rs`.
+  - Done when the probe's ops export to the lowering's text.
+  - Depends on R3417 (the `read` pack and its postlude).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3438 A display construction is not emitted**
+
+  The emitter refuses a list display and a brace initializer list.
+  - A list display's `__list_literal__` initializer builds an owned
+    `VariadicList`.
+  - A brace initializer list (`{n, kw=n + 1}`, `{}`) builds its
+    constructor's call.
+  - A display bound as an argument is built at its consumer's setup, as
+    the lowering's `setup_display` defers its element reads, its
+    construction, and its binding.
+  - Label: `call.display` (290 bodies), and `comptime.display` (44).
+  - Probe: `[1, 2, 3]` bound to a `List[Int]`,
+    `initializer_list_keyword_entries`'s `make` and `pair`, and
+    `match_sequence_fixed_length`'s `main`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3437 (the owned `VariadicList`).
+  - Model: Fable, Planned.
+
+- [ ] **R3439 A spread argument is not emitted**
+
+  The emitter refuses a call that spreads a pack among its arguments
+  (`f(*args)`).
+  - A `read` pack forwarded whole is passed as it is.
+  - An owned one bounded by another trait is rebuilt, as
+    `convert_forwarded_pack` does (the `$forwarded_pack_r<N>` slot).
+  - A pack spread among other operands is concatenated
+    (`concatenated_collector`, `unpacked_pack_value`,
+    `build_concatenated_pack`'s `lit.ref.pack.concat`).
+  - Label: `call.variadic.spread` (63 bodies).
+  - Probe: `refuses_what_it_does_not_build`'s `inner` in
+    `tests/emit_test.rs`, `static_method_pack_spread`'s `U.inner`, and
+    `pack_concat_call`'s `total_with_ends`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3436 (an owned pack).
+  - Model: Fable, Planned.
+
+- [ ] **R3440 A `**kwargs` keyword collector is not emitted**
+
+  The emitter refuses a call whose callee takes `**kwargs`.
+  - Counterpart of `build_keyword_collector`: `StringDict`'s empty
+    initializer bound to a `$call_result_tmp_r<N>` slot, one `_insert`
+    per collected keyword, and the slot forwarded as the call's `**`
+    operand.
+  - A forwarded `**kwargs^` is passed as it is.
+  - Label: `call.variadic.keywords` (5 bodies).
+  - Probe: `refuses_what_it_does_not_build`'s `named` call in
+    `tests/emit_test.rs`, `always_inline_nodebug_collectors`'s `relay`,
+    and `trait_requirement_variadic_collector`'s `scaled`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3417 (the call's collector position and postlude).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3441 A pack element computed by an operator names no owner**
+
+  The emitter refuses a value element of a `read` pack whose defining op
+  is not a load, a reference read, or a copy, since its owner rule
+  (`Emitter::element_owners` in `collectors.rs`) reads no other op.
+  - Symptom: `print(not (a is None))`, `print(~t, t & f)`, and similar
+    operator results passed to `print`.
+  - Lever: port the rest of the lowering's `element_owners`
+    (`crates/mojito-mir/src/mir/call_defaults.rs`), which looks through
+    the op to the slots its operands read.
+  - Label: `collector.owner` (8 bodies).
+  - Probe: `optional_is_none`'s `main`, `bool_declared_operators`'s
+    `main`, and `truthiness_raising_bool`'s `main`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3417 (the `read` pack).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3442 A `Bool` element read through a tuple subscript's reference
+  differs from the lowering**
+
+  The emitter refuses a pack element that reads the `Bool` reference an
+  `Index` or `MultiIndex` returns (`print(t[0])` of a tuple of `Bool`s).
+  - The lowering passes that element uncopied, where the emitter copies
+    the value before addressing it.
+  - Decide which follows upstream's IREmitter, and fix the lowering first
+    if it is the one that diverges.
+  - Label: `collector.bool_subscript` (4 bodies), at
+    `Emitter::reads_bool_subscript` (`calls.rs`).
+  - Probe: `generic_struct_tuple_field`'s `main` and
+    `comptime_for_aggregate_binder`'s `generic`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on R3417 (the `read` pack).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3443 A folded constant's parameter member as a pack element
+  differs from the lowering**
+
+  The emitter refuses a pack element that is a `ParamMember` of a
+  `ParamConstant` (a member of an applied compile-time alias).
+  - The lowering anchors that element in a `$call_result_tmp_r<N>` slot,
+    where the emitter binds it to a `$pack_element_r<N>` slot.
+  - Decide which follows upstream's IREmitter, and fix the lowering first
+    if it is the one that diverges.
+  - Label: `collector.mlir_result` (1 body), at
+    `Emitter::reads_mlir_result` (`calls.rs`).
+  - Probe: `origin_unsafe_mut_cast`'s `main`.
+  - Done when the probe's ops export to the lowering's text.
+  - Depends on R3417 (the `read` pack).
+  - Model: Opus, Not Planned.
+
+### Move The Waist: Lower The Checked Program To `lit`, Part 2c: Operand Residue
+
+Track: `waist-w4b-operands`.
+
+Stage W4 of `docs/pliron-backend-pivot-plan.md`: operand shapes the
+R3417 census reached once `print`'s pack was emitted, where the emitter's
+ops differ from the lowering's and the emitter now refuses them. Each
+entry first decides which side follows upstream. The `waist` track's
+intro holds the stage's rules.
+
+- [ ] **R3444 The truthiness of a materialized parameter value differs
+  from the lowering**
+
+  The emitter refuses a `__bool__` call whose by-value operand is a
+  temporary the check materialized.
+  - The lowering loads that value twice, once for the materialization
+    and once for the call, where the emitter loads it once.
+  - Label: `truthiness.materialized` (1 body), in `Emitter::bool_call`
+    (`methods.rs`).
+  - Probe: `parameter_value_consuming_receiver`'s `run_count`.
+  - Done when the probe's ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3445 A `ref` over an owned subscript result differs from the
+  lowering**
+
+  The emitter refuses a `ref` binding over a materialized `Index` or
+  `MultiIndex` result.
+  - The lowering adds loans of the index's projection to the binding,
+    which the emitter does not build.
+  - Label: `ref.materialized_subscript` (1 body), in
+    `Emitter::materialized_binding` (`stmts.rs`).
+  - Probe: `ref_binding_owned_subscript_result`'s `main`.
+  - Done when the probe's ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3446 A method's reference result on a temporary receiver, read by
+  value, differs from the lowering**
+
+  The emitter refuses a by-value argument that reads a method's reference
+  result whose receiver chain is rooted at a temporary.
+  - The lowering's `setup_reference` awaits that read to the consumer's
+    setup, after the other reads, where the emitter reads it in place.
+  - Label: `arg.temporary_receiver_reference` (1 body), in
+    `Emitter::call_operand` (`calls.rs`).
+  - Probe: `reflection_source_location`'s `main`.
+  - Done when the probe's ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3447 A keyword subscript whose index reads a method's reference
+  differs from the lowering**
+
+  The emitter refuses a keyword subscript (`p[i=x.get()]`) whose index
+  expression reads the reference a method call returns.
+  - The lowering reads that reference at the subscript's setup, where the
+    emitter reads it as it builds the index.
+  - Label: `access.keyword_reference_index` (1 body), at
+    `Emitter::reads_method_reference` (`subscripts.rs`).
+  - Probe: `pointer_write_repr`'s `prefix`.
+  - Done when the probe's ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 ### Move The Waist: Lower The Checked Program To `lit`, Part 3
 

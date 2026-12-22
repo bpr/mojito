@@ -45,7 +45,9 @@
 //! places them ([`mojito_ir::call_shape`]); the setup ranks its reads and
 //! forwards by parameter ([`CallSetup::rank`]). Each default a call leaves
 //! out is built right before its call op and passed at its parameter
-//! ([`crate::defaults`]). A variadic callee, a captured access, and a raise
+//! ([`crate::defaults`]), and the collector of a direct call's `*args`
+//! right after them ([`crate::collectors`]). A `**kwargs` callee, a spread
+//! argument, a method's collector, a captured access, and a raise
 //! conversion are refused by label.
 
 use pliron::context::{Context, Ptr};
@@ -56,8 +58,8 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedCallee, CheckedConstruction,
-    CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp, ImplicitOp, ResultConvention,
-    TransferVerdict, VariantOp,
+    CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp, CheckedTables, ImplicitOp, MlirOpKind,
+    ResultConvention, TransferVerdict, VariantOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
@@ -96,6 +98,7 @@ use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_passable_leaf};
 
+use crate::collectors::Postlude;
 use crate::conversions::owned_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
@@ -155,13 +158,11 @@ impl CallSetup {
         read: bool,
     ) {
         let mut receiver = Self::default();
+        let tail = emitter.block().deref(ctx).get_tail();
         if read {
             receiver.defer_after(emitter, ctx, after);
-        } else if let Some(last) = emitter
-            .block()
-            .deref(ctx)
-            .get_tail()
-            .filter(|last| Some(*last) != after && forwards_slot(ctx, *last))
+        } else if let Some(last) =
+            tail.filter(|last| Some(*last) != after && forwards_slot(ctx, *last))
         {
             last.unlink(ctx);
             receiver.forwards.push((None, last));
@@ -294,6 +295,15 @@ impl CallTarget {
             receiver: None,
         }
     }
+}
+
+/// The collector a call passes its callee's `*args`
+/// ([`Emitter::collecting_call_op`]): its operand position, and the
+/// postlude keeping its referents live, at the call's `location`.
+pub struct CollectorOperand {
+    pub position: usize,
+    pub postlude: Postlude,
+    pub location: SourceSpan,
 }
 
 impl Emitter<'_> {
@@ -434,7 +444,8 @@ impl Emitter<'_> {
     /// [`Emitter::filled_defaults`]); the interior invalidations the call
     /// makes, its `kgen.call` at `call`'s compile-time arguments, parameter
     /// arguments, and static receiver, and, when it raises, its error
-    /// region. A variadic callee is refused.
+    /// region. Its `*args` are gathered into a collector passed at their
+    /// parameter ([`crate::collectors`]); a `**kwargs` callee is refused.
     pub fn function_call(
         &mut self,
         ctx: &mut Context,
@@ -446,16 +457,15 @@ impl Emitter<'_> {
         let Some(declaration) = self.declarations.function(target) else {
             return self.refuse("call.undeclared");
         };
-        if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
-            return self.refuse("call.variadic");
+        if declaration.kw_variadic.is_some() {
+            return self.refuse("call.variadic.keywords");
         }
         let written = written(args, &call.keywords);
         let callee = ShapedCallee::Declared(declaration);
-        let filled = self.place_filled_call(
-            callee,
-            || self.callee_bindings((target, callee), call.receiver.as_ref(), &call.arguments),
-            (args.len(), &call.keywords),
-        )?;
+        let bindings =
+            || self.callee_bindings((target, callee), call.receiver.as_ref(), &call.arguments);
+        let filled = self.place_filled_call(callee, bindings, (args.len(), &call.keywords))?;
+        let collected = filled.collected.as_ref().map(|_| bindings());
         let mut setup = CallSetup::default();
         let anchors = std::mem::replace(&mut self.anchors_allowed, call.anchors);
         let positional = self.call_operands_into(ctx, (expression, node), args, &mut setup);
@@ -470,7 +480,7 @@ impl Emitter<'_> {
         self.close_setup(ctx, node, setup);
         let placed: Vec<Option<CheckedNodeId>> = filled.operands(
             &written.iter().copied().map(Some).collect::<Vec<_>>(),
-            &vec![None; filled.defaults.len()],
+            &vec![None; filled.defaults.len() + usize::from(collected.is_some())],
         );
         let callee = self.callee_symbol(ctx, target, &call.arguments)?;
         let location = node.location();
@@ -487,16 +497,56 @@ impl Emitter<'_> {
         };
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
-        let defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
+        let mut defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
+        let collector = match (&filled.collected, &collected, filled.collector_position()) {
+            (Some(gathered), Some(bindings), Some(position)) => {
+                let elements: Vec<(Value, Option<Ty>)> = gathered
+                    .operands
+                    .iter()
+                    .map(|&index| {
+                        let checked = written
+                            .get(index)
+                            .and_then(|argument| self.tables.expression(*argument))
+                            .and_then(|argument| argument.ty.clone());
+                        (operands[index], checked)
+                    })
+                    .collect();
+                let gathered_arguments = || {
+                    gathered.operands.iter().filter_map(|&index| {
+                        args.get(index)
+                            .and_then(|argument| child(expression, *argument))
+                    })
+                };
+                if gathered_arguments().any(|argument| self.reads_mlir_result(argument)) {
+                    return self.refuse("collector.mlir_result");
+                }
+                if gathered_arguments().any(|argument| self.reads_bool_subscript(argument)) {
+                    return self.refuse("collector.bool_subscript");
+                }
+                let shape = ShapedCallee::Declared(declaration).shape();
+                let (pack, postlude) =
+                    self.collector(ctx, (&shape, bindings), &elements, &location)?;
+                defaults.push(pack);
+                Some(CollectorOperand {
+                    position,
+                    postlude,
+                    location: location.clone(),
+                })
+            }
+            _ => None,
+        };
         let operands = filled.operands(&operands, &defaults);
-        self.call_op(
+        self.collecting_call_op(
             ctx,
-            CallTarget::Function {
-                callee,
-                param_args: call.param_args,
-                receiver: call.receiver,
-            },
-            operands,
+            (
+                CallTarget::Function {
+                    callee,
+                    param_args: call.param_args,
+                    receiver: call.receiver,
+                },
+                operands,
+                collector,
+            ),
             (dest, ty),
             (edge.as_ref(), call.transfers.then_some((node, &roots))),
         )
@@ -660,6 +710,22 @@ impl Emitter<'_> {
         (dest, ty): ((u32, RegSpan), Ty),
         (edge, transfers): (Option<&RaiseEdge>, Option<(&CheckedExpr, &TransferRoots)>),
     ) -> Result<Value, EmitError> {
+        self.collecting_call_op(ctx, (target, operands, None), (dest, ty), (edge, transfers))
+    }
+
+    /// [`Self::call_op`] of a call passing a collector of its callee's
+    /// `*args` at operand `spread`, given, the postlude keeping its
+    /// referents live built at the call's location right after the call
+    /// op, ahead of its transfers and its error region, as the lowering's
+    /// fill follows the call with it ([`crate::collectors`]).
+    pub fn collecting_call_op(
+        &mut self,
+        ctx: &mut Context,
+        (target, operands, collector): (CallTarget, Vec<Value>, Option<CollectorOperand>),
+        (dest, ty): ((u32, RegSpan), Ty),
+        (edge, transfers): (Option<&RaiseEdge>, Option<(&CheckedExpr, &TransferRoots)>),
+    ) -> Result<Value, EmitError> {
+        let spread = collector.as_ref().map(|collector| collector.position);
         let result_ty = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let mut values = operands;
         let mut types = Vec::new();
@@ -685,7 +751,7 @@ impl Emitter<'_> {
                 };
                 let gap = CallAttr {
                     receiver,
-                    spread: import_spread(None).map_err(|error| self.failed(&error))?,
+                    spread: import_spread(spread).map_err(|error| self.failed(&error))?,
                     param_args,
                 };
                 CallOp::new(ctx, callee, gap, values, types).get_operation()
@@ -697,6 +763,15 @@ impl Emitter<'_> {
         self.define(ctx, op, &results);
         let value = op.deref(ctx).get_result(results.len() - 1);
         self.value_tys.insert(value, ty);
+        if let Some(CollectorOperand {
+            postlude, location, ..
+        }) = collector
+        {
+            let kept = self.postlude(ctx, postlude, &location)?;
+            if let Some(last) = kept.last() {
+                self.postludes.insert(op, *last);
+            }
+        }
         if let Some((node, roots)) = transfers {
             self.install_call_transfers(ctx, node, roots)?;
         }
@@ -809,6 +884,9 @@ impl Emitter<'_> {
         });
         let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
         self.define(ctx, op, &[]);
+        if in_place {
+            self.bind_ahead_of_postlude(ctx, value, op);
+        }
         Ok(slot)
     }
 
@@ -823,12 +901,25 @@ impl Emitter<'_> {
         let DefiningEntity::Op(producer) = value.defining_entity() else {
             return false;
         };
+        let tail = self.block().deref(ctx).get_tail();
         !self.subscript_calls.contains(&producer)
             && (Operation::is_op::<CallOp>(producer, ctx)
                 || Operation::get_op::<CallParamOp>(producer, ctx)
                     .and_then(|call| call.gap(ctx))
                     .is_some_and(|gap| gap.receiver))
-            && self.block().deref(ctx).get_tail() == Some(producer)
+            && (tail == Some(producer) || tail == self.postludes.get(&producer).copied())
+    }
+
+    /// Move `store`, the in-place binding of `value`'s producer's result
+    /// just appended, right after its producer when a postlude follows the
+    /// producer, as the lowering's fill keeps the binding first.
+    pub fn bind_ahead_of_postlude(&self, ctx: &Context, value: Value, store: Ptr<Operation>) {
+        if let DefiningEntity::Op(producer) = value.defining_entity()
+            && self.postludes.contains_key(&producer)
+        {
+            store.unlink(ctx);
+            store.insert_after(ctx, producer);
+        }
     }
 
     /// The raise edge of a call raising `raised` at `location`: a fresh
@@ -1162,6 +1253,7 @@ impl Emitter<'_> {
         self.define(ctx, op, &[dest]);
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, ty);
+        self.constructed_copies.insert(value);
         Ok(value)
     }
 
@@ -1256,7 +1348,7 @@ impl Emitter<'_> {
                     .is_some_and(|argument| matches!(argument.op, CheckedOp::Spread(_)))
             })
         {
-            return self.refuse("call.variadic");
+            return self.refuse("call.variadic.spread");
         }
         Ok(())
     }
@@ -1377,6 +1469,11 @@ impl Emitter<'_> {
         operand: &HirExpr,
         binding: Option<OperandBinding>,
     ) -> Result<Value, EmitError> {
+        if binding == Some(OperandBinding::Read { by_address: false })
+            && self.reads_temporary_receiver_reference(operand)
+        {
+            return self.refuse("arg.temporary_receiver_reference");
+        }
         let Some(call) = self.setup_reference(operand, binding) else {
             return self.call_operand_at(ctx, setup, operand, binding);
         };
@@ -1475,9 +1572,12 @@ impl Emitter<'_> {
                 let Some(read) = operand.children.first() else {
                     return self.refuse("expr.implicit.Read");
                 };
-                let by_address = *by_address
-                    || matches!(binding, Some(OperandBinding::Read { by_address: true }));
+                let bound = match binding {
+                    Some(OperandBinding::Read { by_address }) => Some(by_address),
+                    _ => None,
+                };
                 if self.converts(read) || self.unplaced_constant(read) {
+                    let by_address = bound.unwrap_or(*by_address);
                     return self.temporary_operand(
                         ctx,
                         setup,
@@ -1486,6 +1586,18 @@ impl Emitter<'_> {
                         by_address,
                     );
                 }
+                let by_address = match bound {
+                    Some(false)
+                        if self.place(read).is_ok_and(|place| {
+                            self.whole_reference_parameter(&place)
+                                || (place.is_whole_root()
+                                    && self.ref_bindings.contains(&place.root))
+                        }) =>
+                    {
+                        false
+                    }
+                    bound => *by_address || bound == Some(true),
+                };
                 self.place_read(ctx, setup, (operand, read), by_address)
             }
             CheckedOp::Implicit {
@@ -1651,7 +1763,10 @@ impl Emitter<'_> {
         let value = if retained {
             self.retained_operand(ctx, read, &node.location())?
         } else if by_address && !copies && self.reaches_reference_result(read) {
-            let place = self.lvalue(ctx, read)?;
+            let at = self
+                .projects_temporary_reference(read)
+                .then(|| node.location());
+            let place = self.at(at, |this| this.lvalue(ctx, read))?;
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
             self.place_reference(ctx, &place, &handle_ty, (&node.location(), place.root))?
         } else if by_address {
@@ -1739,30 +1854,35 @@ impl Emitter<'_> {
         };
         let location = node.location();
         let before = self.block().deref(ctx).iter(ctx).count();
-        let uses = Uses {
-            owned: binding == Some(OperandBinding::Owned),
-            ..Uses::default()
-        };
-        let built = self.operand(ctx, value, uses)?;
         let reads = match binding {
             Some(OperandBinding::Owned) => false,
             Some(OperandBinding::Read { .. }) => self.binds_temporary(value),
             None => false,
         };
-        let stored = match self.result_storage(ctx, value, built)? {
-            Some(slot) => Some(slot),
-            None => match self.anchor(ctx, value, built, reads && by_address)? {
-                Some(Anchor::Slot(slot)) => Some(slot),
-                Some(Anchor::Read(read)) => return Ok(read),
-                None => self.loaned_call_result(ctx, value, built)?,
-            },
-        };
-        let Some(slot) = stored else {
-            if by_address {
-                return self.materialize_operand(ctx, value, built);
-            }
-            setup.defer(self, ctx, before, false);
-            return Ok(built);
+        let slot = if let Some(slot) = self.conditional_result_slot(ctx, value)? {
+            slot
+        } else {
+            let uses = Uses {
+                owned: binding == Some(OperandBinding::Owned),
+                ..Uses::default()
+            };
+            let built = self.operand(ctx, value, uses)?;
+            let stored = match self.result_storage(ctx, value, built)? {
+                Some(slot) => Some(slot),
+                None => match self.anchor(ctx, value, built, reads && by_address)? {
+                    Some(Anchor::Slot(slot)) => Some(slot),
+                    Some(Anchor::Read(read)) => return Ok(read),
+                    None => self.loaned_call_result(ctx, value, built)?,
+                },
+            };
+            let Some(slot) = stored else {
+                if by_address {
+                    return self.materialize_operand(ctx, value, built);
+                }
+                setup.defer(self, ctx, before, false);
+                return Ok(built);
+            };
+            slot
         };
         let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
         let place = MirPlace::root(slot, Some(ty.clone()));
@@ -1780,6 +1900,34 @@ impl Emitter<'_> {
         self.value_tys.entry(taken).or_insert(ty);
         setup.defer(self, ctx, before, false);
         Ok(taken)
+    }
+
+    /// The result slot of `expression`, a conditional expression whose
+    /// result is not register-passable and that no borrow is over, its
+    /// arms moving their values into it, as the lowering's
+    /// `conditional_result_slot` holds a temporary operand's: the slot is
+    /// the expression's storage, which a `read` reads in place. `None` for
+    /// any other expression.
+    fn conditional_result_slot(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+    ) -> Result<Option<VarId>, EmitError> {
+        let Ok((used, borrow)) = self.used(expression, "arg") else {
+            return Ok(None);
+        };
+        let Some(node) = self.tables.expression(used.node) else {
+            return Ok(None);
+        };
+        match (&node.op, used.children.as_slice()) {
+            (CheckedOp::IfExpr { comptime, .. }, [cond, then, orelse])
+                if borrow.is_none() && node.op.result() != Some(ResultConvention::Direct) =>
+            {
+                self.conditional_into_slot(ctx, node, (cond, comptime.as_ref()), (then, orelse))
+                    .map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// The anchor of `value`, the temporary call operand `expression`
@@ -2025,7 +2173,7 @@ impl Emitter<'_> {
     /// local or a field chain over one, read as a value, which no
     /// reference reaches.
     pub fn call_setup_read(&mut self, operand: &HirExpr) -> bool {
-        let Ok((used, _)) = self.used(operand, "arg") else {
+        let Ok((used, _)) = self.used(unrebound(self.tables, operand), "arg") else {
             return false;
         };
         let mut root = used;
@@ -2179,6 +2327,117 @@ pub fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<
         .iter()
         .find(|argument| argument.source == source)
         .and_then(|argument| OperandBinding::of(argument.convention, argument.by_address))
+}
+
+impl Emitter<'_> {
+    /// Whether `operand`, under its conversion, reads a method's reference
+    /// result whose receiver chain reads a temporary, which the lowering
+    /// reads by value only once its setup is awaited.
+    fn reads_temporary_receiver_reference(&mut self, operand: &HirExpr) -> bool {
+        let operand = self
+            .converted(operand)
+            .map_or(operand, |(_, source)| source);
+        let Ok((used, _)) = self.used(operand, "arg") else {
+            return false;
+        };
+        let Some((_, call)) = self.read_reference(used) else {
+            return false;
+        };
+        self.tables
+            .expression(call.node)
+            .is_some_and(|node| matches!(node.op, CheckedOp::MethodCall { .. }))
+            && self.chain_reads_temporary(call)
+    }
+
+    /// Whether `operand` reads the `Bool` reference a subscript returns,
+    /// which the lowering passes to a collector uncopied.
+    fn reads_bool_subscript(&self, operand: &HirExpr) -> bool {
+        self.used(operand, "arg").is_ok_and(|(used, _)| {
+            self.read_reference(used).is_some_and(|(reference, call)| {
+                reference.referent.is_bool()
+                    && self.tables.expression(call.node).is_some_and(|node| {
+                        matches!(
+                            node.op,
+                            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+                        )
+                    })
+            })
+        })
+    }
+
+    /// Whether `operand` reads a parameter member of a folded constant,
+    /// which the lowering anchors in a call-result slot.
+    fn reads_mlir_result(&self, operand: &HirExpr) -> bool {
+        self.used(operand, "arg").is_ok_and(|(used, _)| {
+            let member = self.tables.expression(used.node).is_some_and(|node| {
+                matches!(
+                    node.op,
+                    CheckedOp::Mlir {
+                        op: MlirOpKind::ParamMember { .. },
+                        ..
+                    }
+                )
+            });
+            member
+                && used
+                    .children
+                    .first()
+                    .and_then(|object| self.tables.expression(object.node))
+                    .is_some_and(|object| matches!(object.op, CheckedOp::ParamConstant { .. }))
+        })
+    }
+
+    /// Whether `read` projects a field out of a call's reference result
+    /// whose receiver chain reads a temporary the check materialized, a
+    /// read the lowering lowers as the projection's own expression, at
+    /// its location.
+    fn projects_temporary_reference(&mut self, read: &HirExpr) -> bool {
+        let mut expression = read;
+        let mut projected = false;
+        loop {
+            if let Some((_, call)) = self.read_reference(expression) {
+                return projected && !self.chain_root_reads_place(call);
+            }
+            let Ok((used, _)) = self.used(expression, "arg") else {
+                return false;
+            };
+            let member = self
+                .tables
+                .expression(used.node)
+                .is_some_and(|node| matches!(node.op, CheckedOp::Member { .. }));
+            match used.children.first() {
+                Some(object) if member => {
+                    projected = true;
+                    expression = object;
+                }
+                _ => return false,
+            }
+        }
+    }
+}
+
+/// `operand` under the `rebind`s over it and the uses between them, as
+/// the lowering's `setup_read` reads a rebound place where it lies.
+fn unrebound<'e>(tables: &CheckedTables, operand: &'e HirExpr) -> &'e HirExpr {
+    let mut expression = operand;
+    let mut inner = operand;
+    while let Some(CheckedOp::Implicit { op, .. }) =
+        tables.expression(inner.node).map(|node| &node.op)
+        && let Some(child) = inner.children.first()
+    {
+        match op {
+            ImplicitOp::Rebind { .. } => expression = child,
+            ImplicitOp::Copy
+            | ImplicitOp::Read { .. }
+            | ImplicitOp::Retain
+            | ImplicitOp::LoadNoCopy
+            | ImplicitOp::Consume { .. }
+            | ImplicitOp::Borrow { .. } => {}
+            _ => break,
+        }
+        inner = child;
+    }
+    expression
 }
 
 /// Where an argument anchor holds a temporary: the call-result slot the

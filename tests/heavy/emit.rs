@@ -25,7 +25,7 @@ use mojito::token::SourceSpan;
 use crate::support::{fixture_sources, parallel_map};
 
 /// The bodies the sweep emits identically, at least.
-const EMITTED: usize = 9239;
+const EMITTED: usize = 11780;
 
 /// What emitting one body gave.
 enum Outcome {
