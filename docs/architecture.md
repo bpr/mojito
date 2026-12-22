@@ -77,15 +77,20 @@ HIR region tree through the dialects' builders (stage W4 of
 builds the frame of every lowering unit the program spells (a top-level
 `def`, a struct's method or initializer, a trait default, and the
 wrapper of one a struct inherits, with its receiver and its named
-result) and of the module initializer, the statements and structured
-control flow, places, leaf expressions, operators, and direct calls
+result) and of the module initializer, a function taking `*args` or
+`**kwargs` binding each collector's one slot by the rule the lowering
+shares (`mojito_ir::declare::body_parameter_ty`), the statements and
+structured control flow, places, leaf expressions, operators (an `and`
+or `or` whose result is an operand's value included), and direct calls
 (their operands, call-result slots, error regions, and transfers of
 their arguments' loans, `copy=` constructions, and `external_call`s),
 method calls, calls through a trait bound and constructions through an
 initializer's witness (each the `kgen.call_param` of its
 `#kgen.get_witness`, picked at the call site as upstream's `emitCall`
 picks it, by the rule the lowering's `call_witnesses` shares,
-`mojito_ir::call_contract::method_witness`), membership tests, and
+`mojito_ir::call_contract::method_witness`), a truthiness test's
+`__bool__` call, built as any method call on its operand, membership
+tests, and
 subscript reads through an accessor (the call `a.__getitem__(i)` is, a
 compile-time index passed as the call's parameter, its expression read by
 the rule the lowering's `record_index_parameter` shares,

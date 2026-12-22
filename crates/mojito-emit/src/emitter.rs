@@ -48,6 +48,7 @@ use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirInstr, VarId};
 use mojito_ir::binders::{EnclosingBinders, value_and_type_binders};
 use mojito_ir::call_bindings::lends_parameter_immutably;
+use mojito_ir::declare::body_parameter_ty;
 use mojito_ir::origin_loans::TransferDomains;
 use mojito_ir::slots::BINDING_SLOT_TAG;
 use mojito_ir::{MirLoan, MirLoc, TryLabel};
@@ -721,8 +722,11 @@ struct Callable<'a, P> {
 impl<P: DeclaredParam> Callable<'_, P> {
     /// The body's generator, framed as `lower_struct_member` and
     /// `lower_function` frame it: the receiver `self` first, unless it is
-    /// an initializer's `out self`, then the caller's parameters, then the
-    /// named result; the owner's binders before the callable's.
+    /// an initializer's `out self`, then the caller's parameters, a
+    /// collector's slot typed as its body binds it (`body_parameter_ty`),
+    /// then the named result; the owner's binders before the callable's.
+    /// A handle binder is a regular parameter's, counted over regular
+    /// parameters only.
     fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Result<Ptr<Operation>, EmitError> {
         let Self {
             symbol,
@@ -734,12 +738,6 @@ impl<P: DeclaredParam> Callable<'_, P> {
             captures,
         } = self;
         let refuse = |construct: &str| Err(refused(symbol, construct));
-        if params
-            .iter()
-            .any(|param| param.kind() != ParamKind::Regular)
-        {
-            return refuse("frame.variadic");
-        }
         let Some(effect) = signature.effect.as_ref() else {
             return refuse("frame.unchecked");
         };
@@ -778,18 +776,19 @@ impl<P: DeclaredParam> Callable<'_, P> {
                 .flatten()
                 .map(|reference| reference.mutability)
         };
-        let mut convention_of = |slot: VarId, convention: Option<ArgConvention>, index: usize| {
-            if ArgConvention::is_reference(convention) {
-                reference_params.insert(slot);
-            } else if lends_parameter_immutably(convention) {
-                read_params.insert(slot);
-            }
-            if let Some(mutability) = handle_binder(index) {
-                handle_binders.insert(slot, mutability);
-            }
-        };
+        let mut convention_of =
+            |slot: VarId, convention: Option<ArgConvention>, index: Option<usize>| {
+                if ArgConvention::is_reference(convention) {
+                    reference_params.insert(slot);
+                } else if lends_parameter_immutably(convention) {
+                    read_params.insert(slot);
+                }
+                if let Some(mutability) = index.and_then(handle_binder) {
+                    handle_binders.insert(slot, mutability);
+                }
+            };
         if let Some(self_ty) = receiver_ty.clone().filter(|_| !out_self) {
-            convention_of(0, convention, 0);
+            convention_of(0, convention, Some(0));
             names.push("self".to_string());
             entry.push(self_ty);
         }
@@ -802,10 +801,19 @@ impl<P: DeclaredParam> Callable<'_, P> {
             let Some(ty) = signature.param(index) else {
                 return refuse("frame.unchecked");
             };
-            convention_of(names.len() as VarId, param.convention(), leading + position);
-            position += 1;
+            let regular = param.kind() == ParamKind::Regular;
+            convention_of(
+                names.len() as VarId,
+                param.convention(),
+                regular.then_some(leading + position),
+            );
+            position += usize::from(regular);
             names.push(param.name().to_string());
-            entry.push(ty.clone());
+            entry.push(body_parameter_ty(
+                param,
+                ty.clone(),
+                input.declarations.collectors.decls(),
+            ));
         }
         let result_name = params
             .iter()

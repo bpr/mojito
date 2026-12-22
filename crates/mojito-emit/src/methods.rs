@@ -35,8 +35,11 @@
 //! no receiver ([`Emitter::initializer_witness_call`]). A membership test
 //! over a nominal container is the call of its `__contains__`, negated for
 //! `not in`; an integer literal's `__mlir_index__` is its `Int`'s storage
-//! cast to `index`. A `def(...)` bound's `__call__`, an unresolved call,
-//! and a receiver no slice builds yet are refused by label.
+//! cast to `index`. A truthiness test's `x.__bool__()` is the call of the
+//! `__bool__` the check recorded, its receiver built as any method's
+//! ([`Emitter::bool_call`]). A `def(...)` bound's `__call__`, an
+//! unresolved call, and a receiver no slice builds yet are refused by
+//! label.
 
 use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
@@ -45,7 +48,8 @@ use pliron::value::Value;
 
 use mojito_ast::ast::{ArgConvention, PrefixOp};
 use mojito_checked::checked::{
-    CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedNodeId, CheckedOp, ImplicitOp,
+    CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedNodeId, CheckedOp,
+    CheckedTruthinessCall, ImplicitOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::func::import_generator;
@@ -260,7 +264,7 @@ impl Emitter<'_> {
         };
         let target = self.method_call_target(
             ctx,
-            (node, contract),
+            (contract, &instantiated_args(node)),
             target,
             (receiver_value, args.len()),
             &ty,
@@ -317,7 +321,7 @@ impl Emitter<'_> {
         let receiver_value = self.receiver(ctx, contract, container, lends_immutably)?;
         let target = self.method_call_target(
             ctx,
-            (node, contract),
+            (contract, &instantiated_args(node)),
             target,
             (receiver_value, 1),
             &Ty::bool(),
@@ -353,6 +357,14 @@ impl Emitter<'_> {
         let Some(target) = node.op.callable_target() else {
             return self.refuse("method.unresolved");
         };
+        self.method_callee(target)
+    }
+
+    /// The method a call resolved to `target` calls on its receiver
+    /// ([`Self::method_target`]): a declared method that takes its
+    /// receiver, or a requirement's dispatch symbol, called through a
+    /// bound. A receiverless method and an undeclared one are refused.
+    pub fn method_callee(&self, target: &str) -> Result<MethodCallee, EmitError> {
         if is_trait_dispatch_symbol(target) {
             return Ok(MethodCallee::Bound(target.to_string()));
         }
@@ -561,36 +573,90 @@ impl Emitter<'_> {
         ))
     }
 
-    /// What call `node`, bound by `contract`, of `target` on `receiver`
-    /// over `count` arguments, typed `ty`, calls, at the compile-time
-    /// arguments the check solved when the callee declares parameters: a
-    /// declared method's `kgen.call`, or the `kgen.call_param` of a
-    /// requirement's witness ([`Self::witness_target`]).
+    /// What a call bound by `contract` of `target` on `receiver` over
+    /// `count` arguments, typed `ty`, calls, at `arguments`, the
+    /// compile-time arguments the check solved, when the callee declares
+    /// parameters: a declared method's `kgen.call`, or the
+    /// `kgen.call_param` of a requirement's witness
+    /// ([`Self::witness_target`]).
     pub fn method_call_target(
         &self,
         ctx: &Context,
-        (node, contract): (&CheckedExpr, &CheckedCallContract),
+        (contract, arguments): (&CheckedCallContract, &[TyArg]),
         target: MethodCallee,
         (receiver, count): (Value, usize),
         ty: &Ty,
     ) -> Result<CallTarget, EmitError> {
         let arguments = if contract.param_decls.is_empty() {
-            Vec::new()
+            &[]
         } else {
-            instantiated_args(node)
+            arguments
         };
         match target {
             MethodCallee::Direct(symbol) => Ok(CallTarget::function(
-                self.callee_symbol(ctx, &symbol, &arguments)?,
+                self.callee_symbol(ctx, &symbol, arguments)?,
             )),
-            MethodCallee::Bound(dispatch) => self.witness_target(
-                ctx,
-                contract,
-                (receiver, &dispatch),
-                (count, &arguments),
-                ty,
-            ),
+            MethodCallee::Bound(dispatch) => {
+                self.witness_target(ctx, contract, (receiver, &dispatch), (count, arguments), ty)
+            }
         }
+    }
+
+    /// The truthiness test `truthiness` of `operand`, node `node`, the
+    /// call `operand.__bool__()` the check recorded, as the lowering's
+    /// `truthiness_test` builds it over `truthiness_operand`'s receiver:
+    /// the receiver built as any method's ([`Self::receiver`]), then the
+    /// call ([`Self::bool_call_on`]).
+    pub fn bool_call(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        truthiness: &CheckedTruthinessCall,
+        operand: &HirExpr,
+    ) -> Result<Value, EmitError> {
+        let contract = &*truthiness.call;
+        let callee = self.method_callee(&contract.target)?;
+        let lends_immutably = self.method_lends(&callee, contract, 0)?;
+        let receiver = self.receiver(ctx, contract, operand, lends_immutably)?;
+        let location = self
+            .tables
+            .expression(self.tables.held(operand.node))
+            .map_or_else(|| node.location(), CheckedExpr::location);
+        self.bool_call_on(ctx, truthiness, (callee, receiver), &location)
+    }
+
+    /// The call `truthiness` records of `callee`, the tested operand's
+    /// `__bool__`, on `receiver`, already built, as `truthiness_test`
+    /// builds it: its result typed `Bool` and numbered at `location`, then
+    /// its error region when it raises, with no transfers. A raise
+    /// conversion is refused (`call.raise_conversion`).
+    pub fn bool_call_on(
+        &mut self,
+        ctx: &mut Context,
+        truthiness: &CheckedTruthinessCall,
+        (callee, receiver): (MethodCallee, Value),
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        if truthiness.raise_conversion.is_some() {
+            return self.refuse("call.raise_conversion");
+        }
+        let contract = &*truthiness.call;
+        let target = self.method_call_target(
+            ctx,
+            (contract, &truthiness.instantiated_args),
+            callee,
+            (receiver, 0),
+            &Ty::bool(),
+        )?;
+        let dest = self.fresh(location, None);
+        let edge = self.raise_edge(ctx, contract.raises.as_ref(), location)?;
+        self.call_op(
+            ctx,
+            target,
+            vec![receiver],
+            (dest, Ty::bool()),
+            (edge.as_ref(), None),
+        )
     }
 
     /// The struct `receiver`, under the uses over it, names when it is a

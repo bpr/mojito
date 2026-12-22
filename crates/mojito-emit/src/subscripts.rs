@@ -153,7 +153,7 @@ impl Emitter<'_> {
         let edge = self.raise_edge(ctx, contract.raises.as_ref(), &location)?;
         let mut target = self.method_call_target(
             ctx,
-            (node, contract),
+            (contract, &instantiated_args(node)),
             target,
             (receiver_value, operands.len()),
             &ty,
@@ -212,8 +212,13 @@ impl Emitter<'_> {
         self.interior_invalidations(ctx, receiver)?;
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(ctx, raised, &location)?;
-        let target =
-            self.method_call_target(ctx, (node, contract), target, (receiver_value, 0), &ty)?;
+        let target = self.method_call_target(
+            ctx,
+            (contract, &instantiated_args(node)),
+            target,
+            (receiver_value, 0),
+            &ty,
+        )?;
         self.call_op(
             ctx,
             target,

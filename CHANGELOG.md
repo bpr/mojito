@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a truthiness test's `__bool__`
+  call (`if s:`, `not h`, `while m:`) as the method call upstream emits,
+  an `and` or `or` whose result is an operand's value (`n or 2`, `a or b`
+  over a memory-only `T`), and the frame of a function taking `*args` or
+  `**kwargs`, whose slot type rule moves below MIR so the lowering and the
+  emitter share it. Over the corpus 8,912 bodies now emit as they lower,
+  none differing. Chained comparisons are left to R3430 (R3416).
+
 - The emitter (`mojito-emit`) now builds the reference an accessor or a
   method returns (`ref e = t[0]`, `x.get().f`, `p[]` over a `Pointer`),
   its call typed as the reference: read through its bare handle, or

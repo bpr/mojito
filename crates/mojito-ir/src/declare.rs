@@ -692,6 +692,32 @@ pub fn declared_argument_ty(ty: Ty, reference: Option<mojito_types::origin::RefT
     }
 }
 
+/// The type of the one slot `parameter`, declared `ty`, binds in its
+/// callee's body.
+///
+/// A collector's declared type is its element's, which a call binds per
+/// supplied argument, and the body binds one aggregate: a positional
+/// collector's [`mojito_types::types::variadic_collector_type`] over the
+/// element, a keyword one's owning `StringDict` of it. Every other
+/// parameter's slot has its declared type.
+pub fn body_parameter_ty<P: DeclaredParam>(
+    parameter: &P,
+    ty: Ty,
+    collectors: mojito_types::types::CollectorDecls<'_>,
+) -> Ty {
+    match parameter.kind() {
+        ParamKind::Variadic => {
+            mojito_types::types::variadic_collector_type(collectors, ty, parameter.convention())
+        }
+        ParamKind::KwVariadic => TyKind::Struct(
+            SymbolRef::from(mojito_ast::lang_items::LangItem::StringDict),
+            vec![TyArg::Ty(ty)],
+        )
+        .into(),
+        ParamKind::Regular => ty,
+    }
+}
+
 /// The position among a declaration's runtime arguments where `*args`,
 /// the parameter at `marker`, is inserted before its collector is
 /// materialized: after each preceding non-`out` regular parameter.
@@ -1453,5 +1479,52 @@ impl mojito_types::types::TyRewrite for SelfAs<'_> {
         expr: &ParamExpr,
     ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
         Ok(expr.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Param(ParamKind);
+
+    impl DeclaredParam for Param {
+        fn name(&self) -> &str {
+            "xs"
+        }
+
+        fn kind(&self) -> ParamKind {
+            self.0
+        }
+
+        fn convention(&self) -> Option<ArgConvention> {
+            None
+        }
+
+        fn has_default(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn body_parameter_ty_binds_each_collector_as_one_aggregate() {
+        let collectors = mojito_types::types::CollectorDecls::default();
+        let body_ty = |kind| body_parameter_ty(&Param(kind), Ty::int(), collectors);
+        assert_eq!(
+            body_ty(ParamKind::Variadic),
+            mojito_types::types::variadic_collector_type(collectors, Ty::int(), None)
+        );
+        assert!(matches!(
+            body_ty(ParamKind::Variadic).kind(),
+            TyKind::Struct(name, _)
+                if name.as_str() == mojito_ast::lang_items::LangItem::VariadicList.linked()
+        ));
+        let string_dict: Ty = TyKind::Struct(
+            SymbolRef::from(mojito_ast::lang_items::LangItem::StringDict),
+            vec![TyArg::Ty(Ty::int())],
+        )
+        .into();
+        assert_eq!(body_ty(ParamKind::KwVariadic), string_dict);
+        assert_eq!(body_ty(ParamKind::Regular), Ty::int());
     }
 }

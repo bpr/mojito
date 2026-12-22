@@ -123,14 +123,7 @@ impl Emitter<'_> {
         let Some(source_node) = self.tables.expression(source.node) else {
             return self.refuse("expr.unchecked");
         };
-        if let Some(declaration) = self.declarations.function(conversion.constructor.as_str()) {
-            if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
-                return self.refuse("conversion.variadic");
-            }
-            if declaration.param_names.len() > 1 {
-                return self.refuse("conversion.omitted");
-            }
-        }
+        self.constructor_shape(conversion)?;
         let location = source_node.location();
         if let Some(temporary) = self.tables.materialized_temporary(source.node) {
             return self.materialized_conversion(
@@ -143,13 +136,14 @@ impl Emitter<'_> {
         if let ConversionSource::Borrow { mutable } = conversion.source {
             return self.view_conversion(ctx, conversion, (source, &location), mutable);
         }
-        let (mut argument, unheld, addressed) = match conversion.source {
-            ConversionSource::Read => match self.read_source(ctx, source)? {
-                ReadSource::Reference(reference) => (reference, false, None),
-                ReadSource::Unheld(value) => (value, true, None),
-                ReadSource::Addressed(read, place) => (read, false, Some(place)),
-            },
-            _ => (self.value(ctx, source)?, false, None),
+        if conversion.source == ConversionSource::Owned {
+            let value = self.value(ctx, source)?;
+            return self.convert_value(ctx, conversion, value, &location);
+        }
+        let (mut argument, unheld, addressed) = match self.read_source(ctx, source)? {
+            ReadSource::Reference(reference) => (reference, false, None),
+            ReadSource::Unheld(value) => (value, true, None),
+            ReadSource::Addressed(read, place) => (read, false, Some(place)),
         };
         if let Some(parameter) = &conversion.source_literal {
             argument = self.materialize(ctx, argument, parameter, &location)?;
@@ -178,6 +172,48 @@ impl Emitter<'_> {
                 argument = self.materialize_in_slot(ctx, source, argument, &ty)?;
             }
         }
+        self.call_op(
+            ctx,
+            CallTarget::function(callee),
+            vec![argument],
+            (dest, conversion.ty.clone()),
+            (edge.as_ref(), None),
+        )
+    }
+
+    /// The `@implicit` conversion `conversion` of `value`, the owned value
+    /// of its source, at `location`, as the lowering's `apply_conversion`
+    /// converts a value it already lowered: a source literal materialized
+    /// at the constructor's parameter, a `@__nonmaterializable` source's
+    /// materialization, then the constructor's call on it, typed as the
+    /// conversion's target, numbered before its raise flag. A source the
+    /// constructor reads by address or borrows has a place, not a value,
+    /// and is refused (`conversion.unowned`).
+    pub fn convert_value(
+        &mut self,
+        ctx: &mut Context,
+        conversion: &ImplicitConstruct,
+        value: Value,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        if conversion.source != ConversionSource::Owned {
+            return self.refuse("conversion.unowned");
+        }
+        self.constructor_shape(conversion)?;
+        let mut argument = value;
+        if let Some(parameter) = &conversion.source_literal {
+            argument = self.materialize(ctx, argument, parameter, location)?;
+        }
+        if let Some(materialization) = &conversion.materialization {
+            argument = self.materialize_source(ctx, argument, materialization, location)?;
+        }
+        let callee = self.callee_symbol(
+            ctx,
+            conversion.constructor.as_str(),
+            &conversion.instantiated_args,
+        )?;
+        let dest = self.fresh(location, None);
+        let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
         self.call_op(
             ctx,
             CallTarget::function(callee),
@@ -379,6 +415,22 @@ impl Emitter<'_> {
             self.aggregate_loans.insert(slot, loans);
         }
         Ok(slot)
+    }
+
+    /// Refuse a conversion whose constructor is variadic
+    /// (`conversion.variadic`) or declares run-time parameters the
+    /// conversion does not all pass (`conversion.omitted`).
+    fn constructor_shape(&self, conversion: &ImplicitConstruct) -> Result<(), EmitError> {
+        let Some(declaration) = self.declarations.function(conversion.constructor.as_str()) else {
+            return Ok(());
+        };
+        if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
+            return self.refuse("conversion.variadic");
+        }
+        if declaration.param_names.len() > 1 {
+            return self.refuse("conversion.omitted");
+        }
+        Ok(())
     }
 
     /// Whether `value`, which operand `expression` evaluated to, is a

@@ -815,7 +815,8 @@ impl Emitter<'_> {
     /// Whether the value of `expression` returns through memory, as the
     /// lowering's `indirect_result` decides: an `@implicit` conversion's
     /// when its constructor's does; a call's, a conditional expression's,
-    /// or an operator's whose op returns it through a slot.
+    /// an operator's, or a subscript's through its accessor whose op
+    /// returns it through a slot.
     pub fn indirect_result(&self, expression: &HirExpr) -> bool {
         if let Some((conversion, _)) = self.converted(expression) {
             return conversion.indirect_result;
@@ -838,7 +839,10 @@ impl Emitter<'_> {
                     result: Some(_),
                     ..
                 }
-        );
+        ) || (matches!(
+            node.op,
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+        ) && node.op.selected_call().is_some());
         fresh
             && node
                 .op

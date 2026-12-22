@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3430**.
+Next free ID: **R3432**.
 
 ## Ordered Work
 
@@ -1349,23 +1349,55 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Depends on R3412.
   - Model: Fable, Planned.
 
-- [ ] **R3416 Truthiness `__bool__` calls, value-result `and`/`or`, chained
-  comparisons, and the variadic frame are not emitted**
+- [ ] **R3430 Chained comparisons are not emitted**
 
-  The emitter refuses each of these, which the lowering builds of method
-  calls or of a variadic parameter's slot.
-  - Counterparts: `truthiness_test` and `truthiness_operand`,
-    `hold_tested_operand` and `convert_tested`, `compare_chain` with
-    `chain_link_operand` and `load_chain_middle`, and `body_parameter_ty`
-    moved below MIR (`mojito_ir`) for the variadic frame (a `*args` slot
-    typed `variadic_collector_type`, a `**kwargs` slot `StringDict[T]`).
-  - Labels: `frame.variadic` (337), `truthy.bool_call` (20),
-    `operator.compare_chain` (7), `andor.value_result` (4).
-  - Probe: the `if s:` and `a < b < 3` refusals in `tests/emit_test.rs`,
-    and a body taking `*args` that only passes it on.
+  The emitter refuses `a < b < c`, which the lowering builds as nested
+  `hlcf.if`s over each link's comparison, each operand evaluated once.
+  - Label: `operator.compare_chain` (`crates/mojito-emit/src/exprs.rs`),
+    7 census bodies, 53 sites in 18 fixtures.
+  - Counterparts: `compare_chain`, `chain_link`, `bind_chain_operands`,
+    `chain_middle`, `lent_chain_middle`, `chain_link_address`,
+    `chain_link_operand`, and `load_chain_middle`
+    (`crates/mojito-mir/src/mir/lower_expr/ctrl.rs`).
+  - Each link is the call of its dunder over the method call's receiver
+    and operand rules, or a built-in comparison.
+  - A middle operand is copied into a hidden `$chain_middle_r<N>` slot
+    for the next link, or read again from its place after a link that
+    lent it.
+  - The lowering finds the place a value was read from by searching the
+    body (`read_place`); the emitter needs the same from the value's
+    defining `lit.ref.load`.
+  - Probe: `refuses_what_it_does_not_build`'s `a < b < 3`
+    (`tests/emit_test.rs`), and a `String` chain `a < b <= c`.
+  - Probe: `chained_comparison`'s `in_range`,
+    `chained_comparison_mut_operand`'s `generic_chain`,
+    `chained_comparison_converted_middle`'s `in_mask`,
+    `reflected_comparisons`' `above_chain`, and
+    `chained_comparison_link_drop_order`'s `ordered`.
   - Done when the probes' ops export to the lowering's text.
-  - Depends on R3415.
+  - Depends on nothing.
   - Model: Fable, Planned.
+
+- [ ] **R3431 A truthiness test of a memory-only `and`/`or` or conditional
+  result passes the value to a by-address `__bool__`**
+
+  The lowering's `truthiness_operand` (`crates/mojito-mir/src/mir/calls.rs`)
+  reads the forwarded result slot of an `and`/`or` or a conditional
+  expression as a value, where the type's `read self` `__bool__` takes its
+  receiver by address.
+  - The MIR text check rejects the body ("receiver of `Tracked.__bool__` is
+    received by address but passes a Tracked value"), though the VM runs
+    it.
+  - The emitter passes the slot's address, as upstream's `lit.call` takes a
+    `!lit.ref`, so it cannot be checked against the lowering here.
+  - Probe: `if make(0, "a") or make(1, "b"):` and
+    `if make(0, "a") if c else make(2, "b"):` over a struct holding a
+    `String` (`target/probes/r3416x/truthy2.mojo`, prints `1 0 1`, as the
+    pin does).
+  - Done when the lowering passes the address and the probe is added to
+    `emits_truthiness_and_value_and_or` (`tests/emit_test.rs`).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3427 A place's read passed by address is not emitted**
 
@@ -1481,7 +1513,7 @@ intro holds the stage's rules.
   - Also an accessor's omitted default
     (`bound_requirement_default_at_call`'s `subscript`, `call.omitted`).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
-  - Depends on R3416 (W4.7f).
+  - Depends on R3416 (W4.7f) and R3430 (W4.7f′).
   - Model: Fable, Planned.
 
 - [ ] **R3417 A variadic callee's collectors are not emitted**
@@ -3917,6 +3949,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     both types alike, and `H(s) or H(t)` types as `Bool` ("type 'Bool' has
     no field 'r'"); the pin's verdict on either is unchecked (found while
     landing R2527).
+  - Probe: `print(StringSlice(a) or StringSlice(b))` over two `String`
+    parameters types the `or` as `Bool` and prints `True`, where the pin
+    prints the selected slice (`xy`). This one is a wrong result, not a
+    rejection. Over the same `String` twice, both print the slice
+    (`target/probes/r3416x/andor3.mojo`, found while landing R3416).
   - Found while landing R1848 (2026-11-06).
   - A `Pointer` holds a union origin (R2429), but the bundled
     `Pointer.__merge_with__` still cannot be declared: its result

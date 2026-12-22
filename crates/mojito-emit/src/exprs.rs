@@ -609,8 +609,9 @@ impl<'a> Emitter<'a> {
     /// read as a value is its operand's value, the consumers that want its
     /// slot taking it through the table's `materialized_temporary`;
     /// a literal's materialization at its target; a scalar's truthiness
-    /// test; and an `@implicit` conversion ([`Self::conversion`]). Any
-    /// other is refused.
+    /// test, and any other's `__bool__` call ([`Self::bool_call`]); and an
+    /// `@implicit` conversion ([`Self::conversion`]). Any other is
+    /// refused.
     fn implicit_value(
         &mut self,
         ctx: &mut Context,
@@ -636,7 +637,7 @@ impl<'a> Emitter<'a> {
             ImplicitOp::Construct(conversion) => {
                 self.conversion(ctx, (node.id, conversion), operand)
             }
-            ImplicitOp::Truthy(Some(_)) => self.refuse("truthy.bool_call"),
+            ImplicitOp::Truthy(Some(truthiness)) => self.bool_call(ctx, node, truthiness, operand),
             _ => self.refuse(&format!("expr.{}", op_label(&node.op))),
         }
     }

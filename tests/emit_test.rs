@@ -2721,6 +2721,234 @@ fn emits_subscript_reads() {
     );
 }
 
+const RAISING_SUBSCRIPT_OPERANDS: &str = "\
+struct S(Copyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __getitem__(self, i: Int) raises -> Int:
+        if i > 5:
+            raise Error(\"big\")
+        return self.v + i
+
+def two(s: S) raises -> Int:
+    return s[1] + s[2]
+
+def main() raises:
+    print(two(S(3)))
+";
+
+#[test]
+fn emits_variadic_frames() {
+    emits_as_lowered(
+        include_str!("../assets/ok/always_inline_nodebug_collectors.mojo"),
+        &["cnt", "second", "owned", "emit", "inner"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/kwargs_keyed_read.mojo"),
+        &["pick", "forward"],
+    );
+    emits_as_lowered(RAISING_SUBSCRIPT_OPERANDS, &["two"]);
+}
+
+const TRUTHINESS_CALLS: &str = "\
+struct H(Movable):
+    var n: Int
+    var s: String
+
+    def __init__(out self, n: Int):
+        self.n = n
+        self.s = String(\"h\")
+
+    def __bool__(self) -> Bool:
+        return self.n > 0
+
+struct M(Movable):
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+    def __bool__(mut self) -> Bool:
+        self.n -= 1
+        return self.n > 0
+
+def make(n: Int) -> H:
+    return H(n)
+
+def temp() -> Int:
+    if make(2):
+        return 1
+    return 0
+
+def neg(h: H) -> Bool:
+    return not h
+
+def loop_count(var m: M) -> Int:
+    var c = 0
+    while m:
+        c = c + 1
+    return c
+
+def str_test(s: String) -> Bool:
+    if s:
+        return True
+    return False
+
+def ternary(h: H) -> Int:
+    return 1 if h else 2
+
+def main():
+    print(temp(), neg(H(0)), loop_count(M(3)), str_test(String(\"a\")), ternary(H(1)))
+";
+
+const VALUE_AND_OR: &str = "\
+@fieldwise_init
+struct Flag(Boolable, ImplicitlyCopyable, Writable):
+    var v: Int
+
+    def __bool__(self) -> Bool:
+        return self.v != 0
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write(\"Flag(\", self.v, \")\")
+
+struct W(Copyable, Movable, Writable):
+    var raw: Int
+
+    def __init__(out self, *, raw: Int):
+        self.raw = raw
+
+    @implicit
+    def __init__(out self, v: Int):
+        self.raw = v * 10
+
+    def __bool__(self) -> Bool:
+        return self.raw > 30
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write(\"W\", self.raw)
+
+struct Tracked(Boolable, Copyable, Writable):
+    var v: Int
+    var name: String
+
+    def __init__(out self, v: Int, name: String):
+        self.v = v
+        self.name = name
+
+    def __init__(out self, *, copy: Self):
+        self.v = copy.v
+        self.name = copy.name + \"'\"
+
+    def __bool__(self) -> Bool:
+        return self.v != 0
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write(self.name)
+
+def make(v: Int, name: String) -> Tracked:
+    return Tracked(v, name)
+
+def pick[T: Boolable & ImplicitlyCopyable & Writable](a: T, b: T) -> T:
+    return a or b
+
+def int_or(n: Int) -> Int:
+    return n or 2
+
+def lit_or(n: Int) -> Int:
+    return 2 or n
+
+def float_or(f: Float64) -> Float64:
+    return f or 3
+
+def int_and(n: Int) -> Int:
+    return n and 5
+
+def conv_construct(n: Int) -> W:
+    return n or W(50)
+
+def simd_or(v: SIMD[DType.int32, 4]) -> SIMD[DType.int32, 4]:
+    return Int32(0) or v
+
+def str_or(s: String) -> String:
+    return \"\" or s
+
+def lits() -> String:
+    return \"\" or \"a\"
+
+def tracked_or() -> Tracked:
+    return make(0, \"a\") or make(1, \"b\")
+
+def tracked_and() -> Tracked:
+    return make(0, \"e\") and make(4, \"f\")
+
+def tracked_move(var x: Tracked) -> Tracked:
+    return make(0, \"h\") or x^
+
+def flag_or(a: Flag, b: Flag) -> Flag:
+    return a or b
+
+def same(a: String) -> Int:
+    var s = StringSlice(a) or StringSlice(a)
+    return s.byte_length()
+
+def main():
+    print(pick(Flag(0), Flag(3)), int_or(0), lit_or(0), float_or(0.0), int_and(4))
+    print(conv_construct(2), conv_construct(0), simd_or(SIMD[DType.int32, 4](1, 0, 3, 4)))
+    print(str_or(String(\"s\")), lits(), tracked_or(), tracked_and())
+    print(tracked_move(Tracked(1, \"x\")), flag_or(Flag(0), Flag(2)), same(String(\"q\")))
+";
+
+#[test]
+fn emits_truthiness_and_value_and_or() {
+    emits_as_lowered(
+        TRUTHINESS_CALLS,
+        &["temp", "neg", "loop_count", "str_test", "ternary"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/boolable_bound_not.mojo"),
+        &["negate"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/condition_truthiness_reads_in_place.mojo"),
+        &["H.check", "gen"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/truthiness_raising_bool.mojo"),
+        &["test"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/truthiness_operand_by_address.mojo"),
+        &["H.check", "gbool"],
+    );
+    emits_as_lowered(
+        VALUE_AND_OR,
+        &[
+            "pick",
+            "int_or",
+            "lit_or",
+            "float_or",
+            "int_and",
+            "conv_construct",
+            "simd_or",
+            "str_or",
+            "lits",
+            "tracked_or",
+            "tracked_and",
+            "tracked_move",
+            "flag_or",
+            "same",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/and_or_value_operands.mojo"),
+        &["pick"],
+    );
+}
+
 #[test]
 fn refuses_what_it_does_not_build() {
     refuses(
@@ -2732,12 +2960,6 @@ fn refuses_what_it_does_not_build() {
         "def f(a: Int, b: Int) -> Bool:\n    return a < b < 3\n\ndef main():\n    _ = f(1, 2)\n",
         "f",
         "operator.compare_chain",
-    );
-    refuses(
-        "def f(s: String) -> Bool:\n    if s:\n        return True\n    return False\n\n\
-         def main():\n    _ = f(String(\"a\"))\n",
-        "f",
-        "truthy.bool_call",
     );
     refuses(
         "@fieldwise_init\nstruct P(Writable):\n    var v: Int\n\n\

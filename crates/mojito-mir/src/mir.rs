@@ -22,7 +22,6 @@
 use mojito_ast::ast::DeclaredParam;
 use mojito_ast::ast::{ArgConvention, InfixOp, ParamKind, PrefixOp};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
-use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{
     CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp,
     ResultConvention, WalkResult, Walked,
@@ -1243,7 +1242,7 @@ fn lower_function(
     let ptys = caller_params
         .iter()
         .map(|(param, p)| {
-            body_parameter_ty(
+            mojito_ir::declare::body_parameter_ty(
                 *p,
                 parameter_ty(signature, *param),
                 declarations.collectors.decls(),
@@ -1414,7 +1413,7 @@ fn lower_struct_member<P: DeclaredParam>(
     names.extend(caller_params().map(|(_, p)| p.name().to_string()));
     names.extend(named_result.map(str::to_string));
     ptys.extend(caller_params().map(|(param, p)| {
-        body_parameter_ty(
+        mojito_ir::declare::body_parameter_ty(
             p,
             parameter_ty(signature, param),
             declarations.collectors.decls(),
@@ -3740,30 +3739,6 @@ fn lower_cfg_nested(
     } // `fl` (the &mut borrow of `mir`) ends here
 
     mir
-}
-
-/// Translate a declaration-side parameter type into the type of the single
-/// runtime slot visible in the function body. Variadic element types are ABI
-/// descriptors: the call matcher uses them per supplied argument, then binds a
-/// single aggregate in the callee
-/// ([`mojito_types::types::variadic_collector_type`] for a positional one,
-/// the owning `StringDict` for a keyword one).
-fn body_parameter_ty<P: DeclaredParam>(
-    parameter: &P,
-    ty: Ty,
-    collectors: mojito_types::types::CollectorDecls<'_>,
-) -> Ty {
-    match (parameter.kind(), ty.kind()) {
-        (ParamKind::Variadic, _) => {
-            mojito_types::types::variadic_collector_type(collectors, ty, parameter.convention())
-        }
-        (ParamKind::KwVariadic, _) => TyKind::Struct(
-            SymbolRef::from(LangItem::StringDict),
-            vec![mojito_types::types::TyArg::Ty(ty)],
-        )
-        .into(),
-        _ => ty,
-    }
 }
 
 /// The declared list of the generic callable `callable`, or of the one a
