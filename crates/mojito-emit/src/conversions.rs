@@ -18,8 +18,9 @@
 //! owner's slot, which the conversion or the call borrows. Then comes the
 //! constructor's `kgen.call`, typed as the conversion's target, over the
 //! source and each default its further parameters take, built right
-//! before it ([`crate::defaults`]), and its error region when it raises. A
-//! variadic constructor is refused by label.
+//! before it ([`crate::defaults`]), a constructor's `*args` collector
+//! over the source after them ([`crate::collectors`]), and its error
+//! region when it raises. A `**kwargs` constructor is refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -54,7 +55,7 @@ use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
-use crate::calls::CallTarget;
+use crate::calls::{CallTarget, CollectorOperand};
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
 use crate::places::read_origin;
@@ -173,11 +174,11 @@ impl Emitter<'_> {
                 argument = self.materialize_in_slot(ctx, source, argument, &ty)?;
             }
         }
-        let operands = self.constructor_operands(ctx, conversion, argument, &location)?;
-        self.call_op(
+        let (operands, collector) =
+            self.constructor_operands(ctx, conversion, argument, &location)?;
+        self.collecting_call_op(
             ctx,
-            CallTarget::function(callee),
-            operands,
+            (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
         )
@@ -216,11 +217,11 @@ impl Emitter<'_> {
         )?;
         let dest = self.fresh(location, None);
         let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
-        let operands = self.constructor_operands(ctx, conversion, argument, location)?;
-        self.call_op(
+        let (operands, collector) =
+            self.constructor_operands(ctx, conversion, argument, location)?;
+        self.collecting_call_op(
             ctx,
-            CallTarget::function(callee),
-            operands,
+            (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
         )
@@ -484,13 +485,13 @@ impl Emitter<'_> {
         Ok(value)
     }
 
-    /// Refuse a conversion whose constructor is variadic
+    /// Refuse a conversion whose constructor collects `**kwargs`
     /// (`conversion.variadic`).
     fn constructor_shape(&self, conversion: &ImplicitConstruct) -> Result<(), EmitError> {
         let Some(declaration) = self.declarations.function(conversion.constructor.as_str()) else {
             return Ok(());
         };
-        if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
+        if declaration.kw_variadic.is_some() {
             return self.refuse("conversion.variadic");
         }
         Ok(())
@@ -501,26 +502,42 @@ impl Emitter<'_> {
     /// further parameters take, built right before the call
     /// ([`Emitter::filled_defaults`]), as the lowering's fill fills the
     /// call it records of the conversion, bound by the conversion's
-    /// compile-time arguments.
+    /// compile-time arguments; a constructor collecting `*args` takes the
+    /// argument in its collector, built right after the defaults
+    /// ([`Emitter::collector`]), with what keeps its referent live after
+    /// the call.
     fn constructor_operands(
         &mut self,
         ctx: &mut Context,
         conversion: &ImplicitConstruct,
         argument: Value,
         location: &SourceSpan,
-    ) -> Result<Vec<Value>, EmitError> {
+    ) -> Result<(Vec<Value>, Option<CollectorOperand>), EmitError> {
         let constructor = conversion.constructor.as_str();
         let Some(declaration) = self.declarations.function(constructor) else {
-            return Ok(vec![argument]);
+            return Ok((vec![argument], None));
         };
         let callee = ShapedCallee::Declared(declaration);
-        let filled = self.place_filled(
-            callee,
-            || self.callee_bindings((constructor, callee), None, &conversion.instantiated_args),
-            (vec![0], Vec::new()),
-        )?;
-        let defaults = self.filled_defaults(ctx, &filled.defaults, location)?;
-        Ok(filled.operands(&[argument], &defaults))
+        let bindings =
+            || self.callee_bindings((constructor, callee), None, &conversion.instantiated_args);
+        let filled = self.place_filled(callee, bindings, (vec![0], Vec::new()))?;
+        let collected = filled.collected.as_ref().map(|_| bindings());
+        let mut defaults = self.filled_defaults(ctx, &filled.defaults, location)?;
+        let collector = match (collected, filled.collector_position()) {
+            (Some(bindings), Some(position)) => {
+                let elements = [(argument, None)];
+                let (pack, postlude) =
+                    self.collector(ctx, (&callee.shape(), &bindings), &elements, location)?;
+                defaults.push(pack);
+                Some(CollectorOperand {
+                    position,
+                    postlude,
+                    location: location.clone(),
+                })
+            }
+            _ => None,
+        };
+        Ok((filled.operands(&[argument], &defaults), collector))
     }
 
     /// The result `value`, register `reg`, of conversion `conversion`,
@@ -652,11 +669,11 @@ impl Emitter<'_> {
             Some(reference) => reference,
             None => self.place_reference(ctx, &place, &handle_ty, (location, place.root))?,
         };
-        let operands = self.constructor_operands(ctx, conversion, argument, location)?;
-        let built = self.call_op(
+        let (operands, collector) =
+            self.constructor_operands(ctx, conversion, argument, location)?;
+        let built = self.collecting_call_op(
             ctx,
-            CallTarget::function(callee),
-            operands,
+            (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
         )?;
@@ -735,11 +752,11 @@ impl Emitter<'_> {
         let dest = self.fresh(location, Some(slot));
         let reg = dest.0;
         let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
-        let operands = self.constructor_operands(ctx, conversion, argument, location)?;
-        let built = self.call_op(
+        let (operands, collector) =
+            self.constructor_operands(ctx, conversion, argument, location)?;
+        let built = self.collecting_call_op(
             ctx,
-            CallTarget::function(callee),
-            operands,
+            (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
         )?;

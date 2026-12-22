@@ -3572,6 +3572,25 @@ fn emits_read_packs() {
 }
 
 #[test]
+fn emits_method_read_packs() {
+    emits_as_lowered(
+        "@fieldwise_init\nstruct P(Writable):\n    var v: Int\n\n\
+         \x20   def write_to(self, mut w: Some[Writer]):\n        w.write(\"p\", self.v)\n\n\
+         struct L(Copyable):\n    var n: Int\n\n\
+         \x20   def __init__(out self):\n        self.n = 0\n\n\
+         \x20   def log[*Ts: Writable](self, tag: Int, *args: *Ts):\n        pass\n\n\
+         def logs(l: L, s: String):\n    l.log(1, s, 2)\n\n\
+         def bound[W: Writer](mut w: W, s: String):\n    w.write(s, 1)\n\n\
+         def main():\n    print(P(1))\n    logs(L(), \"a\")\n    var t = String()\n    bound(t, \"b\")\n",
+        &["P.write_to$ov$Some$u5B$Writer$u5D$$Writer", "logs", "bound"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/typed_raise_converts_to_context_error.mojo"),
+        &["raise_int"],
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_build() {
     refuses(
         "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
@@ -3586,13 +3605,6 @@ fn refuses_what_it_does_not_build() {
          def main():\n    _ = parameterized(S())\n",
         "parameterized",
         "method.parameterized",
-    );
-    refuses(
-        "@fieldwise_init\nstruct P(Writable):\n    var v: Int\n\n\
-         \x20   def write_to(self, mut w: Some[Writer]):\n        w.write(\"p\")\n\n\
-         def main():\n    print(P(1))\n",
-        "P.write_to$ov$Some$u5B$Writer$u5D$$Writer",
-        "call.variadic",
     );
     refuses(
         "def total(*xs: Int) -> Int:\n    return len(xs)\n\n\

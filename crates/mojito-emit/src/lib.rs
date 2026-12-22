@@ -53,8 +53,9 @@
 //! temporary takes where its reference is wanted; and each argument a
 //! call leaves out ([`defaults`]), its default built right before the call
 //! op and numbered after the body's values, as the lowering's argument
-//! fill builds it, and the `VariadicPack` a direct call passes its callee's
-//! `read` `*args` ([`collectors`]). Each value is
+//! fill builds it, and the `VariadicPack` a direct, method, or witness
+//! call or a conversion's constructor passes its callee's `read` `*args`
+//! ([`collectors`]). Each value is
 //! typed where it is built. Every other construct is refused by a stable
 //! label ([`EmitError::Refused`]), and no production pipeline reads its
 //! ops yet: the MIR lowering stays the program's, imported, and the

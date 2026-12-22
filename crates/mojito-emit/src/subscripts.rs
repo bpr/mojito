@@ -143,7 +143,7 @@ impl Emitter<'_> {
         };
         let filled =
             self.place_subscript_operands(&target, receiver, contract, &sources, &arguments)?;
-        let lends_immutably = self.method_lends(&target, contract, filled.placed.len())?;
+        let lends_immutably = self.method_lends(&target, contract, (filled.placed.len(), false))?;
         let by_value = reads_receiver_by_value(Some(contract));
         let mut setup = CallSetup::default();
         let receiver_value = self.setup_receiver(
@@ -188,7 +188,7 @@ impl Emitter<'_> {
             ctx,
             (contract, &arguments),
             target,
-            (receiver_value, count),
+            (receiver_value, count, None),
             &ty,
         )?;
         match &mut target {
@@ -311,7 +311,7 @@ impl Emitter<'_> {
         };
         self.refuse_call_shapes(node, node.op.callee(), result.as_ref())?;
         let target = self.method_target(node)?;
-        let lends_immutably = self.method_lends(&target, contract, 0)?;
+        let lends_immutably = self.method_lends(&target, contract, (0, false))?;
         let receiver_value = self.receiver(ctx, contract, receiver, lends_immutably)?;
         let Some(ty) = result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
@@ -325,7 +325,7 @@ impl Emitter<'_> {
             ctx,
             (contract, &instantiated_args(node)),
             target,
-            (receiver_value, 0),
+            (receiver_value, 0, None),
             &ty,
         )?;
         self.call_op(

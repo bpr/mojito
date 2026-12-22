@@ -1481,27 +1481,6 @@ loops, augmented assignments, synthesized members). No entry here depends
 on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3435 A variadic method's, witness's, or conversion's `read` pack
-  is not emitted**
-
-  The emitter builds the `read` `VariadicPack` of a direct, static, or
-  elided-receiver call (`crates/mojito-emit/src/collectors.rs`), but
-  refuses one passed to a declared method, through a bound's witness, or
-  to an `@implicit` conversion's constructor.
-  - Counterpart of the same `build_collector` fill, reached from
-    `place_method_operands`, `method_lends`, and `witness_target`
-    (`methods.rs`), and `constructor_shape` (`conversions.rs`).
-  - Wire `Emitter::collector` and `Emitter::postlude` into those sites,
-    as `Emitter::function_call` does.
-  - Labels: `call.variadic` (141 bodies in the R3417 census), mostly
-    `w.write(...)` in a `write_to`, and `conversion.variadic` (3).
-  - Probe: `refuses_what_it_does_not_build`'s `P.write_to` in
-    `tests/emit_test.rs`, and `typed_raise_converts_to_context_error`'s
-    `raise_int` (`raise 3`).
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3417 (the direct call's `read` pack).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3406 A converting raise is not emitted**
 
   The emitter (`crates/mojito-emit`) refuses a call whose error the check
@@ -1649,10 +1628,12 @@ intro holds the stage's rules.
   - Each element's slot is taken over, a `^` transfer forwarded where the
     lowering forwards it, and marked destroyed (`ownership.mark_destroyed`)
     before the call, with no keep-alive after it.
-  - Label: `call.variadic.owned_pack` (155 bodies).
+  - Label: `call.variadic.owned_pack` (158 bodies).
   - Probe: `refuses_what_it_does_not_build`'s `owned_pack` in
     `tests/emit_test.rs`, and `access_beside_live_ref_binding`'s
     `tuple_elements` (`var t = (1, 2)`).
+  - Probe: `trait_requirement_variadic_collector`'s `feed`, an owned pack
+    passed through a bound's witness.
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3417 (the `read` pack and its postlude).
   - Model: Opus, Not Planned.
@@ -1668,10 +1649,13 @@ intro holds the stage's rules.
     list's are slots, marked destroyed.
   - Also the variadic subscript accessor (`place_subscript_operands`,
     `variadic_subscript_collector`).
-  - Label: `call.variadic.list` (161 bodies).
+  - Label: `call.variadic.list` (168 bodies).
   - Probe: `refuses_what_it_does_not_build`'s `homog` in
     `tests/emit_test.rs`.
-  - Done when the probe's ops export to the lowering's text.
+  - Probe: `trait_requirement_variadic_collector`'s `total`, a list
+    passed through a bound's witness.
+  - Probe: `variadic_subscript_collector`'s `main` (`call.variadic`).
+  - Done when the probes' ops export to the lowering's text.
   - Depends on R3417 (the `read` pack and its postlude).
   - Model: Opus, Not Planned.
 
@@ -1719,10 +1703,11 @@ intro holds the stage's rules.
     per collected keyword, and the slot forwarded as the call's `**`
     operand.
   - A forwarded `**kwargs^` is passed as it is.
-  - Label: `call.variadic.keywords` (5 bodies).
+  - Label: `call.variadic.keywords` (6 bodies).
   - Probe: `refuses_what_it_does_not_build`'s `named` call in
     `tests/emit_test.rs`, `always_inline_nodebug_collectors`'s `relay`,
-    and `trait_requirement_variadic_collector`'s `scaled`.
+    `trait_requirement_variadic_collector`'s `scaled`, and
+    `trait_default_wrapper_conventions`'s `S.options` (a method).
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3417 (the call's collector position and postlude).
   - Model: Opus, Not Planned.

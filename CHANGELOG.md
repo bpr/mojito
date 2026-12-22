@@ -9,6 +9,14 @@ to evolve under the `0.x` compatibility rules.
 ### Planned
 
 - The emitter (`mojito-emit`) now builds the `read` `VariadicPack` a
+  method call (`l.log(1, s, 2)`), a call through a bound's witness
+  (`w.write("p", self.v)` in a `write_to`), and an `@implicit`
+  conversion's constructor (`raise 3` through `Error`'s `Writable` pack
+  initializer) pass a variadic callee's `*args`, as a direct call's is
+  built. Over the corpus 11,912 bodies now emit as they lower, none
+  differing (R3435).
+
+- The emitter (`mojito-emit`) now builds the `read` `VariadicPack` a
   direct call passes its callee's `*args` (`print(x, s)`, `risky(s, 1)`,
   `String(x, 1)`), as upstream's call emission gathers the remaining
   positional operands: each element's address where it lies, or a value

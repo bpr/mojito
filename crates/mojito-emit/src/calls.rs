@@ -45,10 +45,10 @@
 //! places them ([`mojito_ir::call_shape`]); the setup ranks its reads and
 //! forwards by parameter ([`CallSetup::rank`]). Each default a call leaves
 //! out is built right before its call op and passed at its parameter
-//! ([`crate::defaults`]), and the collector of a direct call's `*args`
-//! right after them ([`crate::collectors`]). A `**kwargs` callee, a spread
-//! argument, a method's collector, a captured access, and a raise
-//! conversion are refused by label.
+//! ([`crate::defaults`]), and the collector of a call's `*args` right
+//! after them ([`crate::collectors`]). A `**kwargs` callee, a spread
+//! argument, a captured access, and a raise conversion are refused by
+//! label.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -84,6 +84,7 @@ use mojito_dialect::transforms::callees::witness_signature;
 use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_hir::hir::{HirExpr, VarId};
 use mojito_ir::call_bindings::OperandBinding;
+use mojito_ir::call_defaults::DefaultBindings;
 use mojito_ir::call_shape::ShapedCallee;
 use mojito_ir::lifecycle_rules::initializer_arguments;
 use mojito_ir::move_lattice::owns_droppable_storage;
@@ -100,6 +101,7 @@ use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_pass
 
 use crate::collectors::Postlude;
 use crate::conversions::owned_temporary;
+use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
 use crate::loans::TransferRoots;
@@ -462,6 +464,7 @@ impl Emitter<'_> {
         }
         let written = written(args, &call.keywords);
         let callee = ShapedCallee::Declared(declaration);
+        let callee_shape = callee;
         let bindings =
             || self.callee_bindings((target, callee), call.receiver.as_ref(), &call.arguments);
         let filled = self.place_filled_call(callee, bindings, (args.len(), &call.keywords))?;
@@ -498,34 +501,14 @@ impl Emitter<'_> {
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let mut defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
-        let collector = match (&filled.collected, &collected, filled.collector_position()) {
-            (Some(gathered), Some(bindings), Some(position)) => {
-                let elements: Vec<(Value, Option<Ty>)> = gathered
-                    .operands
-                    .iter()
-                    .map(|&index| {
-                        let checked = written
-                            .get(index)
-                            .and_then(|argument| self.tables.expression(*argument))
-                            .and_then(|argument| argument.ty.clone());
-                        (operands[index], checked)
-                    })
-                    .collect();
-                let gathered_arguments = || {
-                    gathered.operands.iter().filter_map(|&index| {
-                        args.get(index)
-                            .and_then(|argument| child(expression, *argument))
-                    })
-                };
-                if gathered_arguments().any(|argument| self.reads_mlir_result(argument)) {
-                    return self.refuse("collector.mlir_result");
-                }
-                if gathered_arguments().any(|argument| self.reads_bool_subscript(argument)) {
-                    return self.refuse("collector.bool_subscript");
-                }
-                let shape = ShapedCallee::Declared(declaration).shape();
-                let (pack, postlude) =
-                    self.collector(ctx, (&shape, bindings), &elements, &location)?;
+        let collector = match (collected, filled.collector_position()) {
+            (Some(bindings), Some(position)) => {
+                let (pack, postlude) = self.written_collector(
+                    ctx,
+                    (expression, &written, &operands),
+                    (&filled, callee_shape, &bindings),
+                    &location,
+                )?;
                 defaults.push(pack);
                 Some(CollectorOperand {
                     position,
@@ -550,6 +533,51 @@ impl Emitter<'_> {
             (dest, ty),
             (edge.as_ref(), call.transfers.then_some((node, &roots))),
         )
+    }
+
+    /// The collector of the `*args` a call of `callee`, under `bindings`,
+    /// gathers out of `operands`, the operands of its `written` arguments,
+    /// which `expression` evaluates, as `filled` places them: each gathered
+    /// operand with its checked type, built at `location`
+    /// ([`Emitter::collector`]), and what keeps its referents live after
+    /// the call. An element reading an MLIR op's result
+    /// (`collector.mlir_result`) or a `Bool` subscript's reference
+    /// (`collector.bool_subscript`) is refused.
+    pub fn written_collector(
+        &mut self,
+        ctx: &mut Context,
+        (expression, written, operands): (&HirExpr, &[CheckedNodeId], &[Value]),
+        (filled, callee, bindings): (&FilledCall, ShapedCallee<'_>, &DefaultBindings),
+        location: &SourceSpan,
+    ) -> Result<(Value, Postlude), EmitError> {
+        let Some(gathered) = &filled.collected else {
+            return self.refuse("call.variadic");
+        };
+        let elements: Vec<(Value, Option<Ty>)> = gathered
+            .operands
+            .iter()
+            .map(|&index| {
+                let checked = written
+                    .get(index)
+                    .and_then(|argument| self.tables.expression(*argument))
+                    .and_then(|argument| argument.ty.clone());
+                (operands[index], checked)
+            })
+            .collect();
+        let gathered_arguments = || {
+            gathered.operands.iter().filter_map(|&index| {
+                written
+                    .get(index)
+                    .and_then(|argument| child(expression, *argument))
+            })
+        };
+        if gathered_arguments().any(|argument| self.reads_mlir_result(argument)) {
+            return self.refuse("collector.mlir_result");
+        }
+        if gathered_arguments().any(|argument| self.reads_bool_subscript(argument)) {
+            return self.refuse("collector.bool_subscript");
+        }
+        self.collector(ctx, (&callee.shape(), bindings), &elements, location)
     }
 
     /// The operands of call `node`'s keyword arguments `keywords`, which

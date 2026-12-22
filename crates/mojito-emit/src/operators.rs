@@ -950,7 +950,7 @@ impl<'a> Emitter<'a> {
         let receiver = if reflected { operand } else { left_operand };
         let sides = chain_link_sides(link, contract, self.reads_by_value(receiver));
         let callee = self.method_callee(target)?;
-        let lends_immutably = self.method_lends(&callee, contract, 1)?;
+        let lends_immutably = self.method_lends(&callee, contract, (1, false))?;
         let argument_ty = contract
             .arguments
             .first()
@@ -1074,7 +1074,7 @@ impl<'a> Emitter<'a> {
             ctx,
             (contract, &link.instantiated_args),
             callee,
-            (receiver_value, 1),
+            (receiver_value, 1, None),
             &result_ty,
         )?;
         let dest = self.fresh(&location, None);
