@@ -2531,6 +2531,107 @@ fn emits_materialized_and_rebound_receivers() {
     );
 }
 
+const SUBSCRIPT_READS: &str = "\
+struct S(Copyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __getitem__(self, i: Int) -> Int:
+        return self.v
+
+struct R(Copyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __getitem__(self, i: Int) raises -> Int:
+        if i > 3:
+            raise Error(\"big\")
+        return self.v + i
+
+    def __getitem__(self, i: Int, j: Int) -> Int:
+        return self.v + i * j
+
+struct Grid(Copyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __getitem_param__[i: Int](self) -> Int:
+        return self.v + i
+
+struct K(Copyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __getitem_param__[T: AnyType](self) -> Int:
+        return self.v
+
+def subscript(s: S) -> Int:
+    return s[1]
+
+def get(r: R) raises -> Int:
+    return r[1]
+
+def guarded(r: R) -> Int:
+    try:
+        return r[9]
+    except e:
+        return -1
+
+def two(r: R) -> Int:
+    return r[2, 3]
+
+def lit_temp() -> Int:
+    return Grid(5)[1]
+
+def lit_local(g: Grid) -> Int:
+    return g[2]
+
+def keyed(k: K) -> Int:
+    return k[Int]
+
+def main() raises:
+    var r = R(10)
+    print(subscript(S(1)), get(r), guarded(r), two(r))
+    print(lit_temp(), lit_local(Grid(3)), keyed(K(4)))
+";
+
+#[test]
+fn emits_subscript_reads() {
+    emits_as_lowered(
+        SUBSCRIPT_READS,
+        &[
+            "subscript",
+            "get",
+            "guarded",
+            "two",
+            "lit_temp",
+            "lit_local",
+            "keyed",
+        ],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/match_sequence_fixed_length.mojo"),
+        &["pair_sum"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/forwarded_parameter_instances.mojo"),
+        &[
+            "subscript_fwd",
+            "subscript_div_fwd",
+            "subscript_expr_fwd",
+            "subscript_reader",
+        ],
+    );
+}
+
 #[test]
 fn refuses_what_it_does_not_build() {
     refuses(
@@ -2564,14 +2665,6 @@ fn refuses_what_it_does_not_build() {
          def main():\n    _ = parameterized(S())\n",
         "parameterized",
         "method.parameterized",
-    );
-    refuses(
-        "struct S(Copyable):\n    var v: Int\n\n    def __init__(out self, v: Int):\n        self.v = v\n\n\
-         \x20   def __getitem__(self, i: Int) -> Int:\n        return self.v\n\n\
-         def subscript(s: S) -> Int:\n    return s[1]\n\n\
-         def main():\n    _ = subscript(S(1))\n",
-        "subscript",
-        "access.accessor_call",
     );
     refuses(
         "def f(a: Int, b: Int = 2) -> Int:\n    return a\n\n\
@@ -2649,7 +2742,12 @@ fn refuses_places_and_call_bound_statements() {
     refuses(
         include_str!("../assets/ok/match_sequence_fixed_length.mojo"),
         "main",
-        "access.accessor_call",
+        "call.variadic",
+    );
+    refuses(
+        include_str!("../assets/ok/subscript_write_back_lifecycle.mojo"),
+        "main",
+        "access.write_back",
     );
 }
 

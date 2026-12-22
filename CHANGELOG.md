@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a subscript read through the
+  accessor the check selected (`s[1]`, `r[2, 3]`, a raising
+  `__getitem__`, one through a trait bound), as upstream's call
+  `s.__getitem__(1)` is, a type-keyed read (`k[Int]`), and an accessor
+  taking a compile-time index (`g[2]` over `__getitem_param__[i: Int]`),
+  passed no index operand. The rule reading the index's expression moves
+  below MIR, so the lowering and the emitter share it. Over the corpus
+  8,439 bodies now emit as they lower, none differing (R3414).
+
 - The emitter (`mojito-emit`) now builds calls through a trait bound
   (`t.m()` over `T: Tr`, `a + b` over a bound declaring `__add__`), as
   upstream's `kgen.call_param` of the requirement's witness, constructions

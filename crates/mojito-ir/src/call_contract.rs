@@ -15,7 +15,8 @@ use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_symbol::symbol::is_callable_contract_dispatch;
-use mojito_types::types::{FuncTy, Ty, TyKind};
+use mojito_types::param_expr::ParamExpr;
+use mojito_types::types::{FuncTy, Ty, TyArg, TyKind};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
@@ -315,6 +316,40 @@ pub fn method_witness(
     })
 }
 
+/// The expression a subscript's compile-time index denotes, as a call of
+/// an accessor taking no run-time index carries it beside the solved
+/// argument ([`index_parameter`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexParameter {
+    /// The expression the check's solved argument denotes, none when the
+    /// attribute it is closes it.
+    Solved(Option<ParamExpr>),
+    /// The expression the enclosing binders build, which the check
+    /// records no argument for.
+    Rebuilt,
+}
+
+/// The expression the compile-time index of a subscript denotes.
+///
+/// It is read from the compile-time arguments the check solved for the
+/// accessor, `instantiated`, the index an integer literal when
+/// `literal_index`. A residual argument built from the enclosing binders
+/// (`self[Self.Ts.length - 1 - i]`) is that expression, which the
+/// elaborator evaluates per instance. A parameter attribute the check
+/// closed from an operation (`t[N + 1]`) is its value, as Mojo's call
+/// carries it. Any other index is rebuilt from its binders.
+pub fn index_parameter(instantiated: &[TyArg], literal_index: bool) -> IndexParameter {
+    match instantiated {
+        [argument] if let Some(residual) = argument.as_residual() => {
+            IndexParameter::Solved(Some(residual.clone()))
+        }
+        [argument] if argument.is_parameter_attribute() && !literal_index => {
+            IndexParameter::Solved(argument.value_expr())
+        }
+        _ => IndexParameter::Rebuilt,
+    }
+}
+
 fn peel_refs(ty: &Ty) -> &Ty {
     match ty.kind() {
         TyKind::Ref(reference) => peel_refs(&reference.referent),
@@ -434,5 +469,51 @@ mod tests {
         );
         assert!(calls_bound_callee(&callable, "__call__", &call));
         assert!(method_witness(&callable, ("__call__", &call), None, &declarations).is_none());
+    }
+
+    #[test]
+    fn a_compile_time_index_reads_its_solved_residual() {
+        let residual = mojito_types::param_expr::ParamContext::detached().decl_ref(
+            mojito_types::param_expr::ParamId::new("f", 0),
+            "i",
+            mojito_types::param_expr::MetaTy::Value(Ty::int()),
+        );
+        let solved = [TyArg::Val(residual.clone())];
+        assert_eq!(
+            index_parameter(&solved, false),
+            IndexParameter::Solved(Some(residual.clone()))
+        );
+        assert_eq!(
+            index_parameter(&solved, true),
+            IndexParameter::Solved(Some(residual))
+        );
+    }
+
+    #[test]
+    fn a_compile_time_index_closed_from_an_operation_is_its_attribute() {
+        let attribute = TyArg::Val(ParamExpr::of_value(mojito_types::ct::CtValue::Str(
+            "a".into(),
+        )));
+        assert!(attribute.is_parameter_attribute());
+        assert_eq!(
+            index_parameter(std::slice::from_ref(&attribute), false),
+            IndexParameter::Solved(attribute.value_expr())
+        );
+    }
+
+    #[test]
+    fn a_literal_or_unsolved_compile_time_index_is_rebuilt() {
+        let attribute = TyArg::Val(ParamExpr::of_value(mojito_types::ct::CtValue::Str(
+            "a".into(),
+        )));
+        assert_eq!(
+            index_parameter(std::slice::from_ref(&attribute), true),
+            IndexParameter::Rebuilt
+        );
+        assert_eq!(index_parameter(&[], false), IndexParameter::Rebuilt);
+        assert_eq!(
+            index_parameter(&[TyArg::Ty(Ty::int()), TyArg::Ty(Ty::int())], false),
+            IndexParameter::Rebuilt
+        );
     }
 }

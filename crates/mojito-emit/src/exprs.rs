@@ -693,7 +693,7 @@ impl<'a> Emitter<'a> {
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
                 if node.op.selected_call().is_some() =>
             {
-                self.refuse("access.accessor_call")
+                self.subscript_call(ctx, expression, node)
             }
             CheckedOp::Mlir {
                 op: MlirOpKind::ParamMember { value },

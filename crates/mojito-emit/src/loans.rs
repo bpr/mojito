@@ -55,7 +55,8 @@ impl Emitter<'_> {
     /// its operand's; a field read, its object's when its type can hold a
     /// reference; a conditional expression or a value-returning `and`/`or`
     /// whose type can, both arms'; a call's, its result's
-    /// ([`Self::call_loans`]); an `@implicit` conversion, the loans
+    /// ([`Self::call_loans`]); a subscript's, its view's
+    /// ([`Self::subscript_loans`]); an `@implicit` conversion, the loans
     /// recorded for it, else a view constructor's loan of the place it
     /// borrows, else its source's; and a materialized temporary, a loan of
     /// its owner's slot, else its operand's. A borrow is refused.
@@ -134,6 +135,12 @@ impl Emitter<'_> {
             } => Ok(Vec::new()),
             CheckedOp::Call { .. } => self.call_loans(used, node),
             CheckedOp::MethodCall { .. } => self.method_loans(used, node),
+            CheckedOp::Index { object, .. } | CheckedOp::MultiIndex { object, .. } => {
+                match child(used, *object) {
+                    Some(object) => self.subscript_loans(node, object),
+                    None => self.refuse("bind.aggregate_borrow"),
+                }
+            }
             CheckedOp::Identifier(..) => {
                 let slot = self.local_slot(node)?;
                 let through =
@@ -156,6 +163,48 @@ impl Emitter<'_> {
             },
             _ => self.refuse("bind.aggregate_borrow"),
         }
+    }
+
+    /// The loans the result of subscript `node` on `object` carries, as
+    /// the subscript arm of the lowering's `aggregate_borrows` finds them:
+    /// a view's (`l[1:3]`, `s[byte=0:1]`), its receiver's loans, else the
+    /// interior loans its type names below the place the receiver is, else
+    /// a whole loan of that place; any other subscript's, none.
+    pub fn subscript_loans(
+        &mut self,
+        node: &CheckedExpr,
+        object: &HirExpr,
+    ) -> Result<Vec<MirLoan>, EmitError> {
+        if node
+            .op
+            .callee()
+            .is_none_or(|callee| callee.view_result.is_none())
+        {
+            return Ok(Vec::new());
+        }
+        let loans = self.aggregate_borrows(object)?;
+        if !loans.is_empty() || !self.names_place(object) {
+            return Ok(loans);
+        }
+        let place = self.place(object)?;
+        let Some(ty) = node.ty.as_ref() else {
+            return self.refuse("expr.untyped");
+        };
+        let interiors = view_type_interior_loans(
+            (&mut self.owner_slots, &self.slot_tys),
+            ty,
+            Some(place.root),
+        );
+        if !interiors.is_empty() {
+            return Ok(interiors);
+        }
+        Ok(vec![MirLoan {
+            place,
+            mutable: false,
+            interior: None,
+            shared: false,
+            setup: false,
+        }])
     }
 
     /// The loans the result of call `node`, which `expression` evaluates,

@@ -368,6 +368,11 @@ pub struct Emitter<'a> {
     pub called: HashSet<CheckedNodeId>,
     /// The locations of the calls whose interior invalidations are made.
     pub call_sites: HashSet<SourceSpan>,
+    /// The accessor calls subscripts made, whose results the lowering,
+    /// building them as `index.get` until after its `produced_in_place`,
+    /// never produces in place, where a method call's are (a divergence
+    /// on `docs/roadmap.md`'s `mojo-shape` track).
+    pub subscript_calls: HashSet<Ptr<Operation>>,
     next_reg: u32,
     /// The location of the construct being emitted, which an op without a
     /// result takes.
@@ -984,6 +989,7 @@ impl Frame {
                 awaited_setup: None,
                 called: HashSet::new(),
                 call_sites: HashSet::new(),
+                subscript_calls: HashSet::new(),
                 next_reg: 0,
                 loc: None,
                 block,

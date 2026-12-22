@@ -43,7 +43,9 @@
 //! lowering's `call_resolved_methods` makes of its `call.method`, the
 //! receiver a place's read, its reference where the method takes it by
 //! address, or a temporary held in its call-result or `$view_recv_r<N>`
-//! slot; the loans a value carries into its storage
+//! slot; the subscript reads ([`subscripts`]): the call of the accessor
+//! the check selected, as the method call `a.__getitem__(i)` is, a
+//! compile-time index carried as its parameter; the loans a value carries into its storage
 //! ([`loans`]): a construction's, a view's, an origin-bearing pointer's,
 //! a method's, and any other call's; and the `@implicit` conversions
 //! ([`conversions`]): an owned, read, or borrowed source's constructor
@@ -65,5 +67,6 @@ mod operators;
 mod places;
 mod references;
 mod stmts;
+mod subscripts;
 
 pub use emitter::{EmitError, EmitInput, emit_module_initializer, emit_unit, unit_bodies};

@@ -1,0 +1,358 @@
+//! Subscript reads through an accessor, the counterpart of upstream's
+//! subscript emission: `a[i]` is the `kgen.call` of the `__getitem__` the
+//! check selected, its receiver operand 0, as the method call
+//! `a.__getitem__(i)` is ([`crate::methods`]), and `v[T]` the call of its
+//! `__getitem_param__[T]`. The lowering builds them as `index_expr`,
+//! `multi_index_expr`, and `type_keyed_accessor_read` do, and
+//! `call_subscript_accessors` makes the first two calls once the argument
+//! fill has run; a call through a trait bound is the `kgen.call_param` of
+//! the requirement's witness, as a method call's is.
+//!
+//! An accessor taking no run-time index (`__getitem_param__[i: Int]`) is
+//! passed no index operand: its call carries the index as a compile-time
+//! argument, with the expression the index denotes
+//! ([`mojito_ir::call_contract::index_parameter`]), and the index's
+//! definition goes while nothing else reads it and it has no effect, as
+//! `retire_dropped_indexes` removes it.
+//!
+//! Two Mojito-only shapes of the lowering, which builds a subscript as an
+//! `index.get` first, are kept here because the lowering is the oracle:
+//! a subscript's result is never produced in place
+//! ([`Emitter::subscript_calls`]), and a compile-time index whose
+//! evaluation has an effect is still evaluated. Both are divergences on
+//! `docs/roadmap.md`'s `mojo-shape` track. A subscript writing its result
+//! back, a keyword subscript, and a compile-time index the lowering
+//! rebuilds from its binders are refused by label.
+
+use pliron::context::Context;
+use pliron::operation::Operation;
+use pliron::value::{DefiningEntity, Value};
+
+use mojito_checked::checked::{
+    CheckedCallArgumentSource, CheckedCallContract, CheckedExpr, CheckedNodeId, CheckedOp,
+    CheckedParamArg, CheckedSubscriptArg, CheckedSubscriptLValue,
+};
+use mojito_dialect::effects::would_be_trivially_dead;
+use mojito_dialect::mojito::call::{PayloadParamArg, import_param_args};
+use mojito_hir::hir::HirExpr;
+use mojito_ir::MirParamArg;
+use mojito_ir::call_bindings::reads_receiver_by_value;
+use mojito_ir::call_contract::{Callee, IndexParameter, index_parameter};
+use mojito_types::types::{ParamDecl, has_free_parameters, literal_materializes_to};
+
+use crate::calls::{CallSetup, CallTarget, binding, child};
+use crate::emitter::{EmitError, Emitter};
+use crate::methods::{MethodCallee, instantiated_args};
+
+impl Emitter<'_> {
+    /// Subscript read `node`, which `expression` evaluates, through the
+    /// accessor the check selected, as the lowering's `index_expr` and
+    /// `multi_index_expr` build it and `call_subscript_accessors` makes it
+    /// a call: the receiver, read at the call's setup when the accessor
+    /// reads it by value; the indexes, each as the parameter it binds
+    /// takes it; the call's raise flag, numbered before its result; each
+    /// index's interior invalidations, then the subscript's; and the call
+    /// of the accessor over the receiver and the indexes, with no
+    /// transfers, its error region after it when it raises. An accessor
+    /// taking no run-time index is passed none
+    /// ([`Self::compile_time_index`]). A type-keyed read (`v[T]`, or a
+    /// literal compile-time index the check closed) is
+    /// [`Self::type_keyed_read`]'s. A subscript writing its result back
+    /// (`access.write_back`) and a keyword argument (`call.keywords`) are
+    /// refused.
+    pub fn subscript_call(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+    ) -> Result<Value, EmitError> {
+        let Some(contract) = node.op.selected_call() else {
+            return self.refuse("access.accessor_call");
+        };
+        let (object, indexes) = match &node.op {
+            CheckedOp::Index {
+                object,
+                index: CheckedParamArg::Attribute { .. },
+                ..
+            } => return self.type_keyed_read(ctx, (expression, node), *object, contract),
+            CheckedOp::Index { object, index, .. } => match index_value(index) {
+                Some(value) => (*object, vec![value]),
+                None => return self.refuse("access.accessor_call"),
+            },
+            CheckedOp::MultiIndex { object, args, .. } => {
+                if args.iter().any(CheckedSubscriptArg::is_keyword) {
+                    return self.refuse("call.keywords");
+                }
+                (
+                    *object,
+                    args.iter().map(CheckedSubscriptArg::value).collect(),
+                )
+            }
+            _ => return self.refuse("access.accessor_call"),
+        };
+        let Some(receiver) = child(expression, object) else {
+            return self.refuse("call.operand");
+        };
+        if writes_back(node)
+            || self
+                .tables
+                .expression(self.handled(receiver).node)
+                .is_some_and(writes_back)
+        {
+            return self.refuse("access.write_back");
+        }
+        self.refuse_call_shapes(node, node.op.callee())?;
+        let target = self.method_target(node)?;
+        let lends_immutably = self.method_lends(&target, contract, indexes.len())?;
+        let by_value = reads_receiver_by_value(Some(contract));
+        let mut setup = CallSetup::default();
+        let receiver_value = self.setup_receiver(
+            ctx,
+            contract,
+            receiver,
+            (&mut setup, by_value, lends_immutably),
+        )?;
+        let mut operands = Vec::new();
+        for (position, index) in indexes.iter().enumerate() {
+            let Some(operand) = child(expression, *index) else {
+                return self.refuse("call.operand");
+            };
+            let bound = binding(node, CheckedCallArgumentSource::Positional(position));
+            operands.push(self.call_operand(ctx, &mut setup, operand, bound)?);
+        }
+        self.close_setup(ctx, node, setup);
+        let compile_time = matches!(node.op, CheckedOp::Index { .. })
+            && self.takes_no_index(&target, receiver_value, contract);
+        let param_args = self.subscript_param_args(ctx, node, contract, (&indexes, &operands))?;
+        let unpassed = if compile_time {
+            std::mem::take(&mut operands)
+        } else {
+            Vec::new()
+        };
+        let Some(ty) = node.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        let location = node.location();
+        let edge = self.raise_edge(ctx, contract.raises.as_ref(), &location)?;
+        let mut target = self.method_call_target(
+            ctx,
+            (node, contract),
+            target,
+            (receiver_value, operands.len()),
+            &ty,
+        )?;
+        match &mut target {
+            CallTarget::Function { param_args: at, .. } => *at = param_args,
+            CallTarget::Witness { gap, .. } => gap.param_args = param_args,
+        }
+        let dest = self.fresh(&location, None);
+        for index in &indexes {
+            if let Some(operand) = child(expression, *index) {
+                self.interior_invalidations(ctx, operand)?;
+            }
+        }
+        let own = node.effects.invalidations.clone();
+        self.invalidate(ctx, &own, &location, None)?;
+        let operands = std::iter::once(receiver_value).chain(operands).collect();
+        let value = self.call_op(ctx, target, operands, (dest, ty), (edge.as_ref(), None))?;
+        if let DefiningEntity::Op(call) = value.defining_entity() {
+            self.subscript_calls.insert(call);
+        }
+        for index in unpassed {
+            self.retire_unpassed(ctx, index);
+        }
+        Ok(value)
+    }
+
+    /// Type-keyed subscript read `node`, `object[T]`, which `expression`
+    /// evaluates, as the lowering's `type_keyed_accessor_read` builds it:
+    /// the receiver where written, the result, the receiver's interior
+    /// invalidations, the raise flag, then the call of the accessor
+    /// `contract` selected at the compile-time arguments the check solved,
+    /// with no run-time argument. A literal compile-time index the check
+    /// closed (`Grid(5)[1]`) is read this way too. The lowering builds it
+    /// as a method call, whose result a binding stored next is produced
+    /// in place.
+    fn type_keyed_read(
+        &mut self,
+        ctx: &mut Context,
+        (expression, node): (&HirExpr, &CheckedExpr),
+        object: CheckedNodeId,
+        contract: &CheckedCallContract,
+    ) -> Result<Value, EmitError> {
+        let Some(receiver) = child(expression, object) else {
+            return self.refuse("call.operand");
+        };
+        self.refuse_call_shapes(node, node.op.callee())?;
+        let target = self.method_target(node)?;
+        let lends_immutably = self.method_lends(&target, contract, 0)?;
+        let receiver_value = self.receiver(ctx, contract, receiver, lends_immutably)?;
+        let Some(ty) = node.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        let location = node.location();
+        let dest = self.fresh(&location, None);
+        self.interior_invalidations(ctx, receiver)?;
+        let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
+        let edge = self.raise_edge(ctx, raised, &location)?;
+        let target =
+            self.method_call_target(ctx, (node, contract), target, (receiver_value, 0), &ty)?;
+        self.call_op(
+            ctx,
+            target,
+            vec![receiver_value],
+            (dest, ty),
+            (edge.as_ref(), None),
+        )
+    }
+
+    /// Whether the accessor `target` a subscript bound by `contract` calls
+    /// on `receiver` takes no run-time index, as `call_subscript_accessors`
+    /// reads its declared operand layout: a declared accessor's, or the
+    /// requirement's a call through a bound selects.
+    fn takes_no_index(
+        &self,
+        target: &MethodCallee,
+        receiver: Value,
+        contract: &CheckedCallContract,
+    ) -> bool {
+        let (MethodCallee::Direct(symbol) | MethodCallee::Bound(symbol)) = target;
+        Callee::resolve(
+            self.declarations,
+            symbol,
+            self.value_tys.get(&receiver),
+            contract.refined_bound.as_deref(),
+        )
+        .is_some_and(|callee| callee.contract().layout.is_empty())
+    }
+
+    /// The compile-time arguments subscript `node`'s call, bound by
+    /// `contract`, carries, as `mir_subscript_call_contract` builds them
+    /// and `call_subscript_accessors` clears them of registers: one per
+    /// argument the contract binds, named by its declaration's keyword. An
+    /// argument a compile-time index passes, whose operand is among
+    /// `indexes`, evaluated to `operands`, carries the expression the
+    /// index denotes ([`Self::compile_time_index`]); one the lowering
+    /// would convert at its parameter's type is refused
+    /// (`access.index_conversion`).
+    fn subscript_param_args(
+        &self,
+        ctx: &Context,
+        node: &CheckedExpr,
+        contract: &CheckedCallContract,
+        (indexes, operands): (&[CheckedNodeId], &[Value]),
+    ) -> Result<Vec<PayloadParamArg>, EmitError> {
+        let index_location = indexes
+            .first()
+            .filter(|_| matches!(node.op, CheckedOp::Index { .. }))
+            .and_then(|index| self.tables.expression(*index))
+            .map(CheckedExpr::location);
+        let mut arguments = Vec::new();
+        let mut passed = None;
+        for (position, parameter) in contract.parameter_arguments.iter().enumerate() {
+            let declaration = contract.param_decls.get(position);
+            let name = declaration
+                .map(|decl| mojito_ast::call::CompileTimeParam::keyword(decl).to_string());
+            for argument in &parameter.arguments {
+                if argument.operand.is_some() && argument.operand == index_location {
+                    passed = Some(declaration);
+                }
+                arguments.push(MirParamArg {
+                    name: name.clone(),
+                    value: None,
+                    expr: None,
+                });
+            }
+        }
+        if let Some(declaration) = passed {
+            if let (
+                Some(ParamDecl::Value {
+                    ty,
+                    variadic: false,
+                    ..
+                }),
+                Some(operand),
+            ) = (declaration, operands.first())
+                && !has_free_parameters(ty)
+                && self
+                    .value_tys
+                    .get(operand)
+                    .is_some_and(|found| literal_materializes_to(found, ty))
+            {
+                return self.refuse("access.index_conversion");
+            }
+            if let [argument] = arguments.as_mut_slice() {
+                argument.expr = self.compile_time_index(node, indexes)?;
+            }
+        }
+        import_param_args(ctx, &arguments)
+            .map(|(payloads, _)| payloads)
+            .map_err(|error| self.failed(&error))
+    }
+
+    /// The expression the compile-time index `indexes` of subscript
+    /// `node` denotes, as `record_index_parameter` reads it
+    /// ([`index_parameter`]). One the lowering rebuilds from the index's
+    /// binders is refused (`access.index_binder`).
+    fn compile_time_index(
+        &self,
+        node: &CheckedExpr,
+        indexes: &[CheckedNodeId],
+    ) -> Result<Option<mojito_types::param_expr::ParamExpr>, EmitError> {
+        let literal_index = indexes
+            .first()
+            .and_then(|index| self.tables.expression(*index))
+            .is_none_or(|index| matches!(index.op, CheckedOp::Int(_)));
+        match index_parameter(&instantiated_args(node), literal_index) {
+            IndexParameter::Solved(expr) => Ok(expr),
+            IndexParameter::Rebuilt => self.refuse("access.index_binder"),
+        }
+    }
+
+    /// Erase the definition of `value`, a compile-time index its call does
+    /// not pass, while nothing uses it and it has no effect, then, in turn,
+    /// of each register only such a definition read, as
+    /// `retire_dropped_indexes` removes them. The registers stay numbered,
+    /// their numbers left as gaps.
+    fn retire_unpassed(&mut self, ctx: &mut Context, value: Value) {
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            if !self.value_regs.contains_key(&value) || value.is_used(ctx) {
+                continue;
+            }
+            let DefiningEntity::Op(op) = value.defining_entity() else {
+                continue;
+            };
+            let results: Vec<Value> = op.deref(ctx).results().collect();
+            if results.iter().any(|result| result.is_used(ctx)) || !would_be_trivially_dead(ctx, op)
+            {
+                continue;
+            }
+            pending.extend(op.deref(ctx).operands());
+            for result in results {
+                self.value_regs.remove(&result);
+                self.value_spans.remove(&result);
+                self.value_tys.remove(&result);
+            }
+            Operation::erase(op, ctx);
+        }
+    }
+}
+
+/// The index node a subscript's bracket argument `argument` passes, a
+/// keyword's included; none for an attribute.
+fn index_value(argument: &CheckedParamArg) -> Option<CheckedNodeId> {
+    match argument {
+        CheckedParamArg::Value(value) => Some(*value),
+        CheckedParamArg::Named { value, .. } => index_value(value),
+        CheckedParamArg::Attribute { .. } => None,
+    }
+}
+
+/// Whether subscript `node` writes its getter's result back through its
+/// setter.
+fn writes_back(node: &CheckedExpr) -> bool {
+    node.op
+        .subscript_lvalue()
+        .is_some_and(|lvalue| matches!(lvalue, CheckedSubscriptLValue::WriteBack(_)))
+}

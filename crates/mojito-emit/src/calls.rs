@@ -701,21 +701,24 @@ impl Emitter<'_> {
     /// last op of the block, so a binding stored next is the call's result
     /// storage, as the lowering's `produced_in_place` decides: a
     /// `kgen.call`, or a `kgen.call_param` through a trait bound, which
-    /// the lowering decides on while it is still a method call; an
-    /// initializer's witness call is not one.
+    /// the lowering decides on while it is still a method call; neither an
+    /// initializer's witness call nor a subscript's accessor call
+    /// ([`Emitter::subscript_calls`]) is one.
     pub fn produced_in_place(&self, ctx: &Context, value: Value) -> bool {
         let DefiningEntity::Op(producer) = value.defining_entity() else {
             return false;
         };
-        (Operation::is_op::<CallOp>(producer, ctx)
-            || Operation::get_op::<CallParamOp>(producer, ctx)
-                .and_then(|call| call.gap(ctx))
-                .is_some_and(|gap| gap.receiver))
+        !self.subscript_calls.contains(&producer)
+            && (Operation::is_op::<CallOp>(producer, ctx)
+                || Operation::get_op::<CallParamOp>(producer, ctx)
+                    .and_then(|call| call.gap(ctx))
+                    .is_some_and(|gap| gap.receiver))
             && self.block().deref(ctx).get_tail() == Some(producer)
     }
 
     /// The raise edge of a call raising `raised` at `location`: a fresh
-    /// flag numbered after the call's result and invalidations, and the
+    /// flag numbered where it is made, after a call's result and
+    /// invalidations, or before a subscript's result, and the
     /// error slot it writes, the handler's its `try` routes it to, else
     /// the frame's, else a fresh `$edge_error<N>` of its own, typed as the
     /// error where untyped, as the lowering's `raises` finds it.
@@ -1810,6 +1813,19 @@ impl Emitter<'_> {
         {
             return Ok(());
         }
+        self.interior_invalidations(ctx, operand)
+    }
+
+    /// The interior invalidations of `operand`'s core, at `operand`, as
+    /// the lowering's `emit_interior_invalidations` emits them.
+    pub fn interior_invalidations(
+        &mut self,
+        ctx: &mut Context,
+        operand: &HirExpr,
+    ) -> Result<(), EmitError> {
+        let Some(core) = self.tables.expression(self.core(operand).node) else {
+            return Ok(());
+        };
         let Some(location) = self
             .tables
             .expression(operand.node)
@@ -1954,25 +1970,9 @@ pub fn child(expression: &HirExpr, id: CheckedNodeId) -> Option<&HirExpr> {
     expression.children.iter().find(|child| child.node == id)
 }
 
-/// Where an awaited reference result's read begins in its block: not yet
-/// known, at the block's head, or after an op.
-#[derive(Clone, Copy)]
-enum AwaitedStart {
-    Unbuilt,
-    Head,
-    After(Ptr<Operation>),
-}
-
-/// Where an argument anchor holds a temporary: the call-result slot the
-/// operand is then taken from, or the hidden slot's read the operand is.
-enum Anchor {
-    Slot(VarId),
-    Read(Value),
-}
-
 /// How call `node` binds its run-time argument `source`, by the
 /// effective convention its selected callee declares for it.
-fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<OperandBinding> {
+pub fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<OperandBinding> {
     if let Some(contract) = node.op.selected_call() {
         return contract
             .arguments
@@ -1987,6 +1987,22 @@ fn binding(node: &CheckedExpr, source: CheckedCallArgumentSource) -> Option<Oper
         .iter()
         .find(|argument| argument.source == source)
         .and_then(|argument| OperandBinding::of(argument.convention, argument.by_address))
+}
+
+/// Where an awaited reference result's read begins in its block: not yet
+/// known, at the block's head, or after an op.
+#[derive(Clone, Copy)]
+enum AwaitedStart {
+    Unbuilt,
+    Head,
+    After(Ptr<Operation>),
+}
+
+/// Where an argument anchor holds a temporary: the call-result slot the
+/// operand is then taken from, or the hidden slot's read the operand is.
+enum Anchor {
+    Slot(VarId),
+    Read(Value),
 }
 
 /// Whether `value` is defined by an op of `T`.

@@ -1195,18 +1195,16 @@ impl<'a> Flatten<'a> {
         if argument.value.is_none() {
             return;
         }
-        argument.expr = match node.instantiated_args().as_slice() {
-            [argument] if let Some(solved) = argument.as_residual() => Some(solved.clone()),
-            [argument]
-                if argument.is_parameter_attribute()
-                    && self
-                        .checked
-                        .expression(index.id())
-                        .is_some_and(|index| !matches!(index.op, CheckedOp::Int(_))) =>
-            {
-                argument.value_expr()
-            }
-            _ => self
+        let literal_index = self
+            .checked
+            .expression(index.id())
+            .is_none_or(|index| matches!(index.op, CheckedOp::Int(_)));
+        argument.expr = match mojito_ir::call_contract::index_parameter(
+            &node.instantiated_args(),
+            literal_index,
+        ) {
+            mojito_ir::call_contract::IndexParameter::Solved(expr) => expr,
+            mojito_ir::call_contract::IndexParameter::Rebuilt => self
                 .node_binder_value(index)
                 .filter(|value| value.as_constant().is_none()),
         };

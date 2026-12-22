@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3422**.
+Next free ID: **R3425**.
 
 ## Ordered Work
 
@@ -1260,6 +1260,22 @@ expressions, accesses, and constructions lower from the checked program to
 `lit`. The `waist` track's intro holds the stage's rules. The stage is split
 into four tracks so each loop run lands in a day.
 
+- [ ] **R3424 A name a `match` aliases to another slot is not emitted**
+
+  The emitter's `local_slot` (`crates/mojito-emit/src/exprs.rs`) refuses
+  a read of a binding in `Cfg::aliases`: a `match` case's declaration the
+  HIR did not run (`alias_declaration`), whose value another case's read
+  of the same path or a cluster's discriminant holds.
+  - Counterpart: the lowering seeds its `owner_vars` with `cfg.aliases`
+    (`crates/mojito-mir/src/mir.rs`), so such a name reads the aliased
+    slot.
+  - Label: `expr.name` (19 corpus bodies).
+  - Probe: `match_sequence_as_register_element`'s `main` (a case's `as`
+    binding), and `match_enum_cases_optional`'s `describe`.
+  - Done when the probes' ops export to the lowering's text.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
 ### Move The Waist: Lower The Checked Program To `lit`, Part 2a: Method Calls
 
 Track: `waist-w4b-methods`.
@@ -1326,27 +1342,6 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
   - Depends on R3412.
   - Model: Fable, Planned.
 
-- [ ] **R3414 A subscript read through its accessor is not emitted**
-
-  The emitter refuses `s[1]` over a `__getitem__` that returns a value.
-  - Counterparts: `index_expr`, `multi_index_expr`,
-    `type_keyed_accessor_read`, and `subscript_calls.rs`'s
-    `call_subscript_accessors` (a compile-time index passed no operand,
-    its late registers numbered after the adapters'), each on the method
-    call's receiver (`methods.rs`).
-  - Label: `access.accessor_call` (70).
-  - The index of a `Pointer` or variadic-pack subscript is the
-    lowering's `index_of` (`lower_expr/entry.rs`) and `int_from_index`,
-    the only places the check records `IndexOf`
-    (`checker/indexing.rs`); build them with the subscript.
-  - Probe: the `s[1]` refusal in `tests/emit_test.rs`,
-    `match_sequence_fixed_length`'s `main` and `pair_sum`, and the `main`s
-    of `match_sequence_custom_sized`, `match_sequence_as_register_element`,
-    and `match_sequence_scalar_subject`.
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3412 (an accessor through a bound).
-  - Model: Fable, Planned.
-
 - [ ] **R3415 The reference an accessor or a method returns is not
   emitted**
 
@@ -1366,6 +1361,14 @@ and counts below are the R3282 census's, over 14,741 corpus bodies. The
     `ref_binding_owned_subscript_result`'s `main`, `guard_statement`'s
     `tuple_guard`, and `delegated_ref_return_projection`'s
     `KeyIter.__next__`.
+  - A compile-time index the lowering rebuilds from its binders
+    (`node_binder_value`, `record_index_parameter` in
+    `crates/mojito-mir/src/mir/facts.rs`) is refused as
+    `access.index_binder` (`crates/mojito-emit/src/subscripts.rs`).
+    - All 73 lowering sites are `Tuple.__getitem_param__`, which returns
+      a reference, so they reach it here.
+    - R1471's lever, recording every compiled subscript index, would let
+      both read the check's record.
   - Done when the probes' ops export to the lowering's text.
   - Depends on R3414.
   - Model: Fable, Planned.
@@ -1416,6 +1419,16 @@ intro holds the stage's rules.
     `error_heap_message_drop`'s `f`, `conversion.omitted`, 1).
   - Also a method call with keywords or an omitted default
     (`call.keywords`, 483, and `call.omitted`, 56, after R3282).
+  - Also a keyword subscript (`s[byte=0:1]`, `c[at=0]`,
+    `call.keywords`), which the fill places, and a `ContiguousSlice` the
+    lowering builds for `l[0 : len(l)]` with keywords (13 bodies after
+    R3414).
+    - Probe: `nominal_string_keyword_slices`' `main`,
+      `pliron_multiindex_kw`'s `main`, `string_span_methods`' `main`,
+      `view_copy_at_last_use`'s `through_slice`, and
+      `def_interior_view_result`'s `view_read`.
+  - Also an accessor's omitted default
+    (`bound_requirement_default_at_call`'s `subscript`, `call.omitted`).
   - Done when the chosen fixtures' ops export to the MIR lowering's text.
   - Depends on R3416 (W4.7f).
   - Model: Fable, Planned.
@@ -1536,6 +1549,10 @@ intro holds the stage's rules.
     `Tuple.__getitem_param__` calls).
   - Probe: `l[0] = 1` over a `List[Int]`, and a write-back through a
     struct's `__getitem__` and `__setitem__`.
+  - Probe: a subscript read that writes its result back, or whose
+    receiver is one (`s[0].bump()`, `access.write_back`), in
+    `subscript_write_back_lifecycle`'s and `sliced_subscript_write_back`'s
+    `main`s.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on R3283 (omitted arguments), R3396 (places).
@@ -3496,7 +3513,17 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Lever: the lowering's `index_of` (`lower_expr/entry.rs`) passes the
     index's value as `__mlir_index__`'s receiver, ignoring
     `receiver_by_address`.
-  - Depends on nothing.
+  - The emitter does not build `index_of` and `int_from_index` either,
+    the only places the check records `IndexOf`
+    (`checker/indexing.rs`, a `Pointer` or variadic-pack subscript): its
+    `implicit_value` fallback refuses them.
+    - Build the receiver as the emitter's `member_call` builds one, with
+      `receiver_by_address` (`crates/mojito-emit/src/methods.rs`).
+    - Both subscripts return a reference, so the emitter reaches them
+      once R3415 lands.
+  - Done when both probes print `6 7`, and their bodies emit as they
+    lower (`tests/emit_test.rs`).
+  - Depends on R3415.
   - Model: Opus, Not Planned.
 - [ ] **R2947 A bare `raise` in an `except` clause does not parse**
 
@@ -10913,6 +10940,42 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `trait_default_wrapper_conventions`'s `S.take`, and
     `Ledger.close` in `explicit_destroy_consumed_field_droppable` and
     `template_method_explicit_destroy_call`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3422 A subscript's result is never produced in place, where the
+  same accessor called as a method's is**
+
+  Upstream's `a[i]` is the `kgen.call` that `a.__getitem__(i)` is, so a
+  binding stored next is the call's result storage either way.
+  - Cause: the lowering's `produced_in_place`
+    (`crates/mojito-mir/src/mir/calls.rs`) sees a subscript while it is
+    still an `index.get`, and the emitter keeps the rule
+    (`Emitter::subscript_calls`, `crates/mojito-emit/src/calls.rs`).
+  - Lever: the lowering's `produced_in_place` counts an `index.get` or
+    `index.multi` that names an accessor and does not raise, and the
+    emitter drops `subscript_calls`.
+  - `in_place` feeds only the inliner's cost (`OWNED_TEMPORARY_COST`), so
+    measure the change against the pin first.
+  - Probe: `match_sequence_fixed_length`'s `pair_sum`, whose `var.store`
+    of the subscript's result has `in_place: false`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3423 A compile-time subscript index is evaluated at run time when
+  its evaluation has an effect**
+
+  `Grid(7)[n + 1]` over `__getitem_param__[i: Int]` keeps a
+  `SIMD.__add__` call that no instance reads. Upstream never
+  materializes the index.
+  - Cause: the lowering evaluates the index before it knows the accessor
+    takes none, and `retire_dropped_indexes`
+    (`crates/mojito-mir/src/mir/subscript_calls.rs`) removes only an
+    effect-free definition. The emitter keeps the rule
+    (`retire_unpassed`, `crates/mojito-emit/src/subscripts.rs`).
+  - Lever: neither evaluates an index whose accessor takes no run-time
+    index, which also removes the register gaps the removal leaves.
+  - Probe: `forwarded_parameter_instances`' `subscript_expr_fwd`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

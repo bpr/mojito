@@ -85,8 +85,12 @@ method calls, calls through a trait bound and constructions through an
 initializer's witness (each the `kgen.call_param` of its
 `#kgen.get_witness`, picked at the call site as upstream's `emitCall`
 picks it, by the rule the lowering's `call_witnesses` shares,
-`mojito_ir::call_contract::method_witness`), and membership tests, and
-refuses every other construct by a stable label. Until the stage's last
+`mojito_ir::call_contract::method_witness`), membership tests, and
+subscript reads through an accessor (the call `a.__getitem__(i)` is, a
+compile-time index passed as the call's parameter, its expression read by
+the rule the lowering's `record_index_parameter` shares,
+`mojito_ir::call_contract::index_parameter`), and refuses every other
+construct by a stable label. Until the stage's last
 slice no pipeline reads its ops: the MIR lowering stays the program's, and
 the emitter shadows it, checked by `tests/emit_test.rs` and the heavy
 sweep `tests/heavy/emit.rs`, each emitted body exporting to the MIR
