@@ -15,14 +15,17 @@
 //! call's operands bind as its contract says ([`OperandBinding`]), its
 //! receiver read at the call's setup ([`reads_receiver_by_value`]) and
 //! passed by address ([`receiver_by_address`]) as the MIR lowering and the
-//! emitter both pass it.
+//! emitter both pass it. A chained comparison's link binds its operands as
+//! its dunder's call does ([`chain_link_sides`]), and a middle operand
+//! takes the binding both of its links agree on
+//! ([`chain_operand_binding`]).
 
 use crate::slots::returns_out_self;
 use crate::type_facts::reference_record;
 use crate::value::Reg;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
-use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract};
+use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink};
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::{Declarations, Signature, addressed_receiver};
 use mojito_types::origin::{Mutability, RefTy};
@@ -131,6 +134,137 @@ pub fn reads_receiver_by_value(contract: Option<&CheckedCallContract>) -> bool {
             contract.receiver_convention,
             None | Some(ArgConvention::Imm | ArgConvention::Var)
         )
+    })
+}
+
+/// How a chained comparison's link binds its two operands, as its dunder's
+/// call binds its receiver and its argument: a reflected link's receiver is
+/// its right operand and its argument its left one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkSides {
+    /// Whether the dunder lends the left operand a `mut` or `ref` place.
+    pub left_lends: bool,
+    /// Whether the dunder lends the right operand a `mut` or `ref` place.
+    pub right_lends: bool,
+    /// How the dunder takes the left operand by address, if it does: a
+    /// lent operand's mutable address, a memory-only `read` one's
+    /// immutable address.
+    pub left_by_address: Option<Mutability>,
+    /// How the dunder takes the right operand by address, if it does.
+    pub right_by_address: Option<Mutability>,
+}
+
+/// How chain link `link`, whose dunder `contract` selected, binds its
+/// operands ([`LinkSides`]), its receiver register-passable as
+/// `receiver_reads_by_value` records of the operand.
+#[must_use]
+pub fn chain_link_sides(
+    link: &CheckedCompareLink,
+    contract: &CheckedCallContract,
+    receiver_reads_by_value: bool,
+) -> LinkSides {
+    let receiver_lent = lends_receiver(contract);
+    let argument_lent = lends_argument(contract);
+    let receiver_by_address = if receiver_lent {
+        Some(Mutability::Mutable)
+    } else {
+        receiver_by_address(contract, receiver_reads_by_value)
+    };
+    let argument_by_address = if argument_lent {
+        Some(Mutability::Mutable)
+    } else {
+        (OperandBinding::of_argument(contract, CheckedCallArgumentSource::Positional(0))
+            == Some(OperandBinding::Read { by_address: true }))
+        .then_some(Mutability::Immutable)
+    };
+    if link.reflected {
+        LinkSides {
+            left_lends: argument_lent,
+            right_lends: receiver_lent,
+            left_by_address: argument_by_address,
+            right_by_address: receiver_by_address,
+        }
+    } else {
+        LinkSides {
+            left_lends: receiver_lent,
+            right_lends: argument_lent,
+            left_by_address: receiver_by_address,
+            right_by_address: argument_by_address,
+        }
+    }
+}
+
+/// The binding link `index` of a chained comparison over `links` gives its
+/// right operand when `right`, else its left one: its dunder's receiver's
+/// or argument's, the two swapped for a reflected link.
+#[must_use]
+pub fn chain_link_binding(
+    links: &[CheckedCompareLink],
+    index: usize,
+    right: bool,
+) -> Option<OperandBinding> {
+    let link = links.get(index)?;
+    let contract = link.call.as_deref()?;
+    if right == link.reflected {
+        OperandBinding::of_receiver(contract)
+    } else {
+        OperandBinding::of_argument(contract, CheckedCallArgumentSource::Positional(0))
+    }
+}
+
+/// The binding the right operand of link `index` of a chained comparison
+/// over `links` takes, `last` when the link is the chain's last.
+///
+/// It is its own link's when it is the last operand or the link lends it;
+/// a middle, held for the next link, is never read in its call-result
+/// slot, and one an owned parameter or receiver of either of its links
+/// takes is taken.
+#[must_use]
+pub fn chain_operand_binding(
+    links: &[CheckedCompareLink],
+    index: usize,
+    last: bool,
+) -> Option<OperandBinding> {
+    let lent = links.get(index).is_some_and(|link| {
+        link.call.as_deref().is_some_and(|contract| {
+            if link.reflected {
+                lends_receiver(contract)
+            } else {
+                lends_argument(contract)
+            }
+        })
+    });
+    if last || lent {
+        return chain_link_binding(links, index, true);
+    }
+    [
+        chain_link_binding(links, index, true),
+        chain_link_binding(links, index + 1, false),
+    ]
+    .contains(&Some(OperandBinding::Owned))
+    .then_some(OperandBinding::Owned)
+}
+
+/// Whether the dunder `contract` selected lends its receiver a `mut` or
+/// `ref` place.
+#[must_use]
+pub const fn lends_receiver(contract: &CheckedCallContract) -> bool {
+    matches!(
+        contract.receiver_convention,
+        Some(ArgConvention::Mut | ArgConvention::Ref)
+    )
+}
+
+/// Whether the dunder `contract` selected lends its argument a `mut` or
+/// `ref` parameter's place.
+#[must_use]
+pub fn lends_argument(contract: &CheckedCallContract) -> bool {
+    contract.arguments.iter().any(|argument| {
+        argument.source == CheckedCallArgumentSource::Positional(0)
+            && matches!(
+                argument.convention,
+                Some(ArgConvention::Mut | ArgConvention::Ref)
+            )
     })
 }
 
@@ -1184,4 +1318,93 @@ fn reference_depth(ty: &Ty) -> usize {
         current = &reference.referent;
     }
     depth
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mojito_checked::checked::{CheckedCallArgument, CheckedCallBoundary};
+
+    /// A comparison dunder's contract, its receiver and its one argument
+    /// bound by `receiver` and `argument`.
+    fn contract(
+        receiver: Option<ArgConvention>,
+        argument: Option<ArgConvention>,
+    ) -> CheckedCallContract {
+        CheckedCallContract {
+            target: "S.__lt__".to_string(),
+            raises: None,
+            result_ty: Ty::bool(),
+            result_adapter: None,
+            receiver_requires_place: matches!(
+                receiver,
+                Some(ArgConvention::Mut | ArgConvention::Ref)
+            ),
+            receiver_elided: false,
+            receiver_convention: receiver,
+            arguments: vec![CheckedCallArgument {
+                source: CheckedCallArgumentSource::Positional(0),
+                parameter_ty: Ty::int(),
+                requires_place: matches!(argument, Some(ArgConvention::Mut | ArgConvention::Ref)),
+                convention: argument,
+                by_address: false,
+            }],
+            captures: Vec::new(),
+            reference_result: None,
+            parameter_arguments: Vec::new(),
+            param_decls: Vec::new(),
+            instantiated_args: Vec::new(),
+            boundary: CheckedCallBoundary::default(),
+            refined_bound: None,
+        }
+    }
+
+    fn link(contract: CheckedCallContract, reflected: bool) -> CheckedCompareLink {
+        CheckedCompareLink {
+            target: Some(contract.target.clone()),
+            call: Some(Box::new(contract)),
+            instantiated_args: Vec::new(),
+            reflected,
+            left_adjustments: Vec::new(),
+            right_adjustments: Vec::new(),
+            interior_invalidations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn chain_link_mut_argument_lends_its_right_operand() {
+        let contract = contract(None, Some(ArgConvention::Mut));
+        let sides = chain_link_sides(&link(contract.clone(), false), &contract, true);
+        assert!(sides.right_lends && !sides.left_lends);
+        assert_eq!(sides.right_by_address, Some(Mutability::Mutable));
+        assert_eq!(sides.left_by_address, None);
+    }
+
+    #[test]
+    fn reflected_chain_link_swaps_its_lent_operands() {
+        let receiver = contract(Some(ArgConvention::Mut), None);
+        let sides = chain_link_sides(&link(receiver.clone(), true), &receiver, true);
+        assert!(sides.right_lends && !sides.left_lends);
+        let argument = contract(None, Some(ArgConvention::Mut));
+        let sides = chain_link_sides(&link(argument.clone(), true), &argument, true);
+        assert!(sides.left_lends && !sides.right_lends);
+    }
+
+    #[test]
+    fn chain_middle_taken_by_either_link_is_owned() {
+        let read = link(contract(None, None), false);
+        let owned = link(contract(Some(ArgConvention::Var), None), false);
+        assert_eq!(
+            chain_operand_binding(&[read.clone(), owned], 0, false),
+            Some(OperandBinding::Owned)
+        );
+        assert_eq!(
+            chain_operand_binding(&[read.clone(), read.clone()], 0, false),
+            None
+        );
+        assert_eq!(
+            chain_operand_binding(&[read.clone(), read], 1, true),
+            Some(OperandBinding::Read { by_address: false })
+        );
+    }
 }

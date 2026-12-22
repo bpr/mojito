@@ -1094,7 +1094,8 @@ fn accessor_call<'i>(instruction: &'i MirInstr, prefix: &str) -> Option<CalledMe
 }
 
 /// The operator dunder calls in `function` of `mir`, in program order,
-/// each with its resolved target.
+/// each with its resolved target, or the requirement a bound's witness
+/// names.
 fn bound_operator_calls<'m>(
     mir: &'m mojito::mir::MirProgram,
     function: &str,
@@ -1103,6 +1104,11 @@ fn bound_operator_calls<'m>(
         .into_iter()
         .filter_map(|instruction| match instruction {
             MirInstr::BinOp { .. } => Some(("binary", None)),
+            MirInstr::CallParam {
+                callee,
+                recv: Some(_),
+                ..
+            } => Some((callee.method(), Some(&*callee.requirement))),
             instruction => called_method(instruction)
                 .filter(|call| call.method.starts_with("__"))
                 .map(|call| (call.method, call.resolved)),
@@ -8626,6 +8632,50 @@ fn bound_comparison_names_its_requirement() {
         mir.declarations
             .bound_requirement(&bounds, "__trait_dispatch.__hash__$ov$Self")
             .is_none()
+    );
+}
+
+#[test]
+fn bound_chain_links_call_their_requirement() {
+    // A chained comparison's link through a bound is its requirement's
+    // call, as the lone `a < b` is, never a `binary`.
+    let mir = checked_program_mir(
+        "def f[T: Comparable & ImplicitlyCopyable & Deinitable](a: T, b: T, c: T) -> Bool:\n    return a < b < c\n\ndef main():\n    print(f(1, 2, 3))\n",
+    );
+    assert_eq!(
+        bound_operator_calls(&mir, "f"),
+        [("__lt__", Some("__trait_dispatch.__lt__$ov$Self")); 2]
+    );
+}
+
+#[test]
+fn chained_comparison_operands_pass_their_address_unread() {
+    // Each operand a link's dunder takes by address passes its place's
+    // address in its read's stead, as a lone operator's does; the one read
+    // is the first middle's, copied for the second link.
+    let mir = checked_program_mir(
+        "def f(a: String, b: String, c: String) -> Bool:\n    return a < b <= c\n\ndef main():\n    print(f(\"a\", \"b\", \"c\"))\n",
+    );
+    let instructions = nested_instructions(&mir_function(&mir, "f").body);
+    let addresses = instructions
+        .iter()
+        .filter(|instruction| matches!(instruction, MirInstr::MakeRef { .. }))
+        .count();
+    assert_eq!(addresses, 4, "{instructions:#?}");
+    let reads = instructions
+        .iter()
+        .enumerate()
+        .filter_map(|(at, instruction)| match instruction {
+            MirInstr::LoadPlace { dest, .. } => Some((at, *dest)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(at, read)] = reads.as_slice() else {
+        panic!("one read expected: {instructions:#?}");
+    };
+    assert!(
+        matches!(instructions.get(at + 1), Some(MirInstr::CopyValue { value, .. }) if value == read),
+        "{instructions:#?}"
     );
 }
 

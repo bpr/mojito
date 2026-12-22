@@ -16,8 +16,8 @@ pub(in crate::mir) struct OperatorDispatch {
     /// The conversion the raised error takes to the error type the
     /// context propagates.
     pub(in crate::mir) raise_conversion: Option<mojito_checked::checked::ConversionMaterialization>,
-    /// The method a struct receiver answers the operator with, when the
-    /// operator is that method's call ([`struct_operator_method`]).
+    /// The dunder that answers the operator, when the operator is that
+    /// method's call: a chained comparison's link the check resolved.
     pub(in crate::mir) method: Option<&'static str>,
     /// The selected dunder's method-call contract, when the check recorded
     /// one: its receiver convention, its compile-time parameter
@@ -34,21 +34,8 @@ pub(in crate::mir) struct OperatorContract {
     pub(in crate::mir) instantiated_args: Vec<TyArg>,
     /// See [`mojito_checked::checked::CheckedCallContract::refined_bound`].
     pub(in crate::mir) refined_bound: Option<Vec<String>>,
-}
-
-/// The method a struct, `SIMD`, or `Bool` value `receiver` answers a chained
-/// comparison's link `op` with, as upstream's parser spells the link: `a <
-/// b` is `a.__lt__(b)`. `None` for any other receiver, whose link stays a
-/// `binary`.
-pub(in crate::mir) fn struct_operator_method(
-    op: InfixOp,
-    receiver: Node<'_>,
-) -> Option<&'static str> {
-    op.operator_method().filter(|_| {
-        receiver.ty().is_some_and(|ty| {
-            ty.is_simd() || ty.kind().is_non_simd_struct() || ty.kind().is_numeric_literal()
-        })
-    })
+    /// The type the dunder's call returns.
+    pub(in crate::mir) result_ty: Ty,
 }
 
 impl<'a> Flatten<'a> {
@@ -376,11 +363,12 @@ impl<'a> Flatten<'a> {
         self.emit_comparison(node.location(), op, ra, rb, dispatch)
     }
 
-    /// Emit one dispatched operator over `a` and `b`: the dunder the
-    /// checker selected for a struct receiver is called as a method, as
-    /// upstream's parser spells `a + b` as `a.__add__(b)`; any other
-    /// operator is a `binary`, whose `resolved` names a bound's requirement
-    /// the elaborator answers per instance.
+    /// Emit one dispatched operator over `a` and `b`: a dunder the check
+    /// selected, named by `dispatch`'s method, is called as a method, its
+    /// result typed as the dunder returns it, as upstream's parser spells
+    /// `a + b` as `a.__add__(b)`; any other operator is a `binary`, whose
+    /// `resolved` names a bound's requirement the elaborator answers per
+    /// instance.
     pub(in crate::mir) fn emit_comparison(
         &mut self,
         location: SourceSpan,
@@ -398,7 +386,10 @@ impl<'a> Flatten<'a> {
         } = dispatch;
         let mut raises = self.raises(raises, location.clone());
         self.convert_raised(raises.as_mut(), raise_conversion, location.clone());
-        let d = self.fresh(location, None);
+        let d = match contract.as_ref().filter(|_| method.is_some()) {
+            Some(contract) => self.fresh_typed(location, None, contract.result_ty.clone()),
+            None => self.fresh(location, None),
+        };
         let (contract, refined_bound) = contract.map_or((None, None), |mut contract| {
             let refined_bound = contract.refined_bound.take().map(MirRefinedBound::boxed);
             (Some(contract), refined_bound)
@@ -413,6 +404,7 @@ impl<'a> Flatten<'a> {
                         receiver_convention,
                         param_decls,
                         instantiated_args,
+                        refined_bound: call_refined_bound,
                         ..
                     } = &mut call
                 {
@@ -420,6 +412,7 @@ impl<'a> Flatten<'a> {
                     *receiver_convention = contract.receiver_convention;
                     *param_decls = contract.param_decls;
                     *instantiated_args = contract.instantiated_args;
+                    *call_refined_bound = refined_bound;
                 }
                 call
             }

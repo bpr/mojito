@@ -4587,8 +4587,10 @@ each instance. A chained comparison has no occurrence per link, so its own
 record holds one `CheckedCompareLink` per link (the selected dunder and,
 for a struct's, that method call's contract, which the check moves off the
 chain's occurrence after each link), and MIR emits each link as that
-dunder's call, with the contract's receiver convention
-(`Flatten::emit_comparison`, `struct_operator_method`). A `reflected`
+dunder's method call whatever its receiver's type, as a lone operator is,
+with the contract's receiver convention and result type; through a bound
+(a `where`-refined one included) it is the call of the requirement the
+bound declares (`Flatten::emit_comparison`). A `reflected`
 link is its right operand's mirrored comparison (`0 < v < 9` links
 `v.__gt__(0)`), so MIR swaps the two operands' roles: the right one is
 the receiver, bound, addressed, or lent as one, and the left one the
@@ -4610,7 +4612,16 @@ receiver write, and its own interior invalidations
 (`CheckedCompareLink::interior_invalidations`), which the check moves
 off the chain's occurrence per link. A middle a link lent is read again
 from its place by the next link (`ChainMiddle::Lent`), and the first
-middle's copy reads what the link wrote.
+middle's copy reads what the link wrote. An operand a link passes by
+address passes its place's reference unread, the read it was lowered as
+converted in place, as a lone operator's operand is
+(`Flatten::chain_link_address`), and a middle so addressed is read again
+from that place by the next link. Which operands a link lends or takes by
+address, and how a chain binds each operand, is one rule the lowering and
+the emitter share (`mojito_ir::call_bindings::{chain_link_sides,
+chain_link_binding, chain_operand_binding}`); the emitter builds the chain
+link by link as the lowering does (`Emitter::compare_chain`,
+`crates/mojito-emit/src/operators.rs`).
 
 Augmented assignment (`place OP= rhs`) on a user-defined value dispatches to the
 dedicated in-place dunder rather than the binary operator: the checker selects

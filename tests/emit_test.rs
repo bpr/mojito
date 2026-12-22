@@ -2804,6 +2804,294 @@ def main():
     print(temp(), neg(H(0)), loop_count(M(3)), str_test(String(\"a\")), ternary(H(1)))
 ";
 
+const CHAINED_COMPARISONS: &str = "\
+struct S(ImplicitlyCopyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __lt__(self, other: Self) -> Bool:
+        return self.v < other.v
+
+struct R(ImplicitlyCopyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __lt__(self, other: Int) -> Bool:
+        return self.v < other
+
+    def __le__(self, other: Int) -> Bool:
+        return self.v <= other
+
+    def __gt__(self, other: Int) -> Bool:
+        return self.v > other
+
+struct Big(Movable):
+    var name: String
+    var v: Int
+
+    def __init__(out self, name: String, v: Int):
+        self.name = name
+        self.v = v
+
+    def __gt__(self, other: Int) -> Bool:
+        return self.v > other
+
+    def __lt__(self, other: Int) -> Bool:
+        return self.v < other
+
+struct Ticker(ImplicitlyCopyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __gt__(mut self, other: Int) -> Bool:
+        self.v = self.v + 1
+        return self.v > other
+
+    def __lt__(self, other: Int) -> Bool:
+        return self.v < other
+
+struct Counter(ImplicitlyCopyable):
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+    def __gt__(self, other: Int) -> Bool:
+        return self.n > other
+
+struct Bumper(ImplicitlyCopyable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __gt__(self, mut other: Counter) -> Bool:
+        other.n = other.n + 1
+        return self.v > other.n
+
+struct B:
+    def __init__(out self):
+        pass
+
+    def __getitem__(self, i: Int) -> S:
+        return S(i)
+
+struct H(ImplicitlyCopyable, Movable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __lt__[T: Intable](self, o: T) -> Bool:
+        return self.v < Int(o)
+
+@fieldwise_init
+struct P(Equatable, ImplicitlyCopyable):
+    var v: Int
+
+    def __eq__(self, other: Self) -> Bool:
+        return self.v == other.v
+
+def side(n: Int) -> Int:
+    return n
+
+def make(name: String, v: Int) -> Big:
+    return Big(name, v)
+
+def int_chain(a: Int, b: Int) -> Bool:
+    return a < b < 3
+
+def string_chain(a: String, b: String, c: String) -> Bool:
+    return a < b <= c
+
+def string_locals() -> Bool:
+    var a = String(\"a\")
+    var b = String(\"b\")
+    var c = String(\"c\")
+    return a < b <= c
+
+def reflected_r() -> Bool:
+    var r = R(5)
+    return 0 < r < 100
+
+def reflected_r_le() -> Bool:
+    var r = R(5)
+    return 0 < r <= 5
+
+def reflected_temporaries() -> Bool:
+    return side(1) < make(\"t\", 4) < side(9)
+
+def reflected_float() -> Bool:
+    var x: Float64 = 1.5
+    return 0 < x < 100
+
+def reflected_mut_receiver() -> Bool:
+    var t = Ticker(3)
+    return 0 < t < 10
+
+def reflected_mut_middle() -> Bool:
+    var n = 3
+    var t = Ticker(3)
+    return n < 2 < t
+
+def reflected_mut_argument() -> Bool:
+    var c = Counter(1)
+    var bumper = Bumper(5)
+    var lo = 0
+    return lo < 1 < c < bumper
+
+def list_elements(xs: List[S]) -> Bool:
+    return xs[0] < xs[1] < xs[2]
+
+def list_elements_long(xs: List[S]) -> Bool:
+    return xs[0] < xs[1] < xs[2] < xs[3]
+
+def by_value_subscript() -> Bool:
+    var b = B()
+    return S(0) < b[2] < S(5)
+
+def bools() -> Bool:
+    var t = True
+    var f = False
+    return f < t <= f
+
+def simd_scalars() -> Bool:
+    var x = Int32(2)
+    return Int32(1) < x <= Int32(1)
+
+def literal_argument() -> Bool:
+    var h = H(1)
+    return h < 2 < 3
+
+def literals() -> Bool:
+    return 1 < 2 < 3
+
+def temporaries_ne() -> Bool:
+    return P(1) != P(1) != P(2)
+
+def places_eq() -> Bool:
+    var j = P(9)
+    var k = P(9)
+    var l = P(9)
+    return j == k == l
+
+def operator_middle(m: Int, k: Int) -> Bool:
+    return m > k + 50 < 1000
+
+@fieldwise_init
+struct Bumped(ImplicitlyCopyable):
+    var v: Int
+
+    def __init__(out self, *, copy: Self):
+        print(\"copy\", copy.v)
+        self.v = copy.v
+
+    def __lt__(self, mut o: Self) -> Bool:
+        print(\"lt\", self.v, o.v)
+        o.v += 10
+        return self.v < o.v
+
+@fieldwise_init
+struct Holder:
+    var s: Bumped
+
+@fieldwise_init
+struct Counted(ImplicitlyCopyable):
+    var v: Int
+
+    def __init__(out self, *, copy: Self):
+        print(\"copy\", copy.v)
+        self.v = copy.v
+
+    def __lt__(mut self, o: Self) -> Bool:
+        print(\"lt\", self.v, o.v)
+        self.v += 1
+        return self.v < o.v
+
+    def __le__(self, o: Self) -> Bool:
+        print(\"le\", self.v, o.v)
+        return self.v <= o.v
+
+@fieldwise_init
+struct Viewed(ImplicitlyCopyable):
+    var v: Int
+
+    def __init__(out self, *, copy: Self):
+        print(\"copy\", copy.v)
+        self.v = copy.v
+
+    def __lt__(ref self, ref o: Self) -> Bool:
+        print(\"lt\", self.v, o.v)
+        return self.v < o.v
+
+    def __le__(ref self, ref o: Self) -> Bool:
+        print(\"le\", self.v, o.v)
+        return self.v <= o.v
+
+struct M(Movable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def __lt__(self, o: Self) -> Bool:
+        return self.v < o.v
+
+@fieldwise_init
+struct C(Copyable, Movable):
+    var t: Int
+
+def bump(mut w: C) -> Int:
+    w.t += 100
+    return 0
+
+def lent_field_middle() -> Bool:
+    var k = Bumped(1)
+    var holder = Holder(Bumped(2))
+    var l = Bumped(30)
+    return k < holder.s < l
+
+def lent_middles() -> Bool:
+    var a = Bumped(1)
+    var b = Bumped(2)
+    var c = Bumped(3)
+    var d = Bumped(40)
+    return a < b < c < d
+
+def lent_receivers() -> Bool:
+    var w = Counted(0)
+    var x = Counted(2)
+    var y = Counted(3)
+    var z = Counted(40)
+    return w < x <= y < z
+
+def ref_operands() -> Bool:
+    var p = Viewed(1)
+    var q = Viewed(2)
+    var r = Viewed(3)
+    return p < q <= r
+
+def transferred_middle() -> Bool:
+    var n1 = M(1)
+    var n2 = M(2)
+    var n3 = M(3)
+    var n4 = M(4)
+    return n1 < n2^ < n3 < n4
+
+def field_operand() -> Bool:
+    var l = C(4)
+    return l.t > bump(l) + 50 < 1000
+
+def main():
+    pass
+";
+
 const VALUE_AND_OR: &str = "\
 @fieldwise_init
 struct Flag(Boolable, ImplicitlyCopyable, Writable):
@@ -2903,6 +3191,73 @@ def main():
 ";
 
 #[test]
+fn emits_chained_comparisons() {
+    emits_as_lowered(
+        CHAINED_COMPARISONS,
+        &[
+            "int_chain",
+            "string_chain",
+            "string_locals",
+            "reflected_r",
+            "reflected_r_le",
+            "reflected_temporaries",
+            "reflected_float",
+            "reflected_mut_receiver",
+            "reflected_mut_middle",
+            "reflected_mut_argument",
+            "list_elements",
+            "list_elements_long",
+            "by_value_subscript",
+            "bools",
+            "simd_scalars",
+            "literal_argument",
+            "literals",
+            "temporaries_ne",
+            "places_eq",
+            "operator_middle",
+            "lent_field_middle",
+            "lent_middles",
+            "lent_receivers",
+            "ref_operands",
+            "transferred_middle",
+            "field_operand",
+        ],
+    );
+    for (fixture, bodies) in [
+        (
+            include_str!("../assets/ok/chained_comparison.mojo"),
+            &["in_range"][..],
+        ),
+        (
+            include_str!("../assets/ok/chained_comparison_mut_operand.mojo"),
+            &["generic_chain"],
+        ),
+        (
+            include_str!("../assets/ok/chained_comparison_converted_middle.mojo"),
+            &["in_mask"],
+        ),
+        (
+            include_str!("../assets/ok/chained_comparison_link_drop_order.mojo"),
+            &["ordered"],
+        ),
+        (
+            include_str!("../assets/ok/reflected_comparisons.mojo"),
+            &["above_chain"],
+        ),
+        (
+            include_str!("../assets/ok/bound_operator_requirement_call.mojo"),
+            &["ascending"],
+        ),
+        (
+            include_str!("../assets/ok/where_refined_bound_requirement_order.mojo"),
+            &["ascending"],
+        ),
+    ] {
+        emits_as_lowered(fixture, bodies);
+    }
+}
+
+#[test]
 fn emits_truthiness_and_value_and_or() {
     emits_as_lowered(
         TRUTHINESS_CALLS,
@@ -2955,11 +3310,6 @@ fn refuses_what_it_does_not_build() {
         "def bare(a: Bool):\n    a\n\ndef main():\n    bare(True)\n",
         "bare",
         "eval.Identifier",
-    );
-    refuses(
-        "def f(a: Int, b: Int) -> Bool:\n    return a < b < 3\n\ndef main():\n    _ = f(1, 2)\n",
-        "f",
-        "operator.compare_chain",
     );
     refuses(
         "@fieldwise_init\nstruct P(Writable):\n    var v: Int\n\n\

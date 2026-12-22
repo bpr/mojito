@@ -275,6 +275,7 @@ impl<'a> Emitter<'a> {
         self.define_after_steps(ctx, steps, op, &[handle]);
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, handle_ty.clone());
+        self.value_places.insert(value, place.clone());
         Ok(value)
     }
 
@@ -570,7 +571,9 @@ impl<'a> Emitter<'a> {
         let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let op = RefLoadOp::new(ctx, reference, Some(Access::Place(attr)), handle).get_operation();
         self.define_after_steps(ctx, steps, op, &[loaded]);
-        Ok(op.deref(ctx).get_result(0))
+        let value = op.deref(ctx).get_result(0);
+        self.value_places.insert(value, place.clone());
+        Ok(value)
     }
 
     /// The member a copy or a move of a `ty` runs, with its signature,
@@ -752,7 +755,7 @@ impl<'a> Emitter<'a> {
                 _ => self.refuse("expr.Infix"),
             },
             CheckedOp::Reflected(..) => self.operator_call(ctx, expression, node),
-            CheckedOp::Compare { .. } => self.refuse("operator.compare_chain"),
+            CheckedOp::Compare { .. } => self.compare_chain(ctx, expression, node),
             CheckedOp::IfExpr { comptime, .. } => match expression.children.as_slice() {
                 [cond, then, orelse] => {
                     self.conditional(ctx, node, (cond, comptime.as_ref()), (then, orelse))
@@ -1254,8 +1257,9 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// The transfer `x^` node `node` is, of the operand `operand`, as the
-    /// lowering's `transfer` lowers it: a trivial value's copy, which
+    /// The transfer `x^` node `node` is, of the operand `operand` under a
+    /// `read` over it, as the lowering's `transfer` lowers it: a trivial
+    /// value's copy, which
     /// leaves its source initialized; otherwise the whole local slot
     /// moved out, running its type's `__moveinit__`, or forwarded with no
     /// initializer to a consumer that owns it.
@@ -1270,6 +1274,15 @@ impl<'a> Emitter<'a> {
         if verdict == Some(TransferVerdict::TrivialCopy) {
             return self.value(ctx, operand);
         }
+        // A `read` the check bound the transferred place to (a chained
+        // comparison's middle) is the place the transfer moves out of.
+        let operand = match self.tables.expression(operand.node).map(|node| &node.op) {
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Read { .. },
+                ..
+            }) => operand.children.first().unwrap_or(operand),
+            _ => operand,
+        };
         let Some(transferred) = self.tables.expression(operand.node) else {
             return self.refuse("expr.unchecked");
         };

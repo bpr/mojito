@@ -28,8 +28,8 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::checked::{
-    CheckedExpr, CheckedNodeId, CheckedOp, ConversionMaterialization, ConversionSource,
-    ImplicitConstruct, ImplicitOp, MaterializedTemporary,
+    CheckedCallValueAdjustment, CheckedExpr, CheckedNodeId, CheckedOp, ConversionMaterialization,
+    ConversionSource, ImplicitConstruct, ImplicitOp, MaterializedTemporary,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
@@ -417,28 +417,12 @@ impl Emitter<'_> {
         Ok(slot)
     }
 
-    /// Refuse a conversion whose constructor is variadic
-    /// (`conversion.variadic`) or declares run-time parameters the
-    /// conversion does not all pass (`conversion.omitted`).
-    fn constructor_shape(&self, conversion: &ImplicitConstruct) -> Result<(), EmitError> {
-        let Some(declaration) = self.declarations.function(conversion.constructor.as_str()) else {
-            return Ok(());
-        };
-        if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
-            return self.refuse("conversion.variadic");
-        }
-        if declaration.param_names.len() > 1 {
-            return self.refuse("conversion.omitted");
-        }
-        Ok(())
-    }
-
     /// Whether `value`, which operand `expression` evaluated to, is a
     /// temporary a hidden slot may own and destroy, as the lowering's
     /// `materializable` decides: a value, not a reference to one, that is
     /// a fresh temporary, a transfer, or a value the body defines fresh
     /// ([`owned_temporary`]).
-    fn materializable(&self, ctx: &Context, expression: &HirExpr, value: Value) -> bool {
+    pub fn materializable(&self, ctx: &Context, expression: &HirExpr, value: Value) -> bool {
         let Some(node) = self.tables.expression(self.handled(expression).node) else {
             return false;
         };
@@ -453,6 +437,64 @@ impl Emitter<'_> {
             && (fresh_temporary(node)
                 || matches!(node.op, CheckedOp::Transfer { .. })
                 || owned_temporary(ctx, value, self.value_tys.get(&value)))
+    }
+
+    /// `value`, a chained comparison's operand already evaluated, as one
+    /// link's call takes it at `location`, as the lowering's
+    /// `apply_call_value_adjustments` adapts it: through each of
+    /// `adjustments`, the adaptations that link's check froze, a literal's
+    /// materialization at its target, an `@implicit` conversion the direct
+    /// call of its constructor, typed `parameter_ty`. Any other
+    /// adaptation is refused (`call.adjustment`).
+    pub fn value_adjustments(
+        &mut self,
+        ctx: &mut Context,
+        adjustments: &[CheckedCallValueAdjustment],
+        parameter_ty: Option<&Ty>,
+        (value, location): (Value, &SourceSpan),
+    ) -> Result<Value, EmitError> {
+        let mut value = value;
+        for adjustment in adjustments {
+            value = match adjustment {
+                CheckedCallValueAdjustment::MaterializeLiteral { target } => {
+                    self.materialize(ctx, value, target, location)?
+                }
+                CheckedCallValueAdjustment::ImplicitConversion {
+                    target,
+                    instantiated_args,
+                    ..
+                } => {
+                    let callee = self.callee_symbol(ctx, target, instantiated_args)?;
+                    let dest = self.fresh(location, None);
+                    let ty = parameter_ty.cloned().unwrap_or_else(Ty::error);
+                    self.call_op(
+                        ctx,
+                        CallTarget::function(callee),
+                        vec![value],
+                        (dest, ty),
+                        (None, None),
+                    )?
+                }
+                _ => return self.refuse("call.adjustment"),
+            };
+        }
+        Ok(value)
+    }
+
+    /// Refuse a conversion whose constructor is variadic
+    /// (`conversion.variadic`) or declares run-time parameters the
+    /// conversion does not all pass (`conversion.omitted`).
+    fn constructor_shape(&self, conversion: &ImplicitConstruct) -> Result<(), EmitError> {
+        let Some(declaration) = self.declarations.function(conversion.constructor.as_str()) else {
+            return Ok(());
+        };
+        if declaration.variadic.is_some() || declaration.kw_variadic.is_some() {
+            return self.refuse("conversion.variadic");
+        }
+        if declaration.param_names.len() > 1 {
+            return self.refuse("conversion.omitted");
+        }
+        Ok(())
     }
 
     /// The result `value`, register `reg`, of conversion `conversion`,

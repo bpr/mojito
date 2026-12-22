@@ -4,10 +4,9 @@
 use super::expr::OperatorDispatch;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::mir::call_results::OperandBinding;
 use mojito_checked::checked::{
-    CheckedCallArgumentSource, CheckedCompareLink, CheckedComprehensionClause, CheckedConstruction,
-    CheckedExpr, CheckedOp, ImplicitOp,
+    CheckedCompareLink, CheckedComprehensionClause, CheckedConstruction, CheckedExpr, CheckedOp,
+    ImplicitOp,
 };
 use mojito_ir::origin_loans::{transfer_destination, transferred_loans};
 use mojito_types::origin::Mutability;
@@ -474,8 +473,9 @@ impl<'a> Flatten<'a> {
     /// false arm. A later middle is read in place by both of its links; a
     /// temporary there is held in a slot likewise. An operand a link's
     /// `mut` or `ref` parameter or receiver binds is lent by its place's
-    /// mutable address, as any call lends it, and a middle a link lent is
-    /// read again from its place by the next link, after the write. `links`
+    /// mutable address, as any call lends it, and an operand passed by
+    /// address passes its place's address unread. A middle a link lent or
+    /// took by address is read again from its place by the next link. `links`
     /// are the dunders the op's links call ([`CheckedOp::Compare`]).
     pub(in crate::mir) fn compare_chain(
         &mut self,
@@ -939,8 +939,9 @@ impl<'a> Flatten<'a> {
     /// at the next link, so its owner lives through that link. An owned
     /// temporary of a type with a destructor lives in a hidden slot, so it
     /// is destroyed after its last link or on a false edge. A middle the
-    /// link lent at `lent`, its place, is read from there again: the first
-    /// one's copy reads what the link wrote, and a later one stays lent.
+    /// link lent or took by address at `lent`, its place, is read from there
+    /// again: the first one's copy reads what the link wrote, and a later
+    /// one stays lent.
     fn chain_middle(
         &mut self,
         operand: Node<'a>,
@@ -1059,17 +1060,23 @@ impl<'a> Flatten<'a> {
     /// The address link argument `value`, of chain operand `operand`, passes
     /// at a slot the link's dunder takes by address, as upstream's `lit.call`
     /// takes a `!lit.ref` of each comparison's operand: the place `value`
-    /// was read from where it lies, else a hidden slot holding the
-    /// temporary, which is returned with its type so a middle operand's next
-    /// link reads it there. The address is `mutability`, mutable for a
-    /// `mut` or `ref` receiver.
+    /// was read from where it lies, which takes the read's stead as a lone
+    /// operator's operand does ([`Self::address_lowered_operand`]), else a
+    /// hidden slot holding the temporary, which is returned with its type so
+    /// a middle operand's next link reads it there. The address is
+    /// `mutability`, mutable for a `mut` or `ref` receiver.
     fn chain_link_address(
         &mut self,
         operand: Node<'a>,
         (value, read): (Reg, Option<MirPlace>),
         site: &SourceSpan,
         mutability: Mutability,
-    ) -> (Reg, Option<(VarId, Ty)>) {
+    ) -> LinkAddress {
+        let unaddressed = LinkAddress {
+            address: value,
+            slot: None,
+            place: None,
+        };
         let ty = self
             .f
             .reg_types
@@ -1077,29 +1084,36 @@ impl<'a> Flatten<'a> {
             .cloned()
             .or_else(|| operand.ty());
         let Some(ty) = ty.filter(|_| !self.passes_address(value, operand)) else {
-            return (value, None);
+            return unaddressed;
         };
-        let read = read.or_else(|| self.read_place(value));
-        // The read stays: a middle's next link reads `value` again.
-        if let Some(place) = read {
-            let address = if self.place_holds_reference(&place) {
-                self.address_lowered_operand(site.clone(), (value, Some(place)), mutability)
-                    .0
-            } else {
-                self.place_address(site.clone(), &place, mutability)
+        if let Some(place) = read.or_else(|| self.read_place(value)) {
+            let holds_reference = self.place_holds_reference(&place);
+            let address = self
+                .address_lowered_operand(site.clone(), (value, Some(place.clone())), mutability)
+                .0;
+            return LinkAddress {
+                address,
+                slot: None,
+                place: (!holds_reference).then_some(place),
             };
-            return (address, None);
         }
         if !self.materializable(operand, value) {
-            return (value, None);
+            return unaddressed;
         }
         let (read, place) = self.materialize_operand_in_slot(operand, value, ty.clone());
         let Some(place) = place else {
-            return (read, None);
+            return LinkAddress {
+                address: read,
+                ..unaddressed
+            };
         };
         let root = place.root;
         let address = self.address_lowered_operand(site.clone(), (read, Some(place)), mutability);
-        (address.0, Some((root, ty)))
+        LinkAddress {
+            address: address.0,
+            slot: Some((root, ty)),
+            place: None,
+        }
     }
 
     /// `value`, a middle operand read unconverted, as one link takes it:
@@ -1154,38 +1168,12 @@ impl<'a> Flatten<'a> {
         rest: &[(InfixOp, Node<'a>)],
         index: usize,
     ) {
-        let call = |index: usize| links.get(index).and_then(|link| link.call.as_ref());
-        // The binding link `index`'s call gives its right operand when
-        // `right`, else its left one.
-        let binding = |index: usize, right: bool| {
-            let reflected = links.get(index).is_some_and(|link| link.reflected);
-            call(index).and_then(|contract| {
-                if right == reflected {
-                    OperandBinding::of_receiver(contract)
-                } else {
-                    OperandBinding::of_argument(contract, CheckedCallArgumentSource::Positional(0))
-                }
-            })
-        };
+        use mojito_ir::call_bindings::{chain_link_binding, chain_operand_binding};
         if index == 0 {
-            self.bind_operand(first, binding(0, false));
+            self.bind_operand(first, chain_link_binding(links, 0, false));
         }
-        let reflected = links.get(index).is_some_and(|link| link.reflected);
-        let lent = call(index).is_some_and(|contract| {
-            if reflected {
-                lends_receiver(contract)
-            } else {
-                lends_argument(contract)
-            }
-        });
-        let operand = if index + 1 == rest.len() || lent {
-            binding(index, true)
-        } else {
-            [binding(index, true), binding(index + 1, false)]
-                .contains(&Some(OperandBinding::Owned))
-                .then_some(OperandBinding::Owned)
-        };
-        self.bind_operand(rest[index].1, operand);
+        let last = index + 1 == rest.len();
+        self.bind_operand(rest[index].1, chain_operand_binding(links, index, last));
     }
 
     /// Lower link `index` of chain `chain` and every link after it, the
@@ -1206,15 +1194,16 @@ impl<'a> Flatten<'a> {
         let link = links.get(index);
         let contract = link.and_then(|link| link.call.as_deref());
         let reflected = link.is_some_and(|link| link.reflected);
-        let receiver_lent = contract.is_some_and(lends_receiver);
-        let argument_lent = contract.is_some_and(lends_argument);
-        // The operands the link's call lends: a reflected link's receiver
-        // is its right operand and its argument its left one.
-        let (left_lends, right_lends) = if reflected {
-            (argument_lent, receiver_lent)
-        } else {
-            (receiver_lent, argument_lent)
-        };
+        let left_operand = index
+            .checked_sub(1)
+            .map_or(first, |previous| rest[previous].1);
+        let receiver = if reflected { operand } else { left_operand };
+        let sides = link.zip(contract).map(|(link, contract)| {
+            mojito_ir::call_bindings::chain_link_sides(link, contract, receiver.reads_by_value())
+        });
+        let (left_lends, right_lends) = sides.as_ref().map_or((false, false), |sides| {
+            (sides.left_lends, sides.right_lends)
+        });
         self.bind_chain_operands(links, first, rest, index);
         self.open_call_setup();
         let mut left_place = None;
@@ -1253,9 +1242,9 @@ impl<'a> Flatten<'a> {
         };
         self.close_call_setup(None);
         let mut materialized_middle = None;
-        let left_operand = index
-            .checked_sub(1)
-            .map_or(first, |previous| rest[previous].1);
+        // The place a middle the link addressed lies at, which the next
+        // link reads again, as a middle the link lent is.
+        let mut addressed_middle = None;
         let (left, right) = match link {
             Some(link) => {
                 let parameter_ty = link
@@ -1276,38 +1265,18 @@ impl<'a> Flatten<'a> {
                 // the receiver, and a memory-only read argument likewise; a
                 // hidden slot holding a temporary first operand dies after
                 // this link, and one holding a middle is the next link's.
-                let receiver_by_address = if receiver_lent {
-                    Some(Mutability::Mutable)
-                } else {
-                    let receiver = if reflected { operand } else { left_operand };
-                    contract.and_then(|contract| {
-                        mojito_ir::call_bindings::receiver_by_address(
-                            contract,
-                            receiver.reads_by_value(),
+                let (left_by_address, right_by_address) =
+                    sides.as_ref().map_or((None, None), |sides| {
+                        (
+                            sides.left_by_address.clone(),
+                            sides.right_by_address.clone(),
                         )
-                    })
-                };
-                let argument_by_address = if argument_lent {
-                    Some(Mutability::Mutable)
-                } else {
-                    (contract.and_then(|contract| {
-                        OperandBinding::of_argument(
-                            contract,
-                            CheckedCallArgumentSource::Positional(0),
-                        )
-                    }) == Some(OperandBinding::Read { by_address: true }))
-                    .then_some(Mutability::Immutable)
-                };
-                let (left_by_address, right_by_address) = if reflected {
-                    (argument_by_address, receiver_by_address)
-                } else {
-                    (receiver_by_address, argument_by_address)
-                };
+                    });
                 let left = match left_by_address.filter(|_| !left_lent) {
                     Some(mutability) => {
                         let place = left_place.filter(|_| left == read);
                         self.chain_link_address(left_operand, (left, place), &sp, mutability)
-                            .0
+                            .address
                     }
                     None => left,
                 };
@@ -1318,12 +1287,13 @@ impl<'a> Flatten<'a> {
                 };
                 let right = match right_by_address.filter(|_| !right_lends) {
                     Some(mutability) => {
-                        let (address, slot) =
+                        let addressed =
                             self.chain_link_address(operand, (argument, None), &sp, mutability);
                         if argument == cur {
-                            materialized_middle = slot;
+                            materialized_middle = addressed.slot;
+                            addressed_middle = addressed.place;
                         }
-                        address
+                        addressed.address
                     }
                     None => argument,
                 };
@@ -1334,16 +1304,19 @@ impl<'a> Flatten<'a> {
         if let Some(link) = link {
             self.emit_interior_invalidation_facts(&link.interior_invalidations, &sp, None);
         }
+        // A lent argument's own invalidations: a reflected link's argument
+        // is its left operand.
+        let argument_lent = if reflected { left_lends } else { right_lends };
         if argument_lent {
             let argument = if reflected { left_operand } else { operand };
             self.emit_interior_invalidations(argument, None);
         }
         // A reflected link calls its right operand's mirrored comparison,
         // its left operand the argument: `0 < v` is `v.__gt__(0)`.
-        let (compared, receiver, (receiver_value, argument_value)) =
+        let (compared, (receiver_value, argument_value)) =
             match op.mirrored_comparison().filter(|_| reflected) {
-                Some(mirrored) => (mirrored, operand, (right, left)),
-                None => (op, left_operand, (left, right)),
+                Some(mirrored) => (mirrored, (right, left)),
+                None => (op, (left, right)),
             };
         let resolved = link.and_then(|link| link.target.as_deref().map(SymbolRef::new));
         // A link raises what the chain does; its own effects are its
@@ -1352,7 +1325,10 @@ impl<'a> Flatten<'a> {
             raises: resolved.as_ref().and_then(|_| chain.raises()),
             raise_conversion: resolved.as_ref().and_then(|_| chain.raise_conversion()),
             resolved,
-            method: super::expr::struct_operator_method(compared, receiver),
+            // A link is its dunder's method call whatever its receiver's
+            // type, as a lone operator is: through a bound, the call of the
+            // requirement the bound declares.
+            method: contract.and_then(|_| compared.operator_method()),
             contract: link.and_then(|link| {
                 let call = link.call.as_ref()?;
                 Some(super::expr::OperatorContract {
@@ -1369,6 +1345,7 @@ impl<'a> Flatten<'a> {
                     param_decls: call.param_decls.clone(),
                     instantiated_args: link.instantiated_args.clone(),
                     refined_bound: call.refined_bound.clone(),
+                    result_ty: call.result_ty.clone(),
                 })
             }),
         };
@@ -1384,7 +1361,7 @@ impl<'a> Flatten<'a> {
         }
         let middle = match materialized_middle {
             Some((variable, ty)) => ChainMiddle::Slot(variable, ty),
-            None => self.chain_middle(operand, cur, index == 0, cur_place),
+            None => self.chain_middle(operand, cur, index == 0, cur_place.or(addressed_middle)),
         };
         let then = self.region(|this| {
             MirTerm::Yield(vec![this.chain_link(
@@ -1462,25 +1439,15 @@ enum ChainMiddle<'a> {
     Lent(MirPlace),
 }
 
-/// Whether the dunder `contract` selected lends its receiver a `mut` or
-/// `ref` place.
-const fn lends_receiver(contract: &mojito_checked::checked::CheckedCallContract) -> bool {
-    matches!(
-        contract.receiver_convention,
-        Some(mojito_ast::ast::ArgConvention::Mut | mojito_ast::ast::ArgConvention::Ref)
-    )
-}
-
-/// Whether the dunder `contract` selected lends its argument a `mut` or
-/// `ref` parameter's place.
-fn lends_argument(contract: &mojito_checked::checked::CheckedCallContract) -> bool {
-    contract.arguments.iter().any(|argument| {
-        argument.source == CheckedCallArgumentSource::Positional(0)
-            && matches!(
-                argument.convention,
-                Some(mojito_ast::ast::ArgConvention::Mut | mojito_ast::ast::ArgConvention::Ref)
-            )
-    })
+/// The address a chain link passes for an operand its dunder takes by
+/// address ([`Flatten::chain_link_address`]).
+struct LinkAddress {
+    address: Reg,
+    /// The hidden slot holding a temporary operand, with its type.
+    slot: Option<(VarId, Ty)>,
+    /// The place the operand was read from, which the address took the
+    /// read's stead at.
+    place: Option<MirPlace>,
 }
 
 /// What the construction display or comprehension `node` applies, as its

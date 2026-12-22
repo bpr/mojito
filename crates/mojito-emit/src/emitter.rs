@@ -322,6 +322,10 @@ pub struct Emitter<'a> {
     /// literal's, a copy's, or a reference's; any other value is typed
     /// only once its body is built.
     pub value_tys: HashMap<Value, Ty>,
+    /// The place each read of a place loaded or each reference to one
+    /// addresses, as the read or the reference was built: where a chained
+    /// comparison's middle operand lies, which its next link reads again.
+    pub value_places: HashMap<Value, mojito_ir::MirPlace>,
     /// The span of each value, which a re-raising handler's caught error
     /// takes from the first store into its `try`'s slot.
     pub value_spans: HashMap<Value, RegSpan>,
@@ -976,6 +980,7 @@ impl Frame {
                 returns_reference,
                 owner_slots: cfg.aliases.clone(),
                 value_tys: HashMap::new(),
+                value_places: HashMap::new(),
                 value_spans: HashMap::new(),
                 value_regs: HashMap::new(),
                 first_stores: HashMap::new(),

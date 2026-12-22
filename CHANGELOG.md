@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a chained comparison
+  (`a < b <= c`, a reflected link, a `mut` or `ref` operand, a link
+  through a bound) as nested `hlcf.if`s over its links' method calls,
+  each operand evaluated once, as the lowering builds it. The lowering
+  now calls every link as its dunder's method, a bound's requirement
+  through a `where`-refined bound included, and passes an operand taken
+  by address its place's reference unread; the rules for a link's sides
+  move below MIR so both share them. Over the corpus 8,919 bodies now
+  emit as they lower, none differing (R3430).
+
 - The emitter (`mojito-emit`) now builds a truthiness test's `__bool__`
   call (`if s:`, `not h`, `while m:`) as the method call upstream emits,
   an `and` or `or` whose result is an operand's value (`n or 2`, `a or b`

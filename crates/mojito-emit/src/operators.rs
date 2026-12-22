@@ -19,18 +19,21 @@
 //! recorded for it: a register-passable result is the op's value, and any
 //! other is moved by each arm into a result slot, then forwarded out of
 //! it. An operator a dunder answers is a method call
-//! ([`crate::methods`]); a chained comparison is refused.
+//! ([`crate::methods`]). A chained comparison is its links' method calls,
+//! each after the first in the then arm of an `hlcf.if` on the one before,
+//! its middle operands evaluated once and held for the next link as the
+//! lowering holds them.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::value::Value;
+use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::checked::{
-    CheckedExpr, CheckedNodeId, CheckedOp, CheckedTruthinessCall, ImplicitConstruct, ImplicitOp,
-    ResultConvention,
+    CheckedCallContract, CheckedCompareLink, CheckedExpr, CheckedNodeId, CheckedOp,
+    CheckedTruthinessCall, ImplicitConstruct, ImplicitOp, ResultConvention, VariantOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{ComptimeIfOp, ComptimeYieldOp, IfOp, YieldOp, new_op};
@@ -43,16 +46,21 @@ use mojito_dialect::mojito::scalar::{NotOp, ScalarTruthOp};
 use mojito_dialect::mojito::slot::{PayloadUseMode, VarStoreAttr, VarUseAttr};
 use mojito_dialect::types::import_type;
 use mojito_hir::hir::{HirExpr, VarId};
+use mojito_ir::call_bindings::{
+    OperandBinding, chain_link_binding, chain_link_sides, chain_operand_binding,
+};
 use mojito_ir::lifecycle_rules::use_constructor_member;
-use mojito_ir::{MirPlace, UseMode};
+use mojito_ir::{MirPlace, UseMode, place_holds_reference};
 use mojito_types::ct::ScalarConversion;
 use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
-use crate::calls::CallSetup;
+use crate::calls::{AwaitedStart, CallSetup, child};
+use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
+use crate::methods::lent;
 
 impl<'a> Emitter<'a> {
     /// Prefix operator `op`, node `node`, over `operand`, as the
@@ -252,6 +260,57 @@ impl<'a> Emitter<'a> {
         let value = built.deref(ctx).get_result(0);
         self.value_tys.insert(value, ty.clone());
         Ok(value)
+    }
+
+    /// Chained comparison `node`, `a < b < c`, which `expression`
+    /// evaluates, as the lowering's `compare_chain` builds it and
+    /// upstream's parser spells it, `a < b and b < c` with `b` evaluated
+    /// once: each link the call of its dunder ([`Self::chain_link`]), a
+    /// later link in the then arm of an `hlcf.if` on the one before it,
+    /// whose else arm yields that one. A raising chain, a membership link,
+    /// and a link no dunder answers are refused.
+    pub fn compare_chain(
+        &mut self,
+        ctx: &mut Context,
+        expression: &HirExpr,
+        node: &CheckedExpr,
+    ) -> Result<Value, EmitError> {
+        let CheckedOp::Compare { first, rest, links } = &node.op else {
+            return self.refuse("expr.Compare");
+        };
+        if node.effects.raises.is_some() {
+            return self.refuse("operator.raises");
+        }
+        if rest
+            .iter()
+            .any(|(op, _)| matches!(op, InfixOp::In | InfixOp::NotIn))
+        {
+            return self.refuse("operator.compare_chain_contains");
+        }
+        if links.len() != rest.len()
+            || links
+                .iter()
+                .any(|link| link.call.is_none() || link.target.is_none())
+        {
+            return self.refuse("operator.compare_chain_builtin");
+        }
+        let Some(first) = child(expression, *first) else {
+            return self.refuse("expr.Compare");
+        };
+        let mut operands = Vec::with_capacity(rest.len());
+        for (op, id) in rest {
+            let Some(operand) = child(expression, *id) else {
+                return self.refuse("expr.Compare");
+            };
+            operands.push((*op, operand));
+        }
+        let chain = Chain {
+            node,
+            links,
+            first,
+            rest: operands,
+        };
+        self.chain_link(ctx, &chain, 0, None)
     }
 
     /// `a and b` or `a or b`, node `node`, as the lowering's
@@ -849,6 +908,549 @@ impl<'a> Emitter<'a> {
             _ => expression,
         }
     }
+
+    /// Link `index` of chain `chain` and every link after it, as the
+    /// lowering's `chain_link` builds them, the left operand the previous
+    /// link's middle `prev` (the first operand for the first link): each
+    /// operand built as its dunder binds it, in source order, a place read
+    /// at the link's setup; each adapted as the link's check froze; each
+    /// the dunder takes by address passed as its place's reference, or a
+    /// temporary's in a hidden slot; the link's interior invalidations,
+    /// and a lent argument's; then the call of the dunder, a reflected
+    /// link's on its right operand. A link before the last holds its
+    /// right operand for the next ([`Self::chain_middle`]) and builds the
+    /// `hlcf.if` the rest of the chain runs in, its result numbered after
+    /// both arms.
+    fn chain_link(
+        &mut self,
+        ctx: &mut Context,
+        chain: &Chain<'_>,
+        index: usize,
+        prev: Option<ChainMiddle<'_>>,
+    ) -> Result<Value, EmitError> {
+        let location = chain.node.location();
+        let (op, operand) = chain.rest[index];
+        let link = &chain.links[index];
+        let (Some(contract), Some(target)) = (link.call.as_deref(), link.target.as_deref()) else {
+            return self.refuse("operator.compare_chain_builtin");
+        };
+        let reflected = link.reflected;
+        let left_operand = index
+            .checked_sub(1)
+            .map_or(chain.first, |previous| chain.rest[previous].1);
+        let receiver = if reflected { operand } else { left_operand };
+        let sides = chain_link_sides(link, contract, self.reads_by_value(receiver));
+        let callee = self.method_callee(target)?;
+        let lends_immutably = self.method_lends(&callee, contract, 1)?;
+        let argument_ty = contract
+            .arguments
+            .first()
+            .map(|argument| argument.parameter_ty.clone());
+        let (left_parameter_ty, right_parameter_ty) = if reflected {
+            (argument_ty, None)
+        } else {
+            (None, argument_ty)
+        };
+        // How each side is passed by address where nothing adapts it
+        // first: an adapted side is addressed after its adaptation.
+        let left_address = sides
+            .left_by_address
+            .as_ref()
+            .filter(|_| link.left_adjustments.is_empty());
+        let right_address = sides
+            .right_by_address
+            .as_ref()
+            .filter(|_| link.right_adjustments.is_empty() || sides.right_lends);
+        let role = |left: bool| ChainRole {
+            contract,
+            receiver: left != reflected,
+            lends_immutably,
+        };
+        let mut setup = CallSetup::default();
+        let left_lent = prev.is_none() && sides.left_lends;
+        let left = match prev {
+            None => {
+                let binding = chain_link_binding(chain.links, 0, false);
+                let address = if left_lent {
+                    Some(&Mutability::Mutable)
+                } else {
+                    left_address
+                };
+                self.chain_side(ctx, &mut setup, (chain.first, binding), role(true), address)?
+            }
+            Some(ChainMiddle::Place(middle)) => {
+                let binding = chain_operand_binding(chain.links, index - 1, false);
+                let address = left_address;
+                self.chain_side(ctx, &mut setup, (middle, binding), role(true), address)?
+            }
+            Some(ChainMiddle::Read(_, Some(place))) if left_address.is_some() => {
+                let address = left_address.map(|wanted| (wanted.clone(), role(true)));
+                self.chain_place(ctx, &place, address, &location)?
+            }
+            Some(ChainMiddle::Read(value, _)) => value,
+            Some(ChainMiddle::Slot(slot, ty)) => {
+                let address = left_address.map(|wanted| (wanted.clone(), role(true)));
+                self.chain_place(ctx, &MirPlace::root(slot, Some(ty)), address, &location)?
+            }
+            Some(ChainMiddle::Lent(place)) => {
+                let address = left_address.map(|wanted| (wanted.clone(), role(true)));
+                self.chain_place(ctx, &place, address, &location)?
+            }
+        };
+        let binding = chain_operand_binding(chain.links, index, index + 1 == chain.rest.len());
+        let right = self.chain_side(
+            ctx,
+            &mut setup,
+            (operand, binding),
+            role(false),
+            right_address,
+        )?;
+        setup.close(self, ctx);
+        let left = self.value_adjustments(
+            ctx,
+            &link.left_adjustments,
+            left_parameter_ty.as_ref(),
+            (left, &location),
+        )?;
+        let left = match sides.left_by_address.as_ref().filter(|_| !left_lent) {
+            Some(mutability) => self.chain_address(ctx, left_operand, left, mutability)?.0,
+            None => left,
+        };
+        let argument = if sides.right_lends {
+            right
+        } else {
+            self.value_adjustments(
+                ctx,
+                &link.right_adjustments,
+                right_parameter_ty.as_ref(),
+                (right, &location),
+            )?
+        };
+        let (right_value, held) = match sides
+            .right_by_address
+            .as_ref()
+            .filter(|_| !sides.right_lends)
+        {
+            Some(mutability) => {
+                let (address, slot) = self.chain_address(ctx, operand, argument, mutability)?;
+                (address, slot.filter(|_| argument == right))
+            }
+            None => (argument, None),
+        };
+        // The place a middle its link lent or took by address lies at,
+        // which the next link reads again.
+        let lent = (sides.right_lends
+            || (link.right_adjustments.is_empty()
+                && sides.right_by_address.is_some()
+                && held.is_none()))
+        .then(|| self.value_places.get(&right_value).cloned())
+        .flatten()
+        .filter(|place| !place_holds_reference(place, self.ref_bindings.contains(&place.root)));
+        self.invalidate(ctx, &link.interior_invalidations, &location, None)?;
+        let argument_lent = if reflected {
+            sides.left_lends
+        } else {
+            sides.right_lends
+        };
+        if argument_lent {
+            self.interior_invalidations(ctx, if reflected { left_operand } else { operand })?;
+        }
+        let (receiver_value, argument_value) = if reflected && op.mirrored_comparison().is_some() {
+            (right_value, left)
+        } else {
+            (left, right_value)
+        };
+        let result_ty = contract.result_ty.clone();
+        let target = self.method_call_target(
+            ctx,
+            (contract, &link.instantiated_args),
+            callee,
+            (receiver_value, 1),
+            &result_ty,
+        )?;
+        let dest = self.fresh(&location, None);
+        let compared = self.call_op(
+            ctx,
+            target,
+            vec![receiver_value, argument_value],
+            (dest, result_ty.clone()),
+            (None, None),
+        )?;
+        if index + 1 == chain.rest.len() {
+            return Ok(compared);
+        }
+        let middle = match held {
+            Some((slot, ty)) => ChainMiddle::Slot(slot, ty),
+            None => self.chain_middle(ctx, operand, right, (index == 0, lent))?,
+        };
+        let handle = import_type(ctx, &result_ty).map_err(|error| self.failed(&error))?;
+        let built = IfOp::new(ctx, compared, vec![handle], 0).get_operation();
+        self.in_region(ctx, (built, 0), |this, ctx| {
+            let value = this.chain_link(ctx, chain, index + 1, Some(middle))?;
+            this.flush_anchors(ctx)?;
+            let yielded = new_op::<YieldOp>(ctx, Vec::new(), vec![value], 0).get_operation();
+            this.terminate(ctx, yielded);
+            Ok::<_, EmitError>(())
+        })?;
+        self.in_region(ctx, (built, 1), |this, ctx| {
+            let yielded = new_op::<YieldOp>(ctx, Vec::new(), vec![compared], 0).get_operation();
+            this.terminate(ctx, yielded);
+        });
+        let result = self.fresh(&location, None);
+        self.define(ctx, built, &[result]);
+        let value = built.deref(ctx).get_result(0);
+        self.value_tys.insert(value, result_ty);
+        Ok(value)
+    }
+
+    /// Chain operand `operand`, binding `binding`, as link `role` takes it
+    /// into `setup`, as the lowering's `lower_operator_operand` builds it,
+    /// its read at the link's setup, in source order, when it is a place
+    /// read as a value: a receiver taken by address, unless a temporary
+    /// middle, its place's reference or a temporary's, as a method's
+    /// receiver is ([`Self::receiver`]), mutable when lent, after the
+    /// handle of a reference result it reads; a lent argument its place's
+    /// mutable reference where written; a place read in place, wanted by
+    /// `address`, its reference;
+    /// any other a call's operand ([`Self::call_operand`]), a temporary
+    /// taken by address materialized after ([`Self::chain_address`]).
+    fn chain_side(
+        &mut self,
+        ctx: &mut Context,
+        setup: &mut CallSetup,
+        (operand, binding): (&HirExpr, Option<OperandBinding>),
+        role: ChainRole<'_>,
+        address: Option<&Mutability>,
+    ) -> Result<Value, EmitError> {
+        let read = matches!(binding, Some(OperandBinding::Read { .. }));
+        let temporary = self
+            .tables
+            .expression(self.tables.held(operand.node))
+            .is_some_and(fresh_operand);
+        let lent = address == Some(&Mutability::Mutable);
+        if !lent
+            && !read
+            && let Some(transfer) = self.transfer_under_read(operand)
+        {
+            // A `^` middle moves out of its place, as an operator's operand
+            // is taken, rather than lending the place a read argument's
+            // `^` lends.
+            return self.value(ctx, transfer);
+        }
+        if role.receiver && address.is_some() && (lent || read || !temporary) {
+            let tail = self.block().deref(ctx).get_tail();
+            let before = self.block().deref(ctx).iter(ctx).count();
+            let (value, start) = match self.setup_reference(operand, None) {
+                Some(call) => self.awaiting_setup(call, |this| {
+                    this.receiver(ctx, role.contract, operand, role.lends_immutably)
+                })?,
+                None => (
+                    self.receiver(ctx, role.contract, operand, role.lends_immutably)?,
+                    AwaitedStart::Unbuilt,
+                ),
+            };
+            match start {
+                AwaitedStart::Head => setup.defer_after(self, ctx, None),
+                AwaitedStart::After(after) => setup.defer_after(self, ctx, Some(after)),
+                AwaitedStart::Unbuilt if self.call_setup_read(operand) => {
+                    setup.defer_after(self, ctx, tail);
+                }
+                AwaitedStart::Unbuilt => setup.defer(self, ctx, before, false),
+            }
+            return Ok(value);
+        }
+        if lent {
+            // A middle the next link reads is lent under that read: the
+            // argument is the place the check retains.
+            let operand = self.retained_under_read(operand);
+            return self.call_operand(ctx, setup, operand, binding);
+        }
+        let binding = match binding {
+            Some(OperandBinding::Read { .. }) if address.is_some() => {
+                Some(OperandBinding::Read { by_address: true })
+            }
+            None if address.is_some() && self.read_in_place(operand) => {
+                Some(OperandBinding::Read { by_address: true })
+            }
+            binding => binding,
+        };
+        let before = self.block().deref(ctx).iter(ctx).count();
+        let value = self.call_operand(ctx, setup, operand, binding)?;
+        if address.is_none() && (self.setup_read(operand) || self.call_setup_read(operand)) {
+            setup.defer(self, ctx, before, true);
+        }
+        Ok(value)
+    }
+
+    /// `value`, chain operand `operand` a link takes by address as
+    /// mutable as `mutability`, as the lowering's `chain_link_address`
+    /// passes it: as it is when it is a reference already; a temporary
+    /// held in a hidden `$mat_r<N>` slot and passed as the slot's
+    /// reference ([`Self::materialize_in_slot`]), returned with the slot
+    /// and its type, which a middle's next link reads; any other as it
+    /// is.
+    fn chain_address(
+        &mut self,
+        ctx: &mut Context,
+        operand: &HirExpr,
+        value: Value,
+        mutability: &Mutability,
+    ) -> Result<(Value, Option<(VarId, Ty)>), EmitError> {
+        // A value defined outside the block being built is owned only as
+        // the operand's node is, as the lowering's `owned_temporary` sees
+        // only the region it lowers.
+        let local = matches!(
+            value.defining_entity(),
+            DefiningEntity::Op(op) if op.deref(ctx).get_parent_block() == Some(self.block())
+        );
+        let fresh = self
+            .tables
+            .expression(self.handled(operand).node)
+            .is_some_and(|node| {
+                fresh_operand(node) || matches!(node.op, CheckedOp::Transfer { .. })
+            });
+        let materializable = fresh || (local && self.materializable(ctx, operand, value));
+        if *mutability == Mutability::Mutable
+            || self
+                .value_tys
+                .get(&value)
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+            || !materializable
+        {
+            return Ok((value, None));
+        }
+        let Some(ty) = self.value_tys.get(&value).cloned().or_else(|| {
+            self.tables
+                .expression(self.tables.held(operand.node))
+                .and_then(|node| node.ty.clone())
+        }) else {
+            return self.refuse("expr.untyped");
+        };
+        let reference = self.materialize_in_slot(ctx, operand, value, &ty)?;
+        let slot = self.value_places.get(&reference).map(|place| place.root);
+        Ok((reference, slot.map(|slot| (slot, ty))))
+    }
+
+    /// The read of chain middle `place` at the next link's setup, at
+    /// `location`, or its reference as mutable as `address` wants when the
+    /// link's dunder, in that role, takes it by address, as the lowering's
+    /// `load_chain_middle` reads it and its `ref.make` takes the read's
+    /// stead.
+    fn chain_place(
+        &mut self,
+        ctx: &mut Context,
+        place: &MirPlace,
+        address: Option<(Mutability, ChainRole<'_>)>,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let Some(ty) = place.ty.clone() else {
+            return self.refuse("expr.untyped");
+        };
+        if let Some((mutability, role)) = address {
+            if place_holds_reference(place, self.ref_bindings.contains(&place.root)) {
+                return self.refuse("operator.compare_chain_reference");
+            }
+            let handle_ty = lent(
+                self.place_handle_ty(place, mutability)?,
+                role.receiver && role.lends_immutably,
+            );
+            return self.place_reference(ctx, place, &handle_ty, (location, place.root));
+        }
+        let value = self.load_place(ctx, place, &ty, (location, place.root))?;
+        self.value_tys.insert(value, ty);
+        Ok(value)
+    }
+
+    /// What the next link reads of middle operand `operand`, which its
+    /// link read as `value`, as the lowering's `chain_middle` holds it:
+    /// the place a link lent or addressed it at (`lent`), read again
+    /// there ([`Self::lent_chain_middle`]); a later middle place where it
+    /// lies, re-evaluated when a field chain; the first middle, when it
+    /// owns droppable storage, an owned temporary in a hidden
+    /// `$chain_middle_r<N>` slot, a place's copy read again from its
+    /// place, or the temporary itself; any other middle its value.
+    fn chain_middle<'e>(
+        &mut self,
+        ctx: &mut Context,
+        operand: &'e HirExpr,
+        value: Value,
+        (first, lent): (bool, Option<MirPlace>),
+    ) -> Result<ChainMiddle<'e>, EmitError> {
+        if let Some(place) = lent {
+            return self.lent_chain_middle(ctx, operand, place, first);
+        }
+        let Some(node) = self.tables.expression(self.tables.held(operand.node)) else {
+            return self.refuse("expr.unchecked");
+        };
+        let place = matches!(
+            node.op,
+            CheckedOp::Identifier(..)
+                | CheckedOp::Member { .. }
+                | CheckedOp::Index { .. }
+                | CheckedOp::Variant {
+                    op: VariantOp::Project { .. },
+                    ..
+                }
+        ) && !fresh_operand(node);
+        let read_place = self.value_places.get(&value).cloned();
+        if place && !first {
+            return Ok(if self.field_chain(operand) {
+                ChainMiddle::Place(operand)
+            } else {
+                ChainMiddle::Read(value, read_place)
+            });
+        }
+        let ty = self
+            .value_tys
+            .get(&value)
+            .cloned()
+            .or_else(|| node.ty.clone());
+        let Some(ty) = ty.filter(mojito_ir::move_lattice::owns_droppable_storage) else {
+            return Ok(ChainMiddle::Read(value, read_place));
+        };
+        let location = node.location();
+        let owned = if place {
+            let copied_from = match &read_place {
+                Some(source) => {
+                    let reread = self.load_place(ctx, source, &ty, (&location, source.root))?;
+                    self.value_tys.insert(reread, ty.clone());
+                    reread
+                }
+                None => value,
+            };
+            self.copy_read(ctx, copied_from, &ty, (&location, None))?
+        } else {
+            value
+        };
+        Ok(ChainMiddle::Slot(
+            self.chain_middle_slot(ctx, owned, &ty)?,
+            ty,
+        ))
+    }
+
+    /// What the next link reads of middle operand `operand`, which its
+    /// link lent or addressed at `place`, as the lowering's
+    /// `lent_chain_middle` holds it: a later middle stays where it lies,
+    /// re-evaluated when a field chain; the first is read from `place`
+    /// after the link and, when it owns droppable storage, copied into a
+    /// hidden `$chain_middle_r<N>` slot.
+    fn lent_chain_middle<'e>(
+        &mut self,
+        ctx: &mut Context,
+        operand: &'e HirExpr,
+        place: MirPlace,
+        first: bool,
+    ) -> Result<ChainMiddle<'e>, EmitError> {
+        if !first {
+            return Ok(if self.field_chain(operand) {
+                ChainMiddle::Place(operand)
+            } else {
+                ChainMiddle::Lent(place)
+            });
+        }
+        let Some(ty) = place.ty.clone() else {
+            return Ok(ChainMiddle::Lent(place));
+        };
+        let Some(location) = self
+            .tables
+            .expression(self.tables.held(operand.node))
+            .map(CheckedExpr::location)
+        else {
+            return self.refuse("expr.unchecked");
+        };
+        let reread = self.load_place(ctx, &place, &ty, (&location, place.root))?;
+        self.value_tys.insert(reread, ty.clone());
+        if !mojito_ir::move_lattice::owns_droppable_storage(&ty) {
+            return Ok(ChainMiddle::Read(reread, Some(place)));
+        }
+        let copied = self.copy_read(ctx, reread, &ty, (&location, None))?;
+        Ok(ChainMiddle::Slot(
+            self.chain_middle_slot(ctx, copied, &ty)?,
+            ty,
+        ))
+    }
+
+    /// The hidden `$chain_middle_r<N>` slot holding `owned`, register `N`,
+    /// of type `ty`, a middle the next link reads.
+    fn chain_middle_slot(
+        &mut self,
+        ctx: &mut Context,
+        owned: Value,
+        ty: &Ty,
+    ) -> Result<VarId, EmitError> {
+        let Some(reg) = self.value_regs.get(&owned).copied() else {
+            return self.refuse("expr.unnumbered");
+        };
+        self.hidden_slot(ctx, owned, (&format!("$chain_middle_r{reg}"), ty))
+    }
+
+    /// The `^` transfer `operand` is under a `read` over it, if it is one.
+    fn transfer_under_read<'e>(&self, operand: &'e HirExpr) -> Option<&'e HirExpr> {
+        let inner = match self.tables.expression(operand.node).map(|node| &node.op) {
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Read { .. },
+                ..
+            }) => operand.children.first()?,
+            _ => operand,
+        };
+        matches!(
+            self.tables.expression(inner.node).map(|node| &node.op),
+            Some(CheckedOp::Transfer { .. })
+        )
+        .then_some(inner)
+    }
+
+    /// The place `operand` retains under a `read` over it, else `operand`.
+    fn retained_under_read<'e>(&self, operand: &'e HirExpr) -> &'e HirExpr {
+        match (
+            self.tables.expression(operand.node).map(|node| &node.op),
+            operand.children.first(),
+        ) {
+            (
+                Some(CheckedOp::Implicit {
+                    op: ImplicitOp::Read { .. },
+                    ..
+                }),
+                Some(inner),
+            ) if matches!(
+                self.tables.expression(inner.node).map(|node| &node.op),
+                Some(CheckedOp::Implicit {
+                    op: ImplicitOp::Retain,
+                    ..
+                })
+            ) =>
+            {
+                inner
+            }
+            _ => operand,
+        }
+    }
+
+    /// Whether `operand` is read in place, a place its consumer borrows.
+    fn read_in_place(&self, operand: &HirExpr) -> bool {
+        matches!(
+            self.tables.expression(operand.node).map(|node| &node.op),
+            Some(CheckedOp::Implicit {
+                op: ImplicitOp::Read { in_place: true, .. },
+                ..
+            })
+        )
+    }
+
+    /// Whether `operand`, under the uses over it, is a named place, `x` or
+    /// a field chain off one (`x.f.g`), which reading again evaluates
+    /// nothing, as the lowering's `is_field_chain` decides.
+    fn field_chain(&self, operand: &HirExpr) -> bool {
+        let operand = self.handled(operand);
+        match self.tables.expression(operand.node).map(|node| &node.op) {
+            Some(CheckedOp::Identifier(..)) => true,
+            Some(CheckedOp::Member { .. }) => operand
+                .children
+                .first()
+                .is_some_and(|object| self.field_chain(object)),
+            _ => false,
+        }
+    }
 }
 
 /// The left operand of `a and b` or `a or b` as it is tested.
@@ -888,6 +1490,40 @@ struct TestLocations {
     source: SourceSpan,
 }
 
+/// A chained comparison being built: its node, the dunders its links
+/// call, its first operand, and each later operand with the operator
+/// comparing it to the one before.
+struct Chain<'e> {
+    node: &'e CheckedExpr,
+    links: &'e [CheckedCompareLink],
+    first: &'e HirExpr,
+    rest: Vec<(InfixOp, &'e HirExpr)>,
+}
+
+/// What a chained comparison's next link reads as its left operand, as
+/// the lowering's `ChainMiddle` holds it.
+enum ChainMiddle<'e> {
+    /// The value the previous link read, with the place it read it from.
+    Read(Value, Option<MirPlace>),
+    /// A named place (`x`, `x.f`) the next link reads where it lies.
+    Place(&'e HirExpr),
+    /// The hidden slot holding the first middle's owned temporary, of its
+    /// type.
+    Slot(VarId, Ty),
+    /// The place a later middle lies at, which its link lent or addressed.
+    Lent(MirPlace),
+}
+
+/// How a chain link's dunder takes one of its operands: the dunder's
+/// call, whether the operand is its receiver, and whether a reference
+/// receiver is lent immutably ([`crate::methods::lent`]).
+#[derive(Clone, Copy)]
+struct ChainRole<'e> {
+    contract: &'e CheckedCallContract,
+    receiver: bool,
+    lends_immutably: bool,
+}
+
 /// How a conditional expression selects its arm: by a run-time `Bool`, or
 /// by a parameter value the elaborator decides.
 enum ArmTest {
@@ -925,6 +1561,34 @@ pub fn contracted(node: &CheckedExpr) -> bool {
     node.op
         .callee()
         .is_some_and(|callee| callee.contract.is_some())
+}
+
+/// Whether `node` evaluates to a fresh owned temporary, as the lowering's
+/// `Node::is_fresh_temporary` decides of a chained comparison's operand:
+/// a call's result, an operator's, or a conditional expression's
+/// ([`fresh_temporary`]), a display's, or a subscript's whose getter
+/// returns by value.
+fn fresh_operand(node: &CheckedExpr) -> bool {
+    fresh_temporary(node)
+        || matches!(
+            node.op,
+            CheckedOp::Address { .. }
+                | CheckedOp::Variant {
+                    result: Some(_),
+                    ..
+                }
+                | CheckedOp::ListLit(..)
+                | CheckedOp::BraceLit(..)
+                | CheckedOp::TupleLit(..)
+                | CheckedOp::Comprehension { .. }
+        )
+        || (matches!(
+            node.op,
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+        ) && node
+            .op
+            .selected_call()
+            .is_some_and(|contract| contract.reference_result.is_none()))
 }
 
 /// The arms of `a and b` or `a or b`'s `hlcf.if` yielding `a` and

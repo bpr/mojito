@@ -1293,6 +1293,19 @@ pub fn instantiated_args(node: &CheckedExpr) -> Vec<TyArg> {
         .unwrap_or_default()
 }
 
+/// `handle`, a reference to a receiver, typed immutable when the call
+/// lends it immutably and it is mutable.
+pub fn lent(handle: Ty, lend_immutably: bool) -> Ty {
+    match handle.kind() {
+        TyKind::Ref(reference) if lend_immutably && reference.mutability == Mutability::Mutable => {
+            let mut reference = reference.clone();
+            reference.mutability = Mutability::Immutable;
+            Ty::new(TyKind::Ref(reference))
+        }
+        _ => handle,
+    }
+}
+
 /// How a method takes its receiver by address: as mutable as
 /// `mutability` and the place allow, and, for a `ref self` the call does
 /// not write through (`lend_immutably`), a mutable reference typed
@@ -1309,19 +1322,6 @@ impl Address {
         mutability: Mutability::Mutable,
         lend_immutably: false,
     };
-}
-
-/// `handle`, a reference to a receiver, typed immutable when the call
-/// lends it immutably and it is mutable.
-fn lent(handle: Ty, lend_immutably: bool) -> Ty {
-    match handle.kind() {
-        TyKind::Ref(reference) if lend_immutably && reference.mutability == Mutability::Mutable => {
-            let mut reference = reference.clone();
-            reference.mutability = Mutability::Immutable;
-            Ty::new(TyKind::Ref(reference))
-        }
-        _ => handle,
-    }
 }
 
 /// The uses over a method call's receiver: whether the check copies it,
