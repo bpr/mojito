@@ -44,7 +44,7 @@ use mojito_ir::call_contract::{Callee, IndexParameter, index_parameter};
 use mojito_ir::call_shape::{resolve_callee, subscript_keyword_names};
 use mojito_types::types::{ParamDecl, Ty, TyArg, has_free_parameters, literal_materializes_to};
 
-use crate::calls::{CallSetup, CallTarget, binding, child};
+use crate::calls::{CallSetup, CallTarget, binding, child, raise_conversion};
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
@@ -183,7 +183,11 @@ impl Emitter<'_> {
             return self.refuse("expr.untyped");
         };
         let location = node.location();
-        let edge = self.raise_edge(ctx, contract.raises.as_ref(), &location)?;
+        let edge = self.raise_edge(
+            ctx,
+            (contract.raises.as_ref(), raise_conversion(node)),
+            &location,
+        )?;
         let mut target = self.method_call_target(
             ctx,
             (contract, &arguments),
@@ -320,7 +324,7 @@ impl Emitter<'_> {
         let dest = self.fresh(&location, None);
         self.interior_invalidations(ctx, receiver)?;
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
-        let edge = self.raise_edge(ctx, raised, &location)?;
+        let edge = self.raise_edge(ctx, (raised, raise_conversion(node)), &location)?;
         let target = self.method_call_target(
             ctx,
             (contract, &instantiated_args(node)),

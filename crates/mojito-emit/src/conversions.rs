@@ -20,7 +20,9 @@
 //! source and each default its further parameters take, built right
 //! before it ([`crate::defaults`]), a constructor's `*args` collector
 //! over the source after them ([`crate::collectors`]), and its error
-//! region when it raises. A `**kwargs` constructor is refused by label.
+//! region when it raises. A converting raise's error region builds the
+//! same call on the raised error ([`Emitter::converted_error`]). A
+//! `**kwargs` constructor is refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -53,7 +55,7 @@ use mojito_symbol::symbol::single_nominal_string_ctor;
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::{Ty, TyArg, TyKind};
 
 use crate::calls::{CallTarget, CollectorOperand};
 use crate::emitter::{EmitError, Emitter};
@@ -125,7 +127,7 @@ impl Emitter<'_> {
         let Some(source_node) = self.tables.expression(source.node) else {
             return self.refuse("expr.unchecked");
         };
-        self.constructor_shape(conversion)?;
+        self.constructor_shape(&conversion.constructor)?;
         let location = source_node.location();
         if let Some(temporary) = self.tables.materialized_temporary(source.node) {
             return self.materialized_conversion(
@@ -159,7 +161,7 @@ impl Emitter<'_> {
             &conversion.instantiated_args,
         )?;
         let dest = self.fresh(&location, None);
-        let edge = self.raise_edge(ctx, conversion.raises.as_ref(), &location)?;
+        let edge = self.raise_edge(ctx, (conversion.raises.as_ref(), None), &location)?;
         if let Some(place) = addressed {
             let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
             argument = self.place_reference(ctx, &place, &handle_ty, (&location, place.root))?;
@@ -174,8 +176,15 @@ impl Emitter<'_> {
                 argument = self.materialize_in_slot(ctx, source, argument, &ty)?;
             }
         }
-        let (operands, collector) =
-            self.constructor_operands(ctx, conversion, argument, &location)?;
+        let (operands, collector) = self.constructor_operands(
+            ctx,
+            (
+                conversion.constructor.as_str(),
+                &conversion.instantiated_args,
+            ),
+            argument,
+            &location,
+        )?;
         self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
@@ -202,7 +211,7 @@ impl Emitter<'_> {
         if conversion.source != ConversionSource::Owned {
             return self.refuse("conversion.unowned");
         }
-        self.constructor_shape(conversion)?;
+        self.constructor_shape(&conversion.constructor)?;
         let mut argument = value;
         if let Some(parameter) = &conversion.source_literal {
             argument = self.materialize(ctx, argument, parameter, location)?;
@@ -216,14 +225,58 @@ impl Emitter<'_> {
             &conversion.instantiated_args,
         )?;
         let dest = self.fresh(location, None);
-        let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
-        let (operands, collector) =
-            self.constructor_operands(ctx, conversion, argument, location)?;
+        let edge = self.raise_edge(ctx, (conversion.raises.as_ref(), None), location)?;
+        let (operands, collector) = self.constructor_operands(
+            ctx,
+            (
+                conversion.constructor.as_str(),
+                &conversion.instantiated_args,
+            ),
+            argument,
+            location,
+        )?;
         self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.clone()),
             (edge.as_ref(), None),
+        )
+    }
+
+    /// The error in `slot`, of type `ty`, converted by `conversion` at
+    /// `site`, as the lowering's `converted_error` builds it in a
+    /// converting raise's error region, upstream's `emitRaise` converting
+    /// a raised value to its error slot's type: the constructor's call on
+    /// the slot's immutable `!lit.ref` when it reads the error where it
+    /// lies (`by_address`), its collector readdressing it and keeping the
+    /// slot live, else on the error moved out of the slot.
+    pub fn converted_error(
+        &mut self,
+        ctx: &mut Context,
+        (slot, ty): (VarId, &Ty),
+        conversion: &ConversionMaterialization,
+        site: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let constructor = (
+            conversion.constructor.as_str(),
+            &conversion.instantiated_args[..],
+        );
+        self.constructor_shape(constructor.0)?;
+        let raised = if conversion.by_address {
+            let place = MirPlace::root(slot, Some(ty.clone()));
+            let handle_ty = self.place_handle_ty(&place, Mutability::Immutable)?;
+            self.place_reference(ctx, &place, &handle_ty, (site, slot))?
+        } else {
+            self.move_out_of(ctx, (slot, ty), Some((site, None)))?
+        };
+        let callee = self.callee_symbol(ctx, constructor.0, constructor.1)?;
+        let dest = self.fresh(site, None);
+        let (operands, collector) = self.constructor_operands(ctx, constructor, raised, site)?;
+        self.collecting_call_op(
+            ctx,
+            (CallTarget::function(callee), operands, collector),
+            (dest, conversion.ty.clone()),
+            (None, None),
         )
     }
 
@@ -485,10 +538,10 @@ impl Emitter<'_> {
         Ok(value)
     }
 
-    /// Refuse a conversion whose constructor collects `**kwargs`
+    /// Refuse a conversion whose `constructor` collects `**kwargs`
     /// (`conversion.variadic`).
-    fn constructor_shape(&self, conversion: &ImplicitConstruct) -> Result<(), EmitError> {
-        let Some(declaration) = self.declarations.function(conversion.constructor.as_str()) else {
+    fn constructor_shape(&self, constructor: &str) -> Result<(), EmitError> {
+        let Some(declaration) = self.declarations.function(constructor) else {
             return Ok(());
         };
         if declaration.kw_variadic.is_some() {
@@ -497,29 +550,27 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The operands of `conversion`'s constructor call on `argument` at
-    /// `location`: the argument, then each default the constructor's
-    /// further parameters take, built right before the call
+    /// The operands of the call of a conversion's `constructor` on
+    /// `argument` at `location`: the argument, then each default the
+    /// constructor's further parameters take, built right before the call
     /// ([`Emitter::filled_defaults`]), as the lowering's fill fills the
     /// call it records of the conversion, bound by the conversion's
-    /// compile-time arguments; a constructor collecting `*args` takes the
+    /// compile-time arguments (`instantiated_args`); a constructor collecting `*args` takes the
     /// argument in its collector, built right after the defaults
     /// ([`Emitter::collector`]), with what keeps its referent live after
     /// the call.
     fn constructor_operands(
         &mut self,
         ctx: &mut Context,
-        conversion: &ImplicitConstruct,
+        (constructor, instantiated_args): (&str, &[TyArg]),
         argument: Value,
         location: &SourceSpan,
     ) -> Result<(Vec<Value>, Option<CollectorOperand>), EmitError> {
-        let constructor = conversion.constructor.as_str();
         let Some(declaration) = self.declarations.function(constructor) else {
             return Ok((vec![argument], None));
         };
         let callee = ShapedCallee::Declared(declaration);
-        let bindings =
-            || self.callee_bindings((constructor, callee), None, &conversion.instantiated_args);
+        let bindings = || self.callee_bindings((constructor, callee), None, instantiated_args);
         let filled = self.place_filled(callee, bindings, (vec![0], Vec::new()))?;
         let collected = filled.collected.as_ref().map(|_| bindings());
         let mut defaults = self.filled_defaults(ctx, &filled.defaults, location)?;
@@ -664,13 +715,20 @@ impl Emitter<'_> {
         )?;
         let dest = self.fresh(location, Some(place.root));
         let reg = dest.0;
-        let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
+        let edge = self.raise_edge(ctx, (conversion.raises.as_ref(), None), location)?;
         let argument = match at_read {
             Some(reference) => reference,
             None => self.place_reference(ctx, &place, &handle_ty, (location, place.root))?,
         };
-        let (operands, collector) =
-            self.constructor_operands(ctx, conversion, argument, location)?;
+        let (operands, collector) = self.constructor_operands(
+            ctx,
+            (
+                conversion.constructor.as_str(),
+                &conversion.instantiated_args,
+            ),
+            argument,
+            location,
+        )?;
         let built = self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
@@ -751,9 +809,16 @@ impl Emitter<'_> {
         )?;
         let dest = self.fresh(location, Some(slot));
         let reg = dest.0;
-        let edge = self.raise_edge(ctx, conversion.raises.as_ref(), location)?;
-        let (operands, collector) =
-            self.constructor_operands(ctx, conversion, argument, location)?;
+        let edge = self.raise_edge(ctx, (conversion.raises.as_ref(), None), location)?;
+        let (operands, collector) = self.constructor_operands(
+            ctx,
+            (
+                conversion.constructor.as_str(),
+                &conversion.instantiated_args,
+            ),
+            argument,
+            location,
+        )?;
         let built = self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),

@@ -10,7 +10,10 @@
 //! regions are built in the lowering's order (an `if`'s arm, each `elif`'s
 //! test and arm, then its `else`; a `try`'s body, handlers, `else`, and
 //! `finally`), which numbers their values, and placed by the op's region
-//! order. A frame's exits inside a `try` part stay as they are, as the
+//! order; a `try`'s re-raising handler, built after its `finally` as the
+//! lowering builds it, has the argument fill values it makes numbered
+//! ahead of the `else`'s and the `finally`'s, in region order
+//! ([`Emitter::hoist_fill`]). A frame's exits inside a `try` part stay as they are, as the
 //! lowering rewrites no exit inside a `Try` region. The argument anchors
 //! an instruction's calls make are kept alive at its end, before its
 //! store, after its condition, and after a terminator's operand, as the
@@ -24,8 +27,8 @@ use pliron::value::Value;
 
 use mojito_checked::checked::{
     AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, ComptimeIteration, ComptimeSequence, InteriorInvalidation,
-    MaterializedTemporary, MlirOpKind,
+    CheckedStmtOp, ComptimeIteration, ComptimeSequence, ConversionMaterialization,
+    InteriorInvalidation, MaterializedTemporary, MlirOpKind,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
@@ -138,6 +141,84 @@ impl Emitter<'_> {
             self.define(ctx, op, &[marker]);
         }
         Ok(())
+    }
+
+    /// The value of type `ty` moved out of `slot`, a `var.use` move naming
+    /// the type's `__moveinit__`, as the lowering's `UseVar` move of a slot
+    /// imports: defined at `located`'s span with its origin, else
+    /// unspanned.
+    pub fn move_out_of(
+        &mut self,
+        ctx: &mut Context,
+        (slot, ty): (VarId, &Ty),
+        located: Option<(&SourceSpan, Option<VarId>)>,
+    ) -> Result<Value, EmitError> {
+        let constructor = use_constructor_member(UseMode::Move)
+            .and_then(|member| self.declarations.struct_member(ty, member));
+        let access = Access::Use(VarUseAttr {
+            mode: PayloadUseMode::import(UseMode::Move),
+            constructor: optional_name(constructor),
+        });
+        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        let op = LoadConsumeOp::new(ctx, self.slot(slot)?, access, handle).get_operation();
+        if let Some((span, origin)) = located {
+            let moved = self.fresh(span, origin);
+            self.define(ctx, op, &[moved]);
+        } else {
+            let reg = self.fresh(&SourceSpan::new(None, DUMMY_SPAN), None).0;
+            self.define_unspanned(ctx, op, reg);
+        }
+        let value = op.deref(ctx).get_result(0);
+        self.value_tys.insert(value, ty.clone());
+        Ok(value)
+    }
+
+    /// The exit raising `value` from where the walk stands, as the
+    /// lowering's `raise_exit` builds it: `value` stored into the error
+    /// slot of the handler `raised`, its type before conversion, routes it
+    /// to, or else the frame's, typing an untyped slot; then
+    /// `lit.try.raise` to that handler, or else `lit.error_return`.
+    pub fn raise_exit(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        raised: Option<&Ty>,
+    ) -> Result<Ptr<Operation>, EmitError> {
+        let (exit, slot) = match &self.raise_target {
+            Some(target) => {
+                let Some((handler, slot)) = target.handler(raised) else {
+                    return self.refuse("term.raise_unrouted");
+                };
+                let op = TryRaiseOp::new(ctx, target.label, handler, Vec::new()).get_operation();
+                (op, Some(slot))
+            }
+            None => (terminator_op::<ErrorReturnOp>(ctx), self.error_slot),
+        };
+        let Some(slot) = slot else {
+            return Ok(exit);
+        };
+        let ty = match self.slot_tys.get(&slot) {
+            Some(ty) => Some(ty.clone()),
+            None => self.value_tys.get(&value).cloned().inspect(|ty| {
+                self.slot_tys.insert(slot, ty.clone());
+            }),
+        };
+        if let Some(span) = self.value_spans.get(&value).cloned() {
+            self.first_stores.entry(slot).or_insert(span);
+        }
+        let binding_ty = ty
+            .map(|ty| import_type(ctx, &ty).map(OptionalType::Some))
+            .transpose()
+            .map_err(|error| self.failed(&error))?
+            .unwrap_or(OptionalType::Absent);
+        let access = Access::Store(VarStoreAttr {
+            binding_ty,
+            in_place: false,
+        });
+        let reference = self.slot(slot)?;
+        let op = RefStoreOp::new(ctx, value, reference, Some(access)).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(exit)
     }
 
     /// The exit returning `value`, as the lowering's
@@ -392,17 +473,12 @@ impl Emitter<'_> {
                 routes,
                 error_ty,
                 reraise_conversion,
-            } => {
-                if reraise_conversion.is_some() {
-                    return self.refuse("try.reraise_conversion");
-                }
-                self.try_region(
-                    ctx,
-                    (body, handlers),
-                    (orelse.as_ref(), finalbody.as_ref()),
-                    (routes, error_ty.as_ref()),
-                )
-            }
+            } => self.try_region(
+                ctx,
+                (body, handlers),
+                (orelse.as_ref(), finalbody.as_ref()),
+                (routes, error_ty.as_ref(), reraise_conversion.as_deref()),
+            ),
             HirInstr::GetIter { .. } => self.refuse("hir.get_iter"),
             HirInstr::CallNext { .. } => self.refuse("hir.call_next"),
             HirInstr::BindIteration { .. } => self.refuse("hir.bind_iteration"),
@@ -1071,7 +1147,11 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (body, handlers): (&HirRegion, &[HirExcept]),
         (orelse, finalbody): (Option<&HirRegion>, Option<&HirRegion>),
-        (routes, error_ty): (&[CheckedRaiseRoute], Option<&Ty>),
+        (routes, error_ty, conversion): (
+            &[CheckedRaiseRoute],
+            Option<&Ty>,
+            Option<&ConversionMaterialization>,
+        ),
     ) -> Result<(), EmitError> {
         let label = TryLabel(self.next_try);
         self.next_try += 1;
@@ -1118,6 +1198,7 @@ impl Emitter<'_> {
             for (index, except) in handlers.iter().enumerate() {
                 self.try_part(ctx, (op, FIRST_HANDLER_REGION + index), &except.body)?;
             }
+            let before_else = self.fill_reserved();
             match orelse {
                 Some(orelse) => self.try_part(ctx, (op, ELSE_REGION), orelse)?,
                 None => self.in_region(ctx, (op, ELSE_REGION), |this, ctx| {
@@ -1136,14 +1217,20 @@ impl Emitter<'_> {
                 return Ok(());
             }
             let reraises = finalbody.is_some() && raises_to(ctx, op, label);
+            let (before_handler, slots_before) = (self.fill_reserved(), self.filled_slots());
             self.in_region(ctx, (op, FIRST_HANDLER_REGION), |this, ctx| {
                 if reraises {
-                    return this.reraising_handler(ctx, slots[0]);
+                    return this.reraising_handler(ctx, slots[0], conversion);
                 }
                 let unreachable = terminator_op::<UnreachableOp>(ctx);
                 this.terminate(ctx, unreachable);
                 Ok(())
-            })
+            })?;
+            if self.filled_slots() != slots_before {
+                return self.refuse("try.reraise_slot");
+            }
+            self.hoist_fill(before_else, before_handler);
+            Ok(())
         })();
         self.try_depth -= 1;
         built?;
@@ -1176,81 +1263,33 @@ impl Emitter<'_> {
 
     /// The handler a raising `try`/`finally` without an `except` gets, as
     /// the lowering's `reraising_handler` builds it: the caught error
-    /// moved out of the `try`'s slot `error`, numbered after the rest of
-    /// the `try` and located at the value first stored into the slot, then
-    /// raised to the nearest error slot outside the `try`.
-    fn reraising_handler(&mut self, ctx: &mut Context, error: VarId) -> Result<(), EmitError> {
+    /// moved out of the `try`'s slot `error`, or converted by the check's
+    /// `conversion` of it to the error type the context propagates
+    /// ([`Emitter::converted_error`]), numbered after the rest of the `try`
+    /// and located at the value first stored into the slot, then raised to
+    /// the nearest error slot outside the `try`.
+    fn reraising_handler(
+        &mut self,
+        ctx: &mut Context,
+        error: VarId,
+        conversion: Option<&ConversionMaterialization>,
+    ) -> Result<(), EmitError> {
         let ty = self.slot_tys.get(&error).cloned().unwrap_or_else(Ty::error);
         let span = self.first_stores.get(&error).map(|(span, _)| span.clone());
-        let constructor = use_constructor_member(UseMode::Move)
-            .and_then(|member| self.declarations.struct_member(&ty, member));
-        let access = Access::Use(VarUseAttr {
-            mode: PayloadUseMode::import(UseMode::Move),
-            constructor: optional_name(constructor),
-        });
-        let slot = self.slot(error)?;
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let op = LoadConsumeOp::new(ctx, slot, access, handle).get_operation();
-        if let Some(span) = span {
-            let caught = self.fresh(&span, Some(error));
-            self.define(ctx, op, &[caught]);
-        } else {
-            let reg = self.fresh(&SourceSpan::new(None, DUMMY_SPAN), None).0;
-            self.define_unspanned(ctx, op, reg);
-        }
-        let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty.clone());
+        let value = match conversion {
+            Some(conversion) => {
+                let site = span.unwrap_or_else(|| SourceSpan::new(None, DUMMY_SPAN));
+                self.converted_error(ctx, (error, &ty), conversion, &site)?
+            }
+            None => self.move_out_of(
+                ctx,
+                (error, &ty),
+                span.as_ref().map(|span| (span, Some(error))),
+            )?,
+        };
         let exit = self.raise_exit(ctx, value, Some(&ty))?;
         self.terminate(ctx, exit);
         Ok(())
-    }
-
-    /// The exit raising `value` from where the walk stands, as the
-    /// lowering's `raise_exit` builds it: `value` stored into the error
-    /// slot of the handler `raised`, its type before conversion, routes it
-    /// to, or else the frame's, typing an untyped slot; then
-    /// `lit.try.raise` to that handler, or else `lit.error_return`.
-    fn raise_exit(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        raised: Option<&Ty>,
-    ) -> Result<Ptr<Operation>, EmitError> {
-        let (exit, slot) = match &self.raise_target {
-            Some(target) => {
-                let Some((handler, slot)) = target.handler(raised) else {
-                    return self.refuse("term.raise_unrouted");
-                };
-                let op = TryRaiseOp::new(ctx, target.label, handler, Vec::new()).get_operation();
-                (op, Some(slot))
-            }
-            None => (terminator_op::<ErrorReturnOp>(ctx), self.error_slot),
-        };
-        let Some(slot) = slot else {
-            return Ok(exit);
-        };
-        let ty = match self.slot_tys.get(&slot) {
-            Some(ty) => Some(ty.clone()),
-            None => self.value_tys.get(&value).cloned().inspect(|ty| {
-                self.slot_tys.insert(slot, ty.clone());
-            }),
-        };
-        if let Some(span) = self.value_spans.get(&value).cloned() {
-            self.first_stores.entry(slot).or_insert(span);
-        }
-        let binding_ty = ty
-            .map(|ty| import_type(ctx, &ty).map(OptionalType::Some))
-            .transpose()
-            .map_err(|error| self.failed(&error))?
-            .unwrap_or(OptionalType::Absent);
-        let access = Access::Store(VarStoreAttr {
-            binding_ty,
-            in_place: false,
-        });
-        let reference = self.slot(slot)?;
-        let op = RefStoreOp::new(ctx, value, reference, Some(access)).get_operation();
-        self.define(ctx, op, &[]);
-        Ok(exit)
     }
 }
 

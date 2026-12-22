@@ -46,9 +46,12 @@
 //! forwards by parameter ([`CallSetup::rank`]). Each default a call leaves
 //! out is built right before its call op and passed at its parameter
 //! ([`crate::defaults`]), and the collector of a call's `*args` right
-//! after them ([`crate::collectors`]). A `**kwargs` callee, a spread
-//! argument, a captured access, and a raise conversion are refused by
-//! label.
+//! after them ([`crate::collectors`]). A call whose error the check
+//! converts to its context's error type raises through a slot of its own,
+//! and its error region converts the error into the nearest error slot
+//! ([`Emitter::converted_error`]), as upstream's `emitRaise` converts a
+//! raised value to its error slot's type. A `**kwargs` callee, a spread
+//! argument, and a captured access are refused by label.
 
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -58,8 +61,8 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedCallee, CheckedConstruction,
-    CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp, CheckedTables, ImplicitOp, MlirOpKind,
-    ResultConvention, TransferVerdict, VariantOp,
+    CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp, CheckedTables, ConversionMaterialization,
+    ImplicitOp, MlirOpKind, ResultConvention, TransferVerdict, VariantOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
@@ -242,12 +245,20 @@ pub enum AwaitedStart {
     After(Ptr<Operation>),
 }
 
+/// The conversion the error call `node` raises takes to the error type
+/// its context propagates ([`CheckedCallee::raise_conversion`]).
+pub fn raise_conversion(node: &CheckedExpr) -> Option<&ConversionMaterialization> {
+    node.op.callee()?.raise_conversion.as_deref()
+}
+
 /// A raising call's edge: the flag it defines, the error slot it writes,
-/// and the error's type.
+/// the error's type, and the conversion of the error to its context's
+/// error type, with the site it is located at.
 pub struct RaiseEdge {
     flag: (u32, RegSpan),
     slot: VarId,
     ty: Ty,
+    conversion: Option<(ConversionMaterialization, SourceSpan)>,
 }
 
 /// What a call of a declared function carries beside its positional
@@ -489,7 +500,11 @@ impl Emitter<'_> {
         let location = node.location();
         let dest = self.fresh(&location, None);
         self.call_invalidations(ctx, expression, node, &written)?;
-        let edge = self.raise_edge(ctx, node.effects.raises.as_ref(), &location)?;
+        let edge = self.raise_edge(
+            ctx,
+            (node.effects.raises.as_ref(), raise_conversion(node)),
+            &location,
+        )?;
         let Some(ty) = call.result.or_else(|| node.ty.clone()) else {
             return self.refuse("expr.untyped");
         };
@@ -955,11 +970,14 @@ impl Emitter<'_> {
     /// invalidations, or before a subscript's result, and the
     /// error slot it writes, the handler's its `try` routes it to, else
     /// the frame's, else a fresh `$edge_error<N>` of its own, typed as the
-    /// error where untyped, as the lowering's `raises` finds it.
+    /// error where untyped, as the lowering's `raises` finds it. An error
+    /// the check converts by `conversion` is written to a fresh
+    /// `$edge_error<N>` instead, which the error region converts from, as
+    /// the lowering's `convert_raised` has it.
     pub fn raise_edge(
         &mut self,
         ctx: &mut Context,
-        raised: Option<&Ty>,
+        (raised, conversion): (Option<&Ty>, Option<&ConversionMaterialization>),
         location: &SourceSpan,
     ) -> Result<Option<RaiseEdge>, EmitError> {
         let Some(ty) = raised.cloned() else {
@@ -978,7 +996,22 @@ impl Emitter<'_> {
             None => self.typed_slot(ctx, &format!("$edge_error{}", flag.0), &ty)?,
         };
         self.slot_tys.entry(slot).or_insert_with(|| ty.clone());
-        Ok(Some(RaiseEdge { flag, slot, ty }))
+        let Some(conversion) = conversion else {
+            return Ok(Some(RaiseEdge {
+                flag,
+                slot,
+                ty,
+                conversion: None,
+            }));
+        };
+        let slot = self.typed_slot(ctx, &format!("$edge_error{}", flag.0), &ty)?;
+        self.slot_tys.insert(slot, ty.clone());
+        Ok(Some(RaiseEdge {
+            flag,
+            slot,
+            ty,
+            conversion: Some((conversion.clone(), location.clone())),
+        }))
     }
 
     /// The type of a reference to `place` as mutable as `wanted` and the
@@ -1342,8 +1375,8 @@ impl Emitter<'_> {
         })
     }
     /// Refuse the call `node`, through `callee`, when another slice builds
-    /// it: its captured accesses, its raise conversion, a reference result
-    /// its call is not typed as (`result`), and a spread argument.
+    /// it: its captured accesses, a reference result its call is not typed
+    /// as (`result`), and a spread argument.
     pub fn refuse_call_shapes(
         &self,
         node: &CheckedExpr,
@@ -1357,9 +1390,6 @@ impl Emitter<'_> {
                 .is_some_and(|accesses| !accesses.is_empty())
         }) {
             return self.refuse("call.captures");
-        }
-        if callee.is_some_and(|callee| callee.raise_conversion.is_some()) {
-            return self.refuse("call.raise_conversion");
         }
         if result.is_none()
             && node
@@ -2103,7 +2133,9 @@ impl Emitter<'_> {
     /// The error region of a call raising through `edge`, its flag
     /// `flag`, as the lowering's `error_region` builds it: an `hlcf.if` on
     /// the flag whose `then` marks the error slot initialized and raises
-    /// to the `try` the call is in, or out of the function, and whose
+    /// to the `try` the call is in, or out of the function, through that
+    /// slot, or, when the edge converts its error, through the nearest
+    /// error slot, which it stores the converted error into; and whose
     /// `else` yields.
     fn error_region(
         &mut self,
@@ -2117,6 +2149,12 @@ impl Emitter<'_> {
             let (reference, attr, steps) = this.place_operand(ctx, &place)?;
             let marked = MarkInitializedOp::new(ctx, reference, attr).get_operation();
             this.define_after_steps(ctx, steps, marked, &[]);
+            if let Some((conversion, site)) = &edge.conversion {
+                let error = this.converted_error(ctx, (edge.slot, &edge.ty), conversion, site)?;
+                let exit = this.raise_exit(ctx, error, Some(&edge.ty))?;
+                this.terminate(ctx, exit);
+                return Ok(());
+            }
             let exit = match &this.raise_target {
                 Some(target) => {
                     let Some((handler, _)) = target.handler(Some(&edge.ty)) else {

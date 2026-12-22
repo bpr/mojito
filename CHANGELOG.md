@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Planned
 
+- The emitter (`mojito-emit`) now builds a converting raise: a call
+  whose error the check converts to its context's error type, and a
+  `try`'s re-raise past its `finally`, convert the error in the error
+  region by the target's `@implicit` constructor, as upstream's
+  `emitRaise` converts a raised value to its error slot's type. Over the
+  corpus 11,920 bodies now emit as they lower, none differing (R3406).
+
 - The emitter (`mojito-emit`) now builds the `read` `VariadicPack` a
   method call (`l.log(1, s, 2)`), a call through a bound's witness
   (`w.write("p", self.v)` in a `write_to`), and an `@implicit`

@@ -492,6 +492,41 @@ impl Emitter<'_> {
         )
     }
 
+    /// How many values the argument fill has reserved or numbered so far,
+    /// a mark for [`Self::hoist_fill`].
+    pub const fn fill_reserved(&self) -> usize {
+        self.pending_fill.len()
+    }
+
+    /// Move the fill values reserved since `from` ahead of those reserved
+    /// between `to` and `from`, renaming each call-result slot named after
+    /// one of them, as the lowering's fill numbers a region op's values in
+    /// region order, whatever order the walk builds the regions in: a
+    /// `try`'s re-raising handler, its first handler region, is built
+    /// after the `else` and the `finally`, as the lowering builds it.
+    pub fn hoist_fill(&mut self, to: usize, from: usize) {
+        let moved = self.pending_fill.split_off(from);
+        let count = moved.len();
+        let passed = self.pending_fill.split_off(to);
+        self.pending_fill.extend(moved);
+        self.pending_fill.extend(passed);
+        for slot in &mut self.pending_slots {
+            if let SlotName::CallResult(reservation) = &mut slot.named_by {
+                if *reservation >= from {
+                    *reservation -= from - to;
+                } else if *reservation >= to {
+                    *reservation += count;
+                }
+            }
+        }
+    }
+
+    /// How many slots the argument fill has bound so far
+    /// ([`Self::filled_slot`]).
+    pub const fn filled_slots(&self) -> usize {
+        self.pending_slots.len()
+    }
+
     /// Number `value`, an op's result built already, with the argument
     /// fill's values, here in their order ([`Self::pending_fill`]), as the
     /// lowering's fill numbers a collector's element address it makes of a

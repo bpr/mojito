@@ -23,7 +23,8 @@
 //! declaration; and method calls and operator dunders, their receivers
 //! read, lent, or passed by address, and the loans a view a method returns
 //! carries; and calls through a trait bound, initializer witnesses, and
-//! membership tests.
+//! membership tests; and converting raises, a call's error and a `try`'s
+//! re-raised one converted to the error type its context propagates.
 
 use std::path::Path;
 
@@ -3590,6 +3591,141 @@ fn emits_method_read_packs() {
     );
 }
 
+const CONVERTING_RAISES: &str = "\
+@fieldwise_init
+struct MyErr(Writable):
+    var code: Int
+
+    def write_to(self, mut w: Some[Writer]):
+        w.write(\"e\", self.code)
+
+
+def bad() raises MyErr:
+    raise MyErr(1)
+
+
+def conv() raises:
+    bad()
+
+
+struct Box:
+    var n: Int
+
+    def __init__(out self):
+        self.n = 1
+
+    def __getitem__(self, i: Int) raises MyErr -> Int:
+        if i > 0:
+            raise MyErr(2)
+        return self.n
+
+    def __contains__(self, i: Int) raises MyErr -> Bool:
+        if i > 0:
+            raise MyErr(3)
+        return True
+
+    def __bool__(self) raises MyErr -> Bool:
+        if self.n > 1:
+            raise MyErr(4)
+        return True
+
+    def get(self, i: Int) raises MyErr -> Int:
+        if i > 0:
+            raise MyErr(5)
+        return i
+
+    def __add__(self, i: Int) raises MyErr -> Int:
+        if i > 0:
+            raise MyErr(6)
+        return i
+
+
+def sub(b: Box) raises -> Int:
+    return b[1]
+
+
+def has(b: Box) raises -> Bool:
+    return 1 in b
+
+
+def truth(b: Box) raises -> Int:
+    if b:
+        return 1
+    return 0
+
+
+def meth(b: Box) raises -> Int:
+    return b.get(1)
+
+
+def oper(b: Box) raises -> Int:
+    return b + 1
+
+
+def owned_err() raises String:
+    raise String(\"s\")
+
+
+def conv_owned() raises:
+    owned_err()
+
+
+def in_try():
+    try:
+        bad()
+    except e:
+        pass
+
+
+def main():
+    var b = Box()
+    try:
+        conv()
+    except e:
+        print(e)
+    try:
+        _ = sub(b)
+    except e:
+        print(e)
+    try:
+        _ = has(b)
+    except e:
+        print(e)
+    try:
+        _ = truth(b)
+    except e:
+        print(e)
+    try:
+        _ = meth(b)
+    except e:
+        print(e)
+    try:
+        _ = oper(b)
+    except e:
+        print(e)
+    try:
+        conv_owned()
+    except e:
+        print(e)
+    in_try()
+";
+
+#[test]
+fn emits_converting_raises() {
+    emits_as_lowered(
+        CONVERTING_RAISES,
+        &["conv", "sub", "has", "truth", "meth", "oper", "conv_owned"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/typed_raise_converts_to_context_error.mojo"),
+        &["call_code", "call_typed", "second"],
+    );
+    emits_as_lowered(
+        include_str!("../assets/ok/try_typed_except_clauses.mojo"),
+        &["converts_to_error", "typed_then_rest", "nested_finally"],
+    );
+}
+
 #[test]
 fn refuses_what_it_does_not_build() {
     refuses(
@@ -3631,15 +3767,6 @@ fn refuses_what_it_does_not_build() {
          def main():\n    _ = named(a=1, b=2)\n",
         "main",
         "call.variadic.keywords",
-    );
-    refuses(
-        "@fieldwise_init\nstruct MyErr(Writable):\n    var code: Int\n\n\
-         \x20   def write_to(self, mut w: Some[Writer]):\n        w.write(\"e\")\n\n\
-         def bad() raises MyErr:\n    raise MyErr(1)\n\n\
-         def conv() raises:\n    bad()\n\n\
-         def main() raises:\n    conv()\n",
-        "conv",
-        "call.raise_conversion",
     );
 }
 

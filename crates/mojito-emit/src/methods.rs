@@ -82,7 +82,8 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read, simd_storage};
 
 use crate::calls::{
-    AwaitedStart, CallSetup, CallTarget, CollectorOperand, FunctionCall, child, written,
+    AwaitedStart, CallSetup, CallTarget, CollectorOperand, FunctionCall, child, raise_conversion,
+    written,
 };
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
@@ -323,7 +324,7 @@ impl<'a> Emitter<'a> {
         self.invalidate_argument(ctx, receiver)?;
         self.call_invalidations(ctx, expression, node, &written)?;
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
-        let edge = self.raise_edge(ctx, raised, &location)?;
+        let edge = self.raise_edge(ctx, (raised, raise_conversion(node)), &location)?;
         let roots = self.transfer_roots(expression, node, Some(receiver), &placed)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
@@ -453,7 +454,7 @@ impl<'a> Emitter<'a> {
         self.invalidate_argument(ctx, container)?;
         self.call_invalidations(ctx, expression, node, &[*value])?;
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
-        let edge = self.raise_edge(ctx, raised, &location)?;
+        let edge = self.raise_edge(ctx, (raised, raise_conversion(node)), &location)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let operands = std::iter::once(receiver_value).chain(operands).collect();
@@ -786,8 +787,8 @@ impl<'a> Emitter<'a> {
     /// The call `truthiness` records of `callee`, the tested operand's
     /// `__bool__`, on `receiver`, already built, as `truthiness_test`
     /// builds it: its result typed `Bool` and numbered at `location`, then
-    /// its error region when it raises, with no transfers. A raise
-    /// conversion is refused (`call.raise_conversion`).
+    /// its error region when it raises, converting its error as the check
+    /// recorded, with no transfers.
     pub fn bool_call_on(
         &mut self,
         ctx: &mut Context,
@@ -795,9 +796,6 @@ impl<'a> Emitter<'a> {
         (callee, receiver): (MethodCallee, Value),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        if truthiness.raise_conversion.is_some() {
-            return self.refuse("call.raise_conversion");
-        }
         let contract = &*truthiness.call;
         let target = self.method_call_target(
             ctx,
@@ -807,7 +805,14 @@ impl<'a> Emitter<'a> {
             &Ty::bool(),
         )?;
         let dest = self.fresh(location, None);
-        let edge = self.raise_edge(ctx, contract.raises.as_ref(), location)?;
+        let edge = self.raise_edge(
+            ctx,
+            (
+                contract.raises.as_ref(),
+                truthiness.raise_conversion.as_deref(),
+            ),
+            location,
+        )?;
         self.call_op(
             ctx,
             target,

@@ -1481,26 +1481,6 @@ loops, augmented assignments, synthesized members). No entry here depends
 on `waist-w4c`, so a run of this track stays in it. The `waist` track's
 intro holds the stage's rules.
 
-- [ ] **R3406 A converting raise is not emitted**
-
-  The emitter (`crates/mojito-emit`) refuses a call whose error the check
-  converts to its context's, and a `try`'s re-raise conversion, which the
-  lowering builds as `Error`'s `Writable`-pack initializer's call.
-  - Slice W4.8a of `docs/pliron-backend-pivot-plan.md`.
-  - Counterpart of `convert_raised` and `converted_error` (`mir.rs`), the
-    error region's conversion of a call's error, and
-    `reraising_handler`'s conversion (`try_handlers.rs`).
-  - Probe: `bad()` of `def bad() raises MyErr` inside `def conv()
-    raises` (`call.raise_conversion`, 3 corpus bodies, among them
-    `typed_raise_converts_to_context_error`'s `call_code`).
-  - Probe: `try_typed_except_clauses`'s `converts_to_error`
-    (`try.reraise_conversion`, 1).
-  - Done when the probes' ops export to the lowering's text.
-  - Depends on R3417 (`Error`'s `Writable` pack initializer is a pack
-    collector), R3435 (the initializer is reached as a conversion's
-    constructor).
-  - Model: Fable, Not Planned.
-
 - [ ] **R3284 Nested functions and their captures lower to MIR, and their
   ops are imported from it**
 
@@ -1578,6 +1558,10 @@ intro holds the stage's rules.
     receiver is one (`s[0].bump()`, `access.write_back`), in
     `subscript_write_back_lifecycle`'s and `sliced_subscript_write_back`'s
     `main`s.
+  - Probe: `typed_raise_converts_to_context_error`'s `subscript`, a
+    raising getter whose error converts: each getter and setter edge
+    passes its node's conversion to `Emitter::raise_edge`, as the
+    lowering's `convert_raised` sites in `lower_stmt.rs` do.
   - Done when the probes' ops export to the MIR lowering's text
     (`tests/emit_test.rs`).
   - Depends on R3433 (omitted arguments), R3396 (places).
